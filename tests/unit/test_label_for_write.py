@@ -71,25 +71,32 @@ PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@exam
 # The ops read as storing no content: the per-item step has its own cases
 # (`test_per_item_write.py`).
 STABLE = SimpleNamespace(
-    name="memory.set", maturity="stable", input_model=MemorySetInput, stores_content=False
+    name="memory.set",
+    maturity="stable",
+    input_model=MemorySetInput,
+    stores_content=False,
+    per_item_only=False,
 )
 EXPERIMENTAL = SimpleNamespace(
     name="knowledge.upsert",
     maturity="experimental",
     input_model=KnowledgeUpsertInput,
     stores_content=False,
+    per_item_only=False,
 )
 WM_APPEND = SimpleNamespace(
     name="working_memory.append",
     maturity="experimental",
     input_model=WorkingMemoryAppendInput,
     stores_content=False,
+    per_item_only=False,
 )
 INGEST = SimpleNamespace(
     name="knowledge.source.worker.put",
     maturity="experimental",
     input_model=KnowledgeSourceWorkerPutInput,
     stores_content=False,
+    per_item_only=False,
 )
 MIRROR = "acl-0123456789abcdef01234567"
 # The real reads of the grant facts and of a cited document's head, kept before the fixture
@@ -1558,7 +1565,11 @@ async def test_a_content_write_in_no_run_of_its_own_reads_its_keys_without_a_cha
     store = _Record({"run:s1": BeginRow("sa:y", naive_utc_now())})
     monkeypatch.setattr(run_reads, "_reads", lambda: store)
     content = SimpleNamespace(
-        name="memory.set", maturity="stable", input_model=MemorySetInput, stores_content=True
+        name="memory.set",
+        maturity="stable",
+        input_model=MemorySetInput,
+        stores_content=True,
+        per_item_only=False,
     )
     auth = AuthInfo(PERSON.subject, ORG, ("c",), (Role.WRITER,), False, token_id=PERSON.token_id)
     ctx = labels.WriteContext(ORG, "c", content, auth, PERSON, "")

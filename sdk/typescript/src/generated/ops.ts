@@ -1779,6 +1779,7 @@ export interface DecisionRow {
   question_id?: string;
   record_id?: string;
   lineage_folded?: number;
+  rederiving?: boolean;
 }
 
 export interface Confirmation {
@@ -6353,7 +6354,7 @@ export interface CostSummaryInput {
   /** Inclusive upper bound */
   to_date: string; // date
   /** Dimensions to GROUP BY. Defaults to operation-level rollup. */
-  group_by?: Array<"namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model" | "traffic_class" | "instance_label" | "build_commit" | "prompt_id" | "run_id" | "session_id" | "bot" | "source" | "idp_group">;
+  group_by?: Array<"namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model" | "traffic_class" | "instance_label" | "build_commit" | "prompt_id" | "run_id" | "session_id" | "bot" | "source" | "idp_group" | "removal">;
   agent?: string | null;
   operation?: string | null;
   user_id?: string | null;
@@ -6378,6 +6379,7 @@ export interface CostSummaryRow {
   source?: string | null;
   source_name?: string | null;
   idp_group?: string | null;
+  removal?: string | null;
   ops: number;
   errors: number;
   tokens: number;
@@ -20413,6 +20415,7 @@ export interface MemoryGetOutput {
   quote?: QuoteOut | null;
   source_gone?: boolean;
   lineage_folded?: number | null;
+  rederiving?: boolean;
   reviews?: ReviewEntry[] | null;
   review_actions?: string[] | null;
   review_kinds?: string[] | null;
@@ -21983,6 +21986,7 @@ export interface MemoryGetByIdOutput {
   names_replaced_more?: number;
   quote?: QuoteOut | null;
   source_gone?: boolean;
+  rederiving?: boolean;
   reviews?: ReviewEntry[] | null;
   review_actions?: string[] | null;
   review_kinds?: string[] | null;
@@ -22190,6 +22194,7 @@ export interface DecisionVersionOut {
   lineage?: LineageOut[];
   memory_versions?: string[];
   source_gone?: boolean;
+  rederiving?: boolean;
 }
 
 export interface LineageOut {
@@ -24208,6 +24213,8 @@ export interface ChangedFile {
 }
 
 export interface MemorySetFromMessagesInput {
+  /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
+  per_item_outcome?: "auto" | "labelled" | "kept";
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
@@ -24248,6 +24255,8 @@ export interface RefusedFact {
 }
 
 export interface MemorySetFromMessagesOutput {
+  /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
+  applied?: Applied[] | null;
   audience?: string | null;
   written?: BulkSetResult[];
   refused?: RefusedFact[];
@@ -34014,7 +34023,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.search_trace_log", group: "memory", method: "searchTraceLog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", contract: 2, budgetP99Ms: 250, audit: false, readOnly: false, appliedFields: {"derived_from": "label_checked", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked", "per_item_outcome": "", "disclosure": "", "preview_sha256": "", "entity_types": "", "only_for": "", "private": "", "stage": "", "audience": "audience", "char_limit": "", "citations": "", "classify": "", "clear_expiry": "", "confidence": "", "dry_run": "", "entities": "", "evidence_class": "", "expire_reason": "", "files": "", "if_match_sha256": "", "include_per_item": "", "memory_key": "", "memory_type": "", "on_expire": "", "pinned": "", "proposed": "", "relations": "", "sensitivity": "", "source_class": "", "source_resource_id": "", "source_trace": "", "tags": "", "ttl_seconds": "", "valid_at": "", "valid_to": "", "value": ""}, storesContent: true },
   { name: "memory.set_aside", group: "memory", method: "setAside", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1050, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
-  { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": "", "audience": "audience"} },
+  { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": "", "per_item_outcome": "", "audience": "audience"} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
   { name: "memory.statuses", group: "memory", method: "statuses", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "memory.suggest_change", group: "memory", method: "suggestChange", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 600, audit: true, readOnly: false },

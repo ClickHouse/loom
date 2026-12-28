@@ -154,6 +154,7 @@ _issue_events_folded: Any = None
 _board_items: Any = None
 _decision_cascade: Any = None
 _decision_lineage: Any = None
+_decision_rederive: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
 _person_address: Any = None
@@ -1149,8 +1150,9 @@ def _init_ontology_write_instruments(meter: Any) -> None:
 
 
 def _init_lineage_instruments(meter: Any) -> None:
-    """The instruments of the decision cascade and of a mined decision's placement."""
-    global _decision_cascade, _decision_lineage
+    """The instruments of the decision cascade, of a mined decision's placement and of a
+    stripped version's re-derivation."""
+    global _decision_cascade, _decision_lineage, _decision_rederive
     _decision_cascade = meter.create_counter(
         name="loom.decision.cascade",
         description="Mined decisions the decision_cascade pass acted on after their document "
@@ -1165,6 +1167,13 @@ def _init_lineage_instruments(meter: Any) -> None:
         "by outcome: restated (a lineage edge), version, history, proposal, new (written "
         "under its own key) or deferred (left for the next mining); linked counts a link "
         "to a decision of another link scope, once in the set sent",
+        unit="1",
+    )
+    _decision_rederive = meter.create_counter(
+        name="loom.decision.rederive",
+        description="Decision versions a privacy removal stripped while another source "
+        "still supports them that ended, by outcome: done (stated again from the remaining "
+        "sources) or purged (in the removal's pass, past the deadline or gone meanwhile)",
         unit="1",
     )
 
@@ -2899,8 +2908,8 @@ def record_search_quality(
             "hyde": _flag("hyde_initial_used", "llm_hyde_calls"),
             "rerank": _flag("inline_rerank_used", "external_rerank_used"),
             "iterative_judge": _flag("llm_iterative_judge_calls"),
-            # code.ask / code.search expand=true: LLM identifier proposal
-            "query_expand": _flag("llm_query_expand_calls"),
+            # Replays keep the stored counters. Only this request can add a stage, even at 0 ms.
+            "query_expand": op_name == "code.search" and "stage_ms_query_expand" in work,
         }
         used = [kind for kind, on in assists.items() if on]
 
@@ -4354,6 +4363,16 @@ def record_decision_lineage(outcome: str) -> None:
         return
     try:
         _decision_lineage.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_decision_rederive(outcome: str) -> None:
+    """Count one stripped decision version that ended with `outcome`. Never raises."""
+    if _decision_rederive is None:
+        return
+    try:
+        _decision_rederive.add(1, attributes={"outcome": outcome})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

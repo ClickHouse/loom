@@ -129,7 +129,7 @@ from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
 from server.memory.domain.review_policy import holds_fact
-from server.memory.domain.search_types import NotesRead
+from server.memory.domain.search_types import NotesRead, split_chunk_key
 from server.memory.domain.sensitive_retention import lapsed
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -328,21 +328,6 @@ async def nearest_existing_rows(
         for r in found
         if r is not None and (not tags or set(tags) & set(r.tags)) and not value_reads_high(r.value)
     ]
-
-
-def split_chunk_key(memory_key: str) -> tuple[str, int | None]:
-    """`chunk:<session_id>:<chunk_index>` → (session_id, chunk_index); ("", None)
-    when the key is not a chunk id. The session id keeps its own colons."""
-    if not memory_key.startswith("chunk:"):
-        return "", None
-    body = memory_key[len("chunk:") :]
-    session_id, sep, idx_s = body.rpartition(":")
-    if not sep or not session_id:
-        return "", None
-    try:
-        return session_id, int(idx_s)
-    except ValueError:
-        return "", None
 
 
 def chunk_parent_key(memory_key: str) -> str:

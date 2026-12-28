@@ -6,17 +6,26 @@ import copy
 import json
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from server.core import idempotency, pg_lease
-from server.core.errors import BackendUnavailableError, NotFoundError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    DerivationPendingError,
+    LabelTooWideError,
+    NotFoundError,
+    ValidationError,
+)
+from server.core.label_scope import ItemRef
 from server.core.pg import PostgresUnavailableError
 from server.memory import store as memory_repo
 from server.memory.api.models_bulk import MemoryAppendBatchInput
-from server.memory.app import blacklist_guard, bulk_rows, bulk_set
+from server.memory.app import blacklist_guard, bulk_rows, bulk_set, run_reads
+from server.memory.domain.labels import ItemEntry, ItemEvidence
 from server.memory.store import identity_key, pg_memory, pg_publish
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
@@ -229,6 +238,92 @@ async def test_duplicate_keys_are_refused_before_preparing_either_occurrence(
     assert authority.checked_values == []
     assert authority.commit_attempts == 0
     assert authority.rows == {}
+
+
+@pytest.mark.asyncio
+async def test_an_append_per_item_reads_attribute_is_refused_whole(
+    authority: _Authority, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an append drawn from restricted items is stored for every reader of the
+    namespace: an atomic append stores no entry apart, so it stores none, refused under a
+    reason of its own (`per_item_append`)."""
+    asked: list[tuple[str, str]] = []
+    entry = ItemEntry(
+        ItemRef("acl-1", "https://docs.example.com/1"),
+        "p1@example.com",
+        "",
+        "",
+        datetime(2026, 1, 1),
+        "wid:ses:s",
+    )
+
+    async def item_reads_for_write(ctx: Any) -> ItemEvidence:
+        asked.append((ctx.op.name, ctx.target))
+        return ItemEvidence(entries=(entry,))
+
+    monkeypatch.setattr(bulk_set.labels, "item_reads_for_write", item_reads_for_write)
+    with pytest.raises(ValidationError) as refused:
+        await bulk_set.handle_memory_append_batch(_input(("first", "hello"), ("second", "bye")))
+
+    assert refused.value.to_detail()["reason"] == "per_item_append"
+    assert asked == [("memory.append_batch", "personal")]
+    assert authority.checked_values == []
+    assert authority.commit_attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_an_append_of_more_item_reads_than_one_read_holds_is_refused_as_too_many(
+    authority: _Authority, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an append whose run holds more item reads than one read holds is refused
+    as drawn from restricted items, whose answer sends the entries to memory.bulk_set,
+    which refuses each of them for those reads: it answers 422 `label_too_wide` (cause
+    `reads`), as that write and memory.set_from_messages do, before any check or commit."""
+    principal = SimpleNamespace(family="f", token_id="", rule="person")
+    entry = ItemEntry(
+        ItemRef("acl-1", "https://docs.example.com/1"), "", "", "", datetime(2026, 1, 1), "k"
+    )
+
+    async def truncated(*_: Any) -> ItemEvidence:
+        return ItemEvidence(entries=(entry,), truncated=True)
+
+    monkeypatch.setattr(bulk_set.labels.run_reads, "principal", lambda _auth: principal)
+    monkeypatch.setattr(bulk_set.labels, "_item_reads", truncated)
+    with pytest.raises(LabelTooWideError) as refused:
+        await bulk_set.handle_memory_append_batch(_input(("first", "hello")))
+
+    assert refused.value.to_detail()["cause"] == "reads"
+    assert authority.checked_values == []
+    assert authority.commit_attempts == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("held", ["unreadable", "not all recorded"])
+async def test_an_append_whose_item_reads_hold_it_is_answered_derivation_pending(
+    authority: _Authority, monkeypatch: pytest.MonkeyPatch, held: str
+) -> None:
+    """Fails when an append whose per-item reads cannot be read, or are not all recorded,
+    is appended for every reader of the namespace or refused as drawn from restricted
+    items: it is held 503 `derivation_pending`, as a write those reads hold is, before any
+    check or commit."""
+    principal = SimpleNamespace(family="f", token_id="", rule="person")
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise run_reads.RunReadsUnavailable("down")
+
+    async def not_all_recorded(*_: Any) -> ItemEvidence:
+        return ItemEvidence(incomplete=True)
+
+    monkeypatch.setattr(bulk_set.labels.run_reads, "principal", lambda _auth: principal)
+    if held == "unreadable":
+        monkeypatch.setattr(bulk_set.labels, "_run_reads", down)
+    else:
+        monkeypatch.setattr(bulk_set.labels, "_item_reads", not_all_recorded)
+    with pytest.raises(DerivationPendingError):
+        await bulk_set.handle_memory_append_batch(_input(("first", "hello")))
+
+    assert authority.checked_values == []
+    assert authority.commit_attempts == 0
 
 
 @pytest.mark.asyncio

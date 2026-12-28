@@ -25,6 +25,7 @@ from server.core import jobs, pg, pg_lease
 from server.core.hashing import as_valid_unicode
 from server.identity.domain.read_scope import ReadFilters, pg_scope_and
 from server.knowledge.domain.session_reach import Reach, pg_reach_sql
+from server.memory.domain.probation import HELD_TURN_CLASS
 
 KIND = "extraction"
 
@@ -41,6 +42,13 @@ _OPEN = "j.kind = 'extraction' AND j.state IN ('ready', 'running')"
 # Whom a waiting request's turns belong to, as its replay stamps them: the session owner
 # its enqueue stamped beside the request, else its enqueuer; '' for a job with neither.
 _OWNER = "COALESCE(NULLIF(j.payload->>'session_owner', ''), j.summary->>'enqueued_by', '')"
+# The waiting requests memory.ask's probation keeps: those that did not declare the class
+# it holds. A request is stored under its job's user, and one that declared no class
+# compares as NULL, which is kept.
+_UNHELD = (
+    "(j.payload #>> ARRAY['users', j.user_id, 'source_class'])"
+    f" IS DISTINCT FROM '{HELD_TURN_CLASS}'"
+)
 # A run's own write to its job, under the token its claim took.
 _RUN_HOLDS = "j.org = $1 AND j.id = $2 AND j.token = $3 AND j.state = 'running'"
 
@@ -243,6 +251,20 @@ async def pending_count(org: str, namespace: str, *, agent: str | None, user_id:
     return int(await pg.fetchval(sql, *where.args) or 0)
 
 
+async def session_open(
+    org: str, namespace: str, agent: str, user_id: str, session_id: str, *, enqueued_by: str
+) -> bool:
+    """Whether `enqueued_by` queued a job of this identity's session not yet ended (ready,
+    held or running), by `jobs_open_identity`."""
+    if pg.unstorable((org, namespace, agent, user_id, session_id, enqueued_by)):
+        return False
+    where = _identity(org, namespace, agent, user_id)
+    where.eq("session_id", session_id)
+    where.parts.append(f"j.summary->>'enqueued_by' = {where.bind(enqueued_by)}")
+    sql = f"SELECT EXISTS (SELECT 1 FROM loom.jobs j WHERE {where.sql()})"
+    return bool(await pg.fetchval(sql, *where.args))
+
+
 async def pending_requests(
     org: str,
     namespace: str,
@@ -251,16 +273,20 @@ async def pending_requests(
     user_id: str | None,
     scope: ReadFilters,
     reach: Reach,
+    held_out: bool,
     limit: int,
 ) -> list[Any]:
     """The newest open jobs of the identity that the caller may read, with their
     requests: the jobs inside the read `scope` whose session `reach` reads, a job's
-    writer being `_OWNER`, less a job enqueued before its namespace's retention window.
-    The jobs are chosen first, so only their requests are handed back. Choosing compares
-    the owner stamped in a job's payload: for a caller who reads only its own sessions
-    in the namespace, that decompresses the payload of every open job of the identity it
-    tests, not of the chosen ones alone. A name Postgres cannot store names no job, and
-    such a writer owns none."""
+    writer being `_OWNER`, less a job enqueued before its namespace's retention window
+    and, when `held_out` (the ask's pool holds probationary rows out), less a job whose
+    request declared `external` (`_UNHELD`). The jobs are chosen first, so a job left out
+    is none of the `limit` chosen and only the chosen jobs' requests are handed back.
+    Choosing compares what a job's payload holds, the owner stamped in it and the class
+    its request declared: for a caller who reads only its own sessions in the namespace,
+    and for every caller under the hold, that decompresses the payload of every open job
+    of the identity it tests, not of the chosen ones alone. A name Postgres cannot store
+    names no job, and such a writer owns none."""
     if pg.unstorable((org, namespace, agent, user_id, scope.user_id, scope.session_id)):
         return []
     where = _identity(org, namespace, agent, user_id)
@@ -272,11 +298,12 @@ async def pending_requests(
         writer=_OWNER,
         time_column="j.created_at",
     )
+    unheld = f" AND {_UNHELD}" if held_out else ""
     lim = where.bind(int(limit))
     return await pg.fetch(
         "SELECT o.id, o.session_id, o.payload #> ARRAY['users', o.user_id] AS request, "
         "o.created_at FROM loom.jobs o JOIN (SELECT j.org, j.id FROM loom.jobs j "
-        f"WHERE {where.sql()}{in_scope} AND {in_reach} ORDER BY j.created_at DESC "
+        f"WHERE {where.sql()}{in_scope} AND {in_reach}{unheld} ORDER BY j.created_at DESC "
         f"LIMIT {lim}) p ON o.org = p.org AND o.id = p.id ORDER BY o.created_at DESC",
         *where.args,
     )

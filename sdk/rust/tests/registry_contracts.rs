@@ -2163,6 +2163,11 @@ fn memory_set_from_messages() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.set_from_messages:applied"
+    );
+    assert_eq!(
         encoded["audience"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.set_from_messages:audience"
@@ -3052,6 +3057,11 @@ fn memory_get_by_id() {
         encoded["source_gone"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "memory.get_by_id:source_gone"
+    );
+    assert_eq!(
+        encoded["rederiving"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.get_by_id:rederiving"
     );
     assert_eq!(
         encoded["reviews"],

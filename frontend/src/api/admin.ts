@@ -1856,6 +1856,8 @@ export type CostGroupDim =
   | "session_id"
   | "bot"
   | "source"
+  // The privacy removal a decision's re-derivation answers.
+  | "removal"
   | "idp_group";
 
 /** What a summary reads beside the ledger: storage and index memory per namespace, compute per row. */
@@ -1874,6 +1876,8 @@ export interface CostRow {
   // ('' = an id the registry no longer holds, or a source outside what the caller reads).
   source?: string | null;
   source_name?: string | null;
+  // Grouped by removal: the privacy removal the row's calls answer ('' = none).
+  removal?: string | null;
   // Grouped by identity-provider group: `group:<id>` ('' = a caller in no group).
   idp_group?: string | null;
   operation: string;

@@ -226,6 +226,7 @@ async def test_the_session_digest_uses_committed_policy_filtered_facts_only(
         extracted_facts=[{"value": "forbidden raw detail"}],
         operator_policy=_POLICY,
         observation_date=None,
+        apart=frozenset(),
     )
     await session_summary._write_session_summary(inp, state)
     assert ch.insert.call_args.args[1][0]["summary_text"] == "Lives in Lisbon."
@@ -278,6 +279,7 @@ def test_under_a_policy_a_forget_request_keeps_no_words_the_model_did_not_write(
     assert ruled == []
 
 
+@pytest.mark.usefixtures("no_key_versions")
 async def test_under_a_policy_the_write_step_writes_no_premise_fact(monkeypatch) -> None:
     """An assistant turn states a health fact as the user's premise: without a
     policy the write step writes it as the user's fact, under one it writes
@@ -1179,6 +1181,7 @@ async def test_under_a_policy_a_fact_carries_no_speaker_from_the_turns(provider)
     assert "dana" not in r.entities
 
 
+@pytest.mark.usefixtures("no_key_versions")
 async def test_set_from_messages_under_a_policy_writes_no_speaker_or_path_from_the_turns(
     provider, monkeypatch
 ) -> None:

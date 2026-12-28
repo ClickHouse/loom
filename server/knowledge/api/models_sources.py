@@ -2408,12 +2408,13 @@ class KnowledgeSourceSync(BaseModel):
     # documents wait: not_searchable (their chunks are not searchable yet),
     # facets_pending (their facets are not derived at their revision yet, for a source
     # with exclusion rules), pending_notice or no_entry (a chat channel's members were not
-    # told that a model reads it), over_cap, switched_off, switch_unread, no_model, held or
+    # told that a model reads it), over_cap, switched_off, switch_unread, no_model, held,
     # label:<reason> (label:rollout_incomplete until every live build stores a decision's
     # label and keeps its removals on its record, label:derivation_pending until the label
     # state can be read, label:document_revised for a document written again while the run
-    # read it); or why documents are queued: budget (the source's daily mining budget is
-    # spent) or paused (it is 0). '' when none.
+    # read it) or rederiving (a decision a candidate would be placed onto is being stated
+    # again after a privacy removal); or why documents are queued: budget (the source's
+    # daily mining budget is spent) or paused (it is 0). '' when none.
     extract_error: str = ""
     identities: KnowledgeSourceIdentities | None = Field(
         default=None,

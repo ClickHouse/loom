@@ -114,6 +114,53 @@ def test_actions_in_both_named_classes(deferred: bool, query: str) -> None:
         read.assert_called_once_with(_COMMIT, catalog.source_paths)
 
 
+@pytest.mark.parametrize(
+    "object_name", ["order payload", "ordered items", "round trip ticket", "resort tickets"]
+)
+def test_a_business_order_in_one_class_and_a_formatter_in_another_do_not_imply_sorting(
+    object_name: str,
+) -> None:
+    first = _FIRST.replace("transfer.payload", "transfer." + object_name.replace(" ", "_"))
+    second = _SECOND.replace("balance", "formatter")
+    query = f"Where does Courier dispatch the {object_name} and where does Ledger store the invoice formatter?"
+    files = _files(first, second)
+    catalog = _catalog(_listing(first, second))
+    reader = Mock(return_value=files)
+    for local in (
+        catalog.with_sources(files, expected_commit=_COMMIT),
+        catalog.defer_sources(reader, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert local.shortlist(query, expected_commit=_COMMIT) == tuple(files)
+    reader.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
+@pytest.mark.parametrize(
+    "object_name", ["customer orders", "ordered items", "round trip tickets", "resort tickets"]
+)
+def test_a_source_pair_can_select_a_formatter_for_a_business_object(object_name: str) -> None:
+    second = _SECOND.replace(
+        "self.write(invoice.balance)",
+        f"self.select(invoice.formatter, invoice.{object_name.replace(' ', '_')})",
+    )
+    query = (
+        "Where does Courier dispatch the transfer payload "
+        f"and where does Ledger select a formatter for {object_name}?"
+    )
+    files = _files(_FIRST, second)
+    catalog = _catalog(_listing(_FIRST, second))
+    assert not catalog.shortlist(query, expected_commit=_COMMIT)
+    reader = Mock(return_value=files)
+    for local in (
+        catalog.with_sources(files, expected_commit=_COMMIT),
+        catalog.defer_sources(reader, expected_commit=_COMMIT),
+    ):
+        assert local
+        assert local.shortlist(query, expected_commit=_COMMIT) == tuple(files)
+        assert not local.shortlist(query[:-1] + " that sorts labels?", expected_commit=_COMMIT)
+    reader.assert_called_once_with(_COMMIT, catalog.source_paths)
+
+
 def test_a_qualified_subject_can_refer_to_a_different_class() -> None:
     first = _FIRST.replace("Courier:", "Courier(Worker):")
     local = _catalog(_listing(first)).with_sources(_files(first, _SECOND), expected_commit=_COMMIT)

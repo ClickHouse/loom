@@ -617,6 +617,13 @@ async def test_fetch_opens_the_window_only_when_nothing_is_scoped_and_caps_it() 
     assert [t.observed_at for t in turns] == sorted(t.observed_at for t in turns)
 
 
+def _link_parts(sql: str) -> tuple[str, str, str]:
+    """The link statement's text up to `own_key`, from there to `memory_held`, and the rest."""
+    named, rest = sql.split(" AS own_key,\n")
+    held, links = rest.split(" AS memory_held\n")
+    return named, held, links
+
+
 async def _fetch(ch: _FakeCH, search: MemorySearchInput, *hits: _MemorySearchHit) -> list[str]:
     turns = await fetch_raw_evidence(
         search_input=search,
@@ -635,10 +642,13 @@ async def test_fetch_reads_the_links_of_the_hits_rows_not_of_every_row_of_their_
     ch = _FakeCH([])
     await _fetch(ch, _search(user_id="alice"), _row_hit("home", "alice"))
     sql, params = ch.calls[0]
-    named, links = sql.split(" AS own_key\n")
+    named, held, links = _link_parts(sql)
     assert "(memory_key, memory_id) IN (" in named
     assert "(agent, user_id, session_id, memory_key) IN {rows:" in named
     assert "AND (own_key OR false)" in links
+    # Whether a link's memory is held is read from the same rows, of those probation holds.
+    assert "(agent, user_id, session_id, memory_key) IN {rows:" in held
+    assert held.rstrip().endswith(") WHERE held\n              )") and "WHERE held" not in named
     assert params["rows"] == [("a", "alice", "-", "home")]
     assert "cited" not in params and "agentless" not in params
     # Of a row deleted and written again under a new id, the newest id alone.
@@ -675,15 +685,20 @@ async def test_a_record_that_cites_a_memory_or_names_no_agent_keeps_the_requests
         " AND agent = {agent:String}"
     )
     # A record that cites none names its row by its own key; a citation names no key.
-    named, links = sql.split(" AS own_key\n")
+    named, held, links = _link_parts(sql)
     assert "memory_id IN {cited:Array(UUID)}" + asked in links
     agentless = "(user_id, session_id, memory_key) IN {agentless:"
     assert agentless + "Array(Tuple(String, String, String))}" + asked in named
+    # Whether a link's memory is held is read of both, inside the same filters.
+    assert "memory_id IN {cited:Array(UUID)}" + asked in held
+    assert agentless + "Array(Tuple(String, String, String))}" + asked in held
     assert (params["cited"], params["agentless"]) == ([cited], [("alice", "s1", "k")])
     assert (params["rs_user_id"], params["rs_session_id"], params["agent"]) == ("alice", "s1", "a")
     assert "rows" not in params
     # A cited memory is its own id, also where another memory was written over it.
-    assert sql.count("GROUP BY namespace, memory_id, memory_key\n") == 1
+    assert links.count("GROUP BY namespace, memory_id, memory_key\n") == 1
+    assert held.count("GROUP BY namespace, memory_id, memory_key\n") == 1
+    assert "GROUP BY namespace, memory_id, memory_key\n" not in named
 
 
 async def test_the_links_of_each_memory_are_read_under_the_label_condition(monkeypatch) -> None:
@@ -699,9 +714,37 @@ async def test_the_links_of_each_memory_are_read_under_the_label_condition(monke
     hits = _record_hit("lease", cited, "a", "bob", "-"), _record_hit("k", "", "", "bob", "-")
     await _fetch(ch, _search(), _row_hit("home", "alice"), *hits)
     sql, params = ch.calls[0]
+    # Each of the three terms is read for the links and again for `memory_held`.
+    assert sql.count("argMax(reach_removed, version) AS reach_removed") == 6
+    assert sql.count("NOT hasAny(reach_removed, {ls_u0:Array(String)})") == 6
+    assert params["ls_u0"] == [entry]
+
+
+async def test_an_ask_with_the_hold_off_reads_each_memory_term_once(monkeypatch) -> None:
+    """Whether a link's memory is held is a second read of every term, which only an ask
+    whose pool holds rows out needs. Fails when the link statement of an ask with the
+    hold off reads the terms for it."""
+    entry = "finance#0:default_label"
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={"ns": (entry,)})
+
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    ch = _FakeCH([])
+    cited = "00000000-0000-0000-0000-00000000000c"
+    hits = _record_hit("lease", cited, "a", "bob", "-"), _record_hit("k", "", "", "bob", "-")
+    await fetch_raw_evidence(
+        search_input=_search(),
+        hits=[_row_hit("home", "alice"), *hits],
+        max_chars_per_memory=60,
+        max_chars_total=5000,
+        held_out=False,
+        ch=ch,
+    )
+    sql, _params = ch.calls[0]
+    assert "false AS memory_held\n" in sql
     assert sql.count("argMax(reach_removed, version) AS reach_removed") == 3
     assert sql.count("NOT hasAny(reach_removed, {ls_u0:Array(String)})") == 3
-    assert params["ls_u0"] == [entry]
 
 
 async def test_a_turn_carries_each_key_the_prompt_shows_its_memory_under() -> None:

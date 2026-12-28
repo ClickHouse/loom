@@ -98,7 +98,7 @@ class _Reads:
             return None
 
         async def unmoved(
-            org: str, ns: str, key: str, current: Any, record: Any, before: Any
+            org: str, ns: str, key: str, current: Any, record: Any, before: Any, label: Any
         ) -> bool:
             self.moves.append(current.record_id)
             return False
@@ -601,6 +601,51 @@ async def test_a_row_a_failed_write_left_on_a_retired_version_loses_its_names(
     assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
     (w,) = writes
     assert w["payload"]["outcome"] == "v1" and w["entities"] == ["hash join memory", "acme"]
+
+
+async def test_a_stripped_current_version_takes_an_empty_row_never_a_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a settle that makes current a version a removal stripped renders a
+    statement over its empty texts ("Decided."), or keeps the row's text or the people
+    tags the stripped fields gave it."""
+    stripped = KindRecord(
+        KEY,
+        ME,
+        "v1",
+        json.dumps({"outcome": "", "category": "design:joins", "scenario": ""}),
+        _at(1),
+        "active",
+        _at(1),
+        None,
+        101,
+    )
+    _Reads(monkeypatch, [stripped], ordinal=2)
+    row = _row("Hash join memory. v1", ["acme"])
+    row.tags = ["decision", "repo:r1", "decision:owner:pk-ben"]
+    row.version = 5
+    writes = _row_writes(monkeypatch, row)
+    inserted: list[tuple[list[dict[str, Any]], list[Any]]] = []
+
+    async def insert(rows: list[dict[str, Any]], read: list[Any], **kw: Any) -> int:
+        inserted.append((rows, read))
+        return len(rows)
+
+    def revision(existing: Any, new: dict[str, Any], **kw: Any) -> dict[str, Any]:
+        return dict(new)
+
+    monkeypatch.setattr(decision_current, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(decision_current, "build_revision_row", revision)
+    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    assert writes == []
+    ((empty,), read) = inserted[0]
+    assert read == [row]
+    assert (empty["value"], empty["entities"], empty["tags"]) == ('""', [], ["decision", "repo:r1"])
+    # A row stating nothing already is left as it is.
+    row.value = ""
+    inserted.clear()
+    assert await decision_current.retire_versions("o", "ns", KEY, []) == "v1"
+    assert inserted == []
 
 
 async def test_a_history_version_the_blacklist_refuses_writes_nothing(

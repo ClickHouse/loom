@@ -338,8 +338,7 @@ class _Turn:
         namespace's rows and write that settles the build begins so: an erasure deletes
         the state rows once every start inside the fill limit is waited out."""
         await self.write(value, vi.FILL_STARTED_AT)
-        with own_write_reads():
-            now = await index_state.build_state(DOCUMENT_INDEX, self.org, self.namespace)
+        now = await index_state.fresh_build_state(DOCUMENT_INDEX, self.org, self.namespace)
         asked = now.asks_graph() if self.slot else now.method == vi.IVF
         return asked and now.reset == self.detail.get("reset") and not now.reset_pending
 

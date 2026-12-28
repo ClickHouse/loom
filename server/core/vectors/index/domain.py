@@ -1086,6 +1086,17 @@ def same_move(read: IndexState, now: IndexState) -> bool:
     )
 
 
+def same_row(read: IndexState, now: IndexState) -> bool:
+    """Whether `now`, the build unit's state read again, still has the `build` row `read`
+    held: the same value and detail, written at the same time. A set since, or a turn of
+    another process, wrote another row, which a writer that read `read` leaves."""
+    return (now.build, now.detail, now.build_written_at) == (
+        read.build,
+        read.detail,
+        read.build_written_at,
+    )
+
+
 def _ms(value: Any) -> int | None:
     return None if value is None else int(value)
 

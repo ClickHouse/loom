@@ -111,6 +111,7 @@ _DATA_TABLES = frozenset(
         "loom.decision_mining",
         "loom.decision_mining_spend",
         "loom.decision_proposals",
+        "loom.decision_rederivations",
         "loom.decision_reviews",
         "loom.decision_sources",
         "loom.decision_strata",

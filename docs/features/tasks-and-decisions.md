@@ -774,8 +774,8 @@ names `decision_trust` in `degraded`.
 
 `check_flags` lists the words of a meeting decision to check against its recording ([check flags](#check-flags)).
 
-`memory.get` and `memory.get_by_id` also answer `quote` and `source_gone` for a decision, and leave both out for a row
-that is no decision. Each decision `decision.precedents` and `run.get` serve, `memory.chain`'s `seed_decision`, and each
+`memory.get` and `memory.get_by_id` also answer `quote`, `source_gone` and `rederiving` for a decision, and leave them
+out for a row that is no decision. Each decision `decision.precedents` and `run.get` serve, `memory.chain`'s `seed_decision`, and each
 decision of a run `code.why` and `code.review_brief` list, answers `quote`, and names its live row's `memory_id`,
 `content_sha256` and `version`, which `memory.get_by_id` takes with no other read (empty and 0 when the row was not
 read).
@@ -809,6 +809,13 @@ read).
 - **`source_gone`**: true when the decision's document was removed while a person kept the decision (pinned,
   attested, edited or restored), which the `decision_cascade` worker records as a `kept` edge
   ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)).
+- **`rederiving`**: true while one of the decision's versions is stated again from its remaining sources, after a
+  privacy removal took the document its words came from, and every review action waits until that ends
+  (`decision.review` answers 409 `PRECONDITION_FAILED`, reason `rederiving`). When that version is the current one,
+  the decision holds no text and `quote` is a remaining source's; otherwise its text and quote are the current
+  version's. It ends within 24 hours of the removal: the version is stated again, or purged and the latest said
+  version left made current ([re-derivation](../architecture/decision-lineage.md#re-derivation)). Decision rows answer
+  it too, left out when false.
 
 A `search.query` memory hit of a mined decision carries the same facts without the quoted words, with the quoted
 document's title and the read of that document, and only for a caller who reads the document
@@ -853,6 +860,7 @@ never the decision's text.
 | `lineage`         | The documents that said it, by said time                                                                                                                                            |
 | `memory_versions` | The `rows` versions that hold its text, each as the row's `version_text`, so a caller joins the two lists                                                                           |
 | `source_gone`     | A person stood behind the version and its only source was removed                                                                                                                   |
+| `rederiving`      | Its remaining sources are stating it again after a privacy removal took its author's document: its `statement` is empty until that ends                                             |
 
 Each `lineage` entry names the document's `origin`, `source_title`, `speaker`, `said_at`, `link` (the chat message, the
 recording or the transcript), `offset_ms` (how far from the start of its recording file the quoted turn starts),
@@ -1668,8 +1676,9 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   **Repository** above, the extractor's own rows unreadable before any model call, or in a dry run without their
   lineage edge yet, no window read), 2 when a write, or a read it needed, was refused or failed (a dry run's reads
   count too, and so does a window or a support check the model could not answer readably while others were read), or
-  a candidate waits for the label of the decisions its placement or its link scopes' search found, else 0; a race or
-  an unwritten lineage edge does not change the exit code.
+  a candidate waits for the label of the decisions its placement or its link scopes' search found, or for the decision
+  it would be placed onto while that decision's remaining sources state it again after a privacy removal, else 0; a race
+  or an unwritten lineage edge does not change the exit code.
 
 The quotes ground the claims: the record keeps the decision in the model's words and cites the document's section,
 and the row's lineage edge keeps the quotes ([decision lineage](../architecture/decision-lineage.md)). An extracted
