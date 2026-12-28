@@ -1576,6 +1576,7 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
         "set_candidates": "terms = [*where, in_ranges, _OF_SOURCES]",
         "shadow_nearest": "shadow_ranges_sql(pairs, (), params, clusters=clusters)",
+        "shadow_candidates": "shadow_ranges_sql(pairs, clusters, params)",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         if site.function != "nearest_sql":

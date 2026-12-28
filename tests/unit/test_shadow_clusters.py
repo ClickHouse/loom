@@ -51,6 +51,7 @@ from server.erasure.app import saga_steps
 from server.knowledge.app import (
     search,
     shadow_copy,
+    shadow_routers,
     vector_index_build,
     vector_ivf_build,
     vector_ivf_maintenance,
@@ -199,7 +200,7 @@ class _Served:
         # The `generation` row's value read now, and the build row's detail.
         self.now = named
         self.built: dict[str, Any] = {}
-        app.reset_cache()
+        shadow_routers.reset_cache()
         patch = monkeypatch.setattr
         patch(app.index_state, "slot_values", self.slot_values)
         patch(app.index_state, "read_slots", self.read_slots)
@@ -214,7 +215,7 @@ class _Served:
         held = {
             methods.SHADOW_GENERATION_SLOT: {
                 "value": self.now,
-                "detail": {domain.SETS: [[1, 10, 11]], app.FRESH: [[1, 3]]},
+                "detail": {domain.SETS: [[1, 10, 11]], domain.FRESH: [[1, 3]]},
             },
             methods.SHADOW_BUILD_SLOT: {"value": vi.READY, "detail": self.built},
         }
@@ -269,17 +270,17 @@ async def test_a_search_clamps_by_the_fresh_tier_the_build_row_counted_last(
     """The hourly look counts each set's fresh tier again into the build row: a load takes
     that count while the build row is of the serving generation, else the serve's."""
     served = _Served(monkeypatch, method=vi.IVF, named=methods.generation_value(4, "ab"))
-    served.built = {"generation": 4, app.FRESH: [[1, 50]]}
+    served.built = {"generation": 4, domain.FRESH: [[1, 50]]}
 
     held = await app.serving(ORG, [SHADOW], model=MODEL)
 
     assert held[SHADOW].by_set[1].sizes[0] == 50
-    record = {app.FRESH: [[1, 3]]}
-    assert app.fresh_rows(record, served.built, 4) == {1: 50}
+    record = {domain.FRESH: [[1, 3]]}
+    assert domain.fresh_rows(record, served.built, 4) == {1: 50}
     # A build row of another generation, or one that counted none, such as a queued
     # rebuild's, leaves the serve's count.
-    assert app.fresh_rows(record, {"generation": 5, app.FRESH: [[1, 50]]}, 4) == {1: 3}
-    assert app.fresh_rows(record, {vi.LIMIT: VECTOR_ORG_BUILDS_SETTING}, 4) == {1: 3}
+    assert domain.fresh_rows(record, {"generation": 5, domain.FRESH: [[1, 50]]}, 4) == {1: 3}
+    assert domain.fresh_rows(record, {vi.LIMIT: VECTOR_ORG_BUILDS_SETTING}, 4) == {1: 3}
 
 
 @pytest.mark.parametrize("asks", ["brute_force", "filter", "routed"])
@@ -1446,8 +1447,8 @@ async def test_a_served_or_failed_check_drops_its_kept_reference(
     )
     world.generations = {6: _generation(10, 11, 12, 13)}
 
-    async def check_recall(*_: Any, **__: Any) -> app.Recall:
-        return app.Recall(2, 0.97 if verdict == vector_ivf_build.PASSED else 0.5, verdict)
+    async def check_recall(*_: Any, **__: Any) -> domain.Recall:
+        return domain.Recall(2, 0.97 if verdict == vector_ivf_build.PASSED else 0.5, verdict)
 
     monkeypatch.setattr(app, "check_recall", check_recall)
 
@@ -1458,7 +1459,7 @@ async def test_a_served_or_failed_check_drops_its_kept_reference(
     if value == vi.READY:
         # The serve's count of each set's fresh tier goes on the build row as well.
         named = world.written(methods.SHADOW_GENERATION_SLOT)[-1][1]
-        assert detail[app.FRESH] == named[app.FRESH] == [[1, 0], [3, 0]]
+        assert detail[domain.FRESH] == named[domain.FRESH] == [[1, 0], [3, 0]]
 
 
 async def test_a_failed_build_begins_again_a_day_after_its_last_write(
@@ -1578,7 +1579,7 @@ async def test_the_hourly_look_begins_again_once_a_set_grows_into_clusters(
                 vi.READY, age_ms=vi.AUDIT_SECONDS * 1000, generation=7, sets=[[1, 10, 11]]
             ),
             methods.SHADOW_GENERATION_SLOT: _named(
-                7, sets=[[1, 10, 11]], **{app.FRESH: [[1, checked]]}
+                7, sets=[[1, 10, 11]], **{domain.FRESH: [[1, checked]]}
             ),
         },
     )
@@ -1602,7 +1603,7 @@ async def test_the_hourly_look_begins_again_once_a_set_grows_into_clusters(
                     "model": MODEL,
                     "generation": 7,
                     "sets": [[1, 10, 11]],
-                    app.FRESH: [[1, sizes[1][0]]],
+                    domain.FRESH: [[1, sizes[1][0]]],
                 },
             )
         ]

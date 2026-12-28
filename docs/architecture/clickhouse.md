@@ -2984,7 +2984,8 @@ under one class, whose writes read the band from the cached state's values, whic
 no detail, so each memory copy keeps a `band` row whose value is the band. A namespace
 below the scan threshold never trains and keeps its shared bucket. A write reads the
 band from its org's cached state (`copy_writes.ivf_bands`) and files its fresh-tier rows
-under it, and so does the build's fill. The rewrite and the moves of the fresh tier take
+under it, and so does the build's fill; a derived shadow has no `band` row, so its rows
+are filed in the shared bucket, band 0. The rewrite and the moves of the fresh tier take
 every row of the namespace into the band, and read a row of another band as a row of no
 cluster: one filed before the band, by a writer whose cached state is older, or by a
 build that writes `band` 0, is inserted again in the band, and its former row is deleted
@@ -3002,7 +3003,11 @@ again. A band no row names is taken again once its partitions hold no active par
 **Only `ivf` namespaces have copy rows.** The document copy holds the rows of every
 namespace, a derived shadow's by label set; a memory copy holds those of the namespaces
 where a memory scope's method, its own row or with none the namespace-wide one, is
-`ivf` (`domain.asks_clusters`), and the chunk copy those whose chunk method is `ivf`.
+`ivf` (`domain.asks_clusters`), and `memory_ivf` also the derived shadow's of each
+namespace whose `method/memory/derived` row says `ivf`, each row in its memory's label
+set (`set_id`), which its own build clusters within each set
+([the shadow's memory clusters](vector-index-methods.md#the-shadows-memory-clusters)),
+every other row in set 0; the chunk copy holds those whose chunk method is `ivf`.
 A write sends the copy rows of a batch first, before its index rows and the batch, at
 the same sites (`vector_index.write_index_rows`, `chunk_vector_index.write_index_rows`),
 whatever the memory budget, always into the fresh tier, so no write files a row under a
@@ -3064,14 +3069,21 @@ passes from a cursor the build row keeps
   namespaces' builds and every clustered read of them. After `SEARCH_HOLD_SECONDS` and a
   second wait for the fills, it deletes every copy row and memory centroid of those
   namespaces, then writes the second reset, which begins each build again from the rows
-  the erasure left. The namespace step waits out the fills and deletes the namespace's
+  the erasure left. A derived shadow is erased with its target: the resets and the
+  waits are the target's, which holds the shadow's build, the copy rows of both go, and
+  so does the target's `build/memory/derived` row before the second reset, whose recall
+  reference and cursor are keys of the shadow's memories.
+  The namespace step waits out the fills and deletes the namespace's
   copy rows and memory centroids before `memory_chunk_vectors.drop` and
   `memory_vectors.drop`.
 - A redaction, a decision purge and a label erasure write the memory index's or the
   chunk index's `purge` row after their delete, as for the graphs, and for an `ivf`
   namespace with every index turned off too, since its copies keep taking rows at a
-  budget of `0`: its build answers the row once the budget returns. The `ivf` build that
-  reads one newer than its start empties its `generation` row, deletes its centroids,
+  budget of `0`: its build answers the row once the budget returns. A derived shadow's
+  is its target's `purge/memory/derived` row, or `purge_due/memory/derived` for a
+  windowed request, while the target's derived method is `ivf`. The `ivf` build that
+  reads one newer than its start, a windowed one once its window closed, empties its
+  `generation` row, deletes its centroids,
   since a mean may hold a removed vector, and begins again; its fill deletes the dead
   rows before it trains, and reads scan the base table until it is `ready` again. It
   clusters the whole copy again rather than re-centring the clusters the purge touched,
@@ -3081,7 +3093,9 @@ passes from a cursor the build row keeps
   replaced, and empties its `band` row. It walks in order the namespaces that hold the
   copy's rows or a band of it inside the pass's budget, so a band whose rows went
   another way is freed too, and a sweep the budget cut goes on at the next pass from the
-  namespace it stopped at.
+  namespace it stopped at. A derived shadow's copy is its build's to retire while its
+  target holds a `build/memory/derived` row, and swept so, with the target's centroids
+  of the scope `derived`, once none is left.
 - A provider rebuild publishes both copies empty (`derive_copy`), empties the memory
   `generation` rows and resets every `ivf` namespace, whose builds fill the copies again
   from the new vectors.

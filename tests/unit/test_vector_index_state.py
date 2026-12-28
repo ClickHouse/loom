@@ -86,7 +86,8 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
     },
     # the index build, which alone says what an index is and writes the check of a move
     # to a scan or to clusters (`build.rewrite`), the `ivf` builds of the documents' and
-    # memory's copies, the switch of a method, which queues its build before the method
+    # memory's copies and of a memory derived shadow's under its target
+    # (`IndexSpec.shadow_unit`), the switch of a method, which queues its build before the method
     # row, and the build's discovery, which queues the graph of a namespace past the
     # graph minimum; core's state module sends the document index's to
     # Postgres under its authority
@@ -97,6 +98,7 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
             "server/core/vectors/index/state.py",
             "server/knowledge/app/vector_index_discovery.py",
             "server/knowledge/app/vector_ivf_build.py",
+            "server/memory/app/shadow_clusters.py",
             "server/memory/app/vector_ivf_build.py",
         }
     },

@@ -15,7 +15,12 @@ fresh tier (`cid` 0, where every writer puts a shadow's rows), the ids a trainin
 empty and the set's clusters nearest the query, clamped as a namespace's are
 (`ivf.probe_ids`); the sets it does not hold are read in no range. The recall check
 reads a sampled vector of a set the same way, beside an exact scan of set 0 and that set,
-the rows the label predicate gives a reader of that set.
+the rows the label predicate gives a reader of that set (`reader_of`).
+
+The documents build (`server/knowledge/app/shadow_clusters.py`) and the memory build
+(`server/memory/app/shadow_clusters.py`) share what follows: the plan, the routing, the
+record of a training (`Trained`) and of a recall check (`Recall`), and each set's fresh
+tier as their rows hold it (`fresh_rows`).
 
 Pure: no I/O.
 """
@@ -24,7 +29,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 import numpy as np
 
@@ -33,6 +38,9 @@ from server.core.vectors.index import ivf
 # The key of a `generation` or `build` row's detail that holds each clustered set's run
 # of cluster ids, as [set id, first id, last id] triples in set order.
 SETS: Final = "sets"
+# The key of a `generation` and a `build` row's detail that holds each clustered set's
+# fresh tier, as [set id, rows] pairs, which a read clamps its probes by (`fresh_rows`).
+FRESH: Final = "fresh_rows"
 
 
 @dataclass(frozen=True)
@@ -105,6 +113,32 @@ def detail_of(runs: Iterable[SetRun]) -> list[list[int]]:
 
 
 @dataclass(frozen=True)
+class Trained:
+    """A generation of every clustered set's centroids, not yet written: the ids of its
+    runs in order, a row of `matrix` each, and each cluster's rows estimated from its
+    set's sample."""
+
+    runs: list[SetRun]
+    ids: np.ndarray
+    matrix: np.ndarray
+    rows: list[int]
+    sample_rows: int
+
+
+@dataclass(frozen=True)
+class Recall:
+    """What a recall check settled on: the probes it reads with, the recall@10 it
+    measured last (None before the first), its verdict (`passed`, `failed`, or `spent`
+    when the budget ran out first) and, for a check that raises it, the codes multiplier
+    it reads with (0 for one that reads at the setting's)."""
+
+    probes: int
+    recall: float | None
+    verdict: str
+    multiplier: int = 0
+
+
+@dataclass(frozen=True)
 class ShadowClusters:
     """One serving generation of a shadow's clusters, as a read routes by it: each
     clustered label set's centroids, and the probes the build's check settled on (0 for
@@ -123,11 +157,13 @@ def by_set(
     runs: Sequence[SetRun],
     *,
     fresh: Mapping[int, int] | None = None,
+    codes_multiplier: int = 0,
 ) -> dict[int, ivf.Centroids]:
     """Each run's centroids out of one generation (`ids` ascending, a row of `matrix`
-    each), with the rows each cluster held when it was trained (`rows`) and the set's
-    fresh tier (`fresh`, rows by set id): the centroids a read and an assignment of that
-    set route by. A run the generation holds no id of is left out."""
+    each), with the rows each cluster held when it was trained (`rows`), the set's fresh
+    tier (`fresh`, rows by set id) and the codes multiplier the build's check settled on
+    (0 for the setting's): the centroids a read and an assignment of that set route by.
+    A run the generation holds no id of is left out."""
     ids = np.asarray(ids, dtype=np.uint32)
     out: dict[int, ivf.Centroids] = {}
     for run in runs:
@@ -143,6 +179,7 @@ def by_set(
             sizes={**sizes, 0: int((fresh or {}).get(run.set_id, 0))},
             band=0,
             empty=ivf.empty_ids(held_ids, held),
+            codes_multiplier=codes_multiplier,
         )
     return out
 
@@ -171,6 +208,28 @@ def ranges(
         cids, _cut = ivf.probe_ids(vector, cents, max(probes, held.probes), scan_rows)
         probed += [(shadow, int(set_id), int(c)) for c in cids]
     return whole, probed
+
+
+def reader_of(shadow: str, set_id: int) -> list[tuple[str, int]]:
+    """The key ranges the label predicate gives a reader of `set_id` alone: set 0 and
+    the set."""
+    return [(shadow, 0), (shadow, set_id)]
+
+
+def fresh_rows(
+    record: Mapping[str, Any], built: Mapping[str, Any], generation: int
+) -> dict[int, int]:
+    """Each clustered set's fresh tier in the serving `generation`, by set id: as the
+    build row's detail (`built`) counted it last, at the serve or the hourly look, while
+    that row is of the generation; else as the `generation` row's `record` holds it
+    from the serve, such as while a rebuild waits `queued`."""
+    of_build = int(built.get("generation") or 0) == generation and FRESH in built
+    return {int(s): int(n) for s, n in (built if of_build else record).get(FRESH) or ()}
+
+
+def fresh_detail(fresh: Mapping[int, int]) -> list[list[int]]:
+    """Each set's fresh tier as a row's detail holds it under `FRESH`."""
+    return sorted([s, n] for s, n in fresh.items())
 
 
 def sample_shares(runs: Sequence[SetRun], sizes: Mapping[int, int], total: int) -> dict[int, int]:
