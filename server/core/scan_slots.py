@@ -181,9 +181,10 @@ class _Account:
         self.pending: asyncio.Task[None] | None = None
         self.linger: asyncio.TimerHandle | None = None
         self.permits = asyncio.Semaphore(permits) if permits > 0 else None
-        # The search's own context: its claims and renewals wait for Postgres as the
-        # search does, also when a deferred task of it (`background.outside_request`)
-        # sends one.
+        # The context its claims and renewals run in: while the search runs they wait for
+        # Postgres as the search does, also when a deferred task of it sends one
+        # (`background.outside_request`); `counting` lets them wait as background work
+        # does once the search has answered.
         self.context = contextvars.copy_context()
 
     async def _held(self) -> None:
@@ -287,9 +288,9 @@ class Statement:
 
 
 # The request's account: every task the request starts sees the same object, a deferred
-# one included (`background.outside_request`). A load other requests join that starts
-# through `ch.shared_context` or `ch.shared_work` runs without it: one request's refusal
-# is never theirs.
+# one included (`background.outside_request`). A load other requests join starts without
+# it (`ch.shared_context`, `ch.shared_work`, `background.detached_task`, or a context with
+# it cleared, as the mentor's profile read does): one request's refusal is never theirs.
 ACCOUNT: contextvars.ContextVar[_Account | None] = contextvars.ContextVar(
     "loom_scan_account", default=None
 )
@@ -313,6 +314,7 @@ def counting(org: str) -> Iterator[None]:
         yield
         return
     listing_token = _listing.set(False)
+    account: _Account | None = None
     account_token = None
     if ACCOUNT.get() is None:
         account = _Account(
@@ -326,6 +328,10 @@ def counting(org: str) -> Iterator[None]:
     finally:
         if account_token is not None:
             ACCOUNT.reset(account_token)
+        if account is not None:
+            # The search has answered: a claim a child of it sends from now on fails
+            # nobody's response, so it waits as background work does.
+            account.context = pg.leave_request(account.context)
         _listing.reset(listing_token)
 
 

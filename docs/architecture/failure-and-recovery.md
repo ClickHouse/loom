@@ -1321,17 +1321,19 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   sections (memories, procedures, knowledge, conversations) counts, its side legs', nested
   passes' and spawned tasks' included. A task that reads after its search answered counts
   too. An insert counts on none, the reads it sends for itself (its column types, a quorum
-  retry's replica count) included. A load other requests join that starts through
-  `shared_context()`, `shared_work()` or `detached_task` (a fill of a process-wide cache or
-  snapshot, a namespace's map of user corrections, the mentor's profile read) counts on
+  retry's replica count) included. A load other requests join (a fill of a process-wide
+  cache or snapshot, a namespace's map of user corrections, the mentor's profile read)
+  starts without the account, through `shared_context()`, `shared_work()`, `detached_task`
+  or, for the mentor's read, a context with `scan_slots.ACCOUNT` cleared, and counts on
   none, so one request's refusal is never every caller's answer; a single-flight load
   started with no context of its own (`SingleFlight.run`, `start`) copies its starter's and
   counts on the claim of the search that started it. A `loom_search`, a `memory.stack` and a
   `context.pack` each count on one claim, a pack's stack on the pack's; a `code.ask`
   enrichment counts on the asking org, and a search a worker runs outside a request counts
   too. A request keeps one claim, which its first statement sends and its concurrent
-  statements await. The claim and each renewal wait for Postgres as the search that opened
-  the claim does, whichever of its tasks sends them. Once its last statement ends the claim
+  statements await. While the search that opened the claim runs, the claim and each renewal
+  wait for Postgres as the search does, whichever of its tasks sends them; one sent after
+  the search answered waits as background work does. Once its last statement ends the claim
   lingers `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within it
   sends no claim, and then the release is sent. A model or embed call longer than the linger
   holds no slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's lowest

@@ -695,12 +695,13 @@ async def test_a_child_that_reads_after_its_search_counts_once_and_lets_go(
     assert all(held_until == float("-inf") for _, _, held_until in table.rows.values())
 
 
-async def test_a_claim_a_deferred_task_sends_waits_for_postgres_as_its_search_does(
+async def test_a_deferred_tasks_claim_waits_as_its_search_does_until_the_search_answered(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The search answers a request, so its claim and renewal wait for a Postgres connection
-    # at the request's bound, also when a deferred task, which waits as background work
-    # does, sends them.
+    # The search answers a request, so while it runs its claim and renewal wait for a
+    # Postgres connection at the request's bound, also when a deferred task, which waits as
+    # background work does, sends them. Once it has answered, a child's renewal or claim
+    # waits as the child does: nobody retries it.
     monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
     monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
     table.seed("acme", 2, 0)
@@ -708,17 +709,20 @@ async def test_a_claim_a_deferred_task_sends_waits_for_postgres_as_its_search_do
     sent = pg.fetchrow
     waits: list[tuple[str, float]] = []
     child_waits: list[float] = []
+    lingering, released = asyncio.Event(), asyncio.Event()
 
     async def _fetchrow(sql: str, *args: Any) -> Any:
         kind = "claim" if sql == scan_slots.CLAIM_SQL else "renew"
         waits.append((kind, pg.acquire_wait_s()))
         return await sent(sql, *args)
 
-    async def _child(sql: str) -> None:
+    async def _child(sql: str, go: asyncio.Event | None = None) -> None:
+        if go is not None:
+            await go.wait()
         child_waits.append(pg.acquire_wait_s())
         await client.query_all(sql)
 
-    async def _search() -> None:
+    async def _search() -> tuple[Any, list[asyncio.Task[None]]]:
         pg.answer_request()
         with scan_slots.counting("acme"):
             account = scan_slots.ACCOUNT.get()
@@ -726,12 +730,29 @@ async def test_a_claim_a_deferred_task_sends_waits_for_postgres_as_its_search_do
             await background.create_deferred_task(_child("SELECT 'first'"))
             account.confirmed_at -= scan_slots.RENEW_AFTER_S
             await background.create_deferred_task(_child("SELECT 'renewed'"))
+            late = [
+                background.create_deferred_task(_child("SELECT 'in linger'", lingering)),
+                background.create_deferred_task(_child("SELECT 'after release'", released)),
+            ]
+        return account, late
 
     monkeypatch.setattr(pg, "fetchrow", _fetchrow)
-    await asyncio.create_task(_search(), context=contextvars.copy_context())
-    assert child_waits == [5.0, 5.0]
+    account, (in_linger, after_release) = await asyncio.create_task(
+        _search(), context=contextvars.copy_context()
+    )
     assert waits == [("claim", 0.25), ("renew", 0.25)]
-    assert table.sent == ["claim", "renew"]
+    # A child that reads while the claim lingers renews it, one that reads after the
+    # release claims again; both wait as background work does.
+    account.confirmed_at -= scan_slots.RENEW_AFTER_S
+    lingering.set()
+    await in_linger
+    await asyncio.sleep(0.06)
+    await _released()
+    released.set()
+    await after_release
+    assert child_waits == [5.0] * 4
+    assert waits == [("claim", 0.25), ("renew", 0.25), ("renew", 5.0), ("claim", 5.0)]
+    assert table.sent == ["claim", "renew", "renew", "release", "claim"]
 
 
 async def test_an_insert_counts_on_no_slot_nor_do_its_own_reads(table: _Table) -> None:

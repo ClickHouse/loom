@@ -2493,11 +2493,11 @@ class CHClient:
             return
         # A write counts on no search's scan slots, and neither do the reads it sends for
         # itself: its column types, carried versions, a quorum retry's replica count.
-        account = scan_slots.ACCOUNT.set(None)
+        account_token = scan_slots.ACCOUNT.set(None)
         try:
             await self._insert(table, rows, settings, frozenset(required_columns))
         finally:
-            scan_slots.ACCOUNT.reset(account)
+            scan_slots.ACCOUNT.reset(account_token)
 
     async def _insert(
         self,
