@@ -1040,10 +1040,14 @@ async def test_an_assistant_worklist_page_of_whole_kinds_is_continued_from_its_p
     following = first["cut"]["next"]["arguments"]
     assert following["reply_offset"] == served
 
+    # What this build serves the same call with no position: every kind in one reply.
+    shaped = (await _sent_on_the_assistants_call(answer, monkeypatch))["structuredContent"]
+    assert "cut" not in shaped and len(shaped["kinds"]) == len(KINDS)
+
     resume = {k: v for k, v in following.items() if k in RESUME_ARGS}
     rest = (await _sent_on_the_assistants_call(answer, monkeypatch, **resume))["structuredContent"]
     assert rest["set_changed"] is True and "cut" not in rest
-    assert rest["kinds"] == [_set_fields(k) for k in answer["kinds"][served:]]
+    assert rest["kinds"] == shaped["kinds"][served:]
 
 
 def test_an_assistant_worklist_answer_keeps_the_counts_a_kind_sets() -> None:
