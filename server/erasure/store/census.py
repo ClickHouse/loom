@@ -550,6 +550,8 @@ _CENSUS: tuple[Substrate, ...] = (
         "entity_communities.delete",
         "graph_links.delete",
     ),
+    # No session step owns the precedents: an ask that read a raw turn or shows source
+    # passages stores none, and a session erasure deletes no memory row.
     Substrate(
         "loom.memory_ask_precedents",
         USER_PRECEDENT_KEYS,
