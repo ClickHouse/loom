@@ -45,6 +45,8 @@ pytestmark = pytest.mark.asyncio
 # The content hash of the requested version.
 SHA = "c" * 64
 NEXT = "The list price rises six percent next quarter."
+# The history of the requested row's key under the identity its versions are kept under.
+HISTORY = {"namespace": ENG, "agent": AGENT, "user_id": "x", "memory_key": "kept-plan"}
 
 
 async def test_a_holder_who_loses_a_place_stops_reading_while_the_request_stays_open(
@@ -92,7 +94,8 @@ async def test_a_new_version_withdraws_the_request_and_a_pin_of_the_same_value_d
     assert (await d.state(memory_id))["state"] == "withdrawn"
     assert not (await d.read("ld", memory_id))["found"]
     assert await d.requests_view() == []
-    history = await d.call("ld", "memory.history", {"namespace": ENG, "memory_key": "kept-plan"})
+    history = await d.call("ld", "memory.history", HISTORY)
+    assert history.status_code == 200, history.text
     assert TEXT not in history.text
 
 
@@ -128,7 +131,7 @@ async def test_a_revision_drawing_on_another_item_withdraws_the_request(
     assert (await d.state(memory_id, None))["state"] == "withdrawn"
     assert not (await d.read("ld", memory_id))["found"]
     assert await d.requests_view() == []
-    history = await d.call("ld", "memory.history", {"namespace": ENG, "memory_key": "kept-plan"})
+    history = await d.call("ld", "memory.history", HISTORY)
     assert history.status_code == 200, history.text
     assert TEXT not in history.text and NEXT not in history.text
 
