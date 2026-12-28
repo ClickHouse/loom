@@ -224,8 +224,8 @@ from bench.documents_scale_remedy import probe_recalls
 from bench.scale_load import (
     BASE_TS,
     EMBED_MODEL,
-    LoopResult,
     QUERY_LOG_WINDOW,
+    LoopResult,
     _pct,
     _save,
     bar_verdict,
@@ -243,8 +243,8 @@ from server.cli._model_files import read_model
 from server.cli.restore_drill import DrillReport
 from server.code.app.search.state import _POOL as CODE_POOL
 from server.core import capacity_class
-from server.core.bm25 import MIN_TERM_LEN, words_sql
 from server.core.backup_groups import CapacityClass
+from server.core.bm25 import MIN_TERM_LEN, words_sql
 from server.core.ch_errors import error_code
 from server.core.event_source import ALL_EVENTS
 from server.core.leg_work import SearchLeg
@@ -5067,17 +5067,17 @@ def run_legs(run: ClassRun, legs: Sequence[str], admitted: bool) -> Verdict:
 
 def roll_up(
     legs: Mapping[str, Mapping[str, Row]],
-    cls: capacity_class.Admitted,
+    cls: CapacityClass,
     admitted: bool,
     unrestored: Iterable[str] = (),
 ) -> dict[str, Any]:
     """The admission summary: every row's verdict by `leg.row`, the rows that do not count
     (`applies: false`), the legs of the class (`class_legs`) that did not run, the
     settings a sweep left moved (`unrestored`), and whether the run admits its class:
-    every leg of the class ran on an admitting corpus, every row that counts passed, and no setting was left moved, which fails the
-    run whatever its rows say (`run_verdict`). A row withheld for any other reason, a
-    build that lacks what it measures among them, counts: the class is not admitted on
-    a measurement not made."""
+    every leg of the class ran on an admitting corpus, every row that counts passed, and
+    no setting was left moved, which fails the run whatever its rows say (`run_verdict`).
+    A row withheld for any other reason, a build that lacks what it measures among them,
+    counts: the class is not admitted on a measurement not made."""
     rows = {f"{leg}.{name}": r for leg, named in legs.items() for name, r in named.items()}
     counted = [r["verdict"] for r in rows.values() if r.get("applies", True)]
     not_run = [leg for leg in class_legs(cls) if leg not in legs]

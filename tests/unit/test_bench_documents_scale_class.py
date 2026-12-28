@@ -30,10 +30,10 @@ from bench import documents_scale_corpus as cf
 from bench import documents_scale_load as dsl
 from bench._gate import Verdict
 from bench.scale_load import LoopResult, bounded_samples
-from server.core.bm25 import MIN_TERM_LEN, words_sql
 from server.cli.restore_drill import DrillReport, DrillTimings, IndexRebuild
 from server.core import capacity_class
 from server.core.backup_groups import GROUPS, RECOVERY_TIME, CapacityClass
+from server.core.bm25 import MIN_TERM_LEN, words_sql
 from server.core.vectors.index.classes import (
     VECTOR_CLASSES,
     VECTOR_COLUMNS,

@@ -2153,8 +2153,8 @@ out of its legs, its verdict and its block. The warm vector targets read the doc
 graph's cell at the `ef` and rescore multiplier the `graph` leg chose for every class,
 and the metadata-filtered p95 the slowest filter on either method of the chosen filter
 cell. A target no leg measured reads `measured: null` and is not met, and sixteen
-targets are read from no leg yet (`SOURCES` in `bench/documents_scale_class.py` reads
-them as unmeasured): `knowledge_p95_ms`,
+targets are read from no leg yet (`SOURCES` in `bench/documents_scale_class.py`
+reads them as unmeasured): `knowledge_p95_ms`,
 `knowledge_p99_ms`, `unfiltered_p95_ms`, `permission_filtered_p95_ms`, `link_depth1_ms`,
 `link_3hop_ms`, `sync_docs_per_hour`, `backfill_days`, `vector_cold_p95_ms`,
 `lexical_p95_ms`, `lexical_cpu_s`, `literal_p95_ms`, `memory_search_p95_ms`,
