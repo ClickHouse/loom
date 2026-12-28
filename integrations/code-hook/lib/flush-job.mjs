@@ -35,6 +35,15 @@
 //       (`derivation_required` naming label_person_writes) is final in every
 //       job: its cursor is moved past it (no rollback; appends advance) and it
 //       is never resent. With `derivation` both are noted for the session.
+//   { held: true }
+//       nothing of its own. After any job the flusher resends the writes
+//       held for an unreadable record that are due (resendHeld): a post the
+//       server holds so (heldFor, lib/held-writes.mjs), a memory window's
+//       included, is kept whole, as the last request carried it, with the
+//       job's derivation, and its cursor is not rolled back, so the window is
+//       never read again from the transcript. A post of an op its session
+//       holds an earlier write of is held behind it, unsent, and its cursor
+//       stays too.
 //
 // hooks/loom-record.mjs hands a whole hook payload to a detached copy of
 // itself the same way (spawnDetached). That file is not a flusher job: the
@@ -52,6 +61,8 @@ import { fileURLToPath } from "node:url";
 
 import { automaticPerItemSetting } from "./automatic-reads.mjs";
 import { releaseLease } from "./cursor-lease.mjs";
+import { claimHeld, dueHeld, heldFor, heldMayGo, heldWaitMs, refusedForNow, settleHeld } from "./held-writes.mjs";
+import { hookClient } from "./hook-client.mjs";
 import { loomConfig, redactSecrets } from "./loom-client.mjs";
 import { sendCited } from "./run-citation.mjs";
 import {
@@ -122,9 +133,10 @@ export function spawnDetached(argv, text, { kind = "flush", env = process.env, s
 }
 
 /** Hand `job` to the flusher, whose requests are bounded by `timeoutMs`
- *  (spawnDetached's result). */
+ *  (spawnDetached's result). The flusher is told the hook's client, which its
+ *  arguments do not name. */
 export function dispatchFlush(job, { timeoutMs = 15000, spawnImpl = spawn, tmp } = {}) {
-  const env = { ...process.env, LOOM_HOOK_TIMEOUT_MS: String(timeoutMs) };
+  const env = { ...process.env, LOOM_HOOK_TIMEOUT_MS: String(timeoutMs), LOOM_CLIENT: hookClient() };
   return spawnDetached([FLUSHER], JSON.stringify(job), { env, spawnImpl, tmp });
 }
 
@@ -198,9 +210,10 @@ export async function appendCited(appends, post, derivation, startBy = Infinity)
 /** Failure codes of a request that never reached the server: a connect that
  *  failed (refused, or a host or network unreachable or down), a failed name
  *  lookup, a send the off-record gate or the session rule held, no token, a
- *  post that threw before sending (an invalid endpoint), or a server URL or
- *  header Node refused before opening a connection (a base URL with no scheme,
- *  a header value with a newline or none). */
+ *  post that threw before sending (an invalid endpoint), a resend's post left
+ *  unsent because it could not end before the flusher's exit, or a server URL
+ *  or header Node refused before opening a connection (a base URL with no
+ *  scheme, a header value with a newline or none). */
 export const UNREACHED_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
@@ -213,6 +226,7 @@ export const UNREACHED_CODES = new Set([
   "SESSION_PROTECTED",
   "NO_TOKEN",
   "CLIENT_ERROR",
+  "TOO_LATE",
   "ERR_INVALID_URL",
   "ERR_INVALID_PROTOCOL",
   "ERR_INVALID_CHAR",
@@ -299,6 +313,12 @@ export function reasonOf(res) {
 
 /** The answer of a post that threw before it was sent. */
 const CLIENT_ERROR = { status: 0, body: null, code: "CLIENT_ERROR" };
+/** The answer of a resend's post left unsent because it could not end before the
+ *  flusher's exit (resendHeld's `startBy`). */
+const TOO_LATE = { status: 0, body: null, code: "TOO_LATE" };
+/** The answer of a post held behind an earlier write of its op, unsent: kept to go
+ *  in its turn, so its outcome is unknown and its cursor stays. */
+const HELD_BEHIND = { status: 0, body: null, code: "HELD_BEHIND" };
 
 const isPathId = (v) => typeof v?.path === "string" && typeof v.id === "string";
 
@@ -309,6 +329,14 @@ const isPathId = (v) => typeof v?.path === "string" && typeof v.id === "string";
  *   cursor.write(path, n)
  *   release(path, id)       — removes the job's cursor lease
  *   noteRecording(appends, replies) — what the replies said about recording
+ *   hold(op, body, {headers, derivation, res}) — keeps a post, with the job's
+ *                             derivation, that the server held for an
+ *                             unreadable record, with the answer `res` that
+ *                             held it, or that is held behind an earlier
+ *                             write, unsent (`res` null; holdWrite); true when
+ *                             kept
+ *   waiting(op, session)    — whether the session holds an earlier write of op
+ *                             (heldAhead)
  *   appendsStartBy          — epoch ms after which no append starts
  *   resendBy                — epoch ms by which a resend's wait must end (resendRefused)
  * Returns { postsOk, appendsOk, outcomes, results }: each post's Outcome and answer.
@@ -320,6 +348,8 @@ export async function runFlushJob(
     cursor,
     release = releaseLease,
     noteRecording = () => {},
+    hold = () => false,
+    waiting = () => false,
     appendsStartBy = Infinity,
     resendBy = 0,
     now = Date.now,
@@ -333,13 +363,25 @@ export async function runFlushJob(
   // still in the queue, whose facts it may restate or update.
   if (posts.length && (await savePending(job, post))) posts[0].body.defer = true;
   const { sid, noRun } = citingOf(job.derivation);
+  // Sent ahead of the session's earlier held write of its op, a post would land
+  // first: it is held behind it, unsent, and goes in its turn (resendHeld). One
+  // that cannot be kept goes now.
+  const holding = (p, res = null) => ({ headers: p.headers ?? null, derivation: job.derivation ?? null, res });
+  const behind = posts.map((p) => waiting(p.op, sid) && Boolean(hold(p.op, p.body, holding(p))));
   const send = (p) => sendCited((op, body) => post(op, body, p.headers), p.op, p.body, sid, noRun);
   // A job with no cursor has nothing to put back, so a refused post would be lost: one
   // refused for now goes again once the server's wait is over.
   const deliver = job.cursorPath ? send : (p) => resendRefused(send, p, { resendBy, now, sleep });
-  const sent = await Promise.allSettled(posts.map(deliver));
+  const sent = await Promise.allSettled(
+    posts.map((p, i) => (behind[i] ? { res: HELD_BEHIND, refused: false } : deliver(p))),
+  );
   const results = sent.map((r) => (r.status === "fulfilled" ? r.value.res : CLIENT_ERROR));
   const outcomes = results.map(outcomeOf);
+  // A post held for an unreadable record goes again as it was sent (resendHeld).
+  const held = sent.map(
+    (r, i) =>
+      behind[i] || (heldFor(results[i]) && Boolean(hold(posts[i].op, r.value.sent, holding(posts[i], results[i])))),
+  );
   const postsOk = outcomes.length > 0 && outcomes.every((o) => o === "ok");
   // A deferred window's queue id, for its save's report and for a later save
   // that must not overtake it.
@@ -350,9 +392,10 @@ export async function runFlushJob(
   // A sender that moved its cursor ahead optimistically names rollbackTo: a
   // post the server refused or never got puts it back, unless a later job has
   // moved it on since. An unknown outcome keeps it, since the post may have
-  // been kept, and so does a refusal for want of a run, which a resend repeats.
+  // been kept, and so does a refusal for want of a run, which a resend repeats,
+  // and a post kept to go again as it was sent.
   const dropped = sent.some((r) => r.status === "fulfilled" && r.value.refused);
-  const rollback = !dropped && outcomes.some((o) => o === "refused" || o === "unreached");
+  const rollback = !dropped && outcomes.some((o, i) => !held[i] && (o === "refused" || o === "unreached"));
   if (!appends.length && job.cursorPath && Number.isInteger(job.rollbackTo) && rollback) {
     if (cursor.read(job.cursorPath).trim() === String(job.advanceTo)) cursor.write(job.cursorPath, job.rollbackTo);
   }
@@ -372,6 +415,85 @@ export async function runFlushJob(
     }
   }
   return { postsOk, appendsOk, outcomes, results };
+}
+
+/** At most this many held writes go again in one flusher run. */
+export const RESEND_MAX = 8;
+
+/**
+ * Send the held writes due for `serverUrl` and `token` again, each with the body
+ * and headers it was held with, through `post(op, body, headers)` (a WireResult),
+ * at most RESEND_MAX of them, and no post started after `startBy` (epoch ms). One
+ * session's writes of one op go one at a time, oldest first, and stop at the
+ * first that stays held or is not due by `now`, so none lands before an earlier
+ * one or before its own wait; the queues go side by side (dueHeld). Each is
+ * claimed first (claimHeld), so two flushers never send one twice, and goes
+ * through the derivation of the job that held it (sendCited), as its first
+ * send did: a cited run the server has no record of, a `labels: []` the bot
+ * rules refuse and a `proposed` capture its reads attribute each go once more
+ * as that send's fallback sends them. A fallback is one more post and also
+ * starts only by `startBy`: past it, it is not sent (TOO_LATE), and the write,
+ * which the refusal before it left unstored, is kept as the fallback would have
+ * carried it. Any other write kept is kept as the last request carried it. By
+ * the answer:
+ *   ok                 dropped: it landed
+ *   held again, or refused for now (refusedForNow: 429, `retryable: true`)
+ *                      kept, its wait doubled, and never shorter than the
+ *                      answer's `retry_after_s` (heldWaitMs)
+ *   unreached          kept, its wait as it was (the gate or the network held
+ *                      it, or `startBy` passed before its post)
+ *   refused, unknown   dropped: a refusal a resend repeats, or a write that may
+ *                      have been kept, which is never sent twice
+ * One held more than seven days ago, or whose session now reads off the record or
+ * flagged by the session rule, is dropped unsent (heldMayGo). Resolves to the
+ * count of each: {sent, held, dropped}.
+ */
+export async function resendHeld(
+  post,
+  { serverUrl, token, now = Date.now(), env = process.env, mayGo = heldMayGo, startBy = Infinity } = {},
+) {
+  const counts = { sent: 0, held: 0, dropped: 0 };
+  let left = RESEND_MAX;
+  const sendOne = async ({ op, body, headers, derivation }) => {
+    const { sid, noRun } = citingOf(derivation);
+    const bounded = (o, b) => (Date.now() < startBy ? post(o, b, headers ?? undefined) : TOO_LATE);
+    try {
+      return await sendCited(bounded, op, body, sid, noRun);
+    } catch {
+      return { res: CLIENT_ERROR, sent: body };
+    }
+  };
+  await Promise.all(
+    dueHeld({ serverUrl, token, now, env }).map(async (queue) => {
+      for (const { file, entry } of queue) {
+        // A later write of the queue can wait longer than its head: it waits for a later run.
+        if (left <= 0 || Date.now() >= startBy || entry.next_ms > now) return;
+        const claim = claimHeld(file);
+        // Another flusher took it, and sends the rest of its queue after it.
+        if (!claim) return;
+        if (!mayGo(entry, { now, env })) {
+          counts.dropped += 1;
+          settleHeld(file, claim, null);
+          continue;
+        }
+        left -= 1;
+        const { res, sent } = await sendOne(entry);
+        const outcome = outcomeOf(res);
+        const later = heldFor(res) || (outcome === "refused" && refusedForNow(res));
+        if (!later && outcome !== "unreached") {
+          counts[outcome === "ok" ? "sent" : "dropped"] += 1;
+          settleHeld(file, claim, null);
+          continue;
+        }
+        // Kept as the last request carried it, and the rest of its queue waits behind it.
+        counts.held += 1;
+        const attempts = later ? entry.attempts + 1 : entry.attempts;
+        settleHeld(file, claim, { ...entry, body: sent, attempts, next_ms: Date.now() + heldWaitMs(attempts, res) });
+        return;
+      }
+    }),
+  );
+  return counts;
 }
 
 /** A save's JobReport: its id and the identity of the window body `body`

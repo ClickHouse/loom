@@ -67064,7 +67064,7 @@
                "nargs": "?",
                "type": null,
                "required": false,
-               "help": "exact: a full-precision scan. codes_first: a scan of compressed codes, rescored. hnsw: a graph index; approximate, loaded in memory. ivf: clustered codes. brute_force: the class's scan. default: clear the override, so the scope follows the class default. Left out, the method stays as it is",
+               "help": "exact: a full-precision scan. codes_first: a scan of compressed codes, rescored. hnsw: a graph index; approximate, loaded in memory. ivf: clustered codes. brute_force: the scope's scan. default: clear the override, so the scope follows its default, the class default or, for derived, the shadow's scan. Left out, the method stays as it is",
                "metavar": null
               },
               {
@@ -67120,7 +67120,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "The scope: '' for the whole namespace (default), private or shared for memory, agent:<agent> for one agent's conversations, mirror for the namespace's mirrored sources, which take no method",
+               "help": "The scope: '' for the whole namespace (default), private or shared for memory, agent:<agent> for one agent's conversations, derived for the namespace's derived shadow (exact or codes_first for documents and conversations; memory's follows the memory scan), mirror for the namespace's mirrored sources, which take no method",
                "metavar": null
               },
               {

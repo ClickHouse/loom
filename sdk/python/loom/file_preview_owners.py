@@ -120,7 +120,7 @@ def _match(
             not direct and (len(label) < 2 or ordered[0] in label)
         ):
             return None
-        # Only methods with a branch enter the local syntax index.
+        # A partial preview match needs a method with a branch.
         if complete and not any(
             isinstance(node, ast.If)
             for statement in body or ()

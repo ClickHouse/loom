@@ -37,7 +37,10 @@
 // `record_sessions` on, the hook also turns recording on in an own namespace
 // whose switch nobody ever set (`recordOnce`). The pack also returns the team
 // vocabulary's manifest, which the hook keeps in the session's files for the
-// prompt and file hooks (lib/vocabulary.mjs).
+// prompt and file hooks (lib/vocabulary.mjs), and counts the person's rows kept
+// in their own scope, which one line says after the other notices, or after the
+// primer where the host shows none, never inside it (`keptLine`); not after a
+// compaction, whose conversation has had the line.
 // Before any of it the hook saves the token
 // it was given for the MCP header helper (lib/plugin-options.mjs) and, with no
 // credential at all, signs the machine up (lib/first-session.mjs).
@@ -131,6 +134,7 @@ import {
   headerMay,
   indexStatusBody,
   instructionsRouteCode,
+  keptLine,
   localFirstBlock,
   renderPrimer,
   matchNoteLine,
@@ -146,6 +150,7 @@ import {
   scopedEndedAnswered,
   scopedEndedSince,
   sessionStartOutput,
+  startOutputWithKept,
   staleMirrorLine,
   startPackBody,
   unfitBundleLine,
@@ -625,7 +630,9 @@ async function main() {
     tokenBudget,
   });
   const notice = [ownsMcpEntry() ? holdout : "", attention.notice].filter(Boolean).join("\n");
-  process.stdout.write(sessionStartOutput(primer, notice));
+  // The person's kept rows, counted by the pack: after the other notices, never in the primer.
+  const kept = keptLine(result?.kept, { serverUrl });
+  process.stdout.write(startOutputWithKept(primer, notice, kept, { systemMessage: ownsMcpEntry() }));
   const likely = result ? await likelyUsedLib() : null;
   if (likely) {
     // The primer's cut can leave out a row that the pack holds.
@@ -778,10 +785,13 @@ function settledWithin(promise, ms) {
 /** The session-start pack, as postBoundedResult answers it. A new or cleared
  *  conversation in a checkout on another branch than the project's bookmark
  *  names is not that note's session: the pack is asked again without it, and
- *  the first answer stands when the second fails. Such a conversation has had
- *  no prompt, so where the prompt recall follows (`recallFollows`) the pack
- *  runs no search and lists the pinned and newest memories; a continued one
- *  keeps the search, since under `first` its recall may be spent. */
+ *  the first answer stands when the second fails. The second asks for no kept
+ *  count, which no bookmark changes, and carries the first's; nor does a
+ *  compaction's pack, whose conversation has had its line. Such a
+ *  conversation has had no prompt, so where the prompt recall follows
+ *  (`recallFollows`) the pack runs no search and lists the pinned and newest
+ *  memories; a continued one keeps the search, since under `first` its recall
+ *  may be spent. */
 async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot }) {
   // The sync waits at most SYNC_WAIT_MS: a slow one is retried next session.
   await settledWithin(synced, SYNC_WAIT_MS);
@@ -802,7 +812,15 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const ask = (bookmark) =>
     postBoundedResult(
       "context.pack",
-      startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead, endedSince, attentionSlot }),
+      startPackBody(scope, payload, {
+        tokenBudget,
+        runId,
+        bookmark,
+        recallAhead,
+        endedSince,
+        attentionSlot,
+        keptCount: bookmark && payload.source !== "compact",
+      }),
       {
         token,
         serverUrl,
@@ -818,7 +836,8 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const here = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
   if (!here || here === noted) return first;
   const second = await ask(false);
-  return okBody(second) ? second : first;
+  const body = okBody(second);
+  return body ? { ...second, body: { ...body, kept: okBody(first).kept } } : first;
 }
 
 /** The Record conversations switch for this scope and whether the token

@@ -33,12 +33,16 @@ from server.code.app import pr_decisions_state
 from server.code.app.index import erasing
 from server.code.app.index.pass_budget import PassBudget, cut_key, rotate_to
 from server.code.app.index.repo_registry import refresh_db_repos
+from server.code.app.pr_decision_queue import queued_row
+from server.code.app.pr_keep_out import WORKER_ACTOR, KeepOut
 from server.code.app.repo_scope import trunk_namespace_of
+from server.code.app.run_links import repo_id_of_entry
 from server.code.domain.event_coverage import display_repo
-from server.code.domain.index.repos import configured_repos
+from server.code.domain.index.repos import configured_repos, token_refusal
 from server.code.domain.pr_decisions import READ_BACK_FORGES, PrDecisionsState, WaitReason
 from server.code.store.index import pr_decision_reads
 from server.code.store.index.pr_decision_reads import BLANK, ReadRow
+from server.code.workers.pr_history import remotes_pr
 from server.core import leases, org_registry
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads
@@ -128,6 +132,7 @@ async def _run(result: PassResult) -> None:
         c
         for c in configured_repos()
         if c.pr_source in READ_BACK_FORGES
+        and not token_refusal(c)
         and c.namespace == trunk_namespace_of(c.org, c.namespace)
         and org_registry.takes_work(c.org, refused)
     ]
@@ -216,7 +221,7 @@ async def _trunk(
                 await _wait(ch, row, gap, now, result)
                 continue
             reads += 1
-            await _read_one(cfg, row, lease, result)
+            await _read_one(cfg, row, switch.read_back_since, lease, result)
 
 
 async def _newest_per_pr(
@@ -232,7 +237,7 @@ async def _newest_per_pr(
     with own_write_reads():  # a mark this worker wrote a moment ago
         held = await pr_decision_reads.heads(ch, org, ns, [r.pr_number for r in due])
     newest = {n: max(hs, key=lambda h: (h.queued_at, h.requeue)) for n, hs in held.items()}
-    tried = {n for n, hs in held.items() if pr_decision_reads.tried(hs)}
+    tried = {n for n, hs in held.items() if pr_decision_reads.tried(hs, newest[n].repo_id)}
     out = []
     for row in due:
         top = newest.get(row.pr_number)
@@ -272,8 +277,11 @@ async def _over_cap(org: str, ns: str) -> bool:
     return await namespace_over_cap(org, ns, operation=OPERATION, fail_open=False)
 
 
-async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> None:
-    """Read one PR and mark it read. A read that failed or raised, its writes included,
+async def _read_one(
+    cfg: Any, row: ReadRow, since: datetime | None, lease: Any, result: PassResult
+) -> None:
+    """Read one PR and mark it read, or skip it `replaced` when its repository's PR states
+    another text (`_as_stated`). A read that failed or raised, its writes included,
     stays queued with an attempt counted and waits its backoff, or past RETRY_DAYS is
     skipped `retries_over`; one the lease or the pass stopped stays queued with nothing
     counted. A held org's calls (`customer.HOLDS`) and a lost lease are raised to the
@@ -285,6 +293,9 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> N
     raised = ""
     try:
         try:
+            stated = await _as_stated(cfg, row, since, result)
+            if stated is None:
+                return
             with (
                 customer.for_org(cfg.org, namespace=cfg.namespace),
                 pipeline_actor(PR_DECISIONS_ACTOR),
@@ -292,7 +303,7 @@ async def _read_one(cfg: Any, row: ReadRow, lease: Any, result: PassResult) -> N
                 report = await extract_pr(
                     cfg.org,
                     cfg.namespace,
-                    _pr_text(cfg, row),
+                    _pr_text(cfg, stated),
                     dry_run=False,
                     may_write=lambda: lease.held and not pass_context.stop_requested(),
                     writes=writes,
@@ -397,6 +408,30 @@ def _standing_refusals(report: ExtractReport) -> list[str]:
     return [d.reason for d in report.dropped if d.refused and d.permanent] + [
         r for r in report.refused if _retire_stands(r)
     ]
+
+
+async def _as_stated(
+    cfg: Any, row: ReadRow, since: datetime | None, result: PassResult
+) -> ReadRow | None:
+    """What is read for the queued row. Where the entry has another name than its remote,
+    the row may have been queued from the repository of that name, so the remote's PR of
+    that number is read instead, its files and block claims with it; None, and the row
+    skipped `replaced`, where that PR states another text or is none the sync would queue
+    (`remotes_pr`, and merged from `since` on, when read-back was turned on). A read of
+    the remote that fails raises, so the row stays queued."""
+    # A remote change invalidates the old repository's files, run links and tags.
+    # Its replacement is queued by the new repository's sync.
+    repo_id = repo_id_of_entry(cfg)
+    if repo_id == row.repo_id:
+        if cfg.remote_repo == cfg.repo:
+            return row
+        pr = await remotes_pr(cfg, row.pr_number, KeepOut(cfg, WORKER_ACTOR))
+        stated = queued_row(cfg, repo_id, pr) if pr else None
+        if stated and stated.body_sha256 == row.body_sha256 and since and stated.merged_at >= since:
+            return stated
+    await pr_decision_reads.mark(get_client(), row, state="skipped", reason="replaced", **BLANK)
+    result.prs_skipped_replaced += 1
+    return None
 
 
 def _pr_text(cfg: Any, row: ReadRow) -> PrText:

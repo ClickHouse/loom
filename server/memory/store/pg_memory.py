@@ -5044,6 +5044,29 @@ async def kept_head_count(org: str, shadow: str) -> int:
     )
 
 
+async def set_head_counts(
+    org: str, pairs: Sequence[tuple[str, int]], label: LabelScope, *, cap: int
+) -> dict[str, int]:
+    """`reads.set_row_counts` on the authority, given its (shadow, label set id) `pairs`:
+    the served heads of each shadow under one of its sets there, less those the removal
+    entries of `label` leave out, at most `cap` in all, in one statement. A head's label set
+    id is the unsigned ClickHouse id, kept as a number in its jsonb."""
+    names, ids = zip(*pairs, strict=True)
+    shadows = sorted(set(names))
+    args: list[Any] = [org, shadows, list(names), list(ids), cap]
+    removals = label_scope.pg_shadow_removals_and(label, shadows, label_scope.binder(args))
+    rows = await pg.fetch_rows(
+        "SELECT namespace, count(*) AS n FROM (SELECT namespace FROM loom.memory_current "
+        "WHERE org = $1 AND namespace = ANY($2::text[]) "
+        "AND (namespace, (row->>'label_set_id')::numeric) "
+        "IN (SELECT * FROM unnest($3::text[], $4::numeric[])) "
+        "AND row->>'tombstoned_at' IS NULL AND coalesce(row->>'status', 'active') IN "
+        f"({', '.join(map(repr, SERVED_STATUSES))}){removals} LIMIT $5) AS live GROUP BY namespace",
+        *args,
+    )
+    return {str(r["namespace"]): int(r["n"]) for r in rows}
+
+
 async def held_in(
     org: str,
     namespace: str,

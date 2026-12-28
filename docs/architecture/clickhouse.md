@@ -1816,9 +1816,10 @@ those whose graph does not fit (`over_budget`). The cached state reads those lis
 status or a search of a namespace that follows the default costs no count: one the
 lists name reads phase `queued`, reason `backfill_pending` or `over_budget`, and every
 other one with no graph asked for reads `below_minimum`, reason `below_min_size`, which
-a search names in `vector_index_skipped`. A code store or a derived shadow gets no such
-graph and reads `queued`, reason `default_not_built`, which no search names; an access
-mirror reads `codes_first`, its one method, `ready`.
+a search names in `vector_index_skipped`. A code store gets no such graph and reads
+`queued`, reason `default_not_built`, which no search names; an access mirror reads
+`codes_first`, its one method, `ready`, and a derived shadow its scope `derived`, a scan
+([derived shadows](vector-index-methods.md#derived-shadows)).
 
 The discovery waits until every live server runs `domain.DEFAULT_GRAPH_MIGRATION`
 (`461_vector_default_graph_gate.sql`, which has no statement) and for the org's upgrade
@@ -2643,9 +2644,12 @@ many chunk rows.
 The copy is ranked codes first where its own column carries the codec, with the same
 BFloat16 values the chunks held. A derived shadow has no copy. A scan, those of the
 namespaces whose rows it reads only to count them as withheld from the caller's audience
-included, ranks the copy rows and, beside them, the chunks of the readable shadows,
-merged by distance; a tie group and the near-duplicate check read a readable shadow's
-chunks beside the copy the same way. The scan that answers a failed or short read of an
+included, ranks the copy rows and, beside them, the chunks of the readable shadows, each
+at the precision of its own method
+([derived shadows](vector-index-methods.md#derived-shadows)), merged by distance. A tie
+group and the near-duplicate check also read a readable shadow's chunks beside the copy,
+but by the codec of the `chunks` column, codes first where it carries one, whatever the
+shadow's method (`lexical.nearest`). The scan that answers a failed or short read of an
 index, the clusters or a whole copy ranks the copy rows too. A failed statement of a
 read of the copy fails that read, as a failed statement on `chunks` does
 ([failure and recovery](failure-and-recovery.md#known-limits)). An access mirror's
@@ -2654,10 +2658,9 @@ copy or the index read them from the copy rows of the chunk rows they pick
 (`vector_copy.keyed_copy_sql`), joined at the chunk's own width; the index's fill takes
 no chunk an erasure stamped, a stamp the copy rows do not carry. The clear pass's count
 reads only the arrays' sizes (`notEmpty(embedding)`, which ClickHouse reads from their
-offsets).
-`tests/unit/test_chunk_vector_reads.py` lists each statement that names the column, one
-composed of fragments included, and each distance from it that a keyed read of the chunk
-rows (`source_candidates.chunks_at`) takes as a column: the rewrite leg's
+offsets). `tests/unit/test_chunk_vector_reads.py` lists each statement that names the
+column, one composed of fragments included, and each distance from it that a keyed read
+of the chunk rows (`source_candidates.chunks_at`) takes as a column: the rewrite leg's
 (`query_distance_column`) and the lexical leg's.
 
 ### Clusters of the coded copy

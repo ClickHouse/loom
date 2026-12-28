@@ -940,11 +940,11 @@ async def test_memory_takes_its_two_scopes_and_refuses_the_chunks_it_lists(
     world: World,
 ) -> None:
     """The namespace-wide memory scope is no scope a set takes, and the sentence names the
-    two it takes; `chunks`, which the status lists, follows them and is refused as a scope
+    scopes it takes; `chunks`, which the status lists, follows them and is refused as a scope
     no set writes, whatever the method."""
     refused = await _refused(world, ValidationError, "invalid_scope", vector_class="memory")
     assert refused.message == (
-        "'' is not a scope of the memory class, which takes private or shared."
+        "'' is not a scope of the memory class, which takes private, shared or derived."
     )
     for method in ("exact", vi.HNSW, vi.DEFAULT):
         refused = await _refused(
@@ -1845,9 +1845,9 @@ async def test_a_status_that_names_a_class_reads_no_other_class(
     the read of which classes the namespace holds."""
     asked: list[str] = []
 
-    async def classes_present(org: str, ns: str, **_: Any) -> frozenset[str]:
+    async def classes_present(org: str, ns: str, **_: Any) -> methods.Present:
         asked.append(ns)
-        return frozenset({"documents"})
+        return methods.Present(frozenset({"documents"}), frozenset())
 
     monkeypatch.setattr(methods, "classes_present", classes_present)
     answer = await _status(vector_class="memory")
@@ -2595,6 +2595,11 @@ _TEMPLATES = [
     rules.PART_BUDGET_REFUSAL,
     rules.PART_LIMIT_REFUSAL,
     rules.ORG_PARTS_REFUSAL,
+    rules.LABEL_PREDICATE,
+    rules.DERIVED_UNCLUSTERED,
+    rules.NO_DERIVED_SCOPE,
+    rules.MEMORY_SHADOW_FIXED,
+    rules.DERIVED_NO_FALLBACK,
     reference.BELOW_MIN_SIZE,
     reference.BUDGET_SHARE,
     reference.BUDGET_MOST,
@@ -2641,6 +2646,7 @@ def test_every_reason_a_scope_can_carry_has_its_sentence() -> None:
         vi.DELETES_UNAPPLIED,
         rules.REASON_DELETES_PENDING,
         rules.REASON_FOLLOWS_MEMORY,
+        rules.REASON_MEMORY_SCAN,
     }
     for reason in reasons:
         assert rules.detail(reason, serving="codes_first", limit="x"), reason
