@@ -13,7 +13,7 @@ import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -505,18 +505,24 @@ class Runner:
         name."""
         self.sender = self.d.start_mirror_sender()
         self.d.plan_env["LOOM_EMBEDDING_PROVIDER"] = "fake"
-        for name in self.d.servers:
-            await self.blocking(lambda n=name: self.d.restart_server(n, workers="off"))
+        await self._restart_all(dict.fromkeys(self.d.servers, "off"))
 
     async def restart_after_leakage(self) -> None:
         """The servers as they were, B and C with workers, for F4."""
         del self.d.plan_env["LOOM_EMBEDDING_PROVIDER"]
-        for name in self.d.servers:
-            workers = "off" if name == "A" else "auto"
-            await self.blocking(lambda n=name, w=workers: self.d.restart_server(n, workers=w))
+        await self._restart_all({n: "off" if n == "A" else "auto" for n in self.d.servers})
         if self.sender is not None:
             await self.blocking(self.sender.stop)
             self.sender = None
+
+    async def _restart_all(self, workers: Mapping[str, str]) -> None:
+        """Every server stopped, the changed embedder published, and each started again. A
+        server whose embedder is not the published one answers 503 CONFIG_DRIFT."""
+        for name in workers:
+            await self.blocking(self.d.stop_server, name)
+        await self.blocking(self.d.loom, "deployment", "publish", "--yes")
+        for name, mode in workers.items():
+            await self.blocking(lambda n=name, m=mode: self.d.start_server(n, workers=m))
 
     async def leakage(self) -> None:
         """tests/integration/test_cross_principal_leakage.py against server A, where

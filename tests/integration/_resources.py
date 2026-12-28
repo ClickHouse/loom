@@ -382,6 +382,22 @@ def _copy_to_heads(ch_client: Any, keys: set[tuple[str, str]]) -> None:
     in_postgres(lambda conn: conn.executemany(sql, heads))
 
 
+def place_org(base: str, org: str) -> None:
+    """A read of `org` with a token of its own, which a cell takes the org in for. An
+    operator's request never does, so a case whose first request is one places the org
+    before it. A server that is no cell answers the read alone."""
+    from server.auth.jwt import mint_token
+
+    token = mint_token(subject="placer", org=org, namespaces=["*"], roles=["viewer"])
+    r = httpx.post(
+        f"{base}/v1/memory.get",
+        json={"org": org, "namespace": "placed", "agent": "a", "memory_key": "none"},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=60.0,
+    )
+    assert r.status_code == 200, r.text[:400]
+
+
 def in_postgres[T](work: Callable[[Any], Awaitable[T]]) -> T:
     """`work(conn)` on a Postgres connection and a loop of its own, so a sync helper runs
     it from a sync or an async test alike and leaves the pool of the test's loop alone."""

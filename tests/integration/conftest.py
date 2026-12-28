@@ -91,6 +91,7 @@ from tests.integration._resources import (
     ch_target,
     ch_target_configured,
     minted_orgs,
+    place_org,
     purge,
     purge_pg,
     remove_worker_sources,
@@ -605,6 +606,7 @@ def governance_bypass_none(_purge_minted_orgs: None) -> Iterator[None]:
     from server.auth.jwt import mint_token
 
     org = unique_org("governance-check")
+    place_org(_server_used[0], org)
     token = mint_token(
         subject="test-suite", org=org, namespaces=["*"], roles=["platform_admin"], ttl_seconds=60
     )

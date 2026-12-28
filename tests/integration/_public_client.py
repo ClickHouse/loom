@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 import ssl
@@ -103,14 +104,19 @@ def document_host(home: Path) -> Iterator[DocumentHost]:
 @contextmanager
 def public_client_server(host: DocumentHost) -> Iterator[str]:
     """The base URL of a Loom server that fetches documents from `host` alone, as the
-    module docstring says."""
+    module docstring says. It also trusts what this process does: a cell's router can
+    serve a certificate of its own."""
+    trusted = host.certificate.with_name("trusted.pem")
+    inherited = os.environ.get("SSL_CERT_FILE")
+    texts = [p.read_text() for p in (host.certificate, *([Path(inherited)] if inherited else []))]
+    trusted.write_text("".join(texts))
     env = {
         "LOOM_AUTH_REQUIRED": "true",
         "LOOM_OAUTH_ENABLED": "true",
         "LOOM_AUTH_DELEGATION_ENABLED": "true",
         "LOOM_OUTBOUND_HOSTS_ALLOWLIST": "127.0.0.1",
         "LOOM_OAUTH_CLIENT_METADATA_PRIVATE_HOSTS": "127.0.0.1",
-        "SSL_CERT_FILE": str(host.certificate),
+        "SSL_CERT_FILE": str(trusted),
     }
     with loom_server("public-client", env) as base:
         yield base
