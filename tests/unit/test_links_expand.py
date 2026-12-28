@@ -1413,11 +1413,11 @@ async def test_an_edge_records_no_item_the_links_read_did_not_resolve(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch, read: str
 ) -> None:
     """`pub`'s `Q` is withheld from the reader, so the `references` link whose end names
-    it finds no item and is not served: the one edge is the `mentions` link's, which
-    both `P`s assert and whose end finds `team`'s `Q`, and no edge and no values read
-    names the withheld item. Fails when an edge records a place read from a link's row,
-    the namespace of its asserting item with its other end's address, and not the item
-    the links read resolved."""
+    it finds no item and is not served: the one edge is the `mentions` link's, which both
+    `P`s assert and whose end finds `team`'s `Q`, and no edge and no values read names
+    the withheld item. Fails when an edge records a place read from a link's row, the
+    namespace of its asserting item with its other end's address, and not the item the
+    links read resolved."""
     classed = _held_twice(world, monkeypatch)
     world.link(P, P, Q, ns="team", relation="mentions")
     world.link(P, P, Q, relation="mentions")
