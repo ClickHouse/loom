@@ -9,7 +9,7 @@ import functools
 import json
 import logging
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
 from types import SimpleNamespace
@@ -2185,8 +2185,12 @@ async def _bulk_phases(
     if not strict_append:  # an append states no graph fact
         _mark_stated_facts(input, state)
     try:
-        await _follow_ups_beside_chunks(
-            ch, input, state, plan, embedder, entity_embeddings, _intra_pairs, _bulk_clock
+        await _beside_chunks(
+            state,
+            ch,
+            _bulk_follow_ups(
+                ch, input, state, plan, embedder, entity_embeddings, _intra_pairs, _bulk_clock
+            ),
         )
     except Exception as e:
         _raise_unpublished(state, e)
@@ -2239,28 +2243,26 @@ def _answer_chunks(
             result._set_chunks = chunks
 
 
-async def _follow_ups_beside_chunks(
-    ch: Any,
-    input: MemoryBulkSetInput,
-    state: _BulkWriteState,
-    plan: BulkVerdictPlan,
-    embedder: Any,
-    entity_embeddings: dict[str, list[float]],
-    intra_pairs: list[tuple[str, str]],
-    clock: StageClock,
-) -> None:
-    """`_bulk_follow_ups`, with a long value's chunks written beside them, as memory.set
-    writes its own; a failed follow-up is raised once the chunks are in. The follow-ups run
-    in the request's task, not a task of their own: the caller reads a context variable
-    they set (`last_value_updates_linked`)."""
+async def _beside_chunks(state: _BulkWriteState, ch: Any, follow_ups: Awaitable[None]) -> None:
+    """`follow_ups`, with a long value's chunks written beside them, as memory.set writes
+    its own: a failed follow-up is raised once the chunks are in, and a cancelled one
+    cancels them. The follow-ups run in the request's task, not a task of their own: the
+    caller reads a context variable they set (`last_value_updates_linked`)."""
     long = _long_values(state)
-    chunk_writes = asyncio.create_task(_write_long_value_chunks(long, ch)) if long else None
+    if not long:
+        await follow_ups
+        return
+    chunk_writes = asyncio.create_task(_write_long_value_chunks(long, ch))
     try:
-        await _bulk_follow_ups(
-            ch, input, state, plan, embedder, entity_embeddings, intra_pairs, clock
-        )
+        await follow_ups
+    except asyncio.CancelledError:
+        # The request is gone (its client left, a shutdown): its chunk writes are cancelled
+        # with it, and waited for only until they stop.
+        chunk_writes.cancel()
+        await asyncio.gather(chunk_writes, return_exceptions=True)
+        raise
     finally:
-        if chunk_writes is not None:
+        if not chunk_writes.cancelled():
             _answer_chunks(state, long, await chunk_writes)
 
 

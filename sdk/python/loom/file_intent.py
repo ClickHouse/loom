@@ -264,11 +264,31 @@ class ClassRole(NamedTuple):
 
 
 _CLASS_JOIN = re.compile(r",? and (?=(?:where|how|which|what|the) )", re.I)
-_CLASS_ACTION = re.compile(
+_CLASS_SUBJECT = re.compile(
     r"(?i:(?:where|how) (?:does )?|(?:which|what|the) (?:part|method|function|code|branch) "
     r"(?:of|in|inside|within|on) (?:the )?(?:class )?)"
-    r"([A-Z][A-Za-z0-9_]*) (?:that |which )?([a-z][a-zA-Z -]*)"
+    r"([A-Z][A-Za-z0-9_]*) (?:that |which )?"
 )
+
+
+def class_subject(step: str, *, shared_command: bool = False) -> ClassRole | None:
+    """A class can be the sole subject even when its action cannot confirm a match."""
+    clause = _PAIR_OPEN.sub("", step, count=1)
+    if clause.lower().startswith("the ") and not (_COMMAND.match(step) or shared_command):
+        return None
+    if not (hit := _CLASS_SUBJECT.match(clause)):
+        return None
+    action = clause[hit.end() :]
+    if not action or _REQUEST.search(action):
+        return None
+    return ClassRole(hit[1], action)
+
+
+def class_role(step: str, *, shared_command: bool = False) -> ClassRole | None:
+    role = class_subject(step, shared_command=shared_command)
+    if not role or " and " in role.action.lower():
+        return None
+    return role if re.fullmatch("[a-z][a-zA-Z -]*", role.action) else None
 
 
 def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:
@@ -289,15 +309,6 @@ def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:
             return None
     if len(steps) != 2:
         return None
-    roles: list[ClassRole] = []
-    for step in steps:
-        clause = _PAIR_OPEN.sub("", step, count=1)
-        if clause.lower().startswith("the ") and not (
-            _COMMAND.match(step) or (roles and shared_command)
-        ):
-            return None
-        hit = _CLASS_ACTION.fullmatch(clause)
-        if not hit or _REQUEST.search(hit[2]) or " and " in hit[2].lower():
-            return None
-        roles.append(ClassRole(hit[1], hit[2]))
-    return (roles[0], roles[1]) if roles[0].name != roles[1].name else None
+    first = class_role(steps[0])
+    second = class_role(steps[1], shared_command=shared_command)
+    return (first, second) if first and second and first.name != second.name else None

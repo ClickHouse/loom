@@ -29,9 +29,12 @@ line is listed, and it is never sent. No row's text is printed.
 writes nothing, then prints the rows, the duplicates (repeats in the file, and items the
 memory already holds), the secret holds with their lines, and the rows that would be
 written, left as stored and refused, by reason; then, when there are any, the rows to be
-written whose text runs past the excerpt they are embedded by and would also be cut into
-chunks, and those of them past the chunk cap, whose tail no search finds. It writes no
-checkpoint.
+written that would also be cut into chunks (a row whose stored JSON, each non-ASCII
+character a six-character escape, runs past the excerpt it is embedded by), and those of
+them past the chunk cap, whose tail no search finds. It writes no checkpoint. A real
+import prints no chunk count, since a checkpoint keeps none: a row whose chunks failed to
+embed is counted written, and only the `chunked` count of memory.import's own answer
+leaves it out.
 
 The import sends the rows in file order, in batches of at most 200 rows and 240,000
 characters of text, each with an idempotency key drawn from the run, the file and the
@@ -167,16 +170,16 @@ ERRORS_SHOWN: Final = 20
 BATCH_TIMEOUT_S: Final = 120.0
 # The most characters of text one batch carries, the text of 200 rows the server's
 # 1,200-character excerpt holds whole: the server also embeds a chunk for about every 700
-# characters of a longer text before it answers, and this keeps those to a few hundred a
-# batch, within `BATCH_TIMEOUT_S`.
+# characters of a text whose stored JSON runs past it before it answers, and this keeps
+# those to a few hundred a batch, within `BATCH_TIMEOUT_S`.
 BATCH_CHARS: Final = 240_000
 OUTCOMES: Final = ("written", "held", "skipped", "refused")
 # The words of the progress lines and the summary for the rows written, left as stored
 # and refused; a dry run's say what it would do, since it writes nothing.
 _DID: Final = ("written", "left as stored", "refused")
 _WOULD: Final = ("would write", "would leave as stored", "would refuse")
-# The words of a dry run's count of the rows to be written past their excerpt, which are
-# also cut into chunks, and of those past the chunk cap, whose tail no search finds.
+# The words of a dry run's count of the rows to be written that are also cut into chunks,
+# and of those past the chunk cap, whose tail no search finds.
 _CHUNKED: Final = "would also chunk"
 _CLIPPED: Final = "past the chunk cap"
 # The answers that mean the memory already holds the row: the same fact or text under

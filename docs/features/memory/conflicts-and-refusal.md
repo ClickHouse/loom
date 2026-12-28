@@ -390,8 +390,12 @@ policy, a row is retired only behind a row whose source stands at least as high
 
 ### Pinned facts
 
-`memory.set` with `pinned: true` (or `memory.pin`, the same write) writes a fact and marks it
-pinned. A pin is a write-time rule, not a ranking hint:
+`memory.set` with `pinned: true`, or `memory.pin`, writes a fact and marks it pinned. The
+two are the same write but for one thing: a `memory.pin` of the value its key already
+serves keeps the row's source trace, class and resource id where the request names none,
+and a `memory.set` stores what its request says
+([actor and source class](history-and-provenance.md#who-wrote-it-actor-and-source-class)).
+A pin is a write-time rule, not a ranking hint:
 
 - A close write against a pinned peer of its own scope is refused with 409
   `PINNED_CONFLICT` (a `decision`, `definition`, `requirement`, `hypothesis`, `experiment`

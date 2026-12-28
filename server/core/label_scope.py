@@ -1279,9 +1279,11 @@ def withheld_scope(scope: LabelScope) -> LabelScope:
     removals, and none of a target's own rows, so `namespaces_sql` renders `(namespace =
     <shadow> AND label_set_id IN [...]) OR ...` with the removal term, or `(0)` for none.
     It binds the ids alone: the sets are those the loader read, at most
-    `SHADOW_IDS_BOUND_MAX` a shadow. A count reads it and serves none of its rows."""
+    `SHADOW_IDS_BOUND_MAX` a shadow. A count reads it and serves none of its rows. An
+    org-wide scope (`targets` None) withholds nothing: its withheld scope names no target,
+    so it reads no row rather than every namespace."""
     return LabelScope(
-        targets=scope.targets,
+        targets=scope.targets or (),
         unheld=scope.unheld,
         summary_unread=scope.summary_unread,
         shadows=scope.withhold,
