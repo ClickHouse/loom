@@ -62,7 +62,7 @@ def report(rows: Iterable[Row]) -> list[dict[str, object]]:
             raise ValueError(
                 "Each session needs a client, case, arm and prior_type distinct from all"
             )
-        pair = pairs[client, case, r.get("repeat", "")]
+        pair = pairs[client, case, (r.get("repeat") or "").strip()]
         if arm in pair:
             raise ValueError("Duplicate session. Give repeated pairs a distinct repeat column.")
         pair[arm] = r
