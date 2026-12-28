@@ -1736,6 +1736,7 @@ describe("the token form", () => {
     const command = within(dialog).getByText(/^\(read -rs LOOM_CLAUDE_SETUP_TOKEN .*claude mcp add/);
     expect(command).toHaveTextContent("toolset=recall");
     expect(command).not.toHaveTextContent("LOOM_TEAM_MCP_TOKEN");
+    expect(dialog.textContent).not.toContain("mcpServers");
     expect(dialog.textContent).not.toContain("plugin install");
     expect(await axeViolations(dialog)).toEqual([]);
   });

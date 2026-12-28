@@ -2261,7 +2261,17 @@ def test_doctor_checks_the_tools_with_the_registered_reader_only(
 
     def post(base, op, body, token, timeout):
         assert op == "namespace.list_mine" and token == reader
-        return 200, {"rows": [{"namespace": "support", "token_role": "viewer"}]}
+        return 200, {
+            "token_roles_read": True,
+            "rows": [
+                {
+                    "namespace": "support",
+                    "token_role": "viewer",
+                    "kind": "memory",
+                    "status": "active",
+                }
+            ],
+        }
 
     def run():
         if client == "codex":
@@ -2320,3 +2330,22 @@ def test_guided_code_limit_fix_preserves_the_registration() -> None:
     assert "loom install" not in fix
     assert "[mcp_servers.team.tools.loom_code_read]" in fix
     assert "loom_op" not in fix
+
+
+def test_guided_project_checks_current_membership_and_kind() -> None:
+    claims = {
+        "namespaces": ["team", "code-demo"],
+        "ns_roles": {"team": "writer", "code-demo": "viewer"},
+    }
+    team = {"namespace": "team", "kind": "memory", "status": "active", "token_role": "writer"}
+    code = {"namespace": "code-demo", "kind": "code", "status": "active", "token_role": "viewer"}
+
+    def problem(rows: list[dict[str, str]], read: bool = True) -> str:
+        failure = dc._grant_problem("entry", claims, {"rows": rows, "token_roles_read": read})
+        return failure[1] if failure else "PASS"
+
+    assert problem([code, team]) == "PASS"
+    assert problem([team, code], False) == "WARN"
+    assert problem([team]) == "FAIL"
+    assert problem([team, {**code, "kind": "tracker"}]) == "FAIL"
+    assert problem([{**team, "token_role": "viewer"}, code]) == "FAIL"

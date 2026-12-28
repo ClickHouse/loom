@@ -369,7 +369,7 @@ function SetupResult({
             <p className="break-all">
               {token.name} · {plan.tools.join(", ")}
             </p>
-            {config.command && <Snippet text={configPreviewText(config)} label="Copy manual configuration" />}
+            {scope.client === "codex" && <Snippet text={configPreviewText(config)} label="Copy manual configuration" />}
           </details>
           <div className="font-medium">2. Check the client in a fresh session</div>
           <p>

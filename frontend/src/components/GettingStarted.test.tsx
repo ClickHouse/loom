@@ -219,9 +219,7 @@ describe("GettingStarted on Memories", () => {
     seed([personal]);
     const first = render(<Recent />);
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
-    expect(
-      await within(panel).findByText(/Waiting for your agent's first memory/, undefined, WAIT),
-    ).toBeInTheDocument();
+    expect(await within(panel).findByText(/Ask your agent to look up a finding/, undefined, WAIT)).toBeInTheDocument();
     expect(within(panel).getByText("0 of 2 done")).toBeInTheDocument();
     first.unmount();
     tokens.list = [token({ last_used_at: "2026-09-18T09:05:00" })];
@@ -496,6 +494,8 @@ describe("GettingStarted on Memories", () => {
       ),
     ).toBeInTheDocument();
     expect(within(panel).queryByRole("button", { name: "Choose agent access" })).toBeNull();
+    await userEvent.click(await within(panel).findByRole("button", { name: "I verified a lookup" }, WAIT));
+    expect(await within(panel).findByText("Connected.", undefined, WAIT)).toBeInTheDocument();
     await userEvent.click(await within(panel).findByRole("button", { name: "Open Models & keys" }, WAIT));
     expect(useStore.getState().view).toBe("setup");
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("models");

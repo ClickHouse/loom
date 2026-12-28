@@ -145,3 +145,46 @@ async def test_agent_handoff(control_plane_url: str, mint_test_token: Any) -> No
         assert denied["isError"] and denied["structuredContent"]["code"] == "AUTH_INSUFFICIENT", (
             denied
         )
+
+
+async def test_correct_one_of_two_shared_findings(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    token = mint_test_token(org=unique_org("correction"), namespaces=["team"], roles=["writer"])
+    route = _GUIDED + "notes-save"
+    key = {"namespace": "team", "memory_key": "shared-case", "user_id": "-", "session_id": "-"}
+    async with httpx.AsyncClient(
+        base_url=control_plane_url, headers={"Authorization": "Bearer " + token}, timeout=20
+    ) as writer:
+        listing = await _rpc(writer, route, "tools/list")
+        tool = next(t for t in listing["tools"] if t["name"] == "loom_memory_update")
+        for agent in ("one", "two"):
+            saved = await _rpc(
+                writer,
+                route,
+                "tools/call",
+                name="loom_memory_set",
+                arguments={
+                    **key,
+                    "agent": agent,
+                    "value": agent,
+                    "labels": [],
+                    "if_match_sha256": "absent",
+                },
+            )
+            assert not saved["isError"], saved
+        update = {**key, "agent": "two", "value": "corrected"}
+        assert update.keys() <= tool["inputSchema"]["properties"].keys()
+        result = await _rpc(
+            writer, route, "tools/call", name="loom_memory_update", arguments=update
+        )
+        assert not result["isError"] and result["structuredContent"]["updated"], result
+        for agent, value in (("one", "one"), ("two", "corrected")):
+            read = await _rpc(
+                writer,
+                route,
+                "tools/call",
+                name="loom_memory_get",
+                arguments={**key, "agent": agent},
+            )
+            assert read["structuredContent"]["value"] == value

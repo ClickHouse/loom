@@ -304,12 +304,19 @@ export function GettingStarted({
           ) : authOff ? (
             <Suspense fallback={<Loading layout="inline" label="Loading the setup commands" />}>
               <AuthOffConnect />
+              <p className="mt-2 text-xs text-text-muted">
+                After setup, ask the agent to read a known key. This server cannot detect a read-only connection
+                automatically.
+              </p>
+              <Button type="secondary" htmlType="button" onClick={() => mark("connect")}>
+                I verified a lookup
+              </Button>
             </Suspense>
           ) : connect === "waiting" ? (
             <p className="text-xs text-text-muted mt-1">
               {following
                 ? "Waiting for the first call from your agent. This updates on its own."
-                : "Waiting for your agent's first memory. Start a session in your agent; this updates when it saves one."}
+                : "Ask your agent to look up a finding, then refresh this page."}
             </p>
           ) : null}
           {/* A form opened here stays until it is done with, connected or not: its dialog is

@@ -15,6 +15,7 @@ import logging
 import sys
 from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, get_args
 
@@ -792,11 +793,28 @@ def _curated_description(toolset: str, op_name: str) -> str | None:
     return tiered or _TOOL_DESCRIPTIONS.get(op_name)
 
 
+_guided_tools: ContextVar[frozenset[str] | None] = ContextVar("guided_tools", default=None)
+
+
+@contextmanager
+def guided_tool_names(selection: str) -> Iterator[None]:
+    """Use the same tools for suggested follow-up calls as for listing and dispatch."""
+    from server.operations.agent_connection import EXTRA, LOOKUP
+
+    token = _guided_tools.set(LOOKUP | EXTRA[selection])
+    try:
+        yield
+    finally:
+        _guided_tools.reset(token)
+
+
 def listed_tool_names(toolset: str | None, schema_profile: str | None = None) -> set[str]:
     """The tool names a `tools/list` on ``toolset`` shows. ``schema_profile`` is
     the URL's own value, as `listing_plane` reads it."""
     from server.settings import settings
 
+    if selected := _guided_tools.get():
+        return set(selected)
     resolved = resolve_toolset(toolset, settings.mcp_toolset)
     plugin = plugin_listing(resolved, schema_profile)
     return _listing(resolved, plane=listing_plane(resolved, schema_profile), plugin=plugin)[1]
@@ -1183,6 +1201,16 @@ def _identity_and_listing_fields(
         # descriptions say to pass them: a compact profile keeps one sentence of each
         # and drops the tool description's ARGS line.
         input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
+    if guided and op.name == "memory.update":
+        input_schema = _with_identity(
+            input_schema,
+            op,
+            {
+                "agent": "Narrow to this writer ('-' and '*' leave it open).",
+                "user_id": "Narrow to this user ('-' leaves it open).",
+                "session_id": "Narrow to this session ('-' leaves it open).",
+            },
+        )
     if guided and op.name == "memory.set":
         # A handoff names the shared row and declares its sources, including
         # an explicit empty list for a sample supplied from outside Loom.

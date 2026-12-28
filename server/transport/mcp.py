@@ -175,6 +175,7 @@ from server.transport.mcp_tools import (
     assistant_connection,
     code_only_listing,
     forget_reading_rule,
+    guided_tool_names,
     listed_tool_names,
     listing_plane,
     plugin_listing,
@@ -1264,6 +1265,9 @@ async def _route_with_recall(
             recall,
             caller_type=caller_type,
         )
+    if connection:
+        with guided_tool_names(connection):
+            return await charged(req)
     answer = await charged(req)
     params = req.get("params")
     if isinstance(params, dict) and params.get("name") == _LOOM_ACTIVATE_TOOL_NAME:

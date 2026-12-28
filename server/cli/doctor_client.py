@@ -741,6 +741,7 @@ def claude_code_checks(
                 base_url,
                 post_json,
                 now,
+                guided=_guided(entry),
                 absent_note=(
                     "no static bearer in the entry (OAuth or a headersHelper supplies it)"
                     if entry.get("headersHelper") or not entry.get("headers")
@@ -1092,6 +1093,7 @@ def codex_checks(
                         post_json,
                         now,
                         absent_note="",
+                        guided=_guided(entry),
                         fix=f"set {var} with a token from Settings → Tokens → Connect an agent"
                         if _guided(entry)
                         else f"re-export {var} with a fresh token "
@@ -1332,6 +1334,33 @@ def _check_listing(name: str, base: str, query: str, token: str, expected: froze
     )
 
 
+def _grant_problem(name: str, claims: dict[str, Any], body: dict[str, Any]) -> Check | None:
+    """A signed grant is a ceiling. Its owner can lose access before it expires."""
+    if body.get("token_roles_read") is not True or not isinstance(body.get("rows"), list):
+        return (name, WARN, "The server could not confirm current access. Retry the check.")
+    rows = {
+        r["namespace"]: r
+        for r in body["rows"]
+        if isinstance(r, dict) and isinstance(r.get("namespace"), str)
+    }
+    flat = claims.get("roles")
+    default = flat[0] if isinstance(flat, list) and len(flat) == 1 else None
+    for i, space in enumerate(_named_namespaces(claims)):
+        row = rows.get(space, {})
+        signed = _object(claims, "ns_roles").get(space, default)
+        if (
+            row.get("kind") != ("code" if i else "memory")
+            or not signed
+            or _hook_role(row, claims, True) != signed
+        ):
+            return (
+                name,
+                FAIL,
+                f"Access to {_claim_name(space)} differs from setup. Check the current grant.",
+            )
+    return None
+
+
 def registration_token_check(
     name: str,
     token: str,
@@ -1342,6 +1371,7 @@ def registration_token_check(
     *,
     absent_note: str,
     fix: str,
+    guided: bool = False,
 ) -> Check:
     """One line for the token a client's MCP registration carries: absent
     (a note, never a failure — OAuth and header helpers exist), not printable
@@ -1380,6 +1410,9 @@ def registration_token_check(
         return (name, WARN, "skipped: the server was not reachable")
     if status != 200:
         return (name, WARN, f"probe answered HTTP {status}: {_detail(body)}")
+    if guided:
+        if problem := _grant_problem(name, claims, body):
+            return problem
     return (name, PASS, f"the bearer in {source} is accepted ({subject})")
 
 
