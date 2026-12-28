@@ -1,9 +1,10 @@
 """A disclosure waits for every live replica to run the build that keeps a row's items on
-each write over it, in this process over HTTP (`disclosure_world`).
+each write over it, and the one that leaves a person's kept version beside the shared one,
+in this process over HTTP (`disclosure_world`).
 
-Before the fleet mark, the preview and the confirm answer 503 `OVERLOADED`, reason
+Before the fleet marks, the preview and the confirm answer 503 `OVERLOADED`, reason
 `rollout_incomplete`, with a retry in 30 seconds, and store, audit and journal nothing;
-once every replica runs it, the same confirm is stored.
+once every replica runs both, the same confirm is stored.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from typing import Any
 import pytest
 
 from server.core import instances
-from server.core.label_scope import PER_ITEM_WRITE_MIGRATION
+from server.core.label_scope import KEPT_SIDES_MIGRATION, PER_ITEM_WRITE_MIGRATION
 from tests.integration.disclosure_world import (  # noqa: F401 — fixture reuse
     Disclosing,
     detail,
@@ -53,7 +54,7 @@ async def test_a_disclosure_waits_for_the_fleet(
         assert refused.headers.get("Retry-After") == "30"
     assert not await d.writes.served("r", "gated-note")
     assert await d.audit_rows() == [] and await d.journal_rows() == []
-    _fleet(monkeypatch, below=PER_ITEM_WRITE_MIGRATION + 1)
+    _fleet(monkeypatch, below=KEPT_SIDES_MIGRATION + 1)
     done = await d.confirm(memory_id, preview)
     assert done.status_code == 200 and done.json()["updated"] is True, done.text
     assert await d.writes.served("r", "gated-note")
