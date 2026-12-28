@@ -668,6 +668,17 @@ def flush_logs(ch: Any, attempts: int = 10, log: str = "", cluster: str = "") ->
             time.sleep(5)
 
 
+# A system log's rows from the epoch second `{s:UInt32}` on, and up to `{u:UInt32}`. They
+# bound the log's sort key `(event_date, event_time)`, so a read skips the parts and
+# granules outside them; a read that needs the exact time adds `event_time_microseconds`.
+LOGGED_SINCE = (
+    "event_date >= toDate(toDateTime({s:UInt32})) AND event_time >= toDateTime({s:UInt32})"
+)
+LOGGED_UNTIL = (
+    "event_date <= toDate(toDateTime({u:UInt32})) AND event_time <= toDateTime({u:UInt32})"
+)
+
+
 def op_reads(
     ch: Any, op: str, since: float, until: float, calls: int, *, flushes: bool = False
 ) -> dict[str, Any]:
@@ -681,11 +692,14 @@ def op_reads(
         "FROM system.query_log WHERE type != 'QueryStart' "
         "AND (startsWith(log_comment, {op:String}) "
         "OR ({flushes:Bool} AND startsWith(log_comment, 'pg_lanes'))) "
+        f"AND {LOGGED_SINCE} AND {LOGGED_UNTIL} "
         "AND event_time_microseconds BETWEEN fromUnixTimestamp64Micro({a:Int64}) "
         "AND fromUnixTimestamp64Micro({b:Int64})",
         parameters={
             "op": op + " ",
             "flushes": flushes,
+            "s": int(since),
+            "u": math.ceil(until),
             "a": int(since * 1e6),
             "b": int(until * 1e6),
         },

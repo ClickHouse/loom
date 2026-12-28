@@ -33,7 +33,7 @@ def test_key_identified_types_hold_every_kind() -> None:
     assert KIND_TYPES | {DEFINITION, PROVEN_QUERY} == KEY_IDENTIFIED_TYPES
 
 
-def test_judged_alone_types_include_the_non_decision_kinds_definition_and_proven_query() -> None:
+def test_judged_alone_types_are_the_non_decision_kinds_definition_and_proven_query() -> None:
     assert JUDGED_ALONE_TYPES == rk.NON_DECISION_KINDS | {DEFINITION, PROVEN_QUERY}
     assert judged_alone(row("experiment")) and judged_alone(head("hypothesis"))
     assert not judged_alone(row("decision")) and not judged_alone({"memory_type": None})

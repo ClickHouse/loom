@@ -80,16 +80,12 @@ _CLOCK_SLACK_S = 300.0  # not a setting: far above the skew of synchronized cloc
 
 def default_read_slack_s() -> float:
     """How long before a shipment's read the row version it records sits, so the next delta
-    sends the paths written this long before the read again. A row's version is taken by the
-    process that builds it, and the ingest pass, `loom code backfill` and `loom code
-    reconcile --heal` insert a round's rows when the round ends (`RoundReads`). The backfill
-    and the heal hold the entry's refresh lease, which the read takes, from the build to the
-    insert, and so does the pass in Postgres mode, where the slack covers clock skew alone.
-    Under ClickHouse alone the pass takes no refresh lease, nor does a backfill or a heal
-    whose lease store did not answer, and a read can fall between the two: two pass caps, as
-    the supervisor cancels a pass at `code_ingest_max_pass_seconds` and the round it cancels
-    still inserts its rows. Nothing caps a backfill or heal round, so for one of those the
-    slack covers only a round shorter than two caps."""
+    sends the paths written this long before the read again. In Postgres mode it is clock
+    skew (`_CLOCK_SLACK_S`): every writer of rounds holds the refresh lease the read takes.
+    Under ClickHouse alone it is two pass caps, which covers an embed page shorter than that
+    and a pass of an earlier build, which takes no lease and whose cancelled round still
+    inserts its rows. The embed writers hold no lease in either mode
+    (docs/features/code-index/shipping.md)."""
     if pg.enabled():
         return _CLOCK_SLACK_S
     return 2.0 * settings.code_ingest_max_pass_seconds
@@ -536,15 +532,19 @@ class _Read:
 async def _build(run: Run, serving: dict[str, Any], forced: bool) -> Pending | None:
     """The next shipment cut into the spool; None when the serving entry is at this
     instance's head and nothing is listed. Its rows are read under the entry's refresh
-    lease, which their writers hold while they write them (`refresh_lease_name`), and a
-    head that moved while they were read reads them once more."""
-    from server.code.app.index.entry_lock import entry_lease_ttl_s
-    from server.code.app.ingest import refresh_lease_name
+    lease (`refresh_lease_name`), which the run waits for as long as an ingest pass may hold
+    it; a head that moved while they were read reads them once more."""
+    from server.code.app.ingest import command_refresh_lease, refresh_lease_name
     from server.core import leases
 
-    name = refresh_lease_name(run.cfg.org, run.cfg.namespace)
+    org, ns = run.cfg.org, run.cfg.namespace
+    name = refresh_lease_name(org, ns)
+
+    def waiting(holder: str) -> None:
+        _emit("waiting", lease=name, holder=holder)
+
     try:
-        async with leases.cluster_lease(name, ttl_s=entry_lease_ttl_s()):
+        async with command_refresh_lease(org, ns, "loom code ship", waiting):
             for _ in range(2):
                 run.spool.clear()
                 read = await _read(run, serving, forced)
@@ -554,8 +554,9 @@ async def _build(run: Run, serving: dict[str, Any], forced: bool) -> Pending | N
                     break
             else:
                 raise Stop(RETRY, "this instance's head moved twice while the shipment was read")
-    except leases.LeaseBusy:
-        raise Stop(RETRY, f"the entry's refresh lease {name} is held") from None
+    except leases.LeaseBusy as e:
+        by = f" by {e.holder}" if e.holder else ""
+        raise Stop(RETRY, f"the entry's refresh lease {name} stayed held{by}") from None
     except leases.LeaseUnavailable as e:
         raise Stop(RETRY, f"the entry's refresh lease cannot be taken: {e}") from None
     except leases.LeaseLost:

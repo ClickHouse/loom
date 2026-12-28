@@ -601,12 +601,16 @@ _HISTORY_SQL = """
                maxIf(version,held AND active AND notEmpty(conflict_with)) AS kept_at,
                arrayMap(x -> toString(x), arrayIntersect(
                    argMaxIf(conflict_with, version, held AND active AND notEmpty(conflict_with)),
-                   {ids:Array(UUID)})) AS kept_ids
+                   {ids:Array(UUID)})) AS kept_ids,
+               groupArrayIf((version, arrayIntersect(conflict_with, {sessions:Array(UUID)})),
+                   held AND flagged AND notEmpty(conflict_with)) AS flags
         FROM (
             SELECT memory_id, version,
                    (toString(memory_id), toString(content_sha256))
                        IN {rows:Array(Tuple(String, String))} AS held,
                    status = 'superseded' AS superseded,
+                   status = 'conflicted' AND requires_review = 0
+                       AND memory_id IN {sessions:Array(UUID)} AS flagged,
                    status = 'active' AND requires_review = 0 AS active, conflict_with
             FROM loom.memory_versions
             PREWHERE org = {org:String} AND namespace = {ns:String}
@@ -705,7 +709,12 @@ def _run_start(run: list[tuple[int, bool, bool]], undo_versions: set[int]) -> in
 
 
 async def asserted_versions(
-    org: str, namespace: str, rows: list[tuple[str, str]], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    rows: list[tuple[str, str]],
+    *,
+    sessions: Sequence[str] = (),
+    ch: _CHClient | None = None,
 ) -> Asserted:
     """`asserted`: {memory_id: the first version of the current run of history rows
     holding `sha`} for each (memory_id, sha) in `rows`: when the row's current value was
@@ -722,6 +731,7 @@ async def asserted_versions(
         "ns": namespace,
         "ids": ids,
         "rows": [(str(i), str(h)) for i, h in rows],
+        "sessions": list(sessions),
     }
     history, found = await asyncio.gather(
         ch.query_all(_HISTORY_SQL, params),
@@ -739,9 +749,11 @@ async def asserted_versions(
     undone: dict[str, set[int]] = {}
     for u in undos:
         undone.setdefault(u.memory_id, set()).add(u.version)
-    # A settled session can be flagged again against a third record.
-    # Look for the reciprocal active links in both current assertions.
+    # Only compare links within both current assertions. A pair can be
+    # settled with active links or by removing both flags. Do not mix
+    # evidence of two different decisions.
     active: dict[tuple[str, str], int] = {}
+    released: set[tuple[str, str]] = set()
     out: dict[str, int] = {}
     for h in history:
         run = [(int(v), bool(held), bool(sup)) for v, held, sup in h["run"]]
@@ -751,11 +763,17 @@ async def asserted_versions(
             out[mid] = start
             for peer in h["kept_ids"]:
                 active[mid, str(peer)] = int(h["kept_at"])
+            # A flag increments its row's version by one. It can be
+            # smaller than the other row's first version.
+            for version, peers in h["flags"]:
+                if int(version) >= start:
+                    released.update((mid, str(peer)) for peer in peers)
     kept = frozenset(
         (a, b)
         for a, b in active
         if (b, a) in active and min(active[a, b], active[b, a]) >= max(out[a], out[b])
     )
+    kept |= frozenset((a, b) for a, b in released if (b, a) in released)
     return Asserted(out, undos, kept)
 
 

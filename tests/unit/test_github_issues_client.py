@@ -488,7 +488,9 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
         (github_issues.VendorError("x", status=501), False),
         (github_issues.VendorError("x", status=422), False),
         (github_issues.VendorError("x", status=410), False),
-        (github_issues.VendorError("x: body is not JSON"), False),
+        (github_issues.NotJson("x: body is not JSON", status=200), True),
+        (github_issues.VendorError("x: unexpected answer"), False),
+        (github_issues.VendorError("x", status=200), False),
         (github_issues.CredentialRefused("x", status=401), False),
         (github_issues.NotFound("x", status=404), False),
         (github_issues.RateLimited("x", retry_after_s=1), False),
@@ -496,7 +498,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
         (TimeoutError(), False),
     ],
 )
-def test_only_a_server_error_or_no_answer_is_worth_a_smaller_page(
+def test_only_a_server_error_a_body_not_json_or_no_answer_is_worth_a_smaller_page(
     error: BaseException, transient: bool
 ) -> None:
     assert github_issues.transient(error) is transient
@@ -729,6 +731,54 @@ async def test_a_comment_page_that_keeps_failing_is_stuck(
     fake.queue("/graphql", httpx.Response(502))
     with pytest.raises(page_step.PageStuck):
         await github_issues.comments(_inst(), REPO, 1, max_bytes=100)
+
+
+def _html() -> httpx.Response:
+    """A 200 whose body is an HTML error page, as a front end serves one under load."""
+    return httpx.Response(200, text="<html>busy</html>", headers={"content-type": "text/html"})
+
+
+async def test_a_page_answered_200_with_a_body_not_json_is_asked_again_smaller(
+    fake: FakeGitHub, clock: ManualClock
+) -> None:
+    """Fails when an answer of 200 whose body is not JSON fails its page at once: the
+    comment page, a GraphQL query, is asked again after one pause and read."""
+    fake.issue(REPO, 1, updated=1)
+    for n in range(3):
+        fake.comment(REPO, 1, body=f"{n:03d}", minute=n)
+    fake.queue("/graphql", _html())
+    nodes, total = await github_issues.comments(_inst(), REPO, 1, max_bytes=10**6, policy=STEP)
+    assert total == 3 and [n["body"] for n in nodes] == ["000", "001", "002"]
+    asked = [json.loads(r.content)["variables"]["last"] for r in fake.requests]
+    assert asked == [100, 50] and clock.sleeps == [1]
+
+
+async def test_a_page_answered_200_with_a_body_not_json_every_time_is_stuck(
+    fake: FakeGitHub, clock: ManualClock
+) -> None:
+    fake.issue(REPO, 1, updated=1)
+    fake.comment(REPO, 1, body="Seen again.")
+    for _ in range(3):
+        fake.queue("/graphql", _html())
+    with pytest.raises(page_step.PageStuck) as stuck:
+        await github_issues.comments(
+            _inst(), REPO, 1, max_bytes=100, policy=page_step.StepPolicy(1, 2)
+        )
+    assert (stuck.value.position, stuck.value.size, stuck.value.tries) == ("comment page 1", 25, 3)
+    # The last answer's status, named as an answer that could not be read.
+    assert stuck.value.status == 200 and str(stuck.value).endswith("(bad_answer)")
+    assert len(fake.requests) == 3 and clock.sleeps == [1, 2]
+
+
+async def test_a_single_request_answered_200_with_a_body_not_json_fails_at_once(
+    fake: FakeGitHub,
+) -> None:
+    """Outside a page step, the request fails at once with the answer's status."""
+    fake.queue(f"/repos/{REPO}", _html())
+    with pytest.raises(github_issues.NotJson) as failed:
+        await github_issues.repository(_inst(), REPO)
+    assert failed.value.status == 200 and str(failed.value) == "github repository: body is not JSON"
+    assert len(fake.requests) == 1
 
 
 # -- whether issues still exist, and one issue's own lookup -----------------------------------

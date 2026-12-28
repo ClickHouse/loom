@@ -2461,10 +2461,12 @@ stores it. `source_documents.get` records the copy it reads for `knowledge.get`,
 serves, never less: a search records each copy it ranked for its page before the page is
 cut, and `source_documents.get` the copy it read before its caller's own checks, so a
 write after the read can be kept for a copy the answer left out. A read that only counts
-or checks an item records nothing: a write's label and a report's target read a copy
-through `source_documents.get` with `serves=False`, which notes neither the copy nor its
-mirror. `GET /v1/knowledge.download` is served outside the op gate and records no read, a
-copy's or a namespace's, so a write after a download is not attributed to what it served.
+or checks an item records nothing: a report's target reads a copy through
+`source_documents.get` with `serves=False`, which notes neither the copy nor its mirror,
+and a write's label reads the head of a copy the write cites
+(`document_reads.readable_heads`) without noting its mirror. `GET /v1/knowledge.download`
+is served outside the op gate and records no read, a copy's or a namespace's, so a write
+after a download is not attributed to what it served.
 
 Each item read is a `run_reads` row of kind `item`, `namespace` its mirror and `item` its
 source URI, written in the statement that records the reply's namespaces, under each key
@@ -4256,7 +4258,9 @@ an item of a source retired in favour of a survivor holding the same documents: 
 label set that carries a retired item is stored again with its items mapped, under its new
 id, and each live row of its shadow gets a new version under the new set, every other
 column as it was, its vectors and chunks relabelled, so the row reads under the survivor's
-lists. A set that already lost an item for good is left as it is.
+lists. A label set first stored by this pass names `worker:items-repoint` as its actor: no
+token's actor takes the kind `worker:`, so no principal reads as its writer. A set that
+already lost an item for good is left as it is.
 
 ## Erasure
 

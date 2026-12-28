@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
+from server.core import capacity_class
 from server.core.diagnostics import public_only
 from server.observability.metrics import _short_label
 from server.settings import settings as _settings
@@ -171,6 +172,12 @@ class SourceFreshness:
 # running it; None exports no series. Replaced whole and never changed in place, so the
 # callbacks read it without a lock.
 _source_freshness: SourceFreshness | None = None
+
+# The observed sources' presenters, as the sync pass last published them
+# (`observed_listing.publish`): (kind, state) -> presenters, and kind -> the largest share
+# of a source's presenters whose last complete listing is stale. Replaced whole, so the
+# callbacks read it without a lock; None exports no series.
+_observed_presenters: tuple[Mapping[tuple[str, str], int], Mapping[str, float]] | None = None
 
 # When the next compaction pass is due, an interval after the start of the last one with
 # no failed mask (Unix seconds), from the pass's last look
@@ -711,8 +718,27 @@ def _audit_verify_lag_reading(cache: _TTLCache) -> Callable[[Any], Any]:
     return _cb
 
 
-def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any], Any]]) -> None:
-    """Embedding backlog and vector table rows, from the state probe."""
+def _class_share_reading(cache: _TTLCache) -> Callable[[Any], Any]:
+    """The deployment's largest share of its admitted capacity class's bounds, judged
+    against `capacity_class` at each read; nothing with no class admitted or before the
+    first reading."""
+
+    def _cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        data = cache.get() or {}
+        if not all(k in data for k in capacity_class.READING_KEYS):
+            return []
+        j = capacity_class.judge(_settings.capacity_class, capacity_class.parse_reading(data))
+        return [] if j.share is None else [Observation(j.share)]
+
+    return _cb
+
+
+def _register_backlog_gauges(meter: Any, cache: _TTLCache) -> None:
+    """Embedding backlog, vector table rows and the capacity class share, from the state
+    probe."""
+    _reading = partial(_level_reading, cache)
     meter.create_observable_gauge(
         name="loom.embed.pending",
         callbacks=[_reading("embed_pending")],
@@ -727,6 +753,13 @@ def _register_backlog_gauges(meter: Any, _reading: Callable[[str], Callable[[Any
         "versions and tombstoned rows included, as a brute-force scan reads them; "
         "from the parts' metadata",
         unit="{row}",
+    )
+    meter.create_observable_gauge(
+        name="loom.capacity.class_share",
+        callbacks=[_class_share_reading(cache)],
+        description="The deployment's largest share of its admitted capacity class's bounds "
+        "(vectors, documents, namespaces); absent with no class admitted",
+        unit="1",
     )
 
 
@@ -1989,6 +2022,22 @@ def _register_success_gauges(meter: Any) -> None:
         unit="s",
     )
     meter.create_observable_gauge(
+        name="loom.knowledge.observed_presenters",
+        callbacks=[_observed_presenter_counts],
+        description="People presenting their own account to the observed sources of a kind, "
+        "by state (presenting, waiting, stopped), as the sync pass last published them; "
+        "nothing outside the process that runs the observed sources' turns.",
+        unit="{person}",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.observed_stale",
+        callbacks=[_observed_stale_ratio],
+        description="The largest share, among the observed sources of a kind, of one "
+        "source's presenting people whose last complete listing is older than "
+        "knowledge_source_acl_stale_seconds or missing, as the sync pass last published it.",
+        unit="1",
+    )
+    meter.create_observable_gauge(
         name="loom.knowledge.source.behind",
         callbacks=[_sources_behind],
         description="Unpaused sources of a kind whose last successful sync turn is older "
@@ -2517,7 +2566,7 @@ def register_state_gauges(
         _register_search_leg_gauges(meter, search_leg_probe)
         _register_vector_part_gauges(meter, vector_parts_probe)
         _register_decision_strata_gauge(meter, decision_strata_probe)
-        _register_backlog_gauges(meter, reading)
+        _register_backlog_gauges(meter, cache)
         _register_process_gauges(meter)
         _register_config_changed_gauge(meter)
         _register_read_batch_gauges(meter)
@@ -2708,8 +2757,38 @@ def set_source_freshness(
 
 def clear_source_freshness() -> None:
     """Stop exporting the sources' freshness: this process runs no more sync passes."""
-    global _source_freshness
+    global _source_freshness, _observed_presenters
     _source_freshness = None
+    _observed_presenters = None
+
+
+def set_observed_presenters(
+    states: Mapping[tuple[str, str], int], stale_ratio: Mapping[str, float]
+) -> None:
+    """Publish the observed sources' presenters by (kind, state), and by kind the largest
+    share of one source's presenters whose last complete listing is stale."""
+    global _observed_presenters
+    _observed_presenters = (dict(states), dict(stale_ratio))
+
+
+def _observed_presenter_counts(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    snapshot = _observed_presenters
+    if snapshot is None:
+        return []
+    return [
+        Observation(n, {"kind": kind, "state": state}) for (kind, state), n in snapshot[0].items()
+    ]
+
+
+def _observed_stale_ratio(_options: Any) -> Any:
+    from opentelemetry.metrics import Observation
+
+    snapshot = _observed_presenters
+    if snapshot is None:
+        return []
+    return [Observation(ratio, {"kind": kind}) for kind, ratio in snapshot[1].items()]
 
 
 def _source_success_age(_options: Any) -> Any:

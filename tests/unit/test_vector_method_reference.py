@@ -18,6 +18,7 @@ import math
 
 import pytest
 
+from server.core.numbers import percent
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
 from server.knowledge.domain import vector_method_reference as reference
@@ -261,7 +262,7 @@ def test_a_budget_warning_rounds_a_half_up_as_the_dry_runs_figures_do() -> None:
     )
     dry = _dry(vi.HNSW, _scope(300_000), budget=held, platform_admin=True)
     assert (dry.org_share, dry.deployment_share) == (0.825, 0.825)
-    assert rules.percent(0.825) == 83
+    assert percent(0.825) == 83
     texts = {w.code: w.text for w in dry.warnings}
     assert texts["org_share"] == reference.ORG_SHARE.format(percent="83%")
     assert texts["budget_share"] == reference.BUDGET_SHARE.format(percent="83%")
