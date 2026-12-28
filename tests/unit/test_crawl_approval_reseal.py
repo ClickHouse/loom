@@ -31,8 +31,13 @@ def _approval(source_id: str, generation: str, *, org: str = "org") -> tuple[str
         expires_at=2,
         creator="original-creator",
     )
-    sealed = dataclasses.asdict(claims)
-    del sealed["bot_flags"], sealed["ceiling_bound"]  # a bot's flags are never sealed
+    # The claims a sealed approval holds, kept as `capture` keeps them: any other set is
+    # refused before the reseal reads the envelope.
+    sealed = {
+        name: value
+        for name, value in dataclasses.asdict(claims).items()
+        if name in registration._CLAIM_FIELDS
+    }
     plain = json.dumps(
         {
             "format": 1,
