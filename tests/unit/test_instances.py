@@ -15,13 +15,22 @@ from typing import Any
 import pytest
 
 from server.core import deployment_config as dc
-from server.core import election_fence, instances, org_registry, pg, pg_instances, ratelimit
+from server.core import (
+    election_fence,
+    instances,
+    org_registry,
+    pg,
+    pg_instances,
+    ratelimit,
+    ttl_cache,
+)
 from server.core.background import create_deferred_task
 from server.core.ch import _heartbeat_slot_var
 from server.core.election_fence import NO_TERM
 from server.core.ratelimit import Limit, Limiter
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
+from tests.unit.clock_fake import ManualClock
 
 # The term `leader.leading_term()` gives an `auto` process that leads the deployment under
 # ClickHouse-only, as here: fenced, with no token, since only a Postgres take draws one.
@@ -561,13 +570,15 @@ def test_a_fleet_that_cannot_be_read_is_read_again_after_one_heartbeat(
     assert asyncio.run(instances.live_replicas_at(None, 5)) is True
 
 
-def _fleet_read(monkeypatch: pytest.MonkeyPatch, versions: Any) -> list[bool]:
-    """`read_live` answering one row a version in `versions`, or raising `versions` when
-    it is an exception; the list grows by one entry a read, its `all_deployments`."""
+def _fleet_read(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list[bool]:
+    """`read_live` answering each of `answers` in turn, and the last one to every later
+    read: one row a version in a list, or the exception to raise; the list grows by one
+    entry a read, its `all_deployments`."""
     reads: list[bool] = []
 
     async def read_live(ch: Any, *, all_deployments: bool = False) -> list[dict[str, Any]]:
         reads.append(all_deployments)
+        versions = answers[min(len(reads), len(answers)) - 1]
         if isinstance(versions, Exception):
             raise versions
         return [{"schema_version": v} for v in versions]
@@ -636,6 +647,64 @@ async def test_a_cached_gate_answers_from_the_fleet_schema_version(
     assert await instances.fleet_state_cached(migration) is ready
     assert await instances.fleet_at_cached(migration) is ready
     assert reads == [client]
+
+
+def _versions(*versions: int) -> list[dict[str, Any]]:
+    return [{"schema_version": v} for v in versions]
+
+
+async def test_every_migration_is_answered_from_one_read_a_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The gates of a process share one heartbeat read a `FLEET_CACHE_S`, whichever
+    migrations they ask; the first gate asked after the window reads the fleet again."""
+    reads = _fleet_read(monkeypatch, [10, 12], [12, 12])
+    clock = ManualClock(t=100.0)
+    monkeypatch.setattr(ttl_cache, "time", clock)
+    monkeypatch.setattr(instances, "get_client", lambda: None)
+    answers = [await instances.fleet_state_cached(m) for m in (9, 10, 11, 12)]
+    answers.append(await instances.fleet_at_cached(11))
+    assert reads == [True]
+    assert answers == [True, True, False, False, False]
+    clock.advance(instances.FLEET_CACHE_S + 1)
+    assert await instances.fleet_state_cached(11) is True
+    assert reads == [True, True]
+
+
+async def test_an_unread_fleet_is_kept_for_no_later_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fleet that cannot be read, or names no live process, answers None and is read again
+    by the next gate; the first answer read is then kept for every migration."""
+    reads = _fleet_read(monkeypatch, RuntimeError("store down"), [], [5])
+    monkeypatch.setattr(instances, "get_client", lambda: None)
+    assert [await instances.fleet_state_cached(5) for _ in range(3)] == [None, None, True]
+    assert await instances.fleet_state_cached(6) is False
+    assert len(reads) == 3
+
+
+@pytest.mark.parametrize(
+    ("authority", "keeper_reads", "postgres_reads"),
+    [("clickhouse", 1, 0), ("postgres", 0, 1)],
+)
+async def test_one_fleet_read_a_window_in_each_mode(
+    monkeypatch: pytest.MonkeyPatch, authority: str, keeper_reads: int, postgres_reads: int
+) -> None:
+    """Four gates asking four migrations send one heartbeat read between them, to the store
+    that holds the heartbeats and to no other: the KeeperMap under ClickHouse alone,
+    `pg_instances.live` under the Postgres authority."""
+    monkeypatch.setattr(settings, "storage_authority", authority)
+    ch = _Ch(live=_versions(10, 12))
+    asked: list[bool] = []
+
+    async def live(*, all_deployments: bool, **_: Any) -> list[dict[str, Any]]:
+        asked.append(all_deployments)
+        return _versions(10, 12)
+
+    monkeypatch.setattr(instances, "get_client", lambda: ch)
+    monkeypatch.setattr(pg_instances, "live", live)
+    answers = [await instances.fleet_state_cached(m) for m in (9, 10, 11, 12)]
+    assert answers == [True, True, False, False]
+    assert [instances.TABLE in sql for sql in ch.read] == [True] * keeper_reads
+    assert asked == [True] * postgres_reads
 
 
 def test_the_rows_below_a_migration_are_those_every_row_at_it_waits_for() -> None:
