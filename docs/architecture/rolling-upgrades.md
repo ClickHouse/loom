@@ -23129,6 +23129,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      serve a decision's `review_kinds` and `proposed_revision`, which N-1 leaves out.
      N's `use_guidance` lists the reason `people_unconfirmed`, which N-1 never lists: a
      client that lists reasons reads one more value from N, as rule 362 says of its three.
+     N also lists `discussion_unconfirmed` on a document decision no person confirmed,
+     where N-1 lists it on a meeting, chat, email or issue decision alone.
      **Rollback**: an accepted version and a decided proposal stay; N-1 serves the
      current version and lists only the meeting, chat, email and issue decisions no
      person confirmed.
@@ -25787,17 +25789,19 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 
 1036. **A live call in a namespace the caller reads and the audience does not is skipped
       for the audience** (no migration; no wire field added or removed; nothing stored).
-      N's `live.query` answers such a call, an ad hoc one included, `skipped` with reason
-      `audience`, naming no source and reading no registration, and its coverage leg is
-      `skipped` with `audience`, which the SDK's `asker_note` reads as live evidence the
-      audience withheld; the broker's classify step reads a leg there the same way. N-1
-      answers the same call `not_found` with its close matches, as for an operation that
-      does not exist. While both builds serve, the same request reads either way by the
-      replica that answers; neither runs the call or serves a row of a namespace the
-      audience does not read, and both answer a namespace the caller cannot read
-      `not_found`. Nothing is stored, so a rollback needs no step.
-      `tests/unit/test_live_query_handler.py` and `tests/unit/test_live_reach.py` check
-      N's side; the mixed-version gate does not check this rule.
+      N's `live.query` answers such a call `skipped` with reason `audience`, naming no
+      source and reading no registration; an ad hoc call keeps its `generated` and
+      `statement_digest`, and a composite's live part there is skipped as well. Its
+      coverage leg is `skipped` with `audience`, which the SDK's `asker_note` reads as live
+      evidence the audience withheld; the broker's classify step reads a leg there the
+      same way. N-1 answers the same call or part `not_found`, a call with its close
+      matches, as for an operation that does not exist. While both builds serve, the same
+      request reads either way by the replica that answers; neither runs the call or
+      serves a row of a namespace the audience does not read, and both answer a namespace
+      the caller cannot read `not_found`. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py` and
+      `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 1037. **A bot's own read for an audience reads its working namespace through its label**
       (no migration; no wire field added or removed; no stored form). Under an audience
@@ -25866,6 +25870,64 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       else is stored, so a rollback needs no step. `tests/unit/test_parked_refs.py` and
       `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
       check this rule.
+
+1040. **`memory.ask` fences each text a writer chose that its prompts quote, and its
+      synthesis prompt says where a block ends** (no migration; no wire field added or
+      removed; no stored row changes shape). In the synthesis prompt N fences each
+      knowledge passage under its `[knowledge:<source>#<chunk>]` head, with the first
+      200 characters of its title or section on the first line inside the fence, and
+      prints the source address by the fence's label rule; N-1 prints the passage, its
+      title and its address as stored on one line. The block's bound
+      (`LOOM_MEMORY_ASK_KNOWLEDGE_BLOCK_MAX_CHARS`) counts each passage with its markers
+      on N, so over the same hits N's block can hold fewer passages than N-1's, and the
+      read receipt names the passages the block held. N leaves out a passage that with
+      its markers is larger than the bound and keeps the passages ranked after it that
+      fit; N-1 drops such a passage and every passage ranked after it, so one at the top
+      empties its block. An answer that cites a passage whose address the rule rewrites
+      cites the printed form on N; neither build reads a passage citation back. N fences
+      every turn the deep pass opens and every dated turn, whatever class its row
+      stores, where N-1 fences only a turn copied from outside Loom, so the answer's
+      `deep_chars`, the length of the deep pass's block, counts the markers of every
+      turn on N and those of a copied turn alone on N-1. The deep pass's total bound
+      (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS`) and its bound on one memory's turns
+      (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS_PER_MEMORY`) count each turn on N as the
+      block holds it, with its date, keys, role and markers, so N's block stays inside
+      the total bound and over the same turns holds fewer characters of them than N-1's,
+      whose bounds count the turns' text alone. The prompt that selects the memories the
+      deep pass opens fences every candidate's excerpt on N, whatever class its row
+      names, and its instructions always say what the markers mean; N-1 fences the
+      excerpt of a candidate copied from outside Loom and says what the markers mean
+      only then. N fences the content of each working-memory block of the run an ask
+      names, under the block's key printed by the label rule, and counts the blocks'
+      bound over their content; N-1 prints the key and the content as stored and cuts
+      the joined text at the bound. In the instructions N quotes the list of amount
+      candidates and a premise check's premise and correction each in a `data` block,
+      and says once, after the last of those blocks, what those markers mean, and the
+      attribution note under the question prints the name of a speaker read from a row's
+      tag by the label rule, cut at 40 characters; N-1 prints each as it is. N adds the
+      note on authoritative pull request rows only for a row the code leg read; N-1 adds
+      it for a memory whose key starts `code_pr:` or `gh_item:` too. After the sentence
+      that says what the memory markers mean, the synthesis prompt, the one prompt of
+      `memory.ask` that holds blocks under more than one code, adds on N a sentence that
+      says where a block ends (`prompt_fence.BLOCK_END_NOTE`); the consistency check,
+      the premise check and the selector of the deep pass, whose blocks share one code,
+      add none. So while both builds serve, the same ask sends one of two synthesis
+      prompts and one of two selector prompts, by the replica that serves it. The
+      response cache (`loom.llm_response_cache`) is keyed by the whole prompt, so a
+      prompt that differs between the builds is cached once by each, and neither build
+      is served the other's reply. An answer stored for reuse keeps the text of the
+      build that stored it. Nothing else is stored, so a rollback needs no step.
+      `tests/unit/test_prompt_fence.py`, `tests/unit/test_ask_knowledge_plane.py`,
+      `tests/unit/test_ask_context_blocks.py`,
+      `tests/unit/test_memory_ask_deep_evidence.py`,
+      `tests/unit/test_ask_when_evidence.py`,
+      `tests/unit/test_ask_holds_out_external_turns.py`,
+      `tests/unit/test_ask_run_scratchpad.py`,
+      `tests/unit/test_working_memory_labels.py`,
+      `tests/unit/test_superlative_candidates.py`,
+      `tests/unit/test_ask_premise_check.py`, `tests/unit/test_ask_attribution.py` and
+      `tests/unit/test_pr_record_note.py` check N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

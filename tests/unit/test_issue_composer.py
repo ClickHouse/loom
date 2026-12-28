@@ -226,9 +226,8 @@ def test_hidden_empty_and_ignored_comments_are_left_out_and_counted():
         _comment(3, "an automated notice", author="ci[bot]"),
         _comment(4, "an answer"),
     )
-    composed = _compose(
-        _record(comments=comments), IgnoreLists(comment_authors=frozenset({"ci[bot]"}))
-    )
+    ci_bot = IgnoreLists(comment_authors=frozenset({("ci[bot]", True)}))
+    composed = _compose(_record(comments=comments), ci_bot)
     assert composed.text == (
         HEAD + "\n\nIt crashes.\n\nben commented at 2025-03-04T09:34:00Z:\nan answer"
     )
@@ -236,10 +235,7 @@ def test_hidden_empty_and_ignored_comments_are_left_out_and_counted():
     assert "ci[bot]" not in [p.name for p in composed.participants]
     # An ignored comment author keeps the issues it opened.
     by_bot = _record(author="ci[bot]", author_id="id-ci", author_non_human=True)
-    assert (
-        _compose(by_bot, IgnoreLists(comment_authors=frozenset({"ci[bot]"}))).turns[0].author_kind
-        == "bot"
-    )
+    assert _compose(by_bot, ci_bot).turns[0].author_kind == "bot"
 
 
 def test_an_ignored_issue_author_or_label_composes_no_document():
@@ -247,7 +243,7 @@ def test_an_ignored_issue_author_or_label_composes_no_document():
     assert compose_issue(_record(), IgnoreLists(labels=frozenset({"ui"}))) is None
     # Matched whole and in the stored case.
     assert compose_issue(_record(), IgnoreLists(labels=frozenset({"UI", "u"}))) is not None
-    assert compose_issue(_record(), IgnoreLists(comment_authors=frozenset({"Ana Ruiz"})))
+    assert compose_issue(_record(), IgnoreLists(comment_authors=frozenset({("Ana Ruiz", False)})))
 
 
 def test_the_size_bound_keeps_the_newest_comments_and_counts_the_rest():
@@ -440,7 +436,9 @@ def test_a_change_keeps_its_values_byte_for_byte_up_to_its_cut():
     assert f"cy changed title at 2025-03-04T10:30:00Z: (none) → {title}" in composed.text
     assert composed.text.endswith(f"{title} → {'y' * 1000}…")
     # A change by an ignored commenter carries no words of theirs: it stays.
-    ignored = _compose(_record(events=events[:1]), IgnoreLists(comment_authors=frozenset({"cy"})))
+    ignored = _compose(
+        _record(events=events[:1]), IgnoreLists(comment_authors=frozenset({("cy", False)}))
+    )
     assert sum(t.turn_kind == "event" for t in ignored.turns) == 1
 
 

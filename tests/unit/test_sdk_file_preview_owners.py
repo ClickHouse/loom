@@ -1465,3 +1465,206 @@ async def test_long_queries_skip_the_checkout_check(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr("loom.file_sources.comparing_runs", Mock(side_effect=AssertionError))
     query = "I tested " + "a revision with " * 20 + _ASK
     assert not await local._check_preview(query, "org", "code-a", preview)
+
+
+def _shared_preview(
+    other: str = _TWO, *, caller: bool = False, owner: str = _ONE, second: str = "Account"
+) -> tuple[FileCatalog, dict[str, str], dict[str, Any]]:
+    files = {
+        owner: _FILES[_ONE],
+        other: "class Ledger:\n    def load_balance(self, account):\n        return self.read(account)\n",
+    }
+    if caller:
+        files[other] = (
+            "class Ledger:\n    def load_balance(self, ticket: Ticket):\n"
+            "        return ticket.store_receipt(self.read())\n"
+        )
+    rows, preview = _evidence(files)
+    files[owner] += f"class {second}:\n    def fetch(self):\n        return self.balance\n"
+    rows[0].update(loc=7, size_bytes=len(files[owner].encode()))
+    module = owner[:-3].replace("/", ".")
+    rows[0]["declarations"].extend(
+        [
+            dict(
+                name=second,
+                qualified_name=f"{module}::{second}",
+                kind="class",
+                start_line=4,
+                end_line=6,
+                tier="treesitter",
+            ),
+            dict(
+                name="fetch",
+                qualified_name=f"{module}::{second}::fetch",
+                kind="function",
+                start_line=5,
+                end_line=6,
+                tier="treesitter",
+            ),
+        ]
+    )
+    return _catalog(rows), files, preview
+
+
+@pytest.mark.parametrize(
+    "lead", ["", "The lookup hit a missing balance. ", "An API error hid the next 10 results. "]
+)
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_competing_preview_cannot_add_a_third_owner(lead: str, reverse: bool) -> None:
+    cat, files, preview = _shared_preview()
+    if reverse:
+        preview["results"].reverse()
+    local = cat.with_sources(files, expected_commit=_PIN)
+    reader = Mock(return_value=files)
+    deferred = cat.defer_sources(reader, expected_commit=_PIN)
+    assert local and deferred
+    for mode in (local, deferred):
+        assert not mode.shortlist(lead + _ASK, expected_commit=_PIN)
+    assert local._check_preview(lead + _ASK, "org", "code-a", preview) == (_ONE,)
+    assert await deferred._check_preview(lead + _ASK, "org", "code-a", preview) == (_ONE,)
+    reader.assert_called_once()
+
+
+def test_two_preview_files_are_kept_when_a_class_has_no_checked_member() -> None:
+    cat, files, preview = _shared_preview()
+    files[_ONE] = files[_ONE].replace("def fetch(", "def check(")
+    local = cat.with_sources(files, expected_commit=_PIN)
+    assert local
+    assert local._check_preview(_ASK, "org", "code-a", preview) == (_TWO, _ONE)
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "I opened two files. ",
+        "A Ledger recorded the balance. ",
+        "I checked the separate modules. ",
+    ],
+)
+def test_a_competing_request_cannot_be_collapsed_to_the_shared_path(lead: str) -> None:
+    cat, files, preview = _shared_preview()
+    local = cat.with_sources(files, expected_commit=_PIN)
+    assert local
+    assert local._check_preview(lead + _ASK, "org", "code-a", preview) == (_TWO, _ONE)
+
+
+@pytest.mark.parametrize("change", ["commit", "via", "namespace"])
+async def test_a_shared_file_still_requires_the_live_pair(change: str) -> None:
+    cat, files, preview = _shared_preview()
+    if change == "commit":
+        preview["as_of"]["commit"] = "f" * 40
+    elif change == "via":
+        preview["results"][0]["via"] = "lexical"
+    else:
+        preview["results"][0]["namespace"] = "code-b"
+    reader = Mock(return_value=files)
+    deferred = cat.defer_sources(reader, expected_commit=_PIN)
+    assert deferred
+    assert not await deferred._check_preview(_ASK, "org", "code-a", preview)
+    reader.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "query, other",
+    [
+        ("Callers must be included. " + _ASK, _TWO),
+        (_ASK.replace("the receipt", "the receipt along with the calling method"), _TWO),
+        (_ASK.replace("the receipt", "the receipt as well as the calling code"), _TWO),
+        (_ASK.replace("the balance", "the balance in the Old Code"), "Old Code/west.py"),
+        (_ASK.replace("the balance", "the balance in the west"), _TWO),
+        ("Call sites must be included. " + _ASK, _TWO),
+        ("The sites referencing Ticket belong in the answer. " + _ASK, _TWO),
+        (_ASK.replace("the receipt", "the receipt with all places it is referenced"), _TWO),
+        ("Include any code that calls Ticket. " + _ASK, _TWO),
+        ("I want every invocation. " + _ASK, _TWO),
+        (
+            _ASK.replace("the receipt", "the receipt under src").replace(
+                "the balance", "the balance under Old Code"
+            ),
+            "Old Code/west.py",
+        ),
+        (_ASK.replace("the receipt", "the receipt including all callers"), _TWO),
+        (_ASK.replace("the receipt", "the receipt with all use sites"), _TWO),
+        (_ASK.replace("the receipt", "the receipt with its use-sites"), _TWO),
+        (
+            _ASK.replace("the receipt", "the receipt under src").replace(
+                "the balance", "the balance under legacy"
+            ),
+            "legacy/west.py",
+        ),
+    ],
+)
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_explicit_targets_keep_both_live_results(
+    query: str, other: str, reverse: bool
+) -> None:
+    cat, files, preview = _shared_preview(other, caller=True)
+    if reverse:
+        preview["results"].reverse()
+    expected = (_ONE, other) if reverse else (other, _ONE)
+    local = cat.with_sources(files, expected_commit=_PIN)
+    deferred = cat.defer_sources(lambda *_: files, expected_commit=_PIN)
+    assert local and deferred
+    assert local._check_preview(query, "org", "code-a", preview) == expected
+    assert await deferred._check_preview(query, "org", "code-a", preview) == expected
+
+
+async def test_a_filename_cannot_mask_a_named_competing_directory() -> None:
+    owner, other = "src/old_code.py", "Old Code/west.py"
+    query = _ASK.replace("the balance", "the balance in the Old Code")
+    cat, files, preview = _shared_preview(other, caller=True, owner=owner)
+    local = cat.with_sources(files, expected_commit=_PIN)
+    deferred = cat.defer_sources(lambda *_: files, expected_commit=_PIN)
+    assert local and deferred
+    assert local._check_preview(query, "org", "code-a", preview) == (other, owner)
+    assert await deferred._check_preview(query, "org", "code-a", preview) == (other, owner)
+
+
+@pytest.mark.parametrize("directory", ["Old Code", "legacy"])
+async def test_only_shared_parent_directories_can_be_ignored(directory: str) -> None:
+    owner, other = f"src/{directory}/east.py", f"{directory}/west.py"
+    query = _ASK.replace("the balance", f"the balance in the top-level {directory}")
+    cat, files, preview = _shared_preview(other, caller=True, owner=owner)
+    local = cat.with_sources(files, expected_commit=_PIN)
+    deferred = cat.defer_sources(lambda *_: files, expected_commit=_PIN)
+    assert local and deferred
+    assert local._check_preview(query, "org", "code-a", preview) == (other, owner)
+    assert await deferred._check_preview(query, "org", "code-a", preview) == (other, owner)
+
+
+@pytest.mark.parametrize("name", ["User", "UserAccount", "Account", "Path", "Reference", "Caller"])
+@pytest.mark.parametrize("other", [_TWO, "src/load_balance.py"])
+async def test_class_names_and_action_words_do_not_ask_for_callers(name: str, other: str) -> None:
+    cat, files, preview = _shared_preview(other, second=name)
+    query = _ASK.replace("Account", name)
+    local = cat.with_sources(files, expected_commit=_PIN)
+    deferred = cat.defer_sources(lambda *_: files, expected_commit=_PIN)
+    assert local and deferred
+    assert local._check_preview(query, "org", "code-a", preview) == (_ONE,)
+    assert await deferred._check_preview(query, "org", "code-a", preview) == (_ONE,)
+
+
+@pytest.mark.parametrize(
+    "owner,other,where",
+    [
+        (_ONE, "west.py", "in the project root"),
+        ("src/legacy/east.py", _TWO, "directly in the src root"),
+        (_ONE, "west.py", "in the top level"),
+        (_ONE, "west.py", "in the top  level"),
+        (_ONE, "west.py", "in the parent"),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_parent_location_can_have_no_distinct_path_component(
+    owner: str, other: str, where: str, reverse: bool
+) -> None:
+    cat, files, preview = _shared_preview(other, owner=owner, caller=True)
+    if reverse:
+        preview["results"].reverse()
+    expected = (owner, other) if reverse else (other, owner)
+    query = _ASK.replace("the balance", f"the balance {where}")
+    local = cat.with_sources(files, expected_commit=_PIN)
+    deferred = cat.defer_sources(lambda *_: files, expected_commit=_PIN)
+    assert local and deferred
+    assert local._check_preview(query, "org", "code-a", preview) == expected
+    assert await deferred._check_preview(query, "org", "code-a", preview) == expected

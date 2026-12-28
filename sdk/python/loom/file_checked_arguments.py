@@ -23,37 +23,53 @@ if TYPE_CHECKING:
     from loom.file_links import Link
 
 
+_CHECK = (
+    r"(?:(?:what|which) (?:test|check|predicate|helper|function) "
+    r"(?:decides|determines|checks|verifies)|"
+    r"(?:how|where) does (?:the )?(?:code|helper|function) (?:decide|determine|check|verify|tell)|"
+    r"(?:how|where) is it (?:decided|determined|checked|verified))"
+)
+_CONSUMER = r"(?:where|how) does (?:the )?([a-z]+)"
 _SEQUENCE = re.compile(
-    r"(?:what|which) (?:test|check|predicate|helper|function) (?:decides|determines|checks) "
-    r"(?:which (?:inputs|values|objects|arguments) (?:qualify|count) as sequences|"
-    r"whether (?:an? |the )?(?:input|value|object|argument) is a sequence)"
+    rf"{_CHECK} (?:which (?:inputs|values|objects|arguments) (?:qualify|count) as sequences|"
+    r"(?:whether|if) (?:an? |the )?(?:input|value|object|argument) "
+    r"(?:is|counts as|qualifies as) a sequence)"
 )
 _REPORT = re.compile(
-    r"where does (?:the )?([a-z]+) (?:use|apply) (?:this|that|the) (?:check|result) "
+    rf"{_CONSUMER} (?:use|apply|rely on) (?:this|that|the) (?:check|result) "
     r"to (?:report|record|store|flag) (?:a |the )?(?:batch|bulk) type error"
 )
+_ACCEPTED = r"(?:a |the )?(?:list|tuple)"
+_READING = r"(?:reading|processing|loading)"
+_UNREAD = re.compile(rf" without {_READING} (?:even )?(?:one|a single [a-z]+)", re.I)
 _BATCH = re.compile(
-    r"(?:my|our|the|an?) (?:(?:batch|bulk) )?([a-z]+) (?:rejects|fails (?:on|for|with)) "
-    r"(?:a |the )?(?:generator|iterator)(?: of [a-z]+)?"
-    r"(?: before (?:reading|processing|loading) (?:the |a )?(?:first |single )?[a-z]+)?"
-    r"(?:,? (?:but|though|while|whereas) (?:a |the )?(?:list|tuple) (?:works|succeeds))?"
+    r"(?:my|our|the|an?) (?:(?:batch|bulk) )?([a-z]+) "
+    rf"(?:accepts {_ACCEPTED},? (?:but|yet) )?(?:rejects|fails (?:on|for|with)) "
+    r"(?:an? |the )?(?:generator|iterator)(?: of [a-z]+)?"
+    rf"(?: before {_READING} (?:the |a )?(?:first |single )?[a-z]+|{_UNREAD.pattern})?"
+    rf"(?:,? (?:but|though|while|whereas) {_ACCEPTED} (?:works|succeeds))?"
 )
+_ATTRIBUTE = r"(?:an? |the )?(?:named )?(?:attribute|property)"
 _CALLABLE = re.compile(
-    r"(?:where is (?:an? |the )?(?:named )?(?:attribute|property) "
-    r"(?:checked|tested|verified) for callability|"
-    r"(?:which|what) (?:helper|function) checks (?:whether|if|that) "
-    r"(?:an? |the )?(?:named )?(?:attribute|property) is callable)"
+    rf"(?:(?:where|how) is {_ATTRIBUTE} (?:checked|tested|verified) for callability|"
+    rf"{_CHECK} (?:whether|if|that) {_ATTRIBUTE} is callable)"
 )
 _STORE = re.compile(
-    r"where does (?:the )?([a-z]+) (?:keep|store|save|retain|cache) (?:that|the|this) "
-    r"(?:checked|validated|verified) (?:callback|method|function|callable) for (?:later )?([a-z]+)"
+    rf"{_CONSUMER} (?:keep|store|save|retain|cache) (?:that|the|this) "
+    r"(?:checked|validated|verified) (?:callback|method|function|callable) "
+    r"for (?:later )?([a-z]+)(?: later)?"
 )
+_CALLBACK = r"(?:my|our|the|an?) (?:named )?(?P<receiver>[a-z]+) (?:callback|method|attribute|hook)"
+_INVALID = r"(?:an? |the )?(?:constant|number|string|integer|non-callable)"
+_FIELD = r"(?:my|our|the|an?) (?:computed )?(?:(?P<direction>input|output) )?(?P<owner>[a-z]+)"
+_SETUP = r"(?: (?:at|during) (?:setup|binding|initialization))?"
 _CHANGED = re.compile(
-    r"(?:(?:changing|replacing|setting) )?(?:my|our|the|an?) (?:named )?([a-z]+) "
-    r"(?:callback|method|attribute|hook)(?: (?:with|to) (?:a |the )?"
-    r"(?:constant|number|string|integer|non-callable))? "
-    r"(?:broke|breaks|fails on) (?:my|our|the|an?) (?:computed )?(?:(input|output) )?([a-z]+)"
-    r"(?: during (?:setup|binding|initialization))?"
+    rf"(?:(?:changing|replacing|setting) )?{_CALLBACK}(?: (?:with|to) {_INVALID})? "
+    rf"(?:broke|breaks|fails on) {_FIELD}{_SETUP}"
+)
+_FAILED = re.compile(
+    rf"{_FIELD} (?:fails|failed|breaks|broke){_SETUP} after (?:i|we) "
+    rf"(?:swapped|changed|replaced|set) {_CALLBACK} (?:for|with|to) {_INVALID}"
 )
 
 
@@ -96,14 +112,15 @@ def request(query: str) -> Request | None:
         owner, action = store.groups()
         receiver = b""
         if report:
-            changed = _CHANGED.fullmatch(report)
-            if not changed or changed[3] != owner:
+            changed = _CHANGED.fullmatch(report) or _FAILED.fullmatch(report)
+            if not changed or changed["owner"] != owner:
                 return None
-            if changed[2] == "output" and action in {"deserialization", "decoding", "loading"}:
+            direction = changed["direction"]
+            if direction == "output" and action in {"deserialization", "decoding", "loading"}:
                 return None
-            if changed[2] == "input" and action in {"serialization", "encoding", "dumping"}:
+            if direction == "input" and action in {"serialization", "encoding", "dumping"}:
                 return None
-            receiver = _digest(changed[1])
+            receiver = _digest(changed["receiver"])
         return Request(
             "callable",
             _digest(_root(owner)),
@@ -174,6 +191,9 @@ def paths(
 ) -> tuple[str, ...] | None:
     if not (req := request(query)) or any(not m.path.endswith(".py") for m in catalog._modules):
         return None
+    if req.check == "sequence":
+        # Keep other exclusions visible to the location check.
+        query = _UNREAD.sub("", query, count=1)
     if evidence is None:
         operations: set[tuple[str, str]] | None = None
         for link, owner, check in _candidates(catalog):

@@ -476,13 +476,13 @@ whatever the caller holds. `admits` refuses a namespace the audience does not re
 and the namespace's default label included, and notes one the caller reads withheld for
 the audience (`reach.note_withheld`). The narrowed gate notes a namespace before its label
 step, so its note does not show that the caller reads it. In a namespace the caller reads,
-a leg reads `skipped: audience` and a `live.query` call answers it naming no source, so its
-coverage leg tells the asker that the audience withheld live evidence; in one the caller
-cannot read, one whose default label names a namespace the caller does not read included,
-both read `not_found`, as an operation that does not exist does. The caller reads the
-namespace, so the skip tells it nothing it could not read. A caller-alone read that fails
-answers as a namespace the caller cannot read, `not_found`: the audience gate refused the
-namespace, so the call reads nothing there either way.
+a leg reads `skipped: audience` and a `live.query` call answers `skipped: audience`, naming
+no source, so its coverage leg tells the asker that the audience withheld live evidence; in
+one the caller cannot read, one whose default label names a namespace the caller does not
+read included, both read `not_found`, as an operation that does not exist does. The caller
+reads the namespace, so the skip tells it nothing it could not read. A caller-alone read
+that fails answers as a namespace the caller cannot read, `not_found`: the audience gate
+refused the namespace, so the call reads nothing there either way.
 A reach that cannot be read refuses: a missing or unreadable token, or a role check that
 raises, makes every leg read `unavailable: reach_unverified`, and no upstream is called.
 
@@ -1366,11 +1366,11 @@ their number (the registrations, then their specs' operations and headers togeth
 narrows the read, only the operations whose `audience` is empty, and none of a `connected`
 or `obo` source, whose legs that audience skips, or in a namespace `LiveReach.admits`
 refuses or cannot verify, such as a bot's working namespace the audience does not read,
-where the gate admits the bot but every leg is `not_found`, or one whose reach cannot be
-read, where every leg is `unavailable: reach_unverified`), and an index line of each
-registration and operation once every replica runs migration 341. Each operation's example
-call names the audience the request named (`reach.sent_argument`), so a call made from the
-card reads for that audience too. An operation's line names it, its title, the first
+where every leg is `skipped: audience`, or one whose reach cannot be read, where every leg
+is `unavailable: reach_unverified`), and an index line of each registration and operation
+once every replica runs migration 341. Each operation's example call names the audience
+the request named (`reach.sent_argument`), so a call made from the card reads for that
+audience too. An operation's line names it, its title, the first
 sentence of its description, its parameters and its tags, and holds no probe state, so a
 probe never embeds a line again; its search hit takes the probe state from the card, its
 `next` is the card's example call, and its `audience_label` is `item_access`, or under an

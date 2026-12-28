@@ -4177,7 +4177,31 @@ that hold more than what waits, while nothing waits in them.
   row, in a dialog that shows the whole content and records only the hash of the text
   shown; for a document, the dialog says what the review covers and what the extraction
   did not read, and for a correction request it asks what is wrong and files it as a
-  report on the content read before it records the review. An admin chooses
+  report on the content read before it records the review.
+
+  For a memory with a start or end date, check the period above the text. If the writer
+  supplied a start date (`valid_at`), you can see when the memory began to apply.
+  Current searches skip a memory once its end date (`valid_to`) passes. Scheduled
+  reviews continue until an admin stops them. Choose
+  **Accurate for that period** if the historical record is correct. A review leaves the end date
+  in place. When a correction covers the rest of the period, the stored version
+  has the same start and end time. Choose **Confirm stored text** to verify
+  the text alone. Check memory history to see what applied on earlier dates.
+  If the end precedes the start, request a correction to the dates.
+  Even when these dates cover no time, a current search may still show
+  the memory until its end date.
+  If the guidance still applies, choose **Needs a correction** and
+  explain what should change. An agent can read `valid_to` with `memory.get`
+  for the listed key and writer before asking a person to review it.
+  The dashboard checks the displayed period again before sending your choice.
+  If it changed, read the new dates and choose again. The server checks the
+  content hash, which can stay the same after a change to the dates. On the
+  command line, run `loom stewardship show` again after a date correction.
+  The review history shows who reviewed each version of a memory or revision
+  of a document. For a memory, the version includes the review's change to
+  verification.
+
+  An admin chooses
   **Add for review**, finds a shared memory or document, then picks an owner and a
   review interval. For matching memory keys, check the writing agent. The picker
   skips keys starting with `chunk:`, which open passages, and the writer `*`, which
@@ -4191,6 +4215,7 @@ that hold more than what waits, while nothing waits in them.
   reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may
   change the namespace's settings picks one of the namespace's inboxes or turns the
   reminder off.
+
 - **Schema checks** flags saved instructions that rely on a table or column that
   changed. From a shared memory or document, an admin chooses **Attach check**
   and declares what the instructions need in a registered ClickHouse source.

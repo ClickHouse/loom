@@ -1886,6 +1886,7 @@ def _doctor_problems() -> list[Any]:
     grades it; with ClickHouse unconfigured or not answering, the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
+        from server.code.app.index import tier_health
         from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
         from server.code.domain.index.repos import known_repo_count
         from server.core import settings_overrides
@@ -1911,6 +1912,8 @@ def _doctor_problems() -> list[Any]:
                 ch_reader_error=detail if status == "failing" else "",
                 code_tier_failures=tiers,
                 code_tier_names="all",  # the host's own view, with the deployment's credentials
+                # the same read as `tiers`; None when it did not run
+                code_tier_passing_lags=tier_health.passing_lags() if tiers is not None else None,
                 out_of_date_gaps=event_coverage_gaps.gaps(),
                 out_of_date_names=True,  # only the operator runs the doctor
                 endpoint_names="hosts",

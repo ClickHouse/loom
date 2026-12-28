@@ -1,7 +1,7 @@
 """A site that skips a definition for being judged against no row under another key reads
-`memory_types.judged_alone` (or `JUDGED_ALONE_TYPES`), so a requirement, hypothesis or
-experiment row is skipped there too. Every definition test left under server/, in Python
-or in SQL (`DEFINITION` bound as a parameter by name or by position, or a `memory_type`
+`memory_types.judged_alone` (or `JUDGED_ALONE_TYPES`), so a row of every other type
+judged alone is skipped there too. Every definition test left under server/, in Python or
+in SQL (`DEFINITION` bound as a parameter by name or by position, or a `memory_type`
 compared with the literal 'definition'), is one about definitions alone, listed here with
 why: a new cross-key site must choose."""
 

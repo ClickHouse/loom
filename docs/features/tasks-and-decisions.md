@@ -1167,9 +1167,11 @@ reads.
   (`(undecided, unconfirmed meeting)`) and before a scope
   (`(unconfirmed chat, this session only)`). An out-of-date, contradicted or
   upstream-changed label takes its place, as it does an undecided one. A confirmed or
-  corrected decision, and a recorded or document decision, prints none. A decision takes
-  the origin of the source that speaks for it, so a meeting decision restated later in a
-  document prints none.
+  corrected decision, and a recorded or document decision, prints none. A document
+  decision no person confirmed carries the reason `discussion_unconfirmed` in its
+  `use_guidance`, and `[use: …]` on a `loom_search` line, with no label. A decision
+  takes the origin of the source that speaks for it, so a meeting decision restated
+  later in a document prints none.
 - **Source gone.** A decision a person kept after its document was removed carries the
   bracket label `source_gone=true`: its quote can no longer be checked.
 - **The legend.** A block that prints one of these labels opens with one sentence on each,

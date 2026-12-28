@@ -16541,9 +16541,9 @@ export interface KnowledgeSourcePresenterSetInput {
   present: boolean;
   /** With present true, required: the version of the notice you were shown, as knowledge.source.list with presentable names it; another version is refused with previ */
   notice_version?: number | null;
-  /** With present true: store the items only you can open in this source, readable by you only; default false. Not read with present false. */
+  /** With present true: store the items no other presenter can open in this source, readable by you only; default false. Not read with present false. */
   single_presenter_opt_in?: boolean;
-  /** With present true: the upstream spaces whose items only you can open are stored, readable by you only, when single_presenter_opt_in is false; default none. Not  */
+  /** With present true: the upstream spaces whose items no other presenter can open are stored, readable by you only, when single_presenter_opt_in is false; default  */
   opt_in_spaces?: string[];
 }
 
