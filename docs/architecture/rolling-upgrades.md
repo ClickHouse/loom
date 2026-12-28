@@ -24797,12 +24797,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      `not_served_revision`, and an accept that reaches N stores `not_served_revision`
      over N-1's `under_test`; both builds keep a line stored `resolved` or `dismissed`
      as it is, so N opens no report N-1 resolved. Over a row in Loom's shape, and for a
-     line `open` with `revision_replaced`, the two builds store the same line. Nothing
-     stored differs beyond the report line each build writes and the report N-1 resolves
-     where N does not. N-1 reads an `open` line N stored as it reads any open line and
-     settles it by its own rule at the next accept, so a rollback needs no step.
-     `tests/unit/test_correction_plan.py` checks N's side; the mixed-version gate does
-     not check this rule.
+     line `open` with `revision_replaced`, the two builds store the same line. Beyond
+     the report line each build writes, what differs is what N-1's resolve stores where
+     N stores none: the report record resolved on that revision, its
+     `knowledge.reports.update` audit row, and the correction's `plan_state`, `applied`
+     where N keeps `partly_applied`. N-1 reads an `open` line N stored as it reads any
+     open line and settles it by its own rule at the next accept, so a rollback needs no
+     step. `tests/unit/test_correction_plan.py` checks N's side; the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

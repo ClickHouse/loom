@@ -547,13 +547,13 @@ async def _report_line(
     if item["action"] == plan_rules.PROCEDURE:
         head = await plans.exact_row(row, item["target"])
         serving = plans.serving_digest(head)
-        refused = under_test = False
+        unreadable = under_test = False
         if head is not None and serving is not None:
             # The digest alone does not say the row serves the item's graph.
-            refused = not plans.in_loom_shape(head)
+            unreadable = not plans.in_loom_shape(head)
             under_test = pending_revision(dict(head.value)) is not None  # type: ignore[arg-type]
         why = plan_rules.revision_reason(
-            serving, published["digest"], refused=refused, under_test=under_test
+            serving, published["digest"], unreadable=unreadable, under_test=under_test
         )
         if why or head is None:
             return _open(ident, why)

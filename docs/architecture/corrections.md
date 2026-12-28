@@ -720,7 +720,10 @@ While a line is open the plan is `partly_applied` and `apply` stays in `actions`
 same call, with the same hash, publishes nothing for an applied item and settles the
 open lines. A line the plan cannot settle (the target was deleted, readers are served a
 later revision, the procedure revision was replaced) is closed on the report itself,
-with a resolve or a dismissal; the next accept reads the report as settled.
+with a resolve or a dismissal; the next accept reads the report as settled. A line open
+over a procedure's row that a procedure write refuses is settled by a repeat of the
+accept once the row is written again in Loom's shape, serves the item's graph and holds
+no revision under test, or is closed on the report itself.
 `knowledge.corrections.cancel` rejects a `partly_applied` plan whether an item or a line
 holds it open. `get` serves the stored lines as `reports`, empty until an accept ran; a
 plan that names no report has none and is `applied` when its items are.

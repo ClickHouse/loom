@@ -486,7 +486,7 @@ def test_a_report_line_follows_the_items_and_the_revision_under_test() -> None:
     assert rules.unapplied(["a", "b"], applied) == "b"
     assert rules.unapplied(["a"], applied) == ""
     assert rules.listing(items, "r2") == ["b"] and rules.listing(items, "r1") == ["a", "b"]
-    for serving, refused, under_test, why in (
+    for serving, unreadable, under_test, why in (
         ("d1", False, True, "under_test"),
         ("d1", False, False, ""),
         ("d2", False, False, "revision_replaced"),
@@ -495,8 +495,8 @@ def test_a_report_line_follows_the_items_and_the_revision_under_test() -> None:
         ("d1", True, True, "not_served_revision"),
         ("d2", True, True, "revision_replaced"),
     ):
-        reason = rules.revision_reason(serving, "d1", refused=refused, under_test=under_test)
-        assert reason == why, (serving, refused, under_test)
+        reason = rules.revision_reason(serving, "d1", unreadable=unreadable, under_test=under_test)
+        assert reason == why, (serving, unreadable, under_test)
     assert rules.resolve_refusal(422, "VALIDATION_FAILED", "awaits_promotion") == (
         "awaits_promotion"
     )
@@ -1370,7 +1370,7 @@ def test_an_accept_records_stale_an_item_whose_row_serves_its_graph_in_another_s
         "another_graph_and_tags",
     ],
 )
-def test_a_report_resolves_only_over_a_procedure_row_the_reads_serve(
+def test_a_report_resolves_only_over_a_procedure_row_a_procedure_write_goes_over(
     monkeypatch: pytest.MonkeyPatch, held: dict[str, Any], reason: str
 ) -> None:
     """Fails when the report phase of an accept resolves a report over a procedure whose
