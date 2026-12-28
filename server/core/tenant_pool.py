@@ -1,6 +1,6 @@
 """The reserve every per-process pool keeps for light tenants (`TenantPool`): request and
 held slots, body and upload bytes and uploads (`server.core.admission`), ClickHouse
-statement slots (`server.core.ch`) and Postgres connections (`server.core.pg`).
+statement and stream slots (`server.core.ch`) and Postgres connections (`server.core.pg`).
 
 A pool of S units keeps R of them in reserve, ceil(S x LOOM_TENANT_POOL_RESERVE) unless the
 pool says otherwise. Any key takes units while the pool, with them, holds at most S - R;

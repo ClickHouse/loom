@@ -1156,6 +1156,7 @@ keeps that share of itself for orgs that hold little of it (`server/core/tenant_
 | Body bytes                  | `LOOM_MAX_IN_FLIGHT_BODY_BYTES`                                   | S x reserve |
 | Uploads                     | `LOOM_MAX_IN_FLIGHT_UPLOADS`                                      | S x reserve |
 | ClickHouse slots            | `LOOM_CH_POOL_MAXSIZE`, and half of it for a `bulk_share()` block | S x reserve |
+| ClickHouse stream slots     | 4 (`STREAM_SLOTS`)                                                | S x reserve |
 | Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
 
 A unit counts against the org of the request that takes it: for the process pools the
@@ -1187,6 +1188,12 @@ classifications counts against that org.
   [connection budget](../operations/postgres.md#connection-budget) counts. Adding to the
   ClickHouse pool would let every process send more statements to the shared service, so
   its reserve comes out of the pool: an org alone runs up to 48 of the default 64 at once.
+- **The stream slots are four.** A read whose body its client pulls (`raw_stream`) waits on
+  them, not on the pool. A reserve up to a quarter keeps one of them and a larger one two:
+  an org opens a stream while the slots, with it, hold at most three (two), and past that
+  only an org that holds none does. A search opens one stream a mirror leg, so one org's
+  searches read three legs at once on a process, and a fourth waits `LOOM_CH_POOL_WAIT_MS`
+  for one of them to close.
 - **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the
   first upload past it is refused whatever its org holds.
 - **Where it is kept.** Only a process that serves requests keeps the reserve; the workers
@@ -1319,11 +1326,15 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   assistant's tool call), a `knowledge.search`, a conversation search, a `loom_search`, a
   `memory.stack`'s procedure match and knowledge layer, and a `context.pack`'s search
   sections (memories, procedures, knowledge, conversations) counts, its side legs', nested
-  passes' and spawned tasks' included. A `loom_search`, a `memory.stack` and a
-  `context.pack` each count on one claim, a pack's stack on the pack's; a `code.ask`
-  enrichment counts on the asking org, and a search a worker runs outside a request counts
-  too. A request keeps one claim, which its first statement sends and its concurrent
-  statements await; once its last statement ends the claim lingers
+  passes' and spawned tasks' included. A streamed read is not counted: a mirror leg's
+  candidates and the access-list groups of a search's facet counts stay open while the rows
+  they yield are checked, and those checks' reads take the request's permits, so a stream
+  takes no claim, permit, pin or mark. The process's stream slots bound it instead, four a
+  process, which keep the [tenant reserve](#tenant-reserve). A `loom_search`, a
+  `memory.stack` and a `context.pack` each count on one claim, a pack's stack on the pack's;
+  a `code.ask` enrichment counts on the asking org, and a search a worker runs outside a
+  request counts too. A request keeps one claim, which its first statement sends and its
+  concurrent statements await; once its last statement ends the claim lingers
   `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within it sends no
   claim, and then the release is sent. A model or embed call longer than the linger holds no
   slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's lowest free row,
@@ -1346,10 +1357,12 @@ the vector scans every other org waits on. These bounds keep that cost per tenan
   `LOOM_MEMORY_SEARCH_SLOT_STATEMENTS` permits of its request (0 = no limit), before its
   ClickHouse pool slot, and runs on at most `max_threads` =
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` (0 = unpinned), so one org runs at most (own slots +
-  pool) × permits × threads threads, whatever its namespaces' sizes. Each counted
-  statement's `log_comment` ends with `scan_slot` (`scan_slots.MARK`), the whole comment
-  under private work, so `system.query_log` and `system.processes` tell it from the
-  request's other statements, and `scripts/gates/scan_slots_check.py` judges a cell
+  pool) × permits × threads threads, whatever its namespaces' sizes, beside its streamed
+  reads: at most four a process, each on its traffic class's threads
+  (`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`). Each counted statement's `log_comment` ends with
+  `scan_slot` (`scan_slots.MARK`), the whole comment under private work, so
+  `system.query_log` and `system.processes` tell it from the request's other statements, and
+  `scripts/gates/scan_slots_check.py` judges a cell
   [under load](../operations/cell-administration.md#check-a-cells-scan-slots-under-load)
   against the bound. A claim Postgres does not answer fails the request with 503
   `POSTGRES_UNAVAILABLE`. A process exports the pool rows it holds
