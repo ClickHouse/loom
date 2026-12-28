@@ -186,6 +186,12 @@ def test_a_catch_up_marks_a_table_once_its_log_can_be_read() -> None:
     assert waiting.left(_waiting(8, 8, 111), {}) == []
 
 
+def test_a_catch_up_waits_for_the_tables_a_starting_replica_does_not_list() -> None:
+    waiting = CatchUp()
+    assert waiting.left(lambda sql: [(1,)] if "now()" in sql else [], {}) == ["it lists no table"]
+    assert waiting.left(_waiting(8, 7, 100), {"memory": 8, "tasks": 3}) == ["tasks (not listed)"]
+
+
 def test_a_catch_up_waits_for_the_only_entry_of_a_log() -> None:
     assert CatchUp().left(_waiting(0, 0, 100), {}) == []
     assert CatchUp().left(_waiting(0, 0, 100), {"memory": 1}) != []
@@ -193,25 +199,33 @@ def test_a_catch_up_waits_for_the_only_entry_of_a_log() -> None:
 
 
 class _Waited(ClickHouseDeployment):
-    """Replica 1 reads as `query`; replica 2 does not answer."""
+    """Each replica reads as its `query`; one with none does not answer."""
 
-    def __init__(self, query: Callable[[str], list[tuple[Any, ...]]]) -> None:  # no container
-        self.query = query
+    def __init__(self, *queries: Callable[[str], list[tuple[Any, ...]]]) -> None:  # no container
+        self.queries = queries
 
     def ch_query(self, replica: int, sql: str, **params: Any) -> list[tuple[Any, ...]]:
-        if replica == 2:
-            raise ConnectionRefusedError("replica 2 does not answer")
-        return self.query(sql)
+        if replica > len(self.queries):
+            raise ConnectionRefusedError
+        return self.queries[replica - 1](sql)
 
 
 def test_a_wait_that_ends_short_says_what_is_left() -> None:
-    """The error names the tables, or that the replica does not answer. The other replica's
-    pointers only add context: replica 1 caught up while replica 2 is down."""
-    _Waited(_waiting(8, 7, 100)).catch_up(1, 0)
-    with pytest.raises(GateError, match="replica 2 catching up.*1 left: it does not answer"):
-        _Waited(_waiting(8, 7, 100)).catch_up(2, 0)
+    """The error names the tables, or the replica that does not answer or lists none. A wait
+    does not pass without the other replica, whose pointers show what this one lacks."""
+    done, short = _waiting(8, 7, 100), _waiting(5, 7, 100)
+    _Waited(done, done).catch_up(1, 0)
+    for replica in (1, 2):
+        with pytest.raises(GateError, match=f"{replica} catching up.*1 left: replica 2 does not"):
+            _Waited(done).catch_up(replica, 0)
+    with pytest.raises(GateError, match="1 left: replica 2 lists no table"):
+        _Waited(done, lambda sql: []).catch_up(1, 0)
+    # An unread log reads as empty, which would hide the only entry replica 1 lacks.
+    empty, unread = _waiting(0, 0, 100), _waiting(0, 0, 100, unread=1)
+    with pytest.raises(GateError, match="1 left: replica 2 cannot read the logs of .'memory'"):
+        _Waited(empty, unread).catch_up(1, 0)
     with pytest.raises(GateError, match="replica 1 catching up.*1 left: memory .log pointer 5"):
-        _Waited(_waiting(5, 7, 100)).catch_up(1, 0)
+        _Waited(short, done).catch_up(1, 0)
 
 
 async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:

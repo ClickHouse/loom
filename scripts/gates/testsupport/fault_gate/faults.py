@@ -493,9 +493,9 @@ class Runner:
         )
 
     async def wait_caught_up(self, fault: str) -> None:
-        """Both replicas serve and hold every entry their tables' logs had when the wait
-        began; the run fails when one has not within CATCH_UP_S. The wait is reported under
-        `fault`, the fault this step heals."""
+        """Both replicas serve and hold every entry other than a merge their tables' logs had
+        when the wait began; the run fails when one has not within CATCH_UP_S. The wait is
+        reported under `fault`, the fault this step heals."""
         d = self._replicated()
         start = time.monotonic()
         for replica in (1, 2):
