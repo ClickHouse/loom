@@ -176,8 +176,9 @@ def test_the_content_timeline_runs_each_registered_case_between_preload_and_quie
 def test_clickhouse_only_loses_the_replica_no_server_reaches() -> None:
     """Every ClickHouse-only server reaches replica 1, as a self-hosted replicated cluster
     must, and F8a kills replica 2: no write is acknowledged by the replica it loses, no
-    server moves, and each heal waits until both replicas caught up. Under the Postgres
-    authority B reaches replica 2 and moves to replica 1 while it is down."""
+    server moves, and each heal waits until both replicas hold what their logs held when the
+    wait began. Under the Postgres authority B reaches replica 2 and moves to replica 1 while
+    it is down."""
     assert set(ClickHouseDeployment.REPLICA_OF.values()) == {1}
     f8 = _phase("clickhouse", "F8").steps
     (kill,) = [s for s in f8 if s.opens == "F8a"]
