@@ -132,9 +132,9 @@ skill_decide = Operation(
     # The handler writes the op's one audit row, strictly and before the decision. The
     # transport's row is written after the handler and is fail-open.
     audit=False,
-    # `dry_run_replays=False`: a dry run answers what the handler alone judges of its
-    # caller, a person's own call among it, so a keyed dry run sent again is judged again.
-    # A decision that landed keeps its stored answer.
+    # `dry_run_replays=False`: a dry run answers what the handler alone judges (the
+    # transition, the publish rule, the evidence), so a keyed dry run sent again is judged
+    # again. A decision that landed keeps its stored answer.
     dry_run_replays=False,
 )
 

@@ -68,9 +68,12 @@ records it: [row-scoped operations](security.md#row-scoped-operations) lists bot
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
 (`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
-answers from the documents its caller may read then and keeps none (`replays=False`).
-Whatever an op declares, a call that kept the proof of a mirrored copy for the check
-before its answer is sent stores no answer, so its repeat runs the handler.
+answers from the documents its caller may read then and keeps none (`replays=False`). A
+disclosure's preview or confirm, a skill review, a decision on a change request and a dry
+run of `skill.decide` keep none either, since the handler alone decides each
+([rolling upgrades](rolling-upgrades.md), rule 1045). Whatever an op declares, a call that
+kept the proof of a mirrored copy for the check before its answer is sent stores no
+answer, so its repeat runs the handler.
 
 ### The write deadline
 

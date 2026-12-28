@@ -2,15 +2,16 @@
 
 A keyed call of any op that is not read-only stores its answer for a resend under the
 same key, so an op whose answer must not be stored declares `replays=False`: a resend
-runs it again. These are the writes whose answer carries an invite link, a consent's
-code, a token, a pending challenge, a source worker's work or budget share, a read under
-the caller's access now, the role an invitation's accepter holds now, other orgs' rows,
-a status that asks the caller to retry, or what only a person's own call is answered,
-and the admin reads and the audited viewer read that are idempotent but keep no replay
-for the same reasons. An op whose answer is such a read only when it is sent with
-`dry_run` declares `dry_run_replays=False`: its dry run runs again and its other calls
-keep their replay. An op whose handler alone decides the calls that name one of its fields
-declares which calls keep a replay (`keeps_answer`): a call it does not keep runs again.
+runs it again. Each such op is in one table below, by what it is (a write, a read above
+the viewer floor that leaves no audit row, an audited read), with what its answer holds:
+a secret, a pending challenge, a source worker's work or budget share, a read under the
+caller's access now, the role an invitation's accepter holds now, other orgs' rows, a
+person's rows that an erasure removes, a status that asks the caller to retry and what
+only a person's own call is answered among them. One declared without a row fails by its
+name. An op whose answer is such a read only when it is sent with `dry_run` declares
+`dry_run_replays=False`: its dry run runs again and its other calls keep their replay. An
+op whose handler alone decides the calls that name one of its fields declares which calls
+keep a replay (`keeps_answer`): a call it does not keep runs again.
 """
 
 from __future__ import annotations
@@ -71,6 +72,21 @@ NO_REPLAY_WRITES = {
     "memory.publish_decline": "what only a holder's own call is answered",
     "memory.change_request_decide": "what only a person's own call is answered",
     "skill.review": "what only a person's own call is answered",
+    "delegation.consent_link": "a signed, single-use consent link",
+    "person.alias_confirm": "a ticket that starts the proof of an alias",
+    "question.ask": "the question as it is now, which a poll sends the same body to read",
+    "memory.instructions_sync": (
+        "what its handler alone admits the caller to, on each namespace the call lists"
+    ),
+    "instance.bundle.put_part": "other orgs' rows",
+    "instance.transfer.delete": "other orgs' rows",
+    "org.create": "an owner claim, a secret",
+    "org.update": "an owner claim, a secret, where it reissues one",
+    "org.delete": "the deletion under way, which its directory answers a resend with",
+    "org.sso.set": (
+        "a connection made from the client secret its call carries, which the replay "
+        "cache keeps no copy of"
+    ),
 }
 
 
@@ -81,23 +97,35 @@ def test_a_write_whose_answer_must_not_be_stored_runs_again(name: str) -> None:
     assert not op.replays, f"{name} answers {NO_REPLAY_WRITES[name]}"
 
 
-# Admin reads that are idempotent and keep no replay, and what each answer holds. Other
-# idempotent ops keep none either (`knowledge.source.worker_resources`, `usage.month`,
-# ...); this set does not list them.
+# Reads above the viewer floor that leave no audit row, are idempotent and keep no replay,
+# and what each answer holds.
 NO_REPLAY_READS = {
+    "admin.users": "a read under the caller's access now",
+    "assistant.feedback.list": "a read under the caller's access now",
     "compliance.export": "a read under the caller's access now",
     "credentials.list": "a read under the caller's access now",
     "entity.suggestions": "a read under the caller's access now",
+    "instance.transfer.get": "other orgs' rows",
+    "instance.transfer.list": "other orgs' rows",
+    "knowledge.access.explain": "the grants and lists as they are now",
+    "knowledge.source.list_org": "a read under the caller's access now",
+    "knowledge.source.locate": "a read under the caller's access now",
     "knowledge.source.push_status": "a pending challenge",
     "knowledge.source.worker_assign_preview": "a read under the caller's access now",
+    "knowledge.source.worker_resources": (
+        "ids and titles of a private source, kept out of every store"
+    ),
+    "knowledge.vector_search_report": "other orgs' scopes",
+    "namespace.list": "a read under the caller's access now",
+    "usage.month": "other orgs' use",
 }
 
 
 @pytest.mark.parametrize("name", sorted(NO_REPLAY_READS))
 def test_a_read_whose_answer_must_not_be_stored_is_safe_to_resend(name: str) -> None:
     """It only reads, so it is idempotent: its 5xx answers stay retryable and SDKs retry it.
-    A keyed call stores no answer. The admin role keeps it from being read-only: its MCP
-    `readOnlyHint` stays false and the `readonly` toolset leaves it out."""
+    A keyed call stores no answer. Its role, above viewer, keeps it from being read-only:
+    its MCP `readOnlyHint` stays false and the `readonly` toolset leaves it out."""
     op = OPERATIONS_BY_NAME[name]
     assert op.idempotent and not op.read_only and not op.audit
     assert not op.replays, f"{name} answers {NO_REPLAY_READS[name]}"
@@ -118,6 +146,31 @@ def test_an_audited_read_whose_answer_must_not_be_stored_is_safe_to_resend(name:
     assert op.idempotent and op.audit and op.required_role is Role.VIEWER
     assert not op.read_only
     assert not op.replays, f"{name} answers {NO_REPLAY_AUDITED_READS[name]}"
+
+
+# Reads above the viewer floor that leave an audit row and keep no replay, and what each
+# answer holds.
+NO_REPLAY_AUDITED_READS_ABOVE_VIEWER = {
+    "erasure.export": "a person's rows, which a stored answer would keep past erasure",
+    "erasure.speaker_preview": (
+        "a person's emails, turns and titles, which a stored answer would keep past erasure"
+    ),
+    "grants.resolve": "the grants as they are now",
+    "instance.bundle.get_part": "other orgs' rows",
+}
+
+
+@pytest.mark.parametrize("name", sorted(NO_REPLAY_AUDITED_READS_ABOVE_VIEWER))
+def test_an_audited_read_above_viewer_whose_answer_must_not_be_stored_is_safe_to_resend(
+    name: str,
+) -> None:
+    """It only reads, so it is idempotent: its 5xx answers stay retryable and SDKs retry it.
+    A keyed call stores no answer. Its role and its audit row each keep it from being
+    read-only."""
+    op = OPERATIONS_BY_NAME[name]
+    assert op.idempotent and op.audit and op.required_role is not Role.VIEWER
+    assert not op.read_only
+    assert not op.replays, f"{name} answers {NO_REPLAY_AUDITED_READS_ABOVE_VIEWER[name]}"
 
 
 # Each op whose dry run keeps no replay while its other calls keep one, and what the dry
@@ -172,6 +225,24 @@ def test_every_other_op_keeps_a_replay_of_each_call() -> None:
 def test_every_other_write_that_is_not_idempotent_replays() -> None:
     writes = {op.name for op in ALL_OPERATIONS if not op.idempotent and not op.replays}
     assert writes == {n for n in NO_REPLAY_WRITES if not OPERATIONS_BY_NAME[n].idempotent}
+
+
+def test_every_other_idempotent_op_that_is_not_read_only_replays() -> None:
+    """Fails with the name of an idempotent op that is not read-only, declares
+    `replays=False` and is in no table above, and with the name of an op two tables list."""
+    tables = (
+        NO_REPLAY_WRITES,
+        NO_REPLAY_READS,
+        NO_REPLAY_AUDITED_READS,
+        NO_REPLAY_AUDITED_READS_ABOVE_VIEWER,
+    )
+    listed = [name for table in tables for name in table]
+    assert sorted({name for name in listed if listed.count(name) > 1}) == []
+    declared = {
+        op.name for op in ALL_OPERATIONS if op.idempotent and not op.read_only and not op.replays
+    }
+    kept_none = {name for name in listed if OPERATIONS_BY_NAME[name].idempotent}
+    assert kept_none == declared, sorted(kept_none ^ declared)
 
 
 def test_a_write_that_answers_a_retry_status_keeps_no_replay() -> None:
