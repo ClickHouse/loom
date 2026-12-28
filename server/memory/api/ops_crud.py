@@ -46,6 +46,7 @@ from server.memory.api.models_crud import (
     MemoryVerifyInput,
     MemoryVerifyOutput,
 )
+from server.memory.api.models_labels import disclosure_sent
 from server.memory.app.amend import amend_audit_subject, handle_memory_amend
 from server.memory.app.apply_everywhere import handle_memory_apply_everywhere
 from server.memory.app.apply_ops import (
@@ -111,6 +112,8 @@ memory_set = Operation(
     # A removed field: served and named in `ignored_args`, never refused as a misspelled
     # `wait_for_verdict`.
     discarded_args=frozenset({"await_verdict"}),
+    # A disclosure is a person's decision, made in the dashboard.
+    person_fields=disclosure_sent,
 )
 
 memory_pin = Operation(
@@ -268,6 +271,8 @@ memory_update_by_id = Operation(
     required_role=Role.WRITER,
     audit=False,  # The handler writes the hash-only row, in the row's namespace
     row_scoped=True,  # The handler authorizes the row's namespace
+    # A disclosure is a person's decision, made in the dashboard.
+    person_fields=disclosure_sent,
 )
 
 memory_apply_everywhere = Operation(

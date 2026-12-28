@@ -1286,6 +1286,20 @@ async def test_a_disputed_row_reads_what_its_search_hit_reads(namespace: dict[st
     assert (other["memory_key"], other["version"], other["source_class"]) == (B, 3, "imported")
 
 
+async def test_a_row_of_the_namespaces_derived_shadow_reads_what_the_targets_reads(
+    namespace: dict[str, Any],
+) -> None:
+    """Fails when a listing leaves a definition stored in the addressed namespace's derived
+    shadow, where a labelled write saves it, uncompared, as a row of another namespace."""
+    from server.core.naming import shadow_of
+
+    _put(namespace, (A, THIRTY))
+    _put(namespace, (B, NINETY), version=3, source_class="imported")
+    [target] = await _listed(_served(namespace, A))
+    [shadowed] = await _listed(_served(namespace, A, namespace=shadow_of("n")))
+    assert target.dispute == "unresolved" and dispute_fields(shadowed) == dispute_fields(target)
+
+
 async def test_a_row_with_declared_scopes_reads_none_and_carries_both_scopes(
     namespace: dict[str, Any],
 ) -> None:

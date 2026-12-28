@@ -18,6 +18,7 @@ row, beside which other owners' cases may list it."""
 
 from __future__ import annotations
 
+import re
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -172,8 +173,14 @@ def _plant_module(tree: Path, body: str) -> None:
 def _plant_worker(
     tree: Path, name: str, module: str = "server.knowledge.app.planted_content"
 ) -> None:
+    """A registry row of `name` on `module`: the registry's own row of that name, if it
+    has one, moved to `module`."""
     path = tree / REGISTRY
     text = path.read_text()
+    row = re.compile(r"(_Worker\(\s*" + re.escape(f'"{name}"') + r',\s*)"[^"]*"')
+    if row.search(text):
+        path.write_text(row.sub(rf'\g<1>"{module}"', text, count=1))
+        return
     head = "_WORKERS: tuple[_Worker, ...] = (\n"
     assert head in text
     path.write_text(text.replace(head, f"{head}    _Worker({name!r}, {module!r}, None, 60),\n", 1))

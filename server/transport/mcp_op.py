@@ -479,6 +479,19 @@ _INSTEAD: dict[str, str] = {
         "run first",
         "`loom compliance declassify` with --dry-run, then --confirm with the preview's hash",
     ),
+    "memory.publish_request": person_decision(
+        "in the dashboard's memory drawer, Request publication…",
+        "the CLI's `loom call` with this operation",
+    ),
+    "memory.publish_decline": person_decision(
+        "in the dashboard's Review queue → Labelled outputs → Requests, Decline",
+        "the CLI's `loom call` with this operation",
+    ),
+    "memory.delete_unreadable": person_decision(
+        "from the command each `label_item_gone` or `kept_person_inactive` entry of "
+        "`loom worklist` prints",
+        "the CLI's `loom call` with this operation",
+    ),
     "governance.labelled_list": operator_read(
         "on the dashboard's Review queue → Labelled outputs",
         "the CLI's `loom call` with this operation",
@@ -766,6 +779,10 @@ _INSTEAD: dict[str, str] = {
         "their own coding sessions too",
         "the CLI's `loom call` with this operation",
     ),
+    "knowledge.vector_search_report": operator_read(
+        "on the Index methods tab of the dashboard's Health page",
+        "`loom knowledge vector-search report`",
+    ),
     "session.brief_close": (
         f"{OPERATIONS_BY_NAME['session.brief_close'].refused_instead} Nothing to call."
     ),
@@ -855,8 +872,16 @@ _PUBLIC_GRANT = (
     "in place of `dry_run=true` grants it. Tell the user which collection to open. "
     f"{_NO_WORKAROUND}"
 )
+_DISCLOSURE = (
+    "Only a person decides a disclosure, in the dashboard: a memory's Publish to the "
+    "namespace in its drawer, which previews what it publishes before it is confirmed, or a "
+    "source's Disclosure setting (Documents → the source → Access), which a namespace admin "
+    f"changes. Tell the user what to publish or set. {_NO_WORKAROUND}"
+)
 # What to do instead of giving a field only a person may give (`Operation.person_fields`).
 _PERSON_FIELD_INSTEAD = {
+    "disclosure": _DISCLOSURE,
+    "preview_sha256": _DISCLOSURE,
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
     "exclude_authors": _EXCLUDE_AUTHORS,

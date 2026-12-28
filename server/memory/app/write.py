@@ -15,7 +15,7 @@ from typing import Any, NamedTuple
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import audit_label, org_quota, pg
+from server.core import audit_label, label_scope, org_quota, pg
 from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
@@ -39,9 +39,11 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
+from server.memory.api.models_labels import Disclosure
 from server.memory.app import (
     blacklist_guard,
     change_requests,
+    disclosure,
     graph_holders,
     kind_status,
     labels,
@@ -51,6 +53,7 @@ from server.memory.app import (
     private_notes,
     scan_ceiling,
     set_after_answer,
+    set_chunks,
     write_notes,
 )
 from server.memory.app import provenance as app_provenance
@@ -331,10 +334,71 @@ def _pinned_dry_run_output(
 
 async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
     """memory.set over the wire: the write's label is computed first (`handle_memory_set`
-    with `labelled`), and the earlier notes near it are listed (`older_notes`)."""
+    with `labelled`), and the earlier notes near it are listed (`older_notes`). A write
+    sent with `disclosure` is a disclosure (`_disclosed_set`)."""
+    if input.disclosure is not None:
+        return await _disclosed_set(input, input.disclosure)
+    disclosure.refuse_hash_alone(input.preview_sha256)
     near = input._near = [] if older_notes.wanted(input) else None
     out = await handle_memory_set(input, labelled=True)
     return await older_notes.beside(input, out, near) if near else out
+
+
+async def _disclosed_set(input: MemorySetInput, sent: Disclosure) -> MemorySetOutput:
+    """memory.set with `disclosure`: a person publishes the write to every reader of its
+    namespace (`server/memory/app/disclosure.py`). Decided once, before any lock or retry,
+    over the items of the write's own label and of the version of its key it is served:
+    sent without `preview_sha256`, or with `dry_run`, it answers `disclosure_preview` from
+    memory.set's dry run and stores nothing; a confirm stores the copy of the items its
+    record names, then the write in its namespace without the items or a kept entry
+    (`disclosure.settled`), then audits and journals it. Its receipt names none of the
+    `derived_from` references sent. A confirm that merged into a row the namespace already
+    states stored nothing: refused 409 `already_stated`, with nothing recorded, as a kept
+    row's copy is. Sent with `proposed`, which no reader is served until an admin accepts
+    it, it is refused 422 before anything is read; one the namespace's review rule would
+    hold as a proposal is refused 403 `review_required` (`_review_outcome`)."""
+    if input.proposed:
+        raise ValidationError(disclosure.PROPOSED_TEXT, field="proposed")
+    input.dry_run = input.dry_run or input.preview_sha256 is None
+    label = await _write_label(input, MEMORY_SET)
+    served = await _served_version(input)
+    revising = await labels.revised_row(input.org, served) if served is not None else None
+    entries = (*label.entries, *(label_rules.row_label(served)[0] if served is not None else ()))
+    subject = disclosure.Subject(
+        op=MEMORY_SET,
+        org=input.org,
+        target=input.namespace,
+        items=tuple(sorted({*label.items, *(revising.items if revising else ())})),
+        has_audience_entry=label_scope.holds_audience_entry(entries),
+    )
+    preview = await disclosure.decide(
+        subject, sent, dry_run=input.dry_run, preview_sha256=input.preview_sha256
+    )
+    if preview is None:
+        subject = await disclosure.with_item_set(subject)
+    # The write's receipt is served to every reader of the target: it keeps none of the
+    # references sent, any of which can name an item or a row those readers are not served.
+    input._label = dataclasses.replace(label, derived_from=())
+    input._disclosed = subject.items
+    out = await handle_memory_set(input)
+    if preview is not None:
+        return out.model_copy(update={"disclosure_preview": preview})
+    if out.noop:
+        raise disclosure.already_stated(input.namespace, out.merged_into_key)
+    await disclosure.record(subject, out._row)
+    if revising is not None and revising.kept:
+        from server.memory.app import publish_requests
+
+        # The write published its person's kept row: the requests to publish it here close.
+        await publish_requests.close_on_disclosure(input.org, out.memory_id, input.namespace)
+    return out
+
+
+async def _served_version(input: MemorySetInput) -> Any:
+    """The version of `input`'s key the request is served, or None: what the write
+    revises, read as `_set_fetch_existing` reads it."""
+    pair = await labels.key_pair(_writer(input), input.memory_key, scope=request_scope())
+    return pair.served
 
 
 async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
@@ -342,10 +406,13 @@ async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
     set, label set and removal entries of the label its row stores, settled over the
     version it revises (`_set_fetch_existing`), are stored right before the row
     (`_store_label_state`). A label that holds a person's entry makes the row that
-    person's (`user_id`)."""
+    person's (`user_id`), except for a disclosure, which is stored under the user it names
+    without its kept entry and is refused a label with any other person entry."""
     ctx = _write_context(input, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
+    if input.disclosure is not None:
+        return label
     return await labels.file_under_person(ctx, label, input)
 
 
@@ -629,12 +696,15 @@ async def _label_over(
 ) -> LabelSet | None:
     """The label the write stores over `served`, the version it is served: `label` with
     that version's label and items joined (`labels.stored_label`) and settled again over
-    them (`labels.with_revised_items`), refused `label_too_wide` where that widens it past
-    the limit and past the labels it was built over, that version's and `over`
+    them (`labels.with_revised_items`), then for a disclosure without the items or a kept
+    entry (`disclosure.settled`), refused `label_too_wide` where that widens it past the
+    limit and past the labels it was built over, that version's and `over`
     (`labels.held_to_width`)."""
     replaced = _row_label(served)
     stored = label_rules.stored_label(replaced, label)
     stored = await labels.with_revised_items(input.org, stored, served, ctx=ctx)
+    if input._disclosed is not None and stored is not None:
+        stored = disclosure.settled(input._disclosed, stored)
     if stored is not None:
         labels.held_to_width(stored, replaced, *over)
     return stored
@@ -1054,7 +1124,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         "concepts": [],
         "sensitivity": effective_sensitivity,
     }
-    memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
+    if not input._extracted:
+        memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
     if input._grounding:
         # What the row rests on: the document an accepted curator's draft cites, or the
         # checked references of a proposal's citations.
@@ -1317,9 +1388,13 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
 def _answer_stored(out: MemorySetOutput, w: _SetWrite, pin_step: str) -> None:
     """What the answer says of what the write stored: its label, the row (none on a noop),
-    the step an agent's pin takes, and, once the row it stored or merged into states its
-    facts (`_set_merge` decides a merge's), its notes and the count of its types."""
+    what its chunk step did with the row's value (a dry run's would do), the step an
+    agent's pin takes, and, once the row it stored or merged into states its facts
+    (`_set_merge` decides a merge's), its notes and the count of its types."""
     out._label = w.label
+    if not out.noop or out.dry_run:
+        planned = set_chunks.planned(w.memory_row, w.input.value)
+        out._set_chunks = planned if out.dry_run else planned.stored(out.chunks_written)
     if not out.noop:
         out._row = w.memory_row
         if w.memory_row["pinned_by"] == protection.AGENT:  # not a person's pin said again
@@ -1350,25 +1425,23 @@ async def _review_outcome(w: _SetWrite, ch: Any) -> str:
     row is never one the commit check judges. A write stored apart (`_stored_in` of the
     label it stores) is never held for review, since no reviewer of the target may read
     what it was derived from: one that sends `proposed`, or that the rule would hold, is
-    refused 403 `review_required`."""
+    refused 403 `review_required`. So is a disclosure the rule would hold, before it stores
+    a row: it publishes its write, and its record would name a row no reader is served."""
     input = w.input
     apart = _stored_in(input, w.label) != input.namespace
     if apart and input.proposed:
         raise _held_apart()
-    writer = review_gate.writer()
-    if input.proposed or not review_policy.decides(
-        input.user_id,
-        input.session_id,
-        dry_run=input.dry_run,
-    ):
+    if input.proposed:
         return ""
-    scope = input.org, input.namespace
-    rules = await review_gate.rule_of(ch, *scope)
-    rule = await review_gate.rule_for(*scope, writer, rules[scope])
+    rule = await review_gate.writer_rule(
+        ch, input.org, input.namespace, input.user_id, input.session_id, dry_run=input.dry_run
+    )
     if not review_policy.proposes(rule, w.existing, w.restated):
         return ""
     if apart:
         raise _held_apart()
+    if input._disclosed is not None:
+        raise AuthInsufficientError(disclosure.HELD_TEXT, reason="review_required")
     w.input = input.model_copy(update={"proposed": True})
     return rule
 
@@ -1435,7 +1508,8 @@ async def _set_decided(
     # the embedder. Memory commits before its embedding row is published.
     await codes_state.refuse_width("memory_embeddings", get_embedder().dim)
     if set_after_answer.answers_before_verdict(w):
-        # An ordinary new memory: its vectors and verdict follow the answer.
+        # An ordinary new memory, or under ClickHouse alone a key's next value: its vectors
+        # and verdict follow the answer.
         return await finished(w, set_after_answer.insert_then_judge(w, ch, _cfg_task, embedder))
     await _set_embed(w, embedder)
 

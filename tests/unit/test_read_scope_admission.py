@@ -33,6 +33,7 @@ from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.store.rows import Identity
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.transport import gates
+from tests.unit.session_reach_fakes import everyone
 
 U1 = ReadFilters(scope="own_user", user_id="u1", session_id=None)
 S1 = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
@@ -777,13 +778,13 @@ async def test_the_literal_completion_reads_only_the_scopes_turns() -> None:
     _bind(PINNED, U1)
     ch = _CH()
     await fetch_turns_with_literal(
-        org="o", namespace="n", literal="Alice", limit=5, held_out=True, ch=ch
+        org="o", namespace="n", literal="Alice", limit=5, held_out=True, reach=everyone("n"), ch=ch
     )
     _bound_to_u1(ch)
     _bind(None, WHOLE_NAMESPACE)
     ch = _CH()
     await fetch_turns_with_literal(
-        org="o", namespace="n", literal="Alice", limit=5, held_out=True, ch=ch
+        org="o", namespace="n", literal="Alice", limit=5, held_out=True, reach=everyone("n"), ch=ch
     )
     assert "scope_uid" not in ch.calls[0][0]
 

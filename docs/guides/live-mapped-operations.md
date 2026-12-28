@@ -18,11 +18,12 @@ read by a source named `status` in the namespace `ops`.
 
 1. **The live profile**, a JSON file under `/etc/loom-source-worker/live/` on the worker:
    the organizations it serves, the one origin every operation goes to, the transport
-   (`http`, or `mcp` with `mcp_path`), the service records and the operations
-   (`live_ops`). It holds no secret. A profile with a `connected` or `obo` operation also
-   names `account_profile`, the digest of an approved profile of the worker's
-   configuration at the same origin, whose person accounts those operations read with;
-   the worker refuses to load it without one.
+   (`http`, or `mcp` with `mcp_path`), the service records or a
+   [credential block](#a-credential-block), and the operations (`live_ops`). It holds no
+   secret. A profile with a `connected` or `obo` operation also names `account_profile`,
+   the digest of an approved profile of the worker's configuration at the same origin,
+   whose person accounts those operations read with; the worker refuses to load it
+   without one.
 
    ```json
    {
@@ -146,6 +147,60 @@ profile's `bearer_audience`. A `none` operation reads no record and sends no cre
 }
 ```
 
+### A credential block
+
+An upstream whose service credential is a short-lived token minted from a long-lived
+secret, such as an OAuth client's or a GitHub App's installation token, which lasts an
+hour, takes a `credential` block in place of `service_records` and `bearer_audience`.
+The worker mints the token itself and sends it with every `service` operation of the
+profile, so no record expires under it:
+
+```json
+{
+  "organizations": ["acme"],
+  "origin": "https://api.example.com",
+  "transport": "http",
+  "credential": {
+    "kind": "github_app",
+    "token_url": "https://api.example.com/app/installations/4242/access_tokens",
+    "client_id": "Iv1.0123456789abcdef",
+    "key_file": "/run/loom-source-worker/credentials/status-app-key.pem"
+  },
+  "live_ops": [
+    {
+      "name": "service_status",
+      "description": "The state of one service.",
+      "kind": "get",
+      "call": { "path": ["v1", "services", { "$param": "id" }] },
+      "parameters": {
+        "type": "object",
+        "properties": { "id": { "type": "string", "maxLength": 64 } },
+        "required": ["id"],
+        "additionalProperties": false
+      },
+      "golden": { "id": "api" }
+    }
+  ]
+}
+```
+
+The block is the one a service profile takes, of kind `client_secret`,
+`private_key_jwt` or `github_app`
+([client credentials](document-worker-as-a-service.md#client-credentials)). It names
+files and identifiers only, and the profile's digest covers it. A profile that names
+the block and `service_records` or `bearer_audience` does not load.
+
+- The worker holds one token per profile, in its memory alone, shared by every call. It
+  mints the token before the first request and again five minutes before it expires,
+  and reads the block's file again at each mint, so a rotated secret or key needs no
+  restart.
+- An origin that answers `401` is asked once more with a token minted again; a second
+  `401` answers `reconnect`. A token endpoint that refuses the client, a file that
+  cannot be read, and a GitHub App grant that holds any permission but `read` answer
+  `reconnect` too.
+- The token serves every organization the profile names. Organizations that read with
+  credentials of their own each take a service record, or a profile of their own.
+
 ## Register the source
 
 A namespace admin adds the source with the worker and the live profile, by digest:
@@ -267,12 +322,12 @@ the check item's `statement`, and the approved spec keeps serving:
 
 Each operation names whose credential it is sent with:
 
-| Mode        | The call is sent with                                                                                       |
-| ----------- | ----------------------------------------------------------------------------------------------------------- |
-| `service`   | The profile's service record for the organization; the grant names the caller's principal set as requester. |
-| `none`      | No credential.                                                                                              |
-| `connected` | The person's own account on the account profile.                                                            |
-| `obo`       | The person's own account, with the bot acting for them named in the grant.                                  |
+| Mode        | The call is sent with                                                                                  |
+| ----------- | ------------------------------------------------------------------------------------------------------ |
+| `service`   | The profile's service record or minted token; the grant names the caller's principal set as requester. |
+| `none`      | No credential.                                                                                         |
+| `connected` | The person's own account on the account profile.                                                       |
+| `obo`       | The person's own account, with the bot acting for them named in the grant.                             |
 
 Whom a call reads as is the caller's: each person reads with their own account, and the
 call sends nothing when the caller may not read as one:

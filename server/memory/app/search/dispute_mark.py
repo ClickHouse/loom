@@ -26,7 +26,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
-from server.core import cut_deadline
+from server.core import cut_deadline, label_scope
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 
@@ -140,11 +140,12 @@ async def read_marks(
 
 def _definition_row(namespace: str, row: Mapping[str, Any]) -> bool:
     """Whether `row`, a row a listing read, is a definition `namespace` compares: saved
-    for the whole of that namespace under a definition key, at a version the read holds."""
+    for the whole of that namespace, or of its derived shadow, under a definition key, at
+    a version the read holds."""
     return (
         is_namespace_definition(row)
         and str(row.get("memory_key") or "").startswith(DEFINITION_KEY_PREFIX)
-        and row.get("namespace") == namespace
+        and label_scope.present(str(row.get("namespace") or "")) == namespace
         and row.get("version") is not None
     )
 

@@ -7,8 +7,9 @@ in place of the blocks, a build admitted past the budget or its org's share, its
 graph counted twice, a move to a scan or to clusters that holds a build slot or leaves
 the graph it keeps serving uncounted, a budget that reads 0 from an unread cache size, a
 part's graph
-counted at another width than its table declares, a part count that passes its bound,
-and an `IndexSpec` whose graphs the budget does not count.
+counted at another width than its table declares, a part count that passes its bound, a
+part budget that reaches a table's own part limit, and an `IndexSpec` whose graphs the
+budget does not count.
 """
 
 from __future__ import annotations
@@ -22,7 +23,6 @@ import pytest
 
 from server.core.errors import BackendUnavailableError
 from server.core.schema import vector_index_ddl
-from server.core.schema.replicated_mergetree import LEDGER_ENGINE_SQL
 from server.core.schema.vector_index_ddl import INDEX_TABLES
 from server.core.vectors.index import arena, budget
 from server.core.vectors.index import domain as vi
@@ -31,6 +31,7 @@ from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_CHUNK_INDEX, MEMORY_INDEX
 from server.settings import settings
 from tests.unit import clickhouse_local
+from tests.unit.clock_fake import ManualClock
 
 ROOT = Path(__file__).resolve().parents[2]
 MiB = 1 << 20
@@ -234,7 +235,9 @@ def _held_bytes(graphs: dict[str, dict[tuple[str, str], int]], read: list[Any]) 
     """`state.graph_bytes_held` over `graphs`, the ready graphs' bytes by index table and
     (org, namespace), recording each read."""
 
-    async def graph_bytes_held(spec: Any, org: str, namespace: str, *, ch: Any = None) -> Any:
+    async def graph_bytes_held(
+        spec: Any, org: str, namespace: str, *, scope: str = "", ch: Any = None
+    ) -> Any:
         read.append((spec.index_table, org, namespace))
         rows = graphs.get(spec.index_table, {})
         return vi.HeldBytes(
@@ -279,6 +282,30 @@ async def test_a_refusal_weighs_the_sums_of_the_ready_graphs(
     assert await budget.refusal(empty, specs=INDEX_SPECS) == "" and read == []
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
     assert await budget.refusal(empty, specs=INDEX_SPECS) == "vector_index_memory_budget_bytes"
+
+
+async def test_a_set_that_builds_the_chunk_graph_again_weighs_it_as_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A memory set that builds the namespace's chunk graph again beside its scope's
+    (`rebuilt`) replaces both: the chunk graph counts as its own with the scope's, while
+    the deployment's and the org's sums hold every graph. A set that leaves the chunk
+    graph serving replaces the scope's graph alone."""
+    from server.core.vectors.index import state as index_state
+
+    graphs = {
+        MEMORY_INDEX.index_table: {("a", "docs"): 50, ("b", "docs"): 7},
+        MEMORY_CHUNK_INDEX.index_table: {("a", "docs"): 20, ("a", "other"): 5},
+    }
+    monkeypatch.setattr(index_state, "graph_bytes_held", _held_bytes(graphs, []))
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 1000)
+    memory, chunks = MEMORY_INDEX.index_table, MEMORY_CHUNK_INDEX.index_table
+    kept = await budget.weigh("a", "docs", memory, specs=INDEX_SPECS, scope="private")
+    assert (kept.limit, kept.deployment, kept.org, kept.own) == (1000, 82, 75, 50)
+    rebuilt = await budget.weigh(
+        "a", "docs", memory, specs=INDEX_SPECS, scope="private", rebuilt=[chunks]
+    )
+    assert (rebuilt.deployment, rebuilt.org, rebuilt.own) == (82, 75, 70)
 
 
 def _building(org: str, namespace: str) -> Any:
@@ -411,14 +438,19 @@ def test_the_settings_an_answer_names_are_live_settings() -> None:
     assert all(is_live(named.Settings.model_fields[name]) for name in names)
 
 
-def _parts(table: int, service: int, engine: str) -> _Client:
-    return _Client(
-        **{
-            budget.PARTS: {"parts": table},
-            budget.SERVICE_PARTS: {"parts": service},
-            LEDGER_ENGINE_SQL: {"engine": engine},
-        }
-    )
+def _parts(
+    table: int,
+    own: str = "",
+    server: int = 100_000,
+    *,
+    engine: str = "MergeTree",
+    replicated: int = 100_000,
+) -> _Client:
+    """A table of `table` active parts and `engine`, whose `SETTINGS` clause names `own`
+    as its max_parts_in_total ('' for none), on a server whose MergeTree default is
+    `server` and whose Replicated MergeTree default is `replicated`."""
+    limits = {"engine": engine, "own": own, "plain": server, "replicated": replicated}
+    return _Client(**{budget.PARTS: {"parts": table}, budget.MAX_PARTS: limits})
 
 
 @pytest.fixture
@@ -431,25 +463,152 @@ def parts_budget(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.usefixtures("parts_budget")
 async def test_a_table_at_its_part_budget_takes_no_more_parts() -> None:
-    ch = _parts(92, 0, "ReplicatedMergeTree")
+    """A table's room is its own active parts against its own budget: no other table's
+    parts are read."""
+    ch = _parts(92)
     assert await budget.part_room("chunk_vectors", 8, ch=ch) is None  # type: ignore[arg-type]
     assert await budget.part_room("chunk_vectors", 9, ch=ch) == "vector_index_part_budget"  # type: ignore[arg-type]
-    assert budget.SERVICE_PARTS not in ch.sent  # a self-hosted table is counted alone
+    assert set(ch.sent) == {budget.PARTS, budget.MAX_PARTS}
+
+
+@pytest.mark.parametrize(
+    ("own", "server", "expected"),
+    [
+        ("", 100_000, 100),  # the setting, far under half the server's limit
+        ("", 150, 75),  # half the server's limit, under the setting
+        ("", 200, 100),  # half the limit equals the setting
+        ("120", 100_000, 60),  # the table's own limit, over the server's
+        ("1000", 150, 100),  # the table's own limit, under which the setting fits
+        ("0", 150, 100),  # a table with no limit of its own
+        ("", 0, 100),  # a server with none
+    ],
+)
+@pytest.mark.usefixtures("parts_budget")
+async def test_a_part_budget_is_at_most_half_the_tables_max_parts_in_total(
+    own: str, server: int, expected: int
+) -> None:
+    """The budget leaves at least half of the table's own limit, else the server's, to
+    the parts the placed namespaces' inserts make before merges join them: at the
+    setting's bound no insert meets TOO_MANY_PARTS."""
+    ch = _parts(expected - 1, own, server)
+    assert await budget.part_budget("chunk_vectors", ch=ch) == expected  # type: ignore[arg-type]
+    assert await budget.part_room("chunk_vectors", 1, ch=ch) is None  # type: ignore[arg-type]
+    assert await budget.part_room("chunk_vectors", 2, ch=ch) == "vector_index_part_budget"  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("engine", "own", "expected"),
+    [
+        ("ReplicatedReplacingMergeTree", "", 75),  # the Replicated default, 150
+        ("ReplicatedMergeTree", "", 75),
+        ("ReplicatedReplacingMergeTree", "1000", 100),  # its own limit still comes first
+        ("ReplacingMergeTree", "", 100),  # the plain default, 100,000
+    ],
+)
+@pytest.mark.usefixtures("parts_budget")
+async def test_a_replicated_tables_limit_is_the_servers_replicated_default(
+    engine: str, own: str, expected: int
+) -> None:
+    """A table of a Replicated engine with no limit of its own is held to the server's
+    Replicated MergeTree default, which ClickHouse builds from `<replicated_merge_tree>`
+    over `<merge_tree>`, and a plain one to the MergeTree default: on a Replicated layout
+    whose Replicated default is lowered, the budget stays at half of it."""
+    ch = _parts(0, own, 100_000, engine=engine, replicated=150)
+    assert await budget.part_budget("chunk_vectors", ch=ch) == expected  # type: ignore[arg-type]
+
+
+async def test_the_setting_at_its_bound_stays_under_a_limit_it_equals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """vector_index_part_budget at its largest value, 10,000, on a table ClickHouse holds
+    to 10,000 parts takes half of them."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 10_000)
+    budget.reset_levels()
+    assert await budget.part_budget("chunk_vectors", ch=_parts(0, "10000")) == 5_000  # type: ignore[arg-type]
+    budget.reset_levels()
 
 
 @pytest.mark.usefixtures("parts_budget")
-async def test_a_managed_service_counts_every_table_together() -> None:
-    assert budget.service_part_budget() == 400
-    ch = _parts(10, 395, "SharedMergeTree")
-    assert await budget.part_room("chunk_vectors", 5, ch=ch) is None  # type: ignore[arg-type]
-    assert await budget.part_room("chunk_vectors", 6, ch=ch) == "vector_index_part_budget"  # type: ignore[arg-type]
+async def test_a_tables_limit_is_kept_for_a_while_and_then_read_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock(t=1_000.0)
+    monkeypatch.setattr(budget.time, "monotonic", clock.monotonic)
+    ch = _parts(0, "", 150)
+    assert await budget.part_budget("chunk_vectors", ch=ch) == 75  # type: ignore[arg-type]
+    ch.answers[budget.MAX_PARTS] = {"engine": "MergeTree", "own": "", "plain": 100_000}
+    clock.advance(budget.MAX_PARTS_SECONDS - 1)
+    assert await budget.part_budget("chunk_vectors", ch=ch) == 75  # type: ignore[arg-type]
+    assert await budget.part_budget("chunk_vectors_2", ch=ch) == 100  # type: ignore[arg-type]
+    clock.advance(1)
+    assert await budget.part_budget("chunk_vectors", ch=ch) == 100  # type: ignore[arg-type]
+    assert ch.sent == [budget.MAX_PARTS] * 3
 
 
 @pytest.mark.usefixtures("parts_budget")
-async def test_an_unread_part_count_raises() -> None:
+async def test_an_unread_part_count_or_limit_raises() -> None:
+    """Fail closed: a count or a limit that cannot be read, or a table ClickHouse does
+    not name, allocates nothing."""
     ch = _Client(**{budget.PARTS: RuntimeError("unread")})
     with pytest.raises(RuntimeError):
         await budget.part_room("chunk_vectors", 1, ch=ch)  # type: ignore[arg-type]
+    ch = _Client(**{budget.PARTS: {"parts": 0}, budget.MAX_PARTS: RuntimeError("unread")})
+    with pytest.raises(RuntimeError):
+        await budget.part_room("chunk_vectors", 1, ch=ch)  # type: ignore[arg-type]
+    ch = _Client(**{budget.PARTS: {"parts": 0}, budget.MAX_PARTS: None})
+    with pytest.raises(BackendUnavailableError):
+        await budget.part_room("chunk_vectors", 1, ch=ch)  # type: ignore[arg-type]
+
+
+# A server whose Replicated MergeTree tables are held to fewer parts than its others.
+_LIMITS_CONFIG = """<clickhouse>
+  <merge_tree><max_parts_in_total>700</max_parts_in_total></merge_tree>
+  <replicated_merge_tree><max_parts_in_total>300</max_parts_in_total></replicated_merge_tree>
+</clickhouse>"""
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="needs the clickhouse binary")
+def test_a_tables_limit_is_its_own_setting_else_the_servers(tmp_path: Path) -> None:
+    """`MAX_PARTS` reads a table's engine, max_parts_in_total from its `SETTINGS` clause,
+    wherever the clause names it, 0 too, and the server's MergeTree and Replicated
+    MergeTree defaults, each as the server's configuration sets it, for a table that
+    names none; `MAX_PARTS_OF` reads the same of several tables at once."""
+    config = tmp_path / "limits.xml"
+    config.write_text(_LIMITS_CONFIG)
+    data = tmp_path / "data"
+    tables = {
+        "own": "SETTINGS index_granularity = 8192, max_parts_in_total = 500",
+        "first": "SETTINGS max_parts_in_total = 70, index_granularity = 8192",
+        "none": "SETTINGS max_parts_in_total = 0",
+        "plain": "",
+    }
+    clickhouse_local.run(
+        ["USE loom"]
+        + [
+            f"CREATE TABLE {t} (a UInt8) ENGINE = MergeTree ORDER BY a {c}"
+            for t, c in tables.items()
+        ],
+        "SELECT 1",
+        path=data,
+    )
+
+    def read(sql: str, params: dict[str, Any]) -> dict[str, tuple[str, str, int, int]]:
+        rows = clickhouse_local.run(["USE loom"], sql, params, path=data, config=config)
+        return {
+            r["table"]: (r["engine"], r["own"], int(r["plain"]), int(r["replicated"])) for r in rows
+        }
+
+    expected = {
+        "own": ("MergeTree", "500", 700, 300),
+        "first": ("MergeTree", "70", 700, 300),
+        "none": ("MergeTree", "0", 700, 300),
+        "plain": ("MergeTree", "", 700, 300),
+    }
+    for table, row in expected.items():
+        assert read(budget.MAX_PARTS, {"table": table}) == {table: row}
+    assert read(budget.MAX_PARTS, {"table": "gone"}) == {}
+    of = {"loom_db": "loom", "tables": [*tables, "gone"]}
+    assert read(budget.MAX_PARTS_OF, of) == expected
 
 
 def _graph_rows(scopes: str) -> str:
@@ -516,6 +675,6 @@ def test_every_index_spec_is_counted_by_the_budget() -> None:
 
 def test_a_build_request_counts_against_its_classs_graph_table() -> None:
     build = budget.BuildRequest("acme", "docs", "documents", rows=10, dim=4)
-    assert build.graph == ("loom.chunk_vectors", "acme", "docs")
+    assert build.graph == ("loom.chunk_vectors", "acme", "docs", "")
     code = budget.BuildRequest("acme", "webapp", "code", rows=10, dim=4)
-    assert code.graph == ("loom.code_hnsw", "acme", "webapp")
+    assert code.graph == ("loom.code_hnsw", "acme", "webapp", "")

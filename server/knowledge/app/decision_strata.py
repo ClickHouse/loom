@@ -93,11 +93,14 @@ from server.knowledge.domain.decision_strata import (
     sampled_id,
 )
 from server.knowledge.domain.discussion import Turn, TurnMap
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.mining import mines
+from server.knowledge.domain.source_controls import mining_json_of
+from server.knowledge.domain.sources import KnowledgeSource, is_assigned
 from server.knowledge.store import decision_strata as store
 from server.knowledge.store import documents
 from server.knowledge.store.discussion_turns import turn_maps_many
 from server.knowledge.store.mirrors import mirrors_of
+from server.knowledge.store.source_controls import read_controls
 from server.knowledge.store.sources import list_sources
 from server.memory.app import decision_sample
 from server.memory.app.provenance import writer_actor
@@ -186,10 +189,15 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
             )
         sources = await list_sources(org, namespace)
         rule = resolve_rule(input.rule or SampleRuleIn(), [s.name for s in sources])
+        # An assigned source's switch is in its controls row.
+        controls = await read_controls(org, namespace, [s.name for s in sources if is_assigned(s)])
         mining = [
             s.name
             for s in sources
-            if drawn_from(s) and (not rule.sources or s.name in rule.sources)
+            if drawn_from(
+                s, mining_json_of(controls.get(s.name), kind=s.kind, source_id=s.source_id)
+            )
+            and (not rule.sources or s.name in rule.sources)
         ]
         mirrors = await mirrors_of(org, [namespace], live_only=True)
         rows = await _drawn_rows(org, namespace, rule, mining, mirrors)
@@ -197,13 +205,14 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
     return await get(input, rows[0])
 
 
-def drawn_from(src: KnowledgeSource) -> bool:
+def drawn_from(src: KnowledgeSource, mining_json: str) -> bool:
     """A source whose items a stratum draws, as `rule_text` states it: one that is not
-    rolling (`rolling.rolling_of`), and either the miner mines it (`sources.mines`) or it
-    is mirrored, so the per-item documents a mirror holds are measured too. A rolling
-    copy's expiry would take its labels with it."""
+    rolling (`rolling.rolling_of`), and either the miner mines it (`mining.mines`, with
+    `mining_json`, its stored mining options) or it is mirrored, so the per-item
+    documents a mirror holds are measured too. A rolling copy's expiry would take its
+    labels with it."""
     return rolling.rolling_of(src) is None and (
-        source_rules.mines(src) or src.access == source_rules.MIRRORED_ACCESS
+        mines(src, mining_json) or src.access == source_rules.MIRRORED_ACCESS
     )
 
 

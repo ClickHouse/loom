@@ -11,6 +11,7 @@ from server.core.ch_writes import async_insert_settings, encodable_row
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.repo_base import _CHClient, _default_client
 from server.knowledge.domain.citation_credits import Basis, CreditItem
+from server.memory.domain.trust import PROCESS_PREFIX
 
 TABLE = "loom.citation_credits"
 # The migration that creates TABLE (tests/unit/test_citation_credits.py ties it to the
@@ -72,3 +73,41 @@ async def insert(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> 
     await (ch or _default_client()).insert(
         TABLE, rows, settings=async_insert_settings(background=True)
     )
+
+
+async def credit_counts(
+    org: str,
+    items: Sequence[tuple[str, str, str]],
+    *,
+    days: int,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str, str], int]:
+    """The distinct citing principals of each (kind, namespace, item_key) of `items`
+    within the last `days`. A person's own credential (a `human:` actor) counts once,
+    whatever user a row names or binds, so a person who checks an item and labels it
+    counts once. A service account counts once per user its credential vouched for, and
+    once for all the users its requests only named: one token naming many users counts
+    once. One `IN` list over a prefix of the sort key, the org first. No item, no
+    statement. Its one reader is a search's citation prior
+    (`server/knowledge/app/citation_prior.py`)."""
+    if not items:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT kind, namespace, item_key,
+               uniqExact(actor, if(user_bound = 1 AND startsWith(actor, {{service:String}}),
+                                   user_id, '')) AS n
+        FROM {TABLE}
+        WHERE org = {{org:String}}
+          AND (kind, namespace, item_key) IN {{items:Array(Tuple(String, String, String))}}
+          AND ts >= now() - toIntervalDay({{days:UInt16}})
+        GROUP BY kind, namespace, item_key
+        """,
+        params={
+            "org": org,
+            "items": [tuple(i) for i in items],
+            "days": days,
+            "service": PROCESS_PREFIX,
+        },
+    )
+    return {(str(r["kind"]), str(r["namespace"]), str(r["item_key"])): int(r["n"]) for r in rows}

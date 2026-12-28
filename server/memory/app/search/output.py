@@ -28,6 +28,7 @@ from server.memory.app.search import (
     date_window,
     pg_validation,
     private,
+    review_filter,
     settled_first,
     taken_up,
     term_leg,
@@ -56,7 +57,6 @@ from server.memory.app.search.payload import (
     _resolve_relative_words,
 )
 from server.memory.app.search.request import apply_explain_default
-from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scope import _SearchRun
 from server.memory.app.search.scoring import _score_explanation
 from server.memory.app.search.shared_definitions import withheld_definition_flags
@@ -81,6 +81,7 @@ from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
 from server.memory.domain.search_sql import hard_tag_filter
 from server.memory.domain.search_types import (
+    Looked,
     PageFilters,
     ParkedLabelRow,
     hit_row_key,
@@ -330,6 +331,35 @@ async def _page_successors(
     return _earlier_successors(payload, offset, readable, denied)
 
 
+def _source_filters(input: MemorySearchInput) -> dict[str, Any]:
+    """The first search's limits on the evidence that can supply a passage."""
+    return {
+        "user_id": input.user_id,
+        "session_id": input.session_id,
+        "session_ids": sorted(set(input.session_ids)),
+        "run_id": input.run_id,
+    }
+
+
+def _page_source_input(input: MemorySearchInput, payload: dict[str, Any]) -> MemorySearchInput:
+    """Keep the evidence within both the original search and the caller's current scope."""
+    if input.bodies != "source" or payload.get("reply_cut"):
+        return input
+    saved = payload.get("source_filter")
+    if saved is None:
+        # A page written by N-1 cannot identify the source run.
+        # Serve the checked memory or definition within the same budget.
+        return input.model_copy(update={"bodies": "unit"})
+    filters = _source_filters(input)
+    for field, asked in filters.items():
+        prior = saved.get(field)
+        if prior and asked and asked != prior:
+            raise ValidationError(f"{field} cannot change when reading sources on a later page")
+        if prior:
+            filters[field] = prior
+    return input.model_copy(update=filters)
+
+
 async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     """`page=<handle>` serves the next slice of a ranked tail an
     earlier call parked. No retrieval runs; the list is read by (org,
@@ -350,6 +380,11 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         raise ValidationError(
             "reviewed_only cannot be combined with page: this page was searched without it"
         )
+    if payload.get("reviewed_only") and not input.reviewed_only:
+        # A page can change the body it asks for. The first page's review
+        # filter also limits what can replace the text a person reviewed.
+        input = input.model_copy(update={"reviewed_only": True})
+        review_filter.refuse_combinations(input)
     if date_window.asked(input) and date_window.parked_window(input) != payload.get("date_window"):
         # The parked tail holds the rows dated inside the first page's window alone.
         raise ValidationError(
@@ -389,7 +424,9 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     # Rows the authority no longer serves stay in it, counted per page in `stale_dropped`;
     # a shared definition withheld since the first page stays in it too, counted nowhere.
     total = len(parked_rows) - withheld if withheld else int(payload.get("candidates_total") or 0)
-    unit_counts = await _shape_page_hits(hits, input)
+    unit_counts = await _shape_page_hits(
+        hits, _page_source_input(input, payload), ranked=not payload.get("reply_cut")
+    )
     verdict = _page_verdict(hits, nxt, offset)
     checked = type_check.parked(payload.get("type_check"), readable)
     out = MemorySearchOutput(
@@ -439,6 +476,10 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     out._reply_cut = bool(payload.get("reply_cut"))
     # A note of a namespace the caller no longer reads is among the withheld rows.
     out._counted_notes = tuple(ns for ns in payload.get("counted_notes") or () if ns in readable)
+    # The namespaces the first call's vector search ended before, which this page's memory
+    # leg names again: names of `namespaces_searched`, so `readable` judged each.
+    stopped = tuple(ns for ns in payload.get("tier_stopped") or () if ns in readable)
+    out._looked = Looked(unreached=stopped, token_tiers=True)
     return out
 
 
@@ -496,26 +537,42 @@ async def _recheck_named_hits(hits: list[_MemorySearchHit], input: MemorySearchI
     if named:
         mark_not_current(named, await settled_first.caller_of(input))
         for hit in named:
-            if (
-                code_change.marked_down(hit)
-                or hit.upstream_changed
-                or hit.code_state in code_change.STALE
-            ):
+            if code_change.marked_down(hit):
                 hit._code_settled = True
 
 
-async def _shape_page_hits(
+def _expandable_hits(
     hits: list[_MemorySearchHit], input: MemorySearchInput
+) -> list[_MemorySearchHit]:
+    """A page need not repeat the original request for IDs alone. An empty
+    excerpt below the floor must stay empty even if the page asks for text."""
+    ids_only = _floor_mode(input) == "ids_only"
+    return [
+        hit
+        for hit in hits
+        if not hit.score_components.get("below_floor") or (not ids_only and hit.content_excerpt)
+    ]
+
+
+async def _shape_page_hits(
+    hits: list[_MemorySearchHit], input: MemorySearchInput, *, ranked: bool = False
 ) -> tuple[int, int, int]:
-    """Shape a page's served rows as the first page shaped its own: their tags on the
-    call's own switch, a governed definition's body as a unit, `bodies` and the
-    explanation default. The unit counts (`_expand_unit_bodies`)."""
+    """Apply the page's body budget to its checked rows. A ranked page has clips.
+    A shortened reply already has the bodies the first read chose, except for
+    definitions which the term read refreshes on each page."""
     # A parked page was serialised without tags unless the first call asked; fill on this
     # call's own switch.
     await _fill_hit_tags(hits, input)
-    governed = [h for h in hits if h.governed]
-    unit_counts = await _expand_unit_bodies(governed, input)
-    # A parked row holds its stored clip: `bodies` shapes it here, as the first page did.
+    allowed = _expandable_hits(hits, input)
+    if ranked and input.bodies in ("unit", "source"):
+        # A key on its own cannot identify the writer of a stored body.
+        expandable = [
+            h for h in allowed if h.governed or is_shared_row(h) or h._row_identity is not None
+        ]
+        unit_counts = await _expand_unit_bodies(expandable, input, checked_page=True)
+        await _expand_source_bodies(expandable, input)
+    else:
+        unit_counts = await _expand_unit_bodies([h for h in allowed if h.governed], input)
     # A fact or anchor row parked without its tags (by the previous build) cannot be told
     # from a decision or a constraint, so only `none` reaches it.
     _apply_bodies([h for h in hits if _shaped_on_a_page(h, input)], input)
@@ -745,7 +802,7 @@ async def _review_window(
     """Under `reviewed_only`, stamp the rows of a parked window that pass the review
     check now. A governed definition is judged by its source (`term_leg.refresh_parked`)."""
     if reviewed_only:
-        await enforce_reviewed_only([h for h in hits if not h.governed], input, {})
+        await review_filter.enforce_reviewed_only([h for h in hits if not h.governed], input, {})
 
 
 def _readable_notes(payload: dict[str, Any], readable: Collection[str]) -> list[str]:
@@ -813,7 +870,10 @@ async def flag_upstream(
         flag = upstream_flag(notes)
         h.upstream_changed = True if flag else None
         h.upstream_change = flag
-        h._upstream_ranked_down = move and flag is not None and not notes.held
+        unheld = flag is not None and not notes.held
+        h._upstream_ranked_down = move and unheld
+        if not move and unheld and h.score_components.get("named_match"):
+            h._code_settled = True
 
 
 def mark_not_current(hits: list[_MemorySearchHit], caller: settled_first.Caller | None) -> None:
@@ -1035,10 +1095,7 @@ async def _shape_final_hits(
     namespaces = ctx.namespaces
     actual_work = ctx.actual_work
     _clock = ctx.clock
-    # An ID-only hit must stay empty through both the unit and evidence reads.
-    expandable = final_hits
-    if _floor_mode(input) == "ids_only":
-        expandable = [h for h in final_hits if not h.score_components.get("below_floor")]
+    expandable = _expandable_hits(final_hits, input)
     _unit_bodies = await _expand_unit_bodies(
         expandable, input, prefer_entities=list(ctx.effective_entity_filter)
     )
@@ -1311,7 +1368,8 @@ async def _finish_search_output(
                     type_check=_output._pass_type_check,
                     demote_tags=input.demote_tags,
                     counted_notes=_output._counted_notes,
-                    extra=history,
+                    tier_stopped=ctx.looked.tier_stopped,
+                    extra={**history, "source_filter": _source_filters(input)},
                 )
                 _blob_key = await _pages.store_page(
                     get_client(), **_pages.page_owner(input), content=_content

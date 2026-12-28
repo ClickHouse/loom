@@ -43,7 +43,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.core import ch, grant_cache, leases, naming, pg, pg_generations
+from server.core import ch, content_keys, grant_cache, leases, naming, pg, pg_generations
 from server.core.errors import BackendUnavailableError, ErasureRunningError
 from server.core.logging_config import log_value
 from server.core.read_envelope import LegCoverage
@@ -115,9 +115,9 @@ class Entry:
                 return r.shard
         raise NamespaceNotPlaced("a writer bucket is in no shard entry of its namespace")
 
-    def shard_of(self, doc_key: int) -> int:
-        """The shard that holds document key `doc_key` (64 bits)."""
-        return self.shard_of_bucket(bucket_of(doc_key, self.writer_buckets))
+    def shard_of(self, doc_key: bytes) -> int:
+        """The shard that holds the document whose shard key is `doc_key` (`doc_bucket`)."""
+        return self.shard_of_bucket(doc_bucket(doc_key, self.writer_buckets))
 
     def shard_ids(self) -> tuple[int, ...]:
         return tuple(dict.fromkeys(r.shard for r in self.shards))
@@ -192,10 +192,12 @@ class Resolution:
         return left_out_coverage(self.left_out, leg)
 
 
-def bucket_of(doc_key: int, writer_buckets: int) -> int:
-    """The writer bucket of a 64-bit document key: buckets are equal ranges of the key, so
-    doubling the count splits each range in two."""
-    return (doc_key % (1 << 64)) * writer_buckets >> 64
+def doc_bucket(doc_key: bytes, writer_buckets: int) -> int:
+    """The writer bucket of the document whose shard key is `doc_key` (`heads.doc_key`, the
+    16 bytes of `content_seal.doc_address`), from its first 8 bytes, big-endian: buckets are
+    equal ranges of them, so doubling the count splits each range in two. A document's
+    writer and its readers place it by this alone."""
+    return int.from_bytes(doc_key[:8], "big") * writer_buckets >> 64
 
 
 def writer_leases(org_id: int, ns_id: int, writer_buckets: int) -> list[str]:
@@ -424,7 +426,8 @@ async def _draw(conn: Any, sequence: str, count: int) -> list[int]:
 
 
 async def _org_id(conn: Any, org: str) -> tuple[int, bool]:
-    """`org`'s numeric id, drawn for an org with none; and whether it was drawn now."""
+    """`org`'s numeric id, drawn for an org with none, which also gets its speaker key; and
+    whether it was drawn now."""
     found = await conn.fetchval("SELECT org_id FROM loom.content_orgs WHERE org = $1", org)
     if found is not None:
         return int(found), False
@@ -436,6 +439,7 @@ async def _org_id(conn: Any, org: str) -> tuple[int, bool]:
         drawn,
     )
     if inserted is not None:
+        await content_keys.make_speaker_key(conn, org)
         return drawn, True
     # Another transaction drew it first and has committed: its row stands.
     return int(

@@ -11,7 +11,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_params, pg
 from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
-from server.core.repo_base import _CHClient, _default_client
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain.assigned_source import ASSIGNMENT
 from server.knowledge.domain.group_cap import ALL_READERS, CAP_GROUP
 from server.knowledge.domain.serving import Serving
@@ -221,14 +221,17 @@ async def listings(
 async def metadata(
     org: str, pairs: list[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    if not pairs:
-        return []
-    return await (ch or _default_client()).query_all(
+    """The documents' rows at `pairs` (namespace, source URI), read a form field's worth
+    of addresses at a time, so any number of them can be read."""
+    wanted = sorted(set(pairs))
+    return await query_all_sliced(
+        ch or _default_client(),
         f"SELECT {', '.join(_METADATA)}, dated_at FROM loom.documents FINAL "
         "WHERE org = {org:String} AND (namespace, source_uri) "
         "IN {pairs:Array(Tuple(String, String))} "
         "LIMIT {limit:UInt32}",
-        params={"org": org, "pairs": sorted(set(pairs)), "limit": len(set(pairs))},
+        {"org": org, "pairs": wanted, "limit": len(wanted)},
+        "pairs",
     )
 
 

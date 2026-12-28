@@ -7,15 +7,19 @@ carry, as before; one a platform admin suspended or deleted is refused by every 
 gate and worker pass (`org_registry.gates_locally`). A deleted org's row stays, as its
 tombstone, so its name is never used again.
 
-A platform admin's org.create of an org already in use (it holds a tenant row, or the
-configuration names it) registers it, so the org gets an owner claim; a sign-up refuses such
-a name. Each write reads the org's row and writes its next version under the org's lease,
-one writer at a time across replicas, so two redeems never both spend one claim.
+With auth on, each process gives every org its configuration names a row with no owner claim
+when it starts (`configure`), as an absorb's pass or abandon does once it ends, and the
+host's `loom org admin add` gives one to an org in use that has none (`register`); a
+platform admin's org.update or that command's --claim issues its claim. A platform admin's
+org.create of another org already in use (it holds a tenant row) registers it with an owner
+claim; a sign-up refuses such a name. Each write reads the org's row and writes its next
+version under the org's lease, one writer at a time across replicas, so two redeems never
+both spend one claim.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -171,6 +175,13 @@ async def claimable(org: str) -> org_admins.Claimable | None:
     )
 
 
+def configured() -> set[str]:
+    """The orgs this deployment's configuration names, and `self_signup_org` even with self
+    sign-up off, unlike `cell.configured_orgs_here`: a token with no org acts in it, and
+    Loom Lite starts in it, so a sign-up may not take it and a start gives it a row."""
+    return cell.configured_orgs_here() | {settings.self_signup_org}
+
+
 async def in_use(org: str) -> bool:
     """Whether `org` has a row here, a row in any table with an `org` column but the log
     tables (`directory.org_in_use`), is named by this deployment's configuration, or is
@@ -184,7 +195,7 @@ async def in_use(org: str) -> bool:
 async def _used(org: str) -> bool:
     """Whether this deployment's configuration names `org`, or a table holds a row of it
     (`directory.org_in_use`)."""
-    if org in cell.configured_orgs_here() | {settings.self_signup_org}:
+    if org in configured():
         return True
     return await directory().org_in_use(org)
 
@@ -203,9 +214,15 @@ async def _changing(org: str) -> AsyncIterator[dict[str, Any] | None]:
         yield await _read(org)
 
 
-async def _write(row: dict[str, Any], actor: str, action: str, **detail: Any) -> dict[str, Any]:
+async def _write(
+    row: dict[str, Any], actor: str, action: str, *, audit_org: str | None = None, **detail: Any
+) -> dict[str, Any]:
+    """Write `row`, and its audit row in the org, or in `audit_org` with the org in its
+    subject."""
     await get_client().insert(TABLE, [{c: row[c] for c in COLUMNS}])
     org = row["org"]
+    if audit_org is not None:
+        org, detail = audit_org, {"org": org, **detail}
     await audit.emit(f"org.{action}", org=org, namespace="-", actor=actor, subject=detail)
     return answer(row)
 
@@ -235,37 +252,120 @@ async def create(
                 raise OrgNameRetiredError(name)
             if row["request_hash"] == digest:
                 return answer(row)
+            if not row["request_hash"]:  # a `config` or `backfill` row: no request made it
+                why = (
+                    "the configuration names it"
+                    if row["origin"] == "config"
+                    else "it was in use before it had a row"
+                )
+                raise OrgExistsError(
+                    f"org {quoted_name(name)} exists: {why}; "
+                    "org.update reissue_owner_claim gives it an owner claim",
+                    name,
+                )
             raise OrgExistsError(
                 f"org {quoted_name(name)} exists: another request created it", name
             )
         # `in_use` with the row read above and the absorbs read for every origin.
-        if absorbed := await absorbs_here.unlanded(get_client(), [name]):
-            raise OrgExistsError(
-                f"org {quoted_name(name)} exists: an absorb from deployment "
-                f"{absorbed[name][0]} brings it here and has not landed",
-                name,
-            )
+        await _refuse_absorbed(name)
         if origin != "admin" and await _used(name):
             raise OrgExistsError(f"org {quoted_name(name)} exists: it is in use", name)
-        now = _now()
-        new = {
-            "org": name,
-            "display_name": display_name,
-            "origin": origin,
-            "request_hash": digest,
-            "owner_claim_sha256": claim_hash.hex(),
-            "owner_claim_expires_at": now + timedelta(seconds=claim_ttl_s),
-            "owner_claim_version": 1,
-            "claimed_at": None,
-            "created_at": now,
-            "updated_at": now,
-            "version": 1,
-            "state": "active",
-            "suspended_at": None,
-            "deleting_at": None,
-            "deleted_at": None,
-        }
+        new = _first_row(
+            name, display_name, origin, request_hash=digest, claim=(claim_hash, claim_ttl_s)
+        )
         return await _write(new, actor, "create", origin=origin)
+
+
+async def _refuse_absorbed(org: str) -> None:
+    """OrgExistsError where an absorb begun here and not landed brings `org`: each of its
+    passes deletes the org's rows here as its own copies, and its directory row lands last."""
+    if absorbed := await absorbs_here.unlanded(get_client(), [org]):
+        raise OrgExistsError(
+            f"org {quoted_name(org)} exists: an absorb from deployment "
+            f"{absorbed[org][0]} brings it here and has not landed",
+            org,
+        )
+
+
+def _first_row(
+    org: str,
+    display_name: str,
+    origin: org_names.OrgOrigin,
+    *,
+    request_hash: str = "",
+    claim: tuple[bytes, int] | None = None,
+) -> dict[str, Any]:
+    """Version 1 of `org`'s row, active: with `claim` (hash, lifetime in seconds) an owner
+    claim at claim version 1, else no claim, which no redeem matches."""
+    now = _now()
+    claim_hash, ttl_s = claim or (b"", 0)
+    return {
+        "org": org,
+        "display_name": display_name,
+        "origin": origin,
+        "request_hash": request_hash,
+        "owner_claim_sha256": claim_hash.hex(),
+        "owner_claim_expires_at": now + timedelta(seconds=ttl_s) if claim else None,
+        "owner_claim_version": 1 if claim else 0,
+        "claimed_at": None,
+        "created_at": now,
+        "updated_at": now,
+        "version": 1,
+        "state": "active",
+        "suspended_at": None,
+        "deleting_at": None,
+        "deleted_at": None,
+    }
+
+
+async def _give_row(
+    org: str, origin: org_names.OrgOrigin, actor: str, *, audit_org: str | None = None
+) -> bool:
+    """Write `org` a row with no owner claim unless it has one, under the org's lease, so
+    concurrent calls write one, and its audit row as `_write` does. Whether this call wrote
+    it."""
+    async with _changing(org) as row:
+        if row is not None:
+            return False
+        new = _first_row(org, org_names.display_for(org), origin)
+        await _write(new, actor, "create", audit_org=audit_org, origin=origin)
+    return True
+
+
+async def configure(orgs: Iterable[str]) -> list[str]:
+    """Give each of `orgs`, the orgs this deployment's configuration names, a row if it has
+    none: origin `config`, active, with no owner claim, so no redeem matches it before a
+    claim is issued. An existing row is kept, and an org an absorb begun here and not landed
+    brings gets none: the absorb deleted the start's row once it claimed the org, so that
+    nothing here changes the org before its own row lands. The audit row is the
+    deployment's, org '-' with the org in its subject, as the org deletion's last one is:
+    the configuration made the row, and no absorb copies or deletes it
+    (`consolidate_ch.STARTED`). The orgs written, in name order."""
+    # A read first: once the row exists, a start takes no lease for it and reads no absorb.
+    missing = [o for o in sorted(set(orgs) - cell.ORG_FREE) if await _read(o) is None]
+    absorbed = await absorbs_here.unlanded(get_client(), missing)
+    written = []
+    for org in missing:
+        if org not in absorbed and await _give_row(org, "config", "-", audit_org="-"):
+            written.append(org)
+    return written
+
+
+async def register(org: str, actor: str) -> None:
+    """Give `org` a row with no owner claim if it has none, for the host's
+    `loom org admin add`: origin `config` where the configuration names it, as a start
+    writes, and `backfill` for another org in use here, which was in use before its row.
+    OrgExistsError for an org an absorb begun here and not landed brings, as org.create
+    answers; NotFoundError for a name in no use: org.create makes a new org."""
+    if await _read(org) is not None:
+        return
+    await _refuse_absorbed(org)
+    if org in cell.ORG_FREE or not await _used(org):
+        raise NotFoundError(
+            f"org {quoted_name(org)} has no row in the org directory and is not in use here: "
+            "a platform admin's org.create makes a new org"
+        )
+    await _give_row(org, "config" if org in configured() else "backfill", actor)
 
 
 async def update(

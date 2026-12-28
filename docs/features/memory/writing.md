@@ -119,11 +119,24 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   readers every item's list admits. `per_item_outcome` (`auto`, `labelled` or
   `kept`) asks for one; `applied` says when it was served otherwise
   ([outcomes](../../architecture/labels.md#outcomes)). A bulk write answers them on each
-  result. A kept row is your own version of its key: everyone else keeps reading the
-  shared version, which `withheld.shared_unchanged` names, and `memory.update_by_id` with
+  result, and so does `memory.set_from_messages` on each fact it writes
+  ([drawn from restricted items](./extraction.md#drawn-from-restricted-items)).
+  `memory.append_batch` stores such a batch whole, every entry kept or labelled alike,
+  and answers the outcome on each written row. A kept row is your own version of its
+  key: everyone else keeps reading the shared version, which
+  `withheld.shared_unchanged` names, and `memory.update_by_id` with
   `per_item_outcome: labelled` and no new content shares the kept row, as it is, with the
   target's readers its items admit
   ([kept versions and sharing](../../architecture/labels.md#kept-versions-and-sharing)).
+  In the dashboard, Add memory and the memory drawer's editor ask the write's dry run
+  once the form holds a write and again when its namespace or key changes, never on a text
+  edit. When it would be kept in your own scope they say so before the save, naming the
+  items when the server names them, and offer **Save for readers its items admit**, and
+  **Publish to** the namespace when you could publish it, else **Request publication…**,
+  which saves it kept and then asks. The drawer says a row kept for you is kept where its
+  label view lets you share it or request its publication, and offers **Share with readers
+  its items admit** where it lets you share it, stating first, from the share's dry run,
+  how many of the target's readers will not see it.
 - A write under a `run_id` that canonically matches a peer from another run is stored as
   a `duplicate`, not merged, so run-scoped reads find it.
 - `memory.bulk_set` reports per entry in `written[]` and in the lists `merged`,
@@ -810,9 +823,22 @@ for an import.
   embedded and lexically indexed by, and builds no key-axis vector, so an imported fact
   relates to other memories through its text, as a hand-written one does. A later
   `memory.set` or `memory.bulk_set` of the same key follows the same rule, so its vector
-  stays comparable with the imported one; a key of any other shape keeps its suffix. Only
-  the first 1,200 characters of an item's JSON are embedded and indexed, each non-ASCII
-  character counted once, so split a longer item into several.
+  stays comparable with the imported one; a key of any other shape keeps its suffix. The
+  row is embedded and indexed by the first 1,200 characters of the item's JSON, each
+  non-ASCII character counted once.
+- **A long item is also cut into chunks:** an item whose stored JSON runs past that
+  excerpt is also stored as verbatim chunks under its key, as a long `memory.set` value is
+  ([keys and values](#keys-and-values)), so a search finds it by a passage past the
+  excerpt. `chunked` counts the entries whose chunks were stored (on a dry run, those
+  whose chunks would be), so an entry whose chunks failed to embed is written but not
+  counted, and `clipped` those of them whose text runs past the chunk cap
+  (`LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS`, 48 chunks of up to 800 characters): no search finds
+  the tail past it, so split such an item into several. A `high` item is never embedded,
+  and an item written as a `duplicate` is found through its canonical, so neither is
+  chunked. A server that does not cut chunks answers no `chunked` or `clipped`, and the
+  items it imports keep none: a re-run answers such an item `skipped` (`unchanged`) and
+  cuts none, so it is found by its excerpt alone. The chunks are embedded before the
+  answer, so a batch of long items takes longer to answer.
 - **A key that was deleted, retired or rejected stays so:** before the write, the import
   reads each key's newest version in every session of the identity that the token may read
   (only its own session for an `own_session` token), tombstones and rows of every status
@@ -859,14 +885,14 @@ for an import.
   each text), on a dry run too. A server that does not read the entries' label fields
   answers no `labels_applied`, and the SDKs then raise `NotAppliedError` for an entry
   that sent any of them.
-- **`dry_run=true`** makes every check and writes no memory row, embedding, category link,
-  audit row or usage event. It still pays for the embedding of each entry it sends to the
-  bulk write, since the conflict check reads the vectors (and those vectors land in the
-  embedding cache, `loom.embedding_cache`), and counts a blacklist pattern's hit. An entry
-  whose text an earlier deletion refuses answers the whole call 422 with
-  `reason: "forgotten"`, as the import answers it. A
-  `conflicted` or `refines` entry is previewed before a real write settles its peers, so it
-  may land without the flag or the retirement if its peers change first.
+- **`dry_run=true`** makes every check and writes no memory row, embedding, chunk,
+  category link, audit row or usage event. It still pays for the embedding of each entry
+  it sends to the bulk write, since the conflict check reads the vectors (and those
+  vectors land in the embedding cache, `loom.embedding_cache`), and counts a blacklist
+  pattern's hit. An entry whose text an earlier deletion refuses answers the whole call
+  422 with `reason: "forgotten"`, as the import answers it. A `conflicted` or `refines`
+  entry is previewed before a real write settles its peers, so it may land without the
+  flag or the retirement if its peers change first.
 
 Each result carries the entry's `index`, its `key`, an `outcome` and, when the entry was
 not plainly written, a `reason`. A `refused` result also carries `message`, why the write
@@ -910,8 +936,9 @@ vector of its text, and vector search reads only the configured model's
 
 ### Importing a file with the CLI
 
-`loom memory import` sends a whole export to `memory.import`, 200 rows at a time, and
-picks up where it stopped when a run is killed or refused:
+`loom memory import` sends a whole export to `memory.import` in batches of at most 200 rows
+and 240,000 characters of text, which bounds the chunks the server embeds before it answers
+a batch, and picks up where it stopped when a run is killed or refused:
 
 ```bash
 loom memory import --namespace team --agent bot --file notes.jsonl --dry-run
@@ -947,8 +974,10 @@ Before anything is sent, the command checks every line:
 `--dry-run` sends each batch with `dry_run=true` and writes no checkpoint. It prints the
 rows, the duplicates (exact repeats in the file, plus entries answered `held` or `skipped`
 as `unchanged` or `repeated`), the secret holds with their lines, and how many rows would
-be written, left as stored or refused, by reason. It exits 0 once every batch is answered,
-so the lines it lists are what to fix before the import.
+be written, left as stored or refused, by reason. When some rows to be written run past
+their excerpt, a last line counts them (`would also chunk`) and those past the chunk cap,
+and `--json` names both counts (`chunked`, `clipped`). It exits 0 once every batch is
+answered, so the lines it lists are what to fix before the import.
 
 The import sends batches in file order, each under an `Idempotency-Key` drawn from a random
 id of the run, the file's SHA-256, the batch's index and the batch's own hash. After each
@@ -2287,6 +2316,12 @@ differ. In one `memory.bulk_set`, a key that an earlier entry of the batch wrote
 `memory.written`. A merge (`merged_into_key`) writes no version at your key and sends no
 event; neither does a dry run or a refused write.
 
+A disclosure (`memory.update_by_id` with `disclosure`) that moves a labelled row from the
+namespace's derived shadow into the namespace sends `memory.revised` when the key's
+version there is live, or is the deletion the row's revision left unannounced, and
+`memory.written` otherwise. The disclosure of a kept row writes its copy through
+`memory.set` and sends that write's event.
+
 These writes send no event:
 
 - the summaries `memory.delete` retires with the row they were built from
@@ -2321,6 +2356,13 @@ These writes send no event:
 - entity backfills
 - typed records (`memory.record.*`) and saved chat messages (`conversation.*`). Neither is
   a memory row.
+- a write stored in the namespace's derived shadow: one labelled with what it was drawn
+  from, or drawn from documents read through their own access lists and kept for its
+  person or withheld for its writer
+  ([labels](../../architecture/labels.md#outcomes)), and the deletion of the key's version
+  in the namespace that such a revision leaves. No receiver was checked against the
+  row's label. Once a disclosure publishes the row to the namespace, it sends the event
+  above.
 
 A receiver that mirrors what Loom serves reads `memory.auto_retirements` for the rows the
 supersessions above retired: a write's own and the conflict resolver's.

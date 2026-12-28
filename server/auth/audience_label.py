@@ -26,7 +26,8 @@ as for any read. The reply's namespaces are tested against each audience's colle
 reach (`reach.audience_reads`), which skips the walk over every repository branch the
 org-wide set makes. Within one request a namespace keeps its first label, under private
 work too: every task of the request shares its lookups
-(`request_work.audience_label_lookups`), and one in flight is awaited, not made again.
+(`request_work.audience_label_lookups`), and one in flight is awaited, not made again,
+unless the block that started it (`looking_up`) ended first.
 
 Under a named audience the gate serves a namespace only when the audience reads it, but
 for a bot's working namespace (below), so a label the namespace's grants decide
@@ -65,6 +66,7 @@ from typing import Final, NamedTuple
 from server.auth import namespace_labels, reach, sharing
 from server.auth.directory import code_entries_once, directory
 from server.core import naming, request_work
+from server.core.background import gather_or_cancel
 from server.core.error_summary import error_summary
 from server.core.ifc import (
     DEFAULT_LABEL,
@@ -212,15 +214,44 @@ async def look_up(org: str, namespaces: Iterable[str]) -> None:
     await _looked_up(org, set(namespaces))
 
 
+@contextlib.contextmanager
+def looking_up(org: str, namespaces: Iterable[str]) -> Iterator[None]:
+    """Start a lookup of those of `namespaces` the request holds no lookup of, for the
+    block, so its reads overlap the block's; a label served from it can be older by the
+    block's length. If the lookup it started still runs when the block ends, it is cancelled
+    and dropped, and a task of the request still awaiting it is cancelled with it. Outside a
+    request nothing starts."""
+    lookups = request_work.audience_label_lookups()
+    lookup = _start(lookups, org, set(namespaces)) if request_work.bound() else None
+    try:
+        yield
+    finally:
+        if lookup is not None and not lookup.done():
+            lookup.cancel()
+            for key in [key for key, held in lookups.items() if held is lookup]:
+                del lookups[key]
+
+
+def _start(
+    lookups: dict[tuple[str, str], asyncio.Future[_Lookup]], org: str, asked: Iterable[str]
+) -> asyncio.Future[_Lookup] | None:
+    """One lookup for those of `asked` the request's `lookups` hold none of, kept there;
+    None when they hold every one. Only `looking_up` cancels one."""
+    missing = [ns for ns in asked if (org, ns) not in lookups]
+    if not missing:
+        return None
+    lookup = asyncio.ensure_future(_labels(org, missing))
+    lookups.update(dict.fromkeys([(org, ns) for ns in missing], lookup))
+    return lookup
+
+
 async def _looked_up(org: str, asked: set[str]) -> tuple[dict[str, str], set[str]]:
     """The label of each of `asked` and why a lookup failed, from the request's lookups;
     one lookup for those it holds none of."""
     lookups: dict[tuple[str, str], asyncio.Future[_Lookup]] = request_work.audience_label_lookups()
-    if missing := [ns for ns in asked if (org, ns) not in lookups]:
-        # A task of its own: a caller cancelled while it runs leaves it to the others.
-        lookup = asyncio.ensure_future(_labels(org, missing))
-        lookups.update(dict.fromkeys([(org, ns) for ns in missing], lookup))
-    # Each lookup awaited once, however many of `asked` it labels.
+    _start(lookups, org, asked)
+    # Each lookup awaited once, however many of `asked` it labels, and shielded: a caller
+    # cancelled while awaiting one leaves it running for the request's other reads.
     done = {f: await asyncio.shield(f) for f in {lookups[(org, ns)] for ns in asked}}
     out = {ns: done[lookups[(org, ns)]].labels[ns] for ns in asked}
     return out, {found.failure for found in done.values() if found.failure}
@@ -230,8 +261,12 @@ async def _labels(org: str, namespaces: Collection[str]) -> _Lookup:
     try:
         places = directory()
         restricted = await places.restricted_set(org)
-        public = await reach.audience_reads(org, namespaces, _PUBLIC)
-        everyone = await reach.audience_reads(org, namespaces, _EVERYONE)
+        # Read together: both share one load of the tree, the public principal's map and the
+        # repositories' grants; everyone's also reads the everyone principal's map.
+        public, everyone = await gather_or_cancel(
+            reach.audience_reads(org, namespaces, _PUBLIC),
+            reach.audience_reads(org, namespaces, _EVERYONE),
+        )
         # Those whose settings carry a default label, from the org's cached settings
         # alone: no incarnation is read.
         held = await namespace_labels.labelled_names(org)
@@ -264,6 +299,7 @@ __all__ = [
     "audience_labels",
     "audience_target",
     "look_up",
+    "looking_up",
     "note_refined_labelled",
     "refine",
     "row_label",

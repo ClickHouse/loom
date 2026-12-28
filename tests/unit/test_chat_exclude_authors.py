@@ -115,6 +115,7 @@ def test_a_stored_list_this_build_does_not_write_is_unreadable(
         "bot_threads_keep_channels": [],
         "bot_threads_keep_authors": [],
         "backfill_days": None,
+        "disclosure": "",
         "version": 7,
     }
     if readable:

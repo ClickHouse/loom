@@ -35,13 +35,14 @@ import asyncio
 import dataclasses
 import functools
 import logging
+import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.core import label_scope, pg
+from server.core import label_scope, pg, request_work
 from server.core.ch import get_client, query_step_tag
 from server.core.errors import AuthInsufficientError, IdentityIncompleteError
 from server.core.hashing import sha256_value_json
@@ -379,6 +380,7 @@ async def nearest_peer_rows(
     query log."""
     params = {**params, **fact_scope.peer_params(write_scope)}
     in_scope = scope_and(scope, params) + not_renamed_key(params)
+    began = time.perf_counter()
     k = settings.memory_conflict_candidates_max
     with query_step_tag(PEER_STEP):
         method = await _serving_method(params["org"], params["ns"])
@@ -402,6 +404,13 @@ async def nearest_peer_rows(
         past = len(inside) == k if proposed is None else proposed.reaches(reach)
         if pinned and len(out) < limit and past:
             out += await _pinned_past(ch, params, scope, {_ident(c) for c in inside}, label)
+    if pinned:
+        # The conflict gate's read alone is the write's `conflict` stage, which the
+        # threshold watch reads: what the write did before it is in no stage.
+        request_work.mark_stage("conflict", since=began)
+        request_work.note_vector_leg(
+            params["ns"], "memory", "private", method, None, None, stage="conflict"
+        )
     out.sort(key=lambda r: (r["dist"], str(r.get("memory_key") or "")))
     return out[:limit]
 
@@ -816,12 +825,14 @@ async def check_on_commit(
     `resolved_threshold`: the type's conflict threshold, when the caller read it; the
     lookups are skipped.
 
-    `inserted`: the write's own row and search document are in already: the `created_at`
-    second and `version` it was stored at. Only rows written before it are scoped peers
-    (`written_before`, `head_written_before`), so of two close writes that both answer
-    before their verdict, the later judges the earlier and not the reverse. A write that
-    waits checks before its own insert and reads every stored row. A pinned row is weighed
-    whenever it was written.
+    `inserted`: the write's own row and search document are in already: the `updated_at`
+    second and `version` it was stored at. Only rows whose value was written before it are
+    scoped peers (`written_before`, `head_written_before`), so of two close writes that both
+    answer before their verdict, the later judges the earlier and not the reverse. A write
+    that stamps `updated_at` (a lock, a label, an unpin) dates a row too, so a row written
+    that way after that second is not a peer; a verdict's mark and a verification keep its
+    date. A write that waits checks before its own insert and reads every stored row. A
+    pinned row is weighed whenever it was written.
 
     The result's `read_ids` hold the memory id of every row of the write's scope the
     verdict was reached on."""

@@ -36,8 +36,9 @@ import pytest
 
 from server.auth import fanout
 from server.auth.fanout import AudienceCut
-from server.core import per_item_scope
+from server.core import label_scope, per_item_scope
 from server.core.ch import current_query_tag, query_tag
+from server.core.label_scope import LabelScope
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import (
     copy_freshness,
@@ -605,6 +606,20 @@ def test_a_deeper_page_of_the_same_namespaces_replaces_the_shallower_one() -> No
     assert tally.counts() == {}
 
 
+def test_a_leg_counts_what_its_passes_withheld_for_each_reason_apart() -> None:
+    """Fails when a leg's ranking under `label` replaces its ranking under `audience` of
+    the same namespaces, or is counted under the other's reason."""
+    cut = [(("s", "doc/1"), 2.0), (("s", "doc/2"), 0.5)]
+    labelled = [(("k~derived", "doc/3"), 1.5)]
+    with coverage_tally.collect() as tally:
+        with coverage_tally.passes():
+            coverage_tally.rank_withheld("semantic", ("k",), cut, [3.0, 1.0], 2)
+            coverage_tally.rank_withheld(
+                "semantic", ("k",), labelled, [3.0, 1.0], 2, reason="label"
+            )
+    assert tally.withheld == {"audience": {("s", "doc/1")}, "label": {("k~derived", "doc/3")}}
+
+
 async def test_a_knowledge_search_counts_what_its_passes_withheld_once_they_end(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -849,8 +864,97 @@ async def test_a_named_set_counts_no_name_the_audience_cut_and_says_so(
 def test_the_rewrite_leg_reads_no_cut_namespace() -> None:
     """The vector leg beside it counts them: a rewrite leg that ranked them too would
     hand its ranking over in the vector leg's place."""
-    rewritten = search.rewrite_query(_query(audience_withheld=("s",), rewrite_vec=[1.0, 0.0]))
+    rewritten = search.rewrite_query(
+        _query(audience_withheld=("s",), counts_labels=True, rewrite_vec=[1.0, 0.0])
+    )
     assert rewritten.audience_withheld == () and rewritten.query_vec == [1.0, 0.0]
+    assert not rewritten.counts_labels
+
+
+class _Labelled:
+    """The vector leg's statements over `k`, whose shadow holds a set the audience
+    withheld and none the request reads: the page's answer two hits; the scan of the
+    withheld rows two more, the nearer ahead of the page's last hit, or fails."""
+
+    def __init__(self, *, fails: bool = False) -> None:
+        self.fails = fails
+        self.counted: list[tuple[str, dict[str, Any], str]] = []
+
+    async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
+        if params.get("nss") == ["k~derived"]:
+            self.counted.append((sql, params, current_query_tag()))
+            if self.fails:
+                raise ConnectionError("store down")
+            return [_row("k~derived", "doc/w1", 0.2), _row("k~derived", "doc/w2", 0.9)]
+        return [{**_hit("k", "a"), "distance": 0.1}, {**_hit("k", "b"), "distance": 0.3}]
+
+
+def _withheld_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def scope(org: str, targets: Any) -> LabelScope:
+        names = tuple(sorted(targets))
+        withhold = {"k~derived": (7,)} if "k" in names else {}
+        return LabelScope(targets=names, withhold=withhold)
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+
+
+async def test_the_vector_leg_counts_the_rows_withheld_for_their_label_in_a_scan_of_their_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the rows of `k`'s shadow the audience withheld for their label are
+    served, read with their text, under the request's own scope or tag, counted past the
+    page's last hit, under `audience`, or not at all, when they leave the answer reading
+    uncounted once counted, or when a search that counts nothing reads them."""
+    _nothing_withheld(monkeypatch)
+    _withheld_scope(monkeypatch)
+    ch = _Labelled()
+    with coverage_tally.collect() as tally, query_tag("knowledge.search req-1"):
+        tally.labels_taken.add("k~derived")
+        page = await search.hybrid_search(_query(counts_labels=True), ch=ch)
+    assert [(h.namespace, h.source_uri) for h in page] == [("k", "a"), ("k", "b")]
+    assert tally.withheld == {"label": {("k~derived", "doc/w1")}}
+    assert not tally.audience_uncounted
+    [(sql, params, tag)] = ch.counted
+    columns, _, where = " ".join(sql.split()).partition(" FROM loom.chunks ")
+    assert "content" not in columns and "label_set_id IN {ls_l0:Array(UInt64)}" in where
+    assert (params["ls_s0"], params["ls_l0"]) == ("k~derived", [7])
+    assert tag == "knowledge.search req-1 audience_count"
+    ch = _Labelled()
+    with coverage_tally.collect() as tally:
+        await search.hybrid_search(_query(), ch=ch)
+    assert ch.counted == [] and tally.counts() == {}
+
+
+async def test_a_label_count_that_fails_leaves_the_page_and_its_shadow_uncounted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _nothing_withheld(monkeypatch)
+    _withheld_scope(monkeypatch)
+    degradations.begin()
+    with coverage_tally.collect() as tally:
+        tally.labels_taken.add("k~derived")
+        page = await search.hybrid_search(_query(counts_labels=True), ch=_Labelled(fails=True))
+    assert [(h.namespace, h.source_uri) for h in page] == [("k", "a"), ("k", "b")]
+    assert tally.audience_uncounted and tally.counts() == {}
+    assert degradations.current() == ["knowledge: audience_uncounted (ConnectionError)"]
+
+
+@pytest.mark.parametrize("brute_force", [False, True])
+async def test_the_label_count_reads_full_precision_when_the_page_scans_exact(
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any, brute_force: bool
+) -> None:
+    """Fails when a search that asks for the exact scan of every namespace counts the rows
+    withheld for their label codes first, which can miss a row its page's exact scan
+    ranks, or when another search stops counting them codes first where the codes apply."""
+    from server.core.vectors import codes_state
+
+    settings_override(vector_search_quantized_codes=True)
+    monkeypatch.setattr(codes_state, "codes_apply", lambda *_: True)
+    _withheld_scope(monkeypatch)
+    ch = _Labelled()
+    await search._label_nearest(_query(counts_labels=True, brute_force=brute_force), ch)
+    [(sql, _params, _tag)] = ch.counted
+    assert ("vector_search_use_quantized_codes = 1" in sql) is not brute_force
 
 
 class _Directory:

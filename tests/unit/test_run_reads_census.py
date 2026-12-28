@@ -4,10 +4,11 @@ receipted (its receipts note each item's namespace), when the gate addresses it 
 namespace its input names (`run_reads.addresses_one`), when it is addressed to none or to
 more than one and its answer's items, the models it holds in a list, carry their
 `namespace` (which the recorder then reads from the answer), or when
-`run_reads_census.json` names the file whose handler notes them (`note_served`) or says
-why its answer holds no item of a namespace. A listed op that no longer exists fails, and
-so does a listed file that notes nothing. The census also names the file whose document
-note records a served mirrored document as an item read (`note_served_item`).
+`run_reads_census.json` names the file whose handler notes them (`note_served`, or
+`note_served_row` for a row with the label columns its read selected) or says why its
+answer holds no item of a namespace. A listed op that no longer exists fails, and so does
+a listed file that notes nothing. The census also names the file whose document note
+records a served mirrored document as an item read (`note_served_item`).
 
 A content op that is not `read_only` is either a write (`content_writes.WRITES`), whose
 reply is served once it wrote with its run marked incomplete when the record fails, or a
@@ -84,8 +85,14 @@ def _items_carry_namespace(
     )
 
 
+# The calls that note a namespace a reply serves from: the row form adds the label columns
+# of the served row, so the record names its label set and removals.
+_NOTE_CALLS = ("request_work.note_served(", "request_work.note_served_row(")
+
+
 def _notes(path: str) -> bool:
-    return "request_work.note_served(" in (ROOT / path).read_text("utf-8")
+    text = (ROOT / path).read_text("utf-8")
+    return any(call in text for call in _NOTE_CALLS)
 
 
 def test_every_content_op_records_what_it_serves() -> None:
@@ -104,7 +111,8 @@ def test_every_content_op_records_what_it_serves() -> None:
         uncovered.append(op.name)
     assert not uncovered, (
         "these content ops record no namespace they serve from; note each with "
-        f"request_work.note_served and list it in run_reads_census.json: {sorted(uncovered)}"
+        "request_work.note_served or note_served_row and list it in run_reads_census.json: "
+        f"{sorted(uncovered)}"
     )
 
 
@@ -123,7 +131,9 @@ def test_an_op_is_addressed_to_the_one_namespace_its_input_names_and_the_gate_ch
 
 def test_every_listed_file_notes_what_it_serves() -> None:
     silent = sorted(op for op, path in CENSUS["noted"].items() if not _notes(path))
-    assert not silent, f"listed as noting, but their files call no note_served: {silent}"
+    assert not silent, (
+        f"listed as noting, but their files call no note_served or note_served_row: {silent}"
+    )
 
 
 def test_every_listed_op_exists() -> None:

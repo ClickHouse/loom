@@ -365,10 +365,6 @@ describe("EditSourceItemsDialog", () => {
     const days = screen.getByRole("spinbutton", { name: "Rolling window (days)" });
     expect(days).toHaveAttribute("max", "30");
     expect(screen.getByText(/^2 to 30 days\./)).toBeInTheDocument();
-    // A rolling source is not mined: its switch stays off.
-    const mining = screen.getByRole("switch", { name: /decisions/i });
-    expect(mining).toBeDisabled();
-    expect(screen.getByText("Off: rolling sources are not mined")).toBeInTheDocument();
     fireEvent.input(days, { target: { value: "31" } });
     expect(screen.getByText(/Rolling window: 2 to 30 days\./)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Review changes" })).toBeDisabled();
@@ -438,6 +434,27 @@ describe("EditSourceItemsDialog", () => {
     // Another kind, and a server that does not answer the bound, have no field.
     open({ ...pages, kind_options: { author_tags: null } });
     expect(screen.queryByRole("spinbutton", { name: "Unshare bound (hours)" })).toBeNull();
+  });
+
+  // Fails when the dialog offers a second mining switch beside the card's Decision mining
+  // block, which is the one switch for every source kind that mines.
+  it("offers no mining switch, for any source that mines", () => {
+    const shared = {
+      ...SOURCE,
+      credential_mode: "shared" as const,
+      access: "namespace" as const,
+      owned_by_caller: false,
+    };
+    for (const source of [
+      { ...shared, kind: "notion", mine_decisions: true },
+      { ...shared, kind: "linear", mine_decisions: false },
+      { ...shared, mine_decisions: false },
+    ]) {
+      open(source);
+      expect(screen.queryByRole("switch", { name: /decisions/i })).toBeNull();
+      expect(screen.queryByText(/decision mining/i)).toBeNull();
+      cleanup();
+    }
   });
 
   it("keeps the dialog open while an incremental save is pending", async () => {

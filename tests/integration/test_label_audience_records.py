@@ -64,7 +64,9 @@ async def world(served: tuple[Any, httpx.AsyncClient], mint_test_token: Any) -> 
     for ns, key in ((t, "a"), (scratch, "b")):
         await _ok(w, admin, "memory_schema.register", {"namespace": ns, **SCHEMA})
         record = {"namespace": ns, "agent": "desk", "memory_key": key, "schema_name": "plan_owner"}
-        await _ok(w, admin, "memory.record.write", {**record, "fields": {"owner": {"value": key}}})
+        # A bot's record from outside Loom, which its write declares.
+        values = {"fields": {"owner": {"value": key}}, "labels": []}
+        await _ok(w, admin, "memory.record.write", {**record, **values})
     # The filter sits in a subquery: beside the REPLACE, `namespace` would name its alias.
     await ch.execute(
         "INSERT INTO loom.memory_records SELECT * REPLACE ({shadow:String} AS namespace,"
@@ -98,27 +100,32 @@ async def _query(w: dict[str, Any], who: str, audience: str = "") -> httpx.Respo
     return await client.post("/v1/memory.record.query", json=body, headers=headers)
 
 
-def _served(answer: httpx.Response) -> tuple[set[str], Any, Any]:
-    """The keys an answer serves, the legs its coverage reports and what the coverage
-    counts withheld."""
+def _served(answer: httpx.Response) -> tuple[set[str], dict[str, Any]]:
+    """The keys an answer serves and its coverage without the `summary` sentence."""
     assert answer.status_code == 200, answer.text[:400]
     out = answer.json()
-    coverage = out["coverage"]
-    return {row["memory_key"] for row in out["rows"]}, coverage["legs"], coverage["withheld"]
+    coverage = {k: v for k, v in out["coverage"].items() if k != "summary"}
+    return {row["memory_key"] for row in out["rows"]}, coverage
 
 
-def _memory_leg(hits: int) -> list[dict[str, Any]]:
-    """The one leg of a record read that served `hits` rows."""
-    return [{"leg": "memory", "state": "searched", "hits": hits}]
+def _coverage(hits: int) -> dict[str, Any]:
+    """The coverage of a record read whose one leg served `hits` rows and withheld none."""
+    return {
+        "complete": True,
+        "legs": [{"leg": "memory", "state": "searched", "hits": hits}],
+        "sources": [],
+        "withheld": {},
+        "trimmed": {},
+    }
 
 
 async def test_a_labelled_record_is_served_only_to_a_caller_who_reads_its_label(
     world: dict[str, Any],
 ) -> None:
-    assert _served(await _query(world, "ada")) == ({"a", "b"}, _memory_leg(2), {})
+    assert _served(await _query(world, "ada")) == ({"a", "b"}, _coverage(2))
     # Cy does not read `r`: `b` is no record of hers, and nothing counts it, neither the
     # leg's hits nor a withheld count.
-    assert _served(await _query(world, "cy")) == ({"a"}, _memory_leg(1), {})
+    assert _served(await _query(world, "cy")) == ({"a"}, _coverage(1))
 
 
 @pytest.mark.parametrize("who, audience", [("ada", "cy"), ("ada", "dee"), ("cy", "dee")])

@@ -29,6 +29,8 @@ from server.memory.domain.review_state import (
     PERSON_REQUIRED,
     PROPOSED_REVISION_STALE,
     REASON,
+    REDERIVING,
+    REVIEW_ACTIONS,
     REVIEW_HISTORY_FULL,
     REVISION_ID,
     USE_DECISION_REVIEW,
@@ -83,6 +85,9 @@ _EDIT_NEEDS_WRITE = "Editing or marking a decision wrong needs write access to t
 _DECIDE_NEEDS_WRITE = (
     "Accepting or declining a proposed revision needs write access to this namespace."
 )
+_BEING_UPDATED: Final = (
+    "Being updated from its remaining sources; review it after the update finishes."
+)
 # (action, reason) -> the sentence, with {on_list} and {no_emails} from ORIGIN_WORDS and
 # {as_emails} naming the caller's own verified emails. Every pair allowed_actions returns,
 # plus (action, person_required) for each action decision.review takes: a call with no
@@ -117,6 +122,7 @@ REFUSAL_COPY: Final[dict[tuple[str, str], str]] = {
         "The decision changed after this revision was proposed, so it can't be accepted as "
         "it is. Decline it, or make the change by correcting the decision."
     ),
+    **{(action, REDERIVING): _BEING_UPDATED for action in REVIEW_ACTIONS},
 }
 _SEND_THE_LINK = (
     "You {took_part}, but fixing this decision needs write access to this namespace. Send "
@@ -171,6 +177,7 @@ ERROR_COPY: Final[dict[str, str]] = {
         "or a later statement replaced it. Read the decision again."
     ),
     REVISION_ID: "proposed_revision_id is taken, and needed, only with action accept or decline.",
+    REDERIVING: _BEING_UPDATED,
 }
 # decision.review's 409: the decision holds other content than the hash the caller read.
 CHANGED: Final = "Someone changed this decision since you opened it"

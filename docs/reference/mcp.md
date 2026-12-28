@@ -180,20 +180,20 @@ only as the connection's `?include_per_item=` asks: with none named, a section t
 carries per-item content is inlined only when the token wrote it
 ([which reads serve per-item content](../architecture/access-lists.md#which-reads-serve-per-item-content)).
 When the read leaves out sections the caller may read, the profile ends with one line that
-counts them and names `profile.render`, which serves them. When it inlines sections the
-token wrote that carry per-item content, one more line names those sections, never an
-item, or counts them when their names are too long to list: inlining them is a per-item
-read, so the session's writes carry their items, and readers the items' access lists leave
-out cannot read those writes, whether a write is then kept in the writer's own scope or
-labelled ([outcomes](../architecture/labels.md#outcomes)). The line gives the ways to end
-that: reconnecting with `include_per_item=false` in the connection URL, or deleting the
-sections and reconnecting. On the Claude Code plugin's connection it names the plugin's
-options instead, as its SessionStart line does: `automatic_per_item` at `false` with
-`include_per_item=false` in `server_url`, or deleting the sections, and a new session. A
-per-item read counts toward the writes of the reader's sign-in
-session, bot or token for `LOOM_LABELS_TOKEN_RUN_WINDOW_S`, so the writes of a session
-that does not inline the sections stop carrying their items once that window, which the
-line names, has passed since they were last inlined.
+counts the per-item documents they carry and names `profile.render`, which serves them.
+When it inlines sections the token wrote that carry per-item content, one more line names
+those sections, never an item, or counts them when their names are too long to list:
+inlining them is a per-item read, so the session's writes carry their items, and readers
+the items' access lists leave out cannot read those writes, whether a write is then kept
+in the writer's own scope or labelled ([outcomes](../architecture/labels.md#outcomes)).
+The line gives the ways to end that: reconnecting with `include_per_item=false` in the
+connection URL, or deleting the sections and reconnecting. On the Claude Code plugin's
+connection it names the plugin's options instead, as its SessionStart line does:
+`automatic_per_item` at `false` with `include_per_item=false` in `server_url`, or deleting
+the sections, and a new session. A per-item read counts toward the writes of the reader's
+sign-in session, bot or token for `LOOM_LABELS_TOKEN_RUN_WINDOW_S`, so the writes of a
+session that does not inline the sections stop carrying their items once that window,
+which the line names, has passed since they were last inlined.
 
 A primer that inlines a profile section records the read as the run's reads before it is
 sent, as a call of `profile.render` records them
@@ -1147,6 +1147,7 @@ every other field the other roster's `loom_search` lists. Both route writes by r
 | `audience`            | hidden | Who will read the answer; serves only what both you and they may read.                            |
 | `expand`              | hidden | `links` adds each document hit's readable links under `linked`; the ranking holds.                |
 | `facet_values`        | hidden | Values listed per counted field; at most `knowledge_facet_count_max_values`.                      |
+| `citation_prior`      | hidden | Reorder the knowledge hits served by how many distinct callers cited each document, 0 to 1.       |
 
 #### `loom_fetch` on `context`
 
@@ -1318,7 +1319,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | --- | ---: | ---: | ---: | ---: |
 | Default: `core`, `standard` | 9 | 22,763 | 22.8 | 5,690 |
 | `core`, `compact` | 9 | 14,347 | 14.3 | 3,586 |
-| `core`, `full` | 9 | 114,949 | 114.9 | 28,737 |
+| `core`, `full` | 9 | 117,918 | 117.9 | 29,479 |
 | `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,610 | 36.6 | 9,152 |
 | `coding`, `standard` | 24 | 42,446 | 42.4 | 10,611 |
 | `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
@@ -1332,7 +1333,7 @@ The default listing is 9 tools, 22,763 bytes (22.8 KB) and 5,690 tokens. The bud
 | `tracker`, `standard` | 16 | 24,849 | 24.8 | 6,212 |
 | `readonly`, `standard` | 54 | 74,150 | 74.2 | 18,537 |
 | `assistant`, `standard` | 39 | 73,019 | 73.0 | 18,254 |
-| `all`, `standard` | 89 | 149,218 | 149.2 | 37,304 |
+| `all`, `standard` | 89 | 150,086 | 150.1 | 37,521 |
 | `context`, `standard` | 4 | 12,865 | 12.9 | 3,216 |
 | `core+context`, `standard` | 11 | 30,528 | 30.5 | 7,632 |
 | `coding+context`, `standard` | 26 | 51,645 | 51.6 | 12,911 |
@@ -1346,16 +1347,16 @@ Other combinations of the selectors:
 | `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
 | `readonly`, `compact` | 54 | 57,405 | 57.4 | 14,351 |
 | `assistant`, `compact` | 39 | 58,443 | 58.4 | 14,610 |
-| `all`, `compact` | 89 | 110,871 | 110.9 | 27,717 |
+| `all`, `compact` | 89 | 111,621 | 111.6 | 27,905 |
 | `context`, `compact` | 4 | 10,968 | 11.0 | 2,742 |
 | `core+context`, `compact` | 11 | 22,058 | 22.1 | 5,514 |
 | `coding+context`, `compact` | 26 | 39,569 | 39.6 | 9,892 |
-| `all`, `full` | 89 | 717,968 | 718.0 | 179,492 |
+| `all`, `full` | 89 | 732,839 | 732.8 | 183,209 |
 | `coding+tracker`, `standard` | 34 | 53,504 | 53.5 | 13,376 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,073 | 172.1 | 43,018 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 172,941 | 172.9 | 43,235 |
 | `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 97,005 | 97.0 | 24,251 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,375 | 44.4 | 11,093 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,108 | 173.1 | 43,277 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 173,976 | 174.0 | 43,494 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 

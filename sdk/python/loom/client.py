@@ -3060,6 +3060,15 @@ class KnowledgeOps:
             await self._agent.call("knowledge.upsert", body, **options),
         )
 
+    async def vector_search_report(
+        self, body: _ops.KnowledgeVectorSearchReportBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeVectorSearchReportOutput:
+        """`knowledge.vector_search_report`."""
+        return cast(
+            "_ops.KnowledgeVectorSearchReportOutput",
+            await self._agent.call("knowledge.vector_search_report", body, **options),
+        )
+
     async def vector_search_set(
         self, body: _ops.KnowledgeVectorSearchSetBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeVectorSearchSetOutput:
@@ -3490,6 +3499,15 @@ class MemoryOps:
             "_ops.MemoryDeleteOutput", await self._agent.call("memory.delete", body, **options)
         )
 
+    async def delete_unreadable(
+        self, body: _ops.MemoryDeleteUnreadableBody | None = None, /, **options: Any
+    ) -> _ops.MemoryDeleteUnreadableOutput:
+        """`memory.delete_unreadable`."""
+        return cast(
+            "_ops.MemoryDeleteUnreadableOutput",
+            await self._agent.call("memory.delete_unreadable", body, **options),
+        )
+
     async def delete_version(
         self, body: _ops.MemoryDeleteVersionBody | None = None, /, **options: Any
     ) -> _ops.MemoryDeleteVersionOutput:
@@ -3787,6 +3805,24 @@ class MemoryOps:
         return cast(
             "_ops.MemoryProvenanceOutput",
             await self._agent.call("memory.provenance", body, **options),
+        )
+
+    async def publish_decline(
+        self, body: _ops.MemoryPublishDeclineBody | None = None, /, **options: Any
+    ) -> _ops.MemoryPublishDeclineOutput:
+        """`memory.publish_decline`."""
+        return cast(
+            "_ops.MemoryPublishDeclineOutput",
+            await self._agent.call("memory.publish_decline", body, **options),
+        )
+
+    async def publish_request(
+        self, body: _ops.MemoryPublishRequestBody | None = None, /, **options: Any
+    ) -> _ops.MemoryPublishRequestOutput:
+        """`memory.publish_request`."""
+        return cast(
+            "_ops.MemoryPublishRequestOutput",
+            await self._agent.call("memory.publish_request", body, **options),
         )
 
     async def recall(

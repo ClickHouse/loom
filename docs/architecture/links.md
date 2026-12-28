@@ -378,6 +378,7 @@ with `origin: namespace`; its `origin` input lists one of the two.
 | `mentions`     | `mentioned_by`  | item       | item or entity | authority `lead`: a mention is a lead |
 | `member_of`    | `has_member`    | any        | any            | attributes `status`, family `field.*` |
 | `moved_to`     | `moved_from`    | item       | item           |                                       |
+| `continues`    | `continued_by`  | item       | item           | a thread's part to the part before it |
 | `decided_in`   | `decided_from`  | item       | decision       | reserved; direction item to decision  |
 | `supersedes`   | `superseded_by` | decision   | decision       | reserved                              |
 | `restates`     | `restated_by`   | decision   | decision       | reserved                              |
@@ -1960,6 +1961,23 @@ keeps no document.
   (`disjoint`), since a call gives a key's rows to one seed. More holders than
   `knowledge_links_traverse_max_nodes` refuses.
 
+A filter reads mirrored copies under the plan of its own links read (`scope_for`), and a
+`linked_to` item in a namespace outside that scope under a second one, not under the
+search's plan: a links scope is the addressed namespace and the fan-out, where a search's
+plan binds the namespaces searched. The terms carry those plans, and every search run
+that takes the terms continues them before its first read (`ReadPlan.follow`, from
+`knowledge_search._reading` and `parked_reads.written_since`). Where one of them failed
+or could not be read, it admits no mirrored copy from then on, so a link counts for
+neither filter where a copy that asserts it or that it ends at is checked after that, and
+the search's plan, when it reads mirrors, is failed as a failed candidate read fails it:
+it serves and counts no mirrored copy, names no number for what the per-item scope leaves
+out where it leaves a source out, and adds no entry of its own to `degraded`. The facet
+counts' leg reads `sources_unread`, and a listing page's `set_changed` reads unknown
+where its scope digests as on the first page and no document of the namespaces' own was
+written since, named `search.query: set_changed_unread (mirror_unread)`, as under any
+failed plan. The asks of the search's plan wait what the filters' plans left of
+`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs.
+
 Every refusal names the field and the narrowing to send; one past a count also names the
 count, and the setting that holds it when one does. `search.query` compiles the filters
 before it prepares the knowledge scope (`compile_links`), so a refusal answers the whole
@@ -2459,27 +2477,31 @@ namespace and address; a mirrored copy's is its home namespace and address witho
 `#<source id>` suffix, so a copy held in two mirrors counts once.
 
 A mirrored copy joins the count set only when its access list is admitted. The mirrors'
-copies are grouped by mirror, source and access-list hash, the largest groups first, at
-most `knowledge_facet_count_access_lists_max` plus one
-(`document_facets.mirror_groups`), and a group counts when it holds one list, the
-reader's plan admits that list (`ReadPlan.admits`), and, under the Postgres authority,
-the source's committed head still carries it. The admitted hashes become a term of the
-count set. The hash covers the whole stored list, the time a worker read it upstream
-(`checked_at`) included, so copies that name the same readers but were read at different
-times are separate groups. That time is part of the admission: a worker's list admits
-only while it was read within its source's bound, so two such copies can be judged
-differently, and one group for both would either admit a stale copy or leave out a fresh
-one. The cost is more groups when lists are read again often. A group past the bound, or
-one with two lists under a hash, is left out with the leg `facet_counts` `partial`
-(`access_lists`); a plan that failed or could not read
-its sources admits none (`sources_unread`). The lists are judged 256 at a time, and those
-not yet judged when the search comes within the reserve of its cut are left out with the
-leg `partial` (`deadline`). A failed counts read answers the leg
-`unavailable` and leaves the hits as they are; a failed ranked search cancels the counts
-and waits for them to end. Under a caller that cuts the search at a deadline
-(`search.query`'s sections, `cut_deadline`), counts still running a reserve before the
-cut are cancelled and answer the leg `cut_off` (`deadline`), so the hits are served
-before the section is cut.
+copies are grouped by mirror, source and access-list hash and read from one streamed
+statement, the largest groups first (`document_facets.mirror_groups`), 256 groups a check
+as they are read. A group counts when it holds one list, the reader's plan admits that
+list (`ReadPlan.admits`), and, under the Postgres authority, the source's committed head
+still carries it. The admitted hashes become a term of the count set. The hash covers the
+whole stored list, the time a worker read it upstream (`checked_at`) included, so copies
+that name the same readers but were read at different times are separate groups. That
+time is part of the admission: a worker's list admits only while it was read within its
+source's bound, so two such copies can be judged differently, and one group for both
+would either admit a stale copy or leave out a fresh one. The cost is more groups when
+lists are read again often. `knowledge_facet_count_access_lists_max` bounds the groups
+the plan admits: the bound falls after the check, so a group whose list does not admit
+the reader takes no place in it, and the read is closed at the first admitted group past
+it. That group and the ones after it, a group with two lists under a hash and a group
+whose list its committed head no longer carries are left out with the leg `facet_counts`
+`partial` (`access_lists`); a plan that failed or could not read its sources admits none
+(`sources_unread`). Groups not yet judged when the search comes within the reserve of its
+cut, or the read within the reserve of the read class's timeout, are left out with the
+leg `partial` (`deadline`). The stream holds one of the process's stream slots
+(`STREAM_SLOTS`) until it is closed. A failed counts read answers the leg `unavailable`
+and leaves the hits as they are; a failed ranked search cancels the counts and waits for
+them to end. Under a caller that cuts the search at a deadline (`search.query`'s
+sections, `cut_deadline`), counts still running a reserve before the cut are cancelled
+and answer the leg `cut_off` (`deadline`), so the hits are served before the section is
+cut.
 
 The counts add no time to the answer when they end before the hits render. With
 mirrored copies in scope, both share the request's one access plan (`ReadPlan`), which

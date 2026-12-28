@@ -85,9 +85,13 @@ CODE_AUDIENCE = "code_audience"
 # policy, but kept and dropped as an org value is. They govern reads only, so `changed`
 # leaves the policy where it is for them.
 FIELD_CLASSES = "field_classes"
+# The open publication requests of the org, by holder (`server.auth.namespace_labels.
+# open_request_count`): they govern reads only, as the field classes do.
+PUBLICATION_REQUESTS = "publication_requests"
 # The kinds whose change in a batch (`announced`) also moves the org's policy; `changed`
-# moves it for every kind but `FIELD_CLASSES`.
+# moves it for every kind but those of `_READS_ONLY`, which no write's verdict reads.
 _POLICY_KINDS = frozenset({GRANTS, GROUPS, COLLECTIONS})
+_READS_ONLY = frozenset({FIELD_CLASSES, PUBLICATION_REQUESTS})
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,7 +510,7 @@ async def _changed_in_postgres(org: str, subjects: Iterable[str] | None, kind: s
     try:
         async with pg.transaction() as conn:
             notices = await pg_generations.bump(conn, org, [kind])
-            if kind != FIELD_CLASSES:
+            if kind not in _READS_ONLY:
                 await pg.bump_policy_in(conn, org)
     finally:
         invalidate(org, subjects, kind=kind)

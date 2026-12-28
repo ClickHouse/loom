@@ -22,7 +22,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from server.core import ch, content_directory, content_placement, pg
+from server.core import content_directory, content_placement, pg
 from server.core.content_directory import Entry, ShardRefused
 from server.core.schema import content_migrate
 from server.settings import settings
@@ -39,7 +39,11 @@ def _org(label: str) -> str:
     return f"fg-dir-{label}-{_RUN}"
 
 
-async def _shards(ports: Mapping[str, int]) -> dict[str, int]:
+# Case -> (the invariant it judges, its run on the shards `register_shards` returns).
+type ShardCases = Mapping[str, tuple[str, Callable[[Mapping[str, int]], Awaitable[list[str]]]]]
+
+
+async def register_shards(ports: Mapping[str, int]) -> dict[str, int]:
     """Each shard container's shard id: one warehouse each, registered once, its shard
     pooled but for the container named `dedicated`, with the content migrations applied."""
     ids: dict[str, int] = {}
@@ -65,7 +69,7 @@ async def _shards(ports: Mapping[str, int]) -> dict[str, int]:
     return ids
 
 
-async def _place(org: str, namespace: str, shard: int | None = None) -> Entry:
+async def place(org: str, namespace: str, shard: int | None = None) -> Entry:
     """`namespace` of `org` placed, with its `placement` row."""
     async with pg.transaction() as conn:
         made = await content_directory.place(conn, org, [namespace], shard=shard)
@@ -95,7 +99,7 @@ def _low(fleet: int) -> int:
 async def stale_directory_after_flip(shards: Mapping[str, int]) -> list[str]:
     org, ns = _org("stale"), "ns-1"
     problems: list[str] = []
-    entry = await _place(org, ns, shards["pooled-1"])
+    entry = await place(org, ns, shards["pooled-1"])
     if ns not in (await content_placement.served(org, [ns])).placed:
         problems.append("a namespace just placed was not served")
     # The flip, simulated: the shard's row and the directory row at the next generation,
@@ -128,7 +132,7 @@ async def stale_directory_after_flip(shards: Mapping[str, int]) -> list[str]:
 async def directory_read_fails(shards: Mapping[str, int]) -> list[str]:
     org, ns = _org("fails"), "ns-1"
     problems: list[str] = []
-    await _place(org, ns, shards["pooled-1"])
+    await place(org, ns, shards["pooled-1"])
     dsn = settings.pg_dsn
     address = urlsplit(dsn)
     proxy = FaultProxy(address.hostname or "127.0.0.1", address.port or 5432)
@@ -179,9 +183,9 @@ async def two_cells_one_shard(shards: Mapping[str, int]) -> list[str]:
     problems: list[str] = []
     before = await _sequences()
     # No shard named: `place` picks a pooled one, never the dedicated shard.
-    a = await _as_cell(1, lambda: _place(_org("cell-a"), ns))
+    a = await _as_cell(1, lambda: place(_org("cell-a"), ns))
     await _set_sequences(before)
-    b = await _as_cell(2, lambda: _place(_org("cell-b"), ns))
+    b = await _as_cell(2, lambda: place(_org("cell-b"), ns))
     if a.shard_ids() != b.shard_ids():
         problems.append("setup: the two orgs were placed on different shards")
     if shards["dedicated"] in (*a.shard_ids(), *b.shard_ids()):
@@ -201,20 +205,20 @@ async def rewound_sequence(shards: Mapping[str, int]) -> list[str]:
     problems: list[str] = []
     shard = shards["pooled-2"]
     before = await _sequences()
-    c = await _place(_org("rewound-c"), ns, shard)
+    c = await place(_org("rewound-c"), ns, shard)
     after = await _sequences()
     try:
         # Both sequences rewound: a new org draws the org id and the namespace id again.
         await _set_sequences(before)
         try:
-            await _place(_org("rewound-d"), ns, shard)
+            await place(_org("rewound-d"), ns, shard)
             problems.append("a rewound sequence issued a held org id and namespace id again")
         except ShardRefused:
             pass
         # The namespace sequence alone: a new org with a fresh org id draws a held ns_id.
         await _set_sequences([after[0], before[1]])
         try:
-            await _place(_org("rewound-e"), ns, shard)
+            await place(_org("rewound-e"), ns, shard)
             problems.append("a rewound sequence issued a held namespace id again")
         except ShardRefused:
             pass
@@ -229,22 +233,9 @@ async def rewound_sequence(shards: Mapping[str, int]) -> list[str]:
     return problems
 
 
-# Case -> (the invariant it judges, its run).
-CASES: Mapping[str, tuple[str, Callable[[Mapping[str, int]], Awaitable[list[str]]]]] = {
+CASES: ShardCases = {
     "stale-directory-after-flip": ("I1", stale_directory_after_flip),
     "directory-read-fails": ("I1", directory_read_fails),
     "two-cells-one-shard": ("I3", two_cells_one_shard),
     "rewound-sequence": ("I3", rewound_sequence),
 }
-
-
-async def run(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """child.py's `directory`: the case `payload["case"]` on the shards
-    `payload["shards"]` names (container name -> port)."""
-    invariant, case = CASES[str(payload["case"])]
-    try:
-        shards = await _shards({str(k): int(v) for k, v in payload["shards"].items()})
-        return {"invariant": invariant, "problems": await case(shards)}
-    finally:
-        await ch.disconnect_content_shard_clients()
-        await pg.close_pool()

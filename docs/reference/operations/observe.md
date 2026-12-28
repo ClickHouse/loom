@@ -70,5 +70,6 @@ Record one tool observation (input, output, files, error) into the episodic plan
 | `has_error` | `bool` | True when `error` was non-empty (always False for a self-referential call). |
 | `narrative_chars` | `int` | Length of the stored narrative in characters (at most 2000). |
 | `skipped_reason` | `str` | Why the row was stored content-less: "self_referential" (the tool was loom itself or a harness meta tool), "blacklisted" (the content matched a blacklist pattern); "" otherwise. |
+| `queued` | `bool` | True when the row waits in the capture inbox and reads find it only once it lands, usually within a second, unless a refusal or a blacklist pattern added since drops it; false when it was written before the answer. |
 
 <!-- prettier-ignore-end -->

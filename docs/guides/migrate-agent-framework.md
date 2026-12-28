@@ -109,8 +109,9 @@ bot that imports gives each row `labels: []`, content from outside Loom. Then:
 1. `loom memory import --dry-run` makes every check of `memory.import` and writes
    nothing. It prints the rows, the duplicates and the rows held for a credential, which
    are never sent.
-2. Then `loom memory import` sends the rows in batches of at most 200, each with an
-   idempotency key, and records each answered batch in a checkpoint. A stopped import
+2. Then `loom memory import` sends the rows in batches of at most 200 rows and 240,000
+   characters of text, each with an idempotency key, and records each answered batch in
+   a checkpoint. A stopped import
    goes on with `loom memory import --resume`, and no row is stored twice
    ([importing a file](../features/memory/writing.md#importing-a-file-with-the-cli)).
 3. `loom memory consolidate --min-age-seconds 0 --out <file>` previews the merges of
@@ -441,10 +442,13 @@ sends them as `derived_from`, even when its run already carries the label, and a
 memory links to each with a `memory.link` edge of relation `derived_from`. The edges go
 before the write, so a run that stops between them leaves no stored answer out of reach,
 and a write the store merges into another key (`merged_into_key`) links that key too. A
-person's erasure finds a derived memory only through those edges, and lists it where it
+person's erasure finds a derived memory through those edges, and lists it where it
 quotes or names the person
 ([a person's words and items across sources](../features/memory/retention-and-erasure.md#a-persons-words-and-items-across-sources)).
-An answer stored with only its run, or with `derived_from_run`, is not found.
+An answer stored with only its run, or with `derived_from_run`, is not found, unless it is
+a shadow row whose label carries one of the person's copies behind a mirror line: the
+erasure finds that row through its label
+([per-item rows](../architecture/speaker-erasure.md#per-item-rows)).
 
 ### Refusals and kept writes
 

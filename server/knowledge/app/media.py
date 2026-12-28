@@ -20,9 +20,9 @@ from typing import Any
 from server.core import leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now
-from server.core.errors import BACKEND_NOT_NOW, BackendUnavailableError
+from server.core.errors import BackendUnavailableError
 from server.core.naming import is_mirror_name
-from server.core.pg import PostgresUnavailableError
+from server.core.pg import STORE_NOT_NOW
 from server.knowledge.app import ingest_jobs
 from server.knowledge.domain import media
 from server.knowledge.domain.ingest_states import JobFailed
@@ -41,8 +41,6 @@ MIN_WAIT = timedelta(seconds=60)  # not a setting: no wait shorter than a quota 
 SLOT = "knowledge-transcribe-slot:{}"
 LEDGER_TRIES = (0.0, 1.0, 5.0)  # not a setting: the pause before each insert try
 LEDGER_UNWRITTEN = "Loom couldn't book the transcription's audio seconds; it is transcribed again"
-# A store read or write that cannot answer now: ClickHouse's or Postgres's.
-STORE_ERRORS = (*BACKEND_NOT_NOW, PostgresUnavailableError)
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +106,7 @@ async def admit(
     _bound_size(size, source=media_job(job).source is not None)
     try:
         return await _held(job, route, lease_s=lease_s)
-    except STORE_ERRORS:
+    except STORE_NOT_NOW:
         return Wait(Waits.QUOTA_UNREAD, naive_utc_now() + MIN_WAIT)  # fail closed
 
 
@@ -122,7 +120,7 @@ async def held(job: Mapping[str, Any], *, size: int) -> Wait | None:
     _bound_size(size, source=media_job(job).source is not None)
     try:
         return await _held(job, None)
-    except STORE_ERRORS:
+    except STORE_NOT_NOW:
         return None
 
 
@@ -144,7 +142,8 @@ async def _held(
     holds (saved within `lease_s`) is reserved at the route's effective bound: the bookings
     pass the quota by at most the admitted job's own length across the deployment, since
     each run saves itself processing before it admits, and of two concurrent admits one sees
-    the other. Raises STORE_ERRORS when the quota or the spend total cannot be read."""
+    the other. Raises a STORE_NOT_NOW error when the quota or the spend total cannot be
+    read."""
     at = naive_utc_now()
     quota = settings.knowledge_stt_daily_audio_seconds
     if quota == 0:
@@ -282,6 +281,6 @@ async def ledger_row(
                 token=token,
             )
             return
-        except STORE_ERRORS as e:
+        except STORE_NOT_NOW as e:
             if n == len(LEDGER_TRIES) - 1:
                 raise BackendUnavailableError(LEDGER_UNWRITTEN, operation=OPERATION) from e

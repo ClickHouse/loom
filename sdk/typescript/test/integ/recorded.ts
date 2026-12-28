@@ -1,0 +1,48 @@
+/**
+ * An Agent against the Loom at `LOOM_BASE_URL` on `LOOM_API_KEY` that records each op request it
+ * sends, for the cases that check the read mark and the per-item setting a request carried and
+ * what its answer said of them.
+ */
+import { Agent } from "../../src/agent.js";
+import type { AutomaticPerItem } from "../../src/per-item.js";
+
+export const baseUrl = process.env.LOOM_BASE_URL ?? "";
+export const apiKey = process.env.LOOM_API_KEY ?? "";
+
+// One op request: its op, its read mark, the include_per_item it sent ("-" for none), and its
+// answer's mirrored mark and ignored_args.
+export type Sent = { op: string; read: string | null; perItem: unknown; mirrored: boolean; ignored: string[] };
+
+/**
+ * An Agent of `org`'s `namespace` named `name`, at `setting`, whose op requests are recorded in
+ * `sent` as each answer arrives.
+ */
+export function recorded(org: string, namespace: string, name: string, setting: AutomaticPerItem) {
+  const sent: Sent[] = [];
+  const fetch = async (url: string, init: RequestInit) => {
+    const response = await globalThis.fetch(url, init);
+    const op = new URL(url).pathname.split("/v1/").pop() ?? "";
+    if (init.method === "POST" && /^[a-z_]+(\.[a-z_]+)+$/.test(op)) {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const answer = response.ok
+        ? ((await response.clone().json()) as { mirrored?: boolean; ignored_args?: string[] })
+        : {};
+      sent.push({
+        op,
+        read: new Headers(init.headers).get("X-Loom-Read"),
+        perItem: body.include_per_item ?? "-",
+        mirrored: answer.mirrored === true,
+        ignored: answer.ignored_args ?? [],
+      });
+    }
+    return response;
+  };
+  const agent = new Agent(org, namespace, name, {
+    baseUrl,
+    apiKey,
+    consumer: "ts-sdk-integ",
+    automaticPerItem: setting,
+    fetch,
+  });
+  return { agent, sent };
+}
