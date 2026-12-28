@@ -1032,13 +1032,16 @@ def _text_under_a_kept_name(
 ) -> dict[str, set[str]]:
     """The row entries of the top-level fields of `models`, each (op, the prefix of its
     side, model), that stand under a name the scrub keeps by classification and whose type
-    can hold text, each with the ops that declare it."""
+    can hold text, each with the ops that declare it. A field stands under each key the
+    projection reads it under, its name and each alias (`event_args._field_keys`)."""
     kept = UNPLACED_ROW_KEYS | {"source_id"}
     found: dict[str, set[str]] = {}
     for op, prefix, model in models:
         for name, field in model.model_fields.items():
-            if name in kept and _holds_text(field.annotation):
-                found.setdefault(prefix + name, set()).add(op)
+            keys = [key for key in event_args._field_keys(field, name) if key in kept]
+            if keys and _holds_text(field.annotation):
+                for key in keys:
+                    found.setdefault(prefix + key, set()).add(op)
     return found
 
 

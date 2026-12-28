@@ -7,9 +7,9 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel
 
 from server.core import request_work as rw
 from server.observability import event_args
@@ -1213,18 +1213,40 @@ def test_an_argument_its_op_declares_is_copied_as_sent_where_the_field_takes_it(
 
 def test_a_value_its_field_refuses_or_an_argument_its_op_does_not_declare_is_not_copied() -> None:
     """Fails when a row holds an entry under `top_k` for a value `memory.search` refuses
-    there, or under `top_k`, `mode` or `dry_run` for a `memory.get`, which declares none
-    of them; or when the digest of the call's arguments leaves such an argument out."""
+    there, under `rerank` for an address, which names no reranker, under `route` for a
+    text longer than `ui.vitals` takes, or under `top_k`, `mode` or `dry_run` for a
+    `memory.get`, which declares none of them; or when the digest of the call's arguments
+    leaves such an argument out."""
     search, get = _input("memory.search"), _input("memory.get")
     assert not {"top_k", "mode", "dry_run"} & set(get.model_fields)
     calls: list[tuple[type[BaseModel], dict[str, Any], dict[str, Any]]] = [
         (search, {"query": "q"}, {"top_k": refused}) for refused in (_ADDRESS, 100_000, [5])
     ]
     calls.append((get, {"memory_key": "k"}, {"top_k": 5, "mode": "strict", "dry_run": True}))
+    # Two declared labels of a text type: a reranker's name, and a route of 64 characters
+    # at most.
+    calls.append((search, {"query": "q"}, {"rerank": _ADDRESS}))
+    calls.append((_input("ui.vitals"), {"lcp_ms": 5}, {"route": "r" * 65}))
     for model, sent, more in calls:
         plain, out = project_args(sent, model), project_args({**sent, **more}, model)
         assert _entries(out) == _entries(plain), more
         assert out["_sha256"] != plain["_sha256"], more
+
+
+def test_a_field_whose_validator_raises_is_not_copied_and_cuts_no_later_entry() -> None:
+    """Fails when a field whose validator raises an error of any class leaves an entry,
+    or when the map loses the digest of the arguments or the entry of a field that sorts
+    after it."""
+
+    def refuse(value: int) -> int:
+        raise RuntimeError("made-up")
+
+    class Counted(BaseModel):
+        limit: Annotated[int, AfterValidator(refuse)]
+        top_k: int
+
+    out = project_args({"limit": 5, "top_k": 7}, Counted)
+    assert _entries(out) == {"top_k": "7"} and "_sha256" in out
 
 
 def test_no_map_is_copied_under_the_name_of_a_count_a_flag_or_a_mode() -> None:
@@ -1244,12 +1266,17 @@ def test_no_map_is_copied_under_the_name_of_a_count_a_flag_or_a_mode() -> None:
 
 def test_a_call_of_a_name_no_op_has_copies_only_what_the_server_reads_of_any_call() -> None:
     """Fails when a call with no input model leaves an entry under the name of a count, a
-    flag or a mode, or loses the `consumer` tag or the `traffic_class` word."""
+    flag or a mode, or loses the `consumer` tag or the `traffic_class` word; or when a
+    text sent under `outcome`, with no model or to `memory.get`, leaves another entry
+    than its digest and length."""
     sent = {"memory_key": "k", "top_k": 5, "dry_run": True, "mode": "strict"}
     out = project_args({**sent, "consumer": "ci", "traffic_class": "bench"}, None)
     assert _entries(out) == {"memory_key": "k", "consumer": "ci", "traffic_class": "bench"}
     assert event_args._copied("consumer", "ci", None) == "ci"
     assert event_args._copied("top_k", 5, None) is None
+    for model in (None, _input("memory.get")):
+        held = project_args({"memory_key": "k", "outcome": "plain text"}, model)["outcome"]
+        assert held.startswith("sha256:") and held.endswith("/10") and "plain" not in held
 
 
 def test_consumer_and_traffic_class_hold_what_the_server_reads_of_the_call() -> None:
