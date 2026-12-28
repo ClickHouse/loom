@@ -193,7 +193,7 @@ async def _found_again(
     from server.memory.app.procedure import served_revision
     from server.memory.app.procedure_evolve import pending_revision
 
-    if head is None or not plans.own_write(row["correction_id"], item, head):
+    if head is None or not await plans.own_row(row, item, head):
         return None, False
     if item["action"] == plan_rules.PROCEDURE:
         value: dict[str, Any] = dict(head.value)  # type: ignore[arg-type]

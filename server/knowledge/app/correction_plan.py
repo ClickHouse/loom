@@ -195,11 +195,15 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
     """Whether `head`, a `MemoryGetOutput` or a `ReadableRow`, is the row this plan
     published for `item`: it carries the item's trace and the hash of the item's value.
     An update that keeps the row's text keeps the trace; the hash holds the match to the
-    plan's own text. A procedure is the item's when it serves the item's graph, whoever
-    revised it to that graph, and holds its fields and its bookkeeping records in the
-    shape Loom writes (`in_loom_shape`): a graph no read serves is digested as an empty
-    one and is none a plan published. A proposed graph this build refuses, in a plan an
-    older build stored, is none a row serves. The plan read and the accept's resume read
+    plan's own text, as the read serves the row or, on a `ReadableRow`, as the row's
+    stored text holds it (`text_sha256`): a ClickHouse read serves an object as its JSON
+    column renders it, so the row published for a value with a null member, an empty
+    object, a whole float or a dotted key serves another hash than the value's. A
+    procedure is the item's when it serves the item's graph, whoever revised it to that
+    graph, and holds its fields and its bookkeeping records in the shape Loom writes
+    (`in_loom_shape`): a graph no read serves is digested as an empty one and is none a
+    plan published. A proposed graph this build refuses, in a plan an older build
+    stored, is none a row serves. The plan read and the accept's resume read (`own_row`)
     both ask it, so the row an interrupted accept wrote reads as no change to the
     reviewer and is recorded as published when the accept goes on."""
     if item["value"] is None:
@@ -211,9 +215,31 @@ def own_write(correction_id: str, item: Mapping[str, Any], head: Any) -> bool:
             return False
         return serving_digest(head) == proposed and in_loom_shape(head)
     trace = correction_trace(correction_id, item["item"])
-    return bool(
-        head.source_trace == trace and head.content_sha256 == served_content_sha256(item["value"])
+    held = (head.content_sha256, getattr(head, "text_sha256", ""))
+    return bool(head.source_trace == trace and served_content_sha256(item["value"]) in held)
+
+
+async def own_row(row: Mapping[str, Any], item: Mapping[str, Any], head: MemoryGetOutput) -> bool:
+    """`own_write` of `head`, the served row the accept's resume read found (`exact_row`).
+    A memory row that carries the item's trace and serves another hash than the value's
+    is asked again of its own read (`readable_version`), which carries the hash of its
+    stored text and serves nothing."""
+    from server.memory.app.handlers import readable_version
+
+    correction = row["correction_id"]
+    if own_write(correction, item, head):
+        return True
+    if item["action"] == rules.PROCEDURE or item["value"] is None:
+        return False
+    if head.source_trace != correction_trace(correction, item["item"]):
+        return False
+    target = item["target"]
+    scope = {part: target[part] for part in ("agent", "user_id", "session_id")}
+    key = MemoryGetInput(
+        org=row["org"], namespace=row["namespace"], memory_key=target["memory_key"], **scope
     )
+    stored = await readable_version(key, exact=True)
+    return stored is not None and own_write(correction, item, stored)
 
 
 def in_loom_shape(head: MemoryGetOutput) -> bool:

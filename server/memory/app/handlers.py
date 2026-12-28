@@ -47,7 +47,7 @@ from server.core.errors import (
     PastTimeUnsupportedError,
     ValidationError,
 )
-from server.core.hashing import served_content_sha256
+from server.core.hashing import served_content_sha256, text_content_sha256
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
@@ -666,8 +666,8 @@ def _within_read_scope(input: MemoryGetInput) -> MemoryGetInput:
 
 class ReadableRow(NamedTuple):
     """A row `readable_version` found: its version, its served content hash, the identity
-    tuple it is stored under, its status, whether it awaits review and its provenance
-    pointer, never its value."""
+    tuple it is stored under, its status, whether it awaits review, its provenance
+    pointer and the hash of the value its stored text holds, never its value."""
 
     version: int
     content_sha256: str
@@ -677,6 +677,10 @@ class ReadableRow(NamedTuple):
     status: str
     requires_review: bool
     source_trace: str
+    # `hashing.text_content_sha256` of the row's stored text: the hash the row's write
+    # took of its value, where `content_sha256` is the hash of the value a read serves.
+    # '' for a row read without its text.
+    text_sha256: str = ""
 
 
 async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> ReadableRow | None:
@@ -710,6 +714,7 @@ async def readable_version(input: MemoryGetInput, *, exact: bool = False) -> Rea
         row.status,
         row.requires_review,
         row.source_trace,
+        text_content_sha256(str(getattr(row, "value_text", "") or "")),
     )
 
 
@@ -727,6 +732,7 @@ async def readable_by_id(org: str, namespace: str, memory_id: str) -> ReadableRo
         row.status,
         row.requires_review,
         row.source_trace,
+        text_content_sha256(str(getattr(row, "value_text", "") or "")),
     )
 
 
