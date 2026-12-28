@@ -17,7 +17,7 @@ from typing import Any, Literal, TypedDict
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.core import audit_label, label_scope, per_item_scope, pg, usage_counters
+from server.core import audit_label, label_scope, naming, per_item_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
@@ -264,8 +264,9 @@ class MemoryIdFilter(TypedDict):
     states an `instruction_state` matches (None = no such filter), the id prefix a
     `marker` names ('' = none), the scope `applies` asks for ('' = any) and, for
     `applies="ended"`, the session lineages that ended and the merged branches as (repo
-    tag, branch tag, merged at); and the tag of the private notes listed (None = every
-    row)."""
+    tag, branch tag, merged at); the tag of the private notes listed (None = every row);
+    and the (shadow, label set id) pairs of the person's kept rows `kept_only` lists
+    (none = every row)."""
 
     ref_states: list[str] | None
     id_prefix: str
@@ -273,6 +274,7 @@ class MemoryIdFilter(TypedDict):
     ended_lineages: list[str]
     merged: list[tuple[str, str, datetime]]
     private_tag: str | None
+    kept_sets: tuple[tuple[str, int], ...]
 
 
 # The ref states each `instruction_state` lists: a line a reviewer kept is still in the file.
@@ -283,13 +285,15 @@ _INSTRUCTION_STATES: dict[str, tuple[str, ...]] = {
 
 
 async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
-    """The id filters `instruction_state`, `marker` and `applies` ask for, or None when no
-    memory is in the asked state, so the list reads nothing in loom.memory. The state is
-    gated by the per-replica cache the entries' refs read behind, so the two agree, and an
-    org that never synced pays no refs read. The marker and a scope need no read: a marker
-    in an open rules PR has no ref yet, so the list matches it against loom.memory itself.
-    `applies="ended"` reads which sessions and branches of the namespace ended first."""
-    from server.memory.app import instruction_hide
+    """The id filters `instruction_state`, `marker`, `applies` and `kept_only` ask for, or
+    None when no memory is in the asked state, so the list reads nothing in loom.memory. The
+    state is gated by the per-replica cache the entries' refs read behind, so the two agree,
+    and an org that never synced pays no refs read. The marker and a scope need no read: a
+    marker in an open rules PR has no ref yet, so the list matches it against loom.memory
+    itself. `applies="ended"` reads which sessions and branches of the namespace ended
+    first, and `kept_only` the person's kept label sets the request reads
+    (`kept_count.kept_list_sets`), raising where the list would be short."""
+    from server.memory.app import instruction_hide, kept_count
     from server.memory.store import instructions as refs_store
 
     ref_states = None
@@ -307,6 +311,11 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
         ended_lineages, merged = await scope_ended.ended_filter(input.org, input.namespace)
         if not (ended_lineages or merged):
             return None
+    kept_sets: tuple[tuple[str, int], ...] = ()
+    if input.kept_only:
+        kept_sets = await kept_count.kept_list_sets(input.org, input.namespace)
+        if not kept_sets:
+            return None
     return {
         "ref_states": ref_states,
         "id_prefix": id_prefix,
@@ -314,6 +323,7 @@ async def _memory_id_filter(input: MemoryListInput) -> MemoryIdFilter | None:
         "ended_lineages": ended_lineages,
         "merged": merged,
         "private_tag": private_notes.tag(input.private_to) if input.private_to else None,
+        "kept_sets": kept_sets,
     }
 
 
@@ -462,8 +472,10 @@ async def _handle_memory_list(
     # The namespace's newest version is the change watermark. A poller that sends the one it
     # has learns "nothing moved" from this one small read instead of the page, the total and the
     # today-count under FINAL. As a decimal string: the value is above 2^53 and a JavaScript
-    # client rounds a number that large (the watermark would never match).
-    nsv = await memory_repo.namespace_version(input.org, input.namespace)
+    # client rounds a number that large (the watermark would never match). A kept list's rows
+    # are all of the derived shadow, whose writes leave the namespace's own version as it was.
+    watermark = naming.shadow_of(input.namespace) if input.kept_only else input.namespace
+    nsv = await memory_repo.namespace_version(input.org, watermark)
     namespace_version = str(nsv) if nsv else ""
     known = input.known_version
     if (
@@ -517,7 +529,7 @@ async def _handle_memory_list(
     # Sampled before the rows so a poller never misses a write, and again after: a write in
     # between leaves rows newer than the version, so none is served (a pager reads it as moved).
     if namespace_version and not count_only:
-        after = await memory_repo.namespace_version(input.org, input.namespace)
+        after = await memory_repo.namespace_version(input.org, watermark)
         if str(after) != namespace_version:
             namespace_version = ""
     truncated = len(rows) > input.limit
@@ -789,6 +801,7 @@ async def _list_counts(
         ids["id_prefix"],
         ids["applies"],
         ids["private_tag"],
+        ids["kept_sets"],
         input._count_today,
         decision_filter,
     )

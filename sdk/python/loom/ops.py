@@ -9613,6 +9613,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "owner": "",
         "since": "",
         "until": "",
+        "kept_only": "",
         "reply_offset": "",
         "audience": "audience",
     },
@@ -18542,6 +18543,7 @@ class KeptCount(TypedDict, total=False):
 
     count: NotRequired[int]
     capped: NotRequired[bool]
+    namespaces: NotRequired[int]
     link: NotRequired[str]
 
 
@@ -40078,6 +40080,7 @@ class MemoryListInput(TypedDict, total=False):
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
+    kept_only: NotRequired[bool]
     deleted_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
@@ -40132,6 +40135,7 @@ class MemoryListBody(TypedDict, total=False):
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
+    kept_only: NotRequired[bool]
     deleted_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]

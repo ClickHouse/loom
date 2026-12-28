@@ -32,11 +32,16 @@ leave the request's own per-item count as it was, a check it could not verify is
 the count alone, so the request's answer stays verified, and the count names no item and no
 row. A request read for an audience counts none, since a kept row is read by its person
 alone.
+
+The count links the dashboard's Memories page on its Kept status, which lists one
+namespace's kept rows (`memory.list` `kept_only`, through `kept_list_sets`), in the
+namespace that holds the most counted rows, and says how many namespaces hold them. The
+list serves its rows, so it cuts the person's sets by the request's own scope, whose reads
+note what they serve, and refuses where it would be short as the count does.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from typing import Final
 from urllib.parse import urlencode
 
@@ -50,28 +55,29 @@ from server.memory.store import reads
 # not a setting: the session-start line names at most this many, and more as "10,000+"
 KEPT_COUNT_MAX: Final = 10_000
 
-_SHORT = "The rows kept in the person's own scope could not all be counted."
-_PAST = "A namespace holds more label sets of the person's kept rows than one count checks."
+_SHORT = "The rows kept in the person's own scope could not all be read."
+_PAST = "A namespace holds more label sets of the person's kept rows than one read checks."
 _PAST_SHADOWS = "The namespaces of the person's kept rows hold more label sets than one read loads."
-_PAST_ITEMS = "The label sets of the person's kept rows carry more items than one count checks."
+_PAST_ITEMS = "The label sets of the person's kept rows carry more items than one read checks."
+_LIST_PAST_ITEMS = "The namespace's label sets carry more items than one read checks."
 
 
 async def kept_count(org: str) -> KeptCount:
     """The caller's person's kept rows in `org` that the caller still reads, at most
-    `KEPT_COUNT_MAX` (`capped` when there are more), with the dashboard page that lists
-    them. 0 for a request that reads as no person or for an audience. Raises
-    `LabelStateUnavailable` where the count would be short (`LabelSetsPastBound` past a
-    bound on the sets it reads), and what a read raises."""
+    `KEPT_COUNT_MAX` (`capped` when there are more), with how many namespaces hold them and
+    the dashboard page that lists them. 0 for a request that reads as no person or for an
+    audience. Raises `LabelStateUnavailable` where the count would be short
+    (`LabelSetsPastBound` past a bound on the sets it reads), and what a read raises."""
     person = labels.request_person()
     if not person or reach.narrowed():
-        return KeptCount(link=_link(()))
+        return KeptCount(link=_link(""))
     found = await namespace_labels.kept_sets(org, person)
     readable = await authz.reach_among(org, map(naming.target_of, found))
     if readable is None:
         raise namespace_labels.LabelStateUnavailable(_SHORT)
     sets = {s: ids for s, ids in found.items() if naming.target_of(s) in readable}
     if not sets:
-        return KeptCount(link=_link(()))
+        return KeptCount(link=_link(""))
     if any(len(ids) > label_scope.SHADOW_IDS_BOUND_MAX for ids in sets.values()):
         raise namespace_labels.LabelSetsPastBound(_PAST)
     scope, unverified = await namespace_labels.scope_apart(org, sets)
@@ -91,12 +97,44 @@ async def kept_count(org: str) -> KeptCount:
         homes = {naming.target_of(s) for s, ids in admitted.items() if ids}
     else:
         homes = {naming.target_of(s) for s in counted}
-    return KeptCount(count=min(count, KEPT_COUNT_MAX), capped=capped, link=_link(homes))
+    held = {naming.target_of(s): n for s, n in counted.items()}
+    most = max(sorted(homes), key=lambda home: held.get(home, 0), default="")
+    return KeptCount(
+        count=min(count, KEPT_COUNT_MAX), capped=capped, namespaces=len(homes), link=_link(most)
+    )
 
 
-def _link(homes: Collection[str]) -> str:
-    """The dashboard's Memories page, in the namespace when `homes`, the namespaces that may
-    hold a counted row, name one. The page has no filter for kept rows, so the link narrows
-    the list no further than that namespace."""
-    query = f"?{urlencode({'namespace': next(iter(homes))})}" if len(homes) == 1 else ""
-    return f"{dashboard_origin()}/memories{query}"
+async def kept_list_sets(org: str, namespace: str) -> tuple[tuple[str, int], ...]:
+    """The (shadow, label set id) pairs whose rows `memory.list` `kept_only` lists in
+    `namespace`: the sets of its derived shadow that hold the caller's person's kept entry,
+    cut to those the request's scope of `namespace` reads, as `kept_count` cuts them. None
+    for a request that reads as no person or for an audience. Raises
+    `LabelStateUnavailable` where the list would be short, as the count does: the scope
+    could not read the shadow's label sets whole or check every item of its sets
+    (`LabelSetsPastBound` past a bound on the person's sets, or where the sets the scope
+    checks carry more item rows than it loads, which may leave a kept one unchecked), and
+    what a read raises."""
+    person = labels.request_person()
+    if not person or reach.narrowed():
+        return ()
+    shadow = naming.shadow_of(namespace)
+    ids = (await namespace_labels.kept_sets(org, person)).get(shadow)
+    if not ids:
+        return ()
+    if len(ids) > label_scope.SHADOW_IDS_BOUND_MAX:
+        raise namespace_labels.LabelSetsPastBound(_PAST)
+    # The list's own scope, which its reads take: a set read on the reader's own rows alone
+    # (`own_only`) is listed on those rows, as the list of every row reads it.
+    scope = await label_scope.scope(org, [namespace])
+    if scope.shadows_unread or scope.items_unchecked or shadow in scope.capped:
+        raise namespace_labels.LabelStateUnavailable(_SHORT)
+    if scope.items_past_bound:
+        raise namespace_labels.LabelSetsPastBound(_LIST_PAST_ITEMS)
+    read = ids.intersection(scope.readable_sets.get(shadow, ()))
+    return tuple((shadow, i) for i in sorted(read))
+
+
+def _link(namespace: str) -> str:
+    """The dashboard's Memories page on its Kept status, in `namespace` when one is named."""
+    query = {"namespace": namespace, "status": "kept"} if namespace else {"status": "kept"}
+    return f"{dashboard_origin()}/memories?{urlencode(query)}"

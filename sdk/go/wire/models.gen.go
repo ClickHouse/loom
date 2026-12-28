@@ -12478,9 +12478,10 @@ type KeepCallArguments struct {
 
 // KeptCount is a model used by Loom operations.
 type KeptCount struct {
-	Count  *int64  `json:"count,omitempty"`
-	Capped *bool   `json:"capped,omitempty"`
-	Link   *string `json:"link,omitempty"`
+	Count      *int64  `json:"count,omitempty"`
+	Capped     *bool   `json:"capped,omitempty"`
+	Namespaces *int64  `json:"namespaces,omitempty"`
+	Link       *string `json:"link,omitempty"`
 }
 
 // KeptIn is a model used by Loom operations.
@@ -20564,6 +20565,7 @@ type MemoryListInput struct {
 	PinnedOnly        *bool                      `json:"pinned_only,omitempty"`
 	ConflictedOnly    *bool                      `json:"conflicted_only,omitempty"`
 	UndecidedOnly     *bool                      `json:"undecided_only,omitempty"`
+	KeptOnly          *bool                      `json:"kept_only,omitempty"`
 	DeletedOnly       *bool                      `json:"deleted_only,omitempty"`
 	Fields            *[]string                  `json:"fields,omitempty"`
 	KnownVersion      json.RawMessage            `json:"known_version,omitempty"`
