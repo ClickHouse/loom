@@ -9,14 +9,14 @@ close stores only the requests it reads open, above the version an open request 
 A call on an open request's version asked of other people opens it anew, a call answers the
 row's open request on another version as withdrawn and closes it only when it opens the
 next, so a dry run and a refused call store nothing, and a dry run naming no target names
-who could publish the row to its open request's target. Only the
-holder's own call declines, and it reads its request first, so a decline of a request that
-cannot be read fails. The worklist's cap is the cap of the read of every request
-naming the caller, and the Requests view lists every request naming the caller, reading the
-rows of one shadow in one read and their items in one read. The Requests view and the
-worklist leave out a request whose row's live head is not the version it names, and close
-it in one close, list one a sequentially consistent read finds on its version, and the
-worklist leaves out a declined request whose row has no live head."""
+who could publish the row to its open request's target. Only the holder's own call declines,
+and it reads its request first, so a decline of a request that cannot be read fails. The
+worklist's cap is the cap of the read of every request naming the caller, and the Requests
+view lists every request naming the caller, reading the rows of one shadow in one read and
+their items in one read. The Requests view and the worklist leave out a request whose row's
+live head is not the version it names, and close it in one close, list one a sequentially
+consistent read finds on its version, and the worklist leaves out a declined request whose
+row has no live head."""
 
 from __future__ import annotations
 

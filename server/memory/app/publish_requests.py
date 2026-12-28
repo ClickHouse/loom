@@ -562,10 +562,9 @@ async def handle_publish_decline(input: MemoryPublishDeclineInput) -> MemoryPubl
     if not _own_call():
         raise AuthInsufficientError(DECLINE_OWN_CALL_TEXT, reason="person_only")
     request = await store.by_id(input.org, input.request_id)
-    if request is None or request.state != store.OPEN:
-        return MemoryPublishDeclineOutput(declined=False)
+    # Read for every id, so what a decline reads does not tell one id from another.
     named = {r.request_id for r in await named_requests(input.org)}
-    if request.request_id not in named:
+    if request is None or request.state != store.OPEN or request.request_id not in named:
         return MemoryPublishDeclineOutput(declined=False)
     await _close(input.org, {request.request_id: store.DECLINED})
     return MemoryPublishDeclineOutput(declined=True)

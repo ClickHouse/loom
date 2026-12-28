@@ -135,6 +135,11 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
         {"org": "o", "memory_id": _ID, "target": "n2"},
     ),
     "memory.publish_decline": ("memory.publish_decline", {"org": "o", "request_id": "r"}),
+    # A delete of a memory that reads for nobody reads the row's head first.
+    "memory.delete_unreadable": (
+        "memory.delete_unreadable",
+        {"org": "o", "namespace": "n", "memory_id": _ID},
+    ),
     "memory.get": ("memory.get", _KEY),
     "memory.get_by_id": ("memory.get_by_id", {"org": "o", "memory_id": _ID}),
     "memory.bulk_get": ("memory.bulk_get", {**_IDENT, "memory_keys": ["k"]}),
