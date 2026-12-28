@@ -76,9 +76,11 @@ wait began, or one whose delivery is parked. Such a memory is live: its head is 
 once more, and while ClickHouse still trails, the call answers 503 with a one-second
 retry, never `missing`.
 
-The head is read under the caller's label scope, as `memory.get` reads it
-([labels](labels.md#reading-labelled-rows)). A target whose head the scope hides is no
-item to that caller: a memory stored in the namespace's derived shadow under a label set
+The head is read under the caller's label scope on `loom.memory`, as `memory.get` reads
+it ([labels](labels.md#reading-labelled-rows)), so the caller's own row of a set read on
+its writer's rows alone is a head, and with no version an open publication request lets
+in (`reads.revision_scope`). A target whose head the scope hides is no item to that
+caller: a memory stored in the namespace's derived shadow under a label set
 the caller does not read, one whose row carries a removal the caller does not hold, or a
 document whose rows the condition leaves out (`documents.label_split`), one stored in
 the shadow included. The list leaves such an item out of its items and of every count,
@@ -94,13 +96,13 @@ it passes, and the item then reads `missing` with its key.
 
 For a memory that `live_revisions` served no row for, the key's newest row under the
 namespace and under its shadow, a deleted one included, is judged by the same scope
-(`label_scope.admits`). That read (`label_heads_by_identity_keys`, the authority's heads
-under Postgres) takes the identity, the version, the deletion and the label columns of
-at most two rows a key, never a value, and runs only for the keys `live_revisions`
-served no row for, except in an assign or a review, which reads it for its target before
-the head (under Postgres after the head read's wait for ClickHouse, inside
-`published_reads`), judges by those rows, and reads them once more for a target whose
-head it reads again. A key is hidden when it has a live row and none is admitted, or,
+(`label_scope.admits` on `loom.memory`). That read (`label_heads_by_identity_keys`, the
+authority's heads under Postgres) takes the identity, the version, the deletion, the label
+columns and the writer of at most two rows a key, never a value, and runs only for the
+keys `live_revisions` served no row for, except in an assign or a review, which reads it
+for its target before the head (under Postgres after the head read's wait for ClickHouse,
+inside `published_reads`), judges by those rows, and reads them once more for a target
+whose head it reads again. A key is hidden when it has a live row and none is admitted, or,
 with no live row, when its newest deleted row is not admitted: a tombstone carries the
 label of the row it replaced. This fails closed: after a rollback both names can hold a
 live version of a key, and when a caller who reads only the version under the namespace

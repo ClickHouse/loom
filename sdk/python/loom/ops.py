@@ -12237,6 +12237,7 @@ class CodeBisectCandidatesBody(TypedDict, total=False):
 
 
 class CodeBisectCandidatesOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     verdict: NotRequired[str]
     candidates_from: NotRequired[str]
@@ -12551,6 +12552,7 @@ class CodeCallersBody(TypedDict, total=False):
 
 
 class CodeCallersOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -13800,6 +13802,7 @@ class CodeEditContextBody(TypedDict, total=False):
 
 
 class CodeSymbolOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -13954,6 +13957,7 @@ class CodeEnclosingBody(TypedDict, total=False):
 
 
 class CodeEnclosingOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -14219,6 +14223,7 @@ class CodeGrepBody(TypedDict, total=False):
 
 
 class CodeGrepOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -14439,6 +14444,7 @@ class CodeImpactBody(TypedDict, total=False):
 
 
 class CodeImpactOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -14835,6 +14841,7 @@ class CodeOutlineBody(TypedDict, total=False):
 
 
 class CodeOutlineOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -15120,6 +15127,7 @@ class CodeReadBody(TypedDict, total=False):
 
 
 class CodeReadOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -16502,6 +16510,7 @@ class CodeSearchBody(TypedDict, total=False):
 
 
 class CodeSearchOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -29243,13 +29252,14 @@ class KnowledgeSearchInput(TypedDict, total=False):
 
 
 class LinkedTo(TypedDict, total=False):
-    "Keep only documents with a link to the item at `address`."
+    "Keep only documents with a link to the item or board at `address`."
 
     address: Required[str]
     namespace: NotRequired[Optional[str]]
     relations: NotRequired[Optional[list[str]]]
     direction: NotRequired[Literal["out", "in", "both"]]
     authority: NotRequired[Literal["strong", "all"]]
+    attributes: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
 
 
 class NotLinked(TypedDict, total=False):
@@ -31349,6 +31359,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
 
 class KnowledgeSourceEntry(TypedDict, total=False):
     name: Required[str]
+    source_id: NotRequired[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
     owned_by_caller: NotRequired[bool]
@@ -46191,6 +46202,7 @@ class NamespaceValidateBody(TypedDict, total=False):
 
 
 class NamespaceValidateOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -52644,6 +52656,7 @@ class TrackerDuplicateCheckBody(TypedDict, total=False):
 
 
 class TrackerDuplicateCheckOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     verdict: NotRequired[str]
     items: NotRequired[list[dict[str, Any]]]
@@ -53416,6 +53429,9 @@ class WebhookDelivery(TypedDict, total=False):
     memory_key: Required[str]
     memory_id: Required[str]
     version: Required[int]
+    source_id: NotRequired[str]
+    source_state: NotRequired[str]
+    previous_state: NotRequired[str]
     occurred_at: Required[str]  # date-time as ISO-8601 text
     status: Required[Literal["pending", "delivered", "dead"]]
     attempts: Required[int]
@@ -53425,14 +53441,14 @@ class WebhookDelivery(TypedDict, total=False):
 
 
 class WebhookListInput(TypedDict, total=False):
-    "The namespace's memory webhooks."
+    "The namespace's webhooks."
 
     org: Required[str]
     namespace: Required[str]
 
 
 class WebhookListBody(TypedDict, total=False):
-    "The namespace's memory webhooks."
+    "The namespace's webhooks."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -53456,6 +53472,7 @@ class WebhookInfo(TypedDict, total=False):
                 "memory.redacted",
                 "memory.erased",
                 "source.erasure_notice",
+                "source.state_changed",
             ]
         ]
     ]
@@ -53465,7 +53482,7 @@ class WebhookInfo(TypedDict, total=False):
 
 
 class WebhookRegisterInput(TypedDict, total=False):
-    "Register a URL that is told when memory in the namespace changes."
+    "Register a URL that is told of the namespace's memory changes and source state changes."
 
     org: Required[str]
     namespace: Required[str]
@@ -53482,6 +53499,7 @@ class WebhookRegisterInput(TypedDict, total=False):
                     "memory.redacted",
                     "memory.erased",
                     "source.erasure_notice",
+                    "source.state_changed",
                 ]
             ],
             "TaggedEvents",
@@ -53497,7 +53515,7 @@ class TaggedEvents(TypedDict, total=False):
 
 
 class WebhookRegisterBody(TypedDict, total=False):
-    "Register a URL that is told when memory in the namespace changes."
+    "Register a URL that is told of the namespace's memory changes and source state changes."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -53514,6 +53532,7 @@ class WebhookRegisterBody(TypedDict, total=False):
                     "memory.redacted",
                     "memory.erased",
                     "source.erasure_notice",
+                    "source.state_changed",
                 ]
             ],
             "TaggedEvents",
@@ -53526,7 +53545,7 @@ class WebhookRegisterOutput(TypedDict, total=False):
 
 
 class WebhookRemoveInput(TypedDict, total=False):
-    "Remove one memory webhook; none of its events is sent after the call, save a"
+    "Remove one webhook; none of its events is sent after the call, save a POST in flight."
 
     org: Required[str]
     namespace: Required[str]
@@ -53534,7 +53553,7 @@ class WebhookRemoveInput(TypedDict, total=False):
 
 
 class WebhookRemoveBody(TypedDict, total=False):
-    "Remove one memory webhook; none of its events is sent after the call, save a"
+    "Remove one webhook; none of its events is sent after the call, save a POST in flight."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

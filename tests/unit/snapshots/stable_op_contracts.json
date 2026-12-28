@@ -32788,6 +32788,47 @@
       "string"
      ]
     },
+    "linked_to.attributes": {
+     "default": null,
+     "maxProperties": 64,
+     "minProperties": 1,
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "linked_to.attributes{}": {
+     "required": true,
+     "union": [
+      "array",
+      "string"
+     ]
+    },
+    "linked_to.attributes{}|array": {
+     "maxItems": 100,
+     "minItems": 1,
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "linked_to.attributes{}|array[]": {
+     "maxLength": 2048,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "linked_to.attributes{}|string": {
+     "maxLength": 2048,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
     "linked_to.authority": {
      "default": "strong",
      "enum": [

@@ -209,8 +209,8 @@ export const PAGE_OP_MIN_ROLE = {
   "curator.status": "admin",
   // The Proposals tab's "Get opinions…".
   "curator.opinions_request": "admin",
-  // The settings dialog's Document vector search block reads on open; an admin builds and
-  // removes the index from it.
+  // The settings dialog's Vector search tab and Health read the methods; an admin changes a
+  // scope's method from the tab.
   "knowledge.vector_search_status": "viewer",
   "knowledge.vector_search_set": "admin",
   "memory.set": "writer",

@@ -4,6 +4,14 @@ the documents it holds, searches rank through it and return the rows brute force
 returns, and a namespace set back to `brute_force` is ranked by the class's scan and
 loses its partition.
 
+`loom knowledge vector-search`, run against the same server, prints the op's dry run
+and words the op's status: the dashboard's change dialog shows that dry run, and its
+Vector search tab that status. So it does for the private memory scope set to `ivf`,
+before the set and once the namespace's clusters serve. A collection's admin sets the
+method of the collection on its `col-` address, and an org admin with no grant on it, or
+the admin of another collection, is answered for it in the words of a collection that
+does not exist.
+
 A defect these fail on: a set that writes no method row, a build that finds nothing to
 do after the set, a status that says a graph serves while searches scan, a dry run that
 writes or answers no figure, a refusal that writes, a `brute_force` set that leaves
@@ -15,7 +23,10 @@ that did not serve when its first clusters build was queued read before a genera
 its clusters is verified, a clusters build of such a graph that writes the graph's build
 row, never verifies a generation or does not mark a graph that served `graph_kept`, a
 cold graph of such a copy whose `copy` fallback reads the whole copy rather than the
-clusters it probes, and a `codes_first` namespace whose copy is clustered.
+clusters it probes, a `codes_first` namespace whose copy is clustered, a command line
+whose dry run or status differs from the op's, a memory scope set to `ivf` that its
+clusters never serve, a collection's admin refused its own collection, and a refusal
+that tells an outsider the collection exists.
 
 The deployment's minimum chunk count is lowered for the test and cleared after it; the
 build's turns run in the test's process.
@@ -27,13 +38,19 @@ import asyncio
 import contextlib
 import json
 import os
+import random
+import subprocess
+import sys
 import time
+import uuid
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from server.cli import knowledge_vector_search as cli
 from server.core.ch import get_client
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
@@ -43,10 +60,12 @@ from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.app import vector_copy_state
 from server.knowledge.app import vector_index_build as build
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import events_stream
 from server.settings import settings
 from tests.integration import _in_process, _vector_index
-from tests.integration._eventually import eventually, overrides_adopted
+from tests.integration._eventually import acl_change_adopted_async, eventually, overrides_adopted
+from tests.integration._resources import past_rate_limit, unique_org
 from tests.integration._vector_search import (
     NS,
     PLACES,
@@ -68,6 +87,15 @@ _COPY_READS = (
     "SELECT query FROM system.query_log WHERE type = 'QueryFinish' "
     "AND event_date >= yesterday() AND position(log_comment, {rid:String}) > 0 "
     "AND has(tables, 'loom.chunk_ivf')"
+)
+ROOT = Path(__file__).resolve().parents[2]
+# The memory case's memories, and the syllables their texts are made of.
+MEMORIES = 60
+_SYLLABLES = ("ka", "lo", "mi", "ren", "tu", "sha", "vor", "pel", "dan", "qui", "zor", "bex")
+# The namespace's live memories, which the memory `ivf` build's fill copies.
+_MEMORY_HEADS = (
+    "SELECT count() AS n FROM loom.memory_embeddings FINAL WHERE org = {org:String} "
+    "AND namespace = {ns:String} AND tombstoned_at IS NULL"
 )
 
 
@@ -462,3 +490,211 @@ async def test_a_cold_graph_past_the_scan_threshold_reads_the_clusters_its_build
 
         reads = await eventually(logged, max_wait=30.0, interval=1.0, description="copy reads")
     assert all("cid IN" in r["query"] for r in reads), reads
+
+
+def _cli(base: str, token: str, *args: str) -> list[str]:
+    """What `loom knowledge vector-search <args>` prints against the server at `base`, as
+    the principal of `token`, a line an item."""
+    done = subprocess.run(
+        [sys.executable, "-m", "server.cli", "knowledge", "vector-search", *args]
+        + ["--server-url", base, "--token", token],
+        cwd=ROOT,
+        env=os.environ,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr[-500:]
+    return done.stdout.splitlines()
+
+
+def _token(ns: Namespace) -> str:
+    return ns.headers["Authorization"].removeprefix("Bearer ")
+
+
+async def test_the_command_line_prints_the_ops_dry_run_and_status(
+    http: httpx.AsyncClient, control_plane_url: str, mint_test_token: Any
+) -> None:
+    ns = Namespace(http, "vs-cli", mint_test_token)
+    added = await ns.op("knowledge.bulk_add", entries=corpus())
+    assert len(added["written"]) == len(SUBJECTS) * len(PLACES), added
+    at = ("--namespace", NS, "--org", ns.org)
+
+    # The dry run `set` prints without `--apply` is the op's, figure for figure. The
+    # graph table's active parts are the deployment's, which a background merge of
+    # another namespace's parts moves between the two calls.
+    dry = await ns.op("knowledge.vector_search_set", method="hnsw", dry_run=True)
+    printed = json.loads(
+        "\n".join(_cli(control_plane_url, _token(ns), "set", *at, "hnsw", "--json"))
+    )
+    assert printed["changed"] is False, printed
+    op_figures, cli_figures = dict(dry["dry_run"]), dict(printed["dry_run"])
+    assert op_figures.pop("table_parts") >= 1 and cli_figures.pop("table_parts") >= 1
+    assert cli_figures == op_figures, (cli_figures, op_figures)
+    assert op_figures["memory_bytes"] > 0 and op_figures["storage_bytes"] > 0, op_figures
+    assert whole_scope(await ns.op("knowledge.vector_search_status"))["source"] == "default"
+
+    # The status, a block of the class with its copy line and a line of the scope. No
+    # discovery has run, so the scope on the graph default reads below the graph minimum,
+    # a phase its line names, with the sentence that says why under it.
+    lines = _cli(control_plane_url, _token(ns), "status", *at, "--class", "documents")
+    status = await ns.op("knowledge.vector_search_status", vector_class="documents")
+    assert lines == cli.status_lines(status, "documents"), lines
+    scope = whole_scope(status)
+    assert (scope["phase"], scope["reason"]) == ("below_minimum", "below_min_size"), scope
+    assert not cli.follows_unbuilt(scope), scope
+    line = (
+        f"  whole namespace: configured hnsw; serving {scope['serving']}; below the graph "
+        f"minimum; fallback {scope['fallback']}"
+    )
+    assert line in lines, lines
+    assert scope["detail"].startswith("This namespace holds fewer chunks"), scope
+    assert lines[lines.index(line) + 1] == f"    {scope['detail']}", lines
+
+
+def _memory_text(i: int) -> str:
+    """A memory's text, unlike every other's, so the write path judges none a near
+    duplicate of another."""
+    rng = random.Random(f"memory-{i}")
+    return " ".join("".join(rng.choice(_SYLLABLES) for _ in range(3)) for _ in range(8))
+
+
+def _memory_scope(status: dict[str, Any], scope: str) -> dict[str, Any]:
+    """The memory scope `scope` in a status answer."""
+    (block,) = [c for c in status["classes"] if c["vector_class"] == "memory"]
+    return next(s for s in block["scopes"] if s["scope"] == scope)
+
+
+async def test_the_command_line_prints_a_memory_scopes_dry_run_and_its_clusters(
+    http: httpx.AsyncClient,
+    control_plane_url: str,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ns = Namespace(http, "vs-cli-memory", mint_test_token)
+    entries = [{"memory_key": f"k-{i:03d}", "value": _memory_text(i)} for i in range(MEMORIES)]
+    written = await ns.op("memory.bulk_set", agent="writer", entries=entries)
+    assert all(w["version"] for w in written["written"]), written
+
+    async def held() -> bool:
+        async with _in_process.stores() as ch:
+            row = await ch.query_one(_MEMORY_HEADS, {"org": ns.org, "ns": NS})
+        return int(row["n"]) == MEMORIES
+
+    await eventually(held, max_wait=30, interval=0.5, description="every memory held")
+    at = ("--namespace", NS, "--org", ns.org)
+    asked = {"vector_class": "memory", "scope": "private"}
+
+    # The dry run `set` prints without `--apply` is the op's, figure for figure, of the
+    # memory class alone, and changes nothing.
+    dry = await ns.op("knowledge.vector_search_set", method="ivf", dry_run=True, **asked)
+    flags = ("--class", "memory", "--scope", "private", "--json")
+    printed = json.loads("\n".join(_cli(control_plane_url, _token(ns), "set", *at, "ivf", *flags)))
+    assert printed["changed"] is False and printed["dry_run"] == dry["dry_run"], printed
+    assert [c["vector_class"] for c in dry["classes"]] == ["memory"], dry
+    before = await ns.op("knowledge.vector_search_status", vector_class="memory")
+    private = _memory_scope(before, "private")
+    assert (private["configured"], private["source"]) == ("codes_first", "default"), before
+
+    # The set queues the namespace's one `ivf` build. Its turns run here, over a scan
+    # threshold the copy's rows pass, until its clusters are checked and serve.
+    switched = await ns.op("knowledge.vector_search_set", method="ivf", **asked)
+    assert switched["changed"] is True, switched
+    private = _memory_scope(switched, "private")
+    assert (private["configured"], private["source"]) == ("ivf", "override"), switched
+    monkeypatch.setattr(settings, "vector_method_threshold_memory", MEMORIES)
+    monkeypatch.setattr(settings, "vector_ivf_target_cluster_rows", MEMORIES // 2)
+    async with _in_process.stores():
+        await _vector_index.memory_ivf_until_ready(ns.org, NS)
+        built = await index_state.copy_state(MEMORY_INDEX, ns.org, NS)
+    clusters = built.detail["clusters"]
+    assert built.detail["generation"] > 0 and clusters > 0, built.detail
+    await _state_read_since(time.monotonic())
+
+    # The status `status --class memory` prints is the op's, line for line: the scope
+    # serves the clusters its build trained, and both name their count.
+    status = await ns.op("knowledge.vector_search_status", vector_class="memory")
+    lines = _cli(control_plane_url, _token(ns), "status", *at, "--class", "memory")
+    assert lines == cli.status_lines(status, "memory"), lines
+    private = _memory_scope(status, "private")
+    assert (private["configured"], private["serving"], private["phase"]) == (
+        "ivf",
+        "ivf",
+        "ready",
+    ), status
+    assert private["clusters"] == clusters, status
+    assert f"  private: configured ivf; serving ivf, {clusters:,} clusters; ready" in lines, lines
+
+
+def _as_missing(r: httpx.Response, name: str) -> tuple[int, Any]:
+    """A refusal's status and body with the namespace it names read as `<ns>` and no
+    request id: all that could tell one collection from another."""
+    body = json.loads(r.text.replace(name, "<ns>"))
+    if isinstance(body, dict):
+        body.pop("request_id", None)
+        if isinstance(body.get("detail"), dict):
+            body["detail"].pop("request_id", None)
+    return r.status_code, body
+
+
+async def test_a_collections_admin_sets_its_method_and_an_outsider_reads_it_as_missing(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    org, tag = unique_org("vs-collection"), uuid.uuid4().hex[:6]
+    col, theirs, absent = f"col-c-{tag}", f"col-d-{tag}", f"col-none-{tag}"
+
+    def person(namespaces: list[str], roles: list[str], subject: str) -> str:
+        token: str = mint_test_token(
+            org=org,
+            namespaces=namespaces,
+            roles=roles,
+            subject=f"{subject}@example.com",
+            is_service_account=False,
+        )
+        return token
+
+    admin = person([col], ["admin", "writer"], "ada")
+    other_admin = person(["*"], ["admin", "writer"], "bea")
+    org_admin = person(["*"], ["org_admin", "admin"], "ops")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60.0) as client:
+
+        async def call(token: str, op: str, namespace: str, **body: Any) -> httpx.Response:
+            sent = {"org": org, "namespace": namespace, **body}
+            headers = {"Authorization": f"Bearer {token}"}
+            return await past_rate_limit(
+                lambda: client.post(f"/v1/{op}", json=sent, headers=headers)
+            )
+
+        # Each creator holds the admin grant on the collection it creates.
+        for token, name in ((admin, col), (other_admin, theirs)):
+            made = await call(token, "collection.create", name)
+            assert made.status_code == 200, made.text[:300]
+        await acl_change_adopted_async()
+
+        set_to = await call(admin, "knowledge.vector_search_set", col, method="ivf")
+        assert set_to.status_code == 200, set_to.text[:300]
+        assert set_to.json()["changed"] is True, set_to.json()
+        read = await call(admin, "knowledge.vector_search_status", col)
+        assert read.status_code == 200, read.text[:300]
+        status = read.json()
+        assert (whole_scope(status)["configured"], whole_scope(status)["source"]) == (
+            "ivf",
+            "override",
+        ), status
+        # The suite's server runs no worker (LOOM_BACKGROUND_WORKERS=off), so the queued
+        # build keeps its phase between the op's read and the command line's.
+        lines = _cli(control_plane_url, admin, "status", "--namespace", col, "--org", org)
+        assert lines == cli.status_lines(status), lines
+
+        for outsider in (org_admin, other_admin):
+            for op, body in (
+                ("knowledge.vector_search_status", {}),
+                ("knowledge.vector_search_set", {"method": "hnsw", "dry_run": True}),
+                ("knowledge.vector_search_set", {"method": "codes_first"}),
+            ):
+                held = await call(outsider, op, col, **body)
+                none = await call(outsider, op, absent, **body)
+                assert held.status_code != 200, (op, held.text[:300])
+                assert _as_missing(held, col) == _as_missing(none, absent), (op, held.text[:300])
+        kept = await call(admin, "knowledge.vector_search_status", col)
+        assert whole_scope(kept.json())["configured"] == "ivf", kept.json()

@@ -24,6 +24,8 @@ export async function createToken(opts: {
   /** A "My coding agent" token's live reads of your connected accounts, as you; the server's
    *  default is on. Sent only with `personal`: no other token reads them. */
   live_accounts?: boolean;
+  /** A restricted repository includes its bound tracker unless explicitly declined. */
+  include_bound_trackers?: boolean;
 }): Promise<TokenCreated> {
   const { personal, live_accounts, ...rest } = opts;
   const body = personal && live_accounts !== undefined ? { ...rest, live_accounts } : rest;

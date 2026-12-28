@@ -368,7 +368,8 @@ class ScopeStatus(BaseModel):
     # check of the serving generation or of a build under way or failed, so null while a
     # ready build serves no generation.
     recall: float | None = None
-    # ivf: the clusters of the serving generation; null at generation 0.
+    # ivf: the clusters of the generation the build keeps, which searches read only
+    # while `serving` is ivf, never at budget 0; null at generation 0.
     clusters: int | None = None
     # ivf: the serving centroid generation; 0 while the copy is read as one cluster.
     generation: int | None = None
@@ -416,7 +417,10 @@ class ScopeStatus(BaseModel):
     # The clusters of a scope configured or serving ivf.
     ivf: VectorIvfStatus | None = None
     # Method -> the sentence a set to it is refused with now, whatever the scope's
-    # size: a deployment state, or clusters over a graph still in place. Admin only.
+    # size: a method the class does not serve, a graph of an agent's scope, a
+    # deployment state, or a graph or clusters a set queues at budget 0. Memory's
+    # `chunks` holds none, and the mirror's graph and clusters carry its remedy
+    # sentence. Admin only.
     refused: dict[str, str] = Field(default_factory=dict)
     warnings: list[ScopeWarning] = Field(default_factory=list, max_length=16)
     # What the threshold watch last found of the scope, for an admin of the namespace. Null

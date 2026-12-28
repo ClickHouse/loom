@@ -18,10 +18,69 @@ rate limit, audit and idempotency path as `POST /v1/<op>`. The protocol is in th
 
 ## Which settings do I need?
 
-**Keep the defaults for everyday coding.** Both coding plugins request
-`toolset=coding`, which includes memory and code tools. Their hooks start in
-`both` mode. Sharing findings requires access to the same team namespace.
-A code index is optional for memory.
+For shared findings, use **Settings → Tokens → Connect an agent** on a server
+with sign-in. The same action is on a repository and in Getting started.
+Keep an existing coding plugin as it is for everyday coding. Both plugins
+request `toolset=coding` and enable memory and code hooks by default.
+
+### Connect an agent
+
+1. Choose a client and the team memory namespace. Leave **Repository** at
+   **None** for support. From a repository, check its branch and choose the
+   memory namespace for project decisions. This does not start an index.
+2. Start with **Read only**. Choose **Read and save** for someone who will
+   publish confirmed findings. A repository stays read-only. The form only
+   offers direct memberships and limits saving to your own grants.
+3. Select **Check tools and create token**. Loom checks the server's actual
+   tool list before making a token, then compares its scope to the selection.
+   If the tools differ, check the server version. If the token differs,
+   revoke it in Settings. A missing tool never triggers a broader setup.
+4. Use the single setup shown for your client. Keep the token private.
+   For Claude Code and Codex, run the command in Bash or Zsh, paste the token
+   when it waits, then press Enter. Codex reads `LOOM_TEAM_MCP_TOKEN` from
+   the shell that starts it. Supply that variable to future sessions too.
+   When connecting a repository, add the displayed output limit to the
+   client configuration if it is missing.
+   For other clients, merge the configuration into the client's own file.
+5. Restart the client. Compare its tools to **Connection details**. For
+   Claude Code and Codex, run `loom doctor --client --server-url <server>`
+   on that machine. Check the client's registration, token and tools lines.
+   A plugin or a second registration can supply more tools or run recording
+   hooks independently. The dashboard checks the server, and cannot inspect
+   the files on your machine.
+6. In a fresh session in a second client, use **Verify a handoff** with an
+   approved finding. Give each client its own token for the same team.
+   Check the memory ID, exact text and source. A first call alone only shows
+   that a token was used.
+
+The guided setup adds no hooks, never turns on recording and requests no
+live account search. Existing installations keep their settings. The token
+lasts up to 90 days. A parent token can shorten its lifetime. It acts as you when your sign-in allows that, or as its own
+agent otherwise. **Advanced setup** opens the token editor for a script,
+custom expiry, multiple namespaces or a recording plugin. Only enable
+[conversation recording](claude-code.md#data-handling) when intended.
+
+| Team memory access | Without a repository           | With a repository                                    |
+| ------------------ | ------------------------------ | ---------------------------------------------------- |
+| Read only          | Exact lookup and search        | Also search, read and trace indexed code             |
+| Read and save      | Also save and correct findings | Read the same code and save decisions in team memory |
+
+A known key takes one lookup. A different incident can warrant a search by
+symptom. A miss adds no unrelated history. A failed lookup leaves the history
+unknown. Check current evidence and follow every required step. Ask to save a
+confirmed finding with its source and the evidence that would invalidate it.
+
+On a single-user server with sign-in off, choose the memory tools and use
+**Check tools and show setup**. Anyone who can reach that server has full
+access. Enable sign-in before using team permissions.
+
+Upgrade all server replicas before connecting new clients. Guided URLs start
+with `recall` and add only the tools selected in the form. Preserve the full
+query string at the proxy. A changed tool list fails the check. A proxy
+that drops a parameter but leaves the same tools can go undetected.
+Repeat the check after changing a deployment.
+
+### Manual settings
 
 | What you want                                  | What to set                                                                                                                                                         |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -532,10 +591,8 @@ The byte size of each listing is in the
 Curated rosters combine with `,` or `+` (`?toolset=coding,tracker`). The rosters are
 tabled in the [MCP reference](../../reference/mcp.md#toolsets).
 
-A new token's setup takes its toolset from the **Toolset** choice under **Connect** on
-**Settings → Tokens**: Client default, Read only (`context`), Memory and read
-(`core+context`) or Coding and read (`coding+context`), for a chat client as for a coding
-agent. `loom token create --toolset <name>` prints setups on that toolset. The choice
+In the manual token editor the **Toolset** choice under **Connect** selects the
+client listing. Guided setup chooses it for you. `loom token create --toolset <name>` prints setups on that toolset. The choice
 shapes only the URL, so picking another needs no new token
 ([toolset](../../guides/tokens-and-grants.md#toolset)).
 

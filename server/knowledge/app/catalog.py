@@ -586,7 +586,7 @@ def _tier(src: KnowledgeSource, mode: ModeView) -> modes.QualityTier | None:
     documents can always be fetched by address."""
     return modes.quality_tier(
         contract_view.rung_of(mode.computed),
-        mirrored=src.access != NAMESPACE_ACCESS,
+        access=src.access,
         fetchable=True,
     )
 
@@ -893,6 +893,8 @@ def _card(
     `stored`, its card's contract columns, None when they were not read. With
     `include_items` false the items the reader sees are counted in the summary line; a
     follow-mode source's followed channels are counted there too."""
+    # Copies read per reader: a mirrored or an observed source's, and one of an `access`
+    # this build does not know, the closed side.
     mirrored = src.access != NAMESPACE_ACCESS
     stats, viewer = seen.stats, seen.viewer
     read = contract_choice.UNREAD if stored is None else stored

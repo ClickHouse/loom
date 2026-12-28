@@ -437,7 +437,7 @@ def _grep_continuation(
     selected = list(selections.values())
     names: list[str] = []
     has_edit_context = "loom_code_edit_context" in followups
-    exact_read = bool(contexts) or len(evidence) > 1 or (has_edit_context and len(selected) == 1)
+    exact_read = bool(contexts) or len(evidence) > 1 or len(selected) == 1
     if has_edit_context:
         names = _grep_edit_names(selected)
         if not names:

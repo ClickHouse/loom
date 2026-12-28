@@ -2669,6 +2669,16 @@ async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
     await code_plane_reads.scope_undecided_count(ORG, NS, **where, ch=ch)
 
 
+async def _owner_counts(ch: RecordingCH, _v: dict[str, Any]) -> None:
+    """The open decisions of each owner who left, in one namespace and across the org, each
+    with the class its oldest decision's row stores (`count_by_owner`)."""
+    from server.memory.store import decision_owners
+
+    owners = {"decision:owner:email:a@example.com": 1, "decision:owner:handle:b": 2}
+    await decision_owners.count_by_owner(ORG, NS, owners, ch=ch)
+    await decision_owners.count_by_owner(ORG, None, owners, ch=ch)
+
+
 async def _served_excerpts(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """A code read's lessons: the served rows of the memories linked to the file read
     (`served_excerpts`)."""
@@ -5267,6 +5277,14 @@ def cases() -> list[Case]:
             "scope_decisions.reads",
             "server.memory.store.code_plane_reads",
             _scope_decision_reads,
+            {},
+        )
+    )
+    out.append(
+        Case(
+            "decision_owners.counts",
+            "server.memory.store.decision_owners",
+            _owner_counts,
             {},
         )
     )

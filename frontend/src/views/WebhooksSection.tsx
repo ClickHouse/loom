@@ -4,9 +4,11 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Table } from "@clickhouse/click-ui/Table";
 import { TextField } from "@clickhouse/click-ui/TextField";
+import { listKnowledgeSources } from "../api/knowledgeSources";
 import {
   DELIVERY_LIMIT,
   ERASURE_NOTICE,
+  STATE_CHANGED,
   WEBHOOK_EVENTS,
   listWebhookDeliveries,
   listWebhooks,
@@ -17,6 +19,7 @@ import {
   type WebhookDelivery,
   type WebhookEvent,
 } from "../api/webhooks";
+import { statusBadge } from "../lib/knowledgeSources";
 import { useIdentity } from "../lib/state";
 import { useAbortableEffect } from "../lib/hooks";
 import { humanizeError } from "../lib/errorWords";
@@ -28,11 +31,12 @@ import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, ListTime, Loading, Unavailable } from "../components/ui";
 
 /**
- * The namespace's memory webhooks: a URL told of every memory write, revision, delete,
- * restore, redaction and erasure, signed with a secret the server reads from an
- * environment variable. The webhook ops are ADMIN: for any other role `unavailable` says
- * why, and the section shows it with Add webhook unavailable and reads nothing. Keyed by its
- * namespace where it is mounted, so a switch starts a fresh section.
+ * The namespace's webhooks: a URL told of every memory write, revision, delete, restore,
+ * redaction and erasure, and of a source's move into or out of a failing state, signed
+ * with a secret the server reads from an environment variable. The webhook ops are ADMIN:
+ * for any other role `unavailable` says why, and the section shows it with Add webhook
+ * unavailable and reads nothing. Keyed by its namespace where it is mounted, so a switch
+ * starts a fresh section.
  */
 export function WebhooksSection({ unavailable = null }: { unavailable?: string | null }) {
   const identity = useIdentity();
@@ -94,7 +98,8 @@ export function WebhooksSection({ unavailable = null }: { unavailable?: string |
             Webhooks
           </h2>
           <p className="text-xs text-text-muted mt-0.5">
-            Notify a service when a memory changes. Choose which events to send, or limit writes and revisions to a tag.
+            Notify a service when a memory changes or a source here starts or stops failing. Choose which events to
+            send, or limit writes and revisions to a tag.
           </p>
         </div>
         <Unavailable reason={unavailable}>
@@ -256,7 +261,8 @@ function AddWebhookDialog({ onClose }: { onClose: (added: boolean) => void }) {
             ))}
             {!filtered && (
               <p className="m-0 text-xs text-text-muted">
-                {ERASURE_NOTICE} tells the owner of a table or push source that an erasure removed documents of it.
+                {ERASURE_NOTICE} tells the owner of a table or push source that an erasure removed documents of it.{" "}
+                {STATE_CHANGED} tells when a source here starts or stops failing.
               </p>
             )}
           </fieldset>
@@ -275,15 +281,16 @@ function AddWebhookDialog({ onClose }: { onClose: (added: boolean) => void }) {
   );
 }
 
-// Every event a webhook may take: the memory events, checked by default, then the notice.
-const ALL_EVENTS: readonly WebhookEvent[] = [...WEBHOOK_EVENTS, ERASURE_NOTICE];
+// Every event a webhook may take: the memory events, checked by default, then the source
+// events.
+const ALL_EVENTS: readonly WebhookEvent[] = [...WEBHOOK_EVENTS, ERASURE_NOTICE, STATE_CHANGED];
 
 /** A webhook's events in words: "every event" for all of them, "every memory event" for
  *  the memory events alone. */
 function eventsWords(events: WebhookEvent[]): string {
   const memory = WEBHOOK_EVENTS.every((e) => events.includes(e));
   if (memory && events.length === WEBHOOK_EVENTS.length) return "every memory event";
-  if (memory && events.length === WEBHOOK_EVENTS.length + 1) return "every event";
+  if (memory && events.length === ALL_EVENTS.length) return "every event";
   return events.join(", ");
 }
 
@@ -300,12 +307,24 @@ function deliveryFailure(d: WebhookDelivery): string {
   return [d.last_error, d.last_status ? `HTTP ${d.last_status}` : ""].filter(Boolean).join(" · ");
 }
 
+/** A source state in the words Library → Sources shows it with: "ok" reads "Synced". */
+const stateWords = (state = "") => statusBadge(state).text;
+
+/** "source docs: Synced → Sync failed", by the source's name in `names`, else its id. */
+function sourceChange(d: WebhookDelivery, names: ReadonlyMap<string, string>): string {
+  const id = d.source_id ?? "";
+  return `source ${names.get(id) ?? id}: ${stateWords(d.previous_state)} → ${stateWords(d.source_state)}`;
+}
+
 /** The webhook's newest events of the last three days and whether each arrived. */
 function DeliveriesDialog({ hook, onClose }: { hook: Webhook; onClose: () => void }) {
   const identity = useIdentity();
   const [rows, setRows] = useState<WebhookDelivery[] | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [retry, setRetry] = useState(0);
+  // Each source's name by its id: one list read, made once a source event is listed.
+  const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const sourceListed = !!rows?.some((d) => d.event_type === STATE_CHANGED);
   useAbortableEffect(
     (signal, live) => {
       setError(null);
@@ -314,6 +333,20 @@ function DeliveriesDialog({ hook, onClose }: { hook: Webhook; onClose: () => voi
         .catch((e) => live() && setError(e));
     },
     [hook.webhook_id, retry],
+  );
+  useAbortableEffect(
+    (signal, live) => {
+      if (!sourceListed) return;
+      // A failed read, or an older server's entries without an id, leaves the ids shown.
+      listKnowledgeSources(identity, { signal })
+        .then(
+          (r) =>
+            live() &&
+            setNames(new Map(r.sources.flatMap((s) => (s.source_id ? [[s.source_id, s.name] as const] : [])))),
+        )
+        .catch(() => {});
+    },
+    [sourceListed],
   );
   return (
     <Modal open onOpenChange={(v) => !v && onClose()} title="Deliveries" className="w-full max-w-[760px]">
@@ -325,14 +358,26 @@ function DeliveriesDialog({ hook, onClose }: { hook: Webhook; onClose: () => voi
         <Table
           aria-label="Webhook deliveries"
           size="sm"
-          headers={[{ label: "Event" }, { label: "Memory" }, { label: "Status" }, { label: "When", width: "110px" }]}
+          headers={[
+            { label: "Event" },
+            { label: "Memory or source" },
+            { label: "Status" },
+            { label: "When", width: "110px" },
+          ]}
           rows={rows.map((d) => {
             const failure = deliveryFailure(d);
             return {
               id: d.event_id,
               items: [
                 { label: <span className="font-mono text-xs">{d.event_type}</span> },
-                { label: <span className="font-mono text-xs">{d.memory_key}</span> },
+                {
+                  label:
+                    d.event_type === STATE_CHANGED ? (
+                      <span className="text-xs">{sourceChange(d, names)}</span>
+                    ) : (
+                      <span className="font-mono text-xs">{d.memory_key}</span>
+                    ),
+                },
                 {
                   label: (
                     <span className="inline-flex items-center gap-1.5">
