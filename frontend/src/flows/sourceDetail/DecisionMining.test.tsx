@@ -281,13 +281,14 @@ describe("DecisionMining", () => {
   });
 
   // Fails when a rolling source's switch or its reader's line does not say that its
-  // decisions, confirmed ones too, are purged with the window, or an attested source that
-  // keeps no window says so.
+  // decisions, confirmed ones too, are purged with the window, when the switch does not
+  // name the shortest window mining needs, or when an attested source that keeps no window
+  // says so.
   it("says a rolling source's mining purges its decisions with the window", async () => {
     const drive = { kind: "gdrive", kind_options: { rolling_days: 14, rolling_rederive: true } };
     const { reload } = shown(source({}, drive));
     const help = /^On: decisions and what is derived from them are purged with the window/;
-    expect(screen.getByText(help)).toBeInTheDocument();
+    expect(screen.getByText(help)).toHaveTextContent(/Needs a window of at least 4 days\.$/);
     await userEvent.setup().click(screen.getByRole("switch", { name: SWITCH }));
     await settle();
     expect(sent()).toEqual([{ name: "eng-chat", mine_decisions: true }]);

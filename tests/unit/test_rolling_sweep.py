@@ -984,12 +984,13 @@ async def test_a_whole_read_resumes_only_at_a_position_it_wrote(
 
 
 @pytest.mark.parametrize("change", ["comes_due", "merged"])
-async def test_a_whole_read_finished_in_a_later_sweep_drops_no_range(
+async def test_a_whole_read_finished_in_a_later_sweep_drops_only_the_ranges_due_when_it_began(
     world: World, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
-    """Fails when a read of every edge that a cut carried into a later sweep drops the
-    ranges due at that sweep: an edge its first page judged before its range came due, or
-    before that range merged into an older one, would never be read again."""
+    """Fails when a read of every edge that a cut carried into a later sweep drops a range
+    that came due during it: an edge its first page judged before its range came due, or
+    before that range merged into an older one, would never be read again. Fails too when
+    it keeps a range due when it began and recorded as it was since."""
     monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
     src = _mining(world)
     window = rolling.Rolling(28, True)
@@ -1028,14 +1029,54 @@ async def test_a_whole_read_finished_in_a_later_sweep_drops_no_range(
     assert world.calls["edges_of_source"][0] == ("decision:1", A_URI)
     assert _stamped(world) == ["decision:2"]
     state = world.state(src)
-    assert state[rolling.TERMS_SWEPT_KEY] is True and state[rolling.MINED_KEY] == ranges
-    # The next sweep reads every edge again, judged at one time, then drops the ranges.
+    assert state[rolling.TERMS_SWEPT_KEY] is True and state[rolling.TERMS_SPENT_KEY] == {}
+    assert state[rolling.MINED_KEY] == {B_URI: ranges[B_URI]}
+    # The next sweep reads every edge again, then drops the range that came due.
     world.now += rolling_sweep.SWEEP_EVERY
     world.calls.clear()
     await world.sweep()
     assert world.calls["edges_of_source"][0] == ("", "")
     assert _stamped(world) == ["decision:0"]
     assert world.state(src)[rolling.MINED_KEY] == {}
+
+
+async def test_a_read_cut_at_every_sweep_still_drops_the_ranges_due_when_it_began(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read of every edge that the pass's budget cuts at each sweep never drops
+    a range past due: each sweep would read every edge again, and the ranges grow until
+    they merge into coarse ones."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 1)
+    src = _mining(world)
+    window = rolling.Rolling(28, True)
+    old = NOW - window.expire_age + rolling.DECISION_LEAD  # its decisions due now
+    fresh = NOW - timedelta(days=1)
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, old)], b=[(1, 1, fresh)])
+    c_uri = "https://example.com/c"
+    world.edges = [
+        _edge("decision:0", A_URI),  # due with its range
+        _edge("decision:1", B_URI),  # not due
+        _edge("decision:2", c_uri),  # no range: at once
+    ]
+    for stamped in (["decision:0"], ["decision:2"]):
+        world.calls.clear()
+        world.cut_after = ("set_edge_state", 1)
+        assert (await world.sweep()).behind and _stamped(world) == stamped
+        state = world.state(src)
+        assert state[rolling.TERMS_SWEPT_KEY] is False
+        assert state[rolling.TERMS_SPENT_KEY] == _ranges(a=[(1, 1, old)])
+        world.now += rolling_sweep.SWEEP_EVERY
+    # The sweep that reaches the last edge drops the range due when the read began.
+    world.calls.clear()
+    await world.sweep()
+    state = world.state(src)
+    assert state[rolling.TERMS_SWEPT_KEY] is True and state[rolling.TERMS_SPENT_KEY] == {}
+    assert state[rolling.MINED_KEY] == _ranges(b=[(1, 1, fresh)])
+    # With no range due, the next sweep reads no edge.
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"] == []
 
 
 async def test_an_older_process_between_two_sweeps_has_every_edge_read_again(

@@ -36,6 +36,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta
+from enum import Enum
 from itertools import batched
 from typing import Any, Final
 
@@ -591,8 +592,8 @@ async def _decisions(
     older = await beats.older_until(clock.now)
     if older is None:
         return False  # heartbeats that cannot be read are not taken for a fleet at the gate
-    if (done := _unread(src, detail, older, clock)) is not None:
-        return done
+    if (plan := _plan(src, detail, older, clock)) is not _Plan.READ:
+        return plan is _Plan.DONE
     try:
         async with leases.cluster_lease(
             decision_mining.lease_name(src.org, src.source_id),
@@ -601,8 +602,8 @@ async def _decisions(
             detail = await _read_state(src)
             if detail.get(rolling.STAMP_WANTED_KEY):
                 changes[rolling.STAMP_WANTED_KEY] = ""
-            if (done := _unread(src, detail, older, clock)) is not None:
-                return done
+            if (plan := _plan(src, detail, older, clock)) is not _Plan.READ:
+                return plan is _Plan.DONE
             if older > clock.now:
                 return await _stamp_once(src, detail, held, pass_id, budget, changes, out)
             return await _stamp_due(src, detail, older, clock, held, pass_id, budget, changes, out)
@@ -646,22 +647,30 @@ class _Heartbeats:
         )
 
 
-def _unread(
+class _Plan(Enum):
+    """What a sweep's decision step does by the source's state (`_plan`)."""
+
+    DONE = "done"  # reads no edge, and the step is done
+    LATER = "later"  # reads no edge now, and the step is not done
+    READ = "read"  # reads edges
+
+
+def _plan(
     src: KnowledgeSource, detail: Mapping[str, Any], older: datetime, clock: rolling.Clock
-) -> bool | None:
-    """Whether the step is done with no edge read, by the source's state `detail`; None
-    when it reads. While an older process may write (`older` past now), a source that
-    mines, holds a mined range or was stamped by revision in the window is not done, and
-    one stamped once in the window is; else the step reads every edge (`_whole`) or the
+) -> _Plan:
+    """What the decision step does by the source's state `detail`. While an older process
+    may write (`older` past now), a source that mines, holds a mined range or was stamped
+    by revision in the window waits for it to stop, one stamped once in the window is
+    done, and any other is stamped once; else the step reads every edge (`_whole`) or the
     addresses left to read again, and with neither it is done once no range is left."""
     ranges = _mined(detail)
     if older > clock.now:
         if mining.served_mines(src) or ranges or detail.get(rolling.TERMS_READ_AT_KEY):
-            return False
-        return True if detail.get(rolling.DECISIONS_DONE_KEY) is True else None
+            return _Plan.LATER
+        return _Plan.DONE if detail.get(rolling.DECISIONS_DONE_KEY) is True else _Plan.READ
     if _held_addresses(detail) or _whole(detail, ranges, _began(detail, older), clock):
-        return None
-    return not ranges
+        return _Plan.READ
+    return _Plan.LATER if ranges else _Plan.DONE
 
 
 async def _stamp_once(
@@ -732,7 +741,7 @@ async def _stamp_due(
     addresses left to read again (`rolling.DECISIONS_HELD_KEY`) while there are any: those
     a hold left, and those where a due edge carries another removal's mark, which the
     cascade may keep for that cause and only a later read turns live; else nothing
-    (`_unread`). The mining worker records each copy's range before it mines it, and mines
+    (`_plan`). The mining worker records each copy's range before it mines it, and mines
     a copy only while its range comes due past the cascade's backfill of a missing edge
     (`decision_mining._record_rolling`, `rolling.MINING_MARGIN`), so once every edge was
     judged at one time no edge comes due before a range does, and under the terms no
@@ -744,14 +753,15 @@ async def _stamp_due(
 
     A read of every edge cut between two pages resumes at the next sweep past its last
     page written whole (`rolling.DECISIONS_AFTER_KEY`), never at the once-a-window step's
-    position, whose pages hold kept edges it never turned live. Only a read that went from
-    the first edge to the last in one sweep drops the ranges past due, since it judged
-    every edge at that sweep's time with those ranges: an edge at their revisions then
-    reads as due at once, the same answer. It drops them from the state read again, still
-    under the lease, so a range recorded after the step stays. A resumed read's earlier
-    pages were judged at an earlier time, before a range came due or merged into an older
-    one, so it drops none and the next sweep reads every edge again. Whether the step is
-    done: nothing held and no range left."""
+    position, whose pages hold kept edges it never turned live. Once a read reaches the
+    last edge, in one sweep or several, it drops the ranges that were due when it began
+    and are still recorded as they were then (`rolling.TERMS_SPENT_KEY`): it judged every
+    edge with each of them due, so an edge at their revisions then reads as due at once,
+    the same answer. A range that came due or merged into an older one during the read
+    stays: its earlier pages judged edges at those revisions before it was due, and the
+    next sweep reads every edge again. It drops them from the state read again, still
+    under the lease, so a range recorded after the step stays. Whether the step is done:
+    nothing held and no range left."""
     ranges, kept = _mined(detail), _held_addresses(detail)
     window, now = clock.rolling, clock.now
     began = _began(detail, older)
@@ -781,24 +791,28 @@ async def _stamp_due(
         if marked.complete:
             _held_left(src, sorted(found), held, changes, out)
         return marked.complete and not found and not ranges
-    # A resumed read holds what its earlier pages left, and no older list.
+    # A resumed read holds what its earlier pages left, and no older list, and the ranges
+    # due when it began; any other read began now, with the ranges due now.
     still = sorted({*(kept if after else ()), *found})
-    # A resumed read keeps the time it began; any other began now.
+    spent = _mined(detail, rolling.TERMS_SPENT_KEY) if after else _due_ranges(ranges, clock)
     changes[rolling.TERMS_READ_AT_KEY] = (began if after and began else now).isoformat()
     changes[rolling.TERMS_SWEPT_KEY] = marked.complete
     changes[rolling.DECISIONS_DONE_KEY] = True
     if not marked.complete:
         changes[rolling.DECISIONS_AFTER_KEY] = list(marked.after)
         changes[rolling.DECISIONS_HELD_KEY] = still
+        changes[rolling.TERMS_SPENT_KEY] = {
+            uri: rolling.stored_ranges(mined) for uri, mined in spent.items()
+        }
         return False
     _held_left(src, still, held, changes, out)
     changes[rolling.DECISIONS_AFTER_KEY] = []
-    if after is not None:
-        return not still and not ranges
+    changes[rolling.TERMS_SPENT_KEY] = {}
+    # Of those, the ones still recorded as they were: each was due at every page.
     spent = {
-        uri: past
-        for uri, mined in ranges.items()
-        if (past := [m for m in mined if _come_due(m, clock)])
+        uri: left
+        for uri, mined in spent.items()
+        if (left := [m for m in mined if m in ranges.get(uri, ())])
     }
     if spent:
         await _write_state(src, {}, spent=spent)
@@ -828,9 +842,23 @@ def _come_due(m: rolling.Mined, clock: rolling.Clock) -> bool:
     return rolling.decision_due(m.derived_at, clock.rolling) <= clock.now
 
 
-def _mined(detail: Mapping[str, Any]) -> dict[str, list[rolling.Mined]]:
-    """The mined ranges of each address that holds any (`rolling.MINED_KEY`)."""
-    stored = detail.get(rolling.MINED_KEY)
+def _due_ranges(
+    ranges: Mapping[str, Sequence[rolling.Mined]], clock: rolling.Clock
+) -> dict[str, list[rolling.Mined]]:
+    """Of `ranges`, those due now, by address."""
+    return {
+        uri: past
+        for uri, mined in ranges.items()
+        if (past := [m for m in mined if _come_due(m, clock)])
+    }
+
+
+def _mined(
+    detail: Mapping[str, Any], key: str = rolling.MINED_KEY
+) -> dict[str, list[rolling.Mined]]:
+    """The mined ranges of each address that holds any, under `key` (`rolling.MINED_KEY`,
+    or `rolling.TERMS_SPENT_KEY`)."""
+    stored = detail.get(key)
     return {
         uri: found
         for uri, raw in (stored.items() if isinstance(stored, Mapping) else ())

@@ -15,9 +15,10 @@ copy from its own derivation, so a shorter one never makes a copy due or expire 
 
 A rolling source is mined for decisions only once an admin turns mining on for it
 (`mining.switch_of`). Before it mines a copy, the decision mining worker records the
-copy's revision and derivation time (`MINED_KEY`, `record_mined`), and the governance pass
-stamps each decision edge citing that revision once it is due (`decision_due`), so the
-decision cascade has purged the decision, confirmed or not, before the copy's window ends.
+copy's revision and derivation time (`MINED_KEY`, `record_mined`), each decision mined from
+the copy carries the end of its window (`Recorded`), and the governance pass stamps each
+decision edge citing that revision once it is due (`decision_due`), so the decision
+cascade has purged the decision, confirmed or not, before the copy's window ends.
 
 The governance pass removes every copy, retired copy and older version that reached its
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
@@ -113,9 +114,11 @@ MINED_KEY: Final = "rolling_mined"
 # Once every live process keeps no confirmed decision under a provider's terms, when the
 # latest stamping that reads every edge citing the source began (ISO UTC; '' none in the
 # window), and whether it read them all; while it has not, `DECISIONS_AFTER_KEY` is its
-# position.
+# position and `TERMS_SPENT_KEY` the ranges already due when it began, as `MINED_KEY`
+# stores them, which it drops once it read every edge.
 TERMS_READ_AT_KEY: Final = "rolling_terms_read_at"
 TERMS_SWEPT_KEY: Final = "rolling_terms_swept"
+TERMS_SPENT_KEY: Final = "rolling_terms_spent"
 # When the governance pass last found a mining turn holding the source's mining lease that
 # its decision step takes (ISO UTC; '' none since the step last took it): a turn of the
 # source stops before its next document for `STAMP_WAIT` after it.
@@ -213,6 +216,7 @@ def cleared() -> dict[str, Any]:
         MINED_KEY: {},
         TERMS_READ_AT_KEY: "",
         TERMS_SWEPT_KEY: False,
+        TERMS_SPENT_KEY: {},
         STAMP_WANTED_KEY: "",
     }
 
@@ -419,6 +423,23 @@ def record_mined(ranges: Sequence[Mined], revision: int, derived_at: datetime) -
     return out
 
 
+class Recorded(NamedTuple):
+    """A copy the mining worker recorded before mining it (`record_mined`): the revision
+    the extractor mines alone, when the decisions mined from it come due (`decision_due`)
+    and when its window ends, which each of those decisions carries."""
+
+    revision: int
+    due: datetime
+    ends: datetime
+
+    @classmethod
+    def of(cls, revision: int, derived_at: datetime, window: Rolling) -> Recorded:
+        """The copy at `revision` whose age counts from `derived_at` (`counted_from`)."""
+        return cls(
+            revision, decision_due(derived_at, window), derived_at + timedelta(days=window.days)
+        )
+
+
 def stamp_at(ranges: Sequence[Mined], revision: int, window: Rolling, now: datetime) -> datetime:
     """When an edge citing the copy at `revision` is stamped: `decision_due` of the range
     holding it, else `now`: an edge mined before mining was turned on, or whose range was
@@ -488,10 +509,12 @@ __all__ = [
     "SWEPT_KEY",
     "TERMS",
     "TERMS_READ_AT_KEY",
+    "TERMS_SPENT_KEY",
     "TERMS_SWEPT_KEY",
     "Clock",
     "Due",
     "Mined",
+    "Recorded",
     "Rolling",
     "attested",
     "cleared",

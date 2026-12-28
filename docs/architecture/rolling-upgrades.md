@@ -26167,8 +26167,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rolling copy's revision to the extractor once it recorded it. N-1's cascade still
       keeps such a decision and releases it once its documents are live, and N-1 reads
       neither the `mining_enabled_at` option nor the `rolling_mined`,
-      `rolling_terms_read_at`, `rolling_terms_swept` and `rolling_stamp_wanted_at` state
-      keys. So
+      `rolling_terms_read_at`, `rolling_terms_swept`, `rolling_terms_spent` and
+      `rolling_stamp_wanted_at` state keys. So
       `mine_decisions: true` on a rolling source, which stamps `mining_enabled_at`, is
       taken on `knowledge.source.add` and `.update` only once `machines.fleet_at` says
       every live process runs the gate (503 `OVERLOADED`,
@@ -26188,6 +26188,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N-1's `mining.refusal` refuses every rolling source, so its mining worker mines none
       during the roll; N-1's rewrite of the row drops `mining_enabled_at`, which stops
       mining until an admin turns it on again, and its turn keeps the state keys. A
+      decision's `window-expires:` tag, which only N writes, is a plain tag N-1 keeps. A
       rollback leaves the option and the keys stored, which N-1 ignores, and a decision N
       mined stays until the cascade decides it: an N-1 cascade keeps it once a person
       confirmed it. `tests/unit/test_knowledge_sources.py` and

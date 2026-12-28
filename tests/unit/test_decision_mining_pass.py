@@ -239,8 +239,8 @@ class _World:
         self.mined: list[tuple[str, str, Any]] = []
         # (address, the decision keys its run was asked to compare again) of each run.
         self.compared: list[tuple[str, tuple[str, ...]]] = []
-        # (address, the rolling copy's revision its run was held to) of each run.
-        self.rolling_revisions: list[tuple[str, int | None]] = []
+        # (address, the rolling copy its run was held to) of each run.
+        self.rolling_copies: list[tuple[str, rolling.Recorded | None]] = []
         self.scans: list[dict[str, Any]] = []
         self.pages: list[tuple[str, str]] = []
         self.cost_rows: list[dict[str, Any]] = []
@@ -526,7 +526,7 @@ def mining_world(monkeypatch: pytest.MonkeyPatch) -> _World:
         assert kw["notice_checked"] and kw["may_write"]() and not kw["dry_run"]
         w.mined.append((uri, pipeline_actor_var.get(), customer.attribution()))
         w.compared.append((uri, tuple(kw["compare_again"])))
-        w.rolling_revisions.append((uri, kw["rolling_revision"]))
+        w.rolling_copies.append((uri, kw["rolling_copy"]))
         w.running += 1
         w.most = max(w.most, w.running)
         try:
@@ -2140,7 +2140,10 @@ def test_a_rolling_source_records_each_revision_before_any_copy_is_mined(
     ranges = {"u1": [[1, 1, fresh]], "u2": [[1, 1, fresh]]}
     # One write before the first copy is mined holds both.
     assert recorded == [(ranges, [])]
-    assert sorted(world.rolling_revisions) == [("u1", 1), ("u2", 1)]
+    window = rolling.rolling_of(world.sources[0])
+    assert window is not None
+    copy = rolling.Recorded.of(1, datetime.fromisoformat(fresh), window)
+    assert sorted(world.rolling_copies) == [("u1", copy), ("u2", copy)]
     # A copy written again at a new revision is recorded at its own time before it is
     # mined, beside the revision before it.
     again = NOW.isoformat()
@@ -2149,7 +2152,7 @@ def test_a_rolling_source_records_each_revision_before_any_copy_is_mined(
     world.run()
     ranges["u1"] = [[1, 1, fresh], [2, 2, again]]
     assert recorded == [(ranges, ["u1", "u2"])]
-    assert world.rolling_revisions[-1] == ("u1", 2)
+    assert world.rolling_copies[-1] == ("u1", rolling.Recorded.of(2, NOW, window))
     assert _mined_ranges(world) == ranges
 
 
@@ -2194,6 +2197,62 @@ def test_a_rolling_copy_is_mined_only_while_its_decisions_can_live(world: _World
     world.run()
     assert sorted(world.uris_mined()) == ["fresh", "legacy", "near", "old"]
     assert sorted(_mined_ranges(world)) == ["fresh", "legacy", "near", "old"]
+
+
+def test_a_rolling_copy_coming_due_during_its_turn_waits_before_its_model_calls(
+    world: _World,
+) -> None:
+    """Fails when a turn mines a copy whose decisions came due within `rolling.MINING_MARGIN`
+    while the turn mined the copies before it: the time between recording a copy and
+    mining it is the pass's length, which the margin does not hold."""
+    src = _rolling()
+    window = rolling.rolling_of(src)
+    assert window is not None
+    world.sources = [src]
+    # Its decisions come due half an hour past the margin when the turn records it.
+    due_now = NOW - window.expire_age + rolling.DECISION_LEAD
+    derived = due_now + rolling.MINING_MARGIN + timedelta(minutes=30)
+    world.write("u1", derived_at=derived.isoformat())
+    world.write("u2", derived_at=derived.isoformat())
+
+    def slow(uri: str) -> ExtractReport:
+        world.shift = timedelta(hours=1)  # the first copy's model calls take an hour
+        return ExtractReport(uri, False)
+
+    world.answer = slow
+    world.run()
+    (mined,) = world.uris_mined()
+    late = world.table.of("u2" if mined == "u1" else "u1")
+    assert (late.state, late.reason) == ("waiting", "rolling_due")
+    assert late.ripe_at == NOW + world.shift + timedelta(seconds=mining.LAST_WAIT_S)
+
+
+def test_a_rolling_copy_its_turn_could_not_record_waits_for_the_next_turn(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy the read of the live revisions missed, which a later turn records
+    and mines, waits as one whose decisions would come due too soon (`rolling_due`), and
+    for the longest wait."""
+    world.sources = [_rolling()]
+    fresh = (NOW - timedelta(days=1)).isoformat()
+    world.write("u1", derived_at=fresh)
+    world.write("u2", derived_at=fresh)
+    read = dm.source_store.revisions_at
+
+    async def lagging(org: str, ns: str, tag: str, uris: Any, **kw: Any) -> list[Any]:
+        return [d for d in await read(org, ns, tag, uris, **kw) if d["source_uri"] != "u2"]
+
+    monkeypatch.setattr(dm.source_store, "revisions_at", lagging)
+    world.run()
+    assert world.uris_mined() == ["u1"]
+    row = world.table.of("u2")
+    assert (row.state, row.reason) == ("waiting", "rolling_unrecorded")
+    assert row.ripe_at == NOW + timedelta(seconds=mining.FIRST_WAIT_S)
+    monkeypatch.setattr(dm.source_store, "revisions_at", read)
+    world.shift = timedelta(seconds=mining.FIRST_WAIT_S)
+    world.run()
+    assert world.uris_mined() == ["u1", "u2"]
+    assert list(_mined_ranges(world)) == ["u1", "u2"]
 
 
 def test_a_rolling_source_records_only_the_copies_its_turn_mines(world: _World) -> None:

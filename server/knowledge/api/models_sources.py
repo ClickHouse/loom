@@ -2564,6 +2564,7 @@ class KnowledgeSourceSync(BaseModel):
     # too_large_for_pass (it ran out of a whole pass's read time) or failed:<error>; or why
     # documents wait: not_searchable (their chunks are not searchable yet), rolling_due (a
     # rolling copy whose decisions would come due too soon waits for its next derivation),
+    # rolling_unrecorded (a rolling copy waits for a later turn to record its revision),
     # facets_pending (their facets are not derived at their revision yet, for a source
     # with exclusion rules), pending_notice or no_entry (a chat channel's members were not
     # told that a model reads it), over_cap, switched_off, switch_unread, no_model, held,
@@ -4016,10 +4017,9 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     mine_decisions: bool | None = Field(
         None,
         description="Shared credential only: whether decisions are mined from the source's "
-        "documents; null takes the default for the source's origin, reported in `applied`. "
-        "A rolling gdrive source takes no default and is mined only when sent true: its "
-        "decisions, confirmed or not, and the rows derived from them are then purged with "
-        "its rolling_days window, which must be at least 4 days (BAD_CONFIG otherwise).",
+        "documents; null takes the origin's default (reported in `applied`), and a rolling "
+        "gdrive source, mined only when sent true with a rolling_days window of at least 4 "
+        "days, has its decisions purged with that window.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,

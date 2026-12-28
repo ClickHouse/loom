@@ -10,7 +10,7 @@ import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,6 +23,7 @@ from server.knowledge.app import discussion_reads
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
+from server.knowledge.domain.rolling import Recorded
 from server.memory.app import decision_extract as de
 from server.memory.app import decision_lineage
 from server.memory.app import decision_lineage_write as placing
@@ -34,7 +35,7 @@ from server.memory.domain import lineage
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window
 from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_provenance import DecisionProvenance
-from server.memory.domain.decision_schema import PR_SOURCE_TAG
+from server.memory.domain.decision_schema import PR_SOURCE_TAG, window_tag
 from server.memory.domain.delete_marks import (
     cascade_privacy_trace,
     cascade_trace,
@@ -1239,25 +1240,56 @@ async def test_a_document_written_again_while_it_is_read_waits(monkeypatch, move
     assert world.prompts == [] and world.recorded == []
 
 
+# A rolling copy as the decision mining worker records it, at the head's revision: its
+# window ends in 4 days.
+_ROLLING_META = {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"}
+_ENDS = datetime(2026, 3, 5, 12, tzinfo=UTC)
+_COPY = Recorded(3, _ENDS - timedelta(hours=54), _ENDS)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("recorded", [3, 2], ids=["head", "older"])
 async def test_a_rolling_copy_is_mined_only_at_the_revision_the_worker_recorded(
     monkeypatch, recorded: int
 ) -> None:
     """Fails when a copy of a rolling source is mined at a revision the mining worker did
-    not record (`rolling_revision`): a copy derived again since would leave its decisions
+    not record (`rolling_copy`): a copy derived again since would leave its decisions
     citing a revision no recorded range holds, which the governance pass stamps at once.
     Such a copy waits before any model call, as the document's own wait, so its next
-    mining records the new revision."""
+    mining records the new revision. Fails too when a decision mined from it does not
+    carry the end of the copy's window."""
     world = _World(monkeypatch, [_candidate()])
-    world.metadata = {"source_kind": "gdrive", "source_name": "plans", "source_terms": "rolling"}
-    report = await _run(rolling_revision=recorded)
+    world.metadata = _ROLLING_META
+    report = await _run(rolling_copy=_COPY._replace(revision=recorded))
     if recorded == 3:  # the head's revision
         assert (report.label_wait, report.error) == ("", "")
-        assert world.recorded
+        (inp,) = world.recorded
+        assert inp.tags == ["source-kind:design_doc", "window-expires:2026-03-05T12:00:00Z"]
         return
     assert (report.label_wait, report.label_wait_own) == ("document_revised", True)
     assert world.prompts == [] and world.recorded == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pinned", [False, True], ids=["unpinned", "pinned"])
+@pytest.mark.parametrize("windowed", [True, False], ids=["rolling", "unwindowed"])
+async def test_a_row_still_stated_carries_the_window_of_the_copy_it_cites(
+    monkeypatch, windowed: bool, pinned: bool
+) -> None:
+    """Fails when a decision a rolling copy's next revision states again, pinned or not,
+    keeps the window of the revision before, which ended earlier than its purge now comes,
+    or when one mined from a copy under no window keeps a window it no longer has. Only
+    its tags are written."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    before = ["decision", window_tag(_ENDS - timedelta(days=2))]
+    world.record(_key(c), _same_fields(c), files=[HEADER], tags=before, pinned=pinned)
+    if windowed:
+        world.metadata = _ROLLING_META
+    report = await _run(rolling_copy=_COPY if windowed else None)
+    assert world.recorded == [] and report.records[0].action == "unchanged"
+    (upd,) = world.updates
+    assert upd.tags == ["decision", *([window_tag(_ENDS)] if windowed else [])]
 
 
 @pytest.mark.asyncio
@@ -6232,7 +6264,7 @@ def test_a_long_rejected_option_cut_as_stored_is_the_same_words() -> None:
     c = _cand(rejected=[{"option": "a plain set on disk", "reason": long, "evidence": ["q"]}])
     inp = de._record_input(
         "o",
-        SimpleNamespace(row_tag="", rows_namespace="ns", doc_namespace="ns"),
+        de.Target("ns", "ns", "ns"),
         _doc_source(),
         c,
         SECTION,

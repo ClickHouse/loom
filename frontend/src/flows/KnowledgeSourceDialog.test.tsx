@@ -764,13 +764,15 @@ describe("AddSourceDialog", () => {
     vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => addResult(dryRun));
     renderAdd();
     // A Drive source is rolling, mined only once turned on: its switch starts off, and
-    // says what turning it on purges.
+    // says what turning it on purges and the shortest window it needs.
     await fill();
     const drive = screen.getByRole("switch", { name: MINING });
     expect(drive).not.toBeChecked();
     expect(drive).toBeEnabled();
     expect(
-      screen.getByText(/^On: decisions and what is derived from them are purged with the window/),
+      screen.getByText(
+        /^On: decisions and what is derived from them are purged with the window, even when confirmed\. Needs a window of at least 4 days\.$/,
+      ),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Check" }));
     await screen.findByText(/lists 12 documents/);

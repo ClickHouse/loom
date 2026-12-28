@@ -1247,9 +1247,10 @@ export const ROLLING_REDERIVE_HELP =
   "On: each copy is fetched and derived again before its window ends. Off: no copy is derived again; one changes only when its file does.";
 /** Why a source kept in the namespace's mirror has no mining switch. */
 export const MIRRORED_NOT_MINED = "Off: sources kept for their members or attendees are not mined";
+/** The shortest window a rolling source is mined with: the server refuses mining below it. */
+export const ROLLING_MINING_MIN_DAYS = 4;
 /** What the mining switch of a rolling source does, under it. */
-export const ROLLING_MINING_HELP =
-  "On: decisions and what is derived from them are purged with the window, even when confirmed";
+export const ROLLING_MINING_HELP = `On: decisions and what is derived from them are purged with the window, even when confirmed. Needs a window of at least ${ROLLING_MINING_MIN_DAYS} days.`;
 /** A rolling source's mining, in its details. */
 export const ROLLING_MINED_LINE = "On: decisions purged with the window, even when confirmed";
 /** A connected or crawl Drive source's window: the defaults, which it cannot change. */

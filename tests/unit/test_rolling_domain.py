@@ -277,6 +277,7 @@ def test_a_source_that_stops_rolling_clears_every_rolling_key() -> None:
     assert keys[rolling.DECISIONS_AFTER_KEY] == []
     assert keys[rolling.MINED_KEY] == {} and keys[rolling.TERMS_READ_AT_KEY] == ""
     assert keys[rolling.TERMS_SWEPT_KEY] is False and keys[rolling.STAMP_WANTED_KEY] == ""
+    assert keys[rolling.TERMS_SPENT_KEY] == {}
     assert keys[rolling.EXPIRED_KEY] == {} and keys[rolling.REMOVED_DONE_KEY] is False
     assert (keys[rolling.MAX_AGE_KEY], keys[rolling.PURGED_KEY]) == (0, 0)
     assert (keys[rolling.REDERIVED_KEY], keys[rolling.REDERIVE_QUEUED_KEY]) == (0, 0)
@@ -348,6 +349,15 @@ def test_mined_revisions_are_kept_in_at_most_four_ranges() -> None:
     # A malformed entry is left out, never taken for a range.
     assert rolling.mined_ranges([*stored, [3, 1, NOW.isoformat()], ["1", 2, ""], 5]) == ranges
     assert rolling.mined_ranges("x") == []
+
+
+def test_a_recorded_copy_comes_due_before_its_window_ends() -> None:
+    """Fails when the window end a mined decision carries is not its copy's, or falls
+    before the decision comes due."""
+    window = rolling.Rolling(14, True)
+    copy = rolling.Recorded.of(3, NOW, window)
+    assert copy == (3, rolling.decision_due(NOW, window), NOW + timedelta(days=14))
+    assert copy.due < copy.ends
 
 
 def test_an_edge_comes_due_by_its_revisions_range_or_at_once() -> None:

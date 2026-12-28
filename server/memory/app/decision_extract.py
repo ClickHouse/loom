@@ -128,7 +128,7 @@ from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import Turn, TurnMap
-from server.knowledge.domain.rolling import may_be_rolling
+from server.knowledge.domain.rolling import Recorded, may_be_rolling
 from server.knowledge.domain.slack import MiningHold
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.llm import customer
@@ -150,6 +150,8 @@ from server.memory.domain.decision_schema import (
     PROPOSED_TAG,
     SCHEMA_NAME,
     SOURCE_CHANGED_TAG,
+    WINDOW_TAG,
+    window_tag,
 )
 from server.memory.domain.decision_scope import scope_of
 from server.memory.domain.decision_statement import alternatives, collapse_ws
@@ -554,13 +556,16 @@ def _may_go_on(report: ExtractReport, may_write: Callable[[], bool] | None) -> b
 @dataclass(frozen=True)
 class Target:
     """Where a run reads and writes: the namespace holding the document, the one whose code
-    index resolves its names, the one its rows go to, and the repository's `repo:<id>` tag
-    (empty with no repository, or one with no remote)."""
+    index resolves its names, the one its rows go to, the repository's `repo:<id>` tag
+    (empty with no repository, or one with no remote), and the window tag of a rolling
+    copy the decision mining worker recorded (`window_tag`; empty for any other document),
+    which each row citing the document carries."""
 
     doc_namespace: str
     code_namespace: str
     rows_namespace: str
     repo_tag: str = ""
+    window_tag: str = ""
 
     @property
     def row_tag(self) -> str:
@@ -718,7 +723,7 @@ async def extract_document(
     writes: TaskSet | None = None,
     notice_checked: bool = False,
     compare_again: Collection[str] = (),
-    rolling_revision: int | None = None,
+    rolling_copy: Recorded | None = None,
 ) -> ExtractReport:
     """Mine `source_uri`, a document in `namespace`, into decision records; `repo` names
     the repository its code names resolve in and `into` where the rows go (`_target`).
@@ -729,17 +734,18 @@ async def extract_document(
     pass is not stopped and it holds the source's lease); each such unit runs whole, held
     in `writes` (a fresh set when none is given) for `finish_writes`. A copy of a rolling
     source (`document_reads.rolling_window`) is refused before any chunk read or model
-    call, a dry run too, unless `rolling_revision` names the revision the decision mining
-    worker recorded for it, so its decisions are purged with the copy's window: a copy
-    written again since waits (`document_revised`). So is a Slack copy whose channel's
-    members were not told that a model reads it (`mining_notice.copy_mining_hold`), unless
-    `notice_checked`: the mining worker left such copies out already. A document of an
+    call, a dry run too, unless `rolling_copy` is the copy as the decision mining worker
+    recorded it, so its decisions are purged with the copy's window: a copy written again
+    since waits (`document_revised`), and each row citing it carries the end of its window
+    (`Target.window_tag`). So is a Slack copy whose channel's members were not told that a
+    model reads it (`mining_notice.copy_mining_hold`), unless `notice_checked`: the mining
+    worker left such copies out already. A document of an
     access mirror is refused before any read, and one whose decisions cannot take the
     label derived from it (`_label`) before any chunk read. One written again while the run
     read it waits (`_moved`). `compare_again` names decisions of the document a mining of
     another link scope asked to compare again (`ExtractSource.compare_again`)."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
-    from server.knowledge.app.document_reads import document_chunks, ordinary_read, rolling_window
+    from server.knowledge.app.document_reads import document_chunks, ordinary_read
     from server.knowledge.app.mining_notice import copy_mining_hold
 
     report = ExtractReport(source_uri, dry_run)
@@ -763,18 +769,11 @@ async def extract_document(
             report.error = f"no live document {source_uri!r} in {org}/{namespace}"
             return report
         meta = doc.metadata or {}
-        if rolling_revision is None and await rolling_window(org, namespace, meta) is not None:
-            report.error = (
-                f"{source_uri!r} is a copy of the rolling source "
-                f"{str(meta.get('source_name') or '')!r}: a rolling source's copies are mined "
-                "only by the decision mining worker, which tracks each mined revision's window"
-            )
+        if refused := await _rolling_refusal(org, namespace, source_uri, meta, head, rolling_copy):
+            report.error, report.label_wait, report.label_wait_own = refused
             return report
-        if rolling_revision is not None and head.revision != rolling_revision:
-            # Derived again since the worker recorded it: no recorded range holds the
-            # revision its decisions would cite.
-            report.error, report.label_wait, report.label_wait_own = _revised()
-            return report
+        if rolling_copy is not None:
+            t = replace(t, window_tag=window_tag(rolling_copy.ends))
         if not notice_checked and (
             hold := await copy_mining_hold(org, namespace, source_uri, meta)
         ):
@@ -851,6 +850,31 @@ async def extract_document(
         )
         report.image_only = image_only
         return report
+
+
+async def _rolling_refusal(
+    org: str,
+    namespace: str,
+    uri: str,
+    meta: Mapping[str, Any],
+    head: _ServedRow,
+    copy: Recorded | None,
+) -> _Unlabelled | None:
+    """Why the copy at `uri` with `meta` is not mined now as a rolling copy, or None: one of
+    a rolling source mined with no `copy` the decision mining worker recorded, and one
+    derived again since the worker recorded it, which waits as the document's own
+    (`_revised`), since no recorded range holds the revision its decisions would cite."""
+    from server.knowledge.app.document_reads import rolling_window
+
+    if copy is not None:
+        return _revised() if head.revision != copy.revision else None
+    if await rolling_window(org, namespace, meta) is None:
+        return None
+    return _Unlabelled(
+        f"{uri!r} is a copy of the rolling source {str(meta.get('source_name') or '')!r}: a "
+        "rolling source's copies are mined only by the decision mining worker, which tracks "
+        "each mined revision's window"
+    )
 
 
 class _Unlabelled(NamedTuple):
@@ -2675,8 +2699,7 @@ def _record_input(
     reason for is recorded with its outcome as its reasoning, which its statement reads
     as no stated reason. A decision read from a PR description is always proposed."""
     tags = [*source.tags, *([CONSTRAINT_TAG] if cand.is_constraint else [])]
-    if t.row_tag:
-        tags.append(t.row_tag)
+    tags.extend(tag for tag in (t.row_tag, t.window_tag) if tag)
     return DecisionRecordInput(
         org=org,
         namespace=t.rows_namespace,
@@ -3471,11 +3494,12 @@ async def _a_source(
     names: list[str],
 ) -> RecordReport:
     """A decision this document is one source of (`_source_of_versions`), never revised
-    in place. Still stated, its edge is refreshed and the row gains the repository's tag
-    (`restated`); its text and files stay its current version's. Not judged, it is left
-    for a run that judges it (`deferred`), and so is a row short of one of the source's
-    removals (`placing.carries`): the document's words reach no reader its label leaves
-    out. Stated otherwise, the candidate is placed onto it as a change by said time
+    in place. Still stated, its edge is refreshed and the row gains the repository's tag,
+    and this document's window tag when it cites this document (`restated`); its text and
+    files stay its current version's. Not judged, it is left for a run that judges it
+    (`deferred`), and so is a row short of one of the source's removals
+    (`placing.carries`): the document's words reach no reader its label leaves out. Stated
+    otherwise, the candidate is placed onto it as a change by said time
     (`placing.place_change`; none in a dry run). Once placed, the retire step still
     judges the row (`state.placed_onto`) and retires a version this document no longer
     supports. A change not placed (`deferred`: the placement deferred, or a dry run)
@@ -3500,7 +3524,11 @@ async def _a_source(
         rec.action = "restated"
         rec.note = "this document is one of its sources and still states it"
         state.restating.add(key)
-        await _reconcile_tags(rec, row, dry_run, t.row_tag, clears=False)
+        # A row citing another document carries that copy's window tag.
+        cites = source.cited_section(t.doc_namespace, row.source_resource_id) is not None
+        await _reconcile_tags(
+            rec, row, dry_run, t.row_tag, clears=False, window=t.window_tag if cites else None
+        )
         return rec
     if still is None:
         rec.action = "deferred"
@@ -3630,7 +3658,7 @@ async def _unjudged(
         rec.action = "unchanged"
         _add_note(rec, "the support check gave no verdict on the row; left as it is")
         rec.body = record_body(_in_stored_words(inp, record, row))
-        await _reconcile_tags(rec, row, dry_run, t.row_tag, clears=False)
+        await _reconcile_tags(rec, row, dry_run, t.row_tag, clears=False, window=t.window_tag)
         return None
     if _same_words(record, inp):
         inp = _in_stored_words(inp, record, row)
@@ -3695,10 +3723,10 @@ async def _outcome_known(
     outcome. Its tags are reconciled when the document says what it says again (`same`),
     and it is flagged otherwise. A note the line holds (a link-scope wait) stays first."""
     _add_note(rec, "its outcome is recorded; re-recording would lose it")
-    rec.action = "outcome_known" if same else await _flag(rec, row, dry_run, t.row_tag)
+    rec.action = "outcome_known" if same else await _flag(rec, row, dry_run, t)
     if same:
         # Only its row fields are stale.
-        await _reconcile_tags(rec, row, dry_run, t.row_tag)
+        await _reconcile_tags(rec, row, dry_run, t.row_tag, window=t.window_tag)
     return rec
 
 
@@ -3707,9 +3735,10 @@ async def _unchanged(
 ) -> RecordReport:
     """The extractor's own row on this document, still stated: nothing is written but
     tags. A row that is not frozen reached here with its repository and constraint tags
-    the same already; only a `source-changed` tag can still be cleared."""
+    the same already; only a `source-changed` tag can still be cleared, and its window tag
+    set (`Target.window_tag`)."""
     rec.action = "unchanged"
-    await _reconcile_tags(rec, row, dry_run, t.row_tag if frozen else "")
+    await _reconcile_tags(rec, row, dry_run, t.row_tag if frozen else "", window=t.window_tag)
     return rec
 
 
@@ -3737,7 +3766,7 @@ async def _left_by_review(
         rec.body.update(agent=row.agent, user_id=row.user_id, session_id=row.session_id)
         rec.action = "reviewer_corrected"
         rec.note = "a person corrected it in review; the document's wording does not change it"
-        await _reconcile_tags(rec, row, dry_run, t.row_tag)
+        await _reconcile_tags(rec, row, dry_run, t.row_tag, window=t.window_tag)
     elif ours and frozen and mid in state.reviews.unread:
         rec.action = "unchanged"
         rec.note = "its review records could not be read; left as it is"
@@ -3772,7 +3801,7 @@ async def _flag_frozen(
     link-scope wait) stays first."""
     rec.body.update(agent=row.agent, user_id=row.user_id, session_id=row.session_id)
     _add_note(rec, _FROZEN_NOTES[reason])
-    rec.action = await _flag(rec, row, dry_run, t.row_tag)
+    rec.action = await _flag(rec, row, dry_run, t)
     return rec
 
 
@@ -3882,12 +3911,17 @@ async def symbol_definitions(org: str, namespace: str, name: str) -> list[tuple[
     return [(u.path, u.symbol) for u in out.definitions]
 
 
-def _tags_for(row: MemoryRow, *, source_changed: bool, repo_tag: str) -> list[str]:
-    """The row's tags with `source-changed` set or dropped and `repo_tag` added when the row
-    carries no `repo:` tag yet."""
+def _tags_for(
+    row: MemoryRow, *, source_changed: bool, repo_tag: str, window: str | None = None
+) -> list[str]:
+    """The row's tags with `source-changed` set or dropped, `repo_tag` added when the row
+    carries no `repo:` tag yet, and `window` (`Target.window_tag`) in place of its window
+    tag: '' drops it, None leaves it."""
     tags = [t for t in row.tags if t != SOURCE_CHANGED_TAG]
     if repo_tag and not any(t.startswith("repo:") for t in tags):
         tags.append(repo_tag)
+    if window is not None:
+        tags = [*(t for t in tags if not t.startswith(WINDOW_TAG)), *([window] if window else [])]
     return [*tags, SOURCE_CHANGED_TAG] if source_changed else tags
 
 
@@ -3897,20 +3931,26 @@ def _tag_note(row: MemoryRow, tags: list[str], dry_run: bool) -> str:
     if SOURCE_CHANGED_TAG in row.tags and SOURCE_CHANGED_TAG not in tags:
         notes.append("would clear source-changed" if dry_run else "source-changed cleared")
     for tag in tags:
-        if tag.startswith("repo:") and tag not in row.tags:
+        if tag.startswith(("repo:", WINDOW_TAG)) and tag not in row.tags:
             notes.append(f"would tag {tag}" if dry_run else f"tagged {tag}")
     return "; ".join(notes)
 
 
 async def _reconcile_tags(
-    rec: RecordReport, row: MemoryRow, dry_run: bool, repo_tag: str, *, clears: bool = True
+    rec: RecordReport,
+    row: MemoryRow,
+    dry_run: bool,
+    repo_tag: str,
+    *,
+    clears: bool = True,
+    window: str | None = None,
 ) -> None:
-    """On a row the document still states: drop its `source-changed` tag and add the
-    repository's tag. A row the run does not record again gets the tag this way, so the
-    pre-edit block serves it too. One that `clears` no flag (not judged, or one of several
-    sources) keeps its `source-changed` tag."""
+    """On a row the document still states: drop its `source-changed` tag, add the
+    repository's tag and set its `window` tag (`_tags_for`). A row the run does not record
+    again gets the tags this way, so the pre-edit block serves it too. One that `clears`
+    no flag (not judged, or one of several sources) keeps its `source-changed` tag."""
     flag = not clears and SOURCE_CHANGED_TAG in row.tags
-    tags = _tags_for(row, source_changed=flag, repo_tag=repo_tag)
+    tags = _tags_for(row, source_changed=flag, repo_tag=repo_tag, window=window)
     if set(tags) == set(row.tags):
         return
     if not dry_run and (moved := await _set_tags(row, tags)):
@@ -3919,17 +3959,17 @@ async def _reconcile_tags(
     _add_note(rec, _tag_note(row, tags, dry_run))
 
 
-async def _flag(rec: RecordReport, row: MemoryRow, dry_run: bool, repo_tag: str) -> Action:
-    """Tag a row the document now contradicts `source-changed`, and add the repository's
-    tag; the action it reports."""
-    tags = _tags_for(row, source_changed=True, repo_tag=repo_tag)
+async def _flag(rec: RecordReport, row: MemoryRow, dry_run: bool, t: Target) -> Action:
+    """Tag the run's own row the document now contradicts `source-changed`, and add the
+    repository's tag and the document's window tag; the action it reports."""
+    tags = _tags_for(row, source_changed=True, repo_tag=t.row_tag, window=t.window_tag)
     if set(tags) == set(row.tags):
         return "already_flagged"
     if not dry_run and (moved := await _set_tags(row, tags)):
         rec.race = moved
         return "row_changed"
     _add_note(rec, _tag_note(row, tags, dry_run))
-    # The tag was there already when only the repository's tag was missing.
+    # The tag was there already when only the repository's or the window's was missing.
     return "already_flagged" if SOURCE_CHANGED_TAG in row.tags else "flagged"
 
 

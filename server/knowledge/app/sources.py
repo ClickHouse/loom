@@ -3720,9 +3720,8 @@ async def _add_shared(
     # upstream list admits, member access for the channel's or the team's current
     # members, and a participants audience each meeting's for its attendees.
     mirrored = per_item or members
-    choice, not_mined = await _add_mining(input, kind, options, mirrored=mirrored or observed_add)
-    mining_at = await _mining_enabled_at(
-        rolling.window_of(kind, options), input.mine_decisions, "", dry_run=input.dry_run
+    choice, not_mined, mining_at = await _add_mining(
+        input, kind, options, mirrored=mirrored or observed_add
     )
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
@@ -6246,25 +6245,28 @@ def _registered(
 
 async def _add_mining(
     input: KnowledgeSourceAddInput, kind: str, options: Mapping[str, Any], *, mirrored: bool
-) -> tuple[mining_defaults.Choice, str]:
+) -> tuple[mining_defaults.Choice, str, str]:
     """The switch a new shared source of `kind` with its parsed kind `options` stores
     (`mining_defaults.choose`), which a Slack add's notice names and its first sync state
-    records, and why its documents are never mined ('' when they may be,
-    `mining.refusal`): the switch as sent, else the default for its origin, and off with no
-    default for a source never mined and for a rolling one, which mines only once an admin
-    turns mining on for it (`_mining_enabled_at`). Before any probe, the mining sent is
-    checked (`_require_add_mining`) and options sent wait for every live process to mine
-    within them (503 `rollout_incomplete`); a dry run stores nothing, so it does not wait."""
+    records, why its documents are never mined ('' when they may be, `mining.refusal`),
+    and the `mining_enabled_at` it stores: the switch as sent, else the default for its
+    origin, and off with no default for a source never mined and for a rolling one, which
+    mines only once an admin turns mining on for it (`_mining_enabled_at`). Before any
+    probe, the mining sent is checked (`_require_add_mining`) and options sent wait for
+    every live process to mine within them (503 `rollout_incomplete`); a dry run stores
+    nothing, so it does not wait."""
     why = _require_add_mining(input, _added_source(input, kind, options, mirrored=mirrored))
     if input.mining is not None and not input.dry_run:
         await machines.require_fleet(ch.get_client(), mining.MINING_SPEND_MIGRATION)
+    window = rolling.window_of(kind, options)
     choice = mining_defaults.choose(
         mining_defaults.source_origin(kind),
         input.mine_decisions,
-        refused=bool(why) or rolling.window_of(kind, options) is not None,
+        refused=bool(why) or window is not None,
         listed=mining_defaults.listed_origins(settings.knowledge_mine_decisions_default_origins),
     )
-    return choice, why
+    enabled_at = await _mining_enabled_at(window, input.mine_decisions, "", dry_run=input.dry_run)
+    return choice, why, enabled_at
 
 
 async def _mining_enabled_at(
