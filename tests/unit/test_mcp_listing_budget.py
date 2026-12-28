@@ -1047,7 +1047,11 @@ def test_listing_budget_chars_over_four():
     # `per_item_outcome` on run.complete (57 tokens): a final response or summary drawn
     # from restricted items is kept in the writer's own scope or stored for the items'
     # readers.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_421
+    # `on_overflow`, `compact_summary` and `ttl_seconds` on working_memory.append (56
+    # tokens): an append that would overflow its block archives the block's oldest prefix
+    # in place of failing, with a summary line for the archive and how long it stays
+    # fetchable.
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_476
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
