@@ -535,9 +535,8 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """Records the copy step's waits, leases, centroid deletes, state writes, deletes and
     reads of the org's build states; `kb` is the org's one namespace whose method is `ivf`,
     and both `kb` and `plain` hold copy rows of the user, of model `m`. Every namespace's
-    copy back-fill batches are waited out first (`copy wait`), then the fills of the copies
-    of their derived shadows on their targets' rows (`shadow wait`) and the batches and
-    centroid writes of the shadows' builds (`shadow build wait`). No state row names a
+    copy back-fill batches are waited out first (`copy wait`), and the fills of the copies
+    of their derived shadows on their targets' rows (`shadow wait`). No state row names a
     generation, and each namespace holds one, so every generation delete is sent."""
     events: list[tuple[Any, ...]] = []
     states = [
@@ -567,7 +566,6 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
         kind = {
             saga_steps.memory_steps.COPY_FILL: "copy wait",
             saga_steps.memory_steps.SHADOW_COPY_FILL: "shadow wait",
-            saga_steps.memory_steps.SHADOW_BUILD_FILL: "shadow build wait",
         }[wait]
         events.append((kind, None if namespaces is None else tuple(namespaces)))
         return 0.0
@@ -631,7 +629,6 @@ async def test_a_namespace_erasure_clears_each_namespace_under_its_clusters_leas
     assert copy_step == [
         ("copy wait", ("plain", "kb")),
         ("shadow wait", ()),
-        ("shadow build wait", ()),
         ("wait", ("plain", "kb")),
         *(
             event
@@ -650,13 +647,11 @@ async def test_a_namespace_erasure_clears_each_namespace_under_its_clusters_leas
 async def test_a_namespace_erasure_waits_out_the_fill_of_each_shadows_copy(
     copy_step: list[tuple[Any, ...]],
 ) -> None:
-    """A derived shadow's copy fill records each statement's start on its target's row,
-    and its build each batch's and centroid write's on its target's build row, so the
-    wait for a scope that names a shadow reads its target's; the longest wait holds."""
+    """A derived shadow's copy fill records each statement's start on its target's row, so
+    the wait for a scope that names a shadow reads its target's; the longer wait holds."""
     waits = {
         saga_steps.memory_steps.COPY_FILL: 1.5,
         saga_steps.memory_steps.SHADOW_COPY_FILL: 4.0,
-        saga_steps.memory_steps.SHADOW_BUILD_FILL: 6.0,
     }
     slept: list[float] = []
 
@@ -673,9 +668,8 @@ async def test_a_namespace_erasure_waits_out_the_fill_of_each_shadows_copy(
     assert copy_step == [
         (methods.COPY_SLOT, ("kb", "kb~derived", "plain")),
         (methods.SHADOW_COPY_SLOT, ("kb",)),
-        (methods.SHADOW_BUILD_SLOT, ("kb",)),
     ]
-    assert slept == [6.0]
+    assert slept == [4.0]
 
 
 async def test_a_held_namespace_erasure_recentres_before_it_deletes(
@@ -744,7 +738,6 @@ async def test_the_users_copy_rows_wait_out_every_fill_of_the_org_first(
         ("wait", None),
         ("copy wait", None),
         ("shadow wait", None),
-        ("shadow build wait", None),
         ("erased", UID, ("uid",)),
         ("states", "o"),
         ("documents of", "alice", ()),
@@ -900,11 +893,10 @@ async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
 
     await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
     # the namespaces holding the user's rows are read once, for both
-    assert copy_step[:9] == [
+    assert copy_step[:8] == [
         ("wait", None),
         ("copy wait", None),
         ("shadow wait", None),
-        ("shadow build wait", None),
         ("erased",),
         ("states", "o"),
         ("centroids", "o", ("plain",)),

@@ -102,9 +102,11 @@ as the build's rewrite moves them.
 lease. Every erasure that reaches its copy rows, every one its `recentre` row records,
 every user erasure that finds it serving or building where the user wrote a document
 and every re-verify of one that holds a row the saga left drops them under that lease
-before the rows go (`drop_shadow_clusters`): its target's `generation/documents/derived`
-row names none, and every centroid of the scope is deleted, so reads take the shadow's
-label sets whole and its build trains again. No split or assignment runs in a shadow.
+before the rows go (`drop_shadow_clusters`): once every batch or centroid write the
+build stamped before the lease was taken can no longer commit, its target's
+`generation/documents/derived` row names none, and every centroid of the scope is
+deleted, so reads take the shadow's label sets whole and its build trains again. No
+split or assignment runs in a shadow.
 
 The counts land in the namespace's `maintenance` row (`fresh_rows`, `oversized`), which
 the status reads; the `generation` row has writers outside the lease, which a count
@@ -646,8 +648,15 @@ async def _erase_shadow(
     return deleted
 
 
-async def drop_shadow_clusters(org: str, shadow: str) -> None:
-    """Drop a derived shadow's clusters, under its clusters lease: its target's
+async def drop_shadow_clusters(
+    org: str, shadow: str, *, sleep: Callable[[float], Awaitable[None]] = asyncio.sleep
+) -> None:
+    """Drop a derived shadow's clusters, under its clusters lease. It first waits out the
+    fill limit since the newest start the build stamped on its target's
+    `build/documents/derived` row: the build stamps each batch that moves copy rows and
+    each write of centroids under the lease, so no stamp is newer than the lease's take,
+    and a statement that a pass stopped or cut off left in flight has committed or ended
+    by then, before anything is deleted. Then its target's
     `generation/documents/derived` row names no generation, so reads take the shadow's
     label sets whole once the state they read is that row's, and every centroid of the
     scope is deleted, of any model and generation, on every replica before it returns,
@@ -655,6 +664,11 @@ async def drop_shadow_clusters(org: str, shadow: str) -> None:
     (`shadow_clusters`). The rows stay under their cluster ids, which a whole read of
     a set reads."""
     target, scope = methods.state_address(shadow)
+    wait_s = await index_state.slot_fill_wait_seconds(
+        DOCUMENT_INDEX, org, target, methods.SHADOW_BUILD_SLOT
+    )
+    if wait_s > 0:
+        await sleep(wait_s)
     rows = await index_state.read_slots(
         DOCUMENT_INDEX, [methods.SHADOW_GENERATION_SLOT], org=org, namespace=target
     )

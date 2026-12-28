@@ -27,7 +27,7 @@ import pytest
 from server import boot
 from server.cli import doctor
 from server.core import pg, pg_instances
-from server.core.vectors.index import budget, pg_state
+from server.core.vectors.index import budget, methods, pg_state
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.erasure.app import replay, saga_steps
@@ -488,6 +488,24 @@ async def test_the_postings_fill_wait_reads_postgres_on_the_fence(
     assert await index_state.fill_wait_seconds(DOCUMENT_INDEX, ORG, ["b"]) == (
         vi.FILL_TIME_LIMIT_SECONDS - 10
     )
+    assert ch.calls == []
+
+
+async def test_a_slots_own_fill_wait_reads_that_slot_in_postgres(
+    ch: RecordingCH, db: FakePg
+) -> None:
+    """A writer that stamps a slot of its own, a derived shadow's clusters build, is
+    waited out by that slot's fill start alone, by Postgres's clock."""
+    started = stamp(NOW_MS - 10_000)
+    db.put(ORG, "a", methods.SHADOW_BUILD_SLOT, vi.CLUSTERING, {vi.FILL_STARTED_AT: started})
+    db.put(ORG, "b", vi.BUILD, vi.BUILDING, {vi.FILL_STARTED_AT: started})
+    for namespace, wait in (("a", vi.FILL_TIME_LIMIT_SECONDS - 10), ("b", 0.0)):
+        assert (
+            await index_state.slot_fill_wait_seconds(
+                DOCUMENT_INDEX, ORG, namespace, methods.SHADOW_BUILD_SLOT
+            )
+            == wait
+        )
     assert ch.calls == []
 
 

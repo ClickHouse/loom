@@ -2854,21 +2854,26 @@ with no band keeps every row in its shared bucket.
 
 **Erasure.** A build batch that writes copy rows first stamps `fill_started_at` on its
 `build` row and reads the state again, and stops at a newer reset. The
-`chunk_ivf.recentre` step waits out every fill of the index builds, every statement of
-the fill or re-stamp of a derived shadow's copy, which records its start on the target's
-`copy/documents/derived` row, that began before `chunks.supersede` ended, and every
-batch or centroid write of a shadow's clusters build, which records its start on the
-target's `build/documents/derived` row. Then, for each namespace that holds an erased
-row, under its clusters lease (60 s at most, or the step fails and runs again): each
-cluster of the serving generation that holds an erased row moves to the mean of its rows
-left, read while the erased rows are still there and leaving them out, and a new
-generation with the same ids is written whole and named; a cluster with no row left becomes an emptied one, which every read probes. Every
+`chunk_ivf.recentre` step waits out every fill of the index builds, and every statement
+of the fill or re-stamp of a derived shadow's copy, which records its start on the
+target's `copy/documents/derived` row, that began before `chunks.supersede` ended. Then,
+for each namespace that holds an erased row, under its clusters lease (60 s at most, or
+the step fails and runs again): each cluster of the serving generation that holds an
+erased row moves to the mean of its rows left, read while the erased rows are still
+there and leaving them out, and a new generation with the same ids is written whole and
+named; a cluster with no row left becomes an emptied one, which every read probes. Every
 other generation is deleted next, among them any a training sampled before the erasure,
 so a build under way trains again; only then are the erased rows deleted. A user erasure
 does the same for each namespace whose `ivf` build is under way and where the user wrote
 a document, though it holds no copy row of the user, and the generation delete is sent
 only to a namespace that holds a generation other than the serving one. A step that
 stops anywhere finds the erased rows again and runs the same sequence, or finds none.
+A derived shadow's clusters, trained within its label sets, are dropped instead, under
+the shadow's lease, before its rows go: the step first waits out the newest start its
+clusters build recorded on the target's `build/documents/derived` row, which the build
+stamps under that lease before each batch that moves copy rows and each write of
+centroids, so no statement of it is still in flight
+([the shadow's clusters](vector-index-methods.md#the-shadows-clusters)).
 Each centroid a generation serves with is a mean of rows its id holds: a training's last
 mean step takes each sample row by the centroids before it while a copy row takes its
 nearest final one, so the build moves a training's centroids to the means of their

@@ -562,6 +562,9 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/core/vectors/index/state.py::_write_slot_sql": (
         "none: a table and a slot the code names"
     ),
+    "server/core/vectors/index/state.py::slot_fill_wait_sql": (
+        "none: an index spec and a slot the code declares"
+    ),
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
     "server/core/vectors/index/state.py::unit_fill_wait_sql": (
         "none: an index spec the code declares and one of its scopes"

@@ -28,7 +28,7 @@ import pytest
 from server.core import naming
 from server.core.errors import OverloadedError, ValidationError
 from server.core.vectors.index import domain as vi
-from server.core.vectors.index import methods, thresholds
+from server.core.vectors.index import ivf, methods, thresholds
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.classes import (
     DERIVED_SCOPE,
@@ -49,7 +49,7 @@ from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app import vector_index_build as memory_build
 from server.settings import settings
-from tests.unit.vector_search_world import NS, ORG, World, install
+from tests.unit.vector_search_world import NS, ORG, WIDTH, World, install
 
 SHADOW = naming.shadow_of(NS)
 # The classes whose scope `derived` a set writes: memory's follows its fact statement.
@@ -228,6 +228,31 @@ async def test_clusters_are_set_on_a_documents_shadow_after_their_dry_run(world:
         index_state.SlotValues({(NS, methods.SHADOW_METHOD_SLOT): vi.IVF}), SHADOW, "documents"
     )
     assert (held.serving, held.generation, held.reason) == (vi.IVF, 0, None)
+
+
+async def test_a_shadows_dry_run_plans_clusters_within_its_label_sets(world: World) -> None:
+    """Each label set clusters on its own rows alone, as the build plans them: two sets
+    below the scan threshold whose rows together pass it, beside a set 0 past it, train
+    no cluster, so the dry run prices no router and says each set is read whole; a set
+    that holds the threshold is priced for its own clusters alone."""
+    world.shadowed = frozenset({"documents"})
+    threshold = thresholds.scan_rows("documents")
+    below = threshold * 6 // 10
+    world.shadow_sets = {0: 2 * threshold, 1: below, 2: below}
+    world.shadow_chunks = sum(world.shadow_sets.values())
+
+    dry = (await _set(vi.IVF, dry_run=True)).dry_run
+
+    assert (dry.clusters, dry.memory_bytes) == (None, 0)
+    assert "one_cluster" in {w.code for w in dry.warnings}
+
+    world.shadow_sets[3] = threshold
+    dry = (await _set(vi.IVF, dry_run=True)).dry_run
+
+    clusters = ivf.clusters_for(threshold, settings.vector_ivf_target_cluster_rows, WIDTH)[0]
+    assert dry.clusters == clusters and dry.memory_bytes > 0
+    assert "one_cluster" not in {w.code for w in dry.warnings}
+    assert world.written == []
 
 
 async def test_clusters_on_a_shadow_wait_for_every_process_to_drop_them_on_an_erasure(

@@ -227,6 +227,7 @@ from server.knowledge.domain import vector_index as document_index
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_index as repo
 from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app import class_index_build
@@ -862,7 +863,7 @@ def _ivf_build(
     return (reason if reason in _IVF_REASONS else ""), checked, facts
 
 
-async def _shadow_clusters(org: str, namespace: str) -> dict[str, Any]:
+async def _derived_ivf_fields(org: str, namespace: str) -> dict[str, Any]:
     """The fields of the documents scope `derived` configured or serving `ivf`, from its
     target's rows of the scope (`shadow_clusters`): the generation its `generation` row
     names, with the clusters, probes and recall its check settled on and its label sets'
@@ -996,7 +997,7 @@ async def _scope(
         state.serving,
         state.configured,
     ):
-        fields.update(await _shadow_clusters(org, namespace))
+        fields.update(await _derived_ivf_fields(org, namespace))
         facts = fields.pop("detail_facts", {})
     if cls == "memory" and (state.serving == vi.IVF or state.phase == "clustering"):
         fields.update(await _memory_clusters(org, namespace, scope, state, builds))
@@ -1190,10 +1191,11 @@ async def _derived_scope(
     """The scope `derived` of the class: the namespace's derived shadow, whose method
     row is the namespace's under that scope (`methods.state_address`); memory's has none
     and names its reason (`rules.READ_ONLY`). The documents scope configured or serving
-    `ivf` also holds its clusters and its build's reason (`_shadow_clusters`). An admin's
-    also holds the shadow's vectors of the class (`_shadow_rows`, null while unread), the
-    methods it refuses whatever its size, a graph, and what the threshold watch found of
-    it (`threshold`), which the watch reports under the scope `derived` of the target."""
+    `ivf` also holds its clusters and its build's reason (`_derived_ivf_fields`). An
+    admin's also holds the shadow's vectors of the class (`_shadow_rows`, null while
+    unread), the methods it refuses whatever its size, a graph, and what the threshold
+    watch found of it (`threshold`), which the watch reports under the scope `derived` of
+    the target."""
     refused = {m: text for m, (_, text) in rules.DERIVED_REFUSALS.items()} if admin else {}
     status = await _scope(
         org,
@@ -1271,6 +1273,14 @@ async def _refused(
         return out
 
     return {scope: of(scope) for scope in settable}
+
+
+async def _shadow_set_rows(org: str, namespace: str) -> dict[int, int]:
+    """The rows of each label set of the namespace's derived shadow's documents copy
+    at the serving model, set 0 among them: a set clusters on its own rows alone
+    (`shadow_clusters`)."""
+    sizes = await copy_repo.set_sizes(org, shadow_of(namespace), model=get_embedder().model_name)
+    return {set_id: sum(by.values()) for set_id, by in sizes.items()}
 
 
 def _redacted(cls: VectorClass, scopes: list[ScopeStatus]) -> list[ScopeStatus]:
@@ -1508,9 +1518,10 @@ async def _dry_run(
     conversation search reads the shadow's turns in its target's statement, so a set of
     `exact` on conversations' `derived` also takes every search that reads the shadow to
     full precision over the target's turns (`class_index.nearest`), which it does not
-    price. Each graph is priced at the quantization its class's graph table declares.
-    The table whose parts it counts gives the part budget too
-    (`budget.part_budget`). A cleared override whose class default is a graph or
+    price. A derived shadow's clusters are planned over its copy rows of each label set,
+    as its build plans them (`_shadow_set_rows`). Each graph is priced at the
+    quantization its class's graph table declares. The table whose parts it counts gives
+    the part budget too (`budget.part_budget`). A cleared override whose class default is a graph or
     clusters costs the class's scan, which reads the scope
     (`reference.unbuilt_default`), but where it leaves the documents default's graph
     asked for, or the namespace's graph that fills the scope's partition
@@ -1532,6 +1543,11 @@ async def _dry_run(
         _, declared = await index_state.declared_index(state_spec(cls))
         quantization = declared or vector_index_ddl.quantization(dims, cls)
     rows = await _dry_run_rows(org, namespace, change, method, docs)
+    set_rows = (
+        await _shadow_set_rows(org, namespace)
+        if change.scope == DERIVED_SCOPE and method == vi.IVF
+        else None
+    )
     written = own_parts = table_parts = grace_s = 0
     part_table = ""
     counted: int | None = None
@@ -1573,6 +1589,7 @@ async def _dry_run(
         dead_rows_seconds=None if memory else document_index.DEAD_ROWS_SECONDS,
         expiry_days=docs.days if docs is not None else 0,
         ttl_grace_s=grace_s,
+        set_rows=set_rows,
     )
     held = None
     if (weight := reads.weight) is not None:

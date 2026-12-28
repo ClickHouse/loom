@@ -59,13 +59,13 @@ An erasure that reaches the shadow's copy rows drops its clusters under the leas
 (`vector_ivf_maintenance.drop_shadow_clusters`), and the build's next hold finds its
 generation gone (`vector_ivf_build.GenerationGone`) and trains again. Each batch that
 moves copy rows and each write of centroids first stamps its start on the build row
-(`vi.FILL_STARTED_AT`), which the erasure waits out before it deletes
-(`saga_steps.wait_out_copy_fill`), so a statement a stopped pass left in flight past the
-lease's release has committed by then. Nothing runs while a process below
-`vector_copy.SHADOW_CLUSTERS_MIGRATION` is live, whose erasure deletes a shadow's copy
-rows and leaves its centroids, or with every index turned off for the deployment.
-Outcomes are named `shadow_ivf.<outcome>`; the deletes run on the journal path
-`vector_index.ivf_build`, which records none.
+(`vi.FILL_STARTED_AT`), under the lease, so no stamp is newer than the erasure's take of
+it: the erasure waits out the newest before it drops or deletes anything, and a
+statement a stopped pass left in flight past the lease's release has ended by then.
+Nothing runs while a process below `vector_copy.SHADOW_CLUSTERS_MIGRATION` is live,
+whose erasure deletes a shadow's copy rows and leaves its centroids, or with every index
+turned off for the deployment. Outcomes are named `shadow_ivf.<outcome>`; the deletes
+run on the journal path `vector_index.ivf_build`, which records none.
 
 A search routes a reader's label sets in a shadow by the generation its target's
 `generation` row names (`routed`): within each clustered set the reader holds, the set's
@@ -227,11 +227,12 @@ class _Turn:
         return value
 
     async def stamp(self) -> None:
-        """Stamp a start on the build row, left as it is, which an erasure waits out
-        (`saga_steps.wait_out_copy_fill`): every batch that moves copy rows and every
-        write of centroids begins so, and ends inside the fill limit, as the documents
-        build's do. A pass stopped or timed out under the lease may leave its statement
-        to commit after the lease is released, past an erasure that took it next."""
+        """Stamp a start on the build row, left as it is, which an erasure that takes the
+        lease next waits out before it drops or deletes anything
+        (`vector_ivf_maintenance.drop_shadow_clusters`): every batch that moves copy rows
+        and every write of centroids begins so, under the lease, and ends inside the fill
+        limit, as the documents build's do. A pass stopped or timed out under the lease
+        may leave its statement in flight after the lease is released."""
         await self.write(self.build, vi.FILL_STARTED_AT)
 
     async def stamp_start(self) -> bool:
@@ -1237,23 +1238,24 @@ async def load_generation(
     org: str, target: str, model: str, value: str
 ) -> domain.ShadowClusters | None:
     """The clusters of the generation the target's `generation/documents/derived` row
-    names while it holds `value`, read now, with the runs and probes it records and each
-    set's fresh tier (`fresh_rows`); None once the row holds another value, or when the
-    store holds none of `model`. A shadow's rows move only while its row names none, so
-    the clusters a value names are where the rows are as long as the row holds it, and a
-    row read behind the org's cached state loads no generation under a later value."""
+    names while it holds `value`, with the runs and probes it records and each set's
+    fresh tier (`fresh_rows`); None once the row holds another value, or when the store
+    holds none of `model`. A shadow's rows move only while its row names none, so the
+    clusters a value names are where the rows are as long as the row holds it. The row
+    is read with sequential consistency: the org's cached state may name a value a
+    lagging replica does not hold yet, and the None of a stale read would be kept under
+    that value for as long as a loaded generation."""
     generation = methods.generation_of(value)
     if not generation:
         return None
-    rows = {
-        str(r["slot"]): r
-        for r in await index_state.read_slots(
+    with own_write_reads():
+        held_rows = await index_state.read_slots(
             DOCUMENT_INDEX,
             [methods.SHADOW_GENERATION_SLOT, methods.SHADOW_BUILD_SLOT],
             org=org,
             namespace=target,
         )
-    }
+    rows = {str(r["slot"]): r for r in held_rows}
     row = rows.get(methods.SHADOW_GENERATION_SLOT) or {}
     if row.get("value") != value:
         return None

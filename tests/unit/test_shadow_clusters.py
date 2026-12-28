@@ -2,22 +2,23 @@
 (`server/knowledge/domain/shadow_clusters.py`, `server/knowledge/app/shadow_clusters.py`).
 
 A defect these fail on: a cluster that takes rows of two label sets, or a set 0 or a set
-below the scan threshold that takes clusters; a row assigned to another set's cluster;
-a read that routes a set the reader does not hold, reads a clustered set whole or skips
+below the scan threshold that takes clusters; a row assigned to another set's cluster; a
+read that routes a set the reader does not hold, reads a clustered set whole or skips
 its fresh tier, or routes set 0; a recall check whose exact side is not the rows the
 label predicate gives a reader of the set, that counts the sampled row as its own
 neighbour, that serves below the floor, that samples past its bound, or that scans again
 what a cut check scanned; an erasure that deletes a shadow's rows and leaves its
 centroids; a delete outside the lease that records a shadow's clusters under the
-shadow's own name, where no state row may be written; a load that keeps a generation
-under a value its row does not hold; and a build turn that reads the rows of a set it
-does not cluster, moves rows while a read may route by a generation it served, moves
-rows or writes centroids with no start stamped first for an erasure to wait out, waits
-on its deletes or stays failed past its limit, leaves its clusters after its method
-moved off `ivf`, keeps a generation an erasure deleted, prunes a generation a read may
-still route by, re-centres into other ids, loses its queued place when its wait
-changes, reads again a set its probes no longer widen, or misses a set its hourly look
-should cluster.
+shadow's own name, where no state row may be written; an erasure that drops a shadow's
+clusters before a write the build stamped may still commit; a load that keeps a
+generation under a value its row does not hold, or reads that row behind the org's
+cached state; and a build turn that reads the rows of a set it does not cluster, moves
+rows while a read may route by a generation it served, moves rows or writes centroids
+with no start stamped first for an erasure to wait out, waits on its deletes or stays
+failed past its limit, leaves its clusters after its method moved off `ivf`, keeps a
+generation an erasure deleted, prunes a generation a read may still route by, re-centres
+into other ids, loses its queued place when its wait changes, reads again a set its
+probes no longer widen, or misses a set its hourly look should cluster.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ import numpy as np
 import pytest
 
 from server.core import naming
+from server.core.ch import sequential_reads_active
 from server.core.vectors.index import (
     budget,
     build,
@@ -185,7 +187,8 @@ def test_more_clustered_sets_than_the_sample_give_one_each_of_the_largest() -> N
 
 class _Served:
     """The org's cached state and the target's `generation` row and centroids that
-    `shadow_clusters.serving` reads, with each load it made."""
+    `shadow_clusters.serving` reads, with each load it made and whether each read of the
+    target's rows was sequentially consistent."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, method: str, named: str) -> None:
         self.values = {
@@ -197,6 +200,7 @@ class _Served:
         # The `generation` row's value read now, and the build row's detail.
         self.now = named
         self.built: dict[str, Any] = {}
+        self.sequential: list[bool] = []
         app.reset_cache()
         patch = monkeypatch.setattr
         patch(app.index_state, "slot_values", self.slot_values)
@@ -209,6 +213,7 @@ class _Served:
         return app.index_state.SlotValues(self.values)
 
     async def read_slots(self, spec: Any, slots: Sequence[str], **_: Any) -> list[dict[str, Any]]:
+        self.sequential.append(sequential_reads_active())
         held = {
             methods.SHADOW_GENERATION_SLOT: {
                 "value": self.now,
@@ -237,9 +242,10 @@ async def test_a_search_routes_each_clustered_set_by_the_generation_its_row_name
 
     assert whole == [(SHADOW, 0), (SHADOW, 2)]
     assert {(ns, s) for ns, s, _c in probed} == {(SHADOW, 1)} and (SHADOW, 1, 0) in probed
-    # Loaded once for the row's value.
+    # Loaded once for the row's value, read where the serve that wrote it is seen: the
+    # org's cached state may name a value a lagging replica does not hold yet.
     await app.routed(ORG, PAIRS, [1.0, 0.0], model=MODEL)
-    assert served.loads == 1
+    assert served.loads == 1 and served.sequential == [True]
 
 
 @pytest.mark.parametrize("case", ["exact", "no_generation", "unread", "switched_off", "moved"])
@@ -540,11 +546,15 @@ async def test_a_shadows_recentre_row_is_its_targets_scope_derived(
     assert state.written[-1][:2] == (TARGET, methods.SHADOW_RECENTRE_SLOT)
 
 
+@pytest.mark.parametrize("wait_s", [0.0, 7.5])
 async def test_an_erasure_drops_a_shadows_clusters_under_its_target(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, wait_s: float
 ) -> None:
-    """The target's `generation/documents/derived` row names none and every centroid of
-    the scope goes, of any generation; nothing is written under the shadow's name."""
+    """Under the lease, the erasure first waits out the fill limit since the newest start
+    the build stamped on its target's build row, so a batch or centroid write a stopped
+    pass left in flight has ended before anything is dropped; then the target's
+    `generation/documents/derived` row names none and every centroid of the scope goes,
+    of any generation; nothing is written under the shadow's name."""
     state = _State(
         [
             {
@@ -556,6 +566,14 @@ async def test_an_erasure_drops_a_shadows_clusters_under_its_target(
         ]
     )
     deleted: list[tuple[str, str, str, int]] = []
+    order: list[tuple[Any, ...]] = []
+
+    async def fill_wait(spec: Any, org: str, namespace: str, slot: str) -> float:
+        order.append(("stamps", namespace, slot))
+        return wait_s
+
+    async def sleep(seconds: float) -> None:
+        order.append(("slept", seconds, len(state.written), len(deleted)))
 
     async def span(org: str, namespace: str, cls: str, scope: str) -> tuple[int, int]:
         return (3, 4)
@@ -565,6 +583,7 @@ async def test_an_erasure_drops_a_shadows_clusters_under_its_target(
     ) -> None:
         deleted.append((namespace, cls, scope, generation))
 
+    monkeypatch.setattr(vector_ivf_maintenance.index_state, "slot_fill_wait_seconds", fill_wait)
     monkeypatch.setattr(vector_ivf_maintenance.index_state, "read_slots", state.read_slots)
     monkeypatch.setattr(vector_ivf_maintenance.index_state, "write_slot", state.write_slot)
     monkeypatch.setattr(vector_ivf_maintenance.vector_centroids, "generation_span", span)
@@ -572,8 +591,10 @@ async def test_an_erasure_drops_a_shadows_clusters_under_its_target(
         vector_ivf_maintenance.vector_centroids, "delete_other_generations", delete_other
     )
 
-    await vector_ivf_maintenance.drop_shadow_clusters("acme", SHADOW)
+    await vector_ivf_maintenance.drop_shadow_clusters("acme", SHADOW, sleep=sleep)
 
+    slept = [("slept", wait_s, 0, 0)] if wait_s else []
+    assert order == [("stamps", TARGET, methods.SHADOW_BUILD_SLOT), *slept]
     assert state.written == [(TARGET, methods.SHADOW_GENERATION_SLOT, "", "{}")]
     assert deleted == [(TARGET, "documents", DERIVED_SCOPE, 0)]
 

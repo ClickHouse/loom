@@ -628,10 +628,10 @@ target's (`method/<class>/derived`): `methods.method_from` reads a shadow's meth
 The scope takes a scan, and on documents clusters trained within its label sets
 ([the shadow's clusters](#the-shadows-clusters)). A graph ranks a namespace's rows of
 every reader and would leave out rows the label predicate admits or propose rows it
-refuses, so `hnsw` is refused with `label_predicate`. Conversations serve no `ivf`, so it
-is refused there with `method_unavailable`. A scope with no `method` row reads the scan
-of the table a search reads its rows from (`methods.shadow_scan`): `codes_first` for
-conversations, whose column carries codes, and for documents the scan of the coded
+refuses, so `hnsw` is refused with `label_predicate`. Conversations serve no `ivf`, so
+it is refused there with `method_unavailable`. A scope with no `method` row reads the
+scan of the table a search reads its rows from (`methods.shadow_scan`): `codes_first`
+for conversations, whose column carries codes, and for documents the scan of the coded
 copy, `codes_first` where it is coded. It reads its scan whatever the class default and
 the namespace-wide row, which can name a graph; a stored graph a newer build may write
 serves that scan (`method_not_served`). A set of a scan queues no build
@@ -724,9 +724,10 @@ A documents shadow whose scope `derived` is set to `ivf` is clustered within its
 sets (`server/knowledge/app/shadow_clusters.py`, `domain/shadow_clusters.py`). A label
 set of the shadow's copy that holds the scan threshold of rows
 (`vector_method_threshold_documents`) takes clusters of its own, as many as
-`vector_ivf_target_cluster_rows` gives its rows, trained on a sample of its own rows; set
-0 and every smaller set take none, and a read takes them whole. The sets' clusters are
-one generation of the target's centroids of the scope `derived`
+`vector_ivf_target_cluster_rows` gives its rows, trained on a sample of its own rows;
+set 0 and every smaller set take none, and a read takes them whole. A set's dry run
+plans the same clusters over the copy's rows of each label set, and prices their router.
+The sets' clusters are one generation of the target's centroids of the scope `derived`
 (`vector_centroids`), each set's a run of ids above every cluster id the copy holds, in
 set order, and a row moves only into a cluster of its own set's run, so no cluster holds
 two sets' rows. The build's row is the target's `build/documents/derived`, the
@@ -735,38 +736,39 @@ each set's run (`sets`), the probes and each set's fresh tier at the serve, and 
 clusters a delete outside the lease took rows from are recorded on its
 `recentre/documents/derived` row: no state row is written under the shadow's name. The
 build row keeps each set's fresh tier too, counted again at every hourly look, and a
-search clamps its probes and the status reports `fresh_rows` by that count while the
-row is of the serving generation.
+search clamps its probes and the status reports `fresh_rows` by that count while the row
+is of the serving generation.
 
 The build runs in the index worker's pass, after the `ivf` builds and before the
 clustered copies' upkeep, once the shadow's copy is filled for the serving model. It
-takes a slot of `vector_index_builds_in_flight` and `vector_index_builds_in_flight_per_org`
-as a namespace's build does, and every index's pass counts it there while it trains,
-moves rows or checks them (`IndexSpec.side_builds`); with the slots taken it waits
-`queued`, oldest first, and a generation the shadow serves goes on serving. It
-trains each set under the shadow's clusters lease, moves each clustered set's rows into
-its nearest cluster of the set's run as the documents build moves a namespace's, reading
-each clustered set as a key range of its own and no row of a set read whole, moves each
-centroid to the mean of the rows its id holds, and checks recall@10 of the routed read
-of a sample of each set's rows (`vi.RECALL_SAMPLE_VECTORS` over the sets, at least one
-each, of the largest sets when there are more) against the exact neighbours among the
-rows the label predicate gives a reader of that set alone: set 0 and the set. The
-sampled keys and the exact neighbours scanned so far are kept in the build row, so a
-check the pass's budget cuts goes on from them in the next pass. Below the floor
-(`vi.RECALL_FLOOR_METHOD`) the probes double while they widen the read of some set, short
-of the clamp, and only the samples of those sets are read again; it fails once they
-widen none, or once it has waited an hour for ClickHouse to apply the deletes of its
-rewrite, counted for `LoomVectorBuildFailed` under the copy, and begins again a day
-later. The admin status of the scope shows its clusters, probes, recall and the reason
-a build failed, or, with no set to cluster, that each label set is read whole until it
-holds the scan threshold (`one_cluster`). Rows move only
-while the `generation` row names no generation and has named none for the search hold
-(`build.unread_after_ms`), so a read that routes by the clusters served before misses no
-moved row; a ready shadow begins again once a set not clustered reaches the threshold or
-a clustered set's fresh tier outgrows its clusters, from the hourly look. A rebuild that
-leaves no set to cluster is ready as one cluster, and every generation the shadow served
-is deleted once no read routes by it. A writer puts a shadow's rows in the fresh tier
-(`cid` 0), which every routed read of a set reads.
+takes a slot of `vector_index_builds_in_flight` and
+`vector_index_builds_in_flight_per_org` as a namespace's build does, and every index's
+pass counts it there while it trains, moves rows or checks them
+(`IndexSpec.side_builds`); with the slots taken it waits `queued`, oldest first, and a
+generation the shadow serves goes on serving. It trains each set under the shadow's
+clusters lease, moves each clustered set's rows into its nearest cluster of the set's
+run as the documents build moves a namespace's, reading each clustered set as a key
+range of its own and no row of a set read whole, moves each centroid to the mean of the
+rows its id holds, and checks recall@10 of the routed read of a sample of each set's
+rows (`vi.RECALL_SAMPLE_VECTORS` over the sets, at least one each, of the largest sets
+when there are more) against the exact neighbours among the rows the label predicate
+gives a reader of that set alone: set 0 and the set. The sampled keys and the exact
+neighbours scanned so far are kept in the build row, so a check the pass's budget cuts
+goes on from them in the next pass. Below the floor (`vi.RECALL_FLOOR_METHOD`) the
+probes double while they widen the read of some set, short of the clamp, and only the
+samples of those sets are read again; it fails once they widen none, or once it has
+waited an hour for ClickHouse to apply the deletes of its rewrite, counted for
+`LoomVectorBuildFailed` under the copy, and begins again a day later. The admin status
+of the scope shows its clusters, probes, recall and the reason a build failed, or, with
+no set to cluster, that each label set is read whole until it holds the scan threshold
+(`one_cluster`). Rows move only while the `generation` row names no generation and has
+named none for the search hold (`build.unread_after_ms`), so a read that routes by the
+clusters served before misses no moved row; a ready shadow begins again once a set not
+clustered reaches the threshold or a clustered set's fresh tier outgrows its clusters,
+from the hourly look. A rebuild that leaves no set to cluster is ready as one cluster,
+and every generation the shadow served is deleted once no read routes by it. A writer
+puts a shadow's rows in the fresh tier (`cid` 0), which every routed read of a set
+reads.
 
 A search of a filled shadow whose method is `ivf` and whose row names a generation reads
 set 0 whole and each clustered set the reader holds within the set's fresh tier, its
@@ -775,22 +777,23 @@ emptied clusters and the clusters nearest the query, clamped at the scan thresho
 does not hold is read in no range. Brute force, a filter, an unread state or centroids,
 and a shadow with no generation read the sets whole. An erasure that reaches the
 shadow's copy rows, a user erasure that finds the shadow serving or building where the
-user wrote a document, a recorded delete an erasure finds, and `loom erasure-re-verify
---resume` of a shadow that holds a row the saga left drop the shadow's clusters under
-its lease before its rows go (`vector_ivf_maintenance.drop_shadow_clusters`): the
-`generation` row names none and every centroid of the scope is deleted, and the build
-trains again. Each batch of the build that moves copy rows and each write of centroids
-first stamps its start on the build row (`fill_started_at`), which the erasure waits out
-before it deletes (`saga_steps.wait_out_copy_fill`), so a statement that a pass stopped
-under the lease left in flight has committed by then. A recorded delete otherwise moves
-each centroid to the mean of the rows its id holds, as a new generation with the same
-ids. A target whose shadow's method is
-set off `ivf` has its generation named in no row and, once no read routes by it, every
-row of the shadow a cluster id holds, of any model, moved back into the fresh tier;
-once ClickHouse applied the deletes of their former rows, its centroids are deleted and
-its build row emptied, and no row of the shadow is left under a cluster id. Nothing of
-it runs while a process below migration 490 is live ([rolling
-upgrades](rolling-upgrades.md), the rule of migration 490).
+user wrote a document, a recorded delete an erasure finds, and
+`loom erasure-re-verify --resume` of a shadow that holds a row the saga left drop the
+shadow's clusters under its lease before its rows go
+(`vector_ivf_maintenance.drop_shadow_clusters`). The build stamps its start on the build
+row (`fill_started_at`) before each batch that moves copy rows and each write of
+centroids, under the same lease, so no stamp is newer than the erasure's take of it: the
+erasure first waits out the fill limit since the newest stamp, by which a statement that
+a pass stopped or cut off left in flight has ended. Then the `generation` row names none
+and every centroid of the scope is deleted, and the build trains again. A recorded
+delete otherwise moves each centroid to the mean of the rows its id holds, as a new
+generation with the same ids. A target whose shadow's method is set off `ivf` has its
+generation named in no row and, once no read routes by it, every row of the shadow a
+cluster id holds, of any model, moved back into the fresh tier; once ClickHouse applied
+the deletes of their former rows, its centroids are deleted and its build row emptied,
+and no row of the shadow is left under a cluster id. Nothing of it runs while a process
+below migration 490 is live ([rolling upgrades](rolling-upgrades.md), the rule of
+migration 490).
 
 ## The upgrade
 

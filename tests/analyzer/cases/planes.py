@@ -953,6 +953,8 @@ async def _vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await S.read_pending_drops(DOCS, ORG, ch=ch)
     await S.read_fill_wait(DOCS, ORG, [NS, "n2"], ch=ch)
     await S.read_fill_wait(DOCS, ORG, None, ch=ch)
+    # The fill starts of one slot alone: a derived shadow's clusters build's.
+    await S.slot_fill_wait_seconds(DOCS, ORG, NS, "build/documents/derived", ch=ch)
     # A move's, and one out of a derived shadow, whose chunks give each vector.
     for source in (NS, shadow_of("n2")):
         await V.copy_revision_rows(

@@ -934,6 +934,31 @@ async def read_fill_wait(
     return int((row or {}).get("wait_ms") or 0) / 1000
 
 
+@functools.cache
+def slot_fill_wait_sql(spec: IndexSpec, slot: str) -> str:
+    """`StateSql.fill_wait` of the `slot` rows alone."""
+    return fill_wait_sql(spec.state_table, slot=slot, limit_s=FILL_TIME_LIMIT_SECONDS).replace(
+        "<of>", " AND namespace IN {ns:Array(String)}"
+    )
+
+
+async def slot_fill_wait_seconds(
+    spec: IndexSpec, org: str, namespace: str, slot: str, *, ch: _CHClient | None = None
+) -> float:
+    """What is left of a fill statement's time limit since the newest fill start the
+    namespace's `slot` row holds, and no other row, by the clock of the store that holds
+    it, read with sequential consistency; 0.0 with none inside the limit."""
+    if in_postgres(spec):
+        return await pg_state.fill_wait_seconds(
+            org, [namespace], slot=slot, limit_s=FILL_TIME_LIMIT_SECONDS
+        )
+    with own_write_reads():
+        row = await (ch or _default_client()).query_one(
+            slot_fill_wait_sql(spec, slot), params={"org": org, "ns": [namespace]}
+        )
+    return int((row or {}).get("wait_ms") or 0) / 1000
+
+
 async def build_states(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[IndexState]:
     """What the state table holds for every build unit of the deployment. Postgres
     gives no state for a namespace that holds only postings rows, where ClickHouse gives

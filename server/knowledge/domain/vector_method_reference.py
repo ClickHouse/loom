@@ -29,11 +29,13 @@ Pure: no I/O.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Final, NamedTuple
 
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import DERIVED_SCOPE, Method, VectorClass
+from server.knowledge.domain import shadow_clusters
 from server.knowledge.domain.vector_search_option import (
     ONE_CLUSTER,
     SHADOW_ONE_CLUSTER,
@@ -196,7 +198,9 @@ class Scope(NamedTuple):
     plane (a share of the graph's rows, and an age past which any dead row rebuilds it,
     or None), the days after their time its graph's rows expire (0: never) and how long
     one may stay past its expiry for the graph table's TTL merge
-    (`build.read_ttl_grace_s`, read only when they expire)."""
+    (`build.read_ttl_grace_s`, read only when they expire). For a derived shadow's
+    clusters, its copy rows by label set (`set_rows`), each set clustered on its own
+    rows; None for every other scope."""
 
     cls: VectorClass
     scope: str
@@ -211,6 +215,7 @@ class Scope(NamedTuple):
     dead_rows_seconds: int | None
     expiry_days: int
     ttl_grace_s: int
+    set_rows: Mapping[int, int] | None = None
 
 
 def reference(*, chunks: int, dims: int) -> ReferenceRow | None:
@@ -222,13 +227,22 @@ def reference(*, chunks: int, dims: int) -> ReferenceRow | None:
     return min(rows, key=lambda row: (abs(row.chunks - chunks), row.chunks))
 
 
-def clusters(method: Method, *, rows: int, dim: int, scan_rows: int, target: int) -> int | None:
-    """The clusters an `ivf` build trains for the scope, as the build counts them
-    (`ivf.clusters_for`); None below the class's scan threshold, where the scope is read
-    as one cluster, and for another method."""
-    if method != vi.IVF or rows < scan_rows:
+def clusters(method: Method, scope: Scope, *, scan_rows: int, target: int) -> int | None:
+    """The clusters an `ivf` build trains for the scope, as the build counts them: of
+    its rows (`ivf.clusters_for`), or of each of a derived shadow's label sets that
+    holds the class's scan threshold (`shadow_clusters.plan`). None where it trains none,
+    below the threshold or with no such set, so the scope is read as one cluster or
+    each set whole, and for another method."""
+    if method != vi.IVF:
         return None
-    return ivf.clusters_for(rows, target, dim)[0]
+    if scope.set_rows is not None:
+        runs = shadow_clusters.plan(
+            scope.set_rows, min_rows=scan_rows, target_rows=target, dim=scope.dim, first=1
+        )
+        return sum(run.clusters for run in runs) or None
+    if scope.rows < scan_rows:
+        return None
+    return ivf.clusters_for(scope.rows, target, scope.dim)[0]
 
 
 def memory_bytes(method: Method, scope: Scope, *, routed: int | None) -> int:
@@ -267,7 +281,7 @@ def dry_run(
     then None too. The deployment's share is a platform admin's alone: it sums other
     orgs' graphs."""
     rows, dim = scope.rows, scope.dim
-    routed = clusters(method, rows=rows, dim=dim, scan_rows=scan_rows, target=target_cluster_rows)
+    routed = clusters(method, scope, scan_rows=scan_rows, target=target_cluster_rows)
     loaded = memory_bytes(method, scope, routed=routed)
     partitions = parts = storage = build = 0
     if method == vi.HNSW:
