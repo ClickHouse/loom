@@ -1363,11 +1363,9 @@ async def _new_version(
     `superseded` one.
 
     Its content version is past every version of the document with a head row in `own`,
-    withdrawn, taken-back and erased ones too. Every earlier batch of the bucket is closed
-    before step 1 reads, so a retry of a write whose heads did not land never takes the
-    version it withdrew: a version's rows are sealed only under the document key its newest
-    head wraps. A retried insert resends the same bytes, and a replay inserts the logged
-    sealed rows."""
+    withdrawn, taken-back and erased ones too, so a write retried after a close withdrew its
+    version takes a version of its own (docs/architecture/content-writers.md, the batch,
+    step 4)."""
     assert e.group is not None
     built = _Built()
     org_id, ns_id = b.entry.org_id, b.entry.ns_id

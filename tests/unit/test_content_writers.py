@@ -925,7 +925,8 @@ async def test_a_retried_write_seals_a_content_version_past_the_attempt_it_withd
     [sealed] = [v for n, v in fakes.calls if n == "segments"]
     failed = sealed[0]["content_version"]
     assert failed == ahead + 1
-    # The next batch closes that one with a withdrawn head, which step 1 then reads.
+    # The next batch closes that one with a withdrawn head, which step 1 then reads. The
+    # superseded version keeps its head; the new one has none.
     fakes.held = {(KEY, ahead): cb.head_version(1, 1)}
     assert await cw.run(b, [_write("doc://b")]) == [None]
     [withdrawn] = next(v for n, v in fakes.calls if n == "heads")
