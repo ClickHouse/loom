@@ -21,19 +21,19 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Final
 
 from server.core import pg
 from server.core.ch import decision_reads
-from server.core.ifc import copied_class
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quoted_runs
 from server.knowledge.domain.discussion import normalize_name
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.memory.app import decision_purge, decision_versions_read
 from server.memory.app import records as record_writes
+from server.memory.app.decision import read_class
 from server.memory.app.decision_lineage import frozen_by, served
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import key_tags
@@ -79,7 +79,8 @@ class FoundDecision:
     frozen_by: str  # why the row stays when its document leaves, '' when it does not
     quoting: bool  # its current version quotes the person, as far as this page tells
     naming: bool  # its current version does not quote them, and a version names them
-    # The row's class when it was copied from outside Loom (`copied_class`), else ''.
+    # The copied class its text is read by (`decision.read_class`: its writer's row's and
+    # its active record's own) for a caller that lists it (`with_class`), else ''.
     source_class: str = ""
     # The addresses of the judged documents its served edges cite: its own sources there.
     sources: tuple[str, ...] = ()
@@ -150,6 +151,17 @@ async def _by_namespace(
         yield ns, sorted(found), record_of
 
 
+async def _record_classes(org: str, keys: Iterable[MemoryKey]) -> dict[MemoryKey, str]:
+    """key -> the class its writer's active record stores, '' for a record that stores
+    none; a decision whose writer holds no active record has no entry. One record read
+    a namespace of `keys`."""
+    out: dict[MemoryKey, str] = {}
+    for ns, found in sorted(by_namespace(keys).items()):
+        active = await records.active_decision_records(org, ns, sorted({k[4] for k in found}))
+        out.update({(ns, *r.identity, r.memory_key): r.source_class for r in active})
+    return out
+
+
 async def find_decisions(
     org: str,
     doc_namespace: str,
@@ -160,6 +172,7 @@ async def find_decisions(
     needles: Needles,
     person_keys: Collection[str] = (),
     edges: Sequence[LineageEdge] | None = None,
+    with_class: bool = False,
 ) -> list[FoundDecision]:
     """The served decisions mined from the documents of `runs` (address -> the person's
     runs of words in it) that this page finds quoting the person in a version or a
@@ -168,7 +181,9 @@ async def find_decisions(
     (address, revision) -> the person's turns in the map of that revision. `edges`: what
     `served_edges` answered for documents that include those of `runs`, when the caller
     read them already. One edge read unless given, one row read, then per namespace of the
-    decisions one version read and one author read."""
+    decisions one version read and one author read. With `with_class`, each found decision
+    names the class its text is read by (`decision.read_class`), one record read a
+    namespace more."""
     if edges is None:
         edges = await served_edges(org, doc_namespace, list(runs))
     words = PersonWords(doc_namespace, runs, person_labels, person_turn_ids, frozenset(person_keys))
@@ -191,6 +206,11 @@ async def find_decisions(
             found.extend(
                 _judged(k, rows[k], by_key[k], authors.get(k[4]), read.get(k, []), words, needles)
             )
+    if with_class:
+        classes = await _record_classes(org, [f.key for f in found])
+        found = [
+            replace(f, source_class=read_class(classes.get(f.key, ""), rows[f.key])) for f in found
+        ]
     return found
 
 
@@ -234,7 +254,6 @@ def _judged(
             frozen_by=frozen_by(row, edge, content_author=author),
             quoting=judgement == "quoting",
             naming=judgement == "naming",
-            source_class=copied_class(row.source_class),
             sources=tuple(sorted({e.source_uri for e in edges})),
             turn_quotes=_turn_quotes(edges, words.labels, words.turn_ids),
             runs=quoted_runs(texts, person_runs),
@@ -329,11 +348,14 @@ async def cited_documents(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey
 async def served_outcomes(
     org: str, keys: Collection[MemoryKey]
 ) -> dict[MemoryKey, tuple[str, str, str]]:
-    """key -> (memory id, the outcome a listing shows, its `copied_class`) of each served
-    decision of `keys`."""
+    """key -> (memory id, the outcome a listing shows, the class its text is read by:
+    `decision.read_class`) of each served decision of `keys`. One row read, then one
+    record read a namespace."""
+    rows = await _rows(org, keys)
+    classes = await _record_classes(org, rows)
     return {
-        k: (row.memory_id, _value_text(row)[:OUTCOME_CHARS], copied_class(row.source_class))
-        for k, row in (await _rows(org, keys)).items()
+        k: (row.memory_id, _value_text(row)[:OUTCOME_CHARS], read_class(classes.get(k, ""), row))
+        for k, row in rows.items()
     }
 
 

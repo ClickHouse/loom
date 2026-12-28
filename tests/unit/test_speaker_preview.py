@@ -1566,6 +1566,25 @@ async def test_a_copied_decision_names_its_class_so_its_outcome_is_fenced(world:
     assert written == answer["decisions_quoting"][1] and count == 2
 
 
+async def test_the_preview_asks_for_the_class_of_the_decisions_it_finds(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the preview's read of a page's decisions leaves out `with_class`, by
+    which `find_decisions` names the class each found decision's text is read by."""
+    asked: list[dict[str, Any]] = []
+
+    async def find_decisions(org: str, ns: str, runs: Any, **kw: Any) -> list[FoundDecision]:
+        asked.append(kw)
+        return list(world.decisions)
+
+    monkeypatch.setattr(speaker_decisions, "find_decisions", find_decisions)
+    world.docs = [_ana()]
+    world.decisions = [_decision("m1", "eng", quoting=True)]
+    block = (await _preview(world)).namespaces[0]
+    assert [d.memory_id for d in block.decisions_quoting] == ["m1"]
+    assert asked and all(kw.get("with_class") is True for kw in asked)
+
+
 async def test_each_decision_is_listed_once_by_its_judgement_over_its_versions(
     world: World,
 ) -> None:
