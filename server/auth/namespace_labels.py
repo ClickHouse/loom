@@ -2482,14 +2482,14 @@ async def _person_context(
     """Whom a request reads as for a person entry (its person's login handle,
     lower-cased: a person's own or personal token, a delegation's person, the person a
     strict caller acts for; `platform:<subject>` for an operator in another org
-    (`person_in`); '' for a bot's own token and an attribution caller), its run family
+    (`person_behind`); '' for a bot's own token and an attribution caller), its run family
     when it follows the bot rules (`_bot_of`), and its audience, lower-cased."""
-    from server.auth.own_namespace import person_in
+    from server.auth.own_namespace import person_behind
 
     if auth.impersonated_by:
         reader = auth.subject if auth.bot_flags.acting_for == "strict" else ""
     else:
-        reader = person_in(auth, org)
+        reader = person_behind(auth, org)
     if "@" in reader and not is_platform(reader):
         reader = await _reader_handle(org, reader)
     audience = bound.audience.wire() if bound is not None else ""

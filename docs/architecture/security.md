@@ -660,25 +660,29 @@ gave it, audited in the org.
   (`tests/unit/test_raw_route_platform_access.py` holds every such route that calls the gate
   to it).
 - **In another org the operator is `platform:<subject>`** (`principals.subject_in`,
-  `actor_in`). Its grants and aliases are read under that subject, so a member of the org
-  who shares the operator's handle lends it no grant, standing or inherited role
+  `actor_in`, `in_org`). Its grants and aliases are read under that subject, so a member of
+  the org who shares the operator's handle lends it no grant, standing or inherited role
   (`code.repos`, `grants.pending_for_me`, the collection reads), no verified identity to
   read mirrored lists as (`reader_identity.reader_in`), no row kept for or labelled to the
-  member and no publication request naming it (`own_namespace.person_in`,
-  `run_reads.person_read_as`, `namespace_labels.requested`), and no namespace to own
-  (`own_namespace.caller_owns`). The rows it writes, the sources it registers, its
-  attestations and locks, its read receipts and exposure ledger and its audit rows name it
-  as their actor or person. The self-service ops act as it (`namespace.resolve_subject`),
+  member and no publication request naming it (`run_reads.person_read_as`,
+  `namespace_labels.requested`), no question the member asked (`tasks.per_item.identities`)
+  and no namespace to own (`own_namespace.caller_owns`). The person behind its token there
+  (`own_namespace.person_behind`, `knowledge.people.token_person`, both of which take the
+  org) is that subject too: its knowledge reports, corrections, gap misses and decision
+  labels name it, never the member, and it keeps no private notes in that org, where no home
+  is made for it (`private_notes.why_not`). The rows it writes, the sources it registers,
+  its attestations and locks, its read receipts and exposure ledger and its audit rows name
+  it as their actor or person. The self-service ops act as it (`namespace.resolve_subject`),
   and an op that matches its caller against a subject a row names, such as a task's poster
   or the subject that assigned a source, matches it, never the member
   (`tasks.common._caller_subject`). It creates nothing there: the creator of a namespace, a
   collection, a repository or a tracker source administers it, so `namespace.register` of a
   new name, `namespace.restore`, `collection.create`, `code.repo.add` and
   `tracker.source.add` refuse it before any write, and `code.repo.add` before it reads the
-  remote (`registration.refuse_platform_creator`).
-  `tests/unit/test_subject_in_census.py` fails on a grant read passed a token's subject
-  straight, an `actor_for` call fed one outside `server/core/principals.py`, and an unlisted
-  `getattr(auth, "subject")`.
+  remote (`registration.refuse_platform_creator`). `tests/unit/test_subject_in_census.py`
+  fails on a grant read passed a token's subject straight, an `actor_for` call fed one
+  outside `server/core/principals.py`, and an unlisted `getattr(auth, "subject")` or call of
+  `person_behind` or `token_person`.
 
 **Why.** An org admin can see which operator reads which namespace and until when, and end
 it, from the org's own audit log and grant list. A member's grants are the member's: the

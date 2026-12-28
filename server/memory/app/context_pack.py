@@ -1674,7 +1674,7 @@ def _put_private_notes(
     person they are for, served beside the section's budget."""
     if not packed.rendered:
         return
-    head = f"{private_notes.head_line()}\n"
+    head = f"{private_notes.head_line(st.input.org)}\n"
     st.put(
         _PRIVATE_NOTES,
         head + packed.rendered,

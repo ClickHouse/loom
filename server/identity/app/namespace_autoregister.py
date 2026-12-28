@@ -217,7 +217,7 @@ def row_owner(org: str, auth: AuthInfo) -> str:
         return ""
     if auth.impersonated_by:
         return str(auth.subject)
-    return person_behind(auth)
+    return person_behind(auth, org)
 
 
 async def ensure_registered(

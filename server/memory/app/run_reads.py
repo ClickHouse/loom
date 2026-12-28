@@ -245,7 +245,7 @@ def claims_of(auth: AuthInfo) -> Claims:
         creator=str(auth.creator or ""),
         reads_as_creator=bool(auth.reads_as_creator),
         bot_flagged=bool(auth.bot_flags.in_token()),
-        person=own_namespace.person_behind(auth),
+        person=own_namespace.person_behind(auth, reach.org_of(auth)),
         credential_kind=str(auth.credential_kind or ""),
     )
 
@@ -296,7 +296,7 @@ def person_read_as(auth: AuthInfo) -> str:
         return bound.person
     if bound is not None and bound.mode == "attribution":
         return ""
-    return reader_identity.reader_in(auth, bound.org if bound is not None else auth.org)
+    return reader_identity.reader_in(auth, reach.org_of(auth))
 
 
 def item_reader(auth: AuthInfo) -> str:

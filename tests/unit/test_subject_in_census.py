@@ -5,8 +5,10 @@ name it as their actor, so a member of the org who shares the operator's handle 
 no grant and never reads as the operator, nor the operator as the member.
 
 The census fails on a grant or alias read passed a token's `.subject` straight, on an
-`actor_for` call fed one outside `server/core/principals.py`, and on a
-`getattr(<token>, "subject")` not listed below with why it is no grant read and no actor."""
+`actor_for` call fed one outside `server/core/principals.py`, on a
+`getattr(<token>, "subject")` not listed below with why it is no grant read and no actor,
+and on a call of `person_behind` or `token_person` not listed below with what its person
+is for."""
 
 from __future__ import annotations
 
@@ -184,8 +186,8 @@ async def test_an_operator_reads_and_owns_nothing_as_a_namesake_member(
     assert (home.person, home.reader) == ("kim@example.com",) * 2
     # A root `--platform-admin` token is a person too, though no reader of mirrored lists.
     for token in (SESSION, OPERATOR):
-        assert own_namespace.person_in(token, ORG) == AWAY
-        assert own_namespace.person_in(token, OPS) == "kim@example.com"
+        assert own_namespace.person_behind(token, ORG) == AWAY
+        assert own_namespace.person_behind(token, OPS) == "kim@example.com"
         assert (await namespace_labels._person_context(ORG, token, away))[0] == AWAY
         assert (await namespace_labels._person_context(OPS, token, home))[0] == "kim@example.com"
         for org, person in ((ORG, AWAY), (OPS, "kim@example.com")):
@@ -298,6 +300,80 @@ async def test_an_operators_actor_names_no_member_and_is_its_own_author() -> Non
         assert await run._caller_actors(ORG) == [actor] == [provenance.label_actor()]
 
 
+async def test_an_operator_is_served_its_own_questions_not_a_namesake_members(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A kept question names its person and its poster as readers (`questions._readers`).
+    In acme no identity of the operator's (`per_item.identities`, which task.list, task.get
+    and task.pull read by) names member kim@example.com's kept question, and the question
+    the operator asked is served to it by its poster reader alone. At home it is that
+    member."""
+    from server.settings import settings
+    from server.tasks.app import per_item
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    members = {"readers": ["kim@example.com", per_item.poster_reader("kim@example.com")]}
+    own = {"readers": ["lee@example.com", per_item.poster_reader(AWAY)]}
+    with acting_as(SESSION):
+        with reach.bound(reach.for_token(SESSION, ORG)):
+            assert not per_item.reads(members)
+            assert per_item.reads(own)
+        with reach.bound(reach.for_token(SESSION, OPS)):
+            assert per_item.reads(members)
+            assert not per_item.reads(own)
+
+
+async def test_an_operators_records_gaps_and_labels_name_it_in_another_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, in another org, the person a knowledge report, correction or removal
+    request is written by (`record_writes.person`, `stamped`), a gap's asker
+    (`token_person`) or a decision label's labeller (`labeller_of`) is the member who
+    shares the operator's handle, or is read from that org's directory."""
+    from server.knowledge.app import decision_labels, people, record_writes
+
+    asked: list[tuple[str, str]] = []
+
+    async def login_handle(org: str, subject: str, **_k: Any) -> str:
+        asked.append((org, subject))
+        return subject.lower()
+
+    monkeypatch.setattr(aliases, "login_handle", login_handle)
+    with acting_as(OPERATOR):
+        assert people.token_person(ORG) == (AWAY, "")
+        assert people.token_person(OPS) == ("kim@example.com", "")
+        for org, person in ((ORG, AWAY), (OPS, "kim@example.com")):
+            assert await record_writes.person(org) == person
+            assert await decision_labels.labeller_of(org) == person
+        with reach.bound(reach.for_token(OPERATOR, ORG)):
+            row = record_writes.stamped({}, await record_writes.person(ORG))
+    assert (row["actor"], row["written_by"]) == (AWAY, AWAY)
+    assert set(asked) == {(OPS, "kim@example.com")}  # no directory read in acme
+
+
+async def test_an_operator_keeps_no_private_notes_in_another_org(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an operator's private save in another org reads or makes a home for the
+    member who shares its handle (`why_not`), when its reads there show that member's
+    private notes (`_asker`), or when its team writes are cut against them
+    (`session_person`)."""
+    from server.memory.app import private_echo, private_notes
+    from server.settings import settings
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda _self: True)
+    monkeypatch.setattr(private_notes, "home_of", lambda *_a, **_k: pytest.fail("home read"))
+    monkeypatch.setattr(
+        private_notes, "ensure_personal_namespace", lambda *_a: pytest.fail("home made")
+    )
+    for provision in (True, False):
+        assert await private_notes.why_not(OPERATOR, ORG, provision=provision) == ("operator", "")
+    with acting_as(OPERATOR):
+        assert await private_notes._asker(ORG, "team") is None
+        assert private_echo.session_person(ORG) == ""
+        assert private_echo.session_person(OPS) == "kim@example.com"
+
+
 # ---- the census -------------------------------------------------------------------------------
 
 # The reads of a subject's grants, aliases and spellings in an org.
@@ -392,6 +468,77 @@ SUBJECT_GETATTRS: dict[str, tuple[int, str]] = {
     ),
     "server/transport/mcp_runs.py::subject_of": (1, "the key of the caller's MCP session"),
 }
+# The org-scoped person helpers: an operator in another org is its `platform:` spelling in
+# both (`principals.in_org`, `subject_in`).
+PERSON_HELPERS = frozenset({"person_behind", "token_person"})
+# Each call of a person helper under server/, by file and enclosing function, with how many
+# it holds and what the person it reads is for.
+PERSON_CALLS: dict[str, tuple[int, str]] = {
+    "server/assistant/app/feedback.py::_person_of": (
+        1,
+        "an answer's labeler, after `labeler_of` answered an operator with its spelling",
+    ),
+    "server/auth/namespace_labels.py::_person_context": (
+        1,
+        "the person entry a request reads as, its `platform:` spelling read in no directory",
+    ),
+    "server/auth/own_namespace.py::caller_owns": (
+        1,
+        "whose namespace it is; an operator in another org owns none and is refused first",
+    ),
+    "server/auth/own_namespace.py::creator_owns": (1, "only whether a person stands behind it"),
+    "server/code/app/call_identity.py::own_principals": (
+        1,
+        "whose aliases and personal tokens are own, after an operator was answered alone",
+    ),
+    "server/identity/app/namespace_autoregister.py::row_owner": (
+        1,
+        "a new namespace's owner, only for a token of the org (`claims_org`)",
+    ),
+    "server/identity/app/per_item_facts.py::request_facts": (
+        1,
+        "only whether a person stands behind the token",
+    ),
+    "server/knowledge/app/decision_labels.py::labeller_of": (
+        1,
+        "a decision label's labeller; `folded_person` keeps a `platform:` spelling",
+    ),
+    "server/knowledge/app/gaps.py::record_miss": (1, "a gap's asker"),
+    "server/knowledge/app/record_writes.py::person": (
+        1,
+        "the writer of a report, correction or removal request",
+    ),
+    "server/knowledge/app/writes.py::_person_behind": (
+        1,
+        "only whether a person stands behind the writer",
+    ),
+    "server/memory/app/labels.py::_person_writer": (
+        1,
+        "the writer whose personal collection a write's label may leave out",
+    ),
+    "server/memory/app/private_echo.py::session_person": (
+        1,
+        "whose private notes a team write is cut against, none for an operator",
+    ),
+    "server/memory/app/private_notes.py::_asker": (
+        1,
+        "whose private notes a read shows, none for an operator",
+    ),
+    "server/memory/app/private_notes.py::address": (1, "the person `why_not` admitted"),
+    "server/memory/app/private_notes.py::head_line": (1, "names the person `_asker` found"),
+    "server/memory/app/private_notes.py::why_not": (
+        1,
+        "whose home a private save goes to; an operator is refused before any home read",
+    ),
+    "server/memory/app/provenance.py::session_owner": (
+        1,
+        "a raw turn's owner, after an operator was answered with its actor",
+    ),
+    "server/memory/app/run_reads.py::claims_of": (
+        1,
+        "only whether a person stands behind the token, for the writer rule",
+    ),
+}
 
 
 def _token_subject(node: ast.expr) -> bool:
@@ -421,14 +568,16 @@ def _token_subject(node: ast.expr) -> bool:
 
 
 @functools.cache
-def _census() -> tuple[list[str], dict[str, int]]:
+def _census() -> tuple[list[str], dict[str, int], dict[str, int]]:
     """(the grant reads and `actor_for` calls fed a token's subject, as `file::function:
-    line`; the `getattr(<x>, "subject")` sites counted by file and function)."""
+    line`; the `getattr(<x>, "subject")` sites and the person helper calls, each counted
+    by file and function)."""
     straight: list[str] = []
     getattrs: dict[str, int] = {}
+    people: dict[str, int] = {}
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text(encoding="utf-8")
-        if "subject" not in text:
+        if "subject" not in text and not any(h in text for h in PERSON_HELPERS):
             continue
         rel = path.relative_to(ROOT).as_posix()
 
@@ -451,19 +600,21 @@ def _census() -> tuple[list[str], dict[str, int]]:
                     or (name == "actor_for" and rel != "server/core/principals.py")
                 ):
                     straight.append(f"{rel}::{where}:{node.lineno} {name}")
+                key = f"{rel}::{where}"
                 if (
                     name == "getattr"
                     and len(node.args) >= 2
                     and isinstance(node.args[1], ast.Constant)
                     and node.args[1].value == "subject"
                 ):
-                    key = f"{rel}::{where}"
                     getattrs[key] = getattrs.get(key, 0) + 1
+                if name in PERSON_HELPERS:
+                    people[key] = people.get(key, 0) + 1
             for child in ast.iter_child_nodes(node):
                 visit(child, where)
 
         visit(ast.parse(text), "<module>")
-    return straight, getattrs
+    return straight, getattrs, people
 
 
 @pytest.mark.parametrize(
@@ -486,15 +637,27 @@ def test_no_grant_read_or_actor_takes_a_tokens_subject_straight() -> None:
     ...)` outside principals.py: pass `subject_in(auth, org)`, or write the actor with
     `actor_in(auth, org)`, so an operator in another org is never read as, or written
     as, a member who shares its handle."""
-    straight, _ = _census()
+    straight, _, _ = _census()
     assert not straight, f"a token's subject passed straight: {straight}"
 
 
 def test_every_getattr_of_a_tokens_subject_is_listed() -> None:
     """Fails on an unlisted `getattr(<x>, "subject")`, the spelling that hides a token's
     subject from the check above, and on a listed site that is gone or changed count."""
-    _, found = _census()
-    listed = {k: n for k, (n, _why) in SUBJECT_GETATTRS.items()}
+    _, found, _ = _census()
+    _assert_listed(found, SUBJECT_GETATTRS)
+
+
+def test_every_call_of_a_person_helper_is_listed() -> None:
+    """Fails on an unlisted call of `person_behind` or `token_person`, and on a listed site
+    that is gone or changed count: each is read for what its person is for in the org it
+    is passed, an operator's `platform:` spelling included."""
+    _, _, found = _census()
+    _assert_listed(found, PERSON_CALLS)
+
+
+def _assert_listed(found: dict[str, int], listing: dict[str, tuple[int, str]]) -> None:
+    listed = {k: n for k, (n, _why) in listing.items()}
     assert found == listed, (
         f"unlisted or changed: { {k: n for k, n in found.items() if listed.get(k) != n} }; "
         f"gone: {sorted(set(listed) - set(found))}"

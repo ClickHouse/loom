@@ -69,8 +69,12 @@ class OwnPrincipals:
     """Whose rows are the caller's own, in the two spellings the tables hold; both empty
     with no auth."""
 
-    subjects: list[str]  # lower case, for a column that holds the token's bare subject
-    actors: list[str]  # folded `human:<s>` and `process:<s>`, as `label_actor()` stores them
+    # Lower case, for a column that holds the token's bare subject; an operator in another
+    # org's `platform:<subject>`.
+    subjects: list[str]
+    # Folded `human:<s>` and `process:<s>`, as `label_actor()` stores them; an operator in
+    # another org's folded `platform:<subject>`.
+    actors: list[str]
 
 
 async def own_principals(org: str) -> OwnPrincipals:
@@ -86,7 +90,7 @@ async def own_principals(org: str) -> OwnPrincipals:
         # An operator in another org has no alias or personal token there, and its rows
         # name it as `platform:<subject>`.
         return OwnPrincipals([acting.lower()], [fold_principal(acting)])
-    person = person_behind(auth)
+    person = person_behind(auth, org)
     spellings = await subject_aliases(org, person or acting)
     tokens: list[str] = []
     if person:

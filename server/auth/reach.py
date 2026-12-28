@@ -77,9 +77,8 @@ from server.core.principals import (
     PRINCIPAL_PREFIXES,
     PUBLIC,
     SERVICE_ACCOUNT,
-    is_platform,
+    in_org,
     is_principal_id,
-    subject_in,
 )
 from server.core.read_envelope import AUDIENCE_MAX_CHARS, WithheldReason
 from server.operations.base import Role
@@ -303,16 +302,13 @@ def for_token(auth: AuthInfo | None, org: str) -> Reach:
         mode = "delegated"
     elif auth.impersonated_by:
         mode = "strict" if auth.bot_flags.acting_for == "strict" else "attribution"
-    person = person_of(auth)
-    if person and is_platform(acting := subject_in(auth, org)):
-        # An operator in another org reads as `platform:<subject>` there, never as the
-        # member who shares its handle.
-        person = acting
     return Reach(
         org=org,
         mode=mode,
         bot=bot_of(auth),
-        person=person,
+        # An operator in another org reads as `platform:<subject>` there, never as the
+        # member who shares its handle.
+        person=in_org(auth, org, person_of(auth)),
         delegation_id=auth.delegation_id,
         reader=reader_in(auth, org),
     )
@@ -531,6 +527,14 @@ def current() -> Reach | None:
     """The bound request's reach; None outside a bound request."""
     held = _BOUND.get()
     return held.reach if held is not None else None
+
+
+def org_of(auth: AuthInfo | None) -> str:
+    """The org the bound request acts in, else `auth`'s own; '' with neither."""
+    bound = current()
+    if bound is not None:
+        return bound.org
+    return auth.org if auth is not None else ""
 
 
 def coverage_delegation() -> str | None:

@@ -30,13 +30,14 @@ from collections.abc import Awaitable, Callable, Collection, Container, Iterable
 from types import MappingProxyType
 from typing import Any, Final, cast
 
-from server.auth import namespace_labels
+from server.auth import namespace_labels, reach
 from server.auth.context import current_auth
 from server.auth.namespace_labels import LabelStateUnavailable
 from server.core import request_work
 from server.core.error_summary import error_summary
 from server.core.label_scope import KEPT_PRIVATE_TEXT, ItemRef
 from server.core.logging_config import log_value
+from server.core.principals import subject_in
 from server.memory.app import labels
 from server.memory.app.labels import NO_LINE, Line
 from server.settings import settings
@@ -102,14 +103,17 @@ def poster_reader(subject: str) -> str:
 
 def identities() -> tuple[str, ...] | None:
     """The identities a question's readers name the current request by: those it holds a
-    kept line by (`labels.line_holders`) and its token subject (`poster_reader`); None with
-    auth off, when every row is read."""
+    kept line by (`labels.line_holders`) and its token subject as it is in the request's
+    org (`poster_reader`, `subject_in`: an operator in another org polls what it asked as
+    `platform:<subject>`, never what a member who shares its handle asked); None with auth
+    off, when every row is read."""
     held = labels.line_holders()
     if held is None:
         return None
     auth = current_auth()
-    subject = str(auth.subject) if auth is not None and auth.subject else ""
-    return (*held, poster_reader(subject)) if subject else held
+    if auth is None or not auth.subject:
+        return held
+    return (*held, poster_reader(subject_in(auth, reach.org_of(auth))))
 
 
 def reading() -> LeftOut:

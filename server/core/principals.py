@@ -3,8 +3,8 @@
 agent `agent:<id>`, and `everyone`, which every request acting in the org
 holds. An id is lowercase: each principal has exactly one spelling.
 
-A platform admin acting in another org is `platform:<subject>` there, as a grant subject
-and as an actor (`subject_in`, `actor_in`)."""
+A platform admin acting in another org is `platform:<subject>` there, as a grant subject,
+as an actor and as the person it stands for (`subject_in`, `actor_in`, `in_org`)."""
 
 from __future__ import annotations
 
@@ -246,6 +246,15 @@ def subject_in(auth: Any, org: str) -> str:
     if auth.wields_platform_admin and org != auth.org:
         return PLATFORM + str(auth.subject)
     return str(auth.subject)
+
+
+def in_org(auth: Any, org: str, name: str) -> str:
+    """`name`, the person `auth` stands for, as `auth` is in `org`: `platform:<subject>`
+    where `subject_in` gives it, so an operator in another org is never the member who
+    shares its handle; `name` everywhere else, '' (no person) included."""
+    if name and is_platform(acting := subject_in(auth, org)):
+        return acting
+    return name
 
 
 def actor_in(auth: Any, org: str) -> str:

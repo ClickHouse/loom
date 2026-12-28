@@ -119,14 +119,14 @@ class Labeler:
     actor: str  # the credential's principal, kind:subject as `writer_actor` gives it
 
 
-def _person_of(auth: AuthInfo) -> str:
+def _person_of(auth: AuthInfo, org: str) -> str:
     """The person the credential labels for, unfolded; '' for none. A sign-in, a personal
     token and a delegation token read as their person (`person_behind`); an end-user
     token as its user, whom its issuer acts for; a token acting for someone as its
     subject; then the user the token reads as."""
     if runtime.single_user(auth):
         return auth.subject
-    person = person_behind(auth) or principal_id(auth.subject, USER)
+    person = person_behind(auth, org) or principal_id(auth.subject, USER)
     if person:
         return person
     return auth.subject if auth.impersonated_by else auth.read_user_id or ""
@@ -145,7 +145,7 @@ async def labeler_of(auth: AuthInfo, org: str) -> Labeler:
         # An operator of the deployment in another org labels as its own spelling there,
         # never as the member of the org who shares its name (`principals.subject_in`).
         return Labeler(key=actor, kind="person", user_id=actor, actor=actor)
-    person = _person_of(auth)
+    person = _person_of(auth, org)
     if person:
         try:
             person = await folded_person(org, person)

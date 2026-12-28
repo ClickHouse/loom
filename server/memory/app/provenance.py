@@ -42,8 +42,7 @@ def writer_actor(fallback: str = "") -> str:
     auth = current_auth()
     if auth is None or not auth.subject:
         return pipeline_actor_var.get() or fallback or ""
-    bound = reach.current()
-    return principals.actor_in(auth, bound.org if bound is not None else auth.org)
+    return principals.actor_in(auth, reach.org_of(auth))
 
 
 @contextlib.contextmanager
@@ -78,6 +77,7 @@ def session_owner() -> str:
     token, a root user token) as `human:<subject>`; otherwise `writer_actor()`, the token's
     own actor. With no auth bound (a deferred replay), the owner the enclosing pipeline
     stage carries, else `writer_actor()`. Reads no table, so it cannot fail."""
+    from server.auth import reach
     from server.auth.context import current_auth
     from server.auth.own_namespace import person_behind
 
@@ -87,7 +87,7 @@ def session_owner() -> str:
     actor = writer_actor()
     if principals.is_platform(actor):
         return actor  # an operator in another org is its `platform:` spelling there
-    person = person_behind(auth)
+    person = person_behind(auth, reach.org_of(auth))
     return actor_for(person, is_service_account=False) if person else actor
 
 

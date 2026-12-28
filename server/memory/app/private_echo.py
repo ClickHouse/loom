@@ -23,7 +23,7 @@ from server.auth.service_accounts import PERSONAL_AGENT_KIND, writer_creator
 from server.core import request_work
 from server.core.ch import stops_when_cut
 from server.core.errors import OverloadedError
-from server.core.principals import HUMAN_PREFIX
+from server.core.principals import HUMAN_PREFIX, is_platform
 from server.core.ttl_cache import TtlCache
 from server.memory.app import private_notes
 from server.memory.app.provenance import session_owner
@@ -55,12 +55,14 @@ class PrivateNotesUnread(OverloadedError):
         )
 
 
-def session_person() -> str:
-    """The person whose session a call carries: the one behind its token, or, in a replay,
-    the one its stored owner names. '' for a program's."""
+def session_person(org: str) -> str:
+    """The person whose session a call in `org` carries: the one behind its token, or, in a
+    replay, the one its stored owner names. '' for a program's, and for an operator in
+    another org, who keeps no private notes there."""
     auth = current_auth()
     if auth is not None:
-        return person_behind(auth)
+        person = person_behind(auth, org)
+        return "" if is_platform(person) else person
     owner = session_owner()
     return owner.removeprefix(HUMAN_PREFIX) if owner.startswith(HUMAN_PREFIX) else ""
 
@@ -100,14 +102,14 @@ async def session_notes(org: str, team: str, person: str) -> Notes:
 async def unechoed[T](org: str, team: str, value: T, person: str | None = None) -> T:
     """`value` as `team` may keep it: every string in it without the sentences that repeat a
     private note of `person`, by default the session's (`domain.cut`)."""
-    notes = await _notes_beside(org, team, value, session_person() if person is None else person)
+    notes = await _notes_beside(org, team, value, session_person(org) if person is None else person)
     return await asyncio.to_thread(domain.cut, value, notes) if notes else value
 
 
 async def repeated(org: str, team: str, values: Sequence[Any]) -> list[bool]:
     """Of each of `values`, whether a string in it repeats a private note of the session's
     person."""
-    notes = await _notes_beside(org, team, values, session_person()) if values else NO_NOTES
+    notes = await _notes_beside(org, team, values, session_person(org)) if values else NO_NOTES
     if not notes:
         return [False] * len(values)
     return await asyncio.to_thread(lambda: [domain.restates(v, notes) for v in values])

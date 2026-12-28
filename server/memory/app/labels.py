@@ -2203,11 +2203,11 @@ async def target_facts(
 
 def _person_writer(ctx: WriteContext) -> str:
     """The person the write's credential acts as in its org when its writer follows the
-    person rules (`own_namespace.person_in`); '' for any other writer."""
+    person rules (`own_namespace.person_behind`); '' for any other writer."""
     p = ctx.principal
     if p is None or p.rule != "person":
         return ""
-    return own_namespace.person_in(ctx.auth, ctx.org)
+    return own_namespace.person_behind(ctx.auth, ctx.org)
 
 
 async def _target_facts(

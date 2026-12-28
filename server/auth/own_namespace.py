@@ -20,20 +20,19 @@ from server.auth.jwt import AuthInfo
 from server.auth.personal_namespace import is_own_namespace
 from server.auth.reader_identity import reader_subject
 from server.auth.service_accounts import RegistryUnreadable, read_sa_creator
-from server.core.principals import is_platform, subject_in
+from server.core.principals import in_org, is_platform, subject_in
 from server.settings import settings
 
 
-def person_behind(auth: AuthInfo | None) -> str:
-    """The person a credential acts as: a sign-in's subject or a personal token's creator
-    (`reader_subject`); else, for a root token that is not a service account and acts for
-    nobody else (no `creator`, impersonation, agent or end-user identity: `loom mint-token
-    --subject ana@... --user-token`), its own subject; else ''."""
+def person_behind(auth: AuthInfo | None, org: str) -> str:
+    """The person a credential acts as in `org`: a sign-in's subject or a personal token's
+    creator (`reader_subject`); else, for a root token that is not a service account and
+    acts for nobody else (no `creator`, impersonation, agent or end-user identity: `loom
+    mint-token --subject ana@... --user-token`), its own subject; else ''. An operator in
+    another org is `platform:<subject>` there (`principals.in_org`), never the member who
+    shares its handle."""
     if auth is None:
         return ""
-    person = reader_subject(auth)
-    if person:
-        return person
     acts_for_someone = (
         auth.is_service_account
         or auth.creator
@@ -41,16 +40,8 @@ def person_behind(auth: AuthInfo | None) -> str:
         or auth.agent_principal
         or auth.read_user_id
     )
-    return "" if acts_for_someone else str(auth.subject or "")
-
-
-def person_in(auth: AuthInfo | None, org: str) -> str:
-    """`person_behind` as the token acts in `org`: an operator in another org is
-    `platform:<subject>` there (`subject_in`), never the member who shares its handle."""
-    person = person_behind(auth)
-    if person and auth is not None and is_platform(acting := subject_in(auth, org)):
-        return acting
-    return person
+    person = reader_subject(auth) or ("" if acts_for_someone else str(auth.subject or ""))
+    return in_org(auth, org, person)
 
 
 async def caller_owns(org: str, namespace: str, owner_email: str, auth: AuthInfo | None) -> bool:
@@ -71,7 +62,7 @@ async def caller_owns(org: str, namespace: str, owner_email: str, auth: AuthInfo
         return False
     if is_platform(subject_in(auth, org)):
         return False  # an operator in another org is no member there, whatever its handle
-    person = person_behind(auth)
+    person = person_behind(auth, org)
     if person:
         return person_owns(person, namespace, owner)
     # A delegated or on-behalf token is nobody's own, and an agent sign-up's account owns
@@ -97,7 +88,7 @@ async def creator_owns(org: str, namespace: str, owner_email: str, auth: AuthInf
         or auth is None
         or not auth.subject
         or not owner
-        or person_behind(auth)
+        or person_behind(auth, org)
     ):
         return False
     holder = ""

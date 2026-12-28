@@ -543,10 +543,12 @@ def actor_author_kind(actor: str, *, person: bool = False) -> str:
 def _person_behind(actor: str) -> bool:
     """Whether `actor` is the request's writer and a person stands behind its credential
     (`own_namespace.person_behind`: a sign-in, a personal token's creator)."""
+    from server.auth import reach
     from server.auth.context import current_auth
     from server.auth.own_namespace import person_behind
 
-    return actor == writer_actor() and bool(person_behind(current_auth()))
+    auth = current_auth()
+    return actor == writer_actor() and bool(person_behind(auth, reach.org_of(auth)))
 
 
 async def writer_author_kind(stamp: Mapping[str, str], stated: str | None = None) -> str | None:
