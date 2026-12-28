@@ -307,8 +307,8 @@ _POSTINGS = (
 # on a failed copy the table emptied before the copy runs again.
 _ASIDE = "RENAME TABLE {db}.postings TO {db}.postings_kept"
 _COPY = "INSERT INTO {db}.postings SELECT * FROM {db}.postings_kept"
-_EMPTY = "TRUNCATE TABLE {db}.postings"
-_DROP = "DROP TABLE {db}.postings_kept"
+_EMPTY = "TRUNCATE TABLE {db}.postings SETTINGS max_table_size_to_drop = 0"
+_DROP = "DROP TABLE {db}.postings_kept SETTINGS max_table_size_to_drop = 0"
 
 
 def _postings(ch_client: Any, database: str) -> list[Any]:
@@ -346,8 +346,8 @@ async def test_a_shard_with_postings_refuses_granularity_2048_until_they_are_set
         assert _postings(ch_client, database) == rows
         ch_client.command(_ASIDE.format(db=database))
         assert await _migrate(database) == [f.name for f in files if f.name >= step]
-        # A copy that committed its rows and still failed, as when its reply is lost: run
-        # again, it copies every row twice, so the step empties the table first.
+        # A copy that finished and still reported failure: run again, it copies every row
+        # twice, so the step empties the table first.
         ch_client.command(_COPY.format(db=database))
         ch_client.command(_COPY.format(db=database))
         assert len(_postings(ch_client, database)) == 2 * len(rows)

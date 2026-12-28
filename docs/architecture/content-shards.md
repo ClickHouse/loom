@@ -25,7 +25,7 @@ Table names are unqualified: the runner connects to the shard's database, so a w
 holds several shards, each with its tables and ledger.
 
 The rows of `postings` do not depend on the granularity, so on a shard that
-`006_postings_granularity.sql` refuses the operator keeps them aside while the runner makes
+`008_postings_granularity.sql` refuses the operator keeps them aside while the runner makes
 the table again. From the rename to the drop nothing else may reach the shard: no ingestion,
 restore or move, no erasure pass or namespace drop, no masking or compaction pass, no
 recount and no search. A delete in that time misses the rows set aside, which then come
@@ -35,12 +35,19 @@ back, and a search fails or finds too few postings. In the shard's database:
 RENAME TABLE postings TO postings_kept;
 -- run the runner on the shard, then:
 INSERT INTO postings SELECT * FROM postings_kept;
-DROP TABLE postings_kept;
+DROP TABLE postings_kept SETTINGS max_table_size_to_drop = 0;
 ```
 
-The `INSERT` commits its parts as it writes them, so one that fails partway leaves some of
-the rows in `postings`, and running it again would copy them twice. If it fails, run
-`TRUNCATE TABLE postings` and the `INSERT` again: `postings_kept` still holds every row.
+`max_table_size_to_drop = 0` lifts the size limit past which ClickHouse refuses to drop or
+empty a table. The `INSERT` commits its parts as it writes them, so one that fails partway
+leaves some of the rows in `postings`, and running it again would copy them twice. A failed
+`INSERT` may also still be running: a client or proxy that gives up does not stop it, and
+`TRUNCATE` does not wait for it. If it fails, stop it first: find it in `system.processes`
+and run `KILL QUERY WHERE query_id = '<id>' SYNC`, or on ClickHouse Cloud find it in
+`clusterAllReplicas(default, system.processes)` and run
+`KILL QUERY ON CLUSTER default WHERE query_id = '<id>' SYNC`. Then run
+`TRUNCATE TABLE postings SETTINGS max_table_size_to_drop = 0` and the `INSERT` again:
+`postings_kept` still holds every row.
 
 Before it makes any table, the runner reads the member's database engine, the hosts
 `system.clusters` lists for the database (a row for each replica of each shard of its
