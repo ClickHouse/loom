@@ -1664,12 +1664,13 @@ async def delete_unread_row(row: Any) -> bool:
     row's id, takes the row's label and is served only to the readers the row is
     (`audit_label`). While another version of its key
     stays live, the row's own vectors and chunks go and the key's ledger, record and
-    summaries stay; else they go too, the summaries the caller reads left as they are. A
-    version only a person may delete is refused 423 before anything is written. A lock on
-    the row does not refuse it, unlike `memory.delete`: `memory.unlock` reads the row by
-    its key, and a row that reads for nobody is read by no caller, so its lock would keep
-    it forever. Whether the tombstone was written: false when the head moved since it was
-    read."""
+    summaries stay; else they go too, the summaries the caller reads left as they are. The
+    check that picks those serves no row, so it marks no mirror read
+    (`per_item_scope.checking_rows`). A version only a person may delete is refused 423
+    before anything is written. A lock on the row does not refuse it, unlike
+    `memory.delete`: `memory.unlock` reads the row by its key, and a row that reads for
+    nobody is read by no caller, so its lock would keep it forever. Whether the tombstone
+    was written: false when the head moved since it was read."""
     await protection_gate.refuse_early([row], "delete")
     version = version_over(row)
     async with _removal("memory.delete", row, {"ids": [str(row.memory_id)]}):
@@ -1681,12 +1682,10 @@ async def delete_unread_row(row: Any) -> bool:
         key_live = await _key_still_live(row)
         await _retire_followers(row, version=version, op="memory.delete", key_live=key_live)
         if not key_live:
-            await _retire_summaries(
-                row,
-                op="memory.delete",
-                served=await _admits(row.org, row.namespace),
-                leave_served=True,
-            )
+            # The answer is `deleted` alone, so nothing the check admits reaches it.
+            with per_item_scope.checking_rows(serves=False):
+                served = await _admits(row.org, row.namespace)
+            await _retire_summaries(row, op="memory.delete", served=served, leave_served=True)
     return True
 
 
