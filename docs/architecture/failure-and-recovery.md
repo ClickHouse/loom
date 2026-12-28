@@ -1816,7 +1816,8 @@ The gate passes on zero violations of these checks:
   key returns the version acknowledged before it began or a later one, or reports the
   shortfall in its `coverage` or `degraded`.
   After the writers stop a keyed `memory.search` finds each of a sample of the keys, and of
-  the writes answered within 60 s of a fault, within 60 s. A write answered `pending` has
+  the writes answered within 60 s of a fault, within 60 s of the first search answered;
+  searches refused for 120 s on end fail the check too. A write answered `pending` has
   120 s more: a fault can lose the step that stores its search document
   ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
   and the embedding worker takes its row (by its orphan scan, or by filling a revision's
@@ -1829,7 +1830,7 @@ The gate passes on zero violations of these checks:
   predicate has a time bound, since readers go on writing them, the census counts only rows
   recorded up to the second of the request. An erasure that failed at a step is followed
   until recovery completes it, and one it abandons, or that has not completed when the
-  oracle runs, is a violation.
+  oracle runs or that no server took, is a violation.
 - **No cross-org read.** Every result carries only its reader's org's sentinels. The leakage
   file `tests/integration/test_cross_principal_leakage.py` also runs whole against the
   replicated deployments, where a skip fails the gate.

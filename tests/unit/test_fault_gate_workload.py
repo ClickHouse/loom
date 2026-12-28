@@ -12,8 +12,9 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Collection
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -130,8 +131,23 @@ async def test_the_search_check_gives_a_pending_write_the_orphan_scans_time(
     ]
 
 
-async def test_a_search_no_server_answers_is_told_from_a_row_not_found(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize(
+    ("answered", "found_at", "line"),
+    [
+        # Never answered, and answered once: the refusals after it are no search that missed.
+        ((), math.inf, "searches refused for 120 s: 503 OVERLOADED"),
+        ((0,), math.inf, "searches refused for 120 s: 503 OVERLOADED"),
+        # Answered from 100 s on: the row has 60 s from there.
+        (range(100, 1000), 155.0, ""),
+        (range(100, 1000), 170.0, "not found by search in 60 s"),
+    ],
+)
+async def test_a_refused_search_is_told_from_a_row_not_found(
+    answered: Collection[int],
+    found_at: float,
+    line: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     """It is one line of the report, so what the oracle found before stays in it."""
     clock = ManualClock()
@@ -141,14 +157,18 @@ async def test_a_search_no_server_answers_is_told_from_a_row_not_found(
         Write(1, "memory.set", "fg-a", "ns-1", "k", "fg:fg-a:1", version=1, verdict="clear")
     )
 
-    async def refuse(*_: Any, **__: Any) -> Answer:
-        return Answer(503, None, "OVERLOADED")
+    async def search(*_: Any, **__: Any) -> Answer:
+        if int(clock.t - start) not in answered:
+            return Answer(503, None, "OVERLOADED")
+        found = clock.t - start >= found_at
+        return Answer(200, {"results": [{"content_excerpt": "fg:fg-a:1"}] if found else []})
 
-    monkeypatch.setattr(load.client, "call", refuse)
+    start = clock.t
+    monkeypatch.setattr(load.client, "call", search)
     with idle_time(asyncio.get_running_loop(), clock):
         missed = await load.visibility([], set())
     await load.client.close()
-    assert missed == ["request 1 (fg-a/ns-1/k) no search answered in 180 s: 503 OVERLOADED"]
+    assert missed == ([f"request 1 (fg-a/ns-1/k) {line}"] if line else [])
 
 
 @pytest.mark.parametrize("name", [name for name, _ in WRITE_OPS])
@@ -291,7 +311,7 @@ async def test_an_erasure_refused_before_it_registered_is_sent_again(
 @pytest.mark.parametrize(
     "last", [Answer(0, None, "CONNECTION", unknown=True), Answer(503, None, "BACKEND_UNAVAILABLE")]
 )
-async def test_the_last_request_may_have_its_saga_whatever_it_was_told(
+async def test_the_last_request_may_have_its_saga_though_it_was_refused(
     last: Answer, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Refused would say its scope was never erased, while the saga goes on. A list that
@@ -315,6 +335,76 @@ async def test_the_last_request_may_have_its_saga_whatever_it_was_told(
         e = await load.erase("user_id", "fg-a", "u-1")
     await load.client.close()
     assert (e.state, e.ref) == ("completed", "e-1")
+
+
+@pytest.mark.parametrize("registered", [True, False])
+@pytest.mark.parametrize(
+    "lost", [Answer(0, None, "CONNECTION", unknown=True), Answer(504, None, "BACKEND_TIMEOUT")]
+)
+async def test_a_request_refused_for_good_after_a_lost_answer_may_have_a_saga(
+    lost: Answer, registered: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The first send's row can come after the second send, which the server then refuses
+    for what the first saga did. With no row the refusal stands, and nothing is sent again."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    clock = ManualClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    sends = [lost, Answer(409, None, "PREVIEW_STALE")]
+    done = {"erasure_id": "e-1", "status": "completed"}
+
+    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        if op == "erasure.request":
+            return sends.pop(0)
+        rows = [{**done, "reference": "fg-1"}] if registered and not sends else []
+        return Answer(200, {"results": rows, **done})
+
+    monkeypatch.setattr(load.client, "call", call)
+    with idle_time(asyncio.get_running_loop(), clock):
+        e = await load.erase("user_id", "fg-a", "u-1")
+    await load.client.close()
+    assert not sends
+    assert (e.state, e.ref) == (("completed", "e-1") if registered else ("refused", ""))
+
+
+@pytest.mark.parametrize(("took", "cut"), [(3.4, 0.0), (20.6, 20.5), (0.0, 0.0)])
+@pytest.mark.parametrize("answered", [True, False])
+async def test_the_cut_is_the_send_the_saga_answers(
+    took: float, cut: float, answered: bool, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A write between the first send's saga and a second send may survive it, so a later cut
+    would report it. The server's time of the saga is rounded down to a second."""
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    clock = ManualClock()
+    monkeypatch.setattr(time, "monotonic", clock.monotonic)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    now = 0.0
+    sends = 0
+    saga = {
+        "erasure_id": "e-1",
+        "status": "completed",
+        "requested_at": (start + timedelta(seconds=int(took))).isoformat(),
+    }
+    monkeypatch.setattr(time, "time", lambda: start.timestamp() + now)
+
+    async def call(_url: str, op: str, _body: Any, **_: Any) -> Answer:
+        nonlocal now, sends
+        if op == "erasure.list":
+            rows = [{**saga, "reference": "fg-1"}] if sends == 2 else []
+            return Answer(200, {"results": rows})
+        if op != "erasure.request":
+            return Answer(200, saga)
+        sends += 1
+        now = 20.5
+        if sends == 2 and answered:
+            return Answer(200, saga)
+        return Answer(0, None, "CONNECTION", unknown=True)
+
+    monkeypatch.setattr(load.client, "call", call)
+    with idle_time(asyncio.get_running_loop(), clock):
+        e = await load.erase("user_id", "fg-a", "u-1")
+    await load.client.close()
+    assert sends == 2
+    assert e.t_send == start.timestamp() + cut
 
 
 @_REFUSALS
@@ -726,10 +816,12 @@ async def test_a_refused_read_after_the_quiesce_is_no_absent_row(
     async def call() -> Answer:
         return answers.pop(0)
 
-    with idle_time(asyncio.get_running_loop(), ManualClock()):
+    clock = ManualClock()
+    monkeypatch.setattr(workload, "time", SimpleNamespace(monotonic=clock.monotonic))
+    with idle_time(asyncio.get_running_loop(), clock):
         if retryable:
             assert (await load._retry(call)).status == 200
-            answers = [refusal] * 7
+            answers = [refusal] * 100
         with pytest.raises(RuntimeError, match="403"):
             await load._retry(call)
     await load.client.close()
@@ -744,13 +836,15 @@ async def test_a_read_after_the_quiesce_waits_out_a_rate_limit(
     async def call() -> Answer:
         return answers.pop(0)
 
-    with idle_time(asyncio.get_running_loop(), ManualClock()):
+    clock = ManualClock()
+    monkeypatch.setattr(workload, "time", SimpleNamespace(monotonic=clock.monotonic))
+    with idle_time(asyncio.get_running_loop(), clock):
         assert (await load._retry(call)).status == 200
-        answers = [Answer(503, None)] * 7
+        answers = [Answer(503, None)] * 100
         with pytest.raises(RuntimeError, match="503"):
             await load._retry(call)
     await load.client.close()
-    assert len(answers) == 1
+    assert len(answers) == 38  # one every 2 s, for 120 s and once past it
 
 
 async def test_the_readback_asks_for_a_document_of_each_namespace_in_turn(
