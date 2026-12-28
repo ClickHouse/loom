@@ -117,6 +117,9 @@ def seed(control_plane_url: str) -> _Seed:
                 "agent": "canary",
                 "memory_key": key,
                 "value": nonce,
+                # Every value is the same: the verdict that marks a write a duplicate
+                # lands on its row, which the delete below reads.
+                "wait_for_verdict": True,
             },
         )
         assert r.status_code == 200, r.text

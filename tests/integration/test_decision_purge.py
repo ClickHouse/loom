@@ -34,6 +34,7 @@ from server.memory.app import decision_purge
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration import _lineage as lineage
 from tests.integration import _speakers
+from tests.integration._eventually import eventually
 from tests.integration._held_insert import HeldInsert
 from tests.integration._resources import unique_org
 
@@ -52,6 +53,21 @@ async def org(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
     return unique_org("dcpurge")
+
+
+async def _published(org: str) -> None:
+    """Under the Postgres authority, wait until every delivery of `org` has landed: a new
+    key's search document follows its write's answer, and a purge gives up on rows whose
+    publisher it would wait out for longer than its fence lasts."""
+    if not pg.enabled():
+        return
+
+    async def landed() -> bool:
+        async with pg.connection() as conn:
+            owed = "SELECT count(*) FROM loom.memory_deliveries WHERE org = $1 AND NOT settled"
+            return await conn.fetchval(owed, org) == 0
+
+    await eventually(landed, description="the org's deliveries published")
 
 
 async def _purge(org: str, ns: str, key: str) -> list[int]:
@@ -192,6 +208,7 @@ async def test_a_vector_send_held_over_a_purged_key_leaves_no_vector(org: str) -
     await lineage.add(org, ns, URI)
     gone = sorted(await lineage.mine(org, ns, URI))[0]
     gone_id = (await lineage.rows(org, ns))[gone]["memory_id"]
+    await _published(org)
     key = (org, ns, EXTRACTOR_AGENT, "-", "-", gone)
     head = (await pg_memory.heads_by_keys([key]))[key]
     mined = await get_client().query_one(
@@ -892,6 +909,7 @@ async def _terms_removal(org: str, monkeypatch: pytest.MonkeyPatch) -> str:
         await decision_cascade.cascade_namespace(org, ns, [ns], counts)
         return counts
 
+    await _published(org)
     first = await cascade()
     assert first["derived_deleted"] == 3
     assert {e["state"] for e in await lineage.edges(org, memory_key=decision)} != {"deleted"}

@@ -406,7 +406,9 @@ async def test_a_row_that_keeps_moving_leaves_the_rest_of_a_sweep_deleted(
     async with _server(control_plane_url, mint_test_token) as (ns, call):
         for key in ("k", "k1", "k2", "k3"):
             note = {**_NOTE, "memory_key": key}
-            await call("memory.set", **note, value=f"{key}: the {word} opens it", labels=[])
+            text = f"{key}: the {word} opens it"
+            # No verdict lands on a row while the sweep and the touches move them.
+            await call("memory.set", **note, value=text, labels=[], wait_for_verdict=True)
         insert, touched = lifecycle.insert_versions_over_heads, 0
 
         async def after_a_touch(rows: list[dict[str, Any]], *args: Any, **kw: Any) -> int:
