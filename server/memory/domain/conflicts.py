@@ -2042,6 +2042,11 @@ def _schedule_changed(left: str, right: str) -> bool:
         return a != b
     if a == b:
         return False
+    # A later deadline can quote its own previous date. Compare just
+    # that statement so the first amount cannot hide a changed date.
+    current_a, current_b = current_claims(a, b)
+    if current_a == current_b:
+        return False
     return _compare_amounts(*_after_intro(a, b), allow_history=False) != "same_current_value"
 
 
@@ -2262,12 +2267,18 @@ def _meeting_text(text: str) -> str:
     return plain
 
 
+def _schedule_field(value: str) -> str:
+    """Compare the weekday and clock without changing the subject or dropping AM or PM."""
+    return re.sub(r"\s+(?=[ap]m$)", "", value.casefold())
+
+
 def _schedule_fields(text: str) -> tuple[str, str, str] | None:
     """Both orders of day and time identify the same meeting."""
     match = _SCHEDULE.search(text)
     if not match or not match.start():
         return None
-    return text[: match.start()], match["day"] or match["date"], match["time"] or match["start"]
+    day, clock = match["day"] or match["date"], match["time"] or match["start"]
+    return text[: match.start()], _schedule_field(day), _schedule_field(clock)
 
 
 def _quoted_schedule(a: str, b: str, left: str, right: str) -> bool:
@@ -2281,7 +2292,9 @@ def _quoted_schedule(a: str, b: str, left: str, right: str) -> bool:
         old, new = x[1], y[1]
     else:
         return False
-    return new in _stated_values(left, b)[1] or old in _stated_values(right, a)[1]
+    return any(_schedule_field(v) == new for v in _stated_values(left, b)[1]) or any(
+        _schedule_field(v) == old for v in _stated_values(right, a)[1]
+    )
 
 
 def _first_with_history(text: str) -> str:

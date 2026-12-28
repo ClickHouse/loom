@@ -2627,6 +2627,38 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
             "The delay is 2ms. The limit changed from 1/3 second to 1/2 second.",
         ),
         (
+            "The delay is 2ms. The deadline is 3/12.",
+            "The delay is 2ms. The deadline changed from 3/8 to 3/12.",
+        ),
+        (
+            "The delay is 2ms. The deadline is 3/12.",
+            "The delay is 2ms. The deadline is 3/12 instead of 3/8.",
+        ),
+        (
+            "The delay is 2ms. The shutdown date is 3/12.",
+            "The delay is 2ms. The shutdown date changed from 3/8 to 3/12.",
+        ),
+        (
+            "The delay is 2ms. The shutdown date is 3/12.",
+            "The delay is 2ms. The shutdown date is 3/12 instead of 3/8.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 A.M. on Tuesday instead of Monday.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 A.M. on Tuesday.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 a.m. on tuesday instead of Monday.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8AM on TUESDAY instead of MONDAY.",
+        ),
+        (
             "The meeting is on Tuesday at 10:00.",
             "The meeting is on Tuesday at 10:00 instead of 09:00.",
         ),
@@ -3878,6 +3910,17 @@ async def test_a_service_before_a_conjunction_keeps_its_last_letter(
     assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_restated_deadline_can_clear_an_old_link(row_env: NS, reverse: bool) -> None:
+    a = "The delay is 2ms. The deadline is 3/12."
+    b = "The delay is 2ms. The deadline changed from 3/8 to 3/12."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
 def test_a_fraction_is_not_the_date_of_a_separate_event() -> None:
     from server.memory.domain.conflicts import intra_batch_supersessions
 
@@ -3945,6 +3988,14 @@ def test_a_clock_in_a_qualifier_does_not_start_an_event() -> None:
         (
             "The delay is 2ms. Date: 3/12.",
             "The delay is 2ms. Date: 3/18.",
+        ),
+        (
+            "The delay is 2ms. The deadline is 3/12.",
+            "The delay is 2ms. The deadline changed from 3/8 to 3/18.",
+        ),
+        (
+            "The delay is 2ms. The shutdown date is 3/12.",
+            "The delay is 2ms. The shutdown date changed from 3/8 to 3/18.",
         ),
         *[
             (f"{claim}{gap}on Tuesday we stop.", f"{claim}{gap}on Friday we stop.")
@@ -5005,6 +5056,14 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         (
             "The meeting is at 8:00 p.m. on Tuesday.",
             "The meeting is on Tuesday at 9:00 p.m. instead of 8:00 p.m.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 P.M. on tuesday instead of 8 A.M.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 A.M. on Friday instead of TUESDAY.",
         ),
     ],
 )
