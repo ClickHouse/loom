@@ -14,11 +14,11 @@ caller's entry point opened before it is sent and reports its answer
 (`server.clients.upstream_draw`). A rate limit is told apart from a refusal before
 anything else, so an exhausted budget never reads as a repository the installation cannot
 see. No redirect is followed, and a next link is used only on this host and on the path
-it continues. A listing page that fails with a server error or no answer may be asked
-again in smaller pages before the listing is stuck there (`transient`,
-`server.clients.page_step`). Errors carry the status, never a response body, and a
-permission refusal names a permission and its level only where each has its checked
-shape.
+it continues. A listing page that fails with a server error, an answer whose body is not
+JSON or no answer may be asked again in smaller pages before the listing is stuck there
+(`transient`, `server.clients.page_step`). Errors carry the status, never a response
+body, and a permission refusal names a permission and its level only where each has its
+checked shape.
 """
 
 from __future__ import annotations
@@ -258,6 +258,12 @@ class RateLimited(_vendor.RateLimited):
         self.retry_after_s = retry_after_s
 
 
+class NotJson(VendorError):
+    """An answer of the status asked for whose body is not JSON, such as an error page a
+    proxy or the host's front end serves under load: `status` is the answer's. A page
+    step asks it again, as a server error (`transient`)."""
+
+
 class PermissionRefused(CredentialRefused):
     """The installation holds a permission beyond read: `names`, each `<permission>:<level>`
     or UNRECOGNISED_PERMISSION, in lower-case letters, underscores and that one colon."""
@@ -399,7 +405,7 @@ async def _send(
     try:
         return json.loads(data), headers
     except ValueError:
-        raise VendorError(f"{what}: body is not JSON") from None
+        raise NotJson(f"{what}: body is not JSON", status=status) from None
 
 
 def smaller_page(size: int) -> int:
@@ -410,10 +416,11 @@ def smaller_page(size: int) -> int:
 
 def transient(e: BaseException) -> bool:
     """Whether a failed page may answer when asked again smaller: a server error (500, 502,
-    503, 504) or no answer read at all (`Unreachable`: a transport error, a body cut short
-    or the request's timeout). A refusal, a rate limit, a lookup's answer, an answer that
-    is no JSON and a page past PAGE_MAX_BYTES are not."""
-    if isinstance(e, Unreachable):
+    503, 504), an answer whose body is not JSON (`NotJson`, an error page served under
+    load) or no answer read at all (`Unreachable`: a transport error, a body cut short or
+    the request's timeout). A refusal, a rate limit, a lookup's answer, a JSON answer of
+    another shape and a page past PAGE_MAX_BYTES are not."""
+    if isinstance(e, Unreachable | NotJson):
         return True
     return type(e) is VendorError and e.status in _TRANSIENT_STATUSES
 
@@ -566,9 +573,10 @@ async def installed_repositories(
     whether that list is complete: every page answered. With `wanted` (lower-cased
     `owner/name`), it stops once it named each of them, or once more of its pages are left
     than names it has not reached, since a `repository` lookup of each of those costs fewer
-    requests. A page that fails with a server error or no answer is asked again smaller as
-    `policy` allows, and the pages after it keep that size. A rate limit and a refused
-    token raise; any other failure, a page stuck included, ends the list incomplete."""
+    requests. A page that fails as `transient` says (a server error, a body that is not
+    JSON or no answer) is asked again smaller as `policy` allows, and the pages after it
+    keep that size. A rate limit and a refused token raise; any other failure, a page
+    stuck included, ends the list incomplete."""
     found: list[InstalledRepo] = []
     missing = set(wanted) if wanted is not None else None
     url = f"{API}/installation/repositories?per_page={REPOSITORY_PAGE}"
@@ -722,11 +730,12 @@ async def issue_thread(
     requests may ask. The comments are read newest first, a page at a time, until the
     bodies read reach `max_bytes` or after MAX_COMMENT_PAGES pages, so the ones left out
     are the oldest; a page past PAGE_MAX_BYTES is asked again smaller, and TooLarge only
-    past the smallest. A page that fails with a server error or no answer is asked again
-    smaller, from the same cursor, as `policy` allows, and page_step.PageStuck once it
-    still fails. The page after it is asked at the size before the failure again, and a
-    page that answered only smaller is not counted against MAX_COMMENT_PAGES, so a
-    failure never leaves out a comment a read without it reads."""
+    past the smallest. A page that fails as `transient` says (a server error, a body that
+    is not JSON or no answer) is asked again smaller, from the same cursor, as `policy`
+    allows, and page_step.PageStuck once it still fails. The page after it is asked at
+    the size before the failure again, and a page that answered only smaller is not
+    counted against MAX_COMMENT_PAGES, so a failure never leaves out a comment a read
+    without it reads."""
     flags: dict[str, Any] = {
         k: True for k, on in (("duplicates", duplicates), ("pulls", pulls)) if on
     }
@@ -959,9 +968,9 @@ async def pull_detail(
     a number that is no pull request of the repository, VendorError for an answer with no
     number and for a repository GitHub answers null; a query past PAGE_MAX_BYTES is asked
     again for fewer reviews and comments, its older comment pages at that size, and
-    TooLarge only past the smallest. The query and each older comment page that fail with
-    a server error or no answer are asked again smaller as `policy` allows, as an issue's
-    comment pages are, and page_step.PageStuck once they still fail. Reviews have no older
+    TooLarge only past the smallest. The query and each older comment page that fail as
+    `transient` says are asked again smaller as `policy` allows, as an issue's comment
+    pages are, and page_step.PageStuck once they still fail. Reviews have no older
     page, so a query that answered only smaller and left some out has them asked again by
     themselves (`_more_reviews`)."""
     what = "github pull request"
@@ -1518,6 +1527,7 @@ __all__ = [
     "IssuePage",
     "MissingPermission",
     "NotFound",
+    "NotJson",
     "PermissionRefused",
     "RateLimited",
     "Redirected",

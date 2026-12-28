@@ -123,6 +123,7 @@ async function mailForm() {
   type(screen.getByRole("spinbutton", { name: "Generation" }), "1");
   type(text("Profile digest"), "ab".repeat(32));
   type(text("Items"), "inbox");
+  fireEvent.click(screen.getByRole("radio", { name: "Every item is meant for the whole namespace" }));
   await userEvent.click(screen.getByRole("radio", { name: new RegExp(`^${MAIL_WORDS.mail}`) }));
   type(text(MAIL_WORDS.mailboxes), `${SHARED}\n${PERSON}\n${SHARED.toUpperCase()}`);
 }
@@ -163,6 +164,7 @@ describe("a mail source from Add a source", () => {
     await review();
     const body = sent(PREVIEW)[0];
     expect(body.shape).toBe("email_thread");
+    expect(body.upstream_rights).toBe("none");
     expect(body.mailboxes).toEqual([SHARED, PERSON]);
     expect(body.mailbox_attestations).toEqual([{ address: SHARED, purpose: "support queue", owner: "support team" }]);
     expect(body).not.toHaveProperty("mailbox_credential_ack");

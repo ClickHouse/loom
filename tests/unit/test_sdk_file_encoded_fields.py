@@ -408,3 +408,86 @@ def test_a_replaced_text_type_cannot_validate_the_upload_input(name: str) -> Non
         _check({**_UPLOAD, _WRITER: setup + code}, _NAME, (), links=_LINK)
     prefix = "from .strings import basestring\n" if name == "basestring" else ""
     _check({**_UPLOAD, _WRITER: prefix + code}, _NAME, _PAIR, links=_LINK)
+
+
+_SENT = (
+    "After I encode my form data, the sequence of items is sent as item=&item=true&item=false. "
+    "How are booleans and nulls converted to text, and where does the form encoder "
+    "map those values into repeated occurrences of a single key?"
+)
+_OBJECT_FIRST = (
+    "The name of our file object includes a full path, but the multipart receiver sees just the filename. "
+    "How is a name inferred from the file object, and where is it used as the filename for that field?"
+)
+
+
+@pytest.mark.parametrize(
+    "lead",
+    [
+        "When we submit our form, a list of items comes out",
+        "After we send the form body the sequence of items appears",
+    ],
+)
+def test_the_report_can_start_with_either_the_form_or_its_submission(lead: str) -> None:
+    question = lead + " as " + _SENT.partition(" as ")[2]
+    _check(_FORM, question, _PAIR)
+    _check(_FORM, question.replace("map those values", "turn those strings"), _PAIR)
+    _check(_FORM, question, (), links=())
+
+
+@pytest.mark.parametrize("subject", ["The name on my file object", "The name of a file object"])
+def test_a_report_can_name_the_source_first(subject: str) -> None:
+    question = _OBJECT_FIRST.replace("The name of our file object", subject)
+    _check(_UPLOAD, question, _PAIR, links=_LINK)
+    _check(_UPLOAD, question.replace("for that field", "of the part"), _PAIR, links=_LINK)
+    _check(_UPLOAD, question, (), links=())
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("items", "states"),
+        ("item=true", "new=true"),
+        ("item=&", "item=none&"),
+        ("single key", "different key"),
+        ("those values", "the keys"),
+        ("I encode", "I discard"),
+        ("key?", "key in another module?"),
+    ],
+)
+def test_a_submission_needs_one_repeated_key_and_the_reported_values(old: str, new: str) -> None:
+    read = Mock(side_effect=AssertionError)
+    local = _catalog(_FORM).defer_sources(read, expected_commit=_REV)
+    assert old in _SENT and local
+    assert local.shortlist(_SENT.replace(old, new, 1), expected_commit=_REV) == ()
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("name of", "type of"),
+        ("file object includes", "file object excludes"),
+        ("for that field", "for the sender"),
+        ("filename for", "size for"),
+        ("inferred", "ignored"),
+        ("file object, and", "part, and"),
+    ],
+)
+def test_a_received_filename_must_come_from_the_specified_object(old: str, new: str) -> None:
+    assert old in _OBJECT_FIRST
+    _check(_UPLOAD, _OBJECT_FIRST.replace(old, new), (), links=_LINK)
+
+
+def test_the_two_reports_match_with_the_required_calls() -> None:
+    _check(_FORM, _SENT, _PAIR)
+    _check(_UPLOAD, _OBJECT_FIRST, _PAIR, links=_LINK)
+
+
+@pytest.mark.parametrize("count", ["per list item", "for every element", "for each value"])
+def test_a_key_repeats_across_items_only(count: str) -> None:
+    start = _SENT.partition("map those values")[0]
+    _check(_FORM, start + f"repeat the same field key {count}?", _PAIR)
+    multiple = start + "map those values into multiple copies of one key"
+    _check(_FORM, multiple + "?", _PAIR)
+    _check(_FORM, multiple + f" {count}?", ())

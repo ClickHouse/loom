@@ -224,13 +224,9 @@ async def test_requests_that_miss_together_share_one_read(registry, monkeypatch)
     assert len(registry.point_reads) == 2
 
 
-async def test_requests_that_see_one_switch_together_share_one_refresh(
-    registry, monkeypatch
-) -> None:
-    """A burst of requests on a replica whose snapshot predates a switch reads the row again
-    once and the registry once, not once per request; a request after a write of the row
-    reconciles on its own rather than join one from before."""
-    registry.row = _switched()
+def _held_refresh(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """The registry refresh held until the second event is set; the first is set once a
+    refresh waits on the second."""
     recorded = registry_sources.refresh_db_sources
     reached, held = asyncio.Event(), asyncio.Event()
 
@@ -240,6 +236,17 @@ async def test_requests_that_see_one_switch_together_share_one_refresh(
         return await recorded(force=force, ch=ch)
 
     monkeypatch.setattr(registry_sources, "refresh_db_sources", refresh_held)
+    return reached, held
+
+
+async def test_requests_that_see_one_switch_together_share_one_refresh(
+    registry, monkeypatch
+) -> None:
+    """A burst of requests on a replica whose snapshot predates a switch reads the row again
+    once and the registry once, not once per request; a request after a write of the row
+    reconciles on its own rather than join one from before."""
+    registry.row = _switched()
+    reached, held = _held_refresh(monkeypatch)
 
     def reconcile() -> asyncio.Task[Any]:
         return asyncio.create_task(
@@ -314,6 +321,102 @@ async def test_a_binding_the_snapshot_no_longer_holds_reads_its_row(registry) ->
         await s.item_counts(tl.ORG, tl.NAMESPACE)
     assert registry.point_reads == [{"org": tl.ORG, "name": tl.NAME}]
     assert registry.external == [] and registry.loom == []
+
+
+async def test_a_namespace_the_snapshot_lacks_is_looked_up_once_for_a_source(registry) -> None:
+    """A source looks a namespace this process's snapshot lacks up at its first bind alone:
+    a look-up that finds nothing refuses each later reader of the source, with no second
+    read of the registry and no read of a binding's row."""
+    registry_sources.reset_for_tests([])
+    registry.row = None
+    s = _source()
+    assert s.cfg is None
+    assert not await s.reads_loom()
+    with pytest.raises(TrackerUnavailable, match="is not a configured tracker namespace"):
+        await s.token_stats(tl.ORG, tl.NAMESPACE)
+    assert registry.refreshes == [False] and registry.point_reads == []
+
+
+async def test_a_look_up_that_finds_nothing_refuses_every_later_reader_of_its_source(
+    registry,
+) -> None:
+    """The refusal of a look-up that finds nothing is kept for the source: a binding the
+    registry holds by the time a later reader asks is not looked up, bound or read by that
+    source. The next request builds its own source, which looks the namespace up and binds."""
+    registry_sources.reset_for_tests([])
+    registry.row, registry.fail_list = _switched(), True
+    s = _source()
+    assert s.cfg is None
+    assert not await s.reads_loom()
+    registry.fail_list = False  # the registry answers from here on
+    with pytest.raises(TrackerUnavailable, match="is not a configured tracker namespace"):
+        await s.token_stats(tl.ORG, tl.NAMESPACE)
+    assert registry.refreshes == [False] and registry.point_reads == []
+    assert registry.loom == [] and registry.external == []
+    assert await _source().reads_loom()
+
+
+async def test_readers_gathered_on_one_source_wait_for_its_one_look_up(
+    registry, monkeypatch
+) -> None:
+    """Readers gathered on a source whose namespace the snapshot lacks wait for one look-up:
+    the registry is refreshed once, and each reader is refused with the one refusal the
+    source keeps."""
+    registry_sources.reset_for_tests([])
+    registry.row = None
+    reached, held = _held_refresh(monkeypatch)
+    s = _source()
+    readers = [asyncio.create_task(s.token_stats(tl.ORG, tl.NAMESPACE)) for _ in range(3)]
+    await asyncio.wait_for(reached.wait(), 1)
+    held.set()
+    refused = await asyncio.gather(*readers, return_exceptions=True)
+    assert len(refused) == 3 and all(isinstance(e, TrackerUnavailable) for e in refused)
+    assert all("is not a configured tracker namespace" in str(e) for e in refused)
+    assert refused[0] is refused[1] is refused[2]
+    assert registry.refreshes == [False] and registry.point_reads == []
+
+
+async def test_a_look_up_cancelled_under_way_keeps_nothing_for_its_source(
+    registry, monkeypatch
+) -> None:
+    """A reader cancelled while the look-up of its source is under way keeps nothing and
+    frees the lock of the bind: the next reader of that source looks the namespace up and
+    binds."""
+    registry_sources.reset_for_tests([])
+    registry.row = _switched()
+    reached, held = _held_refresh(monkeypatch)
+    s = _source()
+    cancelled = asyncio.create_task(s.reads_loom())
+    await asyncio.wait_for(reached.wait(), 1)
+    cancelled.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled
+    held.set()
+    assert await asyncio.wait_for(s.reads_loom(), 1)
+    assert registry.refreshes == [False] and len(registry.point_reads) == 1
+
+
+async def test_the_kill_switch_is_read_at_every_bind_and_its_refusal_is_not_kept(
+    registry, monkeypatch
+) -> None:
+    """The kill switch is read first at every bind of a source, before the look-up and on
+    a source that is bound, and its refusal is not kept: a bound source refuses while it
+    is off."""
+    registry_sources.reset_for_tests([])
+    registry.row = _switched()
+    s = _source()
+    assert s.cfg is None
+    monkeypatch.setattr(settings, "tracker_live_serve", False)
+    assert not await s.reads_loom()
+    assert registry.refreshes == [] and registry.point_reads == []
+    monkeypatch.setattr(settings, "tracker_live_serve", True)
+    assert await s.reads_loom()
+    assert registry.refreshes == [False] and len(registry.point_reads) == 1
+    monkeypatch.setattr(settings, "tracker_live_serve", False)
+    with pytest.raises(TrackerUnavailable, match="LOOM_TRACKER_LIVE_SERVE is off"):
+        await s.token_stats(tl.ORG, tl.NAMESPACE)
+    assert registry.refreshes == [False] and len(registry.point_reads) == 1
+    assert registry.loom == [] and registry.external == []
 
 
 async def test_an_operator_source_reads_no_row(registry, monkeypatch) -> None:

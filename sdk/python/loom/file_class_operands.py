@@ -1,39 +1,51 @@
-"""Match a constructor and a separate choice on two explicitly named Python classes."""
+"""Check constructor inputs, paired fields and selection rules on named Python classes."""
 
 from __future__ import annotations
 
 import ast
 import re
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
+from loom import file_paired_columns
 from loom.file_hooks import _dataclasses
 from loom.file_intent import paired_locations
+from loom.file_keyed_records import private_member, replacements
 from loom.file_lookups import _body
 from loom.file_scoped_pairs import (
     directories_agree,
     indexed_class,
     indexed_method,
+    supports_class_operands,
 )
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _OTHER_OWNER, _locations
+from loom.file_subjects import _scope
 from loom.file_validators import _attr, _bindings, _digest, _name
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
 
-_OWNER = r"([A-Z][A-Za-z0-9_]*)"
+_OWNER = r"(?P<owner>[A-Z][A-Za-z0-9_]*)"
 _QUESTION = r"(?i:where|how) does " + _OWNER
+_FIELDS = r"(?i:which|what) (?:components|parts|fields|inputs|parameters|arguments)"
+_CREATION = (
+    r"(?:(?:on|during|at) (?:construction|initialization|creation)"
+    r"|when it(?: is|'s) (?:created|constructed|initialized))"
+)
 _COMPONENTS = re.compile(
-    r"(?i:which|what) (?:components|parts|fields|inputs|parameters|arguments) does "
-    + _OWNER
-    + r" (lowercase|uppercase|casefold|strip) (?:on|during|at) "
-    r"(?:construction|initialization|creation)"
+    rf"{_FIELDS} does {_OWNER} (?P<op>lowercase|uppercase|casefold|strip) {_CREATION}"
 )
-_PREFIX = re.compile(
-    _QUESTION + r" (?:handle|treat|interpret|recognize|process) (?:the |a )?leading "
-    r"([a-z]+) (?:and|followed by) (?:a )?([a-z]+)"
+_CONVERTED = re.compile(
+    rf"{_FIELDS} of (?:(?:an?|the) )?{_OWNER} are (?:converted|changed) to "
+    rf"(?P<op>lowercase|uppercase) {_CREATION}"
 )
+_CHAR_PAIR = (
+    r"(?:(?:an?|the) )?(?:leading|initial) (?P<first>[a-z]+) "
+    r"(?:and|followed by) (?:an? )?(?P<second>[a-z]+)"
+)
+_PREFIX = re.compile(rf"{_QUESTION} (?:handle|treat|interpret|recognize|process) {_CHAR_PAIR}")
+_MEANING = re.compile(rf"(?i:what) does {_CHAR_PAIR} mean (?:to|in|for) {_OWNER}")
 _CHARACTERS = {
     "star": "*",
     "asterisk": "*",
@@ -47,15 +59,13 @@ _CHARACTERS = {
     "plus": "+",
 }
 _FALLBACK = re.compile(
-    _QUESTION + r" fall back to (?:an? |the )?([a-z]+(?: [a-z]+)?) "
-    r"(?:if|when) no ([a-z]+) matches"
+    rf"{_QUESTION} (?:fall back|switch) to (?:an? |the )?(?P<value>[a-z]+(?: [a-z]+)?) "
+    r"(?:if|when) (?:no (?P<single>[a-z]+) matches|(?:none of the|no) (?P<many>[a-z]+)s match)"
 )
-_CHOICE = re.compile(
-    r"(?i:which|what) ([a-z]+) does "
-    + _OWNER
-    + r" (?:pick|choose|use|return|select) (?:when|if) (?:that|the|a|this) ([a-z]+) matches"
-)
-_WILDCARD = re.compile(r"(?<= )\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?= |$)")
+_RESULT = r"(?i:which|what) (?P<value>[a-z]+)"
+_MATCH = r"(?:when|if) (?:that|the|an?|this) (?P<guard>[a-z]+) matches"
+_CHOICE = re.compile(rf"{_RESULT} does {_OWNER} (?:pick|choose|use|return|select) {_MATCH}")
+_CHOSEN = re.compile(rf"{_RESULT} is (?:picked|chosen|used|returned|selected) by {_OWNER} {_MATCH}")
 
 
 def _key(kind: str, value: str, guard: str = "") -> bytes:
@@ -69,98 +79,125 @@ class _Action(NamedTuple):
     mapping: bool = False
 
 
+class _Questions(NamedTuple):
+    init: _Action
+    selection: _Action
+    report: str
+    init_first: bool
+
+
 class Request(NamedTuple):
     paths: tuple[str, str]
     actions: frozenset[tuple[str, bytes]]
 
 
 def _constructor(step: str) -> _Action | None:
-    if fields := _COMPONENTS.fullmatch(step):
-        return _Action(fields[1], _key("fields", fields[2].removesuffix("case")))
-    if prefix := _PREFIX.fullmatch(step):
-        chars = "".join(_CHARACTERS.get(w, "") for w in prefix.groups()[1:])
+    if fields := _COMPONENTS.fullmatch(step) or _CONVERTED.fullmatch(step):
+        return _Action(fields["owner"], _key("fields", fields["op"].removesuffix("case")))
+    if prefix := _PREFIX.fullmatch(step) or _MEANING.fullmatch(step):
+        chars = "".join(_CHARACTERS.get(prefix[k], "") for k in ("first", "second"))
         if len(chars) == 2:
-            return _Action(prefix[1], _key("prefix", chars))
+            return _Action(prefix["owner"], _key("prefix", chars))
     return None
 
 
 def _choice(step: str) -> _Action | None:
-    if result := _CHOICE.fullmatch(step):
-        return _Action(result[2], _key("mapping", result[1], result[3]), result[3], mapping=True)
+    if result := _CHOICE.fullmatch(step) or _CHOSEN.fullmatch(step):
+        guard = result["guard"]
+        return _Action(
+            result["owner"], _key("mapping", result["value"], guard), guard, mapping=True
+        )
     if fallback := _FALLBACK.fullmatch(step):
-        owner, value, guard = fallback.groups()
-        return _Action(owner, _key("fallback", value.replace(" ", "_"), guard), guard)
+        guard = fallback["single"] or fallback["many"]
+        value = fallback["value"].replace(" ", "_")
+        return _Action(fallback["owner"], _key("fallback", value, guard), guard)
     return None
 
 
 _SUBJECT = r"(?i:my|our|the|a|an) ([a-z]+)"
+_WILDCARD = r"\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)+"
+_EFFECT = r"(?: and (?:it )?(?:only )?(?:affects|matches|applies to) [a-z]+)?"
 _MAPPING = re.compile(
-    _SUBJECT + r"(?: for pattern)? (?:maps|points|mapped|resolves|resolved) to None"
-    r"(?: and (?:only )?(?:affects|matches) [a-z]+)?"
+    rf"{_SUBJECT}(?: for (?:pattern|({_WILDCARD})))? "
+    rf"(?:maps|points|mapped|resolves|resolved) to None{_EFFECT}"
 )
-_SELECTED = re.compile(
-    _SUBJECT + r" (?:used|picked|selected|chose|uses|selects) (?:the|an?) ([a-z]+(?: [a-z]+)?)"
-    r" (?:despite|with) (?:(?:multiple|several|many|some|the) )?([a-z]+)"
-    r"(?: (?:being |still )?(?:available|present|listed))?"
+_ASSIGNED = re.compile(
+    rf"(?:I|We)(?:'ve| have)? ([a-z]+) {_WILDCARD} (?:with (?:a value of )?|to )None{_EFFECT}"
 )
+_PICK = (
+    rf"{_SUBJECT} (?:used|picked|selected|chose|uses|selects|went with) (?:the|an?) "
+    r"(?P<value>[a-z]+(?: [a-z]+)?)"
+)
+_ITEMS = r"(?:(?i:multiple|several|many|some|the) )?(?P<items>[A-Za-z][a-z]*)"
+_STATE = r"(?:available|present|listed)"
+_SELECTED = re.compile(rf"{_PICK} (?:despite|with) {_ITEMS}(?: (?:being |still )?{_STATE})?")
+_AVAILABLE = re.compile(rf"{_ITEMS} (?:are|were) {_STATE},? (?:but|yet) {_PICK}")
 
 
 def _observation(report: str, init: _Action, selection: _Action) -> bool:
     """Accept an observed outcome of the choice, never a third requested location."""
     if not report:
         return True
-    # A wildcard host describes the prefix, not a second qualified name.
-    if init.key == _key("prefix", "*."):
-        report = _WILDCARD.sub("pattern", report, count=1)
-    if mapping := _MAPPING.fullmatch(report):
-        return mapping[1] == selection.guard and selection.mapping
-    if picked := _SELECTED.fullmatch(report):
+    if selection.mapping:
+        wildcard = init.key == _key("prefix", "*.")
+        if mapping := _MAPPING.fullmatch(report):
+            return mapping[1] == selection.guard and (not mapping[2] or wildcard)
+        if wildcard and (assigned := _ASSIGNED.fullmatch(report)):
+            return assigned[1] == selection.guard.removesuffix("e") + "ed"
+        return False
+    if picked := _SELECTED.fullmatch(report) or _AVAILABLE.fullmatch(report):
         return (
-            picked[3] in (selection.guard, selection.guard + "s")
-            and _key("fallback", picked[2].replace(" ", "_"), selection.guard) == selection.key
+            picked["items"].lower() in (selection.guard, selection.guard + "s")
+            and _key("fallback", picked["value"].replace(" ", "_"), selection.guard)
+            == selection.key
         )
     return False
 
 
-def _eligible(catalog: FileCatalog) -> bool:
+def _questions(query: str) -> _Questions | None:
+    """Recognize the two operations even if the report contradicts one of them."""
+    pair = paired_locations(query)
+    if not pair or _OTHER_INTENT.search(pair.first + " " + pair.second):
+        return None
+    for first, second in ((pair.first, pair.second), (pair.second, pair.first)):
+        if (init := _constructor(first)) and (selection := _choice(second)):
+            return _Questions(init, selection, pair.report, first == pair.first)
+    return None
+
+
+def needs_verification(catalog: FileCatalog, query: str) -> bool:
+    """Defer a name match only where the source checker can run."""
     return (
-        len(catalog._modules) >= 2
-        and all(m.path.endswith(".py") for m in catalog._modules)
-        and sum(m.size_bytes or 0 for m in catalog._modules) <= 1024 * 1024
-    )
+        _questions(query) is not None or file_paired_columns.paths(catalog, query) is not None
+    ) and supports_class_operands(catalog)
 
 
 def request(catalog: FileCatalog, query: str) -> Request | None:
-    pair = paired_locations(query)
-    if not pair or _OTHER_OWNER.search(query) or _EXCLUSION.search(query):
+    if not (pair := _questions(query)) or _OTHER_OWNER.search(query) or _EXCLUSION.search(query):
         return None
-    for first, second in ((pair.first, pair.second), (pair.second, pair.first)):
-        if not (init := _constructor(first)) or not (selection := _choice(second)):
-            continue
-        if (
-            init.owner == selection.owner
-            or _OTHER_INTENT.search(first + " " + second)
-            or not _observation(pair.report, init, selection)
-            or not _eligible(catalog)
-        ):
-            return None
-        a, b = indexed_class(catalog, init.owner), indexed_class(catalog, selection.owner)
-        if (
-            not a
-            or not b
-            or a.path == b.path
-            or not indexed_method(a, "__init__", catalog._owners.get("__init__", ()))
-            or not any(
-                label != "__init__" and indexed_method(b, label, rows)
-                for label, rows in catalog._owners.items()
-            )
-            or not _locations(query, (a.path, b.path))
-            or not directories_agree(catalog, query, a.path, b.path)
-        ):
-            return None
-        paths = (a.path, b.path) if first == pair.first else (b.path, a.path)
-        return Request(paths, frozenset(((a.qualified, init.key), (b.qualified, selection.key))))
-    return None
+    init, selection, report, init_first = pair
+    if (
+        init.owner == selection.owner
+        or not _observation(report, init, selection)
+        or not supports_class_operands(catalog)
+    ):
+        return None
+    a, b = indexed_class(catalog, init.owner), indexed_class(catalog, selection.owner)
+    if (
+        not a
+        or not b
+        or a.path == b.path
+        or not indexed_method(a, "__init__", catalog._owners.get("__init__", ()))
+        or not any(
+            label != "__init__" and indexed_method(b, label, rows)
+            for label, rows in catalog._owners.items()
+        )
+        or not _locations(query, (a.path, b.path))
+        or not directories_agree(catalog, query, a.path, b.path)
+    ):
+        return None
+    paths = (a.path, b.path) if init_first else (b.path, a.path)
+    return Request(paths, frozenset(((a.qualified, init.key), (b.qualified, selection.key))))
 
 
 def _prefix(branch: ast.If, inputs: set[str], writes: Counter[tuple[str, str]]) -> str:
@@ -195,14 +232,18 @@ def _constant_guard(step: ast.If) -> bool:
     return not any(isinstance(n, ast.Name) for n in ast.walk(step.test))
 
 
-def _barriers(body: list[ast.stmt]) -> set[ast.stmt]:
+def _barriers(
+    body: list[ast.stmt], *, stop: Callable[[ast.stmt], bool] | None = None
+) -> set[ast.stmt]:
     """Stop at a literal guard or an exit on every arm, including nested elif."""
     exits: set[ast.stmt] = set()
     branches = []
     pending = body.copy()
     while pending:
         step = pending.pop()
-        if isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
+        if stop is not None and stop(step):
+            exits.add(step)
+        elif isinstance(step, (ast.Return, ast.Raise, ast.Break, ast.Continue)):
             exits.add(step)
         elif isinstance(step, (ast.If, ast.For)):
             if isinstance(step, ast.If):
@@ -422,12 +463,12 @@ def sites(
     hooks: Mapping[str, tuple[str, str]],
 ) -> frozenset[tuple[str, bytes]]:
     """Keep only indexed class names and digests of the operations checked in their bodies."""
-    if not sources or not _eligible(catalog):
+    if not sources or not supports_class_operands(catalog):
         return frozenset()
     found: set[tuple[str, bytes]] = set()
     for path, text in sources.items():
         if "class " not in text or not re.search(
-            r"\b(?:startswith|lower|upper|strip|casefold|next|items)\s*\(", text
+            r"\b(?:startswith|lower|upper|strip|casefold|next|items|zip)\s*\(", text
         ):
             continue
         try:
@@ -437,6 +478,13 @@ def sites(
             continue
         tree = trees[path]
         names = _bindings(tree, namespace_only=True)
+        redirected = _scope(tree).redirected if "zip" in text else frozenset()
+        paired = (
+            "zip" in text
+            and file_paired_columns.BUILTINS.isdisjoint(names)
+            and file_paired_columns.BUILTINS.isdisjoint(redirected)
+        )
+        changed = replacements(tree) if paired else set()
         for cls in tree.body:
             if (
                 not isinstance(cls, ast.ClassDef)
@@ -472,4 +520,15 @@ def sites(
                     else _selections(fn, builtin_next="next" in text and not names["next"])
                 )
                 found.update((owner.qualified, key) for key in keys)
+                if (
+                    paired
+                    and cls.name not in redirected
+                    and fn.name not in redirected
+                    and not private_member(cls.name, fn.name)
+                    and (cls.name, fn.name) not in changed
+                    and not getattr(cls, "type_params", ())
+                    and not getattr(fn, "type_params", ())
+                    and (padding := file_paired_columns.padding(fn))
+                ):
+                    found.add((owner.qualified, padding))
     return frozenset(found)

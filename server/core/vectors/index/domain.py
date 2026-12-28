@@ -144,6 +144,11 @@ class IndexSpec:
     # when it builds this index's graph again too. () for an index that follows the
     # namespace's rows alone.
     follows: tuple[str, ...] = ()
+    # The `build` rows of `ivf` builds its plane runs apart from its build units, each a
+    # slot of a namespace's own, such as a derived shadow's build under its target
+    # (`methods.SHADOW_BUILD_SLOT`): one that is under way holds a slot of the builds in
+    # flight as a unit's does (`build.pass_flights`). () for none.
+    side_builds: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         # Postgres's build state reads and writes a namespace's bare rows alone

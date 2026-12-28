@@ -203,6 +203,7 @@ async def _settled_restater(agent: Any, ns: str, *, session: str | None) -> tupl
     await _indexed(agent, U_KEY, U_VALUE, **({"session_id": session} if session else {}))
     settled = await _stored(ns, o_id, r_id, u_id)
     assert {settled[i]["status"] for i in (o_id, r_id, u_id)} == {"active"}
+    assert not settled[o_id]["conflict_with"] and not settled[r_id]["conflict_with"]
     return o_id, r_id, u_id
 
 
@@ -239,7 +240,8 @@ async def test_a_replaced_value_flags_its_restater_and_not_an_unrelated_row(
         assert (after[s_id]["status"], after[s_id]["conflict_with"]) == ("active", [])
         if other_session:
             assert (after[o_id]["status"], after[o_id]["superseded_by"]) == ("superseded", s_id)
-            assert set(restater["conflict_with"]) >= {o_id, s_id}
+            # The earlier allow settled R and O. Only the replacement needs review.
+            assert restater["conflict_with"] == [s_id]
 
         listed = await _conflicts(a)
         assert list(listed) == [r_id]

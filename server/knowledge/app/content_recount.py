@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core import ch, content_directory, content_placement, org_registry
+from server.core import ch, ch_params, content_directory, content_placement, org_registry
 from server.knowledge.domain.content_postings import (
     LAST_TERM,
     RecountStep,
@@ -249,6 +249,18 @@ def _until(deadline: float) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def _at_least_read_class(seconds: float) -> Iterator[None]:
+    """A read that grows with the namespace: `seconds` when that is longer than the read
+    class's bound, the read class's otherwise, so late in a pass it ends no sooner than it
+    would outside one; outside a pass (infinite `seconds`) the read class's."""
+    if 0 < ch.class_timeout_s("read") < seconds < math.inf:
+        with ch.statement_timeout(seconds):
+            yield
+    else:
+        yield
+
+
 async def _read(ns: _Marked, step: RecountStep, deadline: float) -> Corrections:
     """A step's corrections: its term range in one statement, and each heavy term's counts
     summed over its document-key slices, less what `term_df` holds of it."""
@@ -294,10 +306,15 @@ async def _check(item: _Step, result: Result) -> None:
     reads as no correction."""
     ns, m = item.ns, item.ns.mark
     since = item.began_ms - round(settings.knowledge_content_recount_settle_s * 1000)
-    written = await store.written_since(ns.client, m.org_id, m.ns_id, since)
+    # Each of the check's reads gets half of what the pass has left: one that overruns it
+    # fails this namespace and leaves the pass time for the others.
+    with _at_least_read_class(pass_context.time_left() / 2):
+        written = await store.written_since(ns.client, m.org_id, m.ns_id, since)
     held: set[tuple[int, int]] = set()
     if written and item.corrections:
-        held = await store.touched(ns.client, m.org_id, m.ns_id, list(item.corrections), since)
+        for keys in ch_params.chunks(list(item.corrections)):
+            with _at_least_read_class(pass_context.time_left() / 2):
+                held |= await store.touched(ns.client, m.org_id, m.ns_id, keys, since)
     rows = [
         TermCount(m.org_id, m.ns_id, term, level, *found)
         for (term, level), found in sorted(item.corrections.items())
@@ -342,13 +359,24 @@ class _Reads:
         while self.pending and self.pending[0].due <= time.monotonic():
             await _finish(self.pending.popleft(), result)
 
+    def has_room(self) -> bool:
+        """Whether what the pass has left after the settle wait covers twice the longest step
+        so far."""
+        return _room() > 2 * self.longest
+
 
 async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
     """Read the steps of the namespace's walk from where it stands while the pass has time
     for them and the checks after them; whether it read one."""
     m = ns.mark
     span = settings.knowledge_content_recount_range_postings
-    found = await store.plan(ns.client, m.org_id, m.ns_id, span)
+    if not reads.has_room():
+        reads.cut = ns
+        return False
+    # The plan reads the namespace's whole `term_df` and corpus postings: it gets what a
+    # step's reads get, never less than the read class's.
+    with _at_least_read_class(_room() / 2):
+        found = await store.plan(ns.client, m.org_id, m.ns_id, span)
     read = False
     steps = (
         step
@@ -359,12 +387,15 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
         await reads.finish_due(result)
         if ns.stopped:
             break
-        if _room() <= 2 * reads.longest:
+        if not reads.has_room():
             reads.cut = ns
             break
         pass_context.check_stop()
-        began, began_ms = time.monotonic(), await store.now_ms(ns.client)
-        corrections = await _read(ns, step, began + _room() / 2)
+        began = time.monotonic()
+        deadline = began + _room() / 2
+        with _until(deadline):
+            began_ms = await store.now_ms(ns.client)
+        corrections = await _read(ns, step, deadline)
         read = True
         reads.longest = max(reads.longest, time.monotonic() - began)
         due = time.monotonic() + settings.knowledge_content_recount_settle_s

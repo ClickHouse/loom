@@ -255,6 +255,7 @@ FIXED_ORDER = [
     "extractor_audit_due",
     "channel_pending_notice",
     "channel_proposed",
+    "observed_waiting",
     "question",
     "correction",
     "labelled_output",
@@ -1364,6 +1365,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
         "question",
         "correction",
         "labelled_output",
@@ -1482,6 +1484,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
+        ("observed_waiting", 0),
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
@@ -1673,6 +1676,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
+        ("observed_waiting", 0),
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
@@ -2153,6 +2157,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
                 "code": "",
             },
             {"kind": "channel_proposed", "cause": "role", "listing_role": "admin", "code": ""},
+            {"kind": "observed_waiting", "cause": "role", "listing_role": "admin", "code": ""},
             {"kind": "correction", "cause": "role", "listing_role": "writer", "code": ""},
             {
                 "kind": "kept_person_inactive",
@@ -2179,6 +2184,7 @@ def test_a_viewer_never_reaches_the_skill_lister(monkeypatch: pytest.MonkeyPatch
         "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
         "kept_person_inactive",
     ]
     for role, withheld in (("writer", withheld_below_admin), ("admin", [])):
@@ -2222,6 +2228,7 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "proposal",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
         "kept_person_inactive",
     ]
     # The kinds of memory rows are listed to every reader of the namespace, but the
@@ -2290,6 +2297,9 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "channel_pending_notice": ("admin", "knowledge.source.update", "admin", 1),
         # A channel a propose item offered is its admins' to list and to confirm.
         "channel_proposed": ("admin", "knowledge.source.update", "admin", 1),
+        # An observed source's waiting presenters are its admins' to list, and a
+        # cadence an admin sets admits them.
+        "observed_waiting": ("admin", "knowledge.source.update", "admin", 1),
         # A stale section is every reader's to see and a writer's to fix or confirm.
         "stale_section": ("viewer", "knowledge.update_metadata", "writer", 1),
         # A possibly stale vocabulary term is its admins' to read and to confirm, as only
@@ -2336,6 +2346,8 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert "channel_pending_notice" in worklist_app.ANY_CALLER
     assert worklist_app.LISTERS["channel_proposed"] is knowledge_worklist.channels_proposed
     assert "channel_proposed" in worklist_app.ANY_CALLER
+    assert worklist_app.LISTERS["observed_waiting"] is knowledge_worklist.observed_waiting
+    assert "observed_waiting" in worklist_app.ANY_CALLER
     # Nor the entity suggestions' read.
     assert (
         worklist_app.LISTERS["entity_suggestion"]
@@ -2871,6 +2883,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "answer_report": 1,
         "channel_pending_notice": 1,
         "channel_proposed": 1,
+        "observed_waiting": 0,
         "curator_draft": 1,
         "definition_dispute": 1,
         "discussion_decision": 1,
@@ -3207,6 +3220,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("extractor_audit_due", 0),
         ("channel_pending_notice", 0),
         ("channel_proposed", 0),
+        ("observed_waiting", 0),
         ("question", 0),
         ("correction", 0),
         ("labelled_output", 0),
@@ -3386,6 +3400,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "extractor_audit_due",
         "channel_pending_notice",
         "channel_proposed",
+        "observed_waiting",
         "question",
         "correction",
         "labelled_output",

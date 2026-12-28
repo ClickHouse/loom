@@ -15,6 +15,7 @@ import pytest
 from server.code.app.index.gitrepo import DiffEntry
 from server.code.app.index.reconcile import HealResult, find_stale_paths, heal
 from server.code.store.index.repair_evidence import RetiredRow, capture_written_rows
+from tests.unit.claims_fake import held_leases
 from tests.unit.code_fixtures import repo_config
 
 
@@ -321,6 +322,7 @@ def test_a_cli_heal_moves_the_state_generation(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(code_maintenance, "_repo_cfg", _heal_cfg)
     monkeypatch.setattr(code_maintenance, "connect_declared", nothing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
+    held_leases(monkeypatch)  # the heal holds the entry's refresh lease
     monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(gitrepo, "head_sha", head_sha)
     monkeypatch.setattr(gitrepo, "show_file", show_file)
@@ -1567,6 +1569,7 @@ def test_the_cli_heal_re_resolves_the_dependents_of_what_it_healed(
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
     monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
     monkeypatch.setattr(ch_mod, "get_client", lambda: object())
+    held_leases(monkeypatch)
     repo = _Repo([])
     events: list[str] = []
     write = repo.set_state
@@ -1631,6 +1634,7 @@ def test_a_cli_heal_runs_an_earlier_record_at_its_revision_and_its_own_at_the_he
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
     monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
     monkeypatch.setattr(ch_mod, "get_client", lambda: object())
+    held_leases(monkeypatch)
     repo = _Repo([])
     asyncio.run(dependents.owe(repo, "o", "n", {"src/z.py": []}, sha=older))
     monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
@@ -1692,6 +1696,7 @@ def test_a_cli_heal_whose_step_queues_failed_paths_heals_its_next_batch(
     monkeypatch.setattr(code_maintenance, "_repo_cfg", lambda _a: cfg)
     monkeypatch.setattr(code_maintenance, "connect_declared", AsyncMock())
     monkeypatch.setattr(ch_mod, "get_client", lambda: object())
+    held_leases(monkeypatch)
     repo = _Repo([])
     monkeypatch.setattr(code_index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=head))

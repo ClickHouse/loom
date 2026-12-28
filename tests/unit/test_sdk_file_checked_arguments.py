@@ -41,6 +41,11 @@ _BATCH = (
     "Which predicate checks whether an input is a sequence, and where does the reader "
     "use the result to record a bulk type error?"
 )
+_BEFORE_READ = (
+    "The reader accepts a list but rejects an iterator of parcels without reading even one. "
+    "How does the code tell whether a value counts as a sequence, and where does the reader "
+    "rely on that check to flag a bulk type error?"
+)
 _SETTINGS = {
     _HELPER: """\
 def require_callable(value):
@@ -72,12 +77,23 @@ _NAMED = (
     "Where is the attribute checked for callability, and where does the column "
     "store the validated method for encoding?"
 )
+_SWAPPED = (
+    "Our computed output column fails at setup after we swapped a named record callback "
+    "for a constant. Where does the code verify that the attribute is callable, "
+    "and where does the column keep the verified callback for encoding later?"
+)
 
 
 @pytest.mark.parametrize(
     ("files", "query"),
     [
         (_INPUT, _BATCH),
+        (_INPUT, _BEFORE_READ),
+        (
+            _INPUT,
+            "How is it determined whether an object qualifies as a sequence, "
+            "and how does the reader apply that result to record a batch type error?",
+        ),
         (
             _INPUT,
             "A batch reader rejects a generator before processing the first item, though a tuple works. "
@@ -90,6 +106,13 @@ _NAMED = (
             "that result to report a batch type error?",
         ),
         (_SETTINGS, _NAMED),
+        (_SETTINGS, _SWAPPED),
+        (
+            _SETTINGS,
+            "The input column failed during binding after I replaced the record method with a number. "
+            "How does the helper check whether a property is callable, and how does the column "
+            "save that verified method for decoding?",
+        ),
         (
             _SETTINGS,
             "Changing a record callback to a number broke the output column during setup. "
@@ -195,11 +218,25 @@ def test_imports_and_call_links_must_identify_one_real_pair(
         (_INPUT, _BATCH, "a list works", "a generator works"),
         (_INPUT, _BATCH, "record", "ignore"),
         (_INPUT, _BATCH, "type error", "length error"),
+        (_INPUT, _BEFORE_READ, "accepts a list", "accepts a generator"),
+        (_INPUT, _BEFORE_READ, "rejects an iterator", "rejects a tuple"),
+        (_INPUT, _BEFORE_READ, "without reading", "after reading"),
+        (_INPUT, _BEFORE_READ, "without reading even one", "without checking the iterator"),
+        (_INPUT, _BEFORE_READ, "reader rely", "writer rely"),
+        (_INPUT, _BEFORE_READ, "that check", "a different check"),
+        (_INPUT, _BEFORE_READ, "flag", "suppress"),
         (_SETTINGS, _NAMED, "column store", "widget store"),
         (_SETTINGS, _NAMED, "record method", "document method"),
         (_SETTINGS, _NAMED, "encoding", "rendering"),
         (_SETTINGS, _NAMED, "store", "delete"),
         (_SETTINGS, _NAMED, "callability", "equality"),
+        (_SETTINGS, _SWAPPED, "record callback", "invoice callback"),
+        (_SETTINGS, _SWAPPED, "output column", "input column"),
+        (_SETTINGS, _SWAPPED, "output column", "output widget"),
+        (_SETTINGS, _SWAPPED, "after we swapped", "before we swapped"),
+        (_SETTINGS, _SWAPPED, "for a constant", "for a function"),
+        (_SETTINGS, _SWAPPED, "is callable", "is not callable"),
+        (_SETTINGS, _SWAPPED, "verified callback", "unchecked callback"),
     ],
 )
 def test_conflicting_reports_and_operations_cannot_borrow_another_call(
@@ -209,12 +246,22 @@ def test_conflicting_reports_and_operations_cannot_borrow_another_call(
     _check(files, query.replace(old, new), (), links=_LINK)
 
 
-@pytest.mark.parametrize(("files", "query"), [(_INPUT, _BATCH), (_SETTINGS, _NAMED)])
+@pytest.mark.parametrize(
+    ("files", "query"),
+    [(_INPUT, _BATCH), (_INPUT, _BEFORE_READ), (_SETTINGS, _NAMED), (_SETTINGS, _SWAPPED)],
+)
 def test_an_extra_request_or_checkout_constraint_blocks_the_pair(
     files: dict[str, str], query: str
 ) -> None:
-    for suffix in (" in tests", " under billing", " on another branch", " and show all callers"):
+    for suffix in (
+        " in tests",
+        " under billing",
+        " on another branch",
+        " and show all callers",
+        " without helpers",
+    ):
         _check(files, query.replace(". ", suffix + ". "), (), links=_LINK)
+        _check(files, query.replace("?", suffix + "?"), (), links=_LINK)
 
 
 def test_a_module_qualified_predicate_can_guard_an_indexed_batch() -> None:
@@ -232,6 +279,9 @@ def test_a_module_qualified_predicate_can_guard_an_indexed_batch() -> None:
     }
     question = _BATCH.replace("bulk reader", "batch import").replace("reader", "loader")
     _check(files, question, _PAIR, links=_LINK)
+    report = "A bulk import accepts a tuple, yet fails on a generator of rows without processing a single row."
+    check = _BEFORE_READ.partition(". ")[2].replace("reader", "loader")
+    _check(files, f"{report} {check}", _PAIR, links=_LINK)
     for extra in ("enumerate = fake", "rules.is_batch = foreign", "from elsewhere import *"):
         _check({**files, _CLIENT: files[_CLIENT] + extra + "\n"}, question, (), links=_LINK)
 
@@ -249,6 +299,12 @@ def test_a_direct_import_can_check_a_name_before_binding_it() -> None:
     )
     question = _NAMED.replace("encoding", "serialization")
     _check({**_SETTINGS, _CLIENT: caller}, question, _PAIR, links=_LINK)
+    _check(
+        {**_SETTINGS, _CLIENT: caller},
+        _SWAPPED.replace("encoding", "serialization"),
+        _PAIR,
+        links=_LINK,
+    )
     for old, new in [
         ("getattr(parent,", "getattr(label,"),
         ("self._serialize_method(item)", "self.decoder(item)"),
@@ -263,11 +319,13 @@ def test_a_direct_import_can_check_a_name_before_binding_it() -> None:
     [
         (_INPUT, _BATCH, _CLIENT, "if bulk:", "failures = disabled\n        if bulk:"),
         (_INPUT, _BATCH, _CLIENT, "if bulk:", "next(parcels)\n        if bulk:"),
+        (_INPUT, _BEFORE_READ, _CLIENT, "if bulk:", "next(parcels)\n        if bulk:"),
         (_INPUT, _BATCH, _CLIENT, "self.messages", "self.records"),
         (_INPUT, _BATCH, _CLIENT, "if bulk:", "yield None\n        if bulk:"),
         (_INPUT, _BATCH, _CLIENT, "if bulk:", "bulk = False\n        if bulk:"),
         (_INPUT, _BATCH, _HELPER, "def valid", "Sequence = set\ndef valid"),
         (_SETTINGS, _NAMED, _HELPER, "raise TypeError(", "raise TypeError(callable := "),
+        (_SETTINGS, _SWAPPED, _CLIENT, "self.encoder =", "self.other ="),
         (
             _SETTINGS,
             _NAMED,
@@ -324,10 +382,11 @@ def test_both_link_endpoints_must_match_the_indexed_ranges(
         assert local and not local.shortlist(query, expected_commit=_REV)
 
 
-def test_a_different_consumer_does_not_trigger_a_local_read() -> None:
+@pytest.mark.parametrize("query", [_BATCH, _BEFORE_READ])
+def test_a_different_consumer_does_not_trigger_a_local_read(query: str) -> None:
     read = Mock(return_value=_INPUT)
     lazy = _catalog(_INPUT, links=_LINK).defer_sources(read, expected_commit=_REV)
-    assert lazy and not lazy.shortlist(_BATCH.replace("reader", "writer"), expected_commit=_REV)
+    assert lazy and not lazy.shortlist(query.replace("reader", "writer"), expected_commit=_REV)
     read.assert_not_called()
 
 

@@ -363,6 +363,10 @@ def validation_paths(
     return _locations(query, paths[::-1] if request.reverse else paths)
 
 
+def _defaults(args: ast.arguments) -> list[ast.expr]:
+    return [*args.defaults, *(d for d in args.kw_defaults if d is not None)]
+
+
 def _bindings(
     scope: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
     *,
@@ -377,14 +381,17 @@ def _bindings(
             # Default expressions run in this scope. Comprehension
             # targets and lambda parameters belong to a nested scope.
             if isinstance(n, ast.Lambda):
-                pending.extend(n.args.defaults)
-                pending.extend(d for d in n.args.kw_defaults if d is not None)
+                pending.extend(_defaults(n.args))
                 continue
             if isinstance(n, ast.comprehension):
                 pending.append(n.iter)
                 pending.extend(n.ifs)
                 continue
             if isinstance(n, ast.AnnAssign) and n.value is None:
+                # An annotation does not store a value, but Python evaluates
+                # the receiver or subscript of a non-name target.
+                if not isinstance(n.target, ast.Name):
+                    pending.append(n.target)
                 pending.append(n.annotation)
                 continue
         if isinstance(n, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -402,8 +409,7 @@ def _bindings(
                 )
                 if n.returns is not None:
                     pending.append(n.returns)
-                pending.extend(n.args.defaults)
-                pending.extend(d for d in n.args.kw_defaults if d is not None)
+                pending.extend(_defaults(n.args))
             continue
         # The context of a name or attribute has no children. Only the
         # receiver expression of an attribute can contain further writes.

@@ -90,7 +90,7 @@ async def get(
     caller's own checks, the copy is noted as a served item (`request_work.note_served_item`)
     and its mirror as a namespace the reply serves from (`request_work.note_served`), since
     the answer names only the original; with `serves` False, for a caller that only checks
-    the copy (a write's label, a report's target), neither is."""
+    the copy (a report's target), neither is."""
     # served: hidden_text.served
     pairs = sorted(
         (mirror, source_uri + "#" + source)

@@ -894,6 +894,36 @@
       }
     },
     {
+      "name": "permission_path_missing",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: permission_path_missing",
+          "reason": "permission_path_missing",
+          "paths": [
+            {
+              "access": "namespace",
+              "needs_ack": true,
+              "word": ""
+            }
+          ],
+          "category": "input",
+          "retryable": false,
+          "next_step": "Send `collection_wide_ack` with the dry run's `ack_hash`, or another `access` the dry run's `paths` offer."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "permission_path_missing",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
       "name": "run_label_unavailable",
       "kind": "http",
       "status": 503,

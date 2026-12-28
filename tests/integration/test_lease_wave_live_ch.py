@@ -1,4 +1,5 @@
-"""A wave of leases on the Keeper lock table (server/core/leases.py `take_free`).
+"""A wave of leases on the Keeper lock table (server/core/leases.py `take_free`), and a
+one-key write fence refused by a live key (server/core/lease_writes.py).
 
 The batched path relies on two server behaviours: a strict multi-row insert into the
 KeeperMap table lands every key or none, and a holder-scoped delete removes only that
@@ -12,8 +13,9 @@ import uuid
 
 import pytest
 
-from server.core import leases
+from server.core import lease_writes, leases
 from server.core.ch import CHClient
+from server.transport._common import _busy_lease
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -140,4 +142,28 @@ async def test_a_wave_member_left_to_expire_is_not_deleted() -> None:
         assert set(await _holders(c, names)) == {names[0]}
         await c.execute(leases.LOCK_RELEASE_WAVE, params={"names": names, "me": wave[0].holder})
     finally:  # a key a failed run left behind expires by its TTL
+        await c.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_one_key_fence_over_a_live_key_names_its_lease_and_holder() -> None:
+    c = CHClient()
+    await c.connect()
+    [name] = _names(1)
+    other = await leases.take(name, ttl_s=60, ch=c, holder="other:1:0a1b2c3d")
+    assert other is not None
+    try:
+        with pytest.raises(lease_writes.FenceUnavailableError) as busy:
+            async with lease_writes.fenced(name, ch=c):
+                pytest.fail("a busy key was admitted")
+        with pytest.raises(lease_writes.FenceUnavailableError) as waited:
+            async with lease_writes.fenced_many([name], ch=c, wait_s=0.5):
+                pytest.fail("a busy key was admitted")
+        assert (busy.value.kind, waited.value.kind) == ("busy", "admission_deadline")
+        for refused in (busy.value, waited.value):
+            lease = _busy_lease(refused)
+            assert lease is not None and (lease.name, lease.holder) == (name, other.holder)
+        assert await _holders(c, [name]) == {name: "other:1:0a1b2c3d"}
+    finally:
+        await other.release()
         await c.disconnect()
