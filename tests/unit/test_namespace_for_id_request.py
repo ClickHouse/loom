@@ -7,7 +7,7 @@ as of a past time, whose history reads serve no requested version, does not."""
 from __future__ import annotations
 
 import ast
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,6 +17,7 @@ import pytest
 import server.memory.store as memory_repo
 from server.auth import authz, fail_closed, namespace_labels
 from server.core import request_work
+from server.core.errors import BackendUnavailableError
 from server.core.label_scope import RequestedRow
 from server.memory.app import id_namespace
 from server.operations.base import Role
@@ -32,16 +33,15 @@ SHA = "a" * 64
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A row held only in `t`'s shadow, which no grant of the caller reaches, and the rows
     the open requests naming the caller let in (`requested`, by shadow). The holders are
-    named as `namespaces_of_id` names them: a shadow's head by its target."""
-    state: dict[str, Any] = {"requested": {}, "stored": ["t"], "reached": None}
+    named as `namespaces_of_id` names them: a shadow's head by its target; `gone`: the
+    org's soft-deleted namespaces."""
+    state: dict[str, Any] = {"requested": {}, "stored": ["t"], "reached": None, "gone": ()}
 
     async def namespaces_of_id(org: str, memory_id: str, **_: Any) -> list[str]:
         return list(state["stored"])
 
-    async def one_reached_holder(
-        org: str, holders: Sequence[str], role: Role = Role.VIEWER
-    ) -> str | None:
-        return state["reached"]
+    async def soft_deleted(org: str) -> frozenset[str]:
+        return frozenset(state["gone"])
 
     async def requested_rows(org: str) -> Mapping[str, tuple[RequestedRow, ...]]:
         return state["requested"]
@@ -50,7 +50,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return state["reached"] == namespace
 
     monkeypatch.setattr(memory_repo, "namespaces_of_id", namespaces_of_id)
-    monkeypatch.setattr(id_namespace, "one_reached_holder", one_reached_holder)
+    monkeypatch.setattr(id_namespace, "soft_deleted", soft_deleted)
     monkeypatch.setattr(namespace_labels, "requested_rows", requested_rows)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(request_work, "note_row_namespace", lambda org, namespace: None)
@@ -87,6 +87,49 @@ async def test_a_row_no_request_names_is_not_found(world: dict[str, Any]) -> Non
         )
         is None
     )
+
+
+async def test_a_soft_deleted_holder_is_never_found_through_a_request(
+    world: dict[str, Any],
+) -> None:
+    """Fails when a namespace `namespace.delete` soft-deleted, which holds no memory id, is
+    answered through a request left open on its shadow, or counts beside the live holder
+    whose shadow holds the row under one: `u` is a restored copy of `t`, deleted since."""
+    world["stored"], world["gone"] = ["t", "u"], {"u"}
+    world["requested"] = {"u~derived": (RequestedRow(ROW, 7, SHA, "u"),)}
+    assert (
+        await id_namespace.namespace_for_id(
+            "acme", ROW, Role.VIEWER, strong=False, via_request=True
+        )
+        is None
+    )
+    world["requested"][SHADOW] = (RequestedRow(ROW, 7, SHA, "t"),)
+    found = await id_namespace.namespace_for_id(
+        "acme", ROW, Role.VIEWER, strong=False, via_request=True
+    )
+    assert found == "t"
+
+
+async def test_a_requested_row_whose_directory_read_fails_is_the_server_s(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a holder the directory could not check is answered through a request:
+    it could be a soft-deleted copy. The read answers as for a missing id, marked as the
+    server's failure."""
+    world["requested"] = {SHADOW: (RequestedRow(ROW, 7, SHA, "t"),)}
+
+    async def unread(org: str) -> frozenset[str]:
+        raise BackendUnavailableError("the directory could not be read")
+
+    monkeypatch.setattr(id_namespace, "soft_deleted", unread)
+    request_work.begin()
+    assert (
+        await id_namespace.namespace_for_id(
+            "acme", ROW, Role.VIEWER, strong=False, via_request=True
+        )
+        is None
+    )
+    assert fail_closed.answered_unverified()
 
 
 async def test_a_holder_reached_by_a_grant_is_answered_as_before(world: dict[str, Any]) -> None:

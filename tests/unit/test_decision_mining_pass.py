@@ -1095,6 +1095,30 @@ def test_a_candidates_label_wait_counts_a_try_only_past_its_passes(world: _World
     assert world.uris_mined().count("u1") == failures.GIVE_UP_PASSES + 1
 
 
+def test_a_candidate_onto_a_decision_being_stated_again_waits_with_no_try_until_placed(
+    world: _World,
+) -> None:
+    """Fails when a run that left a candidate because the decision it would be placed onto
+    is being stated again after a privacy removal counts a try: the re-derivation may last
+    until its removal's deadline, past `failures.GIVE_UP_PASSES` minings, and the document
+    would be given up with every decision it holds at its revision."""
+    _known(world)
+    world.write("u1")
+    world.answer = lambda uri: ExtractReport(uri, False, windows=1, rederive_wait=True)
+    for _ in range(failures.GIVE_UP_PASSES + 2):
+        result = world.run()
+        row = world.table.of("u1")
+        assert (result.failed, result.given_up) == (0, 0)
+        assert (row.state, row.reason, row.tries) == ("waiting", "rederiving", 0)
+        # Chosen again once the wait is over.
+        world.table.rows[(ORG, DECKS, NS, "u1")] = dataclasses.replace(row, ripe_at=NOW)
+    # The re-derivation ended: a run places the candidate, and the document is mined.
+    world.answer = None
+    world.run()
+    assert world.table.of("u1").state == "mined"
+    assert world.uris_mined().count("u1") == failures.GIVE_UP_PASSES + 3
+
+
 @pytest.mark.parametrize("before", ["not_searchable", "pending_notice", "label:rollout_incomplete"])
 def test_a_candidates_label_wait_counts_no_wait_for_another_reason_before_it(
     world: _World, before: str

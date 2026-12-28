@@ -39,23 +39,24 @@ async def namespace_for_id(
 
     `via_request`, with viewer: a caller that reaches no holder still gets the target of a
     shadow where an open publication request naming it lets it read this row
-    (`namespace_labels.requested_rows`). Only a caller whose next read renders the label
+    (`namespace_labels.requested_rows`), never a soft-deleted target: `namespace.delete`
+    leaves the requests on its shadow open. Only a caller whose next read renders the label
     scope passes it, since that scope serves the requested version alone, and it then
     drops a row no grant of its reaches unless it is that version (`requested_only`)."""
     import server.memory.store as memory_repo
 
     stored = await memory_repo.namespaces_of_id(org, memory_id, strong=strong, own_actor=own_actor)
-    holders = sorted({naming.target_of(n) for n in stored})
-    reached = await one_reached_holder(org, holders, role)
+    holders = await without_soft_deleted(org, sorted({naming.target_of(n) for n in stored}))
+    reached = await _one_reached(org, holders, role)
     if reached is not None or not via_request or role is not Role.VIEWER:
         return reached
     return await _requested_holder(org, memory_id, holders)
 
 
 async def _requested_holder(org: str, memory_id: str, holders: Sequence[str]) -> str | None:
-    """The one of `holders`, the targets holding `memory_id` (a shadow's head counted as its
-    target's), whose shadow holds it under an open request naming the caller that lets it
-    read it (`requested_rows`, by shadow); None for none or several."""
+    """The one of `holders`, the live targets holding `memory_id` (a shadow's head counted
+    as its target's), whose shadow holds it under an open request naming the caller that
+    lets it read it (`requested_rows`, by shadow); None for none or several."""
     from server.auth import namespace_labels
     from server.core import request_work
 

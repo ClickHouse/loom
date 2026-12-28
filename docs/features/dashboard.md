@@ -3196,7 +3196,16 @@ Possibly stale terms is a team vocabulary term whose code changed since it was a
 last confirmed: it shows the term's name and its worst ref state ("Renamed", "Changed" or
 "Missing"), and opens Settings → Structure under **Possibly stale** with the focus on the
 term's row and its **What changed** open ([team vocabulary in the
-dashboard](team-vocabulary.md#in-the-dashboard)). Where the answer
+dashboard](team-vocabulary.md#in-the-dashboard)). A row under Memories whose items left is a
+memory that reads for nobody, as an item of its label left Loom: it shows who it is kept
+for ("kept in your own scope", a writer that names no person, or a person who left; nothing
+for a labelled one), its id, its state ("Kept" or "Labelled") and "reads for nobody", and
+opens nothing, since no drawer can show it. A row
+under Memories kept for people who left is a memory kept for a person who left: it shows
+the person, its id and "Person left", the person's first row also how many memories are
+kept for them, and opens nothing either. The card deletes neither: `loom worklist` prints
+the command that deletes each memory
+([labels](../architecture/labels.md#when-items-leave)). Where the answer
 lists the Corrections kind for the caller, the
 card also reads the newest correction and shows one line under the sections, whether or
 not anything waits: "Last correction:" with where it stands ("Interrupted", a closed

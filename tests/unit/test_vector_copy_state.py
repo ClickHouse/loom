@@ -8,9 +8,10 @@ row that was already ready; one namespace's failed write costing the others thei
 written one after another, or all at once; a count read every pass, or a failed read
 retried every pass or failing the worker's pass; a count run before the upkeep of the
 clustered copies, begun once the pass's budget is spent, or not begun while it is
-unspent; a read cut at its limit not noted as a failure, or its copy rows read past that
-limit; a count with a failed write, or one the pass's deadline cut, that waits a day for
-the rest or runs again at the next pass; a namespace with no `ready` row of the model
+unspent; a count that spent budgets keep from beginning for over a day with no outcome
+that says so; a read cut at its limit not noted as a failure, or its copy rows read past
+that limit; a count with a failed write, or one the pass's deadline cut, that waits a day
+for the rest or runs again at the next pass; a namespace with no `ready` row of the model
 written behind one whose total changed.
 """
 
@@ -221,6 +222,31 @@ async def test_the_count_begins_only_while_the_pass_budget_is_unspent(
     world.clock, world.read_until = now, now[0] + copy_state.copy_repo.FILL_SECONDS - 1
     assert await copy_state.run_once(last) == {"copy.counted": 2}
     assert world.reads == 1 and world.failures == []
+
+
+async def test_a_count_spent_budgets_defer_for_over_a_day_is_reported_overdue(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when passes whose budget is spent keep a due count from beginning for longer
+    than COUNT_SECONDS and none says so: each such pass after that reports
+    `copy.overdue`, until a pass begins the count, after which the wait counts anew."""
+    now = [1_000.0]
+    monkeypatch.setattr(copy_state.time, "monotonic", lambda: now[0])
+
+    def spent() -> build.AfterPass:
+        return _after([], started=now[0] - build.PASS_BUDGET_SECONDS - 1)
+
+    assert await copy_state.run_once(spent()) == {}
+    now[0] += copy_state.COUNT_SECONDS
+    assert await copy_state.run_once(spent()) == {}
+    now[0] += 1
+    assert await copy_state.run_once(spent()) == {"copy.overdue": 1}
+    assert world.reads == 0
+    assert await copy_state.run_once(_after([])) == {"copy.counted": 2}
+    now[0] += copy_state.COUNT_SECONDS
+    assert await copy_state.run_once(spent()) == {}
+    now[0] += copy_state.COUNT_SECONDS
+    assert await copy_state.run_once(spent()) == {}
 
 
 @pytest.mark.parametrize(

@@ -8677,10 +8677,13 @@ def _placed_change(
     kind: str,
     record_id: str = "",
     retry: str = "",
+    *,
+    rederiving: bool = False,
 ) -> list[tuple[str, str]]:
     """`place_change` answering `kind` (deferred for a mining of the same revision when
-    `retry` says why); one that lands rewrites this document's edge to name `record_id`,
-    stance `changes`. The (key, outcome) of each call."""
+    `retry` says why, or while the decision is stated again when `rederiving`); one that
+    lands rewrites this document's edge to name `record_id`, stance `changes`. The (key,
+    outcome) of each call."""
     calls: list[tuple[str, str]] = []
 
     async def place_change(ctx, target, inp, quotes, people, **kw):
@@ -8693,7 +8696,7 @@ def _placed_change(
                 else e
                 for e in world.edges
             ]
-        return placing.Placed(kind, target.memory_key, retry)  # type: ignore[arg-type]
+        return placing.Placed(kind, target.memory_key, retry, rederiving=rederiving)  # type: ignore[arg-type]
 
     monkeypatch.setattr(placing, "place_change", place_change)
     return calls
@@ -9007,6 +9010,41 @@ async def test_a_placement_deferred_for_the_same_revision_counts_as_a_try(
         True,
         False,
     )
+    assert world.deletes == [] and cli.exit_code(report) == 2
+
+
+@pytest.mark.parametrize("path", ["candidate", "source"])
+@pytest.mark.asyncio
+async def test_a_placement_onto_a_decision_being_stated_again_is_the_runs_wait(
+    monkeypatch, path: str
+) -> None:
+    """Fails when a candidate left because the decision it would be placed onto is being
+    stated again after a privacy removal is reported as a refusal: the mining worker would
+    count a failed try and give the document up after a few passes, while the
+    re-derivation may last until its removal's deadline. It waits, and a later mining
+    places it."""
+    from server.knowledge.app.decision_mining import counts_as_try
+
+    if path == "source":
+        world, key, _retired = _restated_author(
+            monkeypatch, [("v1", "superseded", 1), ("v2", "active", 2)]
+        )
+        _placed_change(monkeypatch, world, "deferred", rederiving=True)
+    else:
+        world = _World(monkeypatch, [_candidate()])
+        world.lineage_ready = True
+        key = "decision:x"
+
+        async def deferred(ctx, inp, quotes, people, hits, reads, **kw):
+            return placing.Placed("deferred", key, rederiving=True)
+
+        monkeypatch.setattr(placing, "place_candidate", deferred)
+    report = await _run()
+    (rec,) = report.records
+    assert (rec.action, rec.memory_key, rec.rederiving) == ("deferred", key, True)
+    assert "stating it again after a privacy removal" in rec.note
+    assert (report.rederive_wait, report.dropped, report.refused) == (True, [], [])
+    assert not counts_as_try(report)
     assert world.deletes == [] and cli.exit_code(report) == 2
 
 

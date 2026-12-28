@@ -27,6 +27,7 @@ import { fmtInt, listTimeTitle, utcDay } from "../../lib/format";
 import { progressText } from "../../lib/sourceColumns";
 import { derivationLine, unprocessedReasons } from "../../lib/sourceDerivation";
 import { boardLine, withheldLine, type KnowledgeSourceBoard } from "../../lib/sourceBoards";
+import { COVERED_LABEL, coveredWords, overlapLine } from "../../lib/sourceCovering";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import {
@@ -254,6 +255,24 @@ export function BlocksLeftOut({ detail }: { detail: KnowledgeSourceDetail }) {
   );
 }
 
+/** The embedded parts a mirrored source's last turn left out of the copies it wrote, each
+ *  standing as a placeholder line in its copy. Nothing when it left none out, or for an
+ *  answer without the count. */
+export function PartsLeftOut({ detail }: { detail: KnowledgeSourceDetail }) {
+  const n = detail.sync.parts_left_out ?? 0;
+  if (n <= 0) return null;
+  const when = listTimeTitle(detail.sync.last_synced_at);
+  return (
+    <section className="space-y-2">
+      <SectionHeading label={when ? `Parts left out, last pass (${when})` : "Parts left out, last pass"} level={4} />
+      <p className="text-sm">
+        {fmtInt(n)} {n === 1 ? "part" : "parts"} with their own access, such as comments not every reader of their file
+        may read, shown as a placeholder line.
+      </p>
+    </section>
+  );
+}
+
 /** What the source's last complete full listing did not read, from the inspect answer the
  *  dialog read: counts by reason in words with each id after them, then the keep-out lines
  *  and the sampled items; for a source whose every item is private, below platform admin,
@@ -315,8 +334,9 @@ function NotReadSection({ detail }: { detail: KnowledgeSourceDetail }) {
  * did not read, **Check a link**, which says where Loom stands on pasted links across the
  * place's sources, the controls over what it reads (a Slack source's channels, and those
  * its follow item found that wait for their notice), what its last turn did to its items'
- * links and the blocks it left out of a page store's copies. Another reader is told how
- * many channels wait, never which.
+ * links, the blocks it left out of a page store's copies and the embedded parts a
+ * mirrored source's copies left out. Another reader is told how many channels wait, never
+ * which.
  */
 export function Coverage({
   org,
@@ -359,8 +379,10 @@ export function Coverage({
             <ListTime time={detail.sync.last_full_at} />
           </MetaRow>
         )}
+        {!!detail.covered && <MetaRow label={COVERED_LABEL}>{coveredWords(detail.covered)}</MetaRow>}
       </MetaList>
       <Derivation detail={detail} />
+      {!hidden && <Overlaps detail={detail} />}
       {notRead && <NotReadSection detail={detail} />}
       {admin && (
         <div>
@@ -376,6 +398,7 @@ export function Coverage({
       )}
       {admin && <LinksLastPass detail={detail} />}
       {admin && <BlocksLeftOut detail={detail} />}
+      {admin && <PartsLeftOut detail={detail} />}
       {controls ? (
         <>
           <WaitingChannels
@@ -398,6 +421,30 @@ export function Coverage({
       {!hidden && !!detail.sync.repositories?.length && <Repositories repositories={detail.sync.repositories} />}
       {!hidden && !!detail.boards?.length && <Boards boards={detail.boards} />}
     </div>
+  );
+}
+
+/** The items the source and each other registration of its upstream both hold, the most
+ *  first, as its last pass counted them, and why an administrator keeps it beside them.
+ *  Nothing before a pass counted any and for a server that does not count them. */
+export function Overlaps({ detail }: { detail: KnowledgeSourceDetail }) {
+  const overlaps = detail.overlaps ?? [];
+  const reason = detail.duplicate_reason ?? "";
+  if (!overlaps.length && !reason) return null;
+  return (
+    <section className="space-y-2">
+      <SectionHeading label="Also registered" level={4} count={overlaps.length || undefined} />
+      {overlaps.length > 0 && (
+        <ul aria-label="Items in common with other registrations" className="space-y-0.5 text-sm">
+          {overlaps.map((o, i) => (
+            <li key={`${i}:${o.namespace}/${o.name}`} className="break-words">
+              {overlapLine(o)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {reason && <p className="text-sm break-words">Kept for: {reason}</p>}
+    </section>
   );
 }
 

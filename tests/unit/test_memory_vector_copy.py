@@ -320,10 +320,8 @@ def test_a_scanned_ivf_scope_names_building_unless_its_ivf_is_the_class_default(
 def test_a_scope_that_follows_an_ivf_class_default_is_scanned_over_a_ready_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Fails when the class default's `ivf` is served by the clusters of a `ready` `ivf`
-    # build row and its generation, which the branch that serves a set `ivf` reads: with
-    # no scope's row asking for the copy, no write copies into it and its sweep deletes
-    # it, so the default is resolved ahead of that branch.
+    # Fails when a `ready` `ivf` build row and its generation serve the class default's
+    # `ivf`: with no scope's row asking for the copy, no write fills it and its sweep deletes it.
     monkeypatch.setattr(settings, "vector_method_default_memory", "ivf")
     generation = {"slot": "generation", "value": "3:a1", "detail": "{}"}
     state = methods.method_from(_state(_built(), generation), NS, "memory", "shared")

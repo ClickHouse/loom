@@ -45,7 +45,6 @@ import {
   type OntologyList,
   type OntologyPlan,
   type OntologyStatus,
-  type Reach,
   type ProfileSchema,
   type RecordConflict,
   type RecordSchema,
@@ -86,7 +85,7 @@ import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { namesakeRepos } from "./structure/CodeRefChip";
 import { copyFields, undoOf } from "./structure/InheritedActions";
 import { memoryFactsConfirmed } from "./structure/MemoryFactsConfirm";
-import { confirmPlanReach, reachConfirmed } from "./structure/ReachConfirm";
+import { confirmPlanReach, type DryRun, reachConfirmed } from "./structure/ReachConfirm";
 import { movedWords } from "./structure/MovedNotice";
 import { OrgChangeDialog, keepCopy } from "./structure/OrgChangeDialog";
 import { OrgNotice } from "./structure/OrgNotice";
@@ -1389,17 +1388,21 @@ function Vocabulary({
 
   // A shadowed decision relation's copy of relation fields, dropped from the row's menu once
   // confirmed, over the row as the list read it: the row follows the seed again and keeps its
-  // description and memory-facts use. At the org scope the follow's reach is its confirm.
+  // description and memory-facts use. At the org scope the follow's reach is its confirm,
+  // after what the drop keeps, as in a namespace.
   const dropCopy = useCallback(
     async (e: OntologyEntry) => {
       const key = termKey(e);
       const name = e.name;
       if (busy.current.has(key)) return;
+      const kept = orgScope
+        ? docsText("ui.structure.relation_drop_copy_body_org", { org: identity.org })
+        : docsText("ui.structure.relation_drop_copy_body");
       const asked =
         orgScope ||
         (await confirmAction({
           title: docsText("ui.structure.relation_drop_copy_title", { name }),
-          message: docsText("ui.structure.relation_drop_copy_body", { name }),
+          message: kept,
           confirmLabel: docsText("ui.structure.inherited.follow"),
           danger: true,
         }));
@@ -1409,7 +1412,8 @@ function Vocabulary({
       setBusyKeys(new Set(busy.current));
       try {
         const preview = () => setInherited(identity, e, "follow", { dryRun: true });
-        if (!(await reachConfirmed(identity, name, "follow", preview, checkingOf(key)))) return;
+        if (!(await reachConfirmed(identity, name, "follow", preview, checkingOf(key), { lead: kept, danger: true })))
+          return;
         await setInherited(identity, e, "follow");
         toast(docsText("ui.structure.relation_dropped_copy", { name }), "ok");
         refresh();
@@ -1602,7 +1606,7 @@ function Vocabulary({
         const back = undoOf(action, answer.previous, orgScope);
         if (!back) return null;
         // A follow's copy is registered again; any other state is the action `back`.
-        const send = (dryRun: boolean): Promise<{ entry?: OntologyEntry | null; reach?: Reach | null }> =>
+        const send = (dryRun: boolean): Promise<DryRun & { entry?: OntologyEntry | null }> =>
           back === "copy"
             ? registerOntologyTerm(identity, answer.entry, copyFields(answer.previous), { dryRun })
             : setInherited(identity, answer.entry, back, { dryRun });

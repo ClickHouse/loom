@@ -72,6 +72,7 @@ memory_set_from_messages = Operation(
     idempotent=False,  # each call re-runs the LLM and emits new versions
     required_role=Role.WRITER,
     audit=False,
+    per_item_only=True,
     criticality="background",
 )
 

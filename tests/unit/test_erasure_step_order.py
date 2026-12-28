@@ -470,14 +470,15 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     _release_erased(1),
     _DISCUSSION_TURNS_NS,
     *_ITEM_LINKS_NS,
-    # The namespaces' label sets, removal entries, publication requests and mirrors' label
-    # items, then the named ones' label settings.
+    # The namespaces' label sets, removal entries, publication requests, record of sets
+    # whose items left and mirrors' label items, then the named ones' label settings.
     (
         "label_state.delete",
         (
             (D, "loom.label_removals"),
             (D, "loom.label_sets"),
             (D, "loom.publication_requests"),
+            (D, "loom.label_items_gone"),
             (D, "loom.label_item_sets"),
             (D, "loom.namespace_label_settings"),
         ),

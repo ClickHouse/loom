@@ -69,6 +69,7 @@ from server.memory.app.decision_cascade_acts import (
     act_deletes,
     act_versions,
     by_version,
+    note_gone_whole,
     retire_for_privacy,
     verdict_of,
 )
@@ -135,6 +136,7 @@ PUBLIC: Final = frozenset(
         "owners_capped_orgs",
         "owners_unread_orgs",
         "makers_emptied",
+        "versions_rederiving",
     }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
@@ -900,12 +902,14 @@ async def _relink(batch: Batch, memory_keys: Sequence[str]) -> None:
 async def _delete_batch(
     batch: Batch, deletes: Sequence[tuple[Candidate, Verdict]], now: datetime, res: SweepResult
 ) -> None:
-    """The deletes of `_decide_batch`: out of every read at once, then purged."""
+    """The deletes of `_decide_batch`: out of every read at once, the versions their
+    remaining sources could have stated again noted purged, then purged."""
     done = await retire_for_privacy(batch, [(r.memory_key, v) for r, v in deletes])
     res.leave([r for r, _v in deletes if r.memory_key not in done])
     ready = [(r, v) for r, v in deletes if r.memory_key in done]
     if not ready:
         return
+    await note_gone_whole(batch, [(r.memory_key, v) for r, v in ready])
     if await decision_purge.mutations_behind():
         batch.counts["purge_deferred"] += len(ready)  # R2p next pass
         res.wait_purge([r for r, _v in ready], batch.heads)
