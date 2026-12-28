@@ -26155,6 +26155,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_session_reach.py` checks N's side; the mixed-version gate does
       not check this rule.
 
+1047. **A tombstone knows an embedding built from a long turn's start and end, and no
+      build writes one yet** (the `content_excerpt` of `loom.conversation_embeddings`; no
+      migration). A tombstone hands a row to another agent's copy of the turn by its text.
+      N compares that text with the copy's first 2,048 characters, its first 240, and its
+      start and end (`_HEAD_TAIL_SQL` in `server/knowledge/store/conversations.py`); N-1
+      compares it with the first two. N embeds and stores the first 2,048 characters as
+      N-1 does, so either build hands off either's rows, and a rollback to N-1 needs no
+      step. Only N+1 may embed a turn over 2,048 characters from its start and its end
+      (rule 4): N serves beside it and after a rollback from it, and N-1 would tombstone
+      such a row although another agent still holds the turn, which is then found by its
+      words and not by its meaning.
+      `tests/integration/test_conversation_tombstones_live_ch.py` checks both hand-offs;
+      the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -294,7 +294,7 @@ DIGESTS = {
     "thread_turns.opening_turns": "0a7466f16f89db21",
     "titler_candidates": "fa03f554a941d8f7",
     "tombstone_embedding_if_message_gone": "ac87768dc6c452f5",
-    "tombstone_embeddings": "1840344f1d1df98f",
+    "tombstone_embeddings": "0d20b36d791b5908",
 }
 # Builders only the Postgres authority calls, and those whose ClickHouse-only text is its
 # own: none has a digest.

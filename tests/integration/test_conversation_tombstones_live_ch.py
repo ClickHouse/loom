@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.domain.conversations import EMBEDDED_EXCERPT_CHARS
 from server.knowledge.store import conversations as repo
 from tests.integration._resources import unique_org
 
@@ -619,6 +620,80 @@ async def test_a_short_excerpt_with_no_message_to_check_passes_to_nobody(ch, sco
     await _embedding(ch, scope, "a", "1", head[:240], T0)
     await _tombstone(ch, scope, "a")
     assert await _holders(ch, scope) == [("a", False)]
+
+
+# Longer than the text a vector is built from, with characters of several bytes.
+_LONG = "déploy " * 400 + "conclusion: the certificate expired"
+
+
+def _prefix(text: str) -> str:
+    """What this build and the one before embed."""
+    return text[:EMBEDDED_EXCERPT_CHARS]
+
+
+def _head_tail(text: str) -> str:
+    """What the next build embeds."""
+    if len(text) <= EMBEDDED_EXCERPT_CHARS:
+        return text
+    return text[:1024] + "\n…\n" + text[-1021:]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cut", [_prefix, _head_tail])
+@pytest.mark.parametrize(
+    ("theirs", "holder"), [(_LONG, ("b", True)), ("retry " + _LONG, ("a", False))]
+)
+async def test_a_long_turns_row_passes_to_a_copy_of_it(ch, scope, cut, theirs, holder) -> None:
+    """A row of a turn over 2,048 characters passes to a peer's copy of the turn, and to no
+    other text, whether this build wrote it or the next one did: beside this one in that
+    upgrade, or before a rollback to this one."""
+    await _message(ch, scope, "a", "1", _LONG, T0)
+    await _message(ch, scope, "b", "1", theirs, T0)
+    await _embedding(ch, scope, "a", "1", cut(_LONG), T0)
+    await _tombstone(ch, scope, "a")
+    assert await _holders(ch, scope) == [holder]
+
+
+@pytest.mark.asyncio
+async def test_the_build_before_hands_off_the_row_this_build_writes(ch, scope, monkeypatch) -> None:
+    """The mixed fleet of this upgrade, and its rollback: this build's own writer stores the
+    row, and a tombstone that knows the prefix alone, as the build before has it, finds the
+    peer's copy. Fails when the writer stores the start and the end."""
+    from server.knowledge.app.conversations import _embed_turn, _store_embedding
+
+    await _message(ch, scope, "a", "1", _LONG, T0)
+    await _message(ch, scope, "b", "1", _LONG, T0)
+    msg, _ = _stored(scope, "1", _LONG)
+    embedded = await _embed_turn(
+        _LONG, org=scope["org"], namespace=scope["ns"], thread_id=scope["tid"], msg_id="1"
+    )
+    await _store_embedding(msg, embedded)
+    assert [row for _, row, _ in await _rows(ch, scope)] == [_prefix(_LONG)]
+    monkeypatch.setattr(repo, "_HEAD_TAIL_SQL", "substringUTF8(content, 1, {embedded:UInt32})")
+    await _tombstone(ch, scope, "a")
+    assert await _holders(ch, scope) == [("b", True)]
+
+
+@pytest.mark.asyncio
+async def test_a_long_turn_with_another_ending_does_not_take_the_row(ch, scope) -> None:
+    """Two turns that share their first 2,048 characters and end apart have different
+    vectors once the end is embedded."""
+    await _message(ch, scope, "a", "1", _LONG, T0)
+    await _message(ch, scope, "b", "1", _LONG + " yesterday", T0)
+    await _embedding(ch, scope, "a", "1", _head_tail(_LONG), T0)
+    await _tombstone(ch, scope, "a")
+    assert await _holders(ch, scope) == [("a", False)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length", [0, 2047, 2048, 2049, 5000])
+async def test_clickhouse_cuts_the_start_and_the_end_of_a_long_turn(ch, length) -> None:
+    text = ("né\n'x\\" * 1000)[:length]
+    row = await ch.query_one(
+        f"SELECT {repo._HEAD_TAIL_SQL} AS cut FROM (SELECT {{text:String}} AS content)",
+        params={"text": text, "embedded": EMBEDDED_EXCERPT_CHARS},
+    )
+    assert row["cut"] == _head_tail(text)
 
 
 @pytest.mark.asyncio
