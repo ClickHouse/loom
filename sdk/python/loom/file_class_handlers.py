@@ -224,13 +224,17 @@ def _handling(step: ast.Try) -> Iterator[bytes]:
         yield _digest(f"retry:{first[1]}:{first[2]}")
 
 
-def _actions(fn: ast.FunctionDef) -> Iterator[bytes]:
+def _actions(fn: ast.FunctionDef, guards: frozenset[str]) -> Iterator[bytes]:
     bindings = _bindings(fn, namespace_only=True)
     if (
         bindings["self"] != 1
         or bindings["UnicodeDecodeError"]
         or any(
             isinstance(n, (ast.Yield, ast.YieldFrom))
+            or isinstance(n, ast.Name)
+            and n.id in guards
+            or isinstance(n, ast.Attribute)
+            and n.attr in guards
             or isinstance(n, ast.AnnAssign)
             and _name(n.target) == "UnicodeDecodeError"
             for n in ast.walk(fn)
@@ -291,7 +295,7 @@ def sites(
             continue
         tree = trees[path]
         names = _bindings(tree, namespace_only=True)
-        redirected = _scope(tree).redirected
+        guards, redirected = _scope(tree)
         if names["*"] or names["UnicodeDecodeError"] or "UnicodeDecodeError" in redirected:
             continue
         changed = replacements(tree)
@@ -321,5 +325,5 @@ def sites(
                     or not only_implementation(cls, fn, members[fn.name])
                 ):
                     continue
-                found.update((name, key) for key in _actions(fn))
+                found.update((name, key) for key in _actions(fn, guards))
     return frozenset(key for key, n in found.items() if n == 1)

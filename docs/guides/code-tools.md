@@ -372,10 +372,10 @@ For a Python question that names two classes independently, the source
 index can suggest a file for each part without a call between them.
 For example, “Which method in Envelope separates the header from the
 contents and which method in Basket rejects a negative invoice total?”
-The Python parser checks the indexed class and method spans. Each method
-must contain a condition, a matching operation and identifiers from its
-part of the question. A pair of file suggestions does not establish a
-call or verify an example input.
+The Python parser checks the indexed class and method spans. In this
+example, each method must contain a condition, a matching operation and
+identifiers from its part of the question. A pair of file suggestions
+does not establish a call or verify an example input.
 
 A constructor can answer either part of a pair. For example, “Which
 fields of a Label are converted to uppercase when it’s created, and

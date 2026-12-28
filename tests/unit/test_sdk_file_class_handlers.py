@@ -454,3 +454,28 @@ def test_the_report_can_use_an_alias_for_the_first_decoder(alias: str) -> None:
     _check(report + _READING, _COPY, _RETRY, ())
     question = report + _READING.replace("UTF-8", "ASCII")
     _check(question, _COPY, _RETRY.replace("utf-8", "ascii"), _PAIR)
+
+
+@pytest.mark.parametrize(
+    "guard",
+    ["True or value", "value or 1", "not (False and value)", "True or (value and self)"],
+)
+def test_a_name_in_a_short_circuited_test_does_not_make_a_later_match_reachable(guard: str) -> None:
+    changed = _PATTERN.replace(
+        "        if self.pattern", f"        if {guard}: return value\n        if self.pattern"
+    )
+    _check(_CHECKS, _CATCH, changed, ())
+
+
+@pytest.mark.parametrize(
+    "prefix,guard",
+    [
+        ("", "False and self.title"),
+        ("from typing import TYPE_CHECKING\n", "TYPE_CHECKING"),
+        ("import typing as t\n", "t.TYPE_CHECKING"),
+        ("from typing import TYPE_CHECKING as checking\n", "checking and self.title"),
+    ],
+)
+def test_a_disabled_retry_cannot_supply_evidence(prefix: str, guard: str) -> None:
+    changed = prefix + _RETRY.replace("isinstance(self.title, bytes)", guard)
+    _check(_READING, _COPY, changed, ())
