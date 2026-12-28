@@ -508,12 +508,13 @@ Two request headers change how a call resolves:
   (`code.search`, `code.symbol`, `code.outline`, `code.read`, `code.grep`,
   `code.callers`, `code.callees`, `code.enclosing`, `code.edit_context`, `code.impact`),
   `namespace.validate` and the reads that serve a tracker record
-  (`tracker.duplicate_check`, `code.bisect_candidates`). A lesson, the personalization
-  of a code search and a check's sample are memory rows, read by their writer, so such a
-  call is served the caller's own of them; a tracker record has no writer of its own, so
-  it is served none of those a label with items carries. Each answer carries the
-  `include_per_item` entry, counted from the start of the call
-  (`per_item_scope.counted`, `tests/unit/test_earlier_client_reads.py`). Over HTTP, a
+  (`tracker.duplicate_check`, `code.bisect_candidates`). Of their rows that a label with
+  items carries, those whose table names their writer (`loom.memory.actor`, and the
+  embeddings and chunks keyed to a memory row: a lesson, the personalization of a code
+  search, a check's sample) are served to that writer; the rest, a tracker record among
+  them, are counted in the entry. Each answer carries the `include_per_item` entry,
+  counted from the start of the call (`per_item_scope.counted`,
+  `tests/unit/test_earlier_client_reads.py`). Over HTTP, a
   `memory.get`, `memory.list` or `memory.bulk_get` that names no such build and sends no
   `include_per_item`, as an earlier release's stores read
   (`client_build.EARLIER_STORE_READS`), takes the token's

@@ -547,12 +547,11 @@ def counted[I, O](handler: Callable[[I], Awaitable[O]]) -> Callable[[I], Awaitab
     labelled row. For an op that reads labelled rows beside its own answer (a code read's
     lessons, a check's samples, a tracker's records) and keeps no count of its own."""
 
-    @functools.wraps(handler)
+    # `handler`'s name and doc, and no copy of its attributes, which a callable object keeps.
+    @functools.wraps(handler, updated=())
     async def handle(input: I) -> O:
         with counting():
-            # Through `__wrapped__` (the handler, set by functools.wraps), so a test can
-            # stand in the answer of a registered op.
-            return await handle.__wrapped__(input)
+            return await handler(input)
 
     return handle
 

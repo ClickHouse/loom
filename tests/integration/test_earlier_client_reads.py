@@ -117,7 +117,10 @@ async def test_an_earlier_clients_duplicate_check_answers_the_entry(
 ) -> None:
     """A tracker record has no writer of its own, so none is the caller's: the check is
     served none of a label that carries items, and its answer says what it served and
-    counts what it left out."""
+    counts what it left out. `eng` is bound to no tracker, so the check reads no record and
+    its count is that of the scopes the call loaded: what a tracker read on Loom's store
+    serves and counts of a record whose label carries an item is checked in
+    `tests/unit/test_earlier_client_reads.py`."""
     w = writes.w
     answer = await w.ok("xw", "tracker.duplicate_check", {"namespace": ENG, "title": NOTE})
     entry = _per_item(answer)
