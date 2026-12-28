@@ -713,16 +713,21 @@ class _World:
         patch(build, "record_failed", lambda table, reason: self.failed.append((table, reason)))
 
     def env(self, *, budget_left: float = 3600.0, flights: Any = None) -> app.Pass:
-        """A pass that has `budget_left` seconds of its budget left, with `flights` the
-        builds in flight (none by default)."""
+        """A pass that has `budget_left` seconds of its budget left, whose reader
+        answers `flights` as the builds in flight (none by default)."""
         started = time.monotonic() - build.PASS_BUDGET_SECONDS + budget_left
+        held = flights or budget.Flights()
+
+        async def read() -> budget.Flights:
+            return held
+
         return app.Pass(
             model=MODEL,
             dim=2,
             slots={(ORG, TARGET, slot): row for slot, row in self.rows.items()},
             states={},
             started=started + vector_ivf_maintenance.UPKEEP_SECONDS,
-            flights=flights or budget.Flights(),
+            flights=read,
         )
 
     async def turn(self, **kw: Any) -> str:
@@ -982,7 +987,7 @@ async def test_with_every_index_turned_off_a_retire_takes_its_turns_and_no_build
     """A rollback waits for the retire, so a budget of 0 stops the builds and not it: a
     target set back to a scan has its clustered rows moved back and its centroids
     deleted, and one whose method is `ivf` takes no turn. A retire takes no build slot,
-    so the pass reads no builds in flight, whose failed read would end it."""
+    so the pass never reads the builds in flight."""
     world = _World(
         monkeypatch,
         **{
@@ -994,17 +999,12 @@ async def test_with_every_index_turned_off_a_retire_takes_its_turns_and_no_build
     world.generations = {4: _generation(10, 11)}
     world.copy = [_row(0, "a", [1.0, 0.0]), _row(1, "b", [1.0, 0.1], cid=10)]
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
-    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
-    monkeypatch.setattr(app, "get_client", lambda: None)
-    monkeypatch.setattr(app, "get_embedder", lambda: types.SimpleNamespace(model_name=MODEL, dim=2))
-
-    async def none_below(ch: Any, migration: int) -> tuple[int, bool]:
-        return 0, False
-
-    monkeypatch.setattr(instances, "read_below", none_below)
+    _pass_seams(monkeypatch)
+    read: list[str] = []
 
     async def flights() -> budget.Flights:
-        raise ConnectionError("the builds in flight could not be read")
+        read.append("flights")
+        return budget.Flights()
 
     after = build.AfterPass([], time.monotonic(), [], flights)
     assert await app.run_once(after) == {"shadow_ivf.retiring": 1}
@@ -1015,7 +1015,48 @@ async def test_with_every_index_turned_off_a_retire_takes_its_turns_and_no_build
     written = len(world.writes)
     world.rows[methods.SHADOW_METHOD_SLOT]["value"] = vi.IVF
     assert await app.run_once(after) == {}
-    assert len(world.writes) == written
+    assert len(world.writes) == written and not read
+
+
+async def test_a_build_reads_the_builds_in_flight_when_it_begins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A target whose filled copy begins a build reads the builds in flight then, and
+    with every slot of its org taken waits `queued`. A failed read is that target's
+    error, which leaves its rows as they are, not the whole pass's."""
+    monkeypatch.setattr(settings, "vector_index_builds_in_flight_per_org", 1)
+    world = _World(monkeypatch)
+    _pass_seams(monkeypatch)
+    read: list[str] = []
+
+    async def flights() -> budget.Flights:
+        read.append("flights")
+        if len(read) == 1:
+            raise ConnectionError("the builds in flight could not be read")
+        return _held_by(ORG, 1)
+
+    after = build.AfterPass([], time.monotonic(), [], flights)
+    assert await app.run_once(after) == {"shadow_ivf.errors": 1}
+    assert not world.writes
+
+    assert await app.run_once(after) == {"shadow_ivf.queued": 1}
+    assert world.written(methods.SHADOW_BUILD_SLOT) == [
+        (vi.QUEUED, {"method": vi.IVF, vi.LIMIT: VECTOR_ORG_BUILDS_SETTING})
+    ]
+    assert len(read) == 2
+
+
+def _pass_seams(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The reads `run_once` makes before the turns: every org takes work, the serving
+    embedder is `MODEL`, and no process below the migration is live."""
+
+    async def none_below(ch: Any, migration: int) -> tuple[int, bool]:
+        return 0, False
+
+    monkeypatch.setattr(org_registry, "takes_work", lambda org, refused: True)
+    monkeypatch.setattr(app, "get_client", lambda: None)
+    monkeypatch.setattr(app, "get_embedder", lambda: types.SimpleNamespace(model_name=MODEL, dim=2))
+    monkeypatch.setattr(instances, "read_below", none_below)
 
 
 async def test_a_build_whose_generation_an_erasure_deleted_trains_again(

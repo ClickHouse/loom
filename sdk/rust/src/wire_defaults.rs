@@ -16006,6 +16006,9 @@ fn default_knowledge_source_worker_assign_output_applied() -> Vec<Applied> {
 fn default_knowledge_source_worker_assign_output_mining_origin() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_worker_assign_preview_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_worker_assign_preview_output_source_id() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }

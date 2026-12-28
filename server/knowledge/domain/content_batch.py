@@ -89,10 +89,11 @@ def batch_of(version: int) -> int:
     return version & LAST_BATCH
 
 
-def version_past(over: int, now_ns: int | None = None) -> int:
-    """A new version's `content_version`: the writer's clock in nanoseconds, past `over`,
-    the version its entry read, as main's commit makes a document version."""
-    return max(time.time_ns() if now_ns is None else now_ns, over + 1)
+def version_past(past: int, now_ns: int | None = None) -> int:
+    """A new version's `content_version`: the writer's clock in nanoseconds, above `past`,
+    the largest content version among its document's head rows, as main's commit makes a
+    document version."""
+    return max(time.time_ns() if now_ns is None else now_ns, past + 1)
 
 
 class Op(StrEnum):

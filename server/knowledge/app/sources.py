@@ -327,9 +327,14 @@ _ACCESS_BY_MODE = (
 # A shared add's `access` other than mirrored where its kind options keep the copies for
 # members.
 _ACCESS_BY_OPTIONS = (
-    "access: {access}, but the kind options keep the private channels' or teams' copies, "
-    "or a participants audience's meetings, for their members; leave access out or send "
-    "mirrored"
+    "access: {access}, but the kind options keep the private channels' or teams' copies "
+    "for their members; leave access out or send mirrored"
+)
+# A recording add's `access` other than the one its `config.audience` reads as.
+_ACCESS_AUDIENCE_MISMATCH = (
+    "access: a recording source's readers follow config.audience (participants is access "
+    "mirrored, namespace is access namespace); set config.audience, and send no access or "
+    "the matching one"
 )
 # A per-item Drive add whose account the store does not tell who a file is shared with.
 _PERMISSIONS_UNREAD = (
@@ -339,7 +344,7 @@ _PERMISSIONS_UNREAD = (
 )
 # A shared add's `access: mirrored` on a kind whose release does not prove it keeps each
 # item's permission list, and the kind's own per-member path where it has one: a private
-# container's members, or a meeting's attendees.
+# container's members.
 _CAPABILITY_MISSING = (
     "access: mirrored needs a kind whose conformance run proves document_permissions, and "
     "{kind}'s does not; {instead}leave access out to add it for every reader of the namespace"
@@ -347,9 +352,6 @@ _CAPABILITY_MISSING = (
 _MEMBERS_INSTEAD = (
     "set kind_options.{option}.access to members, which keeps each private container's "
     "copies for its members, or "
-)
-_ATTENDEES_INSTEAD = (
-    "set config.audience to participants, which keeps each meeting for its attendees, or "
 )
 # A shared Drive source read per item: its turns keep their own sync state under the
 # namespace's mirror, which check, rotate, sync_now and a change of what it reads do not
@@ -3837,8 +3839,11 @@ async def _add_shared(
             controls[0] if controls else controls_domain.defaults(kind, source_id),
             RuleSet(tuple(rules), kind=kind),
         )
-        # A source whose options keep its copies for their members takes no Who reads pick.
-        return await _dry_run_answer(out, src, input.credential, found, governance, not members)
+        # A source whose options keep its copies for their members takes no Who reads
+        # pick, and neither does a recording source, whose audience is its pick.
+        return await _dry_run_answer(
+            out, src, input.credential, found, governance, not (members or kind == "recording")
+        )
     src = await _acknowledged_add(src, input, out)
     controls = _with_mining(src, controls, await _added_mining_json(input, choice, not_mined))
     await _land_add(src, controls, rules, card_sent, initial, private=bool(private))
@@ -4006,22 +4011,27 @@ def _per_item_add(input: KnowledgeSourceAddInput, kind: str, *, members: bool) -
             raise BadConfigError(_ACCESS_BY_OPTIONS.format(access=input.access), reason="access")
     elif input.access != domain.MIRRORED_ACCESS:
         return False
-    elif not domain.mirror_capable(kind):
-        instead = ""
-        if option := domain.PRIVATE_OPTION.get(kind):
-            instead = _MEMBERS_INSTEAD.format(option=option)
-        elif kind == "recording":
-            instead = _ATTENDEES_INSTEAD
-        raise BadConfigError(
-            _CAPABILITY_MISSING.format(kind=kind, instead=instead), reason="capability_missing"
-        )
-    elif refused := mirror_refusal(
-        "access: mirrored", without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF
-    ):
-        raise refused
+    else:
+        _require_mirror_capable(kind)
+        if refused := mirror_refusal(
+            "access: mirrored", without_sign_in=domain.REASON_MIRRORED_SOURCES_OFF
+        ):
+            raise refused
     if input.repo.strip():
         raise BadConfigError(_MIRRORED_REPO)
     return not members
+
+
+def _require_mirror_capable(kind: str) -> None:
+    """A shared add read per item needs a kind whose release proves it keeps each item's
+    permission list (`domain.mirror_capable`): `capability_missing` otherwise, naming the
+    kind's per-member option where it has one."""
+    if not domain.mirror_capable(kind):
+        option = domain.PRIVATE_OPTION.get(kind)
+        instead = _MEMBERS_INSTEAD.format(option=option) if option else ""
+        raise BadConfigError(
+            _CAPABILITY_MISSING.format(kind=kind, instead=instead), reason="capability_missing"
+        )
 
 
 async def _added_tenant(kind: str, credential: str, config: dict[str, Any], *, op: str) -> str:
@@ -4109,14 +4119,22 @@ async def _mirror_for_add(src: KnowledgeSource) -> str:
 
 def _recording_attendees(input: KnowledgeSourceAddInput, kind: str) -> bool:
     """Whether a recording add keeps each meeting's copy for its attendees (`audience:
-    participants`), in the namespace's mirror: refused (`mirrored_sources_off`) before
-    any store request while mirrored sources are off or sign-in is not required."""
+    participants`), in the namespace's mirror. The audience is the one choice of who reads
+    its copies, and `access` only its echo. Before any store request: a sent `access`
+    other than the audience's is refused (`access_audience_mismatch`); then a participants
+    audience needs a release that proves the kind keeps each copy's list
+    (`capability_missing`), and mirrored sources on with sign-in required
+    (`mirrored_sources_off`)."""
     if kind != "recording" or input.config is None:
         return False
-    if recording_scope.parse(input.config)[0].audience != "participants":
-        return False
-    _require_participants_mirror()
-    return True
+    attendees = recording_scope.parse(input.config)[0].audience == "participants"
+    wanted = domain.MIRRORED_ACCESS if attendees else domain.NAMESPACE_ACCESS
+    if input.access is not None and input.access != wanted:
+        raise BadConfigError(_ACCESS_AUDIENCE_MISMATCH, reason="access_audience_mismatch")
+    if attendees:
+        _require_mirror_capable(kind)
+        _require_participants_mirror()
+    return attendees
 
 
 def _require_participants_mirror() -> None:

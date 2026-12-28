@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from server.core import bm25, ch, ch_params
+from server.core import bm25, ch
 from server.knowledge.domain.content_postings import (
     CORPUS_TERM,
     LAST_TERM,
@@ -362,15 +362,13 @@ async def touched(
     keys: Sequence[tuple[int, int]],
     since_ms: int,
 ) -> set[tuple[int, int]]:
-    """The (term, level) keys of `keys` held by a document whose head changed after
-    `since_ms` (epoch milliseconds, the shard's clock)."""
-    out: set[tuple[int, int]] = set()
-    for part in ch_params.chunks(list(keys)):
-        rows = await c.query_all(
-            TOUCHED_SQL, {"org_id": org_id, "ns_id": ns_id, "keys": part, "since": since_ms}
-        )
-        out.update((int(r["term"]), int(r["level"])) for r in rows)
-    return out
+    """The (term, level) keys of `keys`, one parameter's worth (`ch_params.chunks`), held by a
+    document whose head changed after `since_ms` (epoch milliseconds, the shard's clock). The
+    caller sends one statement for each chunk, so each can get a bound of its own."""
+    rows = await c.query_all(
+        TOUCHED_SQL, {"org_id": org_id, "ns_id": ns_id, "keys": list(keys), "since": since_ms}
+    )
+    return {(int(r["term"]), int(r["level"])) for r in rows}
 
 
 # -- statistics ---------------------------------------------------------------------------

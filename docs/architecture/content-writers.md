@@ -126,15 +126,16 @@ no row in `heads`; a version that already has one keeps its acknowledged head. T
 carry the placement guard of every head insert ([the batch](#the-batch), step 5). With no
 row below its epoch, the bucket's rows left with the table's TTL ([the batch
 log](#the-batch-log)), so whether the last batch landed is unknown; the rows of a batch that
-did not land then keep no head, and no read serves them. In both cases the namespace is
-first marked for the recount of its term counts, before any `withdrawn` head is written.
-When the newest row below its epoch is older than the bucket's newest epoch, or there is
-none, that epoch holds no row: the take ends it with a closing row at its batch 0. It writes
-that row after a batch row's closing record, so the retry of a take that fails before the
-record still reads the batch row as the newest and closes it, or, with no batch to close,
-before it inserts its own epoch, so a take that fails reads the same epochs again. A take
-that fails between its epoch insert and that row leaves that epoch without one, since its
-retry ends the failed take's epoch instead, and a batch row a stalled holder lands there
+did not land then keep no head, and no read serves them unless a write whose clock still
+trails their version takes it again ([the batch](#the-batch), step 4). In both cases the
+namespace is first marked for the recount of its term counts, before any `withdrawn` head is
+written. When the newest row below its epoch is older than the bucket's newest epoch, or
+there is none, that epoch holds no row: the take ends it with a closing row at its batch 0.
+It writes that row after a batch row's closing record, so the retry of a take that fails
+before the record still reads the batch row as the newest and closes it, or, with no batch
+to close, before it inserts its own epoch, so a take that fails reads the same epochs again.
+A take that fails between its epoch insert and that row leaves that epoch without one, since
+its retry ends the failed take's epoch instead, and a batch row a stalled holder lands there
 stays unmarked ([the batch log](#the-batch-log)).
 
 A holder closes a batch of its own whose log was written and whose heads did not land (a row
@@ -146,8 +147,8 @@ writes the `withdrawn` heads as a batch of their own, logged like any other. Bef
 coded under a group their heads do not name ([code rows](content-shards.md#code-rows)). A
 close whose own outcome is unknown answers the batch it runs before `writer_starting`, since
 none of that batch's entries was sent. A `withdrawn` head never names an acknowledged state:
-step 1 and the hold check skip it, so a document's head stays its acknowledged one, and only
-an erasure step acts on a withdrawn version.
+the choice of a document's head and the hold check skip it, so the head stays the
+acknowledged one, and only an erasure step acts on a withdrawn version.
 
 A take-back writes a state of its own, `taken_back`, a change its writer made, unlike
 `withdrawn`: its document then has no head, and the version the taken-back one superseded
@@ -196,11 +197,18 @@ erasure evidence.
    `vectors` row and for each stored vector of a version the batch narrows, widens or
    restores ([code rows](content-shards.md#code-rows)); and the per-document rows an entry
    carries (`dataset_rows`, `held_keys`, `hold_waits`, `document_blobs`). A new version's
-   `content_version` is the writer's clock in nanoseconds, past the version its entry read.
-   A change that keeps the content (a metadata change, a narrowing, `hidden_visible`) writes
-   one head row and, of these, only the rows of the groups it names and the code rows of a
-   version it narrows, widens or restores; a restore that carries its version's segments
-   indexes them again.
+   `content_version` is the writer's clock in nanoseconds, past every version of its
+   document that step 1 read a head row of, `withdrawn`, `taken_back` and `erased` ones too.
+   Every earlier batch of the bucket is closed before step 1, so a write retried after its
+   heads did not land takes a version of its own: a version's rows are sealed only under the
+   document key its newest head wraps. A retried insert resends the same bytes, and a replay
+   inserts the logged sealed rows and never seals them again. The one exception is a batch
+   whose log row left with the TTL before its close ([epochs](#epochs)): it gets no
+   `withdrawn` head, so a retry whose clock still trails its version can take that version
+   again and seal it under a second key. A change that keeps the content (a metadata change,
+   a narrowing, `hidden_visible`) writes one head row and, of these, only the rows of the
+   groups it names and the code rows of a version it narrows, widens or restores; a restore
+   that carries its version's segments indexes them again.
 5. **Heads.** The commit point. The insert carries a guard beside the start guard
    (`ch.insert_guard`, `content_placement.head_guard`): it lands only while the
    namespace's `placement` row is `active` at the writer's generation, or, for an erasure

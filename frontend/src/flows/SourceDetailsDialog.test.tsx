@@ -788,7 +788,7 @@ describe("SourceDetailsDialog", () => {
     );
     expect(await screen.findByText("Listed meetings: 123456789")).toBeInTheDocument();
     expect(screen.getByText("Who reads the copies", { selector: "dt" }).nextElementSibling).toHaveTextContent(
-      "Only attendees",
+      "Per item",
     );
   });
 
