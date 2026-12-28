@@ -36,6 +36,7 @@ from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS
 from server.knowledge.domain import (
     failures,
     recording_scope,
+    revalidation,
     source_containers,
     source_probe_state,
 )
@@ -2669,7 +2670,8 @@ def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     revoked token's copies are deleted for good (`revoked_purge_at`), derived from the
     setting as it is now and never stored, and the source's containers, failing and behind
     first, at most `source_containers.CONTAINERS_SHOWN_MAX`, with `containers_total`
-    counting every one: none for a mirrored source."""
+    counting every one, and `revalidated` once a revalidation pass has run
+    (`revalidation.shown`): none of them for a mirrored source."""
     return sync_shown_state(src, json_object(detail))
 
 
@@ -2677,6 +2679,8 @@ def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, A
     """`sync_shown` of a stored sync state already decoded."""
     shown = sync_of_state(state)
     shown.update(source_containers.shown(state.get(source_containers.CONTAINERS)))
+    if (revalidated := revalidation.shown(state.get(revalidation.STATE_KEY))) is not None:
+        shown["revalidated"] = revalidated
     if not served(src):
         return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
     days = settings.knowledge_source_revoked_purge_days

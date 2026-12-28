@@ -2198,6 +2198,9 @@ class Claimed:
     staged: Staged | None = None
     # Seconds since its revision's commit, at the claim.
     age_s: float = 0.0
+    # Why its stored revision, audit row or staged vectors do not decode: nothing of it is
+    # sent.
+    undecoded: Exception | None = None
 
 
 async def claim_due(
@@ -2215,7 +2218,8 @@ async def claim_due(
     of the `refused` orgs and of deleted ones (`org_registry.work_refused`); one out of
     attempts is parked here or comes back for its stub, and one whose revision's payload
     was cleared sends its head's row, or is parked here when the revision is no longer
-    the head (storage-authority.md, "Delivery"). `scope`: only those of one (org,
+    the head (storage-authority.md, "Delivery"). One whose revision does not decode comes
+    back `undecoded`, for its publisher to count. `scope`: only those of one (org,
     namespace), in journal order, and of `seqs` alone when given (`seqs` needs a
     `scope`)."""
     started = time.monotonic()
@@ -2330,9 +2334,18 @@ async def claim_due(
 
 
 def _claimed(r: Mapping[str, Any], deadline: float) -> Claimed:
-    """One claim of `claim_due` from its returned row."""
-    # `_SENT`: the journal row's typed columns and payload row in one object.
-    row = decode_head({**r["row"], "content_key": r["content_key"]})
+    """One claim of `claim_due` from its returned row, `undecoded` when that does not
+    decode."""
+    row: dict[str, Any] = {}
+    audit: dict[str, Any] = {}
+    staged, undecoded = None, None
+    try:
+        # `_SENT`: the journal row's typed columns and payload row in one object.
+        row = decode_head({**r["row"], "content_key": r["content_key"]})
+        audit = decode_audit(r["audit"])
+        staged = _staged(r, row)
+    except Exception as e:  # noqa: BLE001 — the other claims are held and must be sent
+        undecoded = e
     return Claimed(
         org=r["org"],
         namespace=r["namespace"],
@@ -2341,15 +2354,16 @@ def _claimed(r: Mapping[str, Any], deadline: float) -> Claimed:
         lease_token=int(r["lease_token"]),
         attempts=int(r["attempts"]),
         row=row,
-        audit=decode_audit(r["audit"]),
+        audit=audit,
         deadline=deadline,
         taken_over=bool(r["taken_over"]),
         replaced_lease_s=float(r["replaced_lease_s"]),
         suspect=bool(r["suspect"]),
         isolate=bool(r["isolate"]),
         silent_sends=int(r["silent_sends"]),
-        staged=_staged(r, row),
+        staged=staged,
         age_s=float(r["age_s"]),
+        undecoded=undecoded,
     )
 
 
@@ -2855,9 +2869,10 @@ async def outbox_backlog(cap: int) -> pg_pipeline.Backlog:
 
 async def parked_count() -> int:
     """Parked deliveries, every one with an endless lease: those past
-    LOOM_PG_DELIVERY_MAX_ATTEMPTS (revisions ClickHouse keeps refusing, or, owing only
-    DECISION_RECORD or OLD_VECTORS, a retirement), those parked at their claim with
-    PAYLOAD_CLEARED; left out of claims and watermarks; an operator reads `last_error`."""
+    LOOM_PG_DELIVERY_MAX_ATTEMPTS (revisions ClickHouse keeps refusing, revisions that do
+    not decode, or, owing only DECISION_RECORD or OLD_VECTORS, a retirement), and those
+    parked at their claim with PAYLOAD_CLEARED; left out of claims and watermarks; an
+    operator reads `last_error`."""
     return int(
         await pg.fetchval(
             # Parked is an endless lease (`claim_due`, `record_failure`) on a delivery still

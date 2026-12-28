@@ -107,8 +107,9 @@ class Space:
     async def write(
         self, item: str, *, key: str = "", namespace: str = corpus.ENG
     ) -> dict[str, Any]:
-        """The agent's finding on `item`: the write's answer."""
-        out = await self.ok(self.agent, "memory.record.write", namespace, **record(item, key))
+        """The agent's finding on `item`, declared as read from nothing: the write's answer."""
+        body = {**record(item, key), "labels": []}
+        out = await self.ok(self.agent, "memory.record.write", namespace, **body)
         return dict(out)
 
     async def graph(self, token: str, item: str = ISSUE_2) -> dict[str, Any]:
