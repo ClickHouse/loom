@@ -820,11 +820,14 @@ def _restated_unfinished(blob: Mapping[str, Any]) -> Unfinished | None:
     """What the list `blob` holds under `incomplete` (`_unfinished`), read by its three
     parts alone: a part another build parks beside them is ignored, a count that is no
     whole number above zero reads as none, and a withheld reason this build does not
-    know is not counted, so nothing another build parks there fails a page. None for a
-    list that holds nothing under the key."""
+    know is not counted, so nothing another build parks there fails a page. A value
+    that is no mapping holds none of the parts, and its page is not complete all the
+    same. None for a list that holds nothing under the key."""
     held = blob.get(_INCOMPLETE)
-    if not isinstance(held, Mapping) or not held:
+    if not held:
         return None
+    if not isinstance(held, Mapping):
+        return Unfinished()
     counts = held.get("withheld")
     withheld = {
         reason: n

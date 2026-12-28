@@ -1359,6 +1359,31 @@ async def test_a_page_reads_of_what_else_a_list_holds_its_counts_alone(
     assert cov.complete is False
 
 
+async def test_a_page_of_a_list_whose_incomplete_key_holds_no_mapping_is_not_complete(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A list that holds the key answers its page not complete, whatever a build parked
+    under it. Fails when a value under the key that is no mapping, such as a count, a
+    flag or a list of another build, reads as no key, so its page answers complete,
+    stops the page or reaches its coverage; or when a list that holds nothing under
+    the key answers its page not complete."""
+    monkeypatch.setattr(parked, "_serve_section", _serve_items)
+    monkeypatch.setattr(parked, "narrow_to", _no_narrowing)
+
+    async def page_of(held: Any) -> Coverage:
+        blob = _list_of([_turn_ref("a")], incomplete=held)
+        answer = await parked.serve_page(op="search.query", found=("page/k", 0, blob))
+        assert answer is not None
+        return parked.page_coverage(answer, view="full")
+
+    for held in (3, True, "sources", ["sources"]):
+        cov = await page_of(held)
+        assert (cov.sources_more, cov.source_notes_more, cov.withheld) == (None, None, {})
+        assert cov.complete is False, held
+    for nothing in (None, 0, False, "", [], {}):
+        assert (await page_of(nothing)).complete is True, nothing
+
+
 @pytest.mark.usefixtures("public_labels")
 async def test_a_page_names_both_groups_of_a_memory_leg_as_not_read(
     parked_blobs: list[dict[str, Any]], heads: dict[str, int]
