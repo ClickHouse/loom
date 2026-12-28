@@ -46,7 +46,9 @@ async def scopes(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[str, 
     monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
     v.open_gates(monkeypatch)
     tag = uuid.uuid4().hex[:6]
-    first, second = f"eng-{tag}", f"ops-{tag}"
+    org, first, second = unique_org("dscopes"), f"col-eng-{tag}", f"ops-{tag}"
+    # The second's decisions are shown the first's only where each of their readers reads it.
+    await v.granted_to_everyone(org, first)
 
     async def opened() -> bool:
         return True
@@ -61,7 +63,7 @@ async def scopes(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[str, 
     monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
     monkeypatch.setattr(answer_defaults, "stored", stored)
     monkeypatch.setattr(answer_defaults, "stored_sets", stored_sets)
-    return unique_org("dscopes"), first, second
+    return org, first, second
 
 
 def _days_ago(n: int) -> datetime:

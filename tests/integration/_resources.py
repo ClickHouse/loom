@@ -421,6 +421,30 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
     }
 
 
+def seed_grants(ch_client: Any, rows: list[dict[str, Any]]) -> None:
+    """Grant rows (`grant_row`) where the server keeps them, from a sync or an async test: in
+    `loom.namespace_grants` through the sync client `ch_client`, or under the Postgres
+    authority in the head, in a transaction that moves each org's grants generation."""
+    from server.core import pg, pg_generations, pg_grants
+    from server.core.grant_cache import GRANTS, Writing
+
+    if not pg.enabled():
+        ch_client.insert(
+            "loom.namespace_grants",
+            [list(r.values()) for r in rows],
+            column_names=list(rows[0]),
+        )
+        return
+
+    async def write(conn: Any) -> None:
+        async with conn.transaction():
+            await pg_grants.put(Writing(conn, []), rows)
+            for org in sorted({r["org"] for r in rows}):
+                await pg_generations.bump(conn, org, {GRANTS})
+
+    in_postgres(write)
+
+
 async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
     """Grant rows as a server stores them: under the Postgres authority in the head, in a
     transaction that moves each org's grants generation; else in `loom.namespace_grants`

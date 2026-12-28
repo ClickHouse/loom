@@ -15,9 +15,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections import OrderedDict
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -62,6 +63,41 @@ def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(decision_gates, "people_ready", ready)
     monkeypatch.setattr(decision_gates, "versions_ready", ready)
     monkeypatch.setattr(decision_gates, "links_ready", ready)
+
+
+async def granted_to_everyone(org: str, *names: str) -> None:
+    """Collections of `org`, each granted to everyone in it, as collection.create and
+    grants.create write them: a row that reads one carries a removal of it, and
+    a decision of any other namespace may be shown its decisions."""
+    from server.core import grant_cache
+    from server.identity.store import collections as collections_repo
+    from server.identity.store import grants as grants_repo
+
+    for n in names:
+        await collections_repo.write(collections_repo.collection_row(org, n))
+    await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    await grants_repo.insert_rows(
+        [
+            {
+                "org": org,
+                "namespace": n,
+                "subject": "everyone",
+                "role": "viewer",
+                "status": "active",
+                "pending_role": None,
+                "pending_since": None,
+                "granted_at": now,
+                "granted_by": "user:admin@example.com",
+                "revoked_at": None,
+                "expires_at": None,
+                "reason": "",
+                "version": time.time_ns(),
+            }
+            for n in names
+        ]
+    )
+    await grant_cache.changed(org, ["everyone"])
 
 
 async def add(
