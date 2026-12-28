@@ -2846,6 +2846,9 @@ type KeepCall = wire.KeepCall
 // KeepCallArguments is a model used by Loom operations.
 type KeepCallArguments = wire.KeepCallArguments
 
+// KeptCount is a model used by Loom operations.
+type KeptCount = wire.KeptCount
+
 // KeptIn is a model used by Loom operations.
 type KeptIn = wire.KeptIn
 
@@ -7936,6 +7939,12 @@ type WorkingMemoryAppendOutput = wire.WorkingMemoryAppendOutput
 
 // WorkingMemoryBlock is a model used by Loom operations.
 type WorkingMemoryBlock = wire.WorkingMemoryBlock
+
+// WorkingMemoryCompactInput is the request to working_memory.compact.
+type WorkingMemoryCompactInput = wire.WorkingMemoryCompactInput
+
+// WorkingMemoryCompactOutput is the response from working_memory.compact.
+type WorkingMemoryCompactOutput = wire.WorkingMemoryCompactOutput
 
 // WorkingMemoryDeleteInput is the request to working_memory.delete.
 type WorkingMemoryDeleteInput = wire.WorkingMemoryDeleteInput
@@ -16652,6 +16661,22 @@ func (s WorkingMemoryService) Append(ctx context.Context, addition string, opts 
 	return callOperation[WorkingMemoryAppendOutput](s.client, ctx, "working_memory.append", in)
 }
 
+// Compact calls working_memory.compact.
+// Use WithInput to supply additional request fields.
+func (s WorkingMemoryService) Compact(ctx context.Context, opts ...Option[WorkingMemoryCompactInput]) (*WorkingMemoryCompactOutput, error) {
+	in := applyOptions(opts)
+	if in.Agent == "" {
+		in.Agent = s.client.identity.Agent
+	}
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[WorkingMemoryCompactOutput](s.client, ctx, "working_memory.compact", in)
+}
+
 // Delete calls working_memory.delete.
 // Use WithInput to supply additional request fields.
 func (s WorkingMemoryService) Delete(ctx context.Context, opts ...Option[WorkingMemoryDeleteInput]) (*WorkingMemoryDeleteOutput, error) {
@@ -17383,6 +17408,7 @@ var operationPolicies = map[string]operationPolicy{
 	"webhook.register":                       {idempotent: true, readOnly: false, replays: true},
 	"webhook.remove":                         {idempotent: true, readOnly: false, replays: true},
 	"working_memory.append":                  {idempotent: false, readOnly: false, replays: true},
+	"working_memory.compact":                 {idempotent: false, readOnly: false, replays: true},
 	"working_memory.delete":                  {idempotent: true, readOnly: false, replays: true},
 	"working_memory.get":                     {idempotent: true, readOnly: true, replays: true},
 	"working_memory.render":                  {idempotent: true, readOnly: true, replays: true},
@@ -17494,6 +17520,7 @@ var appliedFieldOperations = map[string][]appliedField{
 	"conversation.import":                    {{"per_item_outcome", ""}},
 	"conversation.save_message":              {{"per_item_outcome", ""}},
 	"conversation.search":                    {{"page", ""}, {"audience", "audience"}},
+	"context.pack":                           {{"kept_count", ""}, {"audience", "audience"}},
 	"cost.summary":                           {{"measures", ""}, {"reply_offset", ""}},
 	"decision.precedents":                    {{"decision_maker", ""}, {"origin", ""}, {"owner", ""}, {"since", ""}, {"until", ""}, {"namespaces", ""}, {"page", ""}, {"audience", "audience"}},
 	"decision.record":                        {{"depends_on", ""}, {"due", "people"}, {"evidence", ""}, {"owner", "people"}, {"supersedes", ""}, {"audience", "audience"}},
@@ -17646,7 +17673,6 @@ var appliedFieldOperations = map[string][]appliedField{
 	"consolidations.list":                    {{"reply_offset", ""}},
 	"context.fetch":                          {{"audience", "audience"}},
 	"context.offload":                        {{"audience", "audience"}},
-	"context.pack":                           {{"audience", "audience"}},
 	"conversation.get":                       {{"reply_offset", ""}, {"audience", "audience"}},
 	"conversation.list":                      {{"reply_offset", ""}, {"audience", "audience"}},
 	"conversation.list_saved_messages":       {{"reply_offset", ""}, {"audience", "audience"}},

@@ -298,13 +298,39 @@ class _Decl(NamedTuple):
     node: Node
 
 
-def _decls(catalog: FileCatalog, sources: Mapping[str, str], parser: Parser) -> dict[str, _Decl]:
+def _conditional_import(spec: Node) -> bool:
+    # Go unquotes paths and discards carriage returns in raw strings.
+    # Treat escaped paths as unresolved instead of decoding Go literals.
+    path = _child(spec, "path")
+    return not path or "\\" in path or path[1:-1].replace("\r", "") == "C"
+
+
+def _receiver_type(node: Node) -> str:
+    """Count competing methods regardless of the spelling of the receiver."""
+    params = _items(node.child_by_field_name("receiver"))
+    part = params[0].child_by_field_name("type") if len(params) == 1 else None
+    while part and part.type in ("pointer_type", "parenthesized_type"):
+        parts = _items(part)
+        part = parts[0] if len(parts) == 1 else None
+    if part and part.type == "generic_type":
+        part = part.child_by_field_name("type")
+    return _text(part) if part and part.type == "type_identifier" else ""
+
+
+def _decls(
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    parser: Parser,
+    variants: frozenset[str] | None,
+    builtins: tuple[str, ...],
+) -> dict[str, _Decl]:
     """Verify the indexed scope and byte-derived line span of every participant."""
-    result = {}
+    result: dict[str, _Decl] = {}
     package = ""
     seen = set()
+    aliases: set[str] = set()
     for path, source in sources.items():
-        if (
+        if variants is None and (
             path.rpartition("/")[2].startswith(".")
             or "_" in path.rpartition("/")[2]
             or re.search(r"//[ \t]*(?:go:build|\+build)\b", source)
@@ -314,30 +340,66 @@ def _decls(catalog: FileCatalog, sources: Mapping[str, str], parser: Parser) -> 
         root = parser.parse(source.encode()).root_node
         if root.has_error or root.descendant_count > 30000:
             return {}
+        if builtins and (
+            _rebound(root, *builtins) or any(spec.startswith(".") for spec in _imports(root))
+        ):
+            return {}
         items = _items(root)
         if not items or items[0].type != "package_clause":
             return {}
-        if not package:
-            package = _text(items[0])
+        package = package or _text(items[0])
         if package != _text(items[0]):
             return {}
+        # Importing C imposes the cgo build constraint without a build tag.
+        conditional = variants is not None and (
+            path in variants
+            or any(
+                _conditional_import(spec)
+                for child in items
+                if child.type == "import_declaration"
+                for spec in _nodes(child, "import_spec")
+            )
+        )
         for node in items[1:]:
-            if node.type == "type_declaration" and len(_items(node)) == 1:
-                spec = _items(node)[0]
-                name = _child(spec, "name")
+            if node.type == "type_declaration":
+                specs = _items(node)
+                aliases.update(_child(x, "name") for x in specs if x.type == "type_alias")
+                if len(specs) != 1:
+                    # A group cannot verify an individual span, but each
+                    # member can compete with a declaration in another file.
+                    if variants is not None:
+                        for spec in specs:
+                            name = _child(spec, "name")
+                            seen.add(name)
+                            result.pop(name, None)
+                    continue
+                name = _child(specs[0], "name")
                 kind = "struct"
             elif node.type in ("method_declaration", "function_declaration"):
                 name = _child(node, "name")
                 kind = "function"
             else:
                 continue
-            _, owner = _receiver(node)
-            if node.type == "method_declaration" and not owner:
-                continue
+            owner = ""
+            if node.type == "method_declaration":
+                if variants is not None:
+                    if not (owner := _receiver_type(node)):
+                        return {}
+                else:
+                    _, owner = _receiver(node)
+                    if not owner:
+                        continue
             tail = owner + "::" + name if owner else name
             if tail in seen:
-                return {}
+                if variants is None:
+                    return {}
+                result.pop(tail, None)
+                continue
             seen.add(tail)
+            # A platform-specific declaration can make a name ambiguous, but
+            # cannot supply evidence about a build whose target is unknown.
+            if conditional:
+                continue
             for row in catalog._owners.get(name, ()):
                 if (
                     row.tier == "treesitter"
@@ -351,18 +413,32 @@ def _decls(catalog: FileCatalog, sources: Mapping[str, str], parser: Parser) -> 
                     if tail in result:
                         return {}
                     result[tail] = _Decl(row, node)
+    # An alias can introduce methods on a different receiver, including in a
+    # file visited earlier. Resolving aliases needs the target build.
+    if variants is not None and any(k.partition("::")[0] in aliases for k in seen if "::" in k):
+        return {}
     return result
 
 
 GoLoader = Callable[[], dict[str, _Decl]]
 
 
-def go_loader(catalog: FileCatalog, sources: Mapping[str, str]) -> GoLoader:
-    """Share verified declarations while building the index. Keep no trees in the catalog."""
+def go_loader(
+    catalog: FileCatalog,
+    sources: Mapping[str, str],
+    *,
+    variants: frozenset[str] | None = None,
+    builtins: tuple[str, ...] = (),
+) -> GoLoader:
+    """Share verified declarations while building the index. Keep no trees in the catalog.
+
+    Supplying the package's variant paths selects only unique, unconditional declarations,
+    including methods on values. Otherwise require the entire package to be unambiguous.
+    """
 
     @cache
     def load() -> dict[str, _Decl]:
-        return _decls(catalog, sources, parser) if (parser := _parser()) else {}
+        return _decls(catalog, sources, parser, variants, builtins) if (parser := _parser()) else {}
 
     return load
 

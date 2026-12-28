@@ -44,6 +44,7 @@ from server.memory.domain import (
     query_planner,
     retrieval_calibration,
 )
+from server.observability import event_args
 from server.storage import frontend_assets
 from server.tracker.api.models import (
     MAX_FRAME_CHARS,
@@ -84,6 +85,11 @@ def _findall(module: Any, name: str) -> Callable[[str], object]:
 def _then(read: Callable[[str], object], tail: str) -> Callable[[str], object]:
     """`read` on the run followed by `tail`: the text that makes the match fail late."""
     return lambda s: read(s + tail)
+
+
+def _quoted(s: str) -> object:
+    # Not `bounded_error`: it never raises, so it would swallow the cap's TimeoutError.
+    return event_args._without_quoted(s, identifiers=False)
 
 
 def _amounts(s: str) -> object:
@@ -265,6 +271,22 @@ CASES: list[tuple[str, Callable[[str], object], str, str]] = [
     ("forget_requests.forget_sentences", _forget, "", "forget that I like jazz. "),
     ("definitions._untemplated nested lists", _nested_lists, "", "Q<"),
     ("definitions._nouns namespaces", _constructor, "", "a::"),
+    ("event_args._without_quoted quoted spans", _quoted, "", "x 'a' "),
+    ("event_args._without_quoted words' apostrophes", _quoted, "", "can't "),
+    ("event_args._without_quoted marks after a word", _quoted, "", "ab'cd "),
+    ("event_args._without_quoted escaped marks", _quoted, "", "\\' "),
+    (
+        "event_args._without_quoted backslashes in a span",
+        _then(_quoted, "' y"),
+        "x '",
+        "\\",
+    ),
+    (
+        "event_args._without_quoted backslashes before a lone mark",
+        _then(_quoted, "' y"),
+        "x ",
+        "\\",
+    ),
 ]
 
 

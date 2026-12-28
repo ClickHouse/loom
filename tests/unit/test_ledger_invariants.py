@@ -279,6 +279,242 @@ def test_error_message_is_first_line_redacted_and_bounded() -> None:
     assert bounded_error("plain text") == ("str", "plain text")
 
 
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("duplicate node id " + repr("x' secret\""), "duplicate node id '…'"),
+        ("names " + repr("x'y'z\" secret") + " twice", "names '…'"),
+        ('bad value "a \\"quoted\\" secret" here', "bad value '…'"),
+        ("refuses 'a\\' and 'secret' here", "refuses '…'"),
+        ("refuses 'a\\\\\\' and 'secret' here", "refuses '…'"),
+        ("cannot open 'C:\\Users\\secret\\' today", "cannot open '…'"),
+        ("refuses 'it's the secret of users' here", "refuses '…'"),
+        ("refuses 'it's secret.' for the caller's group", "refuses '…'"),
+        ("'alice's and 'secret's grants", "'…'"),
+        ("principal 'secret's grants cover nothing", "principal '…'"),
+        ("the holders' bound refuses 'secret' here", "the holders'…'"),
+        ("the holders' bound can't be read", "the holders'…'"),
+        ("cannot open 'secret' or 'other", "cannot open '…'"),
+        ("refuses 'the first line of a secret", "refuses '…'"),
+        ("refuses 'the user's secret line", "refuses '…'"),
+        ("refuses \"the user's secret line", "refuses '…'"),
+        ("value 'a 5\" secret disk", "value '…'"),
+        ("value 'I don't think it's the secret they're after", "value '…'"),
+        ('bad {"k": "x", "j": "it\'s secret', "bad {'…'"),
+        ('refuses "say "secret" now" here', "refuses '…'"),
+        ("don't use ' in 'secret's name", "don'…'"),
+        ("'tis 'secret's row", "'…'"),
+        ("a 5\" disk named 'secret'", "a 5'…'"),
+        ("kind'secret's row is unread", "kind'…'"),
+        ("kind's-secret' is unread", "kind'…'"),
+        ("kind'd-secret.' row 'x' and y'", "kind'…'"),
+        ("header b'secret' is refused", "header b'…'"),
+        ("header b's-secret' is refused", "header b'…'"),
+        ("header b't secret' is refused", "header b'…'"),
+        ("header b's.' is refused", "header b'…'"),
+        ("principal b's secret's grants cover it", "principal b'…'"),
+        ("bad [b't secret', b's other']", "bad [b'…'"),
+        ("refuses b'x secret", "refuses b'…'"),
+        ("refuses b'/etc/secret", "refuses b'…'"),
+        ("x's key 'secret' fails", "x'…'"),
+        ("caller's ''secret ' isn't valid", "caller'…'"),
+        ('caller\'s ""secret"" isn\'t valid', "caller'…'"),
+        ('refuses xy" secret', "refuses xy'…'"),
+        ("refuses xy'secret", "refuses xy'…'"),
+        ("CAN'T OPEN 'secret'", "CAN'…'"),
+    ],
+    ids=[
+        "escaped_single",
+        "escaped_twice",
+        "escaped_double",
+        "raw_backslash",
+        "three_raw_backslashes",
+        "value_ending_in_a_raw_backslash",
+        "apostrophe_in_the_value",
+        "apostrophe_in_the_value_then_a_possessive",
+        "possessives_of_two_values",
+        "possessive_of_a_value",
+        "plural_before_a_value",
+        "plural_then_a_contraction",
+        "unclosed_after_a_pair",
+        "unclosed",
+        "unclosed_with_an_apostrophe",
+        "unclosed_double_with_an_apostrophe",
+        "unclosed_with_an_inch_mark",
+        "unclosed_with_contractions",
+        "unclosed_inside_a_list_of_pairs",
+        "marks_of_one_kind_inside_a_value",
+        "contraction_then_a_single_mark",
+        "elision_at_the_start",
+        "inch_mark_before_a_value",
+        "no_space_before",
+        "no_space_before_a_word_ending",
+        "no_space_before_then_a_pair",
+        "bytes",
+        "bytes_with_a_word_ending",
+        "bytes_with_a_word_ending_and_a_space",
+        "bytes_ending_in_a_stop",
+        "bytes_then_a_possessive",
+        "list_of_bytes",
+        "unclosed_bytes",
+        "unclosed_bytes_of_a_path",
+        "possessive_after_one_character",
+        "empty_pair_before_a_value",
+        "empty_double_pair_before_a_value",
+        "lone_double_mark_after_a_letter",
+        "lone_mark_before_a_word_character",
+        "upper_case_ending",
+    ],
+)
+def test_error_message_ends_at_the_first_mark_of_a_line_it_cannot_pair(
+    text: str, kept: str
+) -> None:
+    """Where a mark stands outside the spans, a span's closing mark stands directly before
+    a word character, or a backslash escapes a mark, a span may end inside a value and the
+    line may hold a value it does not close: one `'…'` stands for everything from the
+    line's first mark to its end. Fails when the row keeps a part of a value the message
+    quoted."""
+    from server.observability.event_args import bounded_error
+
+    assert bounded_error(ValueError(text)) == ("ValueError", kept)
+    assert "secret" not in kept and "other" not in kept
+
+
+def test_error_message_keeps_no_bytes_value_an_exception_echoes() -> None:
+    """The `repr` of bytes opens its value directly after a letter, and each line here
+    ends at that mark. Fails when the row keeps a part of a bytes value an exception of
+    the standard library echoes."""
+    import ipaddress
+
+    from server.observability.event_args import bounded_error
+
+    def raised(call: Any) -> tuple[str, str]:
+        try:
+            call()
+        except Exception as e:  # noqa: BLE001 — the case reads whatever the call raises
+            return bounded_error(e)
+        raise AssertionError("the call raised nothing")
+
+    assert raised(lambda: int(b"s secret")) == (
+        "ValueError",
+        "invalid literal for int() with base 10: b'…'",
+    )
+    assert raised(lambda: float(b"t secret")) == (
+        "ValueError",
+        "could not convert string to float: b'…'",
+    )
+    assert raised(lambda: ipaddress.ip_address(b"s secret")) == ("ValueError", "b'…'")
+    assert raised(lambda: {}[b"d secret"]) == ("KeyError", "b'…'")
+    assert raised(lambda: {}[b"s"]) == ("KeyError", "b'…'")
+    assert raised(lambda: open(b"s secret/ll")) == (
+        "FileNotFoundError",
+        "[Errno 2] No such file or directory: b'…'",
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        (
+            "the namespace's policy refuses 'secret-value' for this caller",
+            "the namespace's policy refuses '…' for this caller",
+        ),
+        ("caller's 'secret-value' isn't valid", "caller's '…' isn't valid"),
+        ("can't open 'secret'; they've moved 'other'", "can't open '…'; they've moved '…'"),
+        ("I'm refusing 'secret' here", "I'm refusing '…' here"),
+        (
+            "they'd open 'secret'; we're past 'other'; it'll fail",
+            "they'd open '…'; we're past '…'; it'll fail",
+        ),
+        ("v2's key 'secret' fails", "v2's key '…' fails"),
+        ("eu-1's key 'secret' fails", "eu-1's key '…' fails"),
+        ("café's key 'secret' fails", "café's key '…' fails"),
+        ("'a/b/' doesn't exist", "'…' doesn't exist"),
+        ('{"a": "it\'s"} and \'b\'', "{'…': '…'} and '…'"),
+    ],
+    ids=[
+        "before",
+        "around",
+        "two_values",
+        "first_person",
+        "other_endings",
+        "after_a_digit",
+        "after_a_digit_alone",
+        "after_a_letter_outside_ascii",
+        "after_a_value",
+        "inside_a_span",
+    ],
+)
+def test_error_message_reads_a_words_apostrophe_as_part_of_the_word(text: str, kept: str) -> None:
+    """The apostrophe of a contraction or possessive, after two word characters, a digit
+    or the word "I", opens no span and is no mark left over: the spans beside it are
+    replaced one by one and the words between them stay. Fails when a line that holds
+    one loses the words that say what was refused."""
+    from server.observability.event_args import bounded_error
+
+    assert bounded_error(ValueError(text)) == ("ValueError", kept)
+
+
+def test_error_message_with_marks_it_can_pair_keeps_the_words_between_them() -> None:
+    """Spans whose marks pair are replaced one by one, an empty one too; a line whose only
+    mark is a word's apostrophe, or ends a word, stays as it is; a value that ends in a
+    backslash, written with two, escapes no mark."""
+    from server.observability.event_args import bounded_error
+
+    paired = bounded_error(ValueError("edge 'a' -> 'b' names no node"))[1]
+    assert paired == "edge '…' -> '…' names no node"
+    assert bounded_error(ValueError("got ''"))[1] == "got '…'"
+    assert bounded_error(ValueError("WHERE k = 'it''s' fails"))[1] == "WHERE k = '…''…' fails"
+    for alone in (
+        "the row can't be read",
+        "Part p1's request is longer than 4096 characters as JSON.",
+        "Part 1's request is longer than 4096 characters as JSON.",
+        "the 5' rail is refused",
+        "the repositories' grants could not be read",
+        'a 5" disk is refused',
+    ):
+        assert bounded_error(ValueError(alone))[1] == alone
+    doubled = bounded_error(ValueError("'alice' cannot read 'o/a\\\\'; cannot fork from it"))[1]
+    assert doubled == "'…' cannot read '…'; cannot fork from it"
+
+
+def test_a_validation_message_it_cannot_pair_ends_the_row_at_the_whole_texts_first_mark() -> None:
+    """The bound reads the joined text of a request's validation errors as one line. Fails
+    when the row keeps an error that stands after a message whose marks do not pair, or
+    text after the first mark of an error before it."""
+    from server.observability.event_args import bounded_error, validation_error_text
+
+    text = validation_error_text(
+        [
+            {"loc": ("body", "name"), "msg": "Value error, cannot read 'secret or the rest"},
+            {"loc": ("body", "limit"), "msg": "Input should be greater than 0"},
+        ]
+    )
+    assert "limit: Input should be greater than 0" in text
+    assert bounded_error(text) == ("str", text[: text.index("'")] + "'…'")
+    paired = text.replace("'secret", "'secret'")
+    assert bounded_error(paired) == ("str", paired.replace("'secret'", "'…'"))
+    after = validation_error_text(
+        [
+            {"loc": ("body", "kind"), "msg": "Input should be 'fact' or 'decision'"},
+            {"loc": ("body", "name"), "msg": "Value error, cannot read 'secret or the rest"},
+        ]
+    )
+    assert bounded_error(after) == ("str", "body.kind: Input should be '…'")
+
+
+def test_an_identifier_error_keeps_no_identifier_of_a_line_it_cannot_pair() -> None:
+    """Fails when the identifier rule keeps a span of a line whose marks do not pair: the
+    span may be a part of a value, as after the prefix of a bytes value."""
+    from server.observability.event_args import bounded_error
+
+    unpaired = AttributeError("'Lisbon' object has no attribute 'it's'")
+    assert bounded_error(unpaired) == ("AttributeError", "'…'")
+    assert bounded_error(ImportError("cannot import name b's-secret' from 'pkg'"))[1] == (
+        "cannot import name b'…'"
+    )
+
+
 def test_identifier_errors_keep_their_identifiers_and_nothing_else() -> None:
     """The quoted span of a NameError / UnboundLocalError /
     ImportError is a Python name, not caller text; redacting it would make the
@@ -297,6 +533,9 @@ def test_identifier_errors_keep_their_identifiers_and_nothing_else() -> None:
     # other classes keep the full redaction
     cls, msg = bounded_error(KeyError("user_secret"))
     assert msg == "'…'"
+    # a word's apostrophe beside the identifiers leaves them as they are
+    named = AttributeError("'Lisbon' object's attribute 'foo' is unset")
+    assert bounded_error(named)[1] == "'Lisbon' object's attribute 'foo' is unset"
 
 
 def test_success_row_carries_no_error_keys(emitter: _Emitter) -> None:

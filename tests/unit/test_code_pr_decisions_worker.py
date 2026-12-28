@@ -19,10 +19,13 @@ from typing import Any
 
 import pytest
 
+from server.clients.github import GitHubError
 from server.code.app import pr_decisions_state
 from server.code.app.index import erasing
+from server.code.app.run_links import repo_id_of_entry
 from server.code.domain.index import repos
 from server.code.domain.pr_decisions import RETRY_BASE_S, RETRY_MAX_S, PrDecisionsState
+from server.code.domain.pr_lexemes import strip_for_read_back
 from server.code.store.index import pr_decision_reads as store
 from server.code.store.index.pr_decision_reads import Head, ReadRow
 from server.code.workers import pr_decisions as worker
@@ -30,6 +33,8 @@ from server.core import leases, org_registry
 from server.core.ch import sequential_reads_active
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_text
+from server.knowledge.app import suppression
+from server.knowledge.domain.discussion import speaker_key
 from server.llm import customer
 from server.memory.app.decision_extract import Dropped, ExtractReport, RecordReport
 from server.observability import cost_accumulator
@@ -74,7 +79,7 @@ class Queue:
             namespace=TRUNK,
             pr_number=n,
             body_sha256=sha256_text(body),
-            repo_id="abc1234567",
+            repo_id=kw.pop("repo_id", repo_id_of_entry(_entry())),
             title="Retry with backoff",
             body=body,
             block_claims=("Retry with backoff.",),
@@ -105,7 +110,14 @@ class Queue:
         out: dict[int, list[Head]] = {}
         for r in self.rows.values():
             if r.pr_number in prs:
-                head = Head(r.body_sha256, r.requeue, r.queued_at, r.attempts)
+                head = Head(
+                    r.body_sha256,
+                    r.requeue,
+                    r.queued_at,
+                    r.attempts,
+                    r.repo_id,
+                    r.state == "skipped" and r.reason == "replaced",
+                )
                 out.setdefault(r.pr_number, []).append(head)
         return out
 
@@ -227,6 +239,15 @@ async def test_switch_off_counts_then_ages_out(world: World) -> None:
     # the reason is written once, not at every pass
     await worker.run_pass()
     assert world.queue.marks_of(1) == [{"reason": "switch_off"}]
+
+
+async def test_a_read_in_another_repository_does_not_admit_a_short_description(
+    world: World,
+) -> None:
+    world.queue.add(1, days_ago=1, attempts=1, state="read", repo_id="old-repo")
+    world.queue.add(1, body="Retry with backoff")
+    result = await worker.run_pass()
+    assert result.prs_skipped_too_short == 1 and not world.read
 
 
 async def test_too_short_calls_no_model(world: World) -> None:
@@ -610,9 +631,16 @@ async def test_marked_read_only_after_writes_finish(
     assert world.order == ["extract 1", "finish", "mark"]
 
 
-async def test_held_org_stops_the_trunk(world: World) -> None:
+async def test_held_org_stops_the_trunk(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when a held org's PR is marked, or the hold stops the other trunks."""
     world.entries = [_entry(), _entry("code-site")]
+
+    async def due(ch: Any, org: str, ns: str, **kwargs: Any) -> list[ReadRow]:
+        # Each trunk owns its copy of the rows the queue double shares.
+        rows = await world.queue.due(ch, org, ns, **kwargs)
+        return [replace(row, namespace=ns, repo_id=repo_id_of_entry(_entry(ns))) for row in rows]
+
+    monkeypatch.setattr(store, "due", due)
     world.answer = lambda n: (
         _report(held=customer.ModelCallsDisabled("off"), error="held")
         if n == 1
@@ -784,3 +812,136 @@ async def test_a_pass_stops_starting_prs_at_three_quarters_of_its_deadline(
     budget = worker._pass_budget()
     # The budget adds to the real monotonic clock, so the difference can lose its last bit.
     assert budget.stop_after - budget.started == pytest.approx(0.75 * spec.deadline_seconds())
+
+
+_FORK = "https://api.github.com/repos/fork/shop"
+_FORK_PR: dict[str, Any] = {
+    "number": 7,
+    "title": "Retry with backoff",
+    "user": {"login": "ana"},
+    "body": WORDS * 6,
+    "merged_at": "2026-09-01T00:00:00Z",
+    "updated_at": "2026-09-01T00:00:00Z",
+    "base": {"ref": "main"},
+    "author_association": "OWNER",
+}
+
+
+def _forked(world: World, monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any]) -> list[str]:
+    """The trunk's entry, named after the original, fetches the fork, whose API answers each
+    path from `answers` (an int is a refusal of that status); PR 7 of the original, of the
+    text of `_FORK_PR`, is queued. The paths asked are returned."""
+    asked: list[str] = []
+
+    async def get(url: str, _token: str, _params: Any = None) -> Any:
+        asked.append(url.removeprefix(_FORK))
+        if isinstance(answer := answers[asked[-1]], int):
+            raise GitHubError("refused", status=answer)
+        return answer
+
+    async def keep_out(_org: str, _ns: str) -> Any:
+        kept = {speaker_key("uid", "github:kept-out")}
+        return SimpleNamespace(entries=("kept",), named_by=lambda keys, _at: kept & set(keys))
+
+    monkeypatch.setattr("server.clients.github._get", get)
+    monkeypatch.setattr(suppression, "suppressor", keep_out)
+    remote = "https://github.com/fork/shop.git"
+    world.entries = [replace(world.entries[0], git_remote=remote, git_branch="main")]
+    world.queue.add(
+        7,
+        strip_for_read_back("Retry with backoff", WORDS * 6),
+        repo_id=repo_id_of_entry(world.entries[0]),
+    )
+    return asked
+
+
+@pytest.mark.parametrize(
+    ("theirs", "read"),
+    [
+        ({}, True),
+        ({"merged_at": None}, False),
+        ({"title": "Another change"}, False),
+        ({"base": {"ref": "release"}}, False),
+        ({"merged_at": "2025-12-31T23:59:59Z"}, False),  # before read-back was turned on
+        ({"user": {"login": "kept-out"}}, False),
+        (None, False),
+    ],
+)
+async def test_the_remotes_own_pull_request_is_what_is_read(
+    world: World, monkeypatch: pytest.MonkeyPatch, theirs: dict[str, Any] | None, read: bool
+) -> None:
+    """An entry named after the original whose remote is the fork: PR 7 of the original,
+    queued before, is read as the fork's PR 7, with its files and block, where the fork has
+    one of the same text that its sync would queue."""
+    texts: list[Any] = []
+    extract = worker.extract_pr
+
+    async def heard(org: str, trunk: str, pr: Any, **kw: Any) -> ExtractReport:
+        texts.append(pr)
+        return await extract(org, trunk, pr, **kw)
+
+    monkeypatch.setattr(worker, "extract_pr", heard)
+    pull = 404 if theirs is None else {**_FORK_PR, **theirs}
+    files = [{"filename": "fork/new.py"}]
+    _forked(world, monkeypatch, {"/pulls/7": pull, "/pulls/7/files": files, "": {"id": 1}})
+    result = await worker.run_pass()
+    assert (world.read, result.errors) == ([7] if read else [], [])
+    assert [(t.repo, t.files, t.block_claims, t.author_association) for t in texts] == (
+        [("github.com/fork/shop", ("fork/new.py",), (), "OWNER")] if read else []
+    )
+    assert result.prs_skipped_replaced == (0 if read else 1)
+    row = world.queue.row(7)
+    assert (row.state, row.body) == ("read" if read else "skipped", "")
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {"/pulls/7": 502},
+        {"/pulls/7": _FORK_PR, "/pulls/7/files": 404},
+        {"/pulls/7": 404, "": 404},  # the token no longer reads the repository
+    ],
+)
+async def test_a_failed_read_of_the_remote_leaves_the_text_queued(
+    world: World, monkeypatch: pytest.MonkeyPatch, answers: dict[str, Any]
+) -> None:
+    asked = _forked(world, monkeypatch, answers)
+    result = await worker.run_pass()
+    assert (asked, world.read, result.prs_skipped_replaced) == (list(answers), [], 0)
+    row = world.queue.row(7)
+    assert (row.state, row.attempts, bool(row.body)) == ("queued", 1, True)
+
+
+@pytest.mark.parametrize("remote", ["acme/shop", "other/shop"])
+async def test_a_queued_description_stays_with_its_repository(
+    world: World, monkeypatch: pytest.MonkeyPatch, remote: str
+) -> None:
+    asked = _forked(world, monkeypatch, {"/pulls/7": _FORK_PR, "/pulls/7/files": []})
+    world.entries = [replace(world.entries[0], git_remote=f"https://github.com/{remote}.git")]
+    result = await worker.run_pass()
+    assert result.prs_skipped_replaced == 1
+    assert world.read == asked == []
+    assert world.queue.row(7).state == "skipped"
+
+
+async def test_a_repository_named_as_its_remote_is_not_asked_for_again(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def get(*_a: Any) -> Any:
+        raise AssertionError("GitHub was asked")
+
+    monkeypatch.setattr("server.clients.github._get", get)
+    world.queue.add(7)
+    result = await worker.run_pass()
+    assert (world.read, result.errors) == ([7], [])
+
+
+async def test_a_sealed_token_leaves_a_fork_waiting_without_an_attempt(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked = _forked(world, monkeypatch, {})
+    world.entries = [replace(world.entries[0], github_token="", github_token_unopened=True)]
+    result = await worker.run_pass()
+    assert asked == world.read == result.errors == []
+    row = world.queue.row(7)
+    assert (row.state, row.attempts, bool(row.body)) == ("queued", 0, True)

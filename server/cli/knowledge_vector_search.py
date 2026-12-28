@@ -47,7 +47,7 @@ from server.cli.knowledge_source import (
     _principal,
     no_route,
 )
-from server.core.vectors.index.classes import VECTOR_CLASSES
+from server.core.vectors.index.classes import DERIVED_SCOPE, VECTOR_CLASSES
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.domain.vector_search_option import (
     MIRROR_SCOPE,
@@ -128,8 +128,9 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
         choices=_METHODS,
         help="exact: a full-precision scan. codes_first: a scan of compressed codes, "
         "rescored. hnsw: a graph index; approximate, loaded in memory. ivf: clustered "
-        "codes. brute_force: the class's scan. default: clear the override, so the scope "
-        "follows the class default. Left out, the method stays as it is",
+        "codes. brute_force: the scope's scan. default: clear the override, so the scope "
+        "follows its default, the class default or, for derived, the shadow's scan. Left "
+        "out, the method stays as it is",
     )
     p_set.add_argument(
         "--fallback",
@@ -143,8 +144,10 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
         "--scope",
         default="",
         help="The scope: '' for the whole namespace (default), private or shared for "
-        "memory, agent:<agent> for one agent's conversations, mirror for the namespace's "
-        "mirrored sources, which take no method",
+        "memory, agent:<agent> for one agent's conversations, derived for the namespace's "
+        "derived shadow (exact or codes_first for documents and conversations; memory's "
+        "follows the memory scan), mirror for the namespace's mirrored sources, which "
+        "take no method",
     )
     p_set.add_argument("--apply", action="store_true", help="Set the method after the dry run")
     p_set.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
@@ -183,10 +186,12 @@ def _class_option(p: argparse.ArgumentParser, default: str | None, text: str) ->
 
 
 def scope_name(scope: dict[str, Any]) -> str:
-    """A scope as the lines name it: `whole namespace`, `mirrored sources`, its label, or
-    its id."""
+    """A scope as the lines name it: `whole namespace`, `mirrored sources`, `derived
+    shadow`, its label, or its id."""
     if scope.get("scope") == MIRROR_SCOPE:
         return "mirrored sources"
+    if scope.get("scope") == DERIVED_SCOPE:
+        return "derived shadow"
     return scope.get("label") or scope.get("scope") or "whole namespace"
 
 
@@ -577,7 +582,12 @@ def _report_state(out: dict[str, Any]) -> list[str]:
     return lines
 
 
-_SCOPE_WORDS = {"": "whole namespace", "mirror": "mirrored sources"}
+# A report row's scope in the words a status line names it by (`scope_name`).
+_SCOPE_WORDS = {
+    "": "whole namespace",
+    MIRROR_SCOPE: "mirrored sources",
+    DERIVED_SCOPE: "derived shadow",
+}
 
 
 def _report_rows(rank: int | None, e: dict[str, Any]) -> list[str]:

@@ -57,10 +57,15 @@ import { openAssistantSoon, useDock } from "../lib/assistantDock";
 import { useChat } from "./assistant/chatStore";
 import type { Turn } from "./assistant/conversations";
 import { confirmAction } from "../components/ConfirmDialog";
-import { toast, toastError } from "../components/Toast";
+import { toast, toastError, toastErrorLine } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { saveText } from "../lib/download";
-vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
+vi.mock("../components/Toast", () => ({
+  toast: vi.fn(),
+  toastError: vi.fn(),
+  toastErrorLine: vi.fn(),
+  ToastViewport: () => null,
+}));
 vi.mock("../lib/download", () => ({ saveText: vi.fn() }));
 vi.mock("../api/structure", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api/structure")>();
@@ -582,6 +587,46 @@ describe("StructureTab", () => {
       { kind: "entity_type", name: "microservice" },
     ]);
     expect(JSON.parse(sent.document ?? "").terms.every((t: { status: string }) => t.status === "accepted")).toBe(true);
+  });
+
+  // Fails if a namespace's multi-term action whose export failed says the change may have
+  // been saved: the export and plan are reads, and only the apply writes.
+  const pendingFrom = (name: string, extra: Partial<OntologyEntry> = {}) =>
+    term("entity_type", name, { status: "pending", origin: "namespace", source: "starter:engineering@1", ...extra });
+  it.each([
+    [
+      "Accept all",
+      [pendingFrom("team"), pendingFrom("incident")],
+      async () => userEvent.click(await screen.findByRole("button", { name: "Accept all 2 terms from engineering@1" })),
+      "Could not accept the terms from engineering@1",
+    ],
+    [
+      "the parent-type dialog's action",
+      [term("entity_type", "service"), term("entity_type", "microservice", { parent_type: "service" })],
+      async () => {
+        await userEvent.click(await screen.findByRole("button", { name: "Retire service" }));
+        const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
+        await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
+      },
+      "Couldn't change service",
+    ],
+    [
+      "Accept service too",
+      [pendingFrom("service"), pendingFrom("microservice", { parent_type: "service" })],
+      async () =>
+        userEvent.click(await screen.findByRole("button", { name: "Accept microservice and its parent type service" })),
+      "Couldn't change microservice",
+    ],
+  ])("words a failed export of %s as a read", async (_action, entries, press, context) => {
+    signIn("admin");
+    vi.mocked(api.listOntology).mockResolvedValue({ entries, delivery: null });
+    const lost = new TypeError("Failed to fetch");
+    vi.mocked(api.exportOntology).mockRejectedValueOnce(lost);
+    render(<StructureTab />);
+    await press();
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(context, lost, { read: true }));
+    expect(toastErrorLine).not.toHaveBeenCalled();
+    expect(api.applyOntology).not.toHaveBeenCalled();
   });
 
   it("lets a writer add a category", async () => {
@@ -2359,6 +2404,22 @@ describe("StructureTab team vocabulary", () => {
       expect(toast).not.toHaveBeenCalled();
     });
 
+    // Fails if Use whose dry run meets an unfinished upgrade, which the change would meet
+    // too, says the check failed rather than the change's own failure.
+    it("says Use's own failure when its dry run meets an unfinished upgrade", async () => {
+      listed(causedBy());
+      const rollout = new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } });
+      vi.mocked(api.setInherited).mockRejectedValueOnce(rollout);
+      signIn("admin");
+      render(<StructureTab />);
+      const menu = await menuOf("caused_by");
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Use for memory facts" }));
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith("Couldn't change caused_by", rollout));
+      expect(toastErrorLine).not.toHaveBeenCalled();
+      expect(confirmAction).not.toHaveBeenCalled();
+      expect(api.setInherited).toHaveBeenCalledTimes(1);
+    });
+
     it("hides a seed relation, lists it as hidden with Show again, and undoes the hide", async () => {
       const before = causedBy();
       const hidden = causedBy({ status: "tombstoned", hidden: true, sha256: "f".repeat(64) });
@@ -2950,6 +3011,81 @@ describe("StructureTab team vocabulary", () => {
         expect(dryRuns(api.setInherited)).toEqual([true]);
       });
 
+      /** A request that ended as a fetch does when the connection drops. */
+      const lost = new TypeError("Failed to fetch");
+      /** The org's two pending terms from engineering@1, as listed, exported, planned with
+       *  `reach` and applied. */
+      const pendingStarter = () => {
+        const pending = (name: string) => customer({ name, status: "pending", source: "starter:engineering@1" });
+        listed(pending("team"), pending("incident"));
+        vi.mocked(api.exportOntology).mockResolvedValue({
+          document: JSON.stringify({
+            format: "loom-ontology/1",
+            terms: ["team", "incident"].map((name) => ({ kind: "entity_type", name, status: "pending" })),
+          }),
+          format: "json",
+          terms: 2,
+          partial: { code_refs_hidden: 0, unreadable: [] },
+        });
+        const planned = { rows: [], totals: {}, plan_sha256: "x", expect: [], reach };
+        vi.mocked(api.planOntology).mockResolvedValue(planned);
+        vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
+        return planned;
+      };
+
+      // Fails if a row action whose dry run failed short of a refusal says the change may
+      // have been saved, though only the dry run was sent, or asks or writes after it.
+      it.each([
+        ["Retire customer", customer, api.registerOntologyTerm],
+        ["Hide in org acme", causedBy, api.setInherited],
+        ["Use for memory facts", causedBy, api.setInherited],
+      ])("says nothing was saved when the dry run of %s cannot be read", async (control, row, send) => {
+        const e = row();
+        listed(e);
+        vi.mocked(send).mockRejectedValueOnce(lost);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        if (control.startsWith("Retire"))
+          await userEvent.click(within(await rowOf(e.name)).getByRole("button", { name: control }));
+        else await userEvent.click(within(await menuOf(e.name)).getByRole("menuitem", { name: control }));
+        await waitFor(() =>
+          expect(toastErrorLine).toHaveBeenCalledWith(
+            `Could not check where ${e.name} reaches. Nothing was saved. Lost connection to Loom.`,
+            lost,
+          ),
+        );
+        expect(toastError).not.toHaveBeenCalled();
+        expect(confirmAction).not.toHaveBeenCalled();
+        expect(dryRuns(send)).toEqual([true]);
+      });
+
+      // Fails if Accept all on the org's pending starter terms drops the focus while the
+      // export and plan of its reach run (Click UI's `loading` disables the button), or says
+      // nothing meanwhile.
+      it("keeps the focus on Accept all and says Checking reach… while its reach is read", async () => {
+        const planned = pendingStarter();
+        const plan = held<api.OntologyPlan>();
+        vi.mocked(api.planOntology).mockReturnValueOnce(plan.promise);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        const accept = await screen.findByRole("button", { name: "Accept all 2 terms from engineering@1" });
+        await userEvent.click(accept);
+        // In the page's status line: no dialog is open to hide it from a screen reader.
+        await waitFor(() => expect(screen.getByText("Checking reach…").closest("p")).toHaveAttribute("role", "status"));
+        expect(accept).toHaveAttribute("aria-busy", "true");
+        expect(accept).toHaveFocus();
+        plan.answer(planned);
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("Accepted 2 terms from engineering@1.", "ok"));
+        expect(screen.queryByText("Checking reach…")).toBeNull();
+        expect(asked()).toEqual([
+          {
+            title: "Accept 2 terms from engineering@1 for 14 namespaces?",
+            message: "Copied in payments.",
+            confirmLabel: "Accept all 2 terms from engineering@1",
+          },
+        ]);
+      });
+
       /** The org's `service` over its live subtypes, exported and planned with `reach`. */
       const typeTree = (status: OntologyEntry["status"] = "accepted") => {
         const service = customer({ name: "service", status });
@@ -3066,6 +3202,80 @@ describe("StructureTab team vocabulary", () => {
             confirmLabel: "Accept",
           },
         ]);
+      });
+
+      // Fails if a multi-term org action whose export or plan, the read of its reach, failed
+      // short of a refusal says the change may have been saved, though only they were sent,
+      // names fewer terms than the plan covers, or asks or writes after it.
+      it.each([
+        [
+          "Accept all",
+          async () => {
+            pendingStarter();
+            vi.mocked(api.exportOntology).mockRejectedValueOnce(lost);
+            render(<StructureTab />);
+            await userEvent.click(await screen.findByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+          },
+          "Could not check where the terms from engineering@1 reach. Nothing was accepted.",
+        ],
+        [
+          "the parent-type dialog's action",
+          async () => {
+            typeTree();
+            vi.mocked(api.planOntology).mockRejectedValueOnce(lost);
+            render(<StructureTab />);
+            await userEvent.click(within(await rowOf("service")).getByRole("button", { name: "Retire service" }));
+            const dialog = await screen.findByRole("dialog", { name: "Retire service?" });
+            await userEvent.click(within(dialog).getByRole("button", { name: "Retire service and its subtype" }));
+          },
+          "Could not check where service and its subtype reach. Nothing was saved.",
+        ],
+        [
+          "Accept service too",
+          async () => {
+            typeTree("pending");
+            vi.mocked(api.planOntology).mockRejectedValueOnce(lost);
+            render(<StructureTab />);
+            await userEvent.click(
+              await screen.findByRole("button", { name: "Accept microservice and its parent type service" }),
+            );
+          },
+          "Could not check where service and microservice reach. Nothing was saved.",
+        ],
+      ])("says nothing was saved when the reach of %s cannot be read", async (_action, press, said) => {
+        signInOrgAdmin();
+        await press();
+        await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith(`${said} Lost connection to Loom.`, lost));
+        expect(toastError).not.toHaveBeenCalled();
+        expect(confirmAction).not.toHaveBeenCalled();
+        expect(api.applyOntology).not.toHaveBeenCalled();
+      });
+
+      // Fails if Accept all words a refusal of its plan, which the apply would meet too, as a
+      // reach it could not read, or a failed apply, which may have saved, as one that saved
+      // nothing; or if the lead-in ends with a full stop before the failure's colon.
+      const rolloutIncomplete = new ApiError({
+        status: 503,
+        code: "OVERLOADED",
+        message: "rollout incomplete",
+        detail: { reason: "rollout_incomplete" },
+      });
+      it.each([
+        ["its plan is refused", rolloutIncomplete, false],
+        ["its apply fails", lost, true],
+      ])("says the change's own failure when %s", async (_case, err, asks) => {
+        pendingStarter();
+        if (asks) vi.mocked(api.applyOntology).mockRejectedValueOnce(err);
+        else vi.mocked(api.planOntology).mockRejectedValueOnce(err);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(await screen.findByRole("button", { name: "Accept all 2 terms from engineering@1" }));
+        await waitFor(() =>
+          expect(toastError).toHaveBeenCalledWith("Could not accept the terms from engineering@1", err),
+        );
+        expect(toastErrorLine).not.toHaveBeenCalled();
+        expect(confirmAction).toHaveBeenCalledTimes(asks ? 1 : 0);
+        expect(api.applyOntology).toHaveBeenCalledTimes(asks ? 1 : 0);
       });
     });
   });

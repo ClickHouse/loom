@@ -20,9 +20,10 @@ no code pointers, print their own shorter block, for the code index, with the
 `loom-setup` skill, and write it with `--write`
 ([the instruction block](claude-code.md#the-instruction-block)); the block on this page
 is for every other client, and for Claude Code or Codex connected without the plugin. It
-names the tools the `coding` toolset lists, so connect the client on `?toolset=coding`:
-`loom install --client <name> --toolset coding` for the clients it covers, else
-`?toolset=coding` on the URL ([MCP clients](mcp-clients.md)).
+uses memory and code tools together. Use `loom install --client <name> --toolset coding`
+or add `?toolset=coding&schema_profile=compact` to the MCP URL. If you
+[bind the connection to a repository](mcp-clients.md#bind-a-client-to-a-repository),
+use `schema_profile=standard` to keep both sets of tools listed.
 
 ## The block
 

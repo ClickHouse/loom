@@ -14,8 +14,10 @@ index's own state, and told no method. A scope serving `ivf` is judged by the cl
 and probes its serving generation's `generation` row records, a memory scope's the
 namespace's, whose one build clusters both memory scopes' rows.
 
-A recommendation names the class's scan as it reads (`codes_first` where the base column
-carries a codec, else `exact`), and never `hnsw` where `knowledge.vector_search_set`
+A recommendation names the scope's scan as it reads (`methods.scope_scan`): the class's,
+`codes_first` where the base column carries a codec, else `exact`, and a derived shadow's
+its own, that of the base table holding its rows, which a set of `brute_force` on the
+scope `derived` writes. It never names `hnsw` where `knowledge.vector_search_set`
 would refuse the graph: every index turned off, a process below the migration a set of
 it waits for, a ClickHouse release below the floor or unread, a document namespace's
 index to place anew while every index table it could take is at its part budget or the
@@ -674,7 +676,7 @@ async def _pass() -> dict[str, int]:
             kind=at.kind,
             configured=v.configured,
             serving=v.serving,
-            scan=methods.class_scan(s.cls),
+            scan=methods.scope_scan(s.cls, at.scope),
             graphed=s.graphed and "hnsw" in methods.SERVED[s.cls],
             graph_refused=class_refusal,
             rows=rows,

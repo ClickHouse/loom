@@ -22,6 +22,7 @@ from typing import Any
 
 from server.core import label_scope
 from server.core.background import create_deferred_task
+from server.core.ch import shared_work
 from server.core.hashing import hash_text
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_narrowed
@@ -84,7 +85,9 @@ def launch_contradicted(input: Any) -> asyncio.Future[ContradictedMap]:
         return _done(cached)
     task = _LOADING.get(key)
     if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
-        task = create_deferred_task(_load(*key), name="memory.user_contradicted.load")
+        # Every search of the namespace joins this load, so it counts on no search's slots.
+        with shared_work():
+            task = create_deferred_task(_load(*key), name="memory.user_contradicted.load")
         _LOADING[key] = task
         task.add_done_callback(functools.partial(_loaded, key))
     return task

@@ -883,6 +883,20 @@ def test_the_mirror_scope_is_sent_and_printed_as_mirrored_sources(
     )
 
 
+def test_the_derived_scope_is_sent_and_printed_as_the_derived_shadow(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`--scope derived` names the namespace's derived shadow, sent as the scope id; the
+    status line names the scope in words, never the shadow's reserved name."""
+    server.answers = [(200, _set_answer(True))]
+    assert _run("set", "exact", "--scope", "derived") == 0
+    assert server == [(SET, _body(method="exact", scope="derived", dry_run=True))]
+    capsys.readouterr()
+
+    derived = _scope(scope="derived", configured="exact", serving="exact")
+    assert cli.scope_line(derived) == "derived shadow: configured exact; serving exact; ready"
+
+
 ENTRY: dict[str, Any] = {
     "org": "acme",
     "namespace": "support",
@@ -1169,3 +1183,16 @@ def test_a_scope_whose_move_waits_for_its_recall_check_names_the_phase() -> None
         "cost": None,
     }
     assert cli._report_rows(1, moving)[2] == f"      {sentence}"
+
+
+def test_a_derived_scope_reads_as_the_derived_shadow_with_the_other_sentence() -> None:
+    """A report row of a derived shadow names it as the status line does, and one with
+    no recommendation ends with the sentence of a scope with no phase or refusal: only
+    memory's `derived` takes no set, and the report words no class."""
+    derived = ENTRY | {"scope": "derived", "scope_kind": "derived", "recommended": [], "cost": None}
+    rows = cli._report_rows(1, derived)
+    assert rows[0].startswith(" 1  memory  acme/support  derived shadow  ")
+    assert rows[2] == f"      {cli.no_recommendation('', None, None)}"
+    held = THRESHOLD | {"recommended": []}
+    (line,) = cli.threshold_line(_scope(scope="derived", threshold=held))
+    assert line.endswith(f"CPU per search. {cli.no_recommendation('', None, None)}")

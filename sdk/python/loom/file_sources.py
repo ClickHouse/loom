@@ -17,7 +17,15 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom import file_rust_reports, file_scoped_pairs, file_subjects, file_writer_flags
+from loom import (
+    file_field_writes,
+    file_paired_inputs,
+    file_rust_reports,
+    file_scoped_pairs,
+    file_sequence_order,
+    file_subjects,
+    file_writer_flags,
+)
 from loom.file_absence import absence_request
 from loom.file_annotations import bound_request, field_bounds
 from loom.file_behaviors import (
@@ -811,6 +819,8 @@ def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report |
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if (order := file_sequence_order.paths(catalog, query, _terms)) is not None:
+        return bool(order)
     if writer := file_writer_flags.request(catalog, query):
         return file_writer_flags.can_read(catalog, query, writer[0])
     if len(paths) >= 2 and default_request(query, catalog) and _locations(query, paths[:2]):
@@ -831,12 +841,14 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or (
             (
                 file_scoped_pairs.request(catalog, query, _terms) is not None
-                or file_scoped_pairs.shared_file(catalog, query, _terms) is not None
+                or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
+                or file_paired_inputs.request(catalog, query) is not None
             )
             and all(p.endswith(".py") for p in paths)
             and _available(catalog) is not None
         )
         or can_pair_operations(catalog, query)
+        or file_field_writes.can_locate(catalog, query)
         or can_follow(catalog, query)
         or can_trace(catalog, query, paths)
         or can_retry(catalog, query, paths)
@@ -1156,6 +1168,7 @@ def source_catalog(
         _bindings=MappingProxyType(binding_sites(catalog, python_files, trees)),
         _validators=MappingProxyType(validators),
         _script_errors=script_errors(catalog, verified, _terms),
+        _sequence_orders=file_sequence_order.sites(catalog, python_files, trees, _terms),
         _subjects=file_subjects.sites(catalog, python_files, trees, _subject_terms),
         _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
         _slices=_slice_terms(catalog, verified, unique),
@@ -1165,6 +1178,7 @@ def source_catalog(
         _writer_flags=MappingProxyType(file_writer_flags.sites(catalog, java, _digest)),
         _walks=MappingProxyType(walks(catalog, scripts)),
         _operations=operation_sites(catalog, go, _terms),
+        _field_writes=MappingProxyType(file_field_writes.sites(catalog, scripts, _digest)),
         _options=MappingProxyType(option_routes(catalog, go, _digest)),
         _headers=MappingProxyType(header_sites(catalog, scripts, go, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
@@ -1677,6 +1691,7 @@ class SourceCatalog:
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
     _operations: tuple[Operation, ...] = field(repr=False)
+    _field_writes: Mapping[bytes, file_field_writes.Site | None] = field(repr=False)
     _options: Mapping[bytes, OptionProof] = field(repr=False)
     _headers: Mapping[bytes, HeaderSite] = field(repr=False)
     _traces: Mapping[tuple[str, str, str], Route] = field(repr=False)
@@ -1688,6 +1703,7 @@ class SourceCatalog:
     _limits: _LimitIndex = field(repr=False)
     _omitted: Mapping[bytes, str] = field(repr=False)
     _script_errors: tuple[ScriptError, ...] = field(repr=False)
+    _sequence_orders: tuple[file_sequence_order.Site, ...] = field(repr=False)
     _subjects: tuple[file_subjects.Site, ...] = field(repr=False)
     _handoffs: tuple[Handoff, ...] = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
@@ -2052,6 +2068,36 @@ class SourceCatalog:
                     return ()
         return paths
 
+    def _class_paths(self, query: str) -> tuple[str, ...] | None:
+        """An empty match vetoes further search for a recognized sequence request."""
+        if (
+            ordered := file_sequence_order.paths(self.catalog, query, _terms, self._sequence_orders)
+        ) is not None:
+            return ordered
+        if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
+            return pair
+        if self._branches.scoped and (
+            pair := file_scoped_pairs.paths(self.catalog, query, self._branches.scoped, _terms)
+            or file_paired_inputs.paths(self.catalog, query, self._branches.scoped)
+        ):
+            return pair
+        if self._branches.direct and (
+            shared := file_scoped_pairs.reported_classes(self.catalog, query, _terms)
+        ):
+            if isinstance(shared, file_scoped_pairs.RelatedActions):
+                if shared.supported(self._branches.direct):
+                    return shared.paths
+            elif (
+                shared.supported(self._branches.scoped)
+                and any(
+                    doc.path == shared.path and shared.modifiers.issubset(doc.positions)
+                    for doc in self._documents
+                )
+                and (len(self._documents) == 1 or self._leads(shared.path, query))
+            ):
+                return (shared.path,)
+        return None
+
     def shortlist(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Check declarations, then source evidence for one path or a linked pair."""
         if type(query) is not str or expected_commit != self.catalog.commit:
@@ -2090,24 +2136,13 @@ class SourceCatalog:
             return self._checked_limit(query, limit)
         if self._delegated and (handoff := delegated_error(self.catalog, query)):
             return handoff.paths(self._delegated, _digest)
-        if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
-            return pair
-        if self._branches.scoped and (
-            pair := file_scoped_pairs.paths(self.catalog, query, self._branches.scoped, _terms)
-        ):
-            return pair
-        if (
-            self._branches.scoped
-            and (shared := file_scoped_pairs.shared_file(self.catalog, query, _terms))
-            and shared.supported(self._branches.scoped)
-            and any(
-                doc.path == shared.path and shared.modifiers.issubset(doc.positions)
-                for doc in self._documents
-            )
-            and (len(self._documents) == 1 or self._leads(shared.path, query))
-        ):
-            return (shared.path,)
+        if (classes := self._class_paths(query)) is not None:
+            return classes
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
+            return pair
+        if self._field_writes and (
+            pair := file_field_writes.paths(query, self._field_writes, _digest)
+        ):
             return pair
         if self._queries and (lookup := query_request(query, self.catalog)):
             path = self._queries.get(_digest(lookup))
