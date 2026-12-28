@@ -85,15 +85,13 @@ def _stored(store: Path, embedder: Embedder, kind: str, texts: Sequence[str]) ->
 
 def _save(path: Path, vecs: np.ndarray) -> None:
     """Write `vecs` to a temporary file of this writer's own beside `path`, then move it
-    onto `path`: a run killed mid-write leaves no truncated file for the next run to read,
-    and two runs that keep the same batch never write into one file."""
-    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as f:
-        try:
-            np.save(f, vecs)
-        except BaseException:
-            os.unlink(f.name)  # a write cut short leaves nothing behind
-            raise
-    os.replace(f.name, path)
+    onto `path`: a run stopped before the move leaves neither a truncated file for the
+    next run to read nor its temporary one, and two runs that keep the same batch never
+    write into one file."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete_on_close=False) as f:
+        np.save(f, vecs)
+        f.close()
+        os.replace(f.name, path)
 
 
 async def _documents(embedder: Embedder, texts: list[str], store: Path) -> np.ndarray:

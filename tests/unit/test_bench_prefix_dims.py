@@ -211,6 +211,18 @@ def test_a_write_cut_short_leaves_no_file_to_read_back(
     assert embedder.documents == ["refund days"] and vecs.shape == (1, 8)
 
 
+def test_a_move_that_fails_leaves_no_temporary_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(src: str, dst: Path) -> None:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(pd.os, "replace", full)
+    with pytest.raises(OSError, match="No space"):
+        pd._save(tmp_path / "documents-0.npy", np.zeros((2, 8), np.float32))
+    assert not list(tmp_path.iterdir())
+
+
 def test_a_fake_embedder_or_a_width_not_below_the_models_is_refused(tmp_path: Path) -> None:
     docs = [{"source_uri": "a.md", "title": "", "content": "refund days"}]
     fake = Embedder(model="fake-ngram-8")
