@@ -28,6 +28,7 @@ from server.knowledge.domain.removals import Removal
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
+    OBSERVED_ACCESS,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
 )
@@ -998,6 +999,7 @@ def _retired(mechanism: str) -> Removal:
     [
         (MIRRORED_ACCESS, True, False),
         (MIRRORED_ACCESS, False, False),
+        (OBSERVED_ACCESS, True, False),
         (NAMESPACE_ACCESS, True, True),
         (NAMESPACE_ACCESS, False, True),
     ],
@@ -1007,8 +1009,9 @@ def test_a_namespace_copy_of_a_mirrored_source_is_not_restored(
 ) -> None:
     """Fails when a copy a switch to `mirrored` retired from the namespace is restored
     there, where every reader of the namespace would read it again, while the source is
-    registered or once it was removed; or when a copy of a source that keeps its copies in
-    the namespace is refused."""
+    registered or once it was removed, or a copy of a source whose copies live in the
+    mirror as an observed source's do; or when a copy of a source that keeps its copies
+    in the namespace is refused."""
     w = _World(monkeypatch, _copy())
     asked = _registered(monkeypatch, access, active=active)
     out = _restore(source_uri=_COPY)

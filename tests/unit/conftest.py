@@ -27,7 +27,7 @@ import types
 import unittest.mock
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -311,6 +311,24 @@ def _vectors_kept_in_chunks() -> Iterator[None]:
     chunk_writes.vectors_dropped = kept  # type: ignore[assignment]
     yield
     chunk_writes.vectors_dropped = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _shadow_chunks_not_copied() -> Iterator[None]:
+    """A chunk write of a derived shadow asks whether every replica of every deployment
+    runs the build that copies a shadow's chunks (`chunk_writes.shadow_copied`), reading
+    the heartbeats: a unit test has none, so here the answer is no, with no read. A test
+    of a shadow's copy rows replaces `chunk_writes.shadow_copied`. (Not `monkeypatch`, as
+    `_no_usage_meter_state` says.)"""
+    from server.knowledge.app import chunk_writes
+
+    async def closed() -> bool:
+        return False
+
+    real = chunk_writes.shadow_copied
+    chunk_writes.shadow_copied = closed  # type: ignore[assignment]
+    yield
+    chunk_writes.shadow_copied = real  # type: ignore[assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -1051,7 +1069,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         "holds_versions",
     )
     before = {name: getattr(legal_holds, name) for name in names}
-    waiting_before = document_removals.deferred_uris
+    waiting_before = document_removals.deferred_uris, document_removals.waiting_on_hold
     erasure_before = (
         steps_held.scope_holders,
         steps_held.covered_heads,
@@ -1087,6 +1105,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
         legal_holds.still_held_wait_addresses = _none  # type: ignore[assignment]
         legal_holds.holds_versions = _no_counts  # type: ignore[assignment]
         document_removals.deferred_uris = _empty_set  # type: ignore[assignment]
+        document_removals.waiting_on_hold = _empty_set  # type: ignore[assignment]
         steps_held.scope_holders = _no_holders  # type: ignore[assignment]
         steps_held.covered_heads = _none  # type: ignore[assignment]
         hold_waits.hold_counts = _none  # type: ignore[assignment]
@@ -1094,7 +1113,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
     yield
     for name, read in before.items():
         setattr(legal_holds, name, read)
-    document_removals.deferred_uris = waiting_before
+    document_removals.deferred_uris, document_removals.waiting_on_hold = waiting_before
     (
         steps_held.scope_holders,
         steps_held.covered_heads,
@@ -2921,24 +2940,21 @@ def _auth_context_left_as_found() -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _request_repo_left_as_found() -> Iterator[None]:
-    """Start every test with no request repository, client, lineage or branch, and put
-    back what was there: a sync test that publishes one writes the main thread's context,
-    and every later test's search, context.pack and for_file would then leave out what
-    that repository's instruction file carries, or serve another line's scoped rows."""
+    """Set every ContextVar of `request_repo` (found by type, so a new one too) to its
+    default before each test and put back what it held after: a sync test or fixture that
+    publishes a request header writes the main thread's context, which every later test on
+    the worker reads."""
     from server.memory.domain import request_repo
 
+    empty = Context()  # a ContextVar reads its default here
     tokens = [
-        (var, var.set(""))
-        for var in (
-            request_repo._REQUEST_REPO,
-            request_repo._REQUEST_CLIENT,
-            request_repo._REQUEST_LINEAGE,
-            request_repo._REQUEST_BRANCH,
-        )
+        var.set(empty.run(var.get))
+        for var in vars(request_repo).values()
+        if isinstance(var, ContextVar)
     ]
     yield
-    for var, token in reversed(tokens):
-        var.reset(token)
+    for token in reversed(tokens):
+        token.var.reset(token)
 
 
 @pytest.fixture(autouse=True)

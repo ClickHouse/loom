@@ -51,7 +51,7 @@ from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.state_keys import org_parts, scope_of
 from server.core.vectors.index import methods, pg_state
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS
+from server.core.vectors.index.domain import COPY_FILL_LIMIT_SECONDS, FILL_TIME_LIMIT_SECONDS
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import (
     ERASED,
@@ -1239,9 +1239,12 @@ def _fill_wait(slot: str, limit_s: int) -> FillWait:
 
 # The postings worker records the start of each fill statement on the `terms` row before
 # it sends it; the copy back-fill records the start of each batch and of each training on
-# the `copy/documents` row before it reads chunk rows.
+# the `copy/documents` row before it reads chunk rows, and the fill of a derived shadow's
+# copy that of each statement on its target's row of it (`shadow_copy`), which stops
+# inside the fill limit.
 TERMS_FILL = _fill_wait(TERMS, FENCE_SECONDS)
 COPY_FILL = _fill_wait(methods.COPY_SLOT, COPY_FILL_LIMIT_SECONDS)
+SHADOW_COPY_FILL = _fill_wait(methods.SHADOW_COPY_SLOT, FILL_TIME_LIMIT_SECONDS)
 
 
 async def fill_wait_seconds(
@@ -1541,6 +1544,13 @@ TERM_AGGREGATE_TABLES: tuple[str, ...] = (
     "loom.session_term_freq",
     spelling_rollup_sql.TABLE,
 )
+# The term statistics of content namespaces on the cell: term hashes and counts of the
+# text on their content shards. Only the Postgres authority writes them. The step deletes
+# what the refresh has copied. The refresh can copy the counts again while the shards
+# still hold them, so the content drop step must delete them too once it drops the old
+# `ns_id`; no step runs it yet (`census.CONTENT_DROP`,
+# docs/architecture/content-shards.md#term-statistics).
+CONTENT_TERM_STATS_TABLE = "loom.content_term_stats"
 
 
 class SpellingClaimBusy(StepClaimBusy):
@@ -1595,6 +1605,16 @@ async def delete_term_aggregates_by_namespace(
     for table in TERM_AGGREGATE_TABLES:
         total += await count_then_mutate(
             table,
+            count_where="org = {org:String} AND namespace = {ns:String}",
+            mutation="DELETE",
+            mutation_where="org = {org:String} AND namespace = {ns:String}",
+            params={"org": org, "ns": namespace},
+            final=False,
+            ch=ch,
+        )
+    if pg.enabled():
+        total += await count_then_mutate(
+            CONTENT_TERM_STATS_TABLE,
             count_where="org = {org:String} AND namespace = {ns:String}",
             mutation="DELETE",
             mutation_where="org = {org:String} AND namespace = {ns:String}",

@@ -51,7 +51,9 @@ from server.erasure.store.predicates import (
     FEEDBACK_PERSON,
     KEPT_LINE,
     LABEL_ACTOR,
+    LISTING_PRESENTER,
     MINING_NS_EQ,
+    MIRROR_NS_EQ,
     MISS_ASKER,
     NS_EQ,
     NS_IN,
@@ -59,6 +61,8 @@ from server.erasure.store.predicates import (
     ORPHAN_LEARNINGS,
     PAYLOAD_UID,
     PERSON_TASKS,
+    PRESENTER_PERSON,
+    PRESENTER_SET_MEMBER,
     QUESTION_KEPT_FOR,
     RECEIPT_NS_BEFORE,
     RECEIPT_READER,
@@ -1531,6 +1535,97 @@ async def delete_copy_rules_by_namespace(
     first: a step that stops between the two leaves rules to delete, never a run row
     whose rule is gone."""
     return await _delete_many(_COPY_RULE_TABLES, org, COPY_RULE_NS_EQ, {"ns": namespace}, ch)
+
+
+PRESENTERS_TABLE = "loom.knowledge_source_presenters"
+
+
+async def delete_presenters_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Who presented to each observed source registered in the namespace, every version."""
+    return await delete_scoped(
+        PRESENTERS_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_presenters_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every version of the user's presenter rows, under any of `spellings`: their
+    presents, their connection id and their listing times on every observed source of the
+    org. The sort key orders a source's presenters, not a person's, so the predicate
+    matches no prefix of it past the org and the step reads every part of the org. The
+    count runs with sequential consistency, so a present another replica acknowledged is
+    deleted too."""
+    with sequential_reads():
+        return await delete_scoped(
+            PRESENTERS_TABLE,
+            org=org,
+            scope_where=PRESENTER_PERSON,
+            params={"spellings": sorted({s.lower() for s in spellings if s})},
+            ch=ch,
+        )
+
+
+PRESENTER_LISTING_TABLE = "loom.knowledge_presenter_listing"
+PRESENTER_SETS_TABLE = "loom.knowledge_presenter_sets"
+
+
+async def delete_presenter_listing_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """What each presenter's listings of the namespace's observed sources held."""
+    return await delete_scoped(
+        PRESENTER_LISTING_TABLE, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_presenter_listing_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every row of the user's own listings, under any of `spellings`, on every observed
+    source of the org: the addresses and edit times their account listed. The sort key
+    orders a source's listings, not a person's, so every part is read with sequential
+    consistency."""
+    with sequential_reads():
+        return await delete_scoped(
+            PRESENTER_LISTING_TABLE,
+            org=org,
+            scope_where=LISTING_PRESENTER,
+            params={"spellings": sorted({s.lower() for s in spellings if s})},
+            ch=ch,
+        )
+
+
+async def delete_presenter_sets_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The presenter sets of each of the namespaces as a mirror: those its observed copies
+    name."""
+    return await delete_scoped(
+        PRESENTER_SETS_TABLE,
+        org=org,
+        scope_where=MIRROR_NS_EQ,
+        params={"ns": namespace},
+        ch=ch,
+    )
+
+
+async def delete_presenter_sets_by_user(
+    org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Every presenter set that names the user under any of `spellings`, in every mirror
+    of the org: a copy that named one admits nobody until the next pass writes its set
+    without them. Read with sequential consistency: the sort key orders a mirror's sets."""
+    with sequential_reads():
+        return await delete_scoped(
+            PRESENTER_SETS_TABLE,
+            org=org,
+            scope_where=PRESENTER_SET_MEMBER,
+            params={"spellings": sorted({s.lower() for s in spellings if s})},
+            ch=ch,
+        )
 
 
 async def delete_org_identity_members_by_user(

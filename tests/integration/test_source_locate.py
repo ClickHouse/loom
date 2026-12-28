@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 import pytest
 
+from server.transport.lean_results import lean
 from tests.integration._consolidation import process_stores
 from tests.integration._resources import auth_on_sync, unique_org
 
@@ -245,7 +246,7 @@ async def test_one_call_answers_every_entry_alike_over_http_mcp_and_the_cli(
         ("indexed", "pages", seeded.shared[1], "", ""),
     ]
 
-    assert _mcp(control_plane_url, token, body) == answer
+    assert _mcp(control_plane_url, token, body) == lean(answer)  # MCP leaves out empty fields
     assert _cli(control_plane_url, token, seeded, tmp_path) == answer
 
 

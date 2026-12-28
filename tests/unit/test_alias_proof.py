@@ -108,6 +108,9 @@ def test_only_a_persons_own_primary_session_is_a_person(monkeypatch: pytest.Monk
         {"impersonated_by": "admin"},
         {"creator": "bob"},
         {"parents": ["j1"]},
+        {"agent_principal": "agent:helper"},
+        {"read_user_id": "u1"},
+        {"reads_as_creator": True},
         {"issued_at": None},
         {"org": "*"},
     ):

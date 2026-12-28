@@ -1,6 +1,6 @@
 """The turns a mined decision's quotes were said in, and how a quote's time reads.
 
-A quote is located in its document's text (`decision_extract.quote_range`) and takes the
+A quote is located in its document's text (`decision_extract.quote_ranges`) and takes the
 turn holding its first character from the document's turn map: the speaker, offsets, said
 time and permalink come from the map, never from the model. Offsets count from the start
 of the turn's own recording file, so every printed offset names its file when the meeting
@@ -14,9 +14,9 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Final, Literal
 
-from server.knowledge.domain.discussion import TimePrecision, TurnMap, clock_text, offset_text
+from server.knowledge.domain.discussion import TimePrecision, Turn, TurnMap, clock_text, offset_text
 from server.memory.domain.context_layout import label_part
-from server.memory.domain.decision_extract import quote_range
+from server.memory.domain.decision_extract import quote_range, quote_ranges
 from server.memory.domain.lineage import QUOTES_MAX, THREAD_ORIGINS, CheckFlag, Quote, cut_quote
 
 # A transcript section heading `mm:ss–mm:ss: <first words>`
@@ -32,13 +32,13 @@ def locate_quotes(
 ) -> tuple[Quote, ...]:
     """The first QUOTES_MAX quotes, outcome first, each cut as an edge stores it, with its
     character range in `doc_text` when it is found there and the turn holding its first
-    character when the map has one (a quote spanning turns takes the first). Not found, or
-    no map: no turn fields."""
+    character when the map has one (a quote spanning turns takes the first). Words found
+    more than once are taken where a turn first holds them: a transcript section's heading
+    repeats its first words, and no one says a heading. Not found, or no map: no turn
+    fields."""
     out = []
     for text in quotes[:QUOTES_MAX]:
-        rng = quote_range(text, doc_text)
-        hits = turn_map.overlapping(rng[0], rng[0] + 1) if rng and turn_map else ()
-        turn = hits[0] if hits else None
+        rng, turn = _located(text, doc_text, turn_map)
         out.append(
             Quote(
                 text=cut_quote(text),
@@ -54,6 +54,18 @@ def locate_quotes(
             )
         )
     return tuple(out)
+
+
+def _located(
+    text: str, doc_text: str, turn_map: TurnMap | None
+) -> tuple[tuple[int, int] | None, Turn | None]:
+    """The first range of `doc_text` that reads as `text` and starts in a turn, with that
+    turn; else the first range that reads as it, with None."""
+    if turn_map is not None:
+        for start, end in quote_ranges(text, doc_text):
+            if hits := turn_map.overlapping(start, start + 1):
+                return (start, end), hits[0]
+    return quote_range(text, doc_text), None
 
 
 def said_time(quotes: Sequence[Quote], item_time: datetime | None) -> datetime | None:

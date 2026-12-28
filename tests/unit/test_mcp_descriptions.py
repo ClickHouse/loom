@@ -1,4 +1,4 @@
-"""The tool texts an agent reads before it serves a meeting or chat decision say to present
+"""The tool texts an agent reads before it serves a discussion decision say to present
 an unconfirmed one as a lead and name where the person confirms it: the decision itself
 (its Unconfirmed label) or `loom review show <memory_id>`, since a review queue page of
 the default window need not hold it. `namespace.register_ontology` names the vocabulary

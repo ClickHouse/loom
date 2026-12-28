@@ -1161,6 +1161,7 @@ async def test_refresh_writes_last_refresh_breadcrumb(monkeypatch: pytest.Monkey
     from server.code.api.models_ingest import CodeRefreshInput
     from server.code.app.index import ingest_pass as worker_mod
     from server.code.app.index.pass_budget import CodeIngestResult
+    from tests.unit.claims_fake import held_leases
 
     written: list[tuple[str, str, str]] = []
 
@@ -1174,15 +1175,12 @@ async def test_refresh_writes_last_refresh_breadcrumb(monkeypatch: pytest.Monkey
     async def _pass(org: str = "", namespace: str = "") -> CodeIngestResult:
         return CodeIngestResult()
 
-    async def _no_lease(org: str, ns: str) -> None:
-        return None
-
     async def _no_links(org: str, ns: str, by: float) -> None:
         return None
 
     monkeypatch.setattr(refresh_mod, "CodeRepo", _R)
     monkeypatch.setattr(refresh_mod, "_settle_links", _no_links)
-    monkeypatch.setattr(refresh_mod, "_take_lease", _no_lease)
+    held_leases(monkeypatch)
     monkeypatch.setattr(worker_mod, "run_pass", _pass)
     out = await refresh_mod.handle_code_refresh(
         CodeRefreshInput(agent="ci-bot", expected_head="d" * 40, wait=True)

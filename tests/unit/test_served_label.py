@@ -586,6 +586,22 @@ def test_unconfirmed_of_reads_a_model_or_its_dump() -> None:
     assert of(hit) == "meeting"
 
 
+def test_unconfirmed_of_is_the_review_state_s_rule_kept_to_the_discussion_origins() -> None:
+    """Fails when the label's rule and `review_state.unconfirmed_kind` part on an origin or
+    a confirmation state: the label would name a lead the review queue does not hold, or
+    leave one out."""
+    from typing import get_args
+
+    from server.memory.domain.lineage import ORIGINS
+    from server.memory.domain.review_state import ConfirmationState, unconfirmed_kind
+
+    for origin in (*ORIGINS, ""):
+        for state in (*get_args(ConfirmationState), ""):
+            kind = unconfirmed_kind(origin, state) if origin in DISCUSSION_ORIGINS else ""
+            hit = {"origin": origin, "confirmation": {"state": state}}
+            assert served_label.unconfirmed_of(hit) == kind, (origin, state)
+
+
 def test_lead_parts_print_before_the_turn_parts() -> None:
     """Fails when the unconfirmed or source-gone part prints after ws-turns' parts, which
     stay last, or when a turn part prints for a label no kept line carries."""

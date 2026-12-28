@@ -1,4 +1,5 @@
-"""A bot's working namespace in the runs it makes for a person (docs/architecture/labels.md).
+"""A bot's working namespace in the runs it makes for a person and in its own reads for an
+audience (docs/architecture/labels.md).
 
 A namespace whose `working_for` names a bot, and which carries a default label, is that
 bot's working namespace. In a delegated run of the bot (a person's delegation token) or a
@@ -11,6 +12,13 @@ not apply; a strict run takes it from its bot's own token's claim. Its rows stay
 label-checked: the gate's label step still runs after it, so the namespace's default label
 must be read by the person within the consent and the bot's roles, and by the audience,
 and its labelled rows need every label namespace.
+
+The bot's own token, or one of its agents', reading for an audience that narrows it (a
+headless run that answers a group, say) keeps its own check there: the audience step
+alone leaves the working namespace to the label step (`audience_spares`), at most writer,
+so the audience reads the namespace's rows exactly where it reads its default label and
+every label namespace of a row. What the bot's own check refuses stays refused: an
+audience only narrows.
 
 A person's own token, another bot, an attribution run and a check by `authz.claims_reach`
 never take the rule. A restricted namespace, a repository, a shadow, a reserved name and a
@@ -44,8 +52,8 @@ log = logging.getLogger(__name__)
 WORKING_ROLE_CAP: Final = Role.WRITER
 
 # Whether each (org, namespace) the rule asked about is a repository, read once per request:
-# a run's request checks its working namespace at several steps. Bound for a token that
-# may take the rule (`context.set_current_auth`); None elsewhere, where each check reads.
+# a run's request checks its working namespace at several steps. Bound for each request's
+# token (`context.set_current_auth`); None elsewhere, where each check reads.
 repository_memo: ContextVar[dict[tuple[str, str], bool] | None] = ContextVar(
     "loom_working_repositories", default=None
 )
@@ -59,6 +67,16 @@ def _run_bot(auth: AuthorizationClaims) -> str:
     if bound is None or bound.mode not in ("delegated", "strict") or not bound.bot:
         return ""
     return bound.bot if bot_of(auth.act or auth.impersonated_by) == bound.bot else ""
+
+
+def _own_bot(auth: AuthorizationClaims) -> str:
+    """The registered name of the bot whose own read for an audience that narrows it the
+    bound request is, when `auth` is that request's token (the bot's own or one of its
+    agents'); '' otherwise."""
+    bound = reach.current()
+    if bound is None or bound.mode != "own" or not bound.bot or not bound.narrowed:
+        return ""
+    return bound.bot if bot_of(auth.subject) == bound.bot else ""
 
 
 def _may_work(namespace: str) -> bool:
@@ -190,6 +208,29 @@ async def working_admits(
     return True
 
 
+async def own_working(auth: AuthorizationClaims, org: str, names: Iterable[str]) -> list[str]:
+    """Those of `names`, in order, that are working namespaces of the bot whose own read
+    for a narrowing audience the bound request is (`_own_bot`): the audience leaves them to
+    the label step. Empty for any other request. Raises `LabelStateUnavailable` when the
+    label settings cannot be read."""
+    bot = _own_bot(auth)
+    if not bot or auth.org != org:
+        return []
+    return await _working(org, names, bot)
+
+
+async def audience_spares(
+    auth: AuthorizationClaims | None, required_role: Role, org: str, namespace: str
+) -> bool:
+    """Whether the gate's audience step leaves `namespace`, which the caller's own check
+    admitted, to the label step: a check at most `WORKING_ROLE_CAP` of a working namespace
+    of the bot whose own read the bound request is (`own_working`). Raises as `own_working`
+    does."""
+    if auth is None or required_role > WORKING_ROLE_CAP:
+        return False
+    return bool(await own_working(auth, org, [namespace]))
+
+
 async def working_namespaces(auth: AuthInfo, org: str) -> list[str]:
     """The working namespaces of the bot whose delegated or strict run is bound, in order:
     among a delegation token's `ns_working` entries, or the names a strict run's own token
@@ -242,8 +283,10 @@ async def exchange_roles(org: str, bot: str, roles: Mapping[str, str]) -> dict[s
 
 __all__ = [
     "WORKING_ROLE_CAP",
+    "audience_spares",
     "exchange_roles",
     "listing_role",
+    "own_working",
     "repository_memo",
     "working_admits",
     "working_namespaces",

@@ -168,8 +168,9 @@ class WorklistEntry(BaseModel):
     # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `live_source` (its key is the live
     # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
-    # its key is the run id), or `labelled_rows` or `declared_complete` (its key is the
-    # target, its ref the run).
+    # its key is the run id), `labelled_rows` or `declared_complete` (its key is the
+    # target, its ref the run), or `source` (a document source; its key is the source's
+    # name).
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.

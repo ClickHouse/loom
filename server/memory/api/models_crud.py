@@ -773,8 +773,8 @@ class MemorySetInput(
     # prefix decides `source_class` (`conversation:` → extracted), and
     # `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`, `correction:`,
     # `amend:`, `decision_cascade:`, `memory.set_aside:` and `live.proven:` are refused.
-    # Not in the MCP listing. A `memory.pin` that restates the live value keeps the row's
-    # trace, class and resource id where it names none.
+    # Not in the MCP listing. A `memory.pin` that restates the live value keeps each of
+    # the row's trace, class and resource id it does not change.
     source_trace: str = Field(default="", json_schema_extra=MCP_HIDDEN)
     # Declare that this content came from outside (a tool result, a page, a
     # document): `external`, or `imported`. The server decides every other
@@ -894,8 +894,8 @@ class MemorySetInput(
     # caller asks for the pin.
     _carried_pin: str | None = PrivateAttr(default=None)
     # Not on the wire: the write is a memory.pin (`handlers.handle_memory_pin`). One that
-    # restates the live value keeps the row's source trace, class and resource id where
-    # its request names none (`write._stored_source`).
+    # restates the live value keeps each of the row's source trace, class and resource id
+    # its request does not change (`write._stored_source`).
     _pin_op: bool = PrivateAttr(default=False)
     # Not on the wire: `only_for` said `branch` and the call names none, so the tags keep the
     # memory for its session (`set_commit.as_said`); this is what the answer advises then

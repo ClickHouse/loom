@@ -175,6 +175,10 @@ COMPUTED_TARGETS = {
         "row of the same (org, namespace), and a revision copy sets the target's stamps, "
         "the ones its chunk copy sets"
     ),
+    ("server/knowledge/store/vector_index.py", "_from_shadow"): (
+        "the document index's rows of a revision copied out of a derived shadow into a graph "
+        "table: binds the target's stamps, the ones its chunk copy sets"
+    ),
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"
     ),

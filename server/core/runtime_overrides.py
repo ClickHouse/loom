@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg, pg_generations, pg_overrides
@@ -46,6 +47,8 @@ TENANT_QUOTA = "tenant.quota"
 TENANT_INFLIGHT = "tenant.inflight"
 
 Snapshot = dict[str, dict[tuple[str, ...], Any]]
+# (kind, key) → the version of its stored row, a cleared key's included.
+Versions = dict[tuple[str, tuple[str, ...]], int]
 
 # An own write a read never shows (lost with a replica) stops overlaying after this
 # (this process's monotonic clock).
@@ -75,7 +78,7 @@ _unparsed: set[tuple[str, str, str]] = set()
 
 # Under Postgres: the `config` generation the table was last read at, what that read
 # parsed to and the version of each key it held, kept until the generation moves.
-_read_at: tuple[int, Snapshot, dict[tuple[str, tuple[str, ...]], int]] | None = None
+_read_at: tuple[int, Snapshot, Versions] | None = None
 
 
 class OverrideNotStoredError(LoomServerError):
@@ -180,18 +183,23 @@ async def _store(
     return version
 
 
+async def stored(*, ch: _CHClient | None = None) -> tuple[Snapshot, Versions]:
+    """The stored overrides, cleared keys left out, and the version of every key, as the
+    store holds them: without this process's own writes that `load` lays over them."""
+    if pg.enabled():
+        return await _read_postgres()
+    return _parse(
+        await (ch or _default_client()).query_all(
+            f"SELECT kind, key, value, deleted, version FROM {TABLE} FINAL"
+        )
+    )
+
+
 async def load(*, ch: _CHClient | None = None) -> Snapshot:
     """kind → key → value, cleared keys left out. A row that does not parse is
     skipped, the rest adopted."""
     global _newest
-    if pg.enabled():
-        out, seen = await _read_postgres()
-    else:
-        out, seen = _parse(
-            await (ch or _default_client()).query_all(
-                f"SELECT kind, key, value, deleted, version FROM {TABLE} FINAL"
-            )
-        )
+    out, seen = await stored(ch=ch)
     now = time.monotonic_ns()
     for (kind, key), (value, version, written) in list(_own.items()):
         if seen.get((kind, key), -1) >= version or now - written > _OWN_HOLD_NS:
@@ -216,7 +224,18 @@ def newest_version_ns(kind: str) -> int:
     return _newest.get(kind, 0)
 
 
-async def _read_postgres() -> tuple[Snapshot, dict[tuple[str, tuple[str, ...]], int]]:
+def written_at(
+    kind: str, snapshot: Snapshot, versions: Versions
+) -> dict[tuple[str, ...], datetime]:
+    """key → when the override of `kind` in a `stored` read was written: its version is
+    the writing store's clock, in nanoseconds."""
+    return {
+        key: datetime.fromtimestamp(versions[(kind, key)] / 1e9, UTC)
+        for key in snapshot.get(kind, {})
+    }
+
+
+async def _read_postgres() -> tuple[Snapshot, Versions]:
     """The table as of the `config` generation read first: read again only when that
     generation is not the one of the last read. A copy of the snapshot, which `load`
     changes."""
@@ -230,10 +249,10 @@ async def _read_postgres() -> tuple[Snapshot, dict[tuple[str, tuple[str, ...]], 
 
 def _parse(
     rows: list[dict[str, Any]],
-) -> tuple[Snapshot, dict[tuple[str, tuple[str, ...]], int]]:
+) -> tuple[Snapshot, Versions]:
     """The stored overrides, cleared keys left out, and the version of every key."""
     out: Snapshot = {}
-    seen: dict[tuple[str, tuple[str, ...]], int] = {}
+    seen: Versions = {}
     for r in rows:
         try:
             kind, key = str(r["kind"]), tuple(json.loads(r["key"]))

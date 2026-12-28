@@ -141,22 +141,19 @@ def test_the_dashboard_leaves_out_every_reserved_trace_a_served_row_carries() ->
     listed = re.search(r"const RESERVED_TRACES = \[(.*?)\];", text, re.DOTALL)
     assert listed, "RESERVED_TRACES not found in frontend/src/api/memory.ts"
     dashboard = re.findall(r'"([^"]+)"', listed.group(1))
-    for prefix in dashboard:
-        with pytest.raises(ValueError):
+    # `memory.get` serves `trace_body`, which a set-aside prefix does not outlive.
+    served = [p for p in dm.RESERVED_TRACES if dm.trace_body(f"{p}t1") == f"{p}t1"]
+    assert sorted(dashboard) == sorted(served)
+
+
+def test_a_caller_trace_under_each_reserved_prefix_is_refused_by_its_name() -> None:
+    """Fails when `caller_trace` takes a trace under a prefix of `RESERVED_TRACES`, or
+    its refusal names another prefix."""
+    assert len(set(dm.RESERVED_TRACES)) == len(dm.RESERVED_TRACES)
+    for prefix in dm.RESERVED_TRACES:
+        with pytest.raises(ValueError) as refused:
             dm.caller_trace(f"{prefix}t1")
-    served = set()
-    for name, prefix in vars(dm).items():
-        if not name.endswith("_TRACE") or not isinstance(prefix, str):
-            continue
-        trace = f"{prefix}t1"
-        try:
-            dm.caller_trace(trace)
-        except ValueError:
-            # `memory.get` serves `trace_body`, which a set-aside prefix does not outlive.
-            if dm.trace_body(trace) == trace:
-                served.add(prefix)
-    assert len(served) >= 7
-    assert not sorted(p for p in served if not any(p.startswith(d) for d in dashboard))
+        assert str(refused.value) == f"`source_trace` may not start with {prefix!r}"
 
 
 def test_a_served_row_answers_the_trace_without_the_marker() -> None:

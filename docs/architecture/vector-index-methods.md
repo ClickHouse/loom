@@ -336,7 +336,7 @@ refuses, in this order, and writes nothing on a refusal:
 | 422    | `mirror_remedy`                         | the scope is `mirror` and the method `hnsw` or `ivf`: mirrored sources take no graph or cluster index in this release                                                                                                                                                                                                                                                                   |
 | 422    | `no_derived_scope`                      | the scope is `derived` and the class is not `documents`, `memory` or `conversations`, the classes a derived shadow holds rows of                                                                                                                                                                                                                                                        |
 | 422    | `label_predicate`                       | the scope is `derived` and the method `hnsw`: a graph cannot apply the per-reader label predicate a shadow's rows are read through                                                                                                                                                                                                                                                      |
-| 422    | `method_unavailable`                    | the scope is `derived` and the method `ivf`, whose rows no coded copy holds                                                                                                                                                                                                                                                                                                             |
+| 422    | `method_unavailable`                    | the scope is `derived` and the method `ivf`, whose rows no build clusters                                                                                                                                                                                                                                                                                                               |
 | 422    | `scope_not_settable`                    | the scope is memory's `chunks`, which follows the `private` and `shared` scopes, `mirror` with any other method, or memory's `derived` with a fallback alone or any method but `hnsw` and `ivf`, whose memories the fact statement ranks by its own scan: it has no method to set                                                                                                       |
 | 422    | `fallback_not_offered`                  | the set names a fallback for any class but documents, whose scopes take the exact path, or for the scope `derived`, which takes no graph                                                                                                                                                                                                                                                |
 | 422    | `method_unavailable`                    | the class does not serve the method, or the set asks `hnsw` for an agent's conversations scope                                                                                                                                                                                                                                                                                          |
@@ -628,15 +628,13 @@ target's (`method/<class>/derived`): `methods.method_from` reads a shadow's meth
 
 The scope takes a scan alone. A graph ranks a namespace's rows of every reader and would
 leave out rows the label predicate admits or propose rows it refuses, so `hnsw` is
-refused with `label_predicate`. No coded copy holds a shadow's rows: the documents copy
-leaves shadows out, the memory copies hold only the rows of scopes built as `ivf`, and
-conversations have none. Clusters would have nothing to read, so `ivf` is refused with
-`method_unavailable`. A scope with no `method` row reads the scan of the base table
-that holds its rows (`methods.shadow_scan`): `codes_first` for conversations, whose
-column carries codes, and for documents the scan of `loom.chunks`, which is `exact` on a
-column that carries no codes and `codes_first` on an install whose chunks are still
-coded. There a document shadow with no row is read codes first beside an `exact`
-target too. It reads its scan whatever the class default and the namespace-wide row,
+refused with `label_predicate`. No build clusters a shadow's rows: the documents copy
+holds them sorted by their label set, the memory copies hold only the rows of scopes
+built as `ivf`, and conversations have none. So `ivf` is refused with
+`method_unavailable`. A scope with no `method` row reads the scan of the table a search
+reads its rows from (`methods.shadow_scan`): `codes_first` for conversations, whose
+column carries codes, and for documents the scan of the coded copy, `codes_first` where
+it is coded. It reads its scan whatever the class default and the namespace-wide row,
 which can name a graph; a stored graph or clusters a newer build may write serve that
 scan (`method_not_served`). A set queues no build (`methods.Switch.builds`): the scan
 serves at once. With no graph the scope has no fallback either: a set that names one is
@@ -652,14 +650,72 @@ also reads at full precision while `vector_search_quantized_codes` is off or the
 holds patch parts (`patch_parts.fact_codes_first`), which the status does not read; the
 reason's sentence says so.
 
-A search reads the shadow by its own method, whatever the target's. A document search
-scans a readable shadow's chunks beside whatever reads its target, at full precision
+A search reads the shadow by its own method, whatever the target's, at full precision
 where the shadow's method is `exact` or the request asks for brute force, and codes
-first otherwise. A conversation search reads the shadow's turns in its target's
-statement, which reads at full precision where either method is `exact`
-(`class_index.nearest`). So a set of `exact` on conversations' `derived` takes every
-conversation search that reads the shadow to full precision over the target's turns
-too, while its dry run prices the shadow's turns alone.
+first otherwise. A document search reads a readable shadow beside whatever reads its
+target, from the coded copy once the shadow's copy is filled, else by a scan of its
+chunks, which keep their vectors ([the shadow's copy](#the-shadows-copy)). A
+conversation search reads the shadow's turns in its target's statement, which reads at
+full precision where either method is `exact` (`class_index.nearest`). So a set of
+`exact` on conversations' `derived` takes every conversation search that reads the
+shadow to full precision over the target's turns too, while its dry run prices the
+shadow's turns alone.
+
+### The shadow's copy
+
+Once every live process runs migration 508 (`vector_copy.SHADOW_COPY_MIGRATION`, a gate
+with no statement; `chunk_writes.shadow_copied`), every chunk write copies a shadow's
+chunks into `loom.chunk_ivf` as any other's, each copy row in its chunk's label set
+(`chunk_ivf.set_id`, `vi.copy_set_id`): a mirror's row takes its document's access set,
+a shadow's its label set, any other set 0. So the label sets a reader holds in a shadow
+are key ranges of the copy. A search of a filled shadow ranks its copy rows within the
+ranges of set 0 and of each label set the reader holds there
+(`access_sets.shadow_ranges`), beside the label condition the copy rows carry, which
+decides. Past 1,024 sets, and for a shadow whose sets the loader could not read whole,
+it reads the shadow's copy rows whole under that condition, and it reads no shadow whose
+sets the reader holds none of. The namespaces' own reads of the copy name no shadow
+(`label_scope.without_shadows`), so each chunk is ranked once.
+
+A build before the migration writes a shadow's chunks with no copy row and ranks a
+shadow's copy rows beside its chunks, so no writer copies a shadow's chunks while such a
+process is live, and the copy holds every chunk of a shadow only once a fill has copied
+what it lacks (`shadow_copy.fill`). Its chunks keep their vectors, so a copy out of a
+shadow, such as a declassified document's move to its target, takes each vector from its
+chunk (`vector_copy.own_vectors_sql`). A write to a shadow while the processes' versions
+cannot be read stores nothing and answers a retryable 503, since a chunk it wrote with
+no copy row would be missing from a filled copy. The fill runs after the daily copy
+count, for each counted shadow of an org that takes work, once no process below the
+migration has beaten within the lag: its live window, the fleet read's cache, and a
+write's deadline and insert limit, the longest a writer that read the fleet then takes
+to commit its chunks (`shadow_copy.lag_ms`). It copies the rows the shadow's chunks
+lack, `FILL_ROWS` chunk rows a statement along their key, then re-stamps: the shadow's
+copy rows that no writer stamped (set 0, such as those the copy back-fill of a build
+before derived shadows wrote) move into their label set, `RESTAMP_BATCH` keys a turn,
+inserted again in it and then deleted from set 0 by literal key, applied on every
+replica before the next read. A copy row either writes of a chunk deleted while it ran,
+or of one an erasure stamped, is deleted after it. The fill runs under the query tag
+`vector.shadow.fill`, the re-stamp under `vector.shadow.restamp`. Then the target's
+`copy/documents/derived` row says `ready` for the serving model
+(`methods.SHADOW_COPY_SLOT`). Each statement records its start on that row first
+(`vi.FILL_STARTED_AT`), with the place the walk goes on from, which an erasure waits out
+before it deletes copy rows, as it waits out the copy back-fill; a walk from the start
+also records that start (`vi.STARTED_AT`). A pass begins no statement past the index
+worker's pass budget, whose turns before the count include the clusters' upkeep, or past
+`FILL_LEAST_SECONDS` from the fill's own start where that is later, and stops at the
+worker's stop. The same shadows are filled again after `COUNT_RETRY_SECONDS`, each from
+its place, with no count. A shadow whose walk began less than that lag after the newest
+beat of a process below the migration, or before it, may lack a chunk written with no
+copy row (`shadow_copy.stale`): a search scans its chunks, and the next fill walks it
+again from the start, whose first statement writes its row unfilled with the new walk's
+start. A search reads a shadow through its copy where that row says `ready` for its
+model and is not stale, read with the beats first and kept `vi.STATE_CACHE_SECONDS`, and
+scans its chunks otherwise. An embedding rebuild's publication marks every shadow
+unfilled (`shadow_copy.unmark`), since the copy it publishes holds no shadow's rows
+([rolling upgrades](rolling-upgrades.md), rule 1031), and stamps its time on the row
+(`shadow_copy.UNMARKED_AT`), which every later write keeps. A walk that began before
+that stamp, such as one a pass under way goes on with, copied the rows behind its place
+into the copy the publication replaced: its row is stale, so no search reads it, and the
+next fill walks it again from the start.
 
 ## The upgrade
 

@@ -121,6 +121,10 @@ TRANSIENT_TABLES = {
         "pages of a cut live result, unread past expires_at and dropped by TTL within 90"
         " minutes of it; the upstream remains the record"
     ),
+    "knowledge_presenter_listing": (
+        "each presenter's listings of an observed source; a listing past the permission"
+        " bound admits nobody, and the next listing is written again from the upstream"
+    ),
 }
 
 # Objects that are gone and must not come back.
@@ -632,7 +636,12 @@ def test_the_journal_files() -> None:
         "505_webhook_source_events.sql",
         "506_content_batch_logs.sql",
         "507_capture_turns_apart_gate.sql",
-        "508_memory_chunk_class.sql",
+        "508_shadow_chunks_in_copy.sql",
+        "509_observed_presenters.sql",
+        "510_terms_attestation_gate.sql",
+        "511_content_term_stats.sql",
+        "512_observed_listing.sql",
+        "513_memory_chunk_class.sql",
     ]
 
 

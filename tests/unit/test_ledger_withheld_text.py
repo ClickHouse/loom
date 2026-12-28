@@ -1777,6 +1777,9 @@ _HASHED_ON_PURPOSE = {
     "audit trail matches (`server/insights/store/audit.py`)",
     ("knowledge.source.exclude", "remove"): "a document's address, by the hash the "
     "document's audit trail matches",
+    ("knowledge.source.update", "kind_options.terms_attestation.reference"): "where a written "
+    "permission is kept, which the same row holds as sent; the source keeps only the hash, "
+    "which matches it to the row",
 }
 
 

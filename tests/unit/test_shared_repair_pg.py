@@ -69,8 +69,8 @@ def repair(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         log.append("insert")
         state["sent"] = list(rows)
 
-    async def complete(_job: Any) -> None:
-        log.append("complete")
+    async def finish_held(_job: Any) -> None:
+        log.append("finish")
 
     async def fail(_job: Any, _error: str, *, retry_after_s: float) -> None:
         log.append(f"fail {retry_after_s}")
@@ -80,7 +80,7 @@ def repair(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(pg_shared, "read_head", read_head)
     monkeypatch.setattr(pg_shared, "enqueue_repair", enqueue)
     monkeypatch.setattr(pg_shared, "insert_vectors", insert)
-    monkeypatch.setattr(jobs, "complete", complete)
+    monkeypatch.setattr(jobs, "finish_held", finish_held)
     monkeypatch.setattr(jobs, "fail", fail)
     return state
 
@@ -90,7 +90,7 @@ async def test_a_repair_commits_its_job_then_sends_the_vector_under_its_lease(
 ) -> None:
     row = _vector()
     assert await shared_repo.repair_shared_embeddings([row], ch=None) == [row]  # type: ignore[arg-type]
-    assert repair["log"] == ["BEGIN", "head", "job", "COMMIT", "insert", "complete"]
+    assert repair["log"] == ["BEGIN", "head", "job", "COMMIT", "insert", "finish"]
     (sent,) = repair["sent"]
     assert sent["source_class"] == "user" and sent["verified"] == 0
 
@@ -125,7 +125,7 @@ async def test_a_repair_past_its_lease_sends_nothing(
     assert "insert" not in repair["log"]
 
 
-async def test_a_repair_whose_job_is_not_completed_keeps_the_vector_it_sent(
+async def test_a_repair_whose_job_is_not_deleted_keeps_the_vector_it_sent(
     repair: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The vector landed: the job, which carries no row, is left to its lease's end."""
@@ -133,7 +133,7 @@ async def test_a_repair_whose_job_is_not_completed_keeps_the_vector_it_sent(
     async def down(_job: Any) -> None:
         raise ConnectionError("Postgres is down")
 
-    monkeypatch.setattr(jobs, "complete", down)
+    monkeypatch.setattr(jobs, "finish_held", down)
     row = _vector()
     assert await shared_repo.repair_shared_embeddings([row], ch=None) == [row]  # type: ignore[arg-type]
     assert repair["log"] == ["BEGIN", "head", "job", "COMMIT", "insert"]

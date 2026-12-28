@@ -62,7 +62,7 @@ from server.knowledge.domain.assigned_source import copy_source_id
 from server.knowledge.domain.document_gate import NO_NEW_TEXT, DocumentAdmission
 from server.knowledge.domain.removals import privacy_removal, record_doc_id, restorable_removal
 from server.knowledge.domain.sources import (
-    MIRRORED_ACCESS,
+    MIRROR_ACCESS,
     SYNC_WORKER_ACTOR,
     require_live_card_writer,
 )
@@ -480,7 +480,7 @@ async def _moved_to_mirror(doc: DocumentRow) -> bool:
             continue  # the id another namespace's source holds: none of this copy's
         src = await sources_repo.latest_source(doc.org, namespace, name)
         if src is not None and src.source_id == source_id:
-            return src.access == MIRRORED_ACCESS
+            return src.access in MIRROR_ACCESS
     from server.knowledge.app.source_retirements import RECORDED  # it imports this module
 
     records = await document_removals.removed_records_of(doc.org, doc.namespace, [doc.source_uri])

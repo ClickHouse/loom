@@ -450,8 +450,14 @@ def _concrete(tree: ast.Module, fn: ast.FunctionDef, error: str) -> bool:
         )
     ):
         return False
-    count = module[fn.name]
-    for node in tree.body:
+    return only_implementation(tree, fn, module[fn.name])
+
+
+def only_implementation(scope: ast.Module | ast.ClassDef, fn: ast.FunctionDef, count: int) -> bool:
+    """Only preceding overload stubs can share the implementation's name."""
+    if count == 1:
+        return True
+    for node in scope.body:
         if node is fn:
             break
         if (

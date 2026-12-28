@@ -934,6 +934,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    (
+        "knowledge.source.presenter_set",
+        false,
+        false,
+        &["org"],
+        &[],
+    ),
     ("knowledge.source.list_org", true, false, &["org"], &[]),
     ("knowledge.catalog", true, true, &["namespace", "org"], &[]),
     (
@@ -4995,6 +5002,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.reports.list",
     "knowledge.source.list_org",
     "knowledge.source.locate",
+    "knowledge.source.presenter_set",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
     "knowledge.source.push_status",
@@ -76230,6 +76238,12 @@ pub struct KnowledgeSourceAccessRule {
     pub recheck_after_s: Option<Integer>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceTermsAttestation {
+    pub reference: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourcePrivateAccessAccess {
@@ -76265,6 +76279,8 @@ pub struct KnowledgeSourceKindOptions {
     pub rolling_days: Option<Integer>,
     #[serde(default = "default_knowledge_source_kind_options_rolling_rederive")]
     pub rolling_rederive: Option<bool>,
+    #[serde(default = "default_knowledge_source_kind_options_terms_attestation")]
+    pub terms_attestation: Option<KnowledgeSourceTermsAttestation>,
     #[serde(default = "default_knowledge_source_kind_options_private_channels")]
     pub private_channels: Option<KnowledgeSourcePrivateAccess>,
     #[serde(default = "default_knowledge_source_kind_options_audience_attested")]
@@ -76275,6 +76291,10 @@ pub struct KnowledgeSourceKindOptions {
     pub board_rules: Option<Vec<String>>,
     #[serde(default = "default_knowledge_source_kind_options_unshare_bound_s")]
     pub unshare_bound_s: Option<Integer>,
+    #[serde(default = "default_knowledge_source_kind_options_listing_cadence_s")]
+    pub listing_cadence_s: Option<Integer>,
+    #[serde(default = "default_knowledge_source_kind_options_single_presenter_offer")]
+    pub single_presenter_offer: Option<bool>,
     #[serde(default = "default_knowledge_source_kind_options_archived")]
     pub archived: Option<KnowledgeSourceKindOptionsArchived>,
     #[serde(default = "default_knowledge_source_kind_options_private_teams")]
@@ -76470,6 +76490,8 @@ pub enum KnowledgeSourceAddInputAccess {
     Namespace,
     #[serde(rename = "mirrored")]
     Mirrored,
+    #[serde(rename = "observed")]
+    Observed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -76694,6 +76716,19 @@ impl KnowledgeSourceMiningOptions {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceAddInputKnowledgeSourceTermsAttestation {
+    pub reference: String,
+}
+impl KnowledgeSourceAddInputKnowledgeSourceTermsAttestation {
+    pub fn new(reference: impl Into<String>) -> Self {
+        Self {
+            reference: reference.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceAddInputKnowledgeSourcePrivateAccessAccess {
@@ -76755,6 +76790,12 @@ pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub terms_attestation: Option<Option<KnowledgeSourceAddInputKnowledgeSourceTermsAttestation>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub private_channels: Option<Option<KnowledgeSourceAddInputKnowledgeSourcePrivateAccess>>,
     #[serde(
         default,
@@ -76780,6 +76821,18 @@ pub struct KnowledgeSourceAddInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub unshare_bound_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub listing_cadence_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub single_presenter_offer: Option<Option<bool>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -76817,11 +76870,14 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
             include_comments: None,
             rolling_days: None,
             rolling_rederive: None,
+            terms_attestation: None,
             private_channels: None,
             audience_attested: None,
             private_repositories_attested: None,
             board_rules: None,
             unshare_bound_s: None,
+            listing_cadence_s: None,
+            single_presenter_offer: None,
             archived: None,
             private_teams: None,
             private_teams_attested: None,
@@ -76858,6 +76914,17 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     }
     pub fn rolling_rederive_null(mut self) -> Self {
         self.rolling_rederive = Some(None);
+        self
+    }
+    pub fn terms_attestation(
+        mut self,
+        terms_attestation: KnowledgeSourceAddInputKnowledgeSourceTermsAttestation,
+    ) -> Self {
+        self.terms_attestation = Some(Some(terms_attestation));
+        self
+    }
+    pub fn terms_attestation_null(mut self) -> Self {
+        self.terms_attestation = Some(None);
         self
     }
     pub fn private_channels(
@@ -76901,6 +76968,22 @@ impl KnowledgeSourceAddInputKnowledgeSourceKindOptions {
     }
     pub fn unshare_bound_s_null(mut self) -> Self {
         self.unshare_bound_s = Some(None);
+        self
+    }
+    pub fn listing_cadence_s(mut self, listing_cadence_s: impl Into<Integer>) -> Self {
+        self.listing_cadence_s = Some(Some(listing_cadence_s.into()));
+        self
+    }
+    pub fn listing_cadence_s_null(mut self) -> Self {
+        self.listing_cadence_s = Some(None);
+        self
+    }
+    pub fn single_presenter_offer(mut self, single_presenter_offer: bool) -> Self {
+        self.single_presenter_offer = Some(Some(single_presenter_offer));
+        self
+    }
+    pub fn single_presenter_offer_null(mut self) -> Self {
+        self.single_presenter_offer = Some(None);
         self
     }
     pub fn archived(
@@ -80690,6 +80773,40 @@ pub struct KnowledgeSourceContainer {
     pub failing_item_ids: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceRevalidationLastPass {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "complete")]
+    Complete,
+    #[serde(rename = "partial")]
+    Partial,
+    #[serde(rename = "error")]
+    Error,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceRevalidation {
+    #[serde(default = "default_knowledge_source_revalidation_rotation_started_at")]
+    pub rotation_started_at: String,
+    #[serde(default = "default_knowledge_source_revalidation_previous_rotation_ended_at")]
+    pub previous_rotation_ended_at: String,
+    #[serde(default = "default_knowledge_source_revalidation_last_pass")]
+    pub last_pass: KnowledgeSourceRevalidationLastPass,
+    #[serde(default = "default_knowledge_source_revalidation_last_checked")]
+    pub last_checked: Integer,
+    #[serde(default = "default_knowledge_source_revalidation_last_retired")]
+    pub last_retired: Integer,
+    #[serde(default = "default_knowledge_source_revalidation_last_moved")]
+    pub last_moved: Integer,
+    #[serde(default = "default_knowledge_source_revalidation_last_held")]
+    pub last_held: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceSync {
@@ -80913,6 +81030,8 @@ pub struct KnowledgeSourceSync {
     pub containers_total: Integer,
     #[serde(default = "default_knowledge_source_sync_lagging_container")]
     pub lagging_container: String,
+    #[serde(default = "default_knowledge_source_sync_revalidated")]
+    pub revalidated: Option<KnowledgeSourceRevalidation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80948,6 +81067,18 @@ pub struct KnowledgeSourceOverlap {
     pub name: String,
     #[serde(default = "default_knowledge_source_overlap_items")]
     pub items: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceObserved {
+    pub presenters: Integer,
+    pub stale: Integer,
+    pub waiting: Integer,
+    pub in_progress: Integer,
+    pub cadence_s: Integer,
+    pub smallest_cadence_s: Integer,
+    pub listing_requests_per_day: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82495,6 +82626,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub overlaps: Option<Vec<KnowledgeSourceOverlap>>,
     #[serde(default = "default_knowledge_source_inspect_output_duplicate_reason")]
     pub duplicate_reason: String,
+    #[serde(default = "default_knowledge_source_inspect_output_observed")]
+    pub observed: Option<KnowledgeSourceObserved>,
     #[serde(default = "default_knowledge_source_inspect_output_permission_evidence")]
     pub permission_evidence: String,
     #[serde(default = "default_knowledge_source_inspect_output_worker_subject")]
@@ -82533,6 +82666,10 @@ pub struct KnowledgeSourceInspectOutput {
     pub kind_options: Option<KnowledgeSourceKindOptions>,
     #[serde(default = "default_knowledge_source_inspect_output_author_tag_types")]
     pub author_tag_types: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_inspect_output_terms_attested_at")]
+    pub terms_attested_at: String,
+    #[serde(default = "default_knowledge_source_inspect_output_removal_purges")]
+    pub removal_purges: bool,
     #[serde(default = "default_knowledge_source_inspect_output_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
     #[serde(default = "default_knowledge_source_inspect_output_assignment")]
@@ -82934,6 +83071,10 @@ pub struct KnowledgeSourceEntry {
     pub kind_options: Option<KnowledgeSourceKindOptions>,
     #[serde(default = "default_knowledge_source_entry_author_tag_types")]
     pub author_tag_types: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_source_entry_terms_attested_at")]
+    pub terms_attested_at: String,
+    #[serde(default = "default_knowledge_source_entry_removal_purges")]
+    pub removal_purges: bool,
     #[serde(default = "default_knowledge_source_entry_worker")]
     pub worker: Option<KnowledgeSourceWorker>,
     #[serde(default = "default_knowledge_source_entry_excluded")]
@@ -83042,6 +83183,55 @@ pub struct KnowledgeSourceEntry {
     pub tier_check: Option<TierCheckView>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourcePresentablePresenterState {
+    #[serde(rename = "presenting")]
+    Presenting,
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "stopped")]
+    Stopped,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourcePresentableFirstListingState {
+    #[serde(rename = "in_progress")]
+    InProgress,
+    #[serde(rename = "complete")]
+    Complete,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourcePresentable {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub namespace: String,
+    pub presenter_state: KnowledgeSourcePresentablePresenterState,
+    pub notice_version: Integer,
+    #[serde(default = "default_knowledge_source_presentable_first_listing_state")]
+    pub first_listing_state: KnowledgeSourcePresentableFirstListingState,
+    #[serde(default = "default_knowledge_source_presentable_readable_from")]
+    pub readable_from: Option<String>,
+    #[serde(default = "default_knowledge_source_presentable_readable_count")]
+    pub readable_count: Integer,
+    #[serde(default = "default_knowledge_source_presentable_held_back_count")]
+    pub held_back_count: Integer,
+    #[serde(default = "default_knowledge_source_presentable_single_presenter_opt_in")]
+    pub single_presenter_opt_in: bool,
+    #[serde(default = "default_knowledge_source_presentable_single_presenter_offered")]
+    pub single_presenter_offered: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceCopyCounts {
@@ -83083,6 +83273,10 @@ pub struct KnowledgeSourceListOutput {
     pub audience: Option<String>,
     #[serde(default = "default_knowledge_source_list_output_sources")]
     pub sources: Vec<KnowledgeSourceEntry>,
+    #[serde(default = "default_knowledge_source_list_output_presentable")]
+    pub presentable: Option<Vec<KnowledgeSourcePresentable>>,
+    #[serde(default = "default_knowledge_source_list_output_presenter_notice")]
+    pub presenter_notice: Option<String>,
     #[serde(default = "default_knowledge_source_list_output_applied")]
     pub applied: Vec<Applied>,
     #[serde(default = "default_knowledge_source_list_output_copy_counts")]
@@ -83163,6 +83357,12 @@ pub struct KnowledgeSourceListInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub presentable: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -83183,6 +83383,7 @@ impl KnowledgeSourceListInput {
             org: None,
             namespace: None,
             unresolved: None,
+            presentable: None,
             include_per_item: None,
         }
     }
@@ -83236,6 +83437,10 @@ impl KnowledgeSourceListInput {
     }
     pub fn unresolved(mut self, unresolved: bool) -> Self {
         self.unresolved = Some(unresolved);
+        self
+    }
+    pub fn presentable(mut self, presentable: bool) -> Self {
+        self.presentable = Some(presentable);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -84001,6 +84206,105 @@ impl KnowledgeSourceParseLinksInput {
     ) -> Result<crate::CallResult<KnowledgeSourceParseLinksOutput>, crate::CallFailure> {
         client
             .call("knowledge.source.parse_links", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourcePresenterSetOutputPresenterState {
+    #[serde(rename = "presenting")]
+    Presenting,
+    #[serde(rename = "waiting")]
+    Waiting,
+    #[serde(rename = "stopped")]
+    Stopped,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourcePresenterSetOutput {
+    pub source_id: String,
+    pub namespace: String,
+    pub presenter_state: KnowledgeSourcePresenterSetOutputPresenterState,
+    pub notice_version: Integer,
+    pub consented_at: String,
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourcePresenterSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub source_id: String,
+    pub present: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub notice_version: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub single_presenter_opt_in: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub opt_in_spaces: Option<Vec<String>>,
+}
+impl KnowledgeSourcePresenterSetInput {
+    pub fn new(source_id: impl Into<String>, present: bool) -> Self {
+        Self {
+            org: None,
+            source_id: source_id.into(),
+            present,
+            notice_version: None,
+            single_presenter_opt_in: None,
+            opt_in_spaces: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn notice_version(mut self, notice_version: impl Into<Integer>) -> Self {
+        self.notice_version = Some(Some(notice_version.into()));
+        self
+    }
+    pub fn notice_version_null(mut self) -> Self {
+        self.notice_version = Some(None);
+        self
+    }
+    pub fn single_presenter_opt_in(mut self, single_presenter_opt_in: bool) -> Self {
+        self.single_presenter_opt_in = Some(single_presenter_opt_in);
+        self
+    }
+    pub fn opt_in_spaces(
+        mut self,
+        opt_in_spaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.opt_in_spaces = Some(opt_in_spaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourcePresenterSetOutput>, crate::CallFailure> {
+        client
+            .call("knowledge.source.presenter_set", &self, options)
             .await
     }
 }
@@ -85439,6 +85743,19 @@ pub struct KnowledgeSourceUpdateOutput {
     pub boards_removed: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceUpdateInputKnowledgeSourceTermsAttestation {
+    pub reference: String,
+}
+impl KnowledgeSourceUpdateInputKnowledgeSourceTermsAttestation {
+    pub fn new(reference: impl Into<String>) -> Self {
+        Self {
+            reference: reference.into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceUpdateInputKnowledgeSourcePrivateAccessAccess {
@@ -85500,6 +85817,13 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub terms_attestation:
+        Option<Option<KnowledgeSourceUpdateInputKnowledgeSourceTermsAttestation>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub private_channels: Option<Option<KnowledgeSourceUpdateInputKnowledgeSourcePrivateAccess>>,
     #[serde(
         default,
@@ -85525,6 +85849,18 @@ pub struct KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
         deserialize_with = "present_nullable"
     )]
     pub unshare_bound_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub listing_cadence_s: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub single_presenter_offer: Option<Option<bool>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -85562,11 +85898,14 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
             include_comments: None,
             rolling_days: None,
             rolling_rederive: None,
+            terms_attestation: None,
             private_channels: None,
             audience_attested: None,
             private_repositories_attested: None,
             board_rules: None,
             unshare_bound_s: None,
+            listing_cadence_s: None,
+            single_presenter_offer: None,
             archived: None,
             private_teams: None,
             private_teams_attested: None,
@@ -85603,6 +85942,17 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     }
     pub fn rolling_rederive_null(mut self) -> Self {
         self.rolling_rederive = Some(None);
+        self
+    }
+    pub fn terms_attestation(
+        mut self,
+        terms_attestation: KnowledgeSourceUpdateInputKnowledgeSourceTermsAttestation,
+    ) -> Self {
+        self.terms_attestation = Some(Some(terms_attestation));
+        self
+    }
+    pub fn terms_attestation_null(mut self) -> Self {
+        self.terms_attestation = Some(None);
         self
     }
     pub fn private_channels(
@@ -85646,6 +85996,22 @@ impl KnowledgeSourceUpdateInputKnowledgeSourceKindOptions {
     }
     pub fn unshare_bound_s_null(mut self) -> Self {
         self.unshare_bound_s = Some(None);
+        self
+    }
+    pub fn listing_cadence_s(mut self, listing_cadence_s: impl Into<Integer>) -> Self {
+        self.listing_cadence_s = Some(Some(listing_cadence_s.into()));
+        self
+    }
+    pub fn listing_cadence_s_null(mut self) -> Self {
+        self.listing_cadence_s = Some(None);
+        self
+    }
+    pub fn single_presenter_offer(mut self, single_presenter_offer: bool) -> Self {
+        self.single_presenter_offer = Some(Some(single_presenter_offer));
+        self
+    }
+    pub fn single_presenter_offer_null(mut self) -> Self {
+        self.single_presenter_offer = Some(None);
         self
     }
     pub fn archived(

@@ -6,8 +6,10 @@ no text, by key, by id and as a precedent. An owner an issue's assignee gave the
 leaves with the issue, by name and by tag, while the chat restating it states it again. A
 removal of a source that only restated the version queues nothing and keeps its text.
 Mining defers a candidate placed onto the decision while it waits, with no placement call,
-and places it once the version is stated again. Only the strip writes a required field
-empty: a rewrite that does is refused, and the restated version passes the record check.
+and places it once the version is stated again. A change retired while a stripped version
+stands is not found by its words once that version is current. Only the strip writes a
+required field empty: a rewrite that does is refused, and the restated version passes the
+record check.
 
 Documents, mining, the removal, the cascade and the worker run in-process with the fleet
 gates open, the model scripted for the re-derivation. Skips without LOOM_CH_HOST.

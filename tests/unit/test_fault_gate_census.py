@@ -439,7 +439,9 @@ def test_the_shard_tables_are_read_from_every_create_and_drop(tree: Path) -> Non
     assert census.shard_tables(tree) == {"heads", "segments", "vector codes", "batch log"}
 
 
-@pytest.mark.parametrize("worker", ["content_space", "content_metering", "content_retired_purge"])
+@pytest.mark.parametrize(
+    "worker", ["content_space", "content_metering", "content_retired_purge", "content_term_stats"]
+)
 def test_the_reason_rows_pass_their_workers(tree: Path, worker: str) -> None:
     _plant_module(tree, "LEASE_KINDS = ()\n")
     _plant_worker(tree, worker)

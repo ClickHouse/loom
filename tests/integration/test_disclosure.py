@@ -134,6 +134,31 @@ async def test_a_kept_row_is_published_as_a_copy_and_stays_kept(
         assert await d.writes.served(who, "kept-note", user_id="x"), who
 
 
+@pytest.mark.parametrize(
+    ("more", "stored"),
+    [
+        (
+            {"source_class": "external", "source_trace": "https://wiki.example.com/plan"},
+            ("external", ""),
+        ),
+        ({"source_trace": "conversation:s1"}, ("extracted", "conversation:")),
+    ],
+)
+async def test_a_published_copy_keeps_its_class_and_names_no_source(
+    disclosing: Disclosing,  # noqa: F811
+    more: dict[str, str],
+    stored: tuple[str, str],
+) -> None:
+    d, w = disclosing, disclosing.w
+    await d.writes.read(w.item_p)
+    kept = await d.writes.ok("sourced-note", TEXT, **more)
+    assert kept["withheld"]["kept_in"] == {"namespace": ENG, "user_id": "x"}, kept
+    await d.disclose(str(kept["memory_id"]))
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "sourced-note", "user_id": "x"}
+    got = await w.ok("l", "memory.get", body)
+    assert (got["source_class"], got["source_trace"] or "") == stored, got
+
+
 async def test_a_new_write_is_previewed_then_stored_without_its_items(
     disclosing: Disclosing,  # noqa: F811
 ) -> None:

@@ -666,7 +666,7 @@ async def test_a_hit_the_block_dropped_gets_none(
     control_plane_url: str, ch_client: Any, block_bound: httpx.AsyncClient
 ) -> None:
     """Two documents match. At the default bound the block holds both passages and both
-    are receipted; with the bound lowered to one line the block drops the lower ranked,
+    are receipted; with the bound lowered to one passage the block drops the lower ranked,
     which then has no row, while the search still found both (`knowledge_hits`)."""
     from loom import Agent
 
@@ -677,7 +677,8 @@ async def test_a_hit_the_block_dropped_gets_none(
         await _memory(a, "leave_policy", LEAVE)
         ask = {"query": QUESTION, "precedents": False, "llm_cache": False}
         both = await _read(a, "memory.ask", request_id=whole, **ask)
-        # one line of the block is its label and about 190 characters of passage
+        # a passage of the block is its head, its markers and about 190 characters of
+        # text, about 310 in all
         lowered = {"name": _BLOCK_BOUND, "value": 400}
         assert (await block_bound.post("/v1/admin/settings.set", json=lowered)).status_code == 200
         await overrides_adopted()
@@ -687,7 +688,7 @@ async def test_a_hit_the_block_dropped_gets_none(
 
     kept_whole = _passages(await _answer_rows(ch_client, ns, whole))
     assert sorted(kept_whole) == sorted(_passage(hit) for hit in hits.values())
-    # the cut block holds one line: one of the two passages has a row, the other none
+    # the cut block holds one passage: one of the two has a row, the other none
     [kept_cut] = _passages(await _answer_rows(ch_client, ns, cut))
     assert kept_cut in kept_whole
 
