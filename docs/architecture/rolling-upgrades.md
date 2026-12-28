@@ -25411,6 +25411,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       check N's side, and the mixed-version gate does not check this rule
       ([a source's containers](document-sources.md#a-sources-containers)).
 
+NNNN. **The `namespace_version` of a `memory.list` answer for a reader of the derived
+      shadow** (no migration; no wire field added or removed). N answers a request that
+      reads rows of the namespace's derived shadow the later of the namespace's own
+      newest version and the newest version among the shadow's rows that hold a version
+      the request may read, and a `kept_only` list the newest version among the rows that
+      hold a version of the person's kept sets the request reads, `""` with no such set
+      (`query._change_watermark`). N-1 answers every other list the namespace's own
+      newest version, which a write stored in the shadow alone does not move, and a
+      `kept_only` list the newest version of the whole shadow. A poll sends the value
+      back as `known_version`, and each build answers `unchanged` only to the value it
+      would answer itself. So while both builds serve, a poll that carries one build's
+      value to the other is answered the full list in place of `unchanged` wherever the
+      two values differ, which costs one list and loses nothing, and a poll N-1 answers
+      stays `unchanged` after a write stored in the shadow alone, as on a fleet of N-1.
+      Nothing is stored: the value is computed for each request, and each process
+      remembers its own counts. A rollback needs no step.
+      `tests/unit/test_memory_list_change_watermark.py` and
+      `tests/integration/test_label_shadow_reads.py` check N's side; the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
