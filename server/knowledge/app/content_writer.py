@@ -19,12 +19,13 @@ releases them all at shutdown.
 A batch: (1) reads the heads of its documents and refuses what an erasure removed, what
 moved past the head an entry read and a stale `expected_revision`; (2) reads its keys and
 its namespace's holds in one Postgres statement and refuses what a hold keeps; (3) writes
-its batch log, waited, on the cell's service; (4) inserts every row a version needs, in
-parallel, then (5) its heads, guarded by the namespace's placement, the commit point; (6)
-re-checks its lease, answering `outcome_unknown` when it was lost; (7) inserts its sync
-entries. Every insert is sent under the lease (`rmt_carry.under_lease`), and a send left
-unanswered keeps the bucket from running anything else until it can no longer run. A
-batch whose heads did not land is closed by the holder before its next batch or release.
+its batch log, waited, on the cell's service, while its lease is held; (4) inserts every row
+a version needs, in parallel, then (5) its heads, guarded by the namespace's placement, the
+commit point; (6) re-checks its lease, answering `outcome_unknown` when it was lost; (7)
+inserts its sync entries. Every insert is sent under the lease (`rmt_carry.under_lease`),
+and a send left unanswered keeps the bucket from running anything else until it can no
+longer run. A batch whose heads did not land is closed by the holder before its next batch
+or release.
 
 The embedder returns each vector to its bucket's writer (`submit_vectors`), whose next
 batch inserts it as a `vectors` row while its version's head, read in step 1, is `live`,
@@ -551,7 +552,7 @@ async def close_epoch(b: Bucket, shard: ch.ContentShardClient) -> None:
         cb.payload({"heads": withdrawn}),
         datetime.now(UTC).replace(tzinfo=None),
     )
-    await batch_logs.write(cell, closing)
+    await _send_log(b, closing)
 
 
 async def _outcome(
@@ -626,8 +627,8 @@ def _sending(b: Bucket) -> Iterator[None]:
 
 
 async def _write_log(b: Bucket, kind: str, batch: int, prev_landed: bool, text: str) -> None:
-    await batch_logs.write(
-        ch.get_client(),
+    await _send_log(
+        b,
         batch_logs.Log(
             b.entry.org_id,
             b.entry.ns_id,
@@ -639,6 +640,21 @@ async def _write_log(b: Bucket, kind: str, batch: int, prev_landed: bool, text: 
             datetime.now(UTC).replace(tzinfo=None),
         ),
     )
+
+
+async def _send_log(b: Bucket, row: batch_logs.Log) -> None:
+    """Write `row` on the cell's batch log. Each attempt, a retry's included, starts only
+    while `b`'s lease is held, the rule a batch starts by (WriterStarting otherwise): a
+    holder past its lease would land a row after the next holder read the log at its
+    take. Not under `_sending`, which would make every log a synchronous insert with a
+    part of its own."""
+
+    def held() -> None:
+        if not b.lease.held:
+            raise WriterStarting(_ttl() / 6)
+
+    with ch.checked_attempts(held):
+        await batch_logs.write(ch.get_client(), row)
 
 
 # -- writing ---------------------------------------------------------------------------------

@@ -1,9 +1,9 @@
 """A content namespace's writer (server/knowledge/app/content_writer.py) without stores: the
 head version, step 1's and step 2's refusals, the batch's order and rows, the lease's
 waits, renewal and re-check, the closing of a batch that did not land, unanswered sends,
-the batch log's insert and service check, the placement guard, forwarding and handover
-through the writer listener, the forwarding codec, the vectors the embedder returns and a
-change of a namespace's bucket count.
+the batch log's insert, the lease check of each of its attempts and its service check, the
+placement guard, forwarding and handover through the writer listener, the forwarding
+codec, the vectors the embedder returns and a change of a namespace's bucket count.
 tests/integration/test_content_writers_pg.py runs the writer on Postgres and ClickHouse."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -345,6 +346,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
         return {}
 
     async def write_log(_c: Any, log: batch_logs.Log) -> None:
+        ch._check_attempt()  # as the client runs it before each attempt
         f.calls.append(("log", log))
 
     async def insert(_c: Any, table: str, rows: Any, token: str = "") -> None:
@@ -596,6 +598,79 @@ async def test_a_late_renewal_refuses_the_batch_and_keeps_the_bucket(fakes: _Fak
     assert cw.held_bucket("acme", "team", 0) is b and _tables(fakes) == []
     b.lease.renewal_landed(time.monotonic())
     assert await cw.run(b, [_write()]) == [None]
+
+
+def _stale(lease: leases.RowLease) -> None:
+    """No renewal of `lease` has landed for half its TTL."""
+    lease._renewed = time.monotonic() - lease.ttl_s
+
+
+async def test_a_lease_gone_stale_by_the_log_write_sends_no_log_and_no_shard_insert(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = _bucket()
+    read_keys = source_keys.batch_keys
+
+    async def stalled(*a: Any) -> Any:
+        # The holder's loop stalls in step 2, past half the TTL with no renewal.
+        found = await read_keys(*a)
+        _stale(b.lease)
+        return found
+
+    monkeypatch.setattr(source_keys, "batch_keys", stalled)
+    with pytest.raises(cw.WriterStarting):
+        await cw.run(b, [_write()])
+    assert "keys" in [n for n, _ in fakes.calls] and _tables(fakes) == []
+    assert b.unclosed is None and cw.held_bucket("acme", "team", 0) is b
+
+
+async def test_a_log_attempt_retried_after_the_lease_went_stale_is_not_sent(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    b = _bucket()
+    sent: list[batch_logs.Log] = []
+
+    async def cut_then_retried(_c: Any, log: batch_logs.Log) -> None:
+        ch._check_attempt()
+        sent.append(log)
+        # The answer is cut, and the lease goes stale before the client's retry.
+        _stale(b.lease)
+        ch._check_attempt()
+        sent.append(log)
+
+    monkeypatch.setattr(batch_logs, "write", cut_then_retried)
+    with pytest.raises(cw.WriterStarting):
+        await cw.run(b, [_write()])
+    assert len(sent) == 1 and _tables(fakes) == []
+
+
+async def test_a_take_under_a_lost_lease_sends_no_closing_record(fakes: _Fakes) -> None:
+    b = _bucket()
+    b.epoch = 5
+    at = cb.head_version(3, 7)
+    payload = cb.payload({"heads": [{**_head_row(200, "live"), "head_version": at}]})
+    fakes.newest = batch_logs.Log(7, NS_ID, 0, at, "batch", True, payload, datetime.now(UTC))
+    b.lease.lost = True
+    with pytest.raises(cw.WriterStarting):
+        await cw.close_epoch(b, "shard")  # type: ignore[arg-type]
+    assert _logs(fakes) == []
+
+
+async def test_a_release_under_a_stale_lease_writes_no_closing_record_and_releases_the_row(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    released: list[str] = []
+
+    async def release_row(lease: leases.RowLease) -> bool:
+        released.append(lease.name)
+        return True
+
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    b = _bucket()
+    _stale(b.lease)
+    await cw.release(b)
+    assert _logs(fakes) == [] and released == [b.name]
+    assert f"content writer {b.name}: closing record failed" in caplog.text
 
 
 async def test_one_writer_row_renews_by_its_own_nonce(lease_row_table: FakeLeaseRows) -> None:
@@ -1174,6 +1249,20 @@ async def test_the_log_insert_is_waited_on_the_cells_table_under_its_token(
     assert table == "loom.content_batch_logs"
     assert used["async_insert"] == 1 and used["wait_for_async_insert"] == 1
     assert used["insert_deduplication_token"] == _log().token()
+
+
+def test_the_batch_log_section_states_which_rows_a_replay_skips() -> None:
+    # content-backup-restore's replay applies this rule to rows a holder past its lease
+    # landed.
+    page = Path(__file__).resolve().parents[2] / "docs/architecture/content-writers.md"
+    section = page.read_text().split("## The batch log\n", 1)[1].split("\n## ", 1)[0]
+    text = " ".join(section.split())
+    assert "A closing row ends its epoch" in text
+    assert (
+        "a batch row above the lowest closing row of its epoch was written by a holder past "
+        "its lease"
+    ) in text
+    assert "A replay skips it." in text
 
 
 @pytest.mark.parametrize(

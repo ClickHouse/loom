@@ -1,7 +1,8 @@
 """The content writer on a Postgres database and content shards of the test's own
 (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-writers.md): a write lands its version's
 head, segments, postings, epoch and batch log row, and a write over it supersedes it; a
-release writes the epoch's closing record and leaves the row released, which the next take
+batch whose lease went stale by its log write lands no log row and no head; a release
+writes the epoch's closing record and leaves the row released, which the next take
 starts on at once under synchronous durability, in a new epoch; a live row refuses another
 holder's take; a lease lost before the head's re-check answers outcome_unknown; a batch
 whose heads did not land is closed by its holder, or by the next take after its holder died,
@@ -206,6 +207,30 @@ async def test_a_lease_lost_before_the_recheck_answers_outcome_unknown(shards: S
         await cw.write(entry.org, entry.namespace, 0, [_write(entry, "second", over)])
     assert e.value.extra["outcome_unknown"] and b.lease.lost and b.key not in cw._writers.buckets
     assert len(await _heads(entry)) == 2
+
+
+async def test_a_lease_gone_stale_by_the_log_write_lands_no_log_row_and_no_head(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "cw-stale-log")
+    assert await cw.write(entry.org, entry.namespace, 0, [_write(entry, "first")]) == [None]
+    [head] = await _heads(entry)
+    b = _bucket(entry)
+    read_keys = cw._keys
+
+    async def stalled(*a: Any) -> Any:
+        # The holder's loop stalls in step 2, past half the TTL with no renewal.
+        found = await read_keys(*a)
+        b.lease._renewed = time.monotonic() - b.lease.ttl_s
+        return found
+
+    monkeypatch.setattr(cw, "_keys", stalled)
+    over = Read(head.content_version, head.head_version)
+    with pytest.raises(cw.WriterStarting):
+        await cw.write(entry.org, entry.namespace, 0, [_write(entry, "second", over)])
+    assert [log.kind for log in await _logs(entry)] == ["batch"]
+    assert [h.head_version for h in await _heads(entry)] == [head.head_version]
+    assert cw.held_bucket(entry.org, entry.namespace, 0) is b
 
 
 async def test_the_lease_sweep_keeps_writer_rows(shards: Shards) -> None:

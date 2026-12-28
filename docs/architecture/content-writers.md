@@ -141,9 +141,9 @@ erasure step acts on a withdrawn version.
    alone: a write's sealing key, or the stored version's key a sealed head change seals
    again.
 3. **Batch log.** The batch's row of `loom.content_batch_logs`, written and acknowledged
-   before any shard insert ([the batch log](#the-batch-log)). A log that fails stops the
-   batch with an error: while the cell's ClickHouse takes no write, writes stop and reads
-   go on.
+   before any shard insert ([the batch log](#the-batch-log)), each attempt only while the
+   lease is held. A log that fails stops the batch with an error: while the cell's
+   ClickHouse takes no write, writes stop and reads go on.
 4. **Rows.** In parallel, every one answered before the heads: the new versions' segments,
    their postings, `chunk_terms` rows and `term_df` deltas (each version's delta under its
    own deduplication token), the `vectors` rows reused from the document's live version
@@ -263,6 +263,24 @@ refuses to start its listener unless the table is SharedMergeTree or ReplicatedM
 with two or more active replicas (`batch_logs.check_replicated`), so no acknowledged log is
 lost with a server. A take reads the old holder's last row under sequential consistency on
 SharedMergeTree, or after `SYSTEM SYNC REPLICA … LIGHTWEIGHT` on ReplicatedMergeTree.
+
+Each attempt of the insert, a retry's included, starts only while the holder's last renewal
+landed within half the TTL (`ch.checked_attempts`), the rule a batch starts by: otherwise a
+batch answers `writer_starting`, having sent nothing to its shard, and a closing record
+waits for the next renewal, or, at a release, for the next holder's take. The insert is not
+sent under the lease, which would make each row a synchronous insert with a part of its own.
+
+A holder whose loop stalls between that check and the send for more than half the TTL plus
+the next holder's wait (the TTL plus the send bound) can still land a row after the next
+holder read the log. A closing row ends its epoch: a holder writes one only at its epoch's
+newest batch number, and a take only at the newest row below its own epoch, when that row is
+a batch row. So a batch row above the lowest closing row of its epoch was written by a
+holder past its lease. That batch never committed: its shard inserts started after its row
+landed, past the lease, and the start guard refused them. A replay skips it. A later take
+whose newest row below its epoch is such a row writes `withdrawn` heads only for versions
+that have no head, which no read serves, so nothing changes. The rule does not mark such a
+row in an epoch that held no row when the next holder took, since that epoch has no closing
+row.
 
 Rows leave with their day's part 8 days on (the 7-day backup window and a day), with no
 mutation. A document's or a user's rows leave with the TTL. The erasure step that deletes a
