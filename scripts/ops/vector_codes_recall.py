@@ -598,21 +598,20 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         table="loom.chunk_ivf",
         resolved="module constant",
         reason="ranks only the copy rows of the reader's access sets in the leg's mirrors "
-        "(`(namespace, set_id) IN {set_ranges}`), codes first, in rounds from the page's "
-        "candidates up to `vector_index_candidate_ceiling`, each served once it fills the "
-        "pool, and only while the sets cover at most `vector_access_set_fallback_share` of "
+        "(`(namespace, set_id) IN {set_ranges}`), codes first, in rounds of at least 64 rows "
+        "up to `vector_index_candidate_ceiling`, the first that fills the pool served as "
+        "ranked, and only while the sets cover at most `vector_access_set_fallback_share` of "
         "each mirror's granules (`SetRanges.fallback`): past it the search reads the whole "
         "mirror exact. Under that share the sets can still hold more rows than a round "
-        "rescores (its LIMIT times `vector_codes_first_multiplier_documents`): a first "
-        "round's from a few thousand copy rows across the leg's mirrors. No probe reads a "
-        "mirror's stamped rows; knowledge_copy measures the same column, codec and "
-        "multiplier on unstamped rows (set 0)",
+        "rescores (its LIMIT times `vector_codes_first_multiplier_documents`): they can "
+        "outgrow a first round's rescored rows once the leg's mirrors hold a few thousand copy "
+        "rows. No probe reads a mirror's stamped rows; knowledge_copy measures the same "
+        "column, codec and multiplier on unstamped rows (set 0)",
     ),
 )
 
-# Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces or
-# label sets of its table: that entry's probe of the cell's largest namespaces measures
-# them.
+# Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces or label
+# sets of its table: that entry's probe of the cell's largest namespaces measures them.
 SAME_STATEMENT_READS: tuple[Unprobed, ...] = (
     Unprobed(
         name="knowledge_audience_count",

@@ -1526,6 +1526,25 @@ def test_the_copy_conflict_read_is_the_peer_read_s_alone() -> None:
     )
 
 
+def test_the_mirror_set_read_ranks_only_the_reader_s_sets() -> None:
+    """A mirror's set read ranks only the reader's sets, and is sent only while they cover
+    at most the fallback share of each mirror: `_ranged` alone builds the read that sends
+    it, and the source search alone calls it."""
+    sent = _function_source("server/knowledge/store/vector_copy.py", "set_candidates")
+    assert "WHERE {' AND '.join(terms)}" in sent
+    # At the documents multiplier, as knowledge_copy's probe reads.
+    assert "vector_search_settings(limit=count, table=COPY_TABLE)" in sent
+    assert copy_repo._SET_RANGES.startswith("(namespace, set_id) IN {set_ranges:")
+    searched = "server/knowledge/app/source_search.py"
+    ranged = _function_source(searched, "_ranged")
+    assert "if any(r.fallback for r in ranges.values())" in ranged
+    callers = _named_elsewhere("server.knowledge.store.vector_copy", "set_candidates")
+    assert [f.split(":")[0] for f in callers] == [searched]
+    assert [rel for rel, _tree in _server_files(re.compile(r"\b_Ranged\("))] == [searched]
+    assert (ROOT / searched).read_text().count("_Ranged(") == 1 and "_Ranged(" in ranged
+    assert "copy_repo.set_candidates(" in _function_source(searched, "rows")
+
+
 def test_every_coded_column_is_ranked_or_says_why_not() -> None:
     ranked = {
         (r.table or code_tables.DEFAULT_TABLE).removeprefix("loom.") + "." + r.column
@@ -1558,22 +1577,6 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         if site.function != "nearest_sql":
             assert shapes[site.function] in _function_source(site.file, site.function), site.name
-    # A mirror's set read ranks only the reader's sets, and is sent only while they cover
-    # at most the fallback share of each mirror: `_ranged` alone builds the read that
-    # sends it, and the source search alone calls it.
-    sent = _function_source("server/knowledge/store/vector_copy.py", "set_candidates")
-    assert "WHERE {' AND '.join(terms)}" in sent
-    # At the documents multiplier, as knowledge_copy's probe reads.
-    assert "vector_search_settings(limit=count, table=COPY_TABLE)" in sent
-    assert copy_repo._SET_RANGES.startswith("(namespace, set_id) IN {set_ranges:")
-    searched = "server/knowledge/app/source_search.py"
-    ranged = _function_source(searched, "_ranged")
-    assert "if any(r.fallback for r in ranges.values())" in ranged
-    callers = _named_elsewhere("server.knowledge.store.vector_copy", "set_candidates")
-    assert [f.split(":")[0] for f in callers] == [searched]
-    assert [rel for rel, _tree in _server_files(re.compile(r"\b_Ranged\("))] == [searched]
-    assert (ROOT / searched).read_text().count("_Ranged(") == 1 and "_Ranged(" in ranged
-    assert "copy_repo.set_candidates(" in _function_source(searched, "rows")
     # The tie group statement ranks what each of its callers' cut binds.
     groups = {
         "tie_group": "reinterpretAsUInt64({score_sql()}) = {{bits:UInt64}}",
@@ -1602,9 +1605,10 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
     ):
         assert part in scan and part in counted and part in labelled, part
     # The label count reads the shadows' rows the audience withheld, under the scan's scope
-    # and at its LIMIT.
+    # and at its LIMIT, at full precision where a brute-force request's scans read so.
     assert "_common_where(_with_cut(q), withheld=True)" in labelled
-    assert 'vector_search_settings(limit=int(q.top_k), table="loom.chunks")' in labelled
+    assert "quantized = False if q.brute_force else None" in labelled
+    assert 'limit=int(q.top_k), quantized=quantized, table="loom.chunks"' in labelled
     # The count reads at full precision where the scan of those namespaces does.
     assert 'limit=int(q.top_k), quantized=False if exact else None, table="loom.chunks"' in counted
     for caller, callee in (

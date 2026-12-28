@@ -5176,6 +5176,16 @@ fn memory_record_write() {
         "memory.record.write:audience"
     );
     assert_eq!(
+        encoded["label_checked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.record.write:label_checked"
+    );
+    assert_eq!(
+        encoded["input_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.record.write:input_namespaces"
+    );
+    assert_eq!(
         encoded["memory_key"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.record.write:memory_key"
@@ -27589,6 +27599,31 @@ fn knowledge_vector_search_set() {
         encoded["applied"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.vector_search_set:applied"
+    );
+}
+#[test]
+fn knowledge_vector_search_report() {
+    let value: clickhouse_loom::VectorSearchReportInput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::VectorSearchReportOutput =
+        serde_json::from_str("{\"report_share\":1.0}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["entries"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.vector_search_report:entries"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_report:next_cursor"
+    );
+    assert_eq!(
+        encoded["last_pass_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.vector_search_report:last_pass_at"
     );
 }
 #[test]

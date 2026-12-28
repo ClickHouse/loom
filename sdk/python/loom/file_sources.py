@@ -17,7 +17,7 @@ from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from loom import file_scoped_pairs, file_subjects, file_writer_flags
+from loom import file_rust_reports, file_scoped_pairs, file_subjects, file_writer_flags
 from loom.file_absence import absence_request
 from loom.file_annotations import bound_request, field_bounds
 from loom.file_behaviors import (
@@ -787,6 +787,12 @@ def _can_use_single(query: str, paths: tuple[str, ...], catalog: FileCatalog) ->
     )
 
 
+def _rust_report(catalog: FileCatalog, query: str) -> file_rust_reports.Report | None:
+    if _MULTIPLE.search(query) or _DEFINITION.search(query) or len(_REQUEST.findall(query)) != 1:
+        return None
+    return file_rust_reports.request(catalog, query, _terms)
+
+
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if writer := file_writer_flags.request(catalog, query):
         return file_writer_flags.can_read(catalog, query, writer[0])
@@ -823,6 +829,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         or can_diagnose(catalog, query)
         or can_trace_operator(catalog, query)
         or can_check_integer(catalog, query)
+        or _rust_report(catalog, query) is not None
         or can_omit(catalog, query)
         or (
             all(p.endswith(".py") for p in paths)
@@ -1105,7 +1112,8 @@ def source_catalog(
     python_files = verified if python_only else {}
     validators, trees = validator_checks(catalog, python_files)
     go = go_loader(catalog, scripts)
-    rust = rust_loader(catalog, verified)
+    library = file_rust_reports.library_root(catalog, verified)
+    rust = rust_loader(catalog, verified, library)
     return SourceCatalog(
         catalog=catalog,
         _documents=tuple(documents),
@@ -1148,6 +1156,7 @@ def source_catalog(
         _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
         _predicates=MappingProxyType(predicate_sites(catalog, verified, _digest)),
         _overflows=MappingProxyType(overflow_sites(rust, verified, _digest)),
+        _report_sites=file_rust_reports.sites(catalog, library, lambda s: _cached_terms(s, memo)),
         _copy=copy_site(catalog, rust),
     )
 
@@ -1478,17 +1487,24 @@ class SourceCatalog:
     _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
     _copy: CopySite | None = field(repr=False)
+    _report_sites: tuple[file_rust_reports.Site, ...] = field(repr=False)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
         name, path, bound, argument, context = request
         args = self._limits.get((name, path, bound))
         if args is None or (argument and argument not in args):
             return ()
+        doc = self._clear_leader(query, path)
+        if not doc or not context.issubset(doc.positions):
+            return ()
+        return _locations(query, (path,))
+
+    def _clear_leader(self, query: str, path: str) -> _Document | None:
+        """Require the same margin for passage, document and combined scores."""
         best, *others = self._ranked(query)
         if (
             best.doc.path != path
             or best.lead != _LEAD
-            or not context.issubset(best.doc.positions)
             or any(
                 best.passage <= _LEAD * m.passage
                 or best.document <= _LEAD * m.document
@@ -1496,8 +1512,8 @@ class SourceCatalog:
                 for m in others
             )
         ):
-            return ()
-        return _locations(query, (path,))
+            return None
+        return best.doc
 
     def _match(
         self,
@@ -1887,6 +1903,25 @@ class SourceCatalog:
             return _locations(query, (chosen,))
         return self._rank_sources(query)
 
+    def _reported_action(self, query: str, request: file_rust_reports.Report) -> tuple[str, ...]:
+        if not request.supports(self._report_sites):
+            return ()
+        path = request.function.path
+        winner = self._clear_leader(query, path)
+        words = set(_terms(query))
+        if (
+            not winner
+            or self._unique.isdisjoint(_terms(request.question))
+            or not words.intersection(self._weights).issubset(winner.positions)
+            or not self._supports_names(query, sorted(words), "", winner)
+        ):
+            return ()
+        # A long report must not drown out the actual request.
+        for part in (request.observation, request.question):
+            if not self._leads(path, part) or not self._supports_part(tuple(_terms(part)), winner):
+                return ()
+        return (path,)
+
     def _rank_sources(self, query: str) -> tuple[str, ...]:
         """Rank source terms, then check declaration links if no file stands out."""
         paths: tuple[str, ...] = ()
@@ -1903,6 +1938,9 @@ class SourceCatalog:
                 return _locations(query, (target,)) if target else ()
         if paths:
             return paths
+        if self._report_sites and (report := _rust_report(self.catalog, query)):
+            if supported := self._reported_action(query, report):
+                return supported
         if self._hooks and (owner := hook_request(self.catalog, query)):
             return _locations(query, self._hooks.get(owner, ()))
         if self._lookups and (access := lookup_request(self.catalog, query)):

@@ -1485,6 +1485,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_vector_search:VectorIvfStatus.band_held_by": "config",
     "server.knowledge.api.models_vector_search:VectorIvfStatus.clusters_capped_by": "enum",
     "server.knowledge.api.models_vector_search:VectorPartBudget.table": "config",
+    "server.knowledge.api.models_vector_search:VectorSearchReportEntry.scope": "id",
     "server.knowledge.api.models_worker_setup:WorkerAccountChoice.connection_generation": "version",
     "server.knowledge.api.models_worker_setup:WorkerApproveOutput.approval_generation": "version",
     "server.knowledge.api.models_worker_setup:WorkerEnrollOutput.connection_generation": "version",

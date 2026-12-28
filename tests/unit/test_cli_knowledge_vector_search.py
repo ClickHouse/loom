@@ -1,4 +1,4 @@
-"""`loom knowledge vector-search status|set`: the op body each command sends and what
+"""`loom knowledge vector-search status|set|report`: the op body each command sends and what
 it prints.
 
 A defect these fail on: a `set` without `--apply` that changes the method, an apply sent
@@ -9,7 +9,8 @@ set sent to the server, a `--json` that prints two documents or words the answer
 status that prints a class with no scope, drops a class default, a scope's warning or
 the org's budget line, a progress or cluster count printed where the answer holds none,
 a phase printed for a scope no build waits for, an older server's status read as a
-namespace with no vectors, a dry run that drops a figure or a warning's setting, a
+namespace with no vectors or as the class asked for, a report a server does not serve
+read as a refusal alone, a dry run that drops a figure or a warning's setting, a
 fallback-only set that sends a method (which would queue a failed build again), a set
 that names neither sent at all, a server that ignored the fallback sent the change or
 its apply read as a success, a documents scope line set to `hnsw` without its fallback,
@@ -30,6 +31,7 @@ import pytest
 
 from server.cli import knowledge_source
 from server.cli import knowledge_vector_search as cli
+from server.cli._client import not_applied_line
 from server.knowledge.domain.vector_search_option import duration_text, size
 from tests.unit.cli_notes import NOTED, NOTES
 
@@ -198,6 +200,13 @@ def _parse(*argv: str) -> argparse.Namespace:
     return parser.parse_args(["vector-search", *argv, "--namespace", "docs", "--org", "acme"])
 
 
+def _parse_report(*argv: str) -> argparse.Namespace:
+    """The report's flags: it reads an org or every org, no namespace."""
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_vector_search_cli(parser.add_subparsers(required=True))
+    return parser.parse_args(["vector-search", "report", *argv])
+
+
 def _run(*argv: str) -> int:
     args = _parse(*argv)
     func: Callable[[argparse.Namespace], int] = args.func
@@ -260,17 +269,18 @@ def test_a_refused_dry_run_sends_no_write(
 
 
 @pytest.mark.parametrize("json_flag", [(), ("--json",)], ids=["text", "json"])
-def test_a_server_that_ignores_the_class_gets_no_apply(
+def test_set_apply_after_an_unapplied_dry_run_sends_no_write(
     server: _Server, capsys: pytest.CaptureFixture[str], json_flag: tuple[str, ...]
 ) -> None:
     """A server a release behind ignores `vector_class` and would set the documents
-    method: the command stops after the dry run, with one sentence and no note."""
+    method: the command stops after the dry run with the not-applied line, no note, and
+    1."""
     dry = _set_answer(True, ignored_args=["vector_class", "zz_field"])
     server.answers = [(200, dry), (200, _set_answer(False))]
-    assert _run("set", "hnsw", "--class", "memory", "--apply", *json_flag) == 2
+    assert _run("set", "hnsw", "--class", "memory", "--apply", *json_flag) == 1
     assert server == [(SET, _body(method="hnsw", vector_class="memory", dry_run=True))]
     printed = capsys.readouterr()
-    assert printed.err == "The server does not take vector_class yet; nothing was changed.\n"
+    assert printed.err == not_applied_line(["vector_class"]) + "\n"
     if json_flag:
         assert json.loads(printed.out) == dry
     else:
@@ -312,6 +322,25 @@ def test_a_documents_call_goes_through_whatever_the_server_ignores(server: _Serv
 
 
 # --- JSON ---
+
+
+@pytest.mark.parametrize("json_flag", [(), ("--json",)], ids=["text", "json"])
+def test_status_with_a_class_an_older_server_ignored_exits_1(
+    server: _Server, capsys: pytest.CaptureFixture[str], json_flag: tuple[str, ...]
+) -> None:
+    """A server that ignored `vector_class` did not answer for the class asked for: the
+    command prints what it answered, then the not-applied line in place of a note, and
+    fails."""
+    answer = _status(ignored_args=["vector_class", "zz_field"])
+    server.answers = [(200, answer)]
+    assert _run("status", "--class", "memory", *json_flag) == 1
+    printed = capsys.readouterr()
+    notes = [] if json_flag else ["not applied by the server: zz_field"]
+    assert printed.err.splitlines() == [*notes, not_applied_line(["vector_class"])]
+    if json_flag:
+        assert json.loads(printed.out) == answer
+    # Without --class nothing was sent that the server could ignore.
+    assert _run("status") == 0
 
 
 def test_status_json_prints_the_answer(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:
@@ -811,11 +840,9 @@ def test_a_server_that_ignores_the_fallback_gets_no_apply(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     server.answers = [(200, _set_answer(True, ignored_args=["fallback"]))]
-    assert _run("set", "--fallback", "copy", "--apply") == 2
+    assert _run("set", "--fallback", "copy", "--apply") == 1
     assert server == [(SET, _body(fallback="copy", dry_run=True))]
-    assert (
-        capsys.readouterr().err == "The server does not take fallback yet; nothing was changed.\n"
-    )
+    assert capsys.readouterr().err == not_applied_line(["fallback"]) + "\n"
 
 
 def test_an_apply_that_ignored_the_fallback_is_no_success(
@@ -854,3 +881,291 @@ def test_the_mirror_scope_is_sent_and_printed_as_mirrored_sources(
     assert cli.scope_line(mirrored) == (
         "mirrored sources: configured codes_first; serving codes_first; ready"
     )
+
+
+ENTRY: dict[str, Any] = {
+    "org": "acme",
+    "namespace": "support",
+    "label": "",
+    "vector_class": "memory",
+    "scope": "shared",
+    "scope_kind": "memory",
+    "configured": "codes_first",
+    "serving": "codes_first",
+    "threshold_state": "report",
+    "not_helping": False,
+    "share": 0.92,
+    "binding": "vector_rows",
+    "scan_cpu_share": 0.31,
+    "scope_vectors": 984_400,
+    "projected_p95_ms": 230.0,
+    "cpu_ms_per_search": 460.0,
+    "filtered_share": 0.04,
+    "rate_source": "ledger",
+    "recommended": ["hnsw"],
+    "cost": {"storage_bytes": 1, "memory_bytes": 1288490189, "build_seconds": 2400},
+    "flags": ["method_threshold_passed"],
+    "evaluated_at": "2026-01-01T00:00:00Z",
+}
+MIRROR_ENTRY = ENTRY | {
+    "namespace": "handbook",
+    "vector_class": "documents",
+    "scope": "mirror",
+    "scope_kind": "mirror",
+    "recommended": [],
+    "cost": None,
+}
+
+
+def _report_server(
+    monkeypatch: pytest.MonkeyPatch, *pages: dict[str, Any], status: int = 200
+) -> list[Call]:
+    """A server that answers the report's pages in turn; each body it was sent."""
+    sent: list[Call] = []
+    answers = list(pages)
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
+        sent.append((op, body))
+        return status, answers.pop(0) if len(answers) > 1 else answers[0]
+
+    monkeypatch.setattr(knowledge_source, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(knowledge_source, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    return sent
+
+
+def _page(**over: Any) -> dict[str, Any]:
+    page = {
+        "entries": [ENTRY],
+        "next_cursor": None,
+        "last_pass_at": "2026-01-01T00:05:00Z",
+        "report_share": 0.8,
+    }
+    return page | over
+
+
+def test_report_posts_the_op_with_no_namespace_and_prints_three_lines_a_scope(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _report_server(monkeypatch, _page(entries=[ENTRY, MIRROR_ENTRY]))
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 0
+    assert sent == [("knowledge.vector_search_report", {"org": "acme", "page_size": 50})]
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:3] == [
+        " 1  memory  acme/support  shared  codes_first→codes_first  report  92% of the "
+        "codes_first row threshold",
+        "      scan CPU 31%; projected p95 230 ms, 460 ms CPU per search; filtered 4%",
+        "      recommended hnsw (hnsw: 1.2 GiB loaded, about 40 min to build)",
+    ]
+    assert lines[3].startswith(" 2  documents  acme/handbook  mirrored sources")
+    assert lines[5] == f"      {cli.no_recommendation('mirror', None, None)}"
+
+
+def test_report_text_names_the_command_that_reads_the_next_page(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The cursor is bound to the org and the class, so the line names both; a page read
+    from a cursor prints no rank, which counts from the first page."""
+    _report_server(monkeypatch, _page(next_cursor="c1"))
+    args = _parse_report("--org", "acme", "--class", "memory")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(" 1  memory  acme/support")
+    assert lines[-1] == (
+        "More scopes: rerun with --org acme --class memory --cursor c1, or --all for every page."
+    )
+    _report_server(monkeypatch, _page(next_cursor="c2"))
+    args = _parse_report("--every-org", "--cursor", "c1")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("memory  acme/support")
+    assert lines[-1] == "More scopes: rerun with --every-org --cursor c2, or --all for every page."
+    # A page size of its own is named too, so the next page holds as many.
+    _report_server(monkeypatch, _page(next_cursor="c3"))
+    args = _parse_report("--org", "acme", "--page-size", "10")
+    assert args.func(args) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1] == (
+        "More scopes: rerun with --org acme --page-size 10 --cursor c3, or --all for every page."
+    )
+
+
+def test_report_every_org_sends_a_null_org(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _report_server(monkeypatch, _page(entries=[]))
+    args = _parse_report("--every-org", "--class", "memory")
+    assert args.func(args) == 0
+    assert sent == [
+        ("knowledge.vector_search_report", {"org": None, "page_size": 50, "vector_class": "memory"})
+    ]
+    assert capsys.readouterr().out == "No scope is past 80% of its threshold.\n"
+
+
+def test_report_all_reads_every_page_and_prints_one_document(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sent = _report_server(
+        monkeypatch,
+        _page(next_cursor="c1", degraded=["knowledge: watch_stale"]),
+        _page(entries=[MIRROR_ENTRY]),
+    )
+    args = _parse_report("--org", "acme", "--all", "--json")
+    assert args.func(args) == 0
+    assert [body.get("cursor") for _, body in sent] == [None, "c1"]
+    merged = json.loads(capsys.readouterr().out)
+    assert merged == {
+        "entries": [ENTRY, MIRROR_ENTRY],
+        "last_pass_at": "2026-01-01T00:05:00Z",
+        "report_share": 0.8,
+        "degraded": ["knowledge: watch_stale"],
+    }
+
+
+def test_report_prints_the_state_line_and_a_refusal(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _report_server(monkeypatch, _page(entries=[], last_pass_at=None))
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 0
+    assert capsys.readouterr().out.startswith("Not evaluated yet: the threshold watch")
+    refusal = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "every organization"}}
+    _report_server(monkeypatch, refusal, status=403)
+    args = _parse_report("--every-org")
+    assert args.func(args) == 1
+    assert capsys.readouterr().err.startswith("knowledge.vector_search_report → ")
+
+
+THRESHOLD: dict[str, Any] = {
+    "threshold_state": "report",
+    "evaluated_method": "codes_first",
+    "pending_build": None,
+    "graph_refused": None,
+    "share": 0.844,
+    "binding": "vector_rows",
+    "recommended": ["hnsw"],
+    "scope_vectors": 1_856_800,
+    "projected_p95_ms": 211.0,
+    "cpu_ms_per_search": 422.0,
+    "filtered_share": None,
+    "scan_cpu_share": 0.31,
+    "rate_source": "ledger",
+    "flags": ["method_threshold_passed"],
+    "evaluated_at": "2026-01-01T00:00:00Z",
+}
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [{"code": "UNKNOWN_OP", "message": "no such operation", "did_you_mean": []}, "Not Found"],
+)
+def test_report_against_a_server_without_the_op_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], detail: object
+) -> None:
+    """A server without the op answers 404 `UNKNOWN_OP`, and an older build its
+    transport's 404, which names no Loom code."""
+    _report_server(monkeypatch, {"detail": detail}, status=404)
+    args = _parse_report("--org", "acme")
+    assert args.func(args) == 1
+    assert capsys.readouterr().err.splitlines()[-1] == knowledge_source.UNSERVED_LINE.format(
+        op=cli.REPORT_OP
+    )
+
+
+def test_status_prints_the_threshold_line_of_a_reported_scope(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    status = _status()
+    status["classes"][0]["scopes"][0]["threshold"] = THRESHOLD
+    server.answers = [(200, status)]
+    assert _run("status") == 0
+    assert (
+        "    threshold report: 84% of the codes_first row threshold; projected p95 211 ms, "
+        "422 ms CPU per search (recommended hnsw)"
+    ) in capsys.readouterr().out.splitlines()
+
+
+def test_the_threshold_line_ends_with_why_nothing_is_recommended() -> None:
+    held = THRESHOLD | {"recommended": [], "share": 0.92, "projected_p95_ms": 230.0}
+    assert cli.threshold_line(_scope(threshold=held | {"cpu_ms_per_search": 460.0})) == [
+        "threshold report: 92% of the codes_first row threshold; projected p95 230 ms, 460 ms "
+        f"CPU per search. {cli.no_recommendation('', None, None)}"
+    ]
+    helping = THRESHOLD | {
+        "threshold_state": "clear",
+        "binding": "filtered_share",
+        "filtered_share": 0.8,
+        "flags": ["method_not_helping"],
+        "recommended": ["codes_first"],
+    }
+    assert cli.threshold_line(_scope(threshold=helping)) == [
+        "not helping: 80% of reads filtered, key-range or version-resolved, which the graph "
+        "does not serve (recommended codes_first)"
+    ]
+    clear = THRESHOLD | {"threshold_state": "clear", "binding": None, "flags": []}
+    assert cli.threshold_line(_scope(threshold=clear)) == []
+    assert cli.threshold_line(_scope()) == []
+    assert cli.threshold_line(_scope(threshold=None)) == []
+
+
+def test_a_scope_waiting_on_the_graph_it_set_names_its_build_phase() -> None:
+    held = THRESHOLD | {"pending_build": "held", "recommended": []}
+    (line,) = cli.threshold_line(_scope(configured="hnsw", threshold=held))
+    assert line.endswith(f"CPU per search. {cli.no_recommendation('', 'held', None)}")
+    waiting = ENTRY | {
+        "vector_class": "documents",
+        "scope": "",
+        "configured": "hnsw",
+        "pending_build": "held",
+        "recommended": [],
+        "cost": None,
+    }
+    assert cli._report_rows(1, waiting)[2] == f"      {cli.no_recommendation('', 'held', None)}"
+    mirror = cli._report_rows(1, MIRROR_ENTRY)
+    assert mirror[0].startswith(" 1  documents  acme/handbook  mirrored sources  ")
+    assert mirror[2] == f"      {cli.no_recommendation('mirror', None, None)}"
+
+
+def test_a_scope_whose_graph_is_refused_names_the_refusal() -> None:
+    sentence = cli.no_recommendation("", None, "memory_budget")
+    assert "vector index memory budget" in sentence
+    held = THRESHOLD | {"graph_refused": "memory_budget", "recommended": []}
+    (line,) = cli.threshold_line(_scope(configured="hnsw", threshold=held))
+    assert line.endswith(f"CPU per search. {sentence}")
+    refused = ENTRY | {
+        "vector_class": "documents",
+        "scope": "",
+        "configured": "hnsw",
+        "graph_refused": "memory_budget",
+        "recommended": [],
+        "cost": None,
+    }
+    assert cli._report_rows(1, refused)[2] == f"      {sentence}"
+
+
+def test_a_scope_whose_move_waits_for_its_recall_check_names_the_phase() -> None:
+    """A move whose recall check has not passed is worded in place of a graph's refusal,
+    in the status line and the report row alike: the admin's set is under way."""
+    sentence = cli.no_recommendation("", "moving", "memory_budget")
+    assert "recall check" in sentence and "memory budget" not in sentence
+    held = THRESHOLD | {
+        "graph_refused": "memory_budget",
+        "pending_build": "moving",
+        "recommended": [],
+    }
+    (line,) = cli.threshold_line(_scope(configured="ivf", threshold=held))
+    assert line.endswith(f"CPU per search. {sentence}")
+    moving = ENTRY | {
+        "vector_class": "documents",
+        "scope": "",
+        "configured": "ivf",
+        "serving": "hnsw",
+        "graph_refused": "memory_budget",
+        "pending_build": "moving",
+        "recommended": [],
+        "cost": None,
+    }
+    assert cli._report_rows(1, moving)[2] == f"      {sentence}"

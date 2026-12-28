@@ -121,9 +121,9 @@ only. The full table is in [memory concepts](../../concepts/memory.md).
   ([outcomes](../../architecture/labels.md#outcomes)). A bulk write answers them on each
   result, and so does `memory.set_from_messages` on each fact it writes
   ([drawn from restricted items](./extraction.md#drawn-from-restricted-items)).
-  `memory.append_batch`, which stores its batch whole, refuses such a batch with 422
-  `per_item_append` and stores none of it; send it with `memory.bulk_set`. A kept row
-  is your own version of its key: everyone else keeps reading the shared version, which
+  `memory.append_batch` stores such a batch whole, every entry kept or labelled alike,
+  and answers the outcome on each written row. A kept row is your own version of its
+  key: everyone else keeps reading the shared version, which
   `withheld.shared_unchanged` names, and `memory.update_by_id` with
   `per_item_outcome: labelled` and no new content shares the kept row, as it is, with the
   target's readers its items admit

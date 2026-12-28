@@ -238,7 +238,8 @@ write at a key stores the removals of its writer's memory row there on the recor
 field rows, so a read that leaves the row out leaves the record out too. A decision's
 write and the requirement, hypothesis and experiment ops pass those of the row they wrote;
 `memory.record.write`, which writes no row, reads them from the row, deleted or not
-(`records._writer_removals`). A removal the row takes after its record was written leaves
+(`records._writer_removals`), and adds those of its own label ([typed
+records](#typed-records)). A removal the row takes after its record was written leaves
 the stored record as it was, so while the record is its key's active record,
 `memory.record.query`, at present and at a past time, and `memory.record.history` judge it
 by that row too, as the Postgres reads judge a head: they serve no version of a record
@@ -1413,6 +1414,47 @@ writer rule, and, by the sha256 of each address, the label fields of each of the
 200 stored copies whose label is not computed from the writer's reads alone
 (`labels.bulk_audit_fields`).
 
+### Typed records
+
+`memory.record.write` computes its write's label in its wire handler, before any lock
+(`records._write_label`), as `memory.set` computes one: from the request's run, its
+token's run, the run it cites (`derived_from_run`) and the namespaces it declares
+(`labels`, `[]` for content from outside Loom), under the same writer rules, so a bot's
+write that declares nothing after reading nothing is refused 422 `derivation_required`.
+It takes no `derived_from` and reads no per-item reads into the label. A record is stored
+in its namespace, never in a derived shadow, and every reader of the namespace is served
+it, so the write stores only what such a record can carry:
+
+- Text per-item reads attribute is refused 422 `derived_from_mirror`, as a decision's is
+  ([decisions](#decisions-and-user-corrections)), with a message of its own
+  (`records.RECORD_FROM_ITEMS_TEXT`).
+- A label that names a namespace or a person is refused 422 `label_too_wide` with
+  `cause: record` and `limit: 0`, naming them (`labels.not_carried`). Only a row of the
+  derived shadow carries such a label; the message points at `memory.set`, which stores
+  the content there for the readers its label admits.
+- The removal entries of the namespaces every reader of the target reaches anyway (its
+  default label, what the public or the whole org reaches) are stored in the target's
+  summary first (`labels.record_write`) and carried by the record and its field rows.
+  Under the ClickHouse authority the record carries them beside those of its writer's
+  memory row at the key (`records._writer_removals`), and a record whose fold keeps
+  values of the record it supersedes (a field it left empty, a list it unions) carries
+  that record's removals too, as a revision keeps the label of the version it replaces.
+  Under the Postgres authority every read of a head judges it by its writer's memory row
+  at the key, and the record relabel and `loom reconcile` send a head again with that
+  row's label, so a removal the row does not carry would not stay with the record: the
+  write is refused in its transaction, 422 `label_too_wide` with `cause: record`, naming
+  the namespaces of those removals (`records._refuse_unheld_removals`).
+
+The answer carries `label_checked` and an empty `input_namespaces`. The op's audit row
+keeps the label's fields (`labels.audit_fields`: the writer rule and kind, the run it
+cites, the namespaces only a bot's token run read under `token_run_excluded`) and the
+label of the record it stored (`audit_label.subject_field`), so a reader that label leaves
+out is not served the row, and the record's removals are noted for the request's other
+audit rows and its ledger row (`audit_label.note`). A stored write is counted by what its
+label rests on (`labels.count_stored`). The record a `memory.set_from_messages`
+extraction projects is written in process with no label of its own, as that op stores its
+memories ([derivation census](#derivation-census)).
+
 ## Derivation census
 
 `tests/unit/test_label_derivation_census.py` holds every path content takes into a
@@ -1427,13 +1469,15 @@ account of its label:
   imported from another server module (`tests/unit/_insert_sites.py`, which the chunk
   insert census shares). A client insert whose table is passed in a variable is listed in
   `_insert_sites.UNRESOLVED` with the tables it may write, and an unlisted one fails.
-- **Ops.** An op that writes and may take content is marked `stores_content` (it
-  computes a label per write or per entry, takes `labels` and answers `label_checked`)
-  or `ingest` (it takes `labels`), or is listed with why: it stores no row of such a
-  table, it rewrites or tombstones rows it read with their label columns, it stores a
-  conversation turn (`stores_turns`) with the per-item outcome alone, or it stores
-  content without a computed label yet (one of these marked `per_item_only` still takes
-  the outcome its item reads settle, [outcomes](#outcomes)). An op may take content when
+- **Ops.** An op that writes and may take content is marked `stores_content` (it computes
+  a label per write or per entry, takes `labels` and answers `label_checked`) or `ingest`
+  (it takes `labels`), or is listed with why: it stores no row of such a table, it
+  rewrites or tombstones rows it read with their label columns, it stores a conversation
+  turn (`stores_turns`) with the per-item outcome alone, it stores content without a
+  computed label yet (one of these marked `per_item_only` still takes the outcome its
+  item reads settle, [outcomes](#outcomes)), or it computes a label and stores its row in
+  the namespace itself, refusing a label that names a namespace (`IN_NAMESPACE`:
+  `memory.record.write`, [typed records](#typed-records)). An op may take content when
   its input has a field a tag or name rule calls content (`content_fields`), a string
   field no rule classifies (`unclassified`: input models need not classify their fields,
   so a text field under any other name counts), or when a hook sends it session text
@@ -2041,8 +2085,9 @@ section among them. Its `memory_key` and the identifiers, digests and answer fie
 removed or was served such a row keeps no payload (`request_work.args_withheld`,
 `ledger.emit_agent_event`), as the row of an op that retains no payload does: its op, run,
 timing, outcome and spend stay, its `memory_key` is empty, and of the request's work columns
-it keeps the numeric counters and waits, how its idempotency key answered it and the
-writer rule and kind of its label, closed words that name no row
+it keeps the numeric counters and waits, its stage timings and the vector legs it ran, how
+its idempotency key answered it and the writer rule and kind of its label, closed words and
+figures that name no row
 (`event_args.private_work_columns`), never a marked or covering section, which names a
 document's address, nor the cut of its reply. Its `args` hold `args_withheld = "true"`. The
 row of an op that retains no payload and touched no labelled row keeps every work column.
@@ -2679,11 +2724,23 @@ The handler reads the namespace's review rule and the session's queued windows f
 attributed call before anything is stored, so a 503 from either read is `retryable`, as
 the item reads' are.
 
-`memory.append_batch` stores its batch whole and no entry apart. It reads the request's
-item reads first, answering 503 `derivation_pending` as above and 422 `label_too_wide`
-(`reads`) for more than one read holds, and refuses a batch they attribute with 422
-`per_item_append`, naming no namespace and storing none of it: `memory.bulk_set` keeps
-such entries.
+`memory.append_batch`, also marked `per_item_only`, gives its whole batch one outcome:
+its keys are new and its item reads are the request's, so its handler settles the label
+once, before any check (`labels.attribution_of`, inside one `labels.one_call`), and
+refuses there with nothing stored, as a capture does: 503 `derivation_pending` and
+`rollout_incomplete`, and 422 `label_too_wide` (`reads`), `per_item_label_over_limit`
+and `person_entry_user`. A batch they attribute is stored whole, in one commit, in the
+target's derived shadow: every row carries the settled label set and its items, under the
+person's login handle when the batch is kept for them and under the request's user
+otherwise, and the label set and item set are stored right before the commit
+(`bulk_set._append_apart`). Each written row answers its label as a `memory.bulk_set`
+row does (`labels.row_fields`: `label_checked`, `input_namespaces`, and `withheld` or
+`withheld_from_readers`), and the call answers `applied` once. Its keys must be fresh
+under both names: the handler reads each key under the target and its shadow, and the
+commit holds each to having no head under either, so a version under either name refuses
+the whole batch. The batch links no evidence and states no graph fact, and a webhook hears
+of no row in the shadow; erasure and its census reach the rows under the shadow, as any
+row stored apart.
 
 A settled write names its item set by the id that set is stored under: the first
 generation no whole purge retired (`labels.item_set_for`; a dry run, which reads nothing
@@ -3926,7 +3983,10 @@ page and takes no `limit`. Each is read as the caller reads the requested versio
 Decline (`memory.publish_decline {request_id}`) closes it as `declined` for every holder; a
 request not naming the caller is answered `declined: false`, as a missing one is. Only the
 holder's own call declines, as only the person's own call requests: an agent's token or a bot
-acting for them is refused 403 `person_only` before anything is read.
+acting for them is refused 403 `person_only` before anything is read. A decline reads its
+request before the requests naming the caller, which read as none while their store does not
+answer: one whose request cannot be read fails, 503 `POSTGRES_UNAVAILABLE` under the Postgres
+authority, and is not answered `declined: false`.
 
 A disclosure of a kept row is bound to the target of an open request naming the caller that
 the call names, else to the row's own target, else to the newest such request's: a holder

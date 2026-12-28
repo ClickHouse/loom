@@ -22718,12 +22718,16 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      into any other target for every reader of it, where N keeps it for that person unless
      every reader is admitted. N-1 extracts a `memory.set_from_messages` call drawn from
      per-item reads as any other, queued when it asks, and stores its facts for every
-     reader of the target, and it appends such a `memory.append_batch`, which N refuses
-     422 `per_item_append`; N extracts such a capture in the request and settles each
-     fact. A queued capture, which holds no token, is replayed by either build with every
-     fact stored for every reader of the target; N writes a fact whose key holds a version
-     in the derived shadow on its own, which supersedes that version, where N-1 leaves the
-     version live beside it. N links the evidence of a fact it stores apart under the derived shadow
+     reader of the target; N extracts such a capture in the request and settles each
+     fact. N-1 appends such a `memory.append_batch` for every reader of the target, or
+     refuses it whole with 422 `per_item_append` where it reads an append's per-item
+     reads, a reason N does not answer; N stores the whole batch in the target's derived
+     shadow, kept or labelled, and answers each written row's outcome. N-1's append
+     checks its keys in the target alone, so under a key N appended in the shadow it can
+     append a second version in the target. A queued capture, which holds no token, is
+     replayed by either build with every fact stored for every reader of the target; N
+     writes a fact whose key holds a version in the derived shadow on its own, which
+     supersedes that version, where N-1 leaves the version live beside it. N links the evidence of a fact it stores apart under the derived shadow
      the fact is stored in, and N-1's `memory.evidence` reads a row's links under its
      target alone, so it shows no evidence for such a fact until the upgrade completes.
      N records a failed link of such a fact as `memory_belief_sources_apart`, which N-1
@@ -25051,6 +25055,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and `tests/unit/test_ch_preflight.py` check N's side, and
       `deploy/helm/loom/rules/tests/vector-index.test.yaml` the rule; the mixed-version
       gate does not check this rule.
+
+1006. **A live profile's `credential` block, and a credential block of kind `github_app`**
+     (the source worker only, no migration; no wire field added or removed): worker N
+     reads a live profile that names a `credential` block in place of `service_records`
+     and `bearer_audience`, and sends its `service` operations with the token it mints
+     from the block; it also reads a block of kind `github_app`, in a live profile or a
+     service profile. A worker one release behind refuses to start on a live profile
+     that names the block, as on any key it does not know, and refuses a block of that
+     kind in any profile. So the operator mounts such a profile only once every worker
+     replica that serves it runs N, and replaces it with a profile that names service
+     records before rolling a worker back. Loom approves a profile by its digest alone
+     and reads none of it, so a server of either build serves it unchanged, and nothing
+     is stored. `source_worker/tests/test_live_profiles.py`,
+     `source_worker/tests/test_live_op_route.py` and
+     `source_worker/tests/test_client_credentials.py` check N's side; the mixed-version
+     gate does not check this rule.
 
 ## What checks them
 

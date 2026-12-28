@@ -1388,8 +1388,9 @@ function Vocabulary({
 
   // A shadowed decision relation's copy of relation fields, dropped from the row's menu once
   // confirmed, over the row as the list read it: the row follows the seed again and keeps its
-  // description and memory-facts use. At the org scope the follow's reach is its confirm,
-  // after what the drop keeps, as in a namespace.
+  // description and memory-facts use. At the org scope the copy is the org layer's, which the
+  // toast names, and the follow's reach is its confirm, after what the drop keeps, as in a
+  // namespace.
   const dropCopy = useCallback(
     async (e: OntologyEntry) => {
       const key = termKey(e);
@@ -1415,7 +1416,10 @@ function Vocabulary({
         if (!(await reachConfirmed(identity, name, "follow", preview, checkingOf(key), { lead: kept, danger: true })))
           return;
         await setInherited(identity, e, "follow");
-        toast(docsText("ui.structure.relation_dropped_copy", { name }), "ok");
+        const dropped = orgScope
+          ? docsText("ui.structure.relation_dropped_copy_org", { name, org: identity.org })
+          : docsText("ui.structure.relation_dropped_copy", { name });
+        toast(dropped, "ok");
         refresh();
       } catch (err) {
         inheritedFailed(name, "follow")(err);
