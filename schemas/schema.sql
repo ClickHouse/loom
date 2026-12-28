@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 363 tables + 8 views + 29 materialized views.
+-- Counts: 364 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (363)
+-- Tables (364)
 -- ======================================================================
 
 -- loom.acl_versions

@@ -348,8 +348,9 @@ def test_a_rows_facts_read_plainly_and_a_decision_reads_again(world: World) -> N
     assert world.scopes[shown:] == [(True, True)] * 3
 
 
-# Fails when a writer check of the target that cannot be verified offers an action, or
-# marks the read the server's: the row is served whole either way.
+# Fails when a writer check of the target that cannot be verified offers a disclosure or
+# a share, or marks the read the server's: the row is served whole either way, and a kept
+# row of the caller's own it cannot disclose offers a publication request.
 def test_an_unverified_writer_check_offers_nothing_and_marks_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -366,5 +367,9 @@ def test_an_unverified_writer_check_offers_nothing_and_marks_nothing(
     offered = disclosure.RowFacts(can_disclose=True, disclosure_target="t", can_share=True)
     assert asyncio.run(run("t~derived", KEPT_X)) == (offered, False)
     monkeypatch.setattr(disclosure.authz, "row_reach", unverified)
-    for namespace, entries in (("eng~derived", LABELLED), ("t~derived", KEPT_X)):
-        assert asyncio.run(run(namespace, entries)) == (disclosure.NO_FACTS, False)
+    requested = disclosure.RowFacts(can_request_publication=True)
+    for namespace, entries, answer in (
+        ("eng~derived", LABELLED, disclosure.NO_FACTS),
+        ("t~derived", KEPT_X, requested),
+    ):
+        assert asyncio.run(run(namespace, entries)) == (answer, False)

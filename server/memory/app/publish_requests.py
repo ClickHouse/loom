@@ -56,6 +56,7 @@ from server.core.errors import (
 from server.core.hashing import hash_text, sha256_text
 from server.core.label_scope import ItemRef
 from server.identity.app import readers, reviewers
+from server.identity.app.policy_gate import gate_row
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.knowledge.app import item_check
@@ -460,6 +461,8 @@ async def handle_publish_request(input: MemoryPublishRequestInput) -> MemoryPubl
     if row is None:
         request_work.drop_row_namespace()
         return MemoryPublishRequestOutput(found=False, dry_run=input.dry_run)
+    # The op's name is written out: tests/unit/test_ledger_row_handler_namespace.py reads it.
+    await gate_row("memory.publish_request")
     org, memory_id = input.org, str(row.memory_id)
     entries = list(row.input_namespaces)
     if label_scope.holds_audience_entry(entries):
