@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import itertools
 import json
 import os
 import sys
@@ -854,15 +855,20 @@ class HostedRunner(Runner):
 
     async def erase_f4(self) -> None:
         """F4's erasures, sent to one web pod by its address, so one deletion ends their
-        sagas; the workers' erasure recovery resumes them. Only they and their follow-up
-        reads go there: the workload keeps the Service."""
+        sagas; the workers' erasure recovery resumes them. A pod runs its sagas one at a
+        time, so the second contended erasure goes to another pod, when there is one. Only
+        the erasures and their follow-up reads go to a named pod: the workload keeps the
+        Service."""
         pods = await self.blocking(self.d.pod_names, "web")
         if not pods:
             raise GateError("F4: the cell runs no web pod")
         self.eraser = pods[0]
         self.wl.named["eraser"] = await self.blocking(self.d.pod_url, self.eraser)
+        self.wl.named["eraser 2"] = await self.blocking(self.d.pod_url, pods[-1])
+        contended_to = itertools.cycle(("eraser", "eraser 2"))
         for scope_type, org, value, contended in schedule.F4_SCOPES:
-            self._erase(scope_type, self.wl.org(org), value, contended=contended, server="eraser")
+            server = next(contended_to) if contended else "eraser"
+            self._erase(scope_type, self.wl.org(org), value, contended=contended, server=server)
         self.fact("eraser", self.eraser)
 
     async def cut_erasure_statement(self) -> None:
@@ -876,10 +882,10 @@ class HostedRunner(Runner):
         self.fact("cut", self._counts("ch", "cuts", self.eraser) - before)
 
     async def delete_eraser_pod(self) -> None:
-        self.stop_contended()
+        await self.stop_contended()
         await self.blocking(self.d.delete_pod, self.eraser)
         # The sagas' status is read through the Service from now on.
-        self.wl.named["eraser"] = self.d.url
+        self.wl.named["eraser"] = self.wl.named["eraser 2"] = self.d.url
 
     async def wait_f4_done(self) -> None:
         end = time.monotonic() + 3000
