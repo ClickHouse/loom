@@ -6843,6 +6843,7 @@ type ConversationGetInput struct {
 	ThreadID        Optional[string] `json:"thread_id,omitempty"`
 	Ref             Optional[string] `json:"ref,omitempty"`
 	Window          *int64           `json:"window,omitempty"`
+	Mode            *string          `json:"mode,omitempty"`
 	MaxChars        *int64           `json:"max_chars,omitempty"`
 	IncludeMessages *bool            `json:"include_messages,omitempty"`
 	Limit           *int64           `json:"limit,omitempty"`
@@ -12478,9 +12479,10 @@ type KeepCallArguments struct {
 
 // KeptCount is a model used by Loom operations.
 type KeptCount struct {
-	Count  *int64  `json:"count,omitempty"`
-	Capped *bool   `json:"capped,omitempty"`
-	Link   *string `json:"link,omitempty"`
+	Count      *int64  `json:"count,omitempty"`
+	Capped     *bool   `json:"capped,omitempty"`
+	Namespaces *int64  `json:"namespaces,omitempty"`
+	Link       *string `json:"link,omitempty"`
 }
 
 // KeptIn is a model used by Loom operations.
@@ -20564,6 +20566,7 @@ type MemoryListInput struct {
 	PinnedOnly        *bool                      `json:"pinned_only,omitempty"`
 	ConflictedOnly    *bool                      `json:"conflicted_only,omitempty"`
 	UndecidedOnly     *bool                      `json:"undecided_only,omitempty"`
+	KeptOnly          *bool                      `json:"kept_only,omitempty"`
 	DeletedOnly       *bool                      `json:"deleted_only,omitempty"`
 	Fields            *[]string                  `json:"fields,omitempty"`
 	KnownVersion      json.RawMessage            `json:"known_version,omitempty"`

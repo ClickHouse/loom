@@ -2007,16 +2007,18 @@ reads](../../architecture/labels.md#per-item-reads-and-attribution)). At session
 but not after a compaction, the primer's pack also counts the person's kept memories that
 they still read, whoever wrote them, a bot acting for them included (`kept_count` on
 `context.pack`, answered as `kept`). When there are any, one line follows the other
-notices, with the dashboard's Memories page, in the namespace that holds them when one
-does:
+notices, with the dashboard's Memories page on its **Kept for you** status, in the
+namespace that holds them:
 
 ```text
-12 memories are kept in your own scope because they drew on items only some readers may open: https://loom.example.com/memories?namespace=dev
+12 memories are kept in your own scope because they drew on items only some readers may open: https://loom.example.com/memories?namespace=dev&status=kept
 ```
 
-The Memories page has no filter for kept rows, so the link narrows it to that namespace
-alone. A count past 10,000 is shown as `10,000+`. A memory whose person deleted it, that
-drew on an item whose access list no longer admits them, or that a [lapsed
+That status lists the rows the line counts in its namespace (`memory.list kept_only`).
+When they sit in several namespaces, the line says how many, and the link opens the one
+that holds the most: `… may open, in 3 namespaces; the one that holds the most: <link>`.
+A count past 10,000 is shown as `10,000+`. A memory whose person deleted it,
+that drew on an item whose access list no longer admits them, or that a [lapsed
 removal](../../architecture/labels.md#lapsed-removals) hides from them, is not counted. A
 count that cannot be read whole prints no line rather than a short one: when a grant, the
 label state or an item's access list it needs could not be read, or the count takes more

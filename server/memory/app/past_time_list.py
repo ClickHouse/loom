@@ -148,6 +148,8 @@ def asked(input: MemoryListInput) -> tuple[Instants, KeyId | None] | None:
             "private_to": input.private_to,
             # The scope filter, which the dashboard's Status select sends on today's list.
             "applies": input.applies,
+            # The person's kept rows, by the label sets their scope reads today.
+            "kept_only": input.kept_only,
             # The decision filters, read from today's lineage edges and rows: each one sent,
             # an empty person filter too, as `decision_filters.asked` counts them.
             **{name: getattr(input, name) is not None for name in DECISION_FILTER_FIELDS},

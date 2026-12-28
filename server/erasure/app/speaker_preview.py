@@ -138,7 +138,7 @@ MAX_DECISIONS_LISTED = 500  # not a setting: quoting and naming decisions listed
 PREVIEW_CONCURRENCY = 4  # not a setting: namespace blocks at once (~25 MB each)
 PREVIEW_DEADLINE_S = 20.0  # not a setting: no block starts after it
 PENDING_SCAN = 2000  # not a setting: unmapped heads a names preview reads per namespace
-LABEL_SCAN = 500  # not a setting: speaker labels a suggestion reads per unchecked source
+LABEL_SCAN = 500  # not a setting: speaker labels a suggestion reads per source scanned
 # not a setting: the share of PREVIEW_DEADLINE_S the lookups of the person's ids and their
 # names take; the blocks keep the rest
 LOOKUP_S = 10.0
@@ -1917,7 +1917,8 @@ def _no_author_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Speaker
     is a `directory_unreadable` line instead, whatever ids were found: an account of the
     person's there may be missed. A request of names and chat member ids alone searches by
     label, so it is answered such a line only for a kind whose turns carry no names
-    (`KindSpec.names_authors`)."""
+    (`KindSpec.names_authors`); and the names given search the items that name their
+    authors by display name, so a request with names is answered no line for those."""
     by_label = not (person.emails or ctx.input.identifiers.upstream_ids)
     given = {m.kind for m in ctx.ids.items}  # S10's and the directories' ids among them
     unread = ctx.ids.directory_unread.get(ns, ())
@@ -1945,6 +1946,8 @@ def _no_author_lines(ctx: _Ctx, ns: str, person: sm.ClearPerson) -> list[Speaker
                 f"not find the person's items there. Give the id as {spec.author_id_form}, "
                 "or add the name as it appears there, to search them."
             )
+        elif person.names and spec.names_authors:
+            continue  # the names given search the items named by display name
         else:
             some = "some of its items name" if keyed == "some" else "its items name"
             why = (
@@ -2193,29 +2196,32 @@ async def _suggestions(
     unchecked: Sequence[SpeakerUnchecked],
 ) -> list[SpeakerNameSuggestion]:
     """Labels the person's email or Slack matches carry that the names given lack, and
-    labels of unchecked sources that resemble the person; each with its item count per
-    source, a sample turn and the upstream id its sampled participant holds, never a bot's
-    or an app's. A suggestion matches nothing until it is added as a name, or its id as an
-    upstream id."""
+    labels that resemble the person of the unchecked sources and of every other source of
+    an upstream kind; each with its item count per source, a sample turn and the upstream
+    id its sampled participant holds, never a bot's or an app's. A suggestion matches
+    nothing until it is added as a name, or its id as an upstream id."""
     org = ctx.input.org
     candidates = {k for k in labels_seen if k not in person.names}
     # The sources with documents not checked, and those whose items no email or id finds,
     # their user directory unread among them.
     unread = ctx.ids.directory_unread.get(ns, ())
-    names = sorted(
-        {
-            u.source_name
-            for u in unchecked
-            if u.documents
-            or u.reason == "no_author_ids"
-            or (u.reason == "directory_unreadable" and u.source_name in unread)
-        }
+    names = {
+        u.source_name
+        for u in unchecked
+        if u.documents
+        or u.reason == "no_author_ids"
+        or (u.reason == "directory_unreadable" and u.source_name in unread)
+    }
+    # A source the ids found key in full answers no line, but a second account of the
+    # person's there, which its user directory holds under no email given, is found by its
+    # label alone.
+    keyed = {s.name for s in ctx.sources_in(ns).served if s.kind in sm.UPSTREAM_KINDS} - names
+    of_unchecked, of_keyed = await asyncio.gather(
+        _resembling(ctx, ns, person, names), _resembling(ctx, ns, person, keyed)
     )
-    if names:
-        for key in await docs.top_labels(org, ns, source_names=names, per_source=LABEL_SCAN):
-            label = key.removeprefix("name:")
-            if label not in person.names and sm.resembles(label, ctx.given):
-                candidates.add(label)
+    candidates |= of_unchecked
+    others = of_keyed - candidates
+    candidates |= others
     if not candidates:
         return []
     counted = await docs.label_counts(org, ns, sorted(f"name:{c}" for c in candidates))
@@ -2223,11 +2229,13 @@ async def _suggestions(
     for row in counted:
         by_label.setdefault(row.label.removeprefix("name:"), []).append(row)
     ranked = sorted(by_label.items(), key=lambda kv: (-sum(r.items for r in kv[1]), kv[0]))
-    # Sampled past the bound and cut after the bots are dropped, so a bot among the top
-    # labels does not shorten the list.
+    # Sampled past the bound and cut after the bots, and the keyed sources' labels of an
+    # account already found, are dropped, so neither among the top labels shortens the list.
     ranked = ranked[:SUGGESTIONS_SAMPLED]
     samples, bots = await _samples(ctx, ns, {label: rows[0] for label, rows in ranked})
-    ranked = [(label, rows) for label, rows in ranked if label not in bots][: sm.MAX_SUGGESTIONS]
+    found = set(ctx.ids.item_uids)
+    dropped = bots | {k for k, s in samples.items() if k in others and s.upstream_id in found}
+    ranked = [(label, rows) for label, rows in ranked if label not in dropped][: sm.MAX_SUGGESTIONS]
     out: list[SpeakerNameSuggestion] = []
     for label, rows in ranked:
         sample = samples.get(label, _Sample(label, ""))
@@ -2244,6 +2252,20 @@ async def _suggestions(
             )
         )
     return out
+
+
+async def _resembling(
+    ctx: _Ctx, ns: str, person: sm.ClearPerson, names: Collection[str]
+) -> set[str]:
+    """The labels of the sources `names` that resemble a name given or an email's local
+    part and are none of the names given."""
+    if not names:
+        return set()
+    keys = await docs.top_labels(
+        ctx.input.org, ns, source_names=sorted(names), per_source=LABEL_SCAN
+    )
+    labels = (key.removeprefix("name:") for key in keys)
+    return {k for k in labels if k not in person.names and sm.resembles(k, ctx.given)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -2342,13 +2364,14 @@ async def _light_block(
     matched: Sequence[sm.MatchedId],
 ) -> tuple[SpeakerPreviewNamespace, list[Item], speaker_derived.PreviewFinder]:
     """A namespace no turn map of which names the person: what could not be checked,
-    suggestions when something could not, the titles that may name them, the decisions a
-    stored record of which holds the person's keys as owner or decision maker, which a
-    confirmation reads there as in a full block, and what the block answers beside
-    documents; with the decisions' rows of the preview record, and the block's finder,
-    which holds the rows found from the person's items behind its mirror lines."""
+    suggestions when something could not or a source of an upstream kind may hold another
+    account of theirs, the titles that may name them, the decisions a stored record of
+    which holds the person's keys as owner or decision maker, which a confirmation reads
+    there as in a full block, and what the block answers beside documents; with the
+    decisions' rows of the preview record, and the block's finder, which holds the rows
+    found from the person's items behind its mirror lines."""
     unchecked = _unchecked(ctx, ns, ctx.person, missed, matched)
-    suggestions = await _suggestions(ctx, ns, ctx.person, set(), unchecked) if unchecked else []
+    suggestions = await _suggestions(ctx, ns, ctx.person, set(), unchecked)
     block = _Block(speaker_derived.PreviewFinder(ctx.input.org, ns, ctx.needles))
     await _holding(ctx, block, ns)
     await _judge_block(ctx, block)

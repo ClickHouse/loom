@@ -208,8 +208,10 @@ async def _checks(ch: Any, allowed_roles: tuple[str, ...] = ()) -> list[tuple[st
     )
 
 
+# Held rows only: a move's `incoming` row can precede the org's registry row here, and a
+# `moved` row keeps whatever registry row the feed last wrote.
 _UNREGISTERED = (
-    "SELECT t.org FROM loom.tenancy t WHERE NOT EXISTS "
+    "SELECT t.org FROM loom.tenancy t WHERE t.state = 'held' AND NOT EXISTS "
     "(SELECT 1 FROM loom.orgs o WHERE o.org = t.org) ORDER BY t.org LIMIT 6"
 )
 _NAMED = 5  # not a setting: the orgs one doctor line names
@@ -406,7 +408,10 @@ async def _stray_reads(ch: Any, budget_s: float) -> list[tuple[str, str, str]]:
     ch_tables = [t for t in listed if t.engine.endswith("MergeTree") or t.engine == "KeeperMap"]
     sizes = await _table_sizes(ch, ch_tables)
     async with pg.dedicated(statement_timeout_ms=_STATEMENT_MS) as conn:
-        held = {str(r["org"]) for r in await conn.fetch("SELECT org FROM loom.tenancy")}
+        held = {
+            str(r["org"])
+            for r in await conn.fetch("SELECT org FROM loom.tenancy WHERE state = 'held'")
+        }
         pg_rows = await conn.fetch(
             "SELECT 'loom.' || c.relname AS name, greatest(c.reltuples, 0)::bigint AS n "
             "FROM pg_class c WHERE c.oid IN (SELECT to_regclass('loom.' || t.relname) FROM ("
@@ -454,7 +459,7 @@ async def _stray_reads(ch: Any, budget_s: float) -> list[tuple[str, str, str]]:
             "cell_stray_orgs",
             WARN if stray else PASS,
             "; ".join(f"{t}: {', '.join(o)}" for t, o in sorted(stray.items()))
-            or "every org found has a tenancy row",
+            or "every org found is held here",
         )
     ]
     if unchecked:

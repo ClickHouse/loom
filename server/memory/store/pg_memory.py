@@ -2834,7 +2834,8 @@ async def parked_count() -> int:
 _SETTLED = (
     "lease_until < now() - make_interval(secs => $1) AND settled "
     "AND (fenced_until IS NULL OR fenced_until < now() - make_interval(secs => $1)) "
-    "AND lease_until >= coalesce($2::timestamptz, '-infinity')"
+    "AND lease_until >= coalesce($2::timestamptz, '-infinity') "
+    f"AND {org_registry.pg_unfenced_sql('memory_deliveries.org')}"
 )
 
 
@@ -3073,6 +3074,9 @@ async def fail_outbox(audits: Sequence[Mapping[str, Any]], error: BaseException)
     )
 
 
+_EVIDENCE_UNFENCED = org_registry.pg_unfenced_sql("erased_memories.org")
+
+
 async def sweep_erasure_evidence(
     limit: int, after: datetime | None = None
 ) -> tuple[int, datetime | None]:
@@ -3086,7 +3090,7 @@ async def sweep_erasure_evidence(
         "  SELECT ctid FROM loom.erased_memories "
         "  WHERE erased_at < now() - make_interval(hours => $1) "
         "  AND erased_at >= coalesce($3::timestamptz, '-infinity') "
-        f"  AND {election_fence.fence(4, 5)} "
+        f"  AND {_EVIDENCE_UNFENCED} AND {election_fence.fence(4, 5)} "
         "  ORDER BY erased_at LIMIT $2 FOR UPDATE SKIP LOCKED) "
         "  RETURNING org, namespace, memory_id, erased_at), "
         "counters AS (DELETE FROM loom.memory_usage_counters u USING gone g "
@@ -3108,7 +3112,8 @@ async def erasure_evidence_age(after: datetime | None = None) -> float:
     age = await pg.fetchval(
         "SELECT extract(epoch FROM now() - erased_at - make_interval(hours => $1)) "
         "FROM loom.erased_memories WHERE erased_at < now() - make_interval(hours => $1) "
-        "AND erased_at >= coalesce($2::timestamptz, '-infinity') ORDER BY erased_at LIMIT 1",
+        "AND erased_at >= coalesce($2::timestamptz, '-infinity') "
+        f"AND {_EVIDENCE_UNFENCED} ORDER BY erased_at LIMIT 1",
         settings.pg_erasure_evidence_hours,
         after,
     )

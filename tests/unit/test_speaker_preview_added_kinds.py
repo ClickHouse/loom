@@ -2,9 +2,10 @@
 the person's role in each, an edit the source credits to another author, the items an
 account id given or a source's user directory holds under the email finds, a source whose
 items name authors by an account id the request gives and its directory holds none of, or
-by display name alone, or whose directory could not be read, a repository's change-history
-rows by the person's login, counted under the org bound, a history read elsewhere answered
-as not searched, and suggestions that carry their account id and never name a bot.
+by display name alone while no name is given, or whose directory could not be read, a
+repository's change-history rows by the person's login, counted under the org bound, a
+history read elsewhere answered as not searched, and suggestions that carry their account
+id, offer a second account in a source the account found keys, and never name a bot.
 CH-free."""
 
 from __future__ import annotations
@@ -210,12 +211,13 @@ async def test_a_code_host_login_searches_no_issue(world: World) -> None:
 @pytest.mark.parametrize(
     ("include", "some"), [(["issues", "projects"], True), (["projects"], False)]
 )
-async def test_a_tracker_source_whose_items_name_authors_by_name_stays_a_line(
+async def test_a_tracker_source_naming_authors_by_name_is_a_line_until_a_name_is_given(
     world: World, include: list[str], some: bool
 ) -> None:
     """A tracker id finds a team's issues; its projects and their documents name their
-    authors by display name alone, so a source that reads them stays a line, which says
-    whether some or all of its items do."""
+    authors by display name alone, so a source that reads them is a line, which says
+    whether some or all of its items do. Fails when the line stays once a name is given,
+    whether beside the id or the account the directory found: the name searches them."""
     src = dataclasses.replace(
         _source("Work", "linear"), items=[{"type": "workspace", "include": include}]
     )
@@ -230,6 +232,11 @@ async def test_a_tracker_source_whose_items_name_authors_by_name_stays_a_line(
     assert line.hint.endswith(
         "Add the name as it appears there, or pick one Loom suggests, to search them."
     )
+    named = _ids(upstream_ids=[ITEM_IDS["linear"]], speaker_names=["Ana Ruiz"])
+    assert (await _preview(world, identifiers=named)).namespaces[0].unchecked == []
+    world.accounts = _listed("linear", ANA_UID)
+    found = _ids(emails=["ana@acme.com"], speaker_names=["Ana Ruiz"])
+    assert (await _preview(world, identifiers=found)).namespaces[0].unchecked == []
 
 
 @pytest.mark.parametrize("kind", sorted(ITEM_IDS))
@@ -384,6 +391,72 @@ async def test_a_suggestion_carries_the_user_id_its_sampled_participant_holds(
     out = await _preview(world)
     suggested = [(s.label, s.upstream_id) for s in out.namespaces[0].name_suggestions]
     assert suggested == [("Ana Ruiz", f"linear:{ANA_UID}"), ("Ana R.", "")]
+
+
+GH_ANA = Participant("ana-ruiz", "", "id:4242", store_kind="github")
+GH_OPS = Participant("ana-ops", "", "id:5151", store_kind="github")  # Ana's second account
+GH_BEN = Participant("ben", "", "id:7", store_kind="github")
+
+
+def _second_account(world: World, *items: tuple[str, Participant]) -> None:
+    """A code-host source whose directory holds Ana's first account under her email and not
+    her second, with an item by each (uri, author) and its label counted."""
+    _keyed_world(world, "github")
+    account = person_directory.Account("github", "id:4242", "ana-ruiz")
+    world.accounts = person_directory.Directory({("eng", "Work"): (account,)})
+    world.docs = [_issue(uri, (p, GH_BEN), [(p.name, 0, "export drops rows")]) for uri, p in items]
+    world.labels = [
+        docs.LabelCount("source:Work", f"name:{p.name}", n, uri)
+        for n, (uri, p) in enumerate(items, start=1)
+    ]
+
+
+async def test_a_second_account_in_a_source_the_found_account_keys_is_suggested(
+    world: World,
+) -> None:
+    """Fails when a source the directory's account keys in full is left out of the
+    suggestions: it answers no line, so the person's second account there, which the
+    directory holds under no email given, would never be offered and the erasure would
+    miss its items. Its id, once given, finds them."""
+    _second_account(world, ("item://1", GH_ANA), ("item://2", GH_OPS))
+    out = await _preview(world)
+    [block] = out.namespaces
+    assert [(m.id, m.step) for m in block.matched_ids] == [("id:4242", "directory")]
+    assert [d.source_uri for d in block.documents] == ["item://1"]
+    [ops] = [s for s in block.name_suggestions if s.label == "ana-ops"]
+    assert ops.upstream_id == "github:id:5151"
+    assert [(s.name, s.items) for s in ops.sources] == [("Work", 2)]
+    given = _ids(emails=["ana@acme.com"], upstream_ids=[ops.upstream_id])
+    [block] = (await _preview(world, identifiers=given)).namespaces
+    steps = {(m.id, m.step) for m in block.matched_ids}
+    assert steps == {("id:4242", "directory"), ("id:5151", "supplied")}
+    assert [d.source_uri for d in block.documents] == ["item://1", "item://2"]
+
+
+async def test_a_keyed_sources_label_of_an_account_found_is_not_suggested(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a label of a keyed source whose sampled participant holds an id the
+    preview already matched is suggested: the account's items are already listed or
+    counted. Here the first account's older login labels an item past the listing bound."""
+    monkeypatch.setattr(sp, "MAX_PREVIEW_DOCUMENTS", 1)
+    old = dataclasses.replace(GH_ANA, name="ana-old")
+    _second_account(world, ("item://1", GH_ANA), ("item://2", GH_OPS), ("item://3", old))
+    [block] = (await _preview(world)).namespaces
+    assert block.documents_more == 1
+    assert [s.label for s in block.name_suggestions] == ["ana-ops", "ana-ruiz"]
+
+
+async def test_a_namespace_listing_none_of_the_persons_items_suggests_a_second_account(
+    world: World,
+) -> None:
+    """Fails when a namespace no map of which names the person suggests nothing for lack
+    of an unchecked line: its keyed source may hold their second account."""
+    _second_account(world, ("item://2", GH_OPS))
+    [block] = (await _preview(world)).namespaces
+    assert (block.documents, block.unchecked) == ([], [])
+    suggested = [(s.label, s.upstream_id) for s in block.name_suggestions]
+    assert suggested == [("ana-ops", "github:id:5151")]
 
 
 async def test_an_id_keys_a_namespace_that_holds_no_source_of_its_kind(world: World) -> None:

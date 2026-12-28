@@ -1300,6 +1300,21 @@ or not it is pinned. Adding a tag or changing the expiry writes the memory's own
 decides nothing; removing `decision:proposed` or `source_role:assistant` in the drawer
 changes the stage the server reads from the tags.
 
+### Memories kept for you
+
+A memory drawn from items only some readers of its namespace may open can be kept in its
+person's own scope, so only they read it ([per-item
+reads](../architecture/labels.md#per-item-reads-and-attribution)). **Status → Kept for
+you** lists the ones of the namespace kept for you that you still read, whoever wrote
+them, a bot acting for you included: the memories the session-start line counts ([kept
+memories](integrations/claude-code.md#kept-memories)). The server applies that status
+(`memory.list kept_only`). It lists none for a token that reads for an audience or as no
+person, and refuses the list, 503 `label_state_unavailable`, rather than answer a short
+one: when the label state it needs could not be read whole, or holds more of your label
+sets, or more items in them, than one read checks. Other people's label sets in the
+namespace count toward neither bound. A replica a release behind ignores it, and the page
+then shows no memory and says "Kept memories need a newer server".
+
 ### Share a memory or ask for review
 
 In **Add memory**, use a key such as `billing/howto/check-retries`. On a team, turn
@@ -1398,13 +1413,15 @@ pull request's description cites it as `pr:<host>/<owner>/<name>#<number>`: the
 drawer's **Cited source** links to the pull request (`/pull/<number>` on GitHub,
 `/pulls/<number>` on another host) and shows the decision's quote under it.
 
-Two address keys set the list on any Memories page. `stage=proposed` selects **Status →
-Undecided**, and `tag=<tag>` puts `tag:<tag>` in the search, as in
-`/memories?namespace=code-shop&stage=proposed&tag=source-kind:pr_description`. `stage`
-leaves the address when another status is picked, and `tag` when its token leaves the
-search, so a reload shows what the page shows. Back and Forward set the list from the
-address they reach: without `stage` an **Undecided** status returns to **Live**, and
-without the link's `tag` its token leaves the search.
+Three address keys set the list on any Memories page. `stage=proposed` selects **Status →
+Undecided**, `status=kept` selects **Status → Kept for you**, and `tag=<tag>` puts
+`tag:<tag>` in the search, as in
+`/memories?namespace=code-shop&stage=proposed&tag=source-kind:pr_description`. `stage` and
+`status` leave the address when another status is picked, and `tag` when its token leaves
+the search, so a reload shows what the page shows. Back and Forward set the list from the
+address they reach: without `stage` an **Undecided** status returns to **Live**, as
+**Kept for you** does without `status`, and without the link's `tag` its token leaves the
+search.
 
 The Documents page on a trunk is titled **Documents in acme/shop** and lists the trunk's
 documents with Preview, **Copy URI**, download, the document view with its callouts and

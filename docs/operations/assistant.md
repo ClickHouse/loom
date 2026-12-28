@@ -159,8 +159,8 @@ budget for the answer; the budgets themselves still end an answer that does not 
 counts tool calls refused for their arguments, which the model corrects instead of the
 answer failing.
 
-In a namespace with documents, an answer's system block also holds the source catalogue
-and the guide of each namespace of the answer's set
+When a namespace of an answer's set holds documents, the answer's system block also holds
+the source catalogue and the guide of each namespace of the set
 ([corpus context](../architecture/assistant.md#corpus-context)), each within a live
 setting:
 

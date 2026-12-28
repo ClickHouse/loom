@@ -2196,6 +2196,26 @@ async def _list_instruction_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
 
 
+async def _list_kept(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """memory.list `kept_only`: the label sets of the person's kept rows in the namespace's
+    shadow, in the page, its count and the score order."""
+    from server.memory.api.models_crud import MemoryListInput
+    from server.memory.app.query import _list_by_score
+    from server.memory.store.reads import Identity, count_by_namespace, list_by_namespace
+
+    kept = {"kept_sets": (3, 4)}
+    every = Identity(org=ORG, namespace=NS, agent="*", user_id="*", session_id="*")
+    await list_by_namespace(every, scope=WHOLE_NAMESPACE, preview=True, limit=101, ch=ch, **kept)
+    await count_by_namespace(every, scope=WHOLE_NAMESPACE, ch=ch, **kept)
+    await _list_by_score(
+        MemoryListInput(org=ORG, namespace=NS, agent="*", sort_by="score", kept_only=True),
+        None,
+        {"include_duplicates": False, "include_superseded": False, "include_proposed": False},
+        {"ref_states": None, "id_prefix": "", **kept},
+        None,
+    )
+
+
 async def _list_decision_filters(ch: RecordingCH, c: dict[str, Any]) -> None:
     """memory.list's decision filter in the page, its count and the score order: the origin
     semi-join on the lineage edges, for a mined origin and for `recorded` (no edge), a
@@ -5712,6 +5732,7 @@ def cases() -> list[Case]:
             {"state": (False, True), "marker": (False, True)},
         )
     )
+    out.append(Case("memory_list_kept", "server.memory.app.query", _list_kept, {}))
     out.append(
         Case(
             "memory_list_decision_filters",

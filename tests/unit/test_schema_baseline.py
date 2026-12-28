@@ -620,6 +620,7 @@ def test_the_journal_files() -> None:
         "499_turn_per_item_gate.sql",
         "500_tracker_link_tables_gate.sql",
         "501_decision_proposal_class.sql",
+        "502_org_move_readers.sql",
     ]
 
 

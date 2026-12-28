@@ -379,6 +379,13 @@ property must store each record under a key such as
 `ticket.get("label") or ticket.get("code")`. This expression falls
 back to the code for any false value, including an empty label.
 
+For example, “Where does Board group its jobs and where does Bundle
+aggregate exceptions into a single error?” can locate the method or
+property that passes the jobs to `Bundle`, then the file that defines
+`Bundle.__call__`. The client checks that the loop calls each stored
+job and that the exception handler adds failures to the same list
+passed to the exception raised after the loop.
+
 A question can also describe the two branches of a check. For example,
 “Where does the Courier worker keep a list of receipts intact when
 collecting exceptions and where does Ledger decide whether to wrap

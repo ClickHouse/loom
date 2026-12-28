@@ -352,7 +352,11 @@ So does an operation its spec keeps to a role or a subject (`LiveReach.audience_
 the audience reads as a viewer and is no subject, whatever the caller holds. A live
 source's rows carry no user, so a token pinned to one user is refused `live.query`, while
 a read for an audience, which serves the rows of no one user, is served
-(`read_scope.AUDIENCE_SCOPED_OPS`). What the audience reads is read once per request from
+(`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
+`memory.record.history`, whose records are keyed without a user: for an audience they
+serve the records, and versions, written for no one user that both the caller and the
+audience read, and refuse a query with a time field, whose past-time block counts nothing
+the audience cut. What the audience reads is read once per request from
 the cached grant maps, never per namespace. Each search leg an audience
 cut that does not count what it cut answers `partial` with reason `audience`, so the
 answer never reads as complete. The documents leg, and the memory leg of an `all_mine`
@@ -361,9 +365,11 @@ which the gate noted after the caller's own check passed, serve none of their ro
 count in `withheld.audience` those their ranking windows held ahead of the last row
 served. They count in `withheld.label` the rows of a namespace's shadow whose label the
 caller reads and the audience does not, ranked by their vector reads alone
-([labels](labels.md#reading-a-shadow)). Such a leg stays `searched` unless the audience
-also cost it what no count covers (the mirrored copies of the namespaces it reads, the
-memories of one user, the rows of a label set that carries items). An answer that lost no
+([labels](labels.md#reading-a-shadow)), and so do the two record reads, for the records
+their page would have held and the versions of the record asked. Such a leg stays
+`searched` unless the audience also cost it what no count covers (the mirrored copies of
+the namespaces it reads, the memories or records of one user, the rows of a label set that
+carries items). An answer that lost no
 candidate reads complete for the audience, and the summary never states either count
 ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)). The
 answer echoes the audience sent (`audience`, left out when none was). An authority

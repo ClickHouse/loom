@@ -3777,6 +3777,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("owner", ""),
             ("since", ""),
             ("until", ""),
+            ("kept_only", ""),
             ("reply_offset", ""),
             ("audience", "audience"),
         ],
@@ -5892,6 +5893,8 @@ pub struct KeptCount {
     pub count: Integer,
     #[serde(default = "default_kept_count_capped")]
     pub capped: bool,
+    #[serde(default = "default_kept_count_namespaces")]
+    pub namespaces: Integer,
     #[serde(default = "default_kept_count_link")]
     pub link: String,
 }
@@ -44457,6 +44460,15 @@ pub struct ConversationGetOutput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum ConversationGetInputMode {
+    #[serde(rename = "default")]
+    Default,
+    #[serde(rename = "sketch")]
+    Sketch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ConversationGetInputOrder {
     #[serde(rename = "asc")]
     Asc,
@@ -44539,6 +44551,12 @@ pub struct ConversationGetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub mode: Option<ConversationGetInputMode>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub max_chars: Option<Integer>,
     #[serde(
         default,
@@ -44590,6 +44608,7 @@ impl ConversationGetInput {
             thread_id: None,
             r#ref: None,
             window: None,
+            mode: None,
             max_chars: None,
             include_messages: None,
             limit: None,
@@ -44668,6 +44687,10 @@ impl ConversationGetInput {
     }
     pub fn window(mut self, window: impl Into<Integer>) -> Self {
         self.window = Some(window.into());
+        self
+    }
+    pub fn mode(mut self, mode: ConversationGetInputMode) -> Self {
+        self.mode = Some(mode);
         self
     }
     pub fn max_chars(mut self, max_chars: impl Into<Integer>) -> Self {
@@ -116783,6 +116806,12 @@ pub struct MemoryListInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
+    pub kept_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
     pub deleted_only: Option<bool>,
     #[serde(
         default,
@@ -116854,6 +116883,7 @@ impl MemoryListInput {
             pinned_only: None,
             conflicted_only: None,
             undecided_only: None,
+            kept_only: None,
             deleted_only: None,
             fields: None,
             known_version: None,
@@ -117102,6 +117132,10 @@ impl MemoryListInput {
     }
     pub fn undecided_only(mut self, undecided_only: bool) -> Self {
         self.undecided_only = Some(undecided_only);
+        self
+    }
+    pub fn kept_only(mut self, kept_only: bool) -> Self {
+        self.kept_only = Some(kept_only);
         self
     }
     pub fn deleted_only(mut self, deleted_only: bool) -> Self {
@@ -172072,6 +172106,9 @@ fn default_kept_count_count() -> Integer {
 }
 fn default_kept_count_capped() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_kept_count_namespaces() -> Integer {
+    serde_json::from_str("0").expect("schema default")
 }
 fn default_kept_count_link() -> String {
     serde_json::from_str("\"\"").expect("schema default")

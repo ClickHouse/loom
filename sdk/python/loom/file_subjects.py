@@ -574,6 +574,8 @@ def constructors(
     sources: Mapping[str, str],
     trees: dict[str, ast.Module],
     candidates: list[tuple[_Construction, list[_Declaration]]],
+    *,
+    allow_property: bool = False,
 ) -> Iterator[Constructor]:
     """Check a call's owners, import and declaration spans while the trees are available."""
     paths = {d.path for (owner, link), _ in candidates for d in (owner, link.target)}
@@ -592,9 +594,17 @@ def constructors(
         owner, link = site
         target = link.target
         tree = trees[owner.path]
-        member = _member(tree, owner, link.caller, bindings=bindings)
         here, there = bindings(tree), bindings(trees[target.path])
         origin, destination = scope(tree), scope(trees[target.path])
+        member = _member(
+            tree,
+            owner,
+            link.caller,
+            bindings=bindings,
+            allow_property=allow_property
+            and not here["property"]
+            and "property" not in origin.redirected,
+        )
         if (
             not member
             or not origin.redirected.isdisjoint((owner.name, target.name, link.caller.name))

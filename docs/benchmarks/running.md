@@ -585,11 +585,16 @@ verdict and 2 when it refuses: rows of two judges, rows whose judge is not the o
 `--record-confidence` run, or a `--from-run` folder whose `trials.jsonl` cannot be read
 or names an item `--items` lacks.
 
-`gate --by cohort` then gates each cohort the judgments lines name, under the same judge,
-trust snapshot and few-cluster rule. A cohort of 30 items or more (`min_units` in
-`bench/goal_report.py`) prints its own verdict block. A smaller one is reported: it prints
-the block's run health and intervals, the judge-calibrated one included, and no verdict.
-Only the pooled verdict sets the exit code, and a judgments line without a cohort refuses.
+`gate --by cohort` then gates each cohort, under the same judge, trust snapshot and
+few-cluster rule: the cohort a judgments line names, and with `--from-run` the `--items`
+cohort of each trial that broke before an answer, so an item whose every trial broke in
+both arms counts in its cohort as in the pooled gate. A cohort of 30 items or more
+(`min_units` in `bench/goal_report.py`) prints its own verdict block. A smaller one is
+reported: it prints the block's run health and intervals, the judge-calibrated one and the
+one over stable items included, and no verdict. Only the pooled verdict sets the exit
+code. A judgments line without a cohort refuses, and so does one whose cohort is not its
+item's in `--items`, as an items file other than the judged one can hold: that item would
+count in two cohorts.
 
 `answers` writes the answers of a [read-surface run](#read-surface-against-per-system-tools)
 folder as an `--answers` file, and calls no model. Its `--items` is the items file the run

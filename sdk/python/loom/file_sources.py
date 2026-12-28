@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from loom import (
+    file_aggregate_errors,
     file_field_writes,
     file_paired_inputs,
     file_rust_reports,
@@ -839,7 +840,10 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         )
         or (
             all(p.endswith(".py") for p in paths)
-            and file_subjects.can_locate(catalog, query, _subject_terms)
+            and (
+                file_subjects.can_locate(catalog, query, _subject_terms)
+                or file_aggregate_errors.can_locate(catalog, query)
+            )
         )
         or (
             (
@@ -1173,6 +1177,7 @@ def source_catalog(
         _script_errors=script_errors(catalog, verified, _terms),
         _sequence_orders=file_sequence_order.sites(catalog, python_files, trees, _terms),
         _subjects=file_subjects.sites(catalog, python_files, trees, _subject_terms),
+        _aggregates=file_aggregate_errors.sites(catalog, python_files, trees),
         _handoffs=handoffs(catalog, python_files, trees, lambda s: _cached_terms(s, memo)),
         _slices=_slice_terms(catalog, verified, unique),
         _traces=MappingProxyType(java_routes(catalog, java, _digest)),
@@ -1710,6 +1715,7 @@ class SourceCatalog:
     _script_errors: tuple[ScriptError, ...] = field(repr=False)
     _sequence_orders: tuple[file_sequence_order.Site, ...] = field(repr=False)
     _subjects: tuple[file_subjects.Site, ...] = field(repr=False)
+    _aggregates: tuple[file_aggregate_errors.Site, ...] = field(repr=False)
     _handoffs: tuple[Handoff, ...] = field(repr=False)
     _predicates: Mapping[bytes, str] = field(repr=False)
     _overflows: Mapping[bytes, str] = field(repr=False)
@@ -2079,6 +2085,8 @@ class SourceCatalog:
             ordered := file_sequence_order.paths(self.catalog, query, _terms, self._sequence_orders)
         ) is not None:
             return ordered
+        if self._aggregates and (pair := file_aggregate_errors.paths(query, self._aggregates)):
+            return pair
         if self._subjects and (pair := file_subjects.paths(query, self._subjects, _subject_terms)):
             return pair
         if self._branches.scoped and (
