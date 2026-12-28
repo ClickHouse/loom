@@ -25552,6 +25552,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_erasure_session_scope.py`, `tests/unit/test_session_lexical.py`,
       `tests/unit/test_speaker_derived_step.py`, `tests/unit/test_apart_turns_sql.py` and
       `tests/unit/test_doctor_rollback.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 1027. **An assistant connection's worklist answer that lists no rows leaves out each kind's
       null counts on N, and over the tool result bound carries kinds as their counts** (no
