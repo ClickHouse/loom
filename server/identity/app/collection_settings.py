@@ -1,6 +1,7 @@
 """A collection's settings: in its directory row its archive (the date it is archived
 from, the namespaces that replace it, the down-rank factor of its hits), the categories
-its mined decisions take (`decision_categories`), its default answer set
+its mined decisions take (`decision_categories`), whether decisions are mined from its
+uploads (`upload_mining`), its default answer set
 (`answer_defaults`), its attribution opt-out list (`attribution_settings`), whether reads
 may group by its person facets (`facet_grouping`) and its limits on the per-item content a
 clamped read serves (`per_item_limits`); its label settings in their own table
@@ -33,6 +34,7 @@ from server.identity.app import (
     label_settings,
     namespace_lifecycle,
     per_item_limits,
+    upload_mining,
 )
 from server.identity.domain import settings_preview
 from server.identity.store import collections as collections_repo
@@ -49,23 +51,20 @@ async def handle_collection_settings_set(
     list, the default label or the bots it works for is previewed first: a dry run, or a
     call without the dry run's `preview_sha256`, answers the previews and writes nothing."""
     org, namespace = input.org, input.namespace
-    patch = {**namespace_lifecycle.patch_of(input), **decision_categories.patch_of(input)}
+    patch = {
+        **namespace_lifecycle.patch_of(input),
+        **decision_categories.patch_of(input),
+        **upload_mining.patch_of(input),
+    }
     grouping = input.facet_person_grouping
     if (defaults := answer_defaults.sent(input)) is not None:
         patch[answer_defaults.FIELD] = defaults
     limits = {name: getattr(input, name) for name in LIMIT_NAMES}
-    sent = (
-        attribution_settings.changes(input)
-        or bool(label_settings.sent(input))
-        or any(v is not None for v in limits.values())
-    )
-    if not patch and grouping is None and not sent and not input.dry_run:
-        raise ValidationError("supply at least one collection setting")
-    if not sharing.is_collection(namespace) or sharing.is_personal(namespace):
-        raise ValidationError("collection settings require a non-personal collection")
+    _refuse_unsettable(input, patch, grouping, limits)
     ch = get_client()
     await namespace_lifecycle.admit(namespace, patch, ch)
     await decision_categories.admit(patch, ch)
+    await upload_mining.admit(patch, ch)
     # `released` starts the opt-out rewrite once the lock is released, even when the label
     # write fails: a task started under the lock would keep its statement bound and
     # sequential reads.
@@ -91,6 +90,7 @@ async def handle_collection_settings_set(
         held = {
             **namespace_lifecycle.stored(row),
             **decision_categories.stored(row),
+            **upload_mining.stored(row),
             answer_defaults.FIELD: answer_defaults.stored_of(row),
         }
         changed = (
@@ -137,6 +137,25 @@ async def handle_collection_settings_set(
     return await _answer(input, row, changed, opt_out, labels, verdict)
 
 
+def _refuse_unsettable(
+    input: CollectionSettingsSetInput,
+    patch: dict[str, Any],
+    grouping: Any,
+    limits: dict[str, Any],
+) -> None:
+    """Refuse what this op cannot set: a call that sends no setting and is no dry run, and
+    a namespace that is not a collection or is a personal one."""
+    sent = (
+        attribution_settings.changes(input)
+        or bool(label_settings.sent(input))
+        or any(v is not None for v in limits.values())
+    )
+    if not patch and grouping is None and not sent and not input.dry_run:
+        raise ValidationError("supply at least one collection setting")
+    if not sharing.is_collection(input.namespace) or sharing.is_personal(input.namespace):
+        raise ValidationError("collection settings require a non-personal collection")
+
+
 async def _answer(
     input: CollectionSettingsSetInput,
     row: dict[str, Any],
@@ -157,6 +176,7 @@ async def _answer(
         ),
         archived_down_rank_factor=float32_shown(served["archived_down_rank_factor"]),
         decision_categories=decision_categories.stored(row)[decision_categories.FIELD],
+        mine_uploads=upload_mining.stored(row)[upload_mining.FIELD],
         attribution_preview=opt_out.preview(verdict.shown) if opt_out is not None else None,
         label_preview=labels.preview(verdict.shown) if labels is not None else None,
         label_settings=(

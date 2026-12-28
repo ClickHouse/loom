@@ -73,6 +73,8 @@ export interface CollectionEntry {
   /** The categories its mined decisions take; [] while it holds none, null when they were
    *  not read. */
   decision_categories?: string[] | null;
+  /** Whether decisions are mined from its uploads; null when it was not read. */
+  mine_uploads?: boolean | null;
   /** Its label settings; null while each holds its default. */
   label_settings?: LabelSettings | null;
   /** Its limits on the per-item content agents, bots, tokens and the CLI are served from
@@ -98,6 +100,7 @@ export interface CollectionSettingsResult {
   preferred_namespaces: string[];
   archived_down_rank_factor: number | null;
   decision_categories?: string[];
+  mine_uploads?: boolean;
   attribution_preview?: AttributionPreview | null;
   /** The labelling of people's writes as the call stored it; null when it sent none. */
   label_person_writes?: boolean | null;

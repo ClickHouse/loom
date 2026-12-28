@@ -125,6 +125,7 @@ COLUMNS: tuple[tuple[str, str], ...] = (
     ("decision_categories", "Array(String)"),
     ("recall_per_item", "LowCardinality(String)"),
     ("bulk_per_item", "LowCardinality(String)"),
+    ("mine_uploads", "Bool"),
 )
 TYPES = dict(COLUMNS)
 NAMES = tuple(TYPES)
@@ -430,6 +431,12 @@ def folded(expr: str) -> str:
     """`expr` lower-cased as ClickHouse's lower() does, ASCII letters alone: Postgres folds
     so under the "C" collation, whatever the database's locale."""
     return f'lower({expr} COLLATE "C")'
+
+
+def c_collated(expr: str) -> str:
+    """`expr` read under the "C" collation, whatever the database's locale: a regular
+    expression's `(?i)` then folds ASCII letters alone."""
+    return f'({expr}) COLLATE "C"'
 
 
 def folded_or_wide(column: str, param: str) -> str:

@@ -33,15 +33,24 @@ holds each moved table, whichever build wrote each path.
 
 The layout is the writing build's own, never read from the schema. During a rolling upgrade
 build N-1 runs `loom backup run` on N's schema: the path it writes names N's migration head
-but no layout, and holds N-1's lists, which is what a restore reads from it. A build refuses
-a path whose layout is newer than its own before any statement, and a build that predates
-the tag refuses every tagged path the same way, since its path pattern does not match.
+but N-1's layout, and holds N-1's lists, which is what a restore reads from it. A build
+refuses a path whose layout is newer than its own before any statement, and a build that
+predates the tag refuses every tagged path the same way, since its path pattern does not
+match. The run refuses a schema behind its build's newest migration (`server/cli/backup.py`),
+so a build whose newest migration is a path's head reads the path's layout: the build that
+wrote it, or N for N-1's path at N's head. The exception is a head that is no build's newest
+migration, which N-1 backs up at while N's migrations are part applied: a staged
+`loom migrate --target <n>` of N's build, or a boot migration still running or stopped by a
+precheck. N-1's paths there are read by N, whose migrations reach that head.
 
-A table a change creates straight into `governance` or `memory` is no move, and its
-rolling upgrade leaves a known gap: N-1 backs it up with the content group, whose list is
-every table in neither of its own lists, so a governance or memory path N-1 writes at N's
-head lacks it, and N's restore of that path fails at its `RESTORE` with `Table ... not
-found in backup`. A restore of that group takes a path N wrote.
+A table a change creates straight into `governance` or `memory` is content to the build
+before it, whose content list is every table in neither of its own lists: on the change's
+schema, that build's governance or memory paths lack the table and its content paths hold
+it. So the change that creates such a table declares it a move from content at a new layout,
+and every content backup keeps it (`tests/unit/test_backup_groups.py`). The one table a
+change created so with no layout, `loom.person_address_history`, is `UNMARKED`: a path below
+its layout that names a head holding it does not say which group holds it, so a restore
+reads that from the paths before it empties a table (`Restore.unsure`).
 
 Pure: nothing here talks to ClickHouse.
 """
@@ -50,7 +59,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Final, Literal, get_args
 
@@ -165,6 +174,9 @@ _KEEPER: Final = (
 )
 NOT_BACKED_UP: Final[Mapping[str, str]] = {
     "loom.agent_run_claims": _KEEPER,
+    "loom.capture_inbox": (
+        "captures seconds old whose rows have not landed in loom.memory yet (KeeperMap)"
+    ),
     "loom.cell_heartbeats": _KEEPER,
     "loom.control_state": _KEEPER,
     "loom.graph_projections": _KEEPER,
@@ -202,6 +214,28 @@ MOVES: Final[tuple[Move, ...]] = (
 LAYOUT: Final = max((m.layout for m in MOVES), default=0)
 
 
+@dataclass(frozen=True)
+class Unmarked:
+    """A table a change created straight into `group` with no move: on that change's schema
+    the build before it backed the table up with content, and named the same layout in its
+    paths as the change's build. A path below `layout` that names a head holding the table
+    therefore does not say whether its group holds it, which the restore reads from the
+    path (`Restore.unsure`). From `layout` on only `group`'s paths hold it."""
+
+    table: str
+    group: Group
+    layout: int
+
+
+# Each table a change created straight into a 30-minute group before such a table had to be
+# declared a move from content; no other table joins this list
+# (`tests/unit/test_backup_groups.py`).
+UNMARKED: Final[tuple[Unmarked, ...]] = (
+    # Created by migration 437 under layout 0; every build of layout 1 lists it in governance.
+    Unmarked("loom.person_address_history", "governance", 1),
+)
+
+
 def group_of(table: str) -> Group:
     """The group of `loom.<name>`: content unless a list names it."""
     if table in GOVERNANCE_TABLES:
@@ -211,65 +245,110 @@ def group_of(table: str) -> Group:
 
 def holds(group: Group, table: str, layout: int = LAYOUT) -> bool:
     """Whether a backup of `group` written at backup layout `layout` holds `table`, where
-    the schema has it: a moved table in the group it joined first at every layout, and in
-    the group it joined later from that move's layout on."""
+    the schema has it, as far as the layout says: a moved table in the group it joined
+    first at every layout, and in the group it joined later from that move's layout on; an
+    unmarked table in its group from its layout on, and below it in no group, since there
+    the build that wrote the path decides (`Restore.unsure`)."""
     for move in MOVES:
         if move.table == table and group in (move.first, move.to):
             return group == move.first or layout >= move.layout
+    for unmarked in UNMARKED:
+        if unmarked.table == table:
+            return group == unmarked.group and layout >= unmarked.layout
     return group_of(table) == group
 
 
 def groups_holding(table: str) -> tuple[Group, ...]:
-    """Every group whose backups hold `table` at this build's layout, in `GROUPS` order.
-    Every group a backup of any layout holds it under is among these, since a moved table's
-    first group holds it at every layout."""
-    return tuple(g for g in GROUPS if holds(g, table))
+    """Every group a backup of any layout may hold `table` under, in `GROUPS` order: each
+    group whose backups hold it at this build's layout, which takes in a moved table's
+    first group, and content for an unmarked table, which the build before its change
+    backed up there."""
+    unmarked = any(u.table == table for u in UNMARKED)
+    return tuple(g for g in GROUPS if holds(g, table) or (unmarked and g == "content"))
 
 
-def tables_of(group: Group, existing: Iterable[str], layout: int = LAYOUT) -> list[str]:
-    """The tables of `group` at backup layout `layout` among `existing`, the schema's
-    MergeTree-family tables (`system.tables`, as `loom.<name>`), in name order. Content is
-    every table in neither list, and each moved table it held first: a new table is backed
-    up the day it lands. A rebuild's twin `<t>_rebuild` and rollback copy `<t>_pre_rebuild`
-    are in no group: every twin a rebuild fills and exchanges in takes its name from these
-    suffixes, and no migration creates a table under either
-    (`tests/unit/test_backup_groups.py` checks the second). No `loom._` table is in any group
-    either: the migration runner's tables, a provider change's copies and a restore's
-    structure copies."""
-    return sorted(
-        t
-        for t in set(existing)
-        if holds(group, t, layout)
-        and t not in NOT_BACKED_UP
-        and not t.startswith("loom._")
-        and not t.endswith((TWIN_SUFFIX, PRE_SUFFIX))
+def _in_a_group(table: str) -> bool:
+    """Whether a backup takes `table` at all. A rebuild's twin `<t>_rebuild` and rollback
+    copy `<t>_pre_rebuild` are in no group: every twin a rebuild fills and exchanges in
+    takes its name from these suffixes, and no migration creates a table under either
+    (`tests/unit/test_backup_groups.py` checks the second). No `loom._` table is in any
+    group either: the migration runner's tables, a provider change's copies and a
+    restore's structure copies."""
+    return (
+        table not in NOT_BACKED_UP
+        and not table.startswith("loom._")
+        and not table.endswith((TWIN_SUFFIX, PRE_SUFFIX))
     )
+
+
+def tables_of(group: Group, existing: Iterable[str]) -> list[str]:
+    """The tables this build backs up in `group` among `existing`, the schema's
+    MergeTree-family tables (`system.tables`, as `loom.<name>`), in name order (`holds` at
+    `LAYOUT`, `_in_a_group`). Content is every table in neither list, and each moved table
+    it held first: a new table is backed up the day it lands."""
+    return sorted(t for t in set(existing) if holds(group, t) and _in_a_group(t))
 
 
 @dataclass(frozen=True)
 class Restore:
     """A restore of one path per group of `layouts`, each with the backup layout its path
-    names."""
+    names, and `read`: whether the path of a group holds a table its layout does not say it
+    holds (`unsure`), as the restore read it from that path. A pair not read counts as
+    lacking the table."""
 
     layouts: Mapping[Group, int]
+    read: Mapping[tuple[Group, str], bool] = field(default_factory=dict)
+
+    def unsure(self, existing: Iterable[str]) -> list[tuple[Group, str]]:
+        """Each (group, table) of `existing` whose path's layout does not say whether it
+        holds the table, in the order the restore prefers the paths: an unmarked table's
+        group, then content, each where its path names a layout below the table's, unless
+        the path of its group names one that holds it."""
+        found = set(existing)
+        return [
+            (g, u.table)
+            for u in UNMARKED
+            if u.table in found and self.layouts.get(u.group, -1) < u.layout
+            for g in (u.group, "content")
+            if self.layouts.get(g, u.layout) < u.layout
+        ]
+
+    def holds(self, group: Group, table: str) -> bool:
+        """Whether the path of `group` holds `table`: as read, else as its layout says."""
+        return self.read.get((group, table), holds(group, table, self.layouts[group]))
 
     def source(self, table: str) -> Group:
         """The group whose path the restore takes `table` from: the group it is in now where
         that path holds it, else the other group whose path does. A table no path holds
         keeps what the migrate wrote, as the tables of a group with no path do: one of its
-        groups that has no path, which it always has, since a path of a moved table's first
-        group holds it at every layout."""
+        groups that has no path. Where it has none, its own group: `listed` asks of every
+        table a list names, one the backup's head does not have too, and a set that holds no
+        copy of a table the head has is refused before that (`missing`)."""
         named = [g for g in groups_holding(table) if g in self.layouts]
-        found = [g for g in named if holds(g, table, self.layouts[g])]
+        found = [g for g in named if self.holds(g, table)]
         if found:
             return group_of(table) if group_of(table) in found else found[0]
-        return next(g for g in groups_holding(table) if g not in named)
+        return next((g for g in groups_holding(table) if g not in named), group_of(table))
+
+    def missing(self, existing: Iterable[str]) -> list[str]:
+        """The tables of `existing` no path holds, though the restore has a path of every
+        group that may hold them: the set holds no copy of them. Only an unmarked table can
+        be one, under paths its change's build and the build before it wrote."""
+        return sorted(
+            t
+            for t in set(existing)
+            if _in_a_group(t)
+            and all(g in self.layouts for g in groups_holding(t))
+            and not any(self.holds(g, t) for g in groups_holding(t))
+        )
 
     def tables(self, group: Group, existing: Iterable[str]) -> list[str]:
         """The tables of `existing` the restore takes from the path of `group`."""
-        return [
-            t for t in tables_of(group, existing, self.layouts[group]) if self.source(t) == group
-        ]
+        return sorted(
+            t
+            for t in set(existing)
+            if _in_a_group(t) and self.holds(group, t) and self.source(t) == group
+        )
 
     def listed(self, group: Group) -> list[str]:
         """The tables a list or a move names whose rows the restore takes from `group`, or

@@ -624,6 +624,7 @@ async def test_flag_restaters_never_raises_and_notes_restates_unflagged(
     assert await restates.flag_restaters(_probe(table)) is None
     assert "memory.update_by_id: restates_unflagged (ConnectionError)" in degradations.current()
     assert table.written == []
+    assert table.drops == [("restates.mark", "read_failed", "staging_deploy_day", 1)]
 
 
 async def test_the_audit_row_names_ids_and_hashes_never_a_value(table: _Table) -> None:

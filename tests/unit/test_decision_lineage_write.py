@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from fastapi import HTTPException
 
+from server.core import label_scope
 from server.core.errors import OverloadedError
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.addresses import decision_address
@@ -26,6 +27,7 @@ from server.memory.app import decisions as svc
 from server.memory.domain import decision_extract as dx
 from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_scope import scope_of
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
 from server.memory.store import WriterRecord
 from server.memory.store.decision_proposals import Proposal
@@ -100,6 +102,18 @@ class _Planes:
         self.edge_moved = False
         # The section each placement call was made for.
         self.sections: list[str] = []
+        # The namespaces of the sources of each label derived; the namespaces whose
+        # readers are not all readers of the decisions' (a derived label names them);
+        # the removal each namespace every reader of theirs reads passes on; the rule a
+        # removal's holder takes now; what a derivation raises, and the namespaces whose
+        # label state cannot be read; and whether every build keeps removals on a record.
+        self.derived: list[tuple[str, ...]] = []
+        self.apart: set[str] = set()
+        self.passes: dict[str, str] = {}
+        self.rules: dict[str, str] = {}
+        self.derive_error: Exception | None = None
+        self.unread: set[str] = set()
+        self.removals_ready = True
         self._patch(mp)
 
     def add(
@@ -127,7 +141,7 @@ class _Planes:
             rid=f"rid-{key}",
             row=SimpleNamespace(
                 org="o",
-                namespace="ns",
+                namespace=row.pop("namespace", "ns"),
                 agent=identity[0],
                 user_id=identity[1],
                 session_id=identity[2],
@@ -155,7 +169,9 @@ class _Planes:
             blacklist_guard,
             decision,
             decision_current,
+            decision_gates,
             decision_review,
+            labels,
             search,
         )
         from server.memory.store import decision_proposals, decision_sources
@@ -208,7 +224,9 @@ class _Planes:
             d = planes.decisions.get(key)
             if d is None or key in planes.gone_under_lease:
                 return None
-            return WriterRecord(*d["identity"], json.dumps(d["record"]), _at(d["ingested"]))
+            return WriterRecord(
+                *d["identity"], json.dumps(d["record"]), _at(d["ingested"]), "derived"
+            )
 
         async def get_by_key(ident: Any, key: str, **kw: Any) -> Any:
             d = planes.decisions.get(key)
@@ -301,6 +319,37 @@ class _Planes:
             planes.leases.append(memory_id)
             yield
 
+        def now(removal: str) -> str:
+            holder = removal.rpartition(":")[0]
+            return f"{holder}:{planes.rules[holder]}" if holder in planes.rules else removal
+
+        async def derive(org: str, target: str, sources: Any) -> LabelSet:
+            # As the computation: each source passes on its namespace, its removals under
+            # the rule each takes now, and a namespace's own removal where every reader of
+            # the target reads it; the target itself drops out.
+            from server.core.errors import DerivationPendingError
+
+            namespaces = tuple(str(s.namespace) for s in sources)
+            planes.derived.append(namespaces)
+            if planes.derive_error is not None:
+                raise planes.derive_error
+            if planes.unread & set(namespaces):
+                raise DerivationPendingError("unread")
+            removed = {
+                now(str(r))
+                for s in sources
+                for r in s.reach_removed
+                if label_scope.removal_parts(str(r))[0] != target
+            }
+            removed |= {planes.passes[n] for n in namespaces if n in planes.passes}
+            entries = tuple(sorted(planes.apart & set(namespaces)))
+            return LabelSet(entries, tuple(sorted(removed)), "bot", "")
+
+        async def removals_ready() -> bool:
+            return planes.removals_ready
+
+        mp.setattr(labels, "derive_label", derive)
+        mp.setattr(decision_gates, "removals_ready", removals_ready)
         mp.setattr(search, "handle_memory_search", memory_search)
         mp.setattr(placing, "active_decision_records", active_records)
         mp.setattr(placing, "memory_rows_by_identity_keys", rows)
@@ -361,7 +410,22 @@ class _Planes:
             classify=classify,
             widened=widened,
         )
-        return replace(ctx, **over)
+        # The document's served row, which carries the removals its decisions carry.
+        head = _doc_row("docs", over.get("removals", ()))
+        return replace(ctx, **{"head": head, **over})
+
+
+def _doc_row(namespace: str, removals: Any = ()) -> SimpleNamespace:
+    return SimpleNamespace(
+        namespace=namespace, input_namespaces=[], reach_removed=sorted(removals), label_set_id=0
+    )
+
+
+def _reads(ctx: placing.PlaceContext) -> placing.CandidateReads:
+    """What a candidate has read before its placement: its document, labelled as the
+    extractor labels it, with the removals its decisions carry."""
+    removed = tuple(sorted(ctx.removals))
+    return placing.CandidateReads(LabelSet((), removed, "bot", "") if removed else None)
 
 
 async def _placed(
@@ -370,10 +434,12 @@ async def _placed(
     quotes: tuple[Quote, ...],
     people: Any,
     names: tuple[str, ...] = (),
+    reads: placing.CandidateReads | None = None,
 ) -> placing.Placed | None:
     """The candidate placed with its own search, as the extractor places one."""
     hits = placing.CandidateHits(ctx.org, ctx.scope.store, inp, top_k=20, rolling=False)
-    return await placing.place_candidate(ctx, inp, quotes, people, hits, names=names)
+    reads = reads or _reads(ctx)
+    return await placing.place_candidate(ctx, inp, quotes, people, hits, reads, names=names)
 
 
 def _verdict(key: str, verdict: str, quotes: list[str] | None = None) -> str:
@@ -502,7 +568,8 @@ async def test_an_extractors_decision_other_writers_crowd_out_is_found_by_its_ow
         planes.add(f"decision:theirs{n}", identity=("alice-agent", "-", "-"))
     planes.add("decision:other")
     hits = placing.CandidateHits("o", "ns", _inp(), top_k=1, rolling=False)
-    placed = await placing.place_candidate(planes.ctx(), _inp(), _quotes(), None, hits)
+    ctx = planes.ctx()
+    placed = await placing.place_candidate(ctx, _inp(), _quotes(), None, hits, _reads(ctx))
     assert placed == placing.Placed("restated", "decision:other")
     assert planes.search_agents == ["*", EXTRACTOR_AGENT]
 
@@ -1021,7 +1088,7 @@ async def test_a_source_whose_decisions_carry_removals_writes_its_own_decision_b
 ) -> None:
     """Fails when a decision whose row lacks the source's removal is a target, or costs a
     model call: the placement finds none, so the run reconciles the candidate under its own
-    key as a new one, and writes nothing there when another document's decision holds it."""
+    key as a new one."""
     planes.add("decision:plain")
     planes.add(_key(), reach_removed=["h#2:ops"])
     ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
@@ -1049,8 +1116,390 @@ async def test_a_source_whose_decisions_carry_removals_is_linked_to_no_other_sco
     decision of another scope, whose readers its label does not bound."""
     planes.add("decision:other", said=1)
     ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
-    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"]) is None
+    reads = _reads(ctx)
+    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads) is None
     assert planes.searches == 0 and planes.calls == []
+
+
+async def test_a_decision_shown_to_the_model_passes_its_removals_to_the_candidate(
+    planes: _Planes,
+) -> None:
+    """Fails when a candidate the model compared with a decision read under a removal is
+    written without that removal: the readers the removal leaves out would read, in the
+    new decision, what the model was shown."""
+    planes.add("decision:held", reach_removed=["h#2:ops"])
+    planes.replies = [_verdict("decision:held", "different")]
+    reads = _reads(planes.ctx())
+    assert await _placed(planes.ctx(), _inp(), _quotes(), None, reads=reads) is None
+    assert len(planes.calls) == 1 and reads.removals == {"h#2:ops"}
+    assert planes.derived == [("docs", "ns")]
+
+
+def _shown(planes: _Planes) -> list[list[str]]:
+    """The decisions each placement call showed the model, by the id it names them."""
+    return [[r["id"] for r in json.loads(user)["recorded"]] for user in planes.calls]
+
+
+async def test_a_candidate_is_placed_onto_no_decision_lacking_a_removal_another_one_shown_has(
+    planes: _Planes,
+) -> None:
+    """Fails when a candidate is placed onto a decision that lacks a removal of a closer
+    decision the model was shown beside it: its edge would bring what it read past that
+    removal to every reader of the farther one."""
+    planes.add("decision:held", reach_removed=["h#2:ops"])
+    planes.add("decision:plain")
+    planes.replies = [
+        json.dumps(
+            {
+                "verdicts": [
+                    {"id": "decision:held", "verdict": "different", "quotes": []},
+                    {"id": "decision:plain", "verdict": "same", "quotes": [PASSAGE]},
+                ]
+            }
+        )
+    ]
+    reads = _reads(planes.ctx())
+    assert await _placed(planes.ctx(), _inp(), _quotes(), None, reads=reads) is None
+    assert _shown(planes) == [["decision:held", "decision:plain"]]
+    assert reads.removals == {"h#2:ops"} and planes.leases == []
+
+
+async def test_a_farther_decision_that_adds_a_removal_keeps_the_candidate_off_no_closer_one(
+    planes: _Planes,
+) -> None:
+    """Fails when a farther decision that carries a removal the decision under the
+    candidate's own key lacks is shown beside it: its removal would keep the candidate
+    off its own key's decision, which another document wrote, so the run would leave that
+    decision with no edge from this document and settle it."""
+    planes.add(_key())
+    planes.add("decision:held", reach_removed=["h#2:ops"])
+    reads = _reads(planes.ctx())
+    placed = await _placed(planes.ctx(), _inp(), _quotes(), None, reads=reads)
+    assert placed == placing.Placed("restated", _key())
+    assert _shown(planes) == [[_key()]]
+    assert reads.label is None and planes.leases == [f"id-{_key()}"]
+
+
+@pytest.mark.parametrize("verdict", ["same", "different"])
+async def test_a_farther_decision_left_out_is_shown_once_no_closer_one_is_the_target(
+    planes: _Planes, verdict: str
+) -> None:
+    """Fails when a candidate that restates a farther decision carrying a removal the
+    closer one lacks is never shown it: the first call leaves it out, so without a second
+    one the candidate would be written new beside it. Its label takes that decision's
+    removal either way, since the model read it."""
+    planes.add(_key())
+    planes.add("decision:held", reach_removed=["h#2:ops"])
+    planes.replies = [_verdict(_key(), "different"), _verdict("decision:held", verdict)]
+    reads = _reads(planes.ctx())
+    placed = await _placed(planes.ctx(), _inp(), _quotes(), None, reads=reads)
+    if verdict == "same":
+        assert placed == placing.Placed("restated", "decision:held")
+        assert planes.leases == ["id-decision:held"]
+    else:
+        assert placed is None and planes.leases == []
+    assert _shown(planes) == [[_key()], ["decision:held"]]
+    assert reads.removals == {"h#2:ops"}
+
+
+async def test_decisions_that_cannot_be_targets_take_no_place_among_the_closest(
+    planes: _Planes,
+) -> None:
+    """Fails when decisions that lack the document's removal fill the closest places
+    before they are left out: in a namespace whose label gained a removal after most of
+    its decisions were mined, a decision that carries it past them would never be found,
+    and the candidate would be written new beside it."""
+    for n in range(placing.LINEAGE_CANDIDATES):
+        planes.add(f"decision:old{n}")
+    planes.add("decision:labelled", reach_removed=["h#1:hr"])
+    ctx = planes.ctx(removals=frozenset({"h#1:hr"}))
+    placed = await _placed(ctx, _inp(), _quotes(), None)
+    assert placed == placing.Placed("restated", "decision:labelled")
+    assert _shown(planes) == [["decision:labelled"]]
+
+
+async def test_a_decision_is_a_target_whatever_rule_its_own_removal_takes_now(
+    planes: _Planes,
+) -> None:
+    """Fails when a decision is no target for a candidate whose label takes its removal
+    under the rule that holds now, which the decision stored under another: the decision's
+    own readers pass what it passes on, so the candidate would be written again beside it."""
+    planes.add(_key(), reach_removed=["h#2:ops"])
+    planes.rules = {"h#2": "hr"}
+    reads = _reads(planes.ctx())
+    placed = await _placed(planes.ctx(), _inp(), _quotes(), None, reads=reads)
+    assert placed == placing.Placed("restated", _key())
+    assert reads.removals == {"h#2:hr"}
+
+
+@pytest.mark.parametrize("case", ["label state unread", "removals not kept yet", "names one"])
+async def test_decisions_whose_joined_label_cannot_be_stored_are_not_shown_to_the_model(
+    planes: _Planes, case: str
+) -> None:
+    """Fails when the model is shown decisions whose label the candidate cannot take: one
+    that cannot be derived or kept yet defers the candidate to a later mining, and one
+    that names a namespace leaves it new, compared with none of them. A wait names the
+    reason its label answered, which the mining worker waits out with no try counted."""
+    from server.core.errors import DerivationPendingError
+
+    planes.add("decision:held", reach_removed=["h#2:ops"])
+    if case == "label state unread":
+        planes.derive_error = DerivationPendingError("unread")
+    elif case == "removals not kept yet":
+        planes.removals_ready = False
+    else:
+        planes.apart = {"ns"}
+    reads = _reads(planes.ctx())
+    placed = await _placed(planes.ctx(), _inp(), _quotes(), None, reads=reads)
+    if case == "names one":
+        assert placed is None
+    else:
+        wait = "derivation_pending" if case == "label state unread" else "rollout_incomplete"
+        assert placed == placing.Placed("deferred", label_wait=wait)
+    assert planes.calls == [] and reads.label is None and reads.rows == []
+
+
+async def test_decisions_that_add_nothing_to_the_label_derive_none(planes: _Planes) -> None:
+    """Fails when each placement derives a label though the decisions found pass on
+    nothing their document does not: a mining would pay a label read per candidate."""
+    planes.add("decision:other")
+    ctx = planes.ctx(head=_doc_row("ns"))
+    assert await _placed(ctx, _inp(), _quotes(), None) == placing.Placed(
+        "restated", "decision:other"
+    )
+    assert planes.derived == []
+
+
+@pytest.mark.parametrize("case", ["names a namespace", "carries a removal"])
+async def test_another_scope_naming_a_namespace_or_carrying_a_removal_is_not_compared(
+    planes: _Planes, case: str
+) -> None:
+    """Fails when a candidate is compared with, or linked to, a decision of another scope
+    whose readers are not all the candidate's readers, or that carries a removal: the link
+    would bring what the model read there to the candidate's readers."""
+    if case == "names a namespace":
+        planes.add("decision:other", said=1, namespace="payments")
+        planes.apart = {"payments"}
+    else:
+        planes.add("decision:other", said=1, reach_removed=["h#2:ops"])
+    ctx = planes.ctx()
+    reads = _reads(ctx)
+    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads) is None
+    assert planes.searches == 1 and planes.calls == [] and reads.label is None
+
+
+async def test_a_decision_of_another_scope_every_reader_reaches_passes_its_removal_on(
+    planes: _Planes,
+) -> None:
+    """Fails when a decision of another scope whose namespace every reader of the
+    candidate's reads is not compared, so no link is ever written between two scopes, or
+    when the candidate is written without the removal reading it passes on: once that
+    namespace's grant goes, the candidate would still reach readers it does not."""
+    planes.add("decision:other", said=1, namespace="payments")
+    planes.passes = {"payments": "payments#0:default_label"}
+    planes.replies = [_verdict("d1", "same")]
+    ctx = planes.ctx()
+    reads = _reads(ctx)
+    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads)
+    to = decision_address("payments", "decision:other")
+    assert match == placing.ScopeMatch("ns", _key(), ScopeLink("restates", to))
+    assert reads.removals == {"payments#0:default_label"}
+
+
+@pytest.mark.parametrize("case", ["label state unread", "removals not kept yet"])
+async def test_a_scope_comparison_whose_label_cannot_be_derived_yet_is_a_label_wait(
+    planes: _Planes, case: str
+) -> None:
+    """Fails when a comparison with another scope's decisions whose joined label cannot be
+    derived or kept yet answers as if there were none: the caller would send the
+    candidate's set, and no later mining would compare it again."""
+    from server.core.errors import DerivationPendingError
+
+    planes.add("decision:other", said=1, namespace="payments")
+    planes.passes = {"payments": "payments#0:default_label"}
+    if case == "label state unread":
+        planes.derive_error = DerivationPendingError("unread")
+    else:
+        planes.removals_ready = False
+    ctx = planes.ctx()
+    reads = _reads(ctx)
+    wait = placing.LabelWait(
+        "derivation_pending" if case == "label state unread" else "rollout_incomplete"
+    )
+    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads) == wait
+    assert planes.calls == [] and reads.label is None and reads.rows == []
+
+
+async def test_a_scope_some_reader_does_not_read_keeps_the_candidate_off_no_other_scope(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decision of a namespace that some reader of the candidate's does not
+    read keeps the model from a decision of a namespace every one of them reads: one
+    narrow link scope would leave every candidate unlinked."""
+
+    async def decision_hits(org: str, namespace: str, inp: Any, **kw: Any) -> list[Any]:
+        found = {"hr": ("decision:narrow", 0.9), "payments": ("decision:wide", 0.5)}
+        key, similarity = found[namespace]
+        return [SimpleNamespace(memory_key=key, similarity=similarity)]
+
+    monkeypatch.setattr(placing, "_decision_hits", decision_hits)
+    planes.add("decision:narrow", said=1, namespace="hr")
+    planes.add("decision:wide", said=1, namespace="payments")
+    planes.apart = {"hr"}
+    planes.passes = {"payments": "payments#0:default_label"}
+    planes.replies = [_verdict("d1", "same")]
+    ctx = planes.ctx()
+    reads = _reads(ctx)
+    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["hr", "payments"], reads)
+    to = decision_address("payments", "decision:wide")
+    assert match == placing.ScopeMatch("ns", _key(), ScopeLink("restates", to))
+    assert [f["id"] for f in json.loads(planes.calls[0])["recorded"]] == ["d1"]
+    assert reads.removals == {"payments#0:default_label"}
+    # One label derived for each namespace, none again for the one shown.
+    assert sorted(planes.derived) == [("docs", "hr"), ("docs", "payments")]
+
+
+PAYMENTS_REMOVED = "payments#0:default_label"
+
+
+async def test_a_candidate_holding_a_link_scopes_removal_is_compared_with_it_again(
+    planes: _Planes,
+) -> None:
+    """Fails when a candidate whose label took a link scope's removal, from a decision of
+    its namespace that was compared with that scope, is compared with none of the scope's
+    decisions: once both namespaces hold decisions, no link would form. A removal no link
+    scope holds still keeps it from every one."""
+    planes.add("decision:other", said=1, namespace="payments")
+    planes.passes = {"payments": PAYMENTS_REMOVED}
+    ctx = planes.ctx()
+    reads = placing.CandidateReads(LabelSet((), (PAYMENTS_REMOVED,), "bot", ""))
+    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads)
+    to = decision_address("payments", "decision:other")
+    assert match == placing.ScopeMatch("ns", _key(), ScopeLink("restates", to))
+    assert reads.removals == {PAYMENTS_REMOVED} and len(planes.calls) == 1
+
+    held = placing.CandidateReads(LabelSet((), (PAYMENTS_REMOVED, "h#2:ops"), "bot", ""))
+    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], held) is None
+    assert planes.searches == 1 and len(planes.calls) == 1
+
+
+async def test_a_scope_decision_holding_the_candidates_namespace_removal_is_compared(
+    planes: _Planes,
+) -> None:
+    """Fails when a decision of another scope that carries only the removal of the
+    candidate's own namespace, which it took from a comparison with a decision there, is
+    left out of the search: a decision once linked across would keep every later candidate
+    of that namespace from it. The removal passes nothing on to a row of that namespace."""
+    planes.add("decision:other", said=1, namespace="payments", reach_removed=["ns#0:everyone"])
+    planes.passes = {"payments": PAYMENTS_REMOVED}
+    ctx = planes.ctx()
+    reads = _reads(ctx)
+    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], reads)
+    to = decision_address("payments", "decision:other")
+    assert match == placing.ScopeMatch("ns", _key(), ScopeLink("restates", to))
+    assert reads.removals == {PAYMENTS_REMOVED}
+
+
+@pytest.mark.parametrize("case", ["lacks it", "carries it", "label state unread"])
+async def test_a_decision_left_as_it_is_is_compared_only_when_it_carries_the_joined_label(
+    planes: _Planes, case: str
+) -> None:
+    """Fails when a decision the run leaves as it is costs a model call it can only throw
+    away, since it never takes the removal the comparison passes on; when one that carries
+    the removal already is not compared; or when a label that cannot be read yet answers
+    as if there were no decision to compare: its set would be sent, and no later mining
+    would compare it again."""
+    planes.add("decision:other", said=1, namespace="payments")
+    planes.passes = {"payments": PAYMENTS_REMOVED}
+    if case == "label state unread":
+        planes.unread = {"payments"}
+    fixed = [PAYMENTS_REMOVED] if case == "carries it" else []
+    ctx = planes.ctx()
+    reads = _reads(ctx)
+    match = await placing.scope_match(
+        ctx, _key(), _inp(), _quotes(5), ["payments"], reads, fixed_removals=fixed
+    )
+    if case == "carries it":
+        assert match is not None and reads.removals == {PAYMENTS_REMOVED}
+        assert len(planes.calls) == 1
+    else:
+        wait = placing.LabelWait("derivation_pending")
+        assert match == (wait if case == "label state unread" else None)
+        assert planes.calls == [] and reads.label is None
+
+
+async def test_a_decision_left_as_it_is_is_shown_the_scopes_whose_removal_it_carries(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the closest decision of a scope whose removal a decision the run leaves
+    as it is lacks keeps it from the decisions of a scope whose removal it carries: it would
+    never be linked to its restatement there."""
+
+    async def decision_hits(org: str, namespace: str, inp: Any, **kw: Any) -> list[Any]:
+        found = {"hr": ("decision:narrow", 0.9), "payments": ("decision:wide", 0.5)}
+        key, similarity = found[namespace]
+        return [SimpleNamespace(memory_key=key, similarity=similarity)]
+
+    monkeypatch.setattr(placing, "_decision_hits", decision_hits)
+    planes.add("decision:narrow", said=1, namespace="hr")
+    planes.add("decision:wide", said=1, namespace="payments")
+    planes.passes = {"hr": "hr#0:default_label", "payments": PAYMENTS_REMOVED}
+    planes.replies = [_verdict("d1", "same")]
+    ctx = planes.ctx()
+    reads = _reads(ctx)
+    match = await placing.scope_match(
+        ctx,
+        _key(),
+        _inp(),
+        _quotes(5),
+        ["hr", "payments"],
+        reads,
+        fixed_removals=[PAYMENTS_REMOVED],
+    )
+    to = decision_address("payments", "decision:wide")
+    assert match == placing.ScopeMatch("ns", _key(), ScopeLink("restates", to))
+    assert _shown(planes) == [["d1"]] and reads.removals == {PAYMENTS_REMOVED}
+
+
+async def test_scope_decisions_that_cannot_be_linked_take_no_place_among_the_closest(
+    planes: _Planes,
+) -> None:
+    """Fails when decisions of another scope that carry a removal of a third namespace fill
+    the closest places before they are left out: a decision there past them would never be
+    compared, and no link would form."""
+    for n in range(placing.LINEAGE_CANDIDATES):
+        planes.add(f"decision:held{n}", said=1, namespace="payments", reach_removed=["h#2:ops"])
+    planes.add("decision:other", said=1, namespace="payments")
+    planes.passes = {"payments": PAYMENTS_REMOVED}
+    ctx = planes.ctx()
+    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], _reads(ctx))
+    to = decision_address("payments", "decision:other")
+    assert match == placing.ScopeMatch("ns", _key(), ScopeLink("restates", to))
+    assert _shown(planes) == [["d1"]]
+
+
+async def test_no_label_is_derived_for_a_scope_decision_past_the_ones_shown(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the comparison derives a label for each link scope with a decision found,
+    though at most `LINEAGE_CANDIDATES` decisions are shown: each costs a label read, and
+    one whose label state cannot be read would hold up the comparison with the others."""
+    scopes = [f"scope{n}" for n in range(placing.LINEAGE_CANDIDATES + 1)]
+
+    async def decision_hits(org: str, namespace: str, inp: Any, **kw: Any) -> list[Any]:
+        n = scopes.index(namespace)
+        return [SimpleNamespace(memory_key=f"decision:{namespace}", similarity=0.9 - n / 100)]
+
+    monkeypatch.setattr(placing, "_decision_hits", decision_hits)
+    for namespace in scopes:
+        planes.add(f"decision:{namespace}", said=1, namespace=namespace)
+    planes.unread = {scopes[-1]}
+    planes.replies = [_verdict("d1", "same")]
+    ctx = planes.ctx()
+    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx))
+    assert match is not None
+    assert _shown(planes) == [[f"d{n}" for n in range(1, placing.LINEAGE_CANDIDATES + 1)]]
+    assert scopes[-1] not in {n for derived in planes.derived for n in derived}
 
 
 async def test_a_proposal_the_blacklist_refuses_writes_nothing(planes: _Planes) -> None:
@@ -1154,7 +1603,8 @@ async def test_a_decision_said_before_in_another_scope_is_linked_from_the_candid
     planes.add("decision:other", said=1)
     planes.replies = [_verdict("d1", verdict)]
 
-    match = await placing.scope_match(planes.ctx(), _key(), _inp(), _quotes(5), ["payments"])
+    ctx = planes.ctx()
+    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], _reads(ctx))
 
     to = decision_address("payments", "decision:other")
     assert match == placing.ScopeMatch("ns", _key(), ScopeLink(relation, to))
@@ -1166,8 +1616,9 @@ async def test_a_decision_said_before_in_another_scope_is_linked_from_the_candid
 async def test_a_decision_said_later_in_another_scope_owns_the_link(planes: _Planes) -> None:
     """Fails when the link names another key than the one the candidate is written under."""
     planes.add("decision:other", said=9)
+    ctx = planes.ctx()
     match = await placing.scope_match(
-        planes.ctx(), "decision:written", _inp(), _quotes(5), ["payments"]
+        ctx, "decision:written", _inp(), _quotes(5), ["payments"], _reads(ctx)
     )
     assert match == placing.ScopeMatch(
         "payments",
@@ -1185,7 +1636,7 @@ async def test_no_scope_link_without_a_decision_of_another_scope_it_states(
         planes.replies = [_verdict("d1", "different")]
     scopes = [] if case == "no link scope" else ["payments"]
     ctx = planes.ctx(widened=case != "gate off")
-    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes) is None
+    assert await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx)) is None
     assert planes.mined == [] and planes.writes == []
     if case != "different":
         assert planes.calls == []
@@ -1201,10 +1652,12 @@ async def test_a_decision_compared_again_owns_the_link_by_its_active_versions_sa
     ctx, scopes = planes.ctx(), ["payments"]
     to = ScopeLink("restates", decision_address("payments", "decision:other"))
 
-    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, said_at=_at(12))
+    match = await placing.scope_match(
+        ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx), said_at=_at(12)
+    )
 
     assert match == placing.ScopeMatch("ns", _key(), to)
-    by_quotes = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes)
+    by_quotes = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, _reads(ctx))
     assert isinstance(by_quotes, placing.ScopeMatch) and by_quotes.owner_key == "decision:other"
 
 
@@ -1220,7 +1673,8 @@ async def test_a_scope_comparison_whose_call_was_lost_or_unread_is_deferred(
     would be written with no comparison, and no later mining would compare it."""
     planes.add("decision:other", said=1)
     planes.replies = [reply]
-    got = await placing.scope_match(planes.ctx(), _key(), _inp(), _quotes(5), ["payments"])
+    ctx = planes.ctx()
+    got = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), ["payments"], _reads(ctx))
     assert got == why and len(planes.calls) == 1
     assert planes.mined == [] and planes.writes == []
 
@@ -1241,7 +1695,8 @@ async def test_a_scope_comparison_with_a_scope_that_could_not_be_searched_is_def
         return await searched(inp)
 
     monkeypatch.setattr(search, "handle_memory_search", memory_search)
+    ctx = planes.ctx()
     got = await placing.scope_match(
-        planes.ctx(), _key(), _inp(), _quotes(5), ["payments", "billing"]
+        ctx, _key(), _inp(), _quotes(5), ["payments", "billing"], _reads(ctx)
     )
     assert got == placing._UNSEARCHED and planes.calls == []

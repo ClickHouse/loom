@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import {
+  isOrgScope,
   listStarters,
   type OntologyApplied,
   type OntologyEntry,
@@ -10,26 +11,29 @@ import {
   type PlanRequest,
   type PlanRow,
   planOntology,
+  scopeWords,
   starterOf,
 } from "../../api/structure";
 import { Alert, ChoiceGroup, type ChoiceOption, Unavailable } from "../../components/ui";
+import { BusyButton } from "../../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { termKey } from "../../flows/TermDialog";
 import { docsCount, docsText } from "../../lib/docsText";
-import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
-import { useMounted } from "../../lib/hooks";
+import { useMounted, useUnmountSignal } from "../../lib/hooks";
 import { refusedField } from "../../lib/notApplied";
 import { applyRetried, fileBusySeconds, leaseBusy, refusedRows } from "../../lib/ontologyRefusals";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { wait } from "../../lib/wait";
+import { confirmApplyReach } from "./ReachConfirm";
 import {
   ReviewTable,
   addsType,
   type Choices,
   planSummary,
   reviewable,
+  showRows,
   ticked,
   typesAfter,
   withRefusedRows,
@@ -64,12 +68,18 @@ function appliedVersions(entries: readonly OntologyEntry[]): Map<string, number>
   return applied;
 }
 
+/** Whether a create-only plan keeps the listed term: the namespace stores a row of it, or
+ *  it is an org term the namespace inherits, which the list serves only while the org holds
+ *  it (a seed relation the org sets is still written). */
+const keeps = (e: OntologyEntry) => e.sha256 !== "absent" || e.origin === "org";
+
 /** "engineering@2 is available: 3 new terms" for each starter whose latest version is newer
- *  than the one the listed terms record and adds terms the namespace stores no row of: what
- *  its create-only plan adds, a `follow: seed` entry over a listed seed relation included. */
+ *  than the one the listed terms record and adds terms the namespace neither stores a row of
+ *  nor inherits from its org: what its create-only plan adds, a `follow: seed` entry over a
+ *  listed seed relation included. */
 export function newerLines(starters: readonly OntologyStarter[], entries: readonly OntologyEntry[]): string[] {
   const applied = appliedVersions(entries);
-  const held = new Set(entries.filter((e) => e.sha256 !== "absent").map(termKey));
+  const held = new Set(entries.filter(keeps).map(termKey));
   return starters.flatMap((s) => {
     if (s.version !== s.latest || (applied.get(s.name) ?? s.latest) >= s.latest) return [];
     const n = s.terms.filter((t) => !held.has(termKey(t))).length;
@@ -84,9 +94,9 @@ const addsOwnTerm = (r: PlanRow) =>
 
 /** The sentence the status line takes after an apply of a starter: under Pending, how many
  *  of the terms written wait for an accept. */
-function addedWords(answer: OntologyApplied, starter: string, status: Status, namespace: string): string {
+function addedWords(answer: OntologyApplied, starter: string, status: Status, where: string): string {
   const { written } = answer.applied;
-  if (written === 0) return docsText("ui.structure.starter.nothing", { namespace, starter });
+  if (written === 0) return docsText("ui.structure.starter.nothing", { namespace: where, starter });
   const pending = status === "pending" ? answer.rows.filter(addsOwnTerm).length : 0;
   if (pending === 0) return docsCount("ui.structure.starter.added", written, { starter });
   if (pending === written) return docsCount("ui.structure.starter.added_pending", written, { starter });
@@ -98,15 +108,18 @@ function addedWords(answer: OntologyApplied, starter: string, status: Status, na
  * vocabularies Loom ships (`namespace.list_ontology_starters`), the latest version of each,
  * one picked and planned against the namespace (`namespace.plan_ontology` with `starter`),
  * and the review table with a checkbox per term to add. A refused term starts unticked and
- * locked, so it never holds Add back; Add applies the ticked terms (`only`) with the plan's
- * `expect`, and a term the apply refuses comes back in the table as refused, unticked and
- * locked, for the next Add to leave out. "Add as" Accepted or Pending plans again, since a
- * pending term changes nothing until it is accepted, and the table and Add are hidden until
- * that plan answers. A pick and Add as leave the focus on their radio, and only the answer
- * to the latest plan is shown. A plan refused as busy goes once more after the server's
- * wait. Above the picker, a starter whose newer version adds terms the namespace does not
- * store says so, from the listed terms' sources, with no call. A viewer previews: Add is
- * unavailable with the apply op's role reason.
+ * locked, so it never holds Add back, and "1 refused: show it" ("{n} refused: show them")
+ * applies the Refused chip and focuses the first refused row; Add applies the ticked terms
+ * (`only`) with the plan's `expect`, and a term the apply refuses comes back in the table
+ * as refused, unticked and locked, for the next Add to leave out. "Add as" Accepted or
+ * Pending plans again, since a pending term changes nothing until it is accepted, and the
+ * table and Add are hidden until that plan answers. A pick and Add as leave the focus on
+ * their radio, and only the answer to the latest plan is shown. A plan refused as busy goes
+ * once more after the server's wait. Above the picker, a starter whose newer version adds
+ * terms the namespace neither stores nor inherits from its org says so, from the listed
+ * terms' sources, with no call. At the org scope Add first confirms where the ticked terms
+ * reach; sent terms hold the dialog open until Add answers.
+ * A viewer previews: Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
   scope,
@@ -123,7 +136,7 @@ export function StarterDialog({
   onApplied: (said: string) => void;
   onClose: () => void;
 }) {
-  const namespace = scope.namespace;
+  const where = scopeWords(scope);
   const [starters, setStarters] = useState<OntologyStarter[] | null>(null);
   const [listError, setListError] = useState<unknown>(null);
   const [picked, setPicked] = useState<OntologyStarter | null>(null);
@@ -133,13 +146,19 @@ export function StarterDialog({
   const [filter, setFilter] = useState<PlanAction | null>(null);
   const [status, setStatus] = useState("");
   const [planError, setPlanError] = useState<unknown>(null);
-  const [applyError, setApplyError] = useState<unknown>(null);
+  // `reach`: the failure is the org Add's reach plan, a read, so nothing was added.
+  const [applyError, setApplyError] = useState<{ err: unknown; reach: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  // While the org Add's reach is read. The status line says so: a screen reader hears the
+  // dialog's status region, not the app's, which the modal hides.
+  const [checking, setChecking] = useState(false);
   const summary = useRef<HTMLParagraphElement>(null);
   // The number of the latest plan asked for: an answer to an earlier one is dropped, so the
   // table and Add always follow the starter and the Add as picked last.
   const latestPlan = useRef(0);
   const mounted = useMounted();
+  // Aborted as the dialog goes, so a reach confirm never opens over another page.
+  const gone = useUnmountSignal();
   const focusSummary = useRef(false);
 
   // Move focus as the new plan appears. A later frame can take it back from Add or a radio.
@@ -184,13 +203,13 @@ export function StarterDialog({
       setStatus(
         reviewable(answer)
           ? planSummary(answer)
-          : docsText("ui.structure.starter.nothing", { namespace, starter: label(starter) }),
+          : docsText("ui.structure.starter.nothing", { namespace: where, starter: label(starter) }),
       );
     } catch (err) {
       if (!mounted.current || asked !== latestPlan.current) return;
       const s = fileBusySeconds(err);
       if (s !== null && !retried) {
-        setStatus(docsText("ui.structure.starter.busy_retrying", { namespace, s: fmtInt(s) }));
+        setStatus(docsText("ui.structure.starter.busy_retrying", { namespace: where, s: fmtInt(s) }));
         await wait(s * 1000);
         // A pick or Add as during the wait asked for a newer plan, which replaces this one.
         if (mounted.current && asked === latestPlan.current) await replan(starter, as, focus, true);
@@ -206,21 +225,28 @@ export function StarterDialog({
     const only = ticked(plan, off)
       .rows.filter((r) => r.action === "add")
       .map(({ kind, name }) => ({ kind, name }));
-    const planned = latestPlan.current;
+    const request = { starter: label(picked), status: addAs, only };
     setBusy(true);
-    setApplyError(null);
+    // Until the apply is sent, only the reach plan has run: its failure added nothing, and a
+    // Cancel in its confirm leaves the last failure shown.
+    let sent = false;
     try {
-      const answer = await applyRetried(scope, { starter: label(picked), status: addAs, only }, plan.expect);
+      // An org Add writes every namespace that follows the org: confirm its reach first.
+      const ok =
+        !isOrgScope(scope) || (await confirmApplyReach("starter", sending, scope, request, gone.current, setChecking));
       if (!mounted.current) return;
-      onApplied(addedWords(answer, label(picked), addAs, namespace));
+      if (!ok) return setBusy(false);
+      sent = true;
+      setApplyError(null);
+      const answer = await applyRetried(scope, request, plan.expect);
+      if (!mounted.current) return;
+      onApplied(addedWords(answer, label(picked), addAs, where));
       onClose();
     } catch (err) {
       if (!mounted.current) return;
       setBusy(false);
       const rows = refusedRows(err);
       if (rows?.length) {
-        // A plan asked for since replaces the one this apply sent.
-        if (planned !== latestPlan.current) return;
         // A term refused now, such as one whose alias another term took since the preview,
         // takes its row's place. Create-only keeps a term Loom added since (`kept`), so no
         // row comes back changed since the preview. The summary says the new counts, as
@@ -232,7 +258,7 @@ export function StarterDialog({
         setFilter(null);
         return;
       }
-      setApplyError(err);
+      setApplyError({ err, reach: !sent });
     }
   };
 
@@ -246,20 +272,26 @@ export function StarterDialog({
     }),
   }));
   const writing = plan ? ticked(plan, off) : null;
+  const refused = plan ? plan.rows.filter((r) => r.action === "refused") : [];
   const sending = writing ? writing.rows.filter((r) => r.action === "add").length : 0;
   const after = writing ? typesAfter(writing, NO_CHOICES) : null;
   const failure = (err: unknown, read: boolean) => {
     const s = fileBusySeconds(err);
-    if (s !== null) return docsText("ui.structure.starter.busy", { namespace, s: fmtInt(s) });
-    if (leaseBusy(err)) return docsText("ui.structure.review.lease_busy", { namespace });
-    return err instanceof ApiError ? errorLine(err, { read }) : String((err as Error).message);
+    if (s !== null) return docsText("ui.structure.starter.busy", { namespace: where, s: fmtInt(s) });
+    if (leaseBusy(err)) return docsText("ui.structure.review.lease_busy", { namespace: where });
+    // Any failure, a lost connection included: on a read the line never says a write may have landed.
+    return errorLine(err, { read });
   };
+  // Cancel, Close and Escape wait for the apply, not for the reach read before it: that read
+  // writes nothing, and closing the dialog aborts it (`gone`).
+  const holdOpen = busy && !checking;
   const unsupported = <Alert role="alert" state="warning" text={docsText("ui.structure.starters_unsupported")} />;
 
   return (
     <Modal
       open
       onOpenChange={(v) => !v && onClose()}
+      closeDisabled={holdOpen}
       title={docsText("ui.structure.starter.title")}
       className="w-full max-w-[960px]"
     >
@@ -300,6 +332,7 @@ export function StarterDialog({
                 if (next) void replan(next, addAs, false);
               }}
               options={options}
+              disabled={busy}
             />
             {picked && (
               <ChoiceGroup
@@ -313,12 +346,13 @@ export function StarterDialog({
                   void replan(picked, as, false);
                 }}
                 options={STATUSES}
+                disabled={busy}
               />
             )}
           </div>
         )}
         <p ref={summary} tabIndex={-1} role="status" className="m-0 text-sm">
-          {status}
+          {checking ? docsText("ui.structure.starter.reach_checking") : status}
         </p>
         {planError !== null &&
           (noStarters(planError) ? (
@@ -346,7 +380,7 @@ export function StarterDialog({
             role="status"
             state="warning"
             text={docsText("ui.structure.review.types_warning", {
-              namespace,
+              namespace: where,
               n: fmtInt(after),
               offered: fmtInt(plan.offered_per_input ?? 0),
             })}
@@ -361,41 +395,37 @@ export function StarterDialog({
             filter={filter}
             onFilter={setFilter}
             ticks={{ off, onChange: setOff }}
+            disabled={busy}
           />
         )}
         {applyError !== null &&
-          (noStarters(applyError) ? (
+          (noStarters(applyError.err) ? (
             unsupported
           ) : (
             <Alert
               role="alert"
               state="danger"
-              title={docsText("ui.structure.starter.apply_failed")}
-              text={failure(applyError, false)}
+              title={docsText(
+                applyError.reach ? "ui.structure.starter.reach_failed" : "ui.structure.starter.apply_failed",
+              )}
+              text={failure(applyError.err, applyError.reach)}
             />
           ))}
       </div>
       <ModalFooter>
-        {plan && plan.rows.some((r) => r.action === "refused") && (
-          <Button type="secondary" htmlType="button" onClick={() => setFilter("refused")}>
-            {docsCount("ui.structure.review.refused_open", plan.rows.filter((r) => r.action === "refused").length)}
+        {refused.length > 0 && (
+          <Button type="secondary" htmlType="button" onClick={() => showRows(setFilter, "refused", refused)}>
+            {docsCount("ui.structure.review.refused_open", refused.length)}
           </Button>
         )}
-        <Button type="secondary" htmlType="button" onClick={onClose}>
+        <Button type="secondary" htmlType="button" disabled={holdOpen} onClick={onClose}>
           {docsText("ui.dialog.cancel")}
         </Button>
         {plan && sending > 0 && (
           <Unavailable reason={applyReason}>
-            <Button
-              type="primary"
-              htmlType="button"
-              loading={busy}
-              onClick={() => {
-                if (!busy) void apply();
-              }}
-            >
+            <BusyButton type="primary" htmlType="button" busy={busy} onClick={() => void apply()}>
               {docsCount("ui.structure.starter.apply", sending)}
-            </Button>
+            </BusyButton>
           </Unavailable>
         )}
       </ModalFooter>

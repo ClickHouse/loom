@@ -1,5 +1,6 @@
-"""`loom.stored_advice` and its key leases as every process of one deployment shares them,
-on a test's clock, for the tests of `server.memory.app.stored_advice` and its callers."""
+"""`loom.stored_advice`, `loom.scoped_advice` and their key leases as every process of one
+deployment shares them, on a test's clock, for the tests of `server.memory.app.stored_advice`
+and its callers."""
 
 from __future__ import annotations
 

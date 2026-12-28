@@ -95,23 +95,22 @@ async def namespace_acts(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     label = await label_scope.scope(org, namespaces)
+    sql = (
+        f"SELECT {_LIST_COLUMNS}/*label_columns*/ FROM loom.skills "
+        "WHERE org = {org:String} AND /*key*/ ORDER BY namespace, name, seq"
+    )
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {_LIST_COLUMNS}{_tested(label)} FROM loom.skills "
-        f"WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} "
-        "ORDER BY namespace, name, seq",
-        params=params,
+        label_scope.fill(sql, label, params), params=params
     )
     return _readable(rows, label)
 
 
-def _tested(label: label_scope.LabelScope, *keys: str) -> str:
-    """The columns `_readable` reads, for a statement's select list: `keys` (those of
-    `namespace` and `name` the statement does not select already), then the label columns,
-    each after a comma; nothing while `label` reads no label column, so a scope with nothing
-    to leave out selects none."""
-    if not label.reads_labels:
-        return ""
-    return "".join(f", {c}" for c in (*keys, *label_scope.DEPENDENT_COLUMNS))
+def _keys(label: label_scope.LabelScope, *keys: str) -> str:
+    """The key columns `_readable` reads beside the label columns (`/*label_columns*/`),
+    for a statement's select list: `keys`, those of `namespace` and `name` the statement
+    does not select already, each after a comma; none while `label` reads no label column,
+    as the label columns then render none."""
+    return "".join(f", {k}" for k in keys) if label.reads_labels else ""
 
 
 def _readable(rows: list[dict[str, Any]], label: label_scope.LabelScope) -> list[dict[str, Any]]:
@@ -148,11 +147,12 @@ async def usage_acts(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
     label = await label_scope.scope(org, [namespace])
+    sql = (
+        f"SELECT {_LIST_COLUMNS}, op_names/*label_columns*/ FROM loom.skills "
+        "WHERE org = {org:String} AND /*key*/ ORDER BY name, seq"
+    )
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {_LIST_COLUMNS}, op_names{_tested(label)} FROM loom.skills "
-        f"WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} "
-        "ORDER BY name, seq",
-        params=params,
+        label_scope.fill(sql, label, params), params=params
     )
     return _readable(rows, label)
 
@@ -256,11 +256,13 @@ async def skill_acts(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "name": name}
     label = await label_scope.scope(org, [namespace])
+    sql = (
+        f"SELECT {_SKILL_COLUMNS}{_keys(label, 'namespace', 'name')}/*label_columns*/ "
+        "FROM loom.skills WHERE org = {org:String} AND /*key*/ AND name = {name:String} "
+        "ORDER BY seq"
+    )
     rows: list[dict[str, Any]] = await ch.query_all(
-        f"SELECT {_SKILL_COLUMNS}{_tested(label, 'namespace', 'name')} FROM loom.skills "
-        f"WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} "
-        "AND name = {name:String} ORDER BY seq",
-        params=params,
+        label_scope.fill(sql, label, params), params=params
     )
     return _readable(rows, label)
 
@@ -288,14 +290,12 @@ async def acts_of(
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org, "names": list(names)}
     label = await label_scope.scope(org, [namespace])
-    rows = await query_all_sliced(
-        ch,
-        f"SELECT name, {_SKILL_COLUMNS}{_tested(label, 'namespace')} FROM loom.skills "
-        f"WHERE org = {{org:String}} AND {label_scope.key_sql(label, params)} "
-        "AND name IN {names:Array(String)} ORDER BY name, seq",
-        params,
-        "names",
+    sql = (
+        f"SELECT name, {_SKILL_COLUMNS}{_keys(label, 'namespace')}/*label_columns*/ "
+        "FROM loom.skills WHERE org = {org:String} AND /*key*/ "
+        "AND name IN {names:Array(String)} ORDER BY name, seq"
     )
+    rows = await query_all_sliced(ch, label_scope.fill(sql, label, params), params, "names")
     out: dict[str, list[dict[str, Any]]] = {}
     for row in _readable(rows, label):
         out.setdefault(str(row["name"]), []).append(row)

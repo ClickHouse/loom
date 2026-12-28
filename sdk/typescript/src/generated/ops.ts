@@ -110,7 +110,7 @@ export interface AssistantAskInput {
   history_budget_chars?: number | null;
   /** How hard the model reasons: low, medium or high, sent where the provider takes one; '' (the default) takes the deployment's assistant_reasoning_effort. */
   effort?: "" | "low" | "medium" | "high";
-  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads its default answer set, [] the home namespace only. */
+  /** Namespaces to read besides the home namespace (`@me`: your personal collection); omitted reads the home namespace's default answer set, [] the home namespace on */
   namespaces?: string[] | null;
   /** Live data in this answer: null offers the named live operations and approved composite reads of the namespaces it reads, when they hold any; true also has its s */
   live?: boolean | null;
@@ -133,7 +133,7 @@ export interface AssistantCitation {
   quote?: string;
   ref?: string;
   anchor?: string;
-  /** The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves. */
+  /** The cited item's title; for a decision, the title of the source its quote is from, which a `memory.history` source or a `search.query` hit serves. */
   title?: string;
   /** The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens. */
   link?: string;
@@ -228,17 +228,17 @@ export interface DocSetWindow {
 }
 
 export interface CitationDecision {
-  /** Where the decision came from: meeting, chat, document or recorded. */
+  /** Where the decision's quote was said, else where the decision came from: meeting, chat, email, issue, document or recorded. */
   origin: "meeting" | "chat" | "email" | "issue" | "document" | "recorded";
   /** The title of the source the decision's quote is from, on one line. */
   source_title?: string;
   /** Who said the decision's quote, as the source labels them. */
   speaker?: string;
-  /** When the quote was said, else when the decision was made, ISO UTC. */
+  /** When the quote was said, else when its decision version was, else when the decision was made, ISO UTC. */
   said_at?: string;
   /** Milliseconds into the recording where the quote starts; null for none. */
   offset_ms?: number | null;
-  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote. */
+  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 of a search hit or a history source. */
   recording_file?: number;
   /** Who made the decision, as its row names them. */
   decision_maker?: string;
@@ -254,6 +254,8 @@ export interface CitationDecision {
   owner_resolved?: boolean;
   /** The memory version the citation names, as a decimal string. */
   version?: string;
+  /** Whether the version is the decision's current one or a later one superseded it, as a memory.history read gives it; '' when no read the citation matched says. */
+  state?: "current" | "superseded" | "";
   /** The line every client shows; each name and title in it is folded to NFKC, without double quotes, semicolons or their look-alikes, and cut to 80 characters. */
   line?: string;
 }
@@ -329,6 +331,7 @@ export interface SourceCoverage {
   state: "current" | "behind" | "not_syncing" | "paused" | "unknown";
   last_synced_at?: string | null;
   lag_bound_s?: number | null;
+  mining_queued?: number | null;
 }
 
 export interface Gap {
@@ -424,6 +427,28 @@ export interface ClarificationChoice {
   value: string;
 }
 
+export interface DecisionHistory {
+  /** The versions in the order they were said, one with no said time last, at most 50. */
+  versions?: HistoryVersion[];
+}
+
+export interface HistoryVersion {
+  /** The 1-based number of the citation it rests on in `citations`. */
+  citation: number;
+  /** The decision's memory key. */
+  memory_key: string;
+  /** The namespace the version was read in. */
+  namespace?: string;
+  /** The memory version cited, as a decimal string. */
+  version?: string;
+  /** When the version's quote was said, else when the version was, else when the decision was made, ISO UTC; '' when unknown. */
+  said_at?: string;
+  /** current or superseded, as its read gave it; '' when it did not. */
+  state?: "current" | "superseded" | "";
+  /** The line every client shows: `Version <n>[, <state>]: <decision line>`. */
+  line?: string;
+}
+
 export interface AssistantCompletion {
   /** What the answer cost in USD: its model turns as priced, its tool calls as they reported, and every estimate; null when not known, never 0 for unknown. */
   cost_usd: number | null;
@@ -495,6 +520,8 @@ export interface AssistantAskOutput {
   charts_dropped?: ChartDropped[];
   /** What the answer asks in place of answering, under the clarify option: a question, its choices and the recommended one; null for an answer. */
   clarification?: Clarification | null;
+  /** The change history of each decision the answer cites two or more versions of, in the order of its first citation, at most 20; empty by default. */
+  decision_history?: DecisionHistory[];
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
   namespaces_read?: string[] | null;
@@ -3494,6 +3521,15 @@ export interface CodeRepoAddInput {
   include_contrib?: boolean;
   include_contrib_paths?: string[];
   ignore_file?: string | null;
+  forge?: "" | "forgejo" | "git";
+  depends_on?: string[];
+  scip_extra_producers?: Array<"go" | "typescript" | "clang" | "python" | "jvm">;
+  scip_ts_projects?: string[];
+  org_readable?: boolean;
+  git_extra_branches?: string;
+  git_fetch_pr_heads?: boolean;
+  trunk?: boolean;
+  embed_reuse_from?: string;
   branches?: string[];
   indexer?: "local" | "external";
   index_namespace?: string;
@@ -3520,6 +3556,13 @@ export interface CodeRepoAddBranchInput {
   namespace: string;
   branch: string;
   inherits_trunk_access?: boolean;
+  forge?: "" | "forgejo" | "git" | null;
+  depends_on?: string[] | null;
+  scip_extra_producers?: Array<"go" | "typescript" | "clang" | "python" | "jvm"> | null;
+  scip_ts_projects?: string[] | null;
+  org_readable?: boolean;
+  trunk?: boolean;
+  embed_reuse_from?: string | null;
 }
 
 export interface CodeRepoRemoteBranchesInput {
@@ -3808,6 +3851,39 @@ export interface CodeRepoSetSourceOutput {
   effective_within_s: number;
   not_covering?: string[];
   warning?: string;
+}
+
+export interface CodeRepoUpdateInput {
+  org: string;
+  namespace: string;
+  forge?: "" | "forgejo" | "git" | null;
+  depends_on?: string[] | null;
+  org_readable?: boolean | null;
+  /** A rotation of the stored token for the entry's remote. */
+  access_token?: string | null;
+  scip_producer?: "" | "go" | "typescript" | "clang" | "python" | "jvm" | null;
+  scip_extra_producers?: Array<"go" | "typescript" | "clang" | "python" | "jvm"> | null;
+  scip_ts_projects?: string[] | null;
+  repo?: string | null;
+  branch?: string | null;
+  path_prefixes?: string[] | null;
+  exclude?: string[] | null;
+  exclude_generated?: boolean | null;
+  embed_exclude?: string[] | null;
+  include_contrib?: boolean | null;
+  include_contrib_paths?: string[] | null;
+  ignore_file?: string | null;
+}
+
+export interface CodeRepoUpdateOutput {
+  org: string;
+  namespace: string;
+  repo: string;
+  changed?: string[];
+  applies_at_once?: string[];
+  applies_next_pass?: string[];
+  effective_within_s: number;
+  refresh_pending?: boolean;
 }
 
 export interface CodeRepoGroupDeleteInput {
@@ -4838,6 +4914,7 @@ export interface CollectionEntry {
   preferred_namespaces?: string[];
   archived_down_rank_factor?: number | null;
   decision_categories?: string[] | null;
+  mine_uploads?: boolean | null;
   assistant_default_namespaces?: string[];
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
   attribution_opt_out?: OptOutEntryOut[] | null;
@@ -4903,6 +4980,8 @@ export interface CollectionSettingsSetInput {
   archived_down_rank_factor?: number | null;
   /** The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps th */
   decision_categories?: string[] | null;
+  /** Whether decisions are mined from this namespace's uploads (the documents no source wrote), within the deployment's daily mining budget; null keeps the stored sw */
+  mine_uploads?: boolean | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
@@ -4987,6 +5066,8 @@ export interface CollectionSettingsSetOutput {
   archived_down_rank_factor?: number | null;
   /** The stored decision categories; [] mines into the defaults. */
   decision_categories?: string[];
+  /** Whether decisions are mined from its uploads, as stored. */
+  mine_uploads?: boolean;
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
   /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_pers */
@@ -5626,6 +5707,8 @@ export interface Turn {
   speaker?: string;
   /** Who wrote the turn: person, bot (an integration, app or webhook account) or agent; '' when unknown, as for a meeting. */
   author_kind?: "" | "person" | "bot" | "agent";
+  /** message for a comment, a chat message or a spoken turn; event for a tracker's field change, whose text names the field, its old and new value and who changed it */
+  turn_kind?: "message" | "event";
   /** Milliseconds from the start of the recording file the turn is in (recording_file); null for chat and when only the 5-minute section is known. */
   offset_start_ms?: number | null;
   /** Milliseconds from the start of the same recording file to the turn's end; null for chat and at marker precision. */
@@ -6408,7 +6491,7 @@ export interface CredentialEntry {
   /** Older than credential_max_age_days. */
   overdue?: boolean;
   /** The root its value opens under: none when no root opens it, null with no value or while it waits for the key manager. */
-  root?: "sealing" | "sealing_previous" | "jwt" | "jwt_previous" | "none" | null;
+  root?: "sealing" | "sealing_previous" | "none" | null;
   /** What uses it, within the caller's view. */
   uses?: CredentialUse[];
   /** Its uses within the caller's view. */
@@ -7008,6 +7091,8 @@ export interface CorrectFields {
 }
 
 export interface DecisionReviewInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
   org: string;
   namespace: string;
   memory_id: string;
@@ -7017,12 +7102,15 @@ export interface DecisionReviewInput {
   reason?: string;
   note?: string;
   proposed_revision_id?: string;
+  include_per_item?: boolean | "own" | null;
 }
 
 export interface DecisionReviewOutput {
+  audience?: string | null;
   changed: boolean;
   memory_id: string;
   namespace: string;
+  source_class?: string;
   version: number;
   content_sha256: string;
   status: string;
@@ -7034,7 +7122,7 @@ export interface DecisionReviewOutput {
   participant?: boolean;
   reopened?: boolean;
   as_admin?: boolean;
-  people?: DecisionPeopleOut | null;
+  stored_people?: DecisionPeopleOut | null;
 }
 
 export interface DecisionReviewQueueInput {
@@ -8738,7 +8826,7 @@ export interface GovernanceLabelledListInput {
   /** rows, removal_lapsed: the label namespace; namespaces: the page's namespace; the others: the target. */
   namespace: string;
   /** What to list. */
-  view: "namespaces" | "rows" | "removal_lapsed" | "target_counts" | "declared_complete" | "external_content";
+  view: "namespaces" | "rows" | "removal_lapsed" | "target_counts" | "declared_complete" | "external_content" | "disclosures";
   /** external_content: one writer's rows. */
   writer?: string | null;
   /** external_content: one day's rows. */
@@ -8768,7 +8856,7 @@ export interface LabelledRow {
   id: string;
   /** The target the row belongs to. */
   target: string;
-  /** The row's title; null unless your label scope of its target admits the row, its removals included, and a read serves a document's address. */
+  /** The row's title; null unless your label scope of its target admits the row, its removals included, and, for a document, a read serves its address. */
   title?: string | null;
   /** The label namespaces you read. */
   label_namespaces?: string[];
@@ -8845,10 +8933,43 @@ export interface ExternalCount {
   writes: number;
 }
 
+export interface DisclosureRow {
+  /** The row the target's readers now read. */
+  memory_id: string;
+  /** The kept or labelled row it was published from; '' for a write. */
+  from_memory_id?: string;
+  /** The op that published it. */
+  op: string;
+  /** The person who published it. */
+  person: string;
+  /** When. */
+  disclosed_at: string; // date-time
+  /** How many restricted items it published. */
+  item_count: number;
+  /** Each item with its title, only when every item's list admits you; else null, and `sources` counts them. */
+  items?: DisclosedItem[] | null;
+  /** When `items` is null: the items' sources by name, each with a count. */
+  sources?: DisclosedSource[];
+}
+
+export interface DisclosedItem {
+  /** The item, as `derived_from` names it. */
+  id: string;
+  /** Its document's title. */
+  title?: string;
+}
+
+export interface DisclosedSource {
+  /** The source the items came from; '' for items whose source cannot be named: erased, no longer served, from a source no longer registered, or unread (`degraded`). */
+  source: string;
+  /** How many of the disclosure's items came from it. */
+  count: number;
+}
+
 export interface GovernanceLabelledListOutput {
   audience?: string | null;
   /** The view answered. */
-  view: "namespaces" | "rows" | "removal_lapsed" | "target_counts" | "declared_complete" | "external_content";
+  view: "namespaces" | "rows" | "removal_lapsed" | "target_counts" | "declared_complete" | "external_content" | "disclosures";
   /** namespaces. */
   namespaces?: LabelledNamespace[];
   /** rows, removal_lapsed. */
@@ -8859,6 +8980,8 @@ export interface GovernanceLabelledListOutput {
   declared?: DeclaredRow[];
   /** external_content. */
   external?: ExternalCount[];
+  /** disclosures. */
+  disclosures?: DisclosureRow[];
   /** Send as cursor for the next page. */
   next_cursor?: string | null;
 }
@@ -9866,6 +9989,8 @@ export interface Withheld {
   items?: string[] | null;
   /** How many items the row carries; set with items. */
   items_total?: number | null;
+  /** For a kept memory, the key's shared version, which it left as it was for its other readers; null when there is none, and for a document or a block. */
+  shared_unchanged?: SharedUnchanged | null;
 }
 
 export interface KeptIn {
@@ -9882,6 +10007,13 @@ export interface WayForward {
   change?: string | null;
   /** The dashboard page the route opens; null for a change. */
   link?: string | null;
+}
+
+export interface SharedUnchanged {
+  /** The shared version's memory id. */
+  memory_id: string;
+  /** Its key. */
+  key: string;
 }
 
 export interface DocumentChecksHeld {
@@ -11545,6 +11677,12 @@ export interface LabelView {
   person_only?: boolean;
   /** Removals that no longer hold, of namespaces you read: the row is hidden from readers without them. */
   lapsed?: LapsedEntry[];
+  /** You may publish this row's restricted items to the readers of `disclosure_target` from the dashboard: you hold the declassify role on each item's collection, ev */
+  can_disclose?: boolean;
+  /** The namespace this row is published to, set exactly when `can_disclose` is true: where the row is written, never one a call picks. */
+  disclosure_target?: string | null;
+  /** This row is kept for you and you may share it with the readers of its target whom its items' lists admit (`memory.update_by_id` with `per_item_outcome: labelled */
+  can_share?: boolean;
 }
 
 export interface SyncedFrom {
@@ -13738,6 +13876,7 @@ export interface KnowledgeSearchInput {
   lifecycle?: "include" | "down_rank" | "exclude_archived";
   machine_authored?: "demote" | "include" | "exclude";
   include_hidden?: boolean;
+  citation_prior?: number;
   expand?: ExpandRequest | null;
   /** Only items whose facet matches: a value, a list of values (any), or {gte, lte}; every field must match. Unset: no facet filter. */
   facets?: Record<string, unknown> | null;
@@ -13753,7 +13892,7 @@ export interface SearchHit {
   created_at?: string | null;
   authority?: "primary" | "authoritative" | "corroborating" | "unrated";
   evidence?: "discovery" | "complete" | "partial";
-  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title" | "filter">;
+  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title" | "filter" | "citation_prior">;
   text_range?: TextRange | null;
   rerank_score?: number | null;
   ranked_by?: string | null;
@@ -13954,6 +14093,35 @@ export interface KnowledgeSourceCrawlSubject {
   email: string;
 }
 
+export interface KnowledgeSourceMiningOptions {
+  /** USD the source's mining may spend in a UTC day, its model calls and their lineage checks counted together; a document started under it finishes. Once spent, the */
+  daily_budget_usd?: number | null;
+  /** Seconds a chat, issue or email thread waits after its last message before it is mined; reset takes knowledge_mining_quiet_period_seconds. */
+  quiet_period_s?: number | null;
+  /** Only these containers' documents are mined; unset mines every one. */
+  select?: KnowledgeSourceMiningSelect | null;
+  /** Facet rules: a document any rule matches is not mined. The rules apply from each document's next mining; decisions already mined stay. */
+  exclude?: KnowledgeSourceMiningExclusion[] | null;
+  /** Fields set back to the deployment's default, or to none. */
+  reset?: Array<"daily_budget_usd" | "quiet_period_s" | "select" | "exclude">;
+}
+
+export interface KnowledgeSourceMiningSelect {
+  /** Slack only: channel ids, as the source's items name them (C024BE91L). */
+  channels?: string[] | null;
+  /** Linear: project names; GitHub: repositories, as owner/name. */
+  projects?: string[] | null;
+  /** Linear and GitHub: label names; a document with any of them matches. */
+  labels?: string[] | null;
+}
+
+export interface KnowledgeSourceMiningExclusion {
+  /** A facet field of the source. */
+  facet: string;
+  /** Facet values, each matched exactly as stored. */
+  values: string[];
+}
+
 export interface KnowledgeSourceKindOptions {
   /** Whether the source's documents of every item type are tagged `author:<name>` from their stamped author; the copies already stored are retagged; null keeps the s */
   author_tags?: boolean | null;
@@ -13979,6 +14147,8 @@ export interface KnowledgeSourceKindOptions {
   private_teams?: KnowledgeSourcePrivateAccess | null;
   /** linear, add only: a person attests that every reader of the namespace may read the private teams' issues; required for private_teams access namespace; refused o */
   private_teams_attested?: boolean | null;
+  /** github, and linear team and workspace sources: the issue fields whose changes each issue document lists as History turns after its comments, by default status,  */
+  issue_event_fields?: string[] | null;
 }
 
 export interface KnowledgeSourcePrivateAccess {
@@ -14300,8 +14470,10 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only; github: a GitHub App's {app_id, insta */
   credential?: string;
-  /** Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. Default true, and false f */
+  /** Shared credential only: whether decisions are mined from the source's documents; false writes the documents and mines none. Default true, and false for a gdrive */
   mine_decisions?: boolean;
+  /** Shared credential only: the source's decision mining options, its daily budget, quiet period, the containers mined and the facet rules that exclude documents, s */
+  mining?: KnowledgeSourceMiningOptions | null;
   /** Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it */
   repo?: string;
   /** Shared credential and a native kind only: the kind's options (BAD_CONFIG with reason `kind_options` for another source, a key the kind does not take, or a value */
@@ -14801,9 +14973,9 @@ export interface KnowledgeSourceSync {
   last_hint_at?: string;
   /** Since a notification first requested a sync pass: of the documents that notifications' passes and scheduled passes wrote, the share that notifications' passes w */
   hint_share?: number | null;
-  /** Only for a source assigned to a worker subject: how many copies its last full listing no longer named and did not retire, because they were more than the share  */
+  /** Only for a source assigned to a worker subject: how many documents its last full listing no longer named and did not retire, because they were more than the sha */
   absent_held?: number;
-  /** With `absent_held` above 0: the copies the source held when that listing was measured. 0 otherwise. */
+  /** With `absent_held` above 0: the documents the source held when that listing was measured, an email thread once whatever its parts. 0 otherwise. */
   copies?: number;
   /** Only for a source assigned to a worker subject: true while it is not paused, its last sync pass ended ok or importing, and nobody verified it for more than a da */
   silent?: boolean;
@@ -14969,6 +15141,7 @@ export interface KnowledgeSourceSync {
   /** Which bound cut the last sync pass short: documents (the worker pass's document limit), time (the worker pass's time limit), rate_limited (the source limited th */
   cut_reason?: string;
   pending_extract?: number;
+  mining_queued?: number;
   last_extracted_at?: string;
   extracted?: number;
   flagged_pinned?: number;
@@ -15583,6 +15756,8 @@ export interface KnowledgeSourceInspectOutput {
   exclude_authors?: string[] | null;
   /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null f */
   bot_threads?: KnowledgeSourceBotThreads | null;
+  /** Whether a row drawn from the source's items may be published to readers an item's list leaves out: declassify_role (by a person who holds the declassify role on */
+  disclosure?: string;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -15737,6 +15912,8 @@ export interface KnowledgeSourceEntry {
   exclude_authors?: string[] | null;
   /** Namespace admins only, for a chat source: whether it leaves out the threads no person wrote in, and the channels and authors whose such threads it keeps; null f */
   bot_threads?: KnowledgeSourceBotThreads | null;
+  /** Whether a row drawn from the source's items may be published to readers an item's list leaves out: declassify_role (by a person who holds the declassify role on */
+  disclosure?: string;
   /** Recording source: whether the credential reads meeting participants, as its last sync pass found; `unavailable` names the missing scope; '' for other kinds and  */
   participants?: "" | "available" | "unavailable";
   /** With participants `unavailable`: the scope the credential lacks; '' otherwise. */
@@ -16486,8 +16663,10 @@ export interface KnowledgeSourceUpdateInput {
   include?: string[] | null;
   /** Recording only: the whole config, replacing the stored one and checked as on add (scope, ids, users, exclude_users, backfill_days, participants_notified, transc */
   config?: Record<string, unknown> | null;
-  /** Shared source only: whether the sync worker mines the source's documents for decisions; default unchanged. false stops mining from the next document and leaves  */
+  /** Turn decision mining of the source's documents on or off; default unchanged. A source shown to every reader of its namespace mines, native or assigned to a work */
   mine_decisions?: boolean | null;
+  /** The source's decision mining options: its daily budget, quiet period, the containers mined and the facet rules that exclude documents. Only the fields sent chan */
+  mining?: KnowledgeSourceMiningOptions | null;
   /** true pauses the source's sync and false resumes it; default unchanged. Sent with no other change, beside `rate_budget` only for a source assigned to a worker su */
   paused?: boolean | null;
   /** Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. Its live documents are tagged again over the next sy */
@@ -16572,6 +16751,8 @@ export interface KnowledgeSourceUpdateInput {
   tier_override_reason?: string | null;
   /** Namespace admins only, sent with no other change, on a source Loom syncs into its namespace or one assigned to a worker: quote the pages that links in the sourc */
   unfurl?: UnfurlInput | null;
+  /** Namespace admins only, on a mirrored source, sent with no other change: whether a person who holds the declassify role on this collection and is on an item's li */
+  disclosure?: "declassify_role" | "off" | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -16874,8 +17055,10 @@ export interface KnowledgeSourceWorkerCounts {
   access_missing?: number;
   /** Documents the worker sent nothing of because their access list was read upstream longer ago than the source's permission lag. */
   acl_stale?: number;
-  /** Documents the worker kept back from a server that cannot store them: one that carries an access list where the server stores none, or a file where the server ta */
+  /** Documents the worker kept back from a server that cannot store them: one that carries an access list where the server stores none, a file where the server takes */
   withheld_n1?: number;
+  /** Email threads not stored because the source's guard does not admit their mailbox: the claim named it withheld, or a put of one answered `mailbox_refused`. Each  */
+  mailbox_refused?: number;
   /** Fields the reader's field profile left out of the records it read. */
   fields_dropped?: number;
   /** Values the field profile replaced with an email address's domain. */
@@ -17089,7 +17272,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   table_contract?: KnowledgeSourceWorkerTableContract | null;
   /** With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's `cursor_hold_left` */
   held?: boolean;
-  /** Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_text, not_found, protocol,  */
+  /** Why the turn's `failed` documents failed so far, documents by reason, each one of checks_required, denied, follow_up_failed, invalid_format, invalid_text, not_f */
   failed_reasons?: Record<string, number>;
   /** The elements the HTML conversion of the documents the turn fetched left out so far, by kind, such as `script`, `img` or `table_in_cell`; a kind the server does  */
   dropped_elements?: Record<string, number>;
@@ -17132,7 +17315,7 @@ export interface KnowledgeSourceWorkerPutInput {
   title: string;
   /** An https link to the document at the host, with no user name; '' for none. */
   source_link?: string;
-  /** What the text is: text/plain or text/markdown; required with `text` and refused with the other kinds. */
+  /** What the text is: text/plain, text/markdown, or an issue or email thread's record (application/vnd.loom.issue-thread+json, application/vnd.loom.email-thread+jso */
   mime_type?: string;
   /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
   modified_at?: string;
@@ -17206,7 +17389,7 @@ export interface KnowledgeSourceWorkerBatchEntry {
   title: string;
   /** An https link to the document at the host, with no user name; '' for none. */
   source_link?: string;
-  /** What the payload is: text/plain or text/markdown, or a document type the extractor converts (such as application/pdf), sent as base64. */
+  /** What the payload is: text/plain or text/markdown, an issue or email thread's record (application/vnd.loom.issue-thread+json, application/vnd.loom.email-thread+j */
   mime_type: string;
   /** When the host last changed the document, ISO 8601 with an offset; '' for unknown, and not stored when before 1970 or from 2100 on. */
   modified_at?: string;
@@ -17243,7 +17426,7 @@ export interface KnowledgeSourceWorkerPutBatchInput {
   name: string;
   /** The claim the turn was answered with. */
   claim: string;
-  /** 1-500 documents, at most 4 of a document type, each document id once. */
+  /** 1-500 documents, at most 4 of a document type and 20 issue or email threads, each document id once. */
   entries: KnowledgeSourceWorkerBatchEntry[];
 }
 
@@ -18540,7 +18723,8 @@ export interface KnowledgeVectorSearchSetInput {
   namespace: string;
   vector_class?: "documents" | "memory" | "code" | "conversations" | "entities" | "tracker" | "other";
   scope?: string;
-  method: "exact" | "codes_first" | "hnsw" | "ivf" | "brute_force" | "default";
+  method?: "exact" | "codes_first" | "hnsw" | "ivf" | "brute_force" | "default" | null;
+  fallback?: "copy" | "exact" | null;
   dry_run?: boolean;
 }
 
@@ -18574,6 +18758,7 @@ export interface ScopeStatus {
   reason?: string;
   detail?: string;
   progress?: number | null;
+  fallback?: "copy" | "exact" | null;
   recall?: number | null;
   clusters?: number | null;
   generation?: number | null;
@@ -18591,6 +18776,8 @@ export interface ScopeStatus {
   built_at?: string | null;
   verified_at?: string | null;
   replicas?: ReplicaWarmth[];
+  table?: string | null;
+  part_budget?: VectorPartBudget | null;
   ivf?: VectorIvfStatus | null;
   refused?: Record<string, string>;
   warnings?: ScopeWarning[];
@@ -18601,6 +18788,13 @@ export interface ReplicaWarmth {
   warm: boolean;
   warmed_at?: string | null;
   warmup_seconds?: number | null;
+}
+
+export interface VectorPartBudget {
+  table: string;
+  parts: number;
+  budget: number;
+  share: number;
 }
 
 export interface VectorIvfStatus {
@@ -18639,7 +18833,16 @@ export interface DryRun {
   org_share?: number | null;
   deployment_share?: number | null;
   clusters?: number | null;
+  fallback_cost?: FallbackCost | null;
   warnings?: DryRunWarning[];
+}
+
+export interface FallbackCost {
+  share: number;
+  searches_per_second: number;
+  cpu_seconds_per_search: number;
+  cpu_seconds_per_second: number;
+  source: "measured" | "estimated";
 }
 
 export interface DryRunWarning {
@@ -20347,6 +20550,8 @@ export interface ChainNode {
   hop: number;
   direction: "seed" | "why" | "impact";
   rows: ChainRow[];
+  namespace?: string;
+  version_id?: string;
 }
 
 export interface ChainRow {
@@ -20379,6 +20584,10 @@ export interface ChainEdge {
   from_key: string;
   to_key: string;
   relation: string;
+  from_namespace?: string;
+  to_namespace?: string;
+  from_version?: string;
+  to_version?: string;
   author?: string;
   at: string; // date-time
   sentence: string;
@@ -21910,6 +22119,7 @@ export interface LineageOut {
   said_at?: string | null;
   link?: string;
   offset_ms?: number | null;
+  recording_file?: number;
   address?: string;
   stance?: string;
 }
@@ -22206,6 +22416,12 @@ export interface InstructionCopied {
   reason?: string;
 }
 
+export interface InstructionRestricted {
+  memory_id: string;
+  key: string;
+  namespace: string;
+}
+
 export interface InstructionsScanned {
   namespaces?: string[];
   repo_tagged?: number;
@@ -22238,6 +22454,7 @@ export interface MemoryInstructionsPlanOutput {
   close?: InstructionLine[];
   refused?: InstructionRefusal[];
   copied?: InstructionCopied[];
+  restricted?: InstructionRestricted[];
   reason?: "" | "no_namespace" | "not_readable" | "no_repo_tagged_memories" | "none_eligible" | "no_room" | "only_close" | "all_stated";
   refused_namespace?: string;
   scanned?: InstructionsScanned;
@@ -22778,7 +22995,18 @@ export interface MemoryOwnerReportOutput {
   usage: OwnerUsageRow[];
 }
 
+export interface Disclosure {
+  /** The namespace the row is published to: where it is written. */
+  target: string;
+  /** The items the dry run's disclosure_preview named, to confirm; empty for the dry run. */
+  disclose_items?: string[];
+}
+
 export interface MemorySetInput {
+  /** Publish the row to its target's readers past its items' lists: a person's dashboard decision, previewed with dry_run first; memory.set and memory.update_by_id o */
+  disclosure?: Disclosure | null;
+  /** The disclosure dry run's preview_sha256, to confirm it; memory.set and memory.update_by_id only. */
+  preview_sha256?: string | null;
   /** For content drawn from restricted items: auto, labelled for the items' readers, or kept in your own scope. Default auto. */
   per_item_outcome?: "auto" | "labelled" | "kept";
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
@@ -22828,7 +23056,7 @@ export interface MemorySetInput {
   char_limit?: number | null;
   sensitivity?: "" | "low" | "medium" | "high";
   dry_run?: boolean;
-  /** Wait for the conflict verdict, `peers` and `older`; default false: an unpinned new key may answer `pending`. A call over MCP waits unless it sends false. */
+  /** Wait for the conflict verdict, `peers` and `older`; default false: an unpinned write may answer `pending`. A call over MCP waits unless it sends false. */
   wait_for_verdict?: boolean;
   /** Store as a proposal, searchable once an admin of the namespace accepts it; default false. */
   proposed?: boolean;
@@ -22837,6 +23065,21 @@ export interface MemorySetInput {
   /** Items this write was derived from, as memory:<namespace>/<key> or knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. Default none. */
   derived_from?: string[] | null;
   include_per_item?: boolean | "own" | null;
+}
+
+export interface DisclosurePreview {
+  /** The items, as derived_from names them; only for a caller every item's list admits. */
+  items?: string[] | null;
+  /** How many items the disclosure publishes. */
+  item_count: number;
+  /** The people who read the target; null when there are too many to count. */
+  target_readers?: number | null;
+  /** Readers of the target whom some item's list leaves out, who would read it; null when the readers are not counted. */
+  newly_reading?: number | null;
+  /** Set when the target has more readers than a preview counts: the bound. */
+  readers_over?: number | null;
+  /** Send it back with the same call, without dry_run, to confirm. */
+  preview_sha256: string;
 }
 
 export interface OlderNote {
@@ -22848,6 +23091,8 @@ export interface OlderNote {
 }
 
 export interface MemorySetOutput {
+  /** Set on a disclosure's dry run: what it would publish. */
+  disclosure_preview?: DisclosurePreview | null;
   /** Set when per_item_outcome was served otherwise: kept asked by a writer with no person is stored labelled. */
   applied?: Applied[] | null;
   /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
@@ -24282,6 +24527,10 @@ export interface MemoryUpdateOutput {
 }
 
 export interface MemoryUpdateByIdInput {
+  /** Publish the row to its target's readers past its items' lists: a person's dashboard decision, previewed with dry_run first; memory.set and memory.update_by_id o */
+  disclosure?: Disclosure | null;
+  /** The disclosure dry run's preview_sha256, to confirm it; memory.set and memory.update_by_id only. */
+  preview_sha256?: string | null;
   org: string;
   memory_id: string;
   value?: Record<string, unknown> | unknown[] | string | number | boolean | null;
@@ -24294,9 +24543,19 @@ export interface MemoryUpdateByIdInput {
   relations?: Array<[string, string, string]>;
   entity_types?: Record<string, string> | null;
   evidence_class?: "" | "firsthand" | "reported" | "inferred" | null;
+  /** labelled shares a memory kept in your own scope with the target's readers its items admit; auto leaves its label as it is. Default auto. */
+  per_item_outcome?: "auto" | "labelled";
+  /** Preview the disclosure sent beside it and store nothing; refused without disclosure. Default false. */
+  dry_run?: boolean;
 }
 
 export interface MemoryUpdateByIdOutput {
+  /** Set on a disclosure's dry run: what it would publish. */
+  disclosure_preview?: DisclosurePreview | null;
+  /** Set on a row not stored for every reader of its target: kept in your own scope, served to its writer alone, or stored for the readers its items admit when they  */
+  withheld?: Withheld | null;
+  /** How many readers of the target the items' access lists leave out; absent when none is. */
+  withheld_from_readers?: number | null;
   updated: boolean;
   new_version?: number;
   content_sha256?: string;
@@ -24305,6 +24564,7 @@ export interface MemoryUpdateByIdOutput {
   duplicate_of?: string;
   idempotent_replay?: string;
   ontology_notes?: OntologyNote[];
+  dry_run?: boolean;
 }
 
 export interface MemoryUserCorrectionsAcceptInput {
@@ -25052,6 +25312,7 @@ export interface NamespaceGetOutput {
   preferred_namespaces?: string[] | null;
   archived_down_rank_factor?: number | null;
   decision_categories?: string[] | null;
+  mine_uploads?: boolean | null;
   assistant_default_namespaces?: string[] | null;
   assistant_max_namespaces?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
@@ -25730,6 +25991,8 @@ export interface NamespaceRegisterInput {
   archived_down_rank_factor?: number | null;
   /** The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps th */
   decision_categories?: string[] | null;
+  /** Whether decisions are mined from this namespace's uploads (the documents no source wrote), within the deployment's daily mining budget; null keeps the stored sw */
+  mine_uploads?: boolean | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
@@ -25877,6 +26140,10 @@ export interface NamespaceSnapshotOutput {
   audit_tail_count: number;
   include_embeddings: boolean;
   memories: SnapshotMemoryRow[];
+  labelled_memories?: SnapshotLabelledRow[];
+  labelled_memory_count?: number;
+  kept_left_out?: number;
+  applied?: Applied[];
   types: SnapshotTypeRow[];
   grants: SnapshotGrantRow[];
   audit_tail: SnapshotAuditRow[];
@@ -25898,6 +26165,7 @@ export interface SnapshotMemoryRow {
   expires_at?: string | null;
   entities?: string[];
   version?: number;
+  version_text?: string;
   content_sha256?: string;
   actor?: string;
   source_class?: string;
@@ -25948,6 +26216,83 @@ export interface SnapshotMemoryRow {
   concepts?: string[];
   input_namespaces?: string[];
   reach_removed?: string[];
+  seal?: string;
+}
+
+export interface SnapshotLabelledRow {
+  memory_id: string;
+  agent: string;
+  user_id: string;
+  session_id: string;
+  run_id: string;
+  memory_key: string;
+  memory_type: string;
+  value: string;
+  confidence: number;
+  source_trace: string;
+  pinned: boolean;
+  pinned_by?: string;
+  expires_at?: string | null;
+  entities?: string[];
+  version?: number;
+  version_text?: string;
+  content_sha256?: string;
+  actor?: string;
+  source_class?: string;
+  evidence_class?: string;
+  source_resource_id?: string;
+  verified_by?: string;
+  verified_at?: string | null;
+  verified_sha256?: string;
+  verified_via?: string;
+  confirmed_at?: string | null;
+  grounding?: string;
+  evidence?: string;
+  tags?: string[];
+  valid_at?: string | null;
+  valid_to?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  value_json?: string;
+  status?: "active" | "conflicted" | "tombstoned" | "duplicate" | "superseded" | "rejected" | "proposed";
+  requires_review?: boolean | null;
+  conflict_with?: string[];
+  duplicate_of?: string;
+  evidence_count?: number;
+  recall_count?: number;
+  last_recalled_at?: string | null;
+  cross_promoted_from_memory_id?: string;
+  cross_promoted_from_namespace?: string;
+  superseded_by?: string;
+  rejection_reason?: string;
+  temporal_anchor?: string | null;
+  temporal_confidence?: number;
+  invalid_at?: string | null;
+  char_limit?: number | null;
+  reinforcement_count?: number;
+  last_reinforced_at?: string | null;
+  mentioned_at?: string | null;
+  sensitivity?: string;
+  redacted_at?: string | null;
+  redaction_reason?: string;
+  lock_mode?: string;
+  lock_reason?: string;
+  lock_until?: string | null;
+  locked_by?: string;
+  locked_at?: string | null;
+  on_expire?: string;
+  expire_reason?: string;
+  files?: string[];
+  concepts?: string[];
+  input_namespaces?: string[];
+  reach_removed?: string[];
+  seal?: string;
+  items?: SnapshotItem[];
+}
+
+export interface SnapshotItem {
+  mirror: string;
+  source_uri: string;
 }
 
 export interface SnapshotTypeRow {
@@ -26625,6 +26970,7 @@ export interface ObserveRecordOutput {
   has_error?: boolean;
   narrative_chars?: number;
   skipped_reason?: string;
+  queued?: boolean;
 }
 
 export interface OpsCapabilitiesInput {
@@ -27231,6 +27577,7 @@ export interface OrgListOntologyInput {
   status?: "accepted" | "pending" | "tombstoned" | null;
   names?: string[];
   files_source?: string | null;
+  /** Also count, on each listed term the org layer holds a row of, the namespaces that copy, hide or shadow it; reads the whole org's vocabulary. */
   with_reach?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -27371,6 +27718,7 @@ export interface OrgRegisterOntologyInput {
   name: string;
   description?: string;
   usage_notes?: string | null;
+  /** Refused (422 org_field_not_allowed) when it holds a ref: code refs resolve per namespace, so add them in each namespace that follows the term. */
   code_refs?: string[] | null;
   transitive?: boolean | null;
   status?: "accepted" | "pending" | "tombstoned";
@@ -27383,10 +27731,13 @@ export interface OrgRegisterOntologyInput {
   to_types?: string[] | null;
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
+  /** Refused (422 org_field_not_allowed) when set: an entity spec ties records stored per namespace, so set it in each namespace that follows the term. */
   entity?: EntitySpec | null;
   parent_type?: string | null;
   derived?: DerivedIn | null;
+  /** The sha256 org.list_ontology served for the term, or 'absent' for a term the org sets nothing of: refused (409) when it changed since; null checks nothing. */
   if_match_sha256?: string | null;
+  /** Check the term as a save would and answer where it reaches (reach), without saving it. */
   dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -27467,8 +27818,10 @@ export interface OrgSetInheritedOntologyInput {
   org: string;
   kind: "entity_type" | "relation_verb" | "attribute";
   name: string;
+  /** follow drops the org's copy; hide and show turn the relation off and on across the org; the memory-facts actions set its use where a namespace chose none. */
   action: "follow" | "hide" | "show" | "use_for_memory_facts" | "stop_using_for_memory_facts";
   if_match_sha256?: string | null;
+  /** Answer what the change would do and where it reaches (reach), and refuse as the change would, without saving it. */
   dry_run?: boolean;
   include_per_item?: boolean | "own" | null;
 }
@@ -28131,6 +28484,7 @@ export interface ProfileRenderOutput {
   section_count: number;
   total_chars: number;
   labels?: string[];
+  applied?: Applied[];
 }
 
 export interface ProfileReplaceInput {
@@ -29279,6 +29633,7 @@ export interface SearchQueryInput {
   include_superseded?: boolean;
   page?: string;
   include_turns?: boolean;
+  citation_prior?: number;
   sections?: Array<"memory" | "knowledge" | "profile" | "conversations" | "tracker" | "catalog"> | null;
   coverage?: "summary" | "full";
   snippet_chars?: number | null;
@@ -29396,7 +29751,7 @@ export interface CatalogSearchHit {
   state: "current" | "behind" | "not_syncing" | "paused" | "unknown" | "failed";
   source_uri?: string;
   ref?: string;
-  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title" | "filter">;
+  matched_by?: Array<"literal" | "words" | "meaning" | "key" | "title" | "filter" | "citation_prior">;
   probe_state?: "ok" | "failing" | "unknown" | null;
   evidence?: "discovery";
   next?: NextCall | null;
@@ -31901,6 +32256,7 @@ export type OpName =
   | "code.repo.set_documents"
   | "code.repo.set_pr_decisions"
   | "code.repo.set_source"
+  | "code.repo.update"
   | "code.repo_group.delete"
   | "code.repo_group.list"
   | "code.repo_group.set"
@@ -32537,6 +32893,7 @@ export interface OpMap {
   "code.repo.set_documents": { input: CodeRepoSetDocumentsInput; output: CodeRepoSetDocumentsOutput };
   "code.repo.set_pr_decisions": { input: CodeRepoSetPrDecisionsInput; output: CodeRepoSetPrDecisionsOutput };
   "code.repo.set_source": { input: CodeRepoSetSourceInput; output: CodeRepoSetSourceOutput };
+  "code.repo.update": { input: CodeRepoUpdateInput; output: CodeRepoUpdateOutput };
   "code.repo_group.delete": { input: CodeRepoGroupDeleteInput; output: CodeRepoGroupDeleteOutput };
   "code.repo_group.list": { input: CodeRepoGroupListInput; output: CodeRepoGroupListOutput };
   "code.repo_group.set": { input: CodeRepoGroupSetInput; output: CodeRepoGroupSetOutput };
@@ -33173,6 +33530,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": "", "description": "card", "item_descriptions": "card", "tags": "card", "audience": "audience"} },
   { name: "code.repo.set_pr_decisions", group: "code", method: "repoSetPrDecisions", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"read_back": "read_back"} },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "code.repo.update", group: "code", method: "repoUpdate", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "code.repo_group.delete", group: "code", method: "repoGroupDelete", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.repo_group.list", group: "code", method: "repoGroupList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "code.repo_group.set", group: "code", method: "repoGroupSet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -33198,7 +33556,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "bulk_per_item": "bulk_per_item", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "recall_per_item": "recall_per_item", "working_for": ""} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "bulk_per_item": "bulk_per_item", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "mine_uploads": "", "recall_per_item": "recall_per_item", "working_for": ""} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -33366,8 +33724,8 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.list", group: "knowledge", method: "schemaChecksList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
-  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"collapse_documents": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "expand": "", "facet_counts": "", "facet_values": "", "facets": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "linked_to": "", "machine_authored": "", "not_linked": "", "page": "", "recheck_permissions": "", "reply_chars": "", "sources": "", "audience": "audience"} },
-  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "profile": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
+  { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage", appliedFields: {"citation_prior": "", "collapse_documents": "", "contains_whole": "", "date": "", "exclude": "", "exclude_tags": "", "expand": "", "facet_counts": "", "facet_values": "", "facets": "", "include_hidden": "", "include_turns": "", "kinds": "", "lifecycle": "", "linked_to": "", "machine_authored": "", "not_linked": "", "page": "", "recheck_permissions": "", "reply_chars": "", "sources": "", "audience": "audience"} },
+  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "members_notified": "", "backfill_days": "", "recording_links": "", "archived_on": "", "authority": "card", "description": "card", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "profile": "", "mining": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.held", group: "knowledge", method: "sourceHeld", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
@@ -33386,7 +33744,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.set_retention", group: "knowledge", method: "sourceSetRetention", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.set_rules", group: "knowledge", method: "sourceSetRules", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, appliedFields: {"qualify": "", "profile_digest": ""} },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"disclosure": "", "repo": "", "config": "", "members_notified": "", "read_again": "", "backfill_days": "", "recording_links": "", "confirm": "", "optout_reaction": "", "archived_on": "", "authority": "card", "description": "card", "examples": "", "item_descriptions": "card", "item_tags": "card", "kind_options": "", "preferred_sources": "", "tags": "card", "discover_org_wide": "", "modes": "contract", "lag_bounds": "contract", "terms": "contract", "deletion_lag_action": "contract", "reads_as": "reads_as", "profile": "", "dry_run": "", "mining": "", "tier": "tier_check", "tier_override_reason": "tier_check", "audience": "audience"} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false, replays: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, replays: false },
@@ -33517,7 +33875,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.search", group: "memory", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"entity_type": "", "exclude_tags": "", "since": "", "tags_every": "", "until": "", "audience": "audience"} },
   { name: "memory.search_trace", group: "memory", method: "searchTrace", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, everyAgent: true, appliedFields: {"exclude_tags": "", "tags_every": "", "reply_offset": "", "audience": "audience"} },
   { name: "memory.search_trace_log", group: "memory", method: "searchTraceLog", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", contract: 2, budgetP99Ms: 250, audit: false, readOnly: false, appliedFields: {"derived_from": "label_checked", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked", "per_item_outcome": "", "entity_types": "", "only_for": "", "private": "", "stage": "", "audience": "audience", "char_limit": "", "citations": "", "classify": "", "clear_expiry": "", "confidence": "", "dry_run": "", "entities": "", "evidence_class": "", "expire_reason": "", "files": "", "if_match_sha256": "", "include_per_item": "", "memory_key": "", "memory_type": "", "on_expire": "", "pinned": "", "proposed": "", "relations": "", "sensitivity": "", "source_class": "", "source_resource_id": "", "source_trace": "", "tags": "", "ttl_seconds": "", "valid_at": "", "valid_to": "", "value": ""}, storesContent: true },
+  { name: "memory.set", group: "memory", method: "set", idempotent: true, role: "writer", maturity: "stable", contract: 2, budgetP99Ms: 250, audit: false, readOnly: false, appliedFields: {"derived_from": "label_checked", "derived_from_complete": "label_checked", "derived_from_run": "label_checked", "labels": "label_checked", "per_item_outcome": "", "disclosure": "", "preview_sha256": "", "entity_types": "", "only_for": "", "private": "", "stage": "", "audience": "audience", "char_limit": "", "citations": "", "classify": "", "clear_expiry": "", "confidence": "", "dry_run": "", "entities": "", "evidence_class": "", "expire_reason": "", "files": "", "if_match_sha256": "", "include_per_item": "", "memory_key": "", "memory_type": "", "on_expire": "", "pinned": "", "proposed": "", "relations": "", "sensitivity": "", "source_class": "", "source_resource_id": "", "source_trace": "", "tags": "", "ttl_seconds": "", "valid_at": "", "valid_to": "", "value": ""}, storesContent: true },
   { name: "memory.set_aside", group: "memory", method: "setAside", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1050, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "memory.set_from_messages", group: "memory", method: "setFromMessages", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 2700, audit: false, readOnly: false, appliedFields: {"source_class": "", "audience": "audience"} },
   { name: "memory.stack", group: "memory", method: "stack", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
@@ -33531,7 +33889,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory.unlock", group: "memory", method: "unlock", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.unpin", group: "memory", method: "unpin", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 40, audit: true, readOnly: false },
   { name: "memory.update", group: "memory", method: "update", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 170, audit: false, readOnly: false, appliedFields: {"entity_types": ""} },
-  { name: "memory.update_by_id", group: "memory", method: "updateById", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false, appliedFields: {"entity_types": ""} },
+  { name: "memory.update_by_id", group: "memory", method: "updateById", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 130, audit: false, readOnly: false, appliedFields: {"entity_types": "", "per_item_outcome": "", "disclosure": "", "preview_sha256": "", "dry_run": "dry_run"} },
   { name: "memory.user_corrections.accept", group: "memory", method: "userCorrectionsAccept", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "memory.user_corrections.decline", group: "memory", method: "userCorrectionsDecline", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "memory.user_corrections.dismiss", group: "memory", method: "userCorrectionsDismiss", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
@@ -33569,7 +33927,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.plan_ontology", group: "namespace", method: "planOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "mine_uploads": "", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_inherited_sha256": "", "if_match_sha256": "", "parent_type": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.remove_category", group: "namespace", method: "removeCategory", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
@@ -33664,7 +34022,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "run.reliance", group: "run", method: "reliance", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "run.retract_credit", group: "run", method: "retractCredit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "run.revision_runs", group: "run", method: "revisionRuns", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
-  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"block_types": "", "collapse_documents": "", "contains": "", "contains_whole": "", "date": "", "entity_type": "", "exclude": "", "exclude_tags": "", "expand": "", "facet_counts": "", "facet_values": "", "facets": "", "formats": "", "include_turns": "", "kinds": "", "lifecycle": "", "linked_to": "", "live_deadline_ms": "", "match": "", "namespaces": "", "not_linked": "", "order": "", "recheck_permissions": "", "reply_chars": "", "session_ids": "", "since": "", "source_classes": "", "sources": "", "tags_every": "", "until": "", "uri_prefix": "", "audience": "audience", "as_of": "", "bodies": "", "body_budget_tokens": "", "brute_force": "", "collapse_sections": "", "coverage": "", "dedupe": "", "fields": "", "format": "", "include_per_item": "", "include_scoped": "", "include_superseded": "", "kinds_first": "", "known_as_of": "", "lexical_weight": "", "literal": "", "live": "", "min_similarity": "", "namespace_scope": "", "narrow_spans": "", "page": "", "prefer": "", "query": "", "recipe": "", "rerank": "", "reviewed_only": "", "rewrite": "", "search_mode": "", "sections": "", "snippet_chars": "", "tags": "", "top_k": ""} },
+  { name: "search.query", group: "search", method: "query", idempotent: true, role: "viewer", maturity: "stable", contract: 1, budgetP99Ms: 3500, audit: false, readOnly: true, timeFields: ["known_as_of", "as_of"], coverageField: "coverage", appliedFields: {"block_types": "", "collapse_documents": "", "contains": "", "contains_whole": "", "date": "", "entity_type": "", "exclude": "", "exclude_tags": "", "expand": "", "facet_counts": "", "facet_values": "", "facets": "", "formats": "", "include_turns": "", "kinds": "", "lifecycle": "", "linked_to": "", "live_deadline_ms": "", "match": "", "namespaces": "", "not_linked": "", "order": "", "recheck_permissions": "", "reply_chars": "", "session_ids": "", "since": "", "source_classes": "", "sources": "", "tags_every": "", "until": "", "uri_prefix": "", "audience": "audience", "as_of": "", "bodies": "", "body_budget_tokens": "", "brute_force": "", "citation_prior": "", "collapse_sections": "", "coverage": "", "dedupe": "", "fields": "", "format": "", "include_per_item": "", "include_scoped": "", "include_superseded": "", "kinds_first": "", "known_as_of": "", "lexical_weight": "", "literal": "", "live": "", "min_similarity": "", "namespace_scope": "", "narrow_spans": "", "page": "", "prefer": "", "query": "", "recipe": "", "rerank": "", "reviewed_only": "", "rewrite": "", "search_mode": "", "sections": "", "snippet_chars": "", "tags": "", "top_k": ""} },
   { name: "session.brief_close", group: "session", method: "briefClose", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "session.brief_delete", group: "session", method: "briefDelete", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 250, audit: true, readOnly: false },
   { name: "session.brief_get", group: "session", method: "briefGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
@@ -34282,6 +34640,7 @@ export const NO_DEFAULT_NAMESPACE_OPS: ReadonlySet<string> = new Set([
   "code.repo.set_documents",
   "code.repo.set_pr_decisions",
   "code.repo.set_source",
+  "code.repo.update",
   "code.repo_group.delete",
   "code.repo_group.list",
   "code.repo_group.set",

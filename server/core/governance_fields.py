@@ -169,6 +169,8 @@ _INHERITANCE_SINCE: Final = 339
 _REPO_AUDIENCE_SINCE: Final = 354
 # schemas/migrations/365_source_pause_gate.sql, from which a native source's pause is stored.
 _SOURCE_PAUSE_SINCE: Final = 365
+# schemas/migrations/480_code_repo_entry_settings.sql, which adds a repository's `org_readable`.
+_ORG_READABLE_SINCE: Final = 480
 _LABELS = "loom.namespace_label_settings"
 # schemas/migrations/416_grant_expiry.sql, which adds a grant's expiry.
 _GRANT_EXPIRY_SINCE: Final = 416
@@ -519,6 +521,15 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         default=2,
         since=_INHERITANCE_SINCE,
     ),
+    # Whether every member of the org reads the index (1): a platform admin's to set.
+    ("loom.code_repos", "org_readable"): FieldRule(
+        "per_value",
+        "namespace",
+        "code.repo.update",
+        values={0: "restrictive", 1: "widening"},
+        default=0,
+        since=_ORG_READABLE_SINCE,
+    ),
     # The audiences a repository is served to: an added grant widens, a removed one
     # restricts.
     ("loom.code_repo_audience", "audience_grants"): FieldRule(
@@ -831,6 +842,7 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "preferred_namespaces",
         "archived_down_rank_factor",
         "decision_categories",
+        "mine_uploads",
     ),
     **_ordinary(
         "loom.namespaces",
@@ -975,7 +987,14 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
     **_ordinary("loom.sso_links", _BOOK, "linked_by", "linked_at", "version"),
     **_ordinary("loom.code_repos", _KEY, "org", "namespace"),
     **_ordinary(
-        "loom.code_repos", _FIXED, "repo", "git_remote", "git_branch", "row_kind", "indexer"
+        "loom.code_repos",
+        _FIXED,
+        "repo",
+        "git_remote",
+        "git_branch",
+        "row_kind",
+        "indexer",
+        "trunk",
     ),
     **_ordinary(
         "loom.code_repos",
@@ -995,6 +1014,8 @@ ORDINARY_FIELDS: Final[Mapping[tuple[str, str], str]] = {
         "include_contrib_paths",
         "ignore_file",
         "name_stem",
+        "git_extra_branches",
+        "git_fetch_pr_heads",
     ),
     **_ordinary("loom.code_repos", _SECRET, "github_token_enc"),
     **_ordinary("loom.code_repos", _BOOK, "created_by", "created_at", "updated_at", "version"),
@@ -1316,7 +1337,7 @@ REDO: Final[Mapping[str, Redo]] = {
         "repository opened",
         "Repositories → Access",
         "a repository admin sets its access again (`code.repo.set_access`), or adds it again "
-        "(`code.repo.add`)",
+        "(`code.repo.add`); a platform admin makes it org-readable again (`code.repo.update`)",
     ),
     "code_repo_audience": Redo(
         "repository audience widened",

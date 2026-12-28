@@ -342,7 +342,8 @@ def _slots(*states: vi.IndexState) -> index_state._State:
         for slot, value in (("method", s.method), ("build", s.build))
     ]
     asked = frozenset(s.namespace for s in states if s.asks_graph())
-    return index_state._State(rows, frozenset(s.namespace for s in states), WIDTH, asked)
+    namespaces = frozenset(s.namespace for s in states)
+    return index_state._State(DOCUMENT_INDEX, rows, namespaces, WIDTH, asked)
 
 
 def _hold(
@@ -379,7 +380,7 @@ def _hold_clustered(
     _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (
         math.inf,
-        index_state._State([*held.rows, *rows], held.indexed, WIDTH),
+        index_state._State(DOCUMENT_INDEX, [*held.rows, *rows], held.indexed, WIDTH),
     )
 
 
@@ -1504,7 +1505,8 @@ async def test_a_cold_graph_keeps_any_other_reason_the_request_gives(
     reason it could not: a page past the candidate ceiling, or label removals or filters
     that keep less than `vector_filter_postfilter_min_share` of its rows. `cold`, from
     the replicas or from a read past its time limit, names only a scan the warm-up would
-    have spared, and only then reaches the ledger and the leg's tier."""
+    have spared, and only then reaches the leg's tier. The ledger notes the reason the
+    graph's fallback answered for, whichever it is."""
     if cause == "unloaded":
         replicas[0] = None
     else:
@@ -1527,9 +1529,8 @@ async def test_a_cold_graph_keeps_any_other_reason_the_request_gives(
 
     assert "candidates" not in ch.kinds()
     assert report.vector_index_skipped() == [("docs", reason)]
-    cold = reason == vi.SKIP_COLD
-    assert work.vector_fallback == ([vi.SKIP_COLD] if cold else [])
-    assert (report.tier() == "cold") == cold
+    assert work.vector_fallback == [reason]
+    assert (report.tier() == "cold") == (reason == vi.SKIP_COLD)
 
 
 async def test_a_cold_graph_counts_towards_the_rescoring_bound(clock: ManualClock) -> None:
@@ -2134,20 +2135,28 @@ async def test_a_namespace_the_label_condition_narrows_is_counted_or_scanned(
 
 
 def _hold_copied(
-    *namespaces: str, copy: str = vi.READY, method: str = "", model: str = MODEL, total: int = 0
+    *namespaces: str,
+    copy: str = vi.READY,
+    method: str = "",
+    model: str = MODEL,
+    total: int = 0,
+    generation: str = "",
 ) -> None:
     """Put a `copy/documents` row of `model` that counts `total` rows for each of
-    `namespaces` in the org's cached state, and a `method` row when `method` names one:
-    with none, a namespace is read as the class's scan."""
+    `namespaces` in the org's cached state, a `method` row when `method` names one (with
+    none, a namespace is read as the class's scan) and a `generation` row when
+    `generation` names one."""
     rows = []
     for ns in namespaces:
         rows.append(_copy_row(ns, copy, model, total))
         if method:
             rows.append({"namespace": ns, "slot": "method", "value": method})
+        if generation:
+            rows.append({"namespace": ns, "slot": "generation", "value": generation})
     _until, held = index_state._cache[(DOCUMENT_INDEX, ORG)]
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (
         math.inf,
-        index_state._State([*held.rows, *rows], held.indexed, WIDTH),
+        index_state._State(DOCUMENT_INDEX, [*held.rows, *rows], held.indexed, WIDTH),
     )
 
 
@@ -2890,6 +2899,28 @@ async def test_a_namespace_with_no_method_row_reads_its_copy_as_the_documents_de
     sql, _params, _ = ch.of("clustered")
     assert ("vector_search_use_quantized_codes = 1" in sql) is codes
     assert report.ranked == {"kb": default} and report.vector_index_skipped() == []
+
+
+async def test_a_namespace_on_the_default_reads_its_copy_whatever_generation_is_left(
+    clock: ManualClock,
+) -> None:
+    """A namespace whose `method` row was cleared follows the documents default, `hnsw`,
+    whose graph no build begins below the graph minimum, so its scan serves it, through
+    its copy once complete, and names `below_min_size`. A `generation` row the method it
+    held before left, which only the `copy` fallback of a namespace whose graph is asked
+    for reads its clusters through, leaves it read through its copy all the same, never
+    by a scan of the chunks."""
+    _hold()
+    _hold_copied("kb", method=vi.DEFAULT, generation=methods.generation_value(3, "a1b2"))
+    ch = _CH(clustered=[_candidate("doc://k", 0.1, namespace="kb")])
+
+    hits, report = await _search(_q(namespaces=("kb",)), ch)
+
+    assert [h.source_uri for h in hits] == ["doc://k"]
+    assert ch.kinds() == ["clustered", "keyed"]
+    _sql, params, _ = ch.of("clustered")
+    assert params["nss"] == ["kb"] and "cids" not in params
+    assert report.ranked == {"kb": SCAN} and report.vector_index_skipped() == [("kb", BELOW)]
 
 
 async def test_a_short_or_failed_copy_page_scans_and_says_failed(clock: ManualClock) -> None:

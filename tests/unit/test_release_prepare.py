@@ -511,6 +511,13 @@ def test_the_previous_release_is_the_highest_final_tag_below(tmp_path: Path) -> 
         prepare.previous_release("1.0.0", tmp_path)
 
 
+def test_the_highest_final_tag_skips_candidates_and_tags_that_published_nothing() -> None:
+    """`make previous-release` writes it as the fixture's `tag`; versions compare by number."""
+    skipped = [*prepare.UNRELEASED, "v99.0.0-rc.1", "nightly"]
+    assert prepare.highest_final(["v0.0.9", "v0.0.10", *skipped]) == "v0.0.10"
+    assert prepare.highest_final(skipped) is None
+
+
 def test_the_merged_pull_requests_are_the_squash_merges_since_the_tag(tmp_path: Path) -> None:
     git_repo.git(tmp_path, "init", "-q")
     (tmp_path / "f").write_text("0")

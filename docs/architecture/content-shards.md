@@ -1,0 +1,329 @@
+# Content shards
+
+Under the Postgres authority, a deployment with content shards keeps each content
+namespace's documents in a shard: a ClickHouse database in a content warehouse, apart from
+the cell's own service. This page describes the tables every shard holds, how the migration
+runner applies them, and how the erasure, label and governance registries classify them.
+The [content directory](content-directory.md) maps each namespace to its shards.
+
+ClickHouse-only and Loom Lite never create or read a content database: only the content
+modules and the fault gate call the shard schema's runner
+(`tests/unit/test_content_directory.py`).
+
+## The schema
+
+The shard schema is the numbered files of `schemas/content_migrations/`.
+`schemas/content_schema.sql` is every table as the files leave it, generated from their text
+by `python scripts/codegen/content_schema.py` and checked by `make lint`. The runner
+(`server/core/schema/content_migrate.py`) applies the files to each shard's database against
+that database's own `_migrations` ledger, under the rules of the cell's
+[migrations](../development/migrations.md): additive only, and an applied file never
+edited. Table names are unqualified: the runner connects to the shard's database, so a
+warehouse holds several shards, each with its tables and ledger.
+
+Before it makes any table, the runner reads the member's database engine, the hosts
+`system.clusters` lists for the database (a row for each replica of each shard of its
+cluster) and the merge pool's size. A self-managed `Replicated` database on more than one
+host is refused (`ContentShardReplicated`): there `select_sequential_consistency` covers
+only quorum inserts, and every `placement` and head read relies on it. Every listed host
+counts, an inactive one too, since it comes back. On ClickHouse Cloud the tables are
+SharedMergeTree, where a sequential read sees every acknowledged insert.
+
+## Keys and identity
+
+Every key leads with the directory's numeric `(org_id, ns_id)`, except those of `segments`
+and `vectors`, which put the content version ahead of them
+([Partitions and parts](#partitions-and-parts)).
+Every row carries the identity tuple `org, namespace, agent, user_id, session_id`, `user_id`
+and `session_id` defaulting to `'-'`, and `ins_time DateTime64(3) DEFAULT now64(3)`, which a
+move and the erasure passes read. The rows derived from a document's text or access carry
+only their ids:
+
+| Table                     | Holds                                                                                     |
+| ------------------------- | ----------------------------------------------------------------------------------------- |
+| `postings`, `term_df`     | a chunk's terms, and per term the chunk and posting counts; no `ins_time`                 |
+| `vectors`, `vector_codes` | a chunk's int8 vector of record with its scale and input HMAC, and its sign code and list |
+| `vector_centres`          | a slice's IVF centres per model and generation                                            |
+| `access_principal_groups` | per principal and source, a bitmap of the access-group indexes that name it               |
+
+A document-keyed row's identity is its head's. A term row in term order would carry a random
+`ins_time` on each of a chunk's rows, so postings and term counts carry none; a move
+rebuilds them on its target.
+
+## The tables
+
+| Table                                                | Engine and key                                                                                                                       | Read                                                                                                                                                     |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `heads`                                              | ReplacingMergeTree(`head_version`), `(org_id, ns_id, doc_key, content_version)`                                                      | one row per document version: state, address, access group, wrapped document key and `key_no`, sealed metadata `enc`, label head columns, person columns |
+| `segments`                                           | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk)`                                                                        | the sealed segment and its chunk's `hidden`, `hidden_passage` and `hidden_reason`                                                                        |
+| `vectors`                                            | MergeTree, `(content_version, org_id, ns_id, doc_key, chunk, model)`                                                                 | rescoring and the masking pass, by key                                                                                                                   |
+| `vector_codes`                                       | ReplacingMergeTree(`ins_time`), `(…, model, list, doc_key, content_version, chunk)`                                                  | the code scan, one list's rows at a time                                                                                                                 |
+| `vector_centres`                                     | MergeTree, `(…, model, generation, level, list)`                                                                                     | the list choice; a row marks a generation complete                                                                                                       |
+| `access_principal_groups`                            | AggregatingMergeTree, `(…, principal, source)`                                                                                       | withholding: `groupBitmap` states and row counts                                                                                                         |
+| `postings`, `term_df`                                | MergeTree `(…, term, bucket, doc_key, content_version, chunk)`; SummingMergeTree `(…, term, bucket)`                                 | the lexical leg, filtered on the posting's access-group index as it scans                                                                                |
+| `access_groups`, `access_members`                    | ReplacingMergeTree, `(…, access_group, bucket)` and `(…, access_group, principal)`                                                   | the head check, joined on the candidates' groups and the caller's principals                                                                             |
+| `sync_entries`                                       | ReplacingMergeTree, `(…, source_id, consumer, scope, map, entry)`                                                                    | a source's sync cursor entries, one row per map and entry                                                                                                |
+| `embed_queue`                                        | ReplacingMergeTree, `(…, doc_key, content_version, chunk, model)`                                                                    | the chunk versions waiting for a vector                                                                                                                  |
+| `metering`, `writer_epochs`                          | SummingMergeTree `(…, hour, metric)`; MergeTree `(…, writer_bucket, epoch)`                                                          | usage counts; a writer bucket's epochs                                                                                                                   |
+| `held_keys`                                          | ReplacingMergeTree, `(…, doc_key, content_version, hold_no)`                                                                         | a held version's document key, wrapped under its hold's key                                                                                              |
+| `document_blobs`                                     | ReplacingMergeTree(`created_at`), `(…, sha256, hold_no, part)`                                                                       | an original's sealed bytes, one row per part of at most 64 MiB, read back in `part` order                                                                |
+| `pass_marks`, `hold_waits`, `pass_sets`              | ReplacingMergeTree `(…, pass)` and `(…, hold, erasure, doc_key)`; MergeTree `(…, run, kind, doc_key, content_version, head_version)` | the passes' watermarks and marks, the documents a step skipped under a hold, a pass run's keys                                                           |
+| the cell's per-document tables of a content document | the cell table's engine, `(org_id, ns_id, …)` with `doc_key` for the address                                                         | through a join with the document's head                                                                                                                  |
+
+The per-document tables are the datasets, discussion turns, parses, anchors, facets, links,
+marks, derivations, held items, item links, address aliases and audit labels of a content
+document (`census.CONTENT_MOVED`). Each keeps the cell table's columns, adds `doc_key` and
+`content_version`, and seals a column that holds the document's text or a participant under
+the document key: the sealed column takes the cell column's name with `_enc`, and no key or
+skip index reads it. The four that carry removals on the cell (`document_facets`,
+`item_derivations`, `item_links` and `item_link_ends`, `label_scope.CARRYING_DERIVED`) leave
+out `label_set_id` and `reach_removed`: a shard serves their rows only through their head,
+which carries the label. A table whose key puts other columns ahead of `doc_key` indexes
+`doc_key` with a bloom filter, so a document's rows are found without reading the
+namespace's range; no skip index reads the document's address.
+`discussion_turns.speaker_keys` holds a per-org keyed HMAC of each normalised speaker key,
+plain, under its bloom filter index, so a speaker erasure finds its rows in SQL. Its
+`person_keys` stay plain under their bloom filter too: they are keyed hashes already
+(`keyed_hash.person_key`), and a speaker preview finds the turn maps that name a person with
+`hasAny(person_keys, …)`. A facet's `value` holds the typed value, or a keyed HMAC of a text
+value, which `value_enc` holds sealed.
+
+Hidden passages are per chunk: `segments`, `postings` and `vectors` carry the chunk's
+`hidden` flag and `hidden_passage`, the passage's id (the first 8 bytes of the SHA-256 of
+the passage, 0 for none), and a head's `hidden_visible` lists the passages a person showed.
+`vector_codes` carries neither: rescoring reads them from `vectors`.
+
+`document_blobs` holds originals, sealed: an upload, at most 64 MiB and so one row, under
+its namespace's source-0 sealing subkey (`hold_no` 0), and a connector original a legal hold
+fetched under that hold's key, as consecutive parts when it is larger. The namespace's
+writer inserts them with the batch, so a move, backup, restore or erasure of the namespace
+covers its originals with its other rows.
+
+## Partitions and parts
+
+`heads`, `segments`, `vectors`, `vector_codes`, `postings` and `access_principal_groups`
+are partitioned by `ns_id % 64`, which ClickHouse prunes for `ns_id = X`, an `IN` list and a
+tuple `(org_id, ns_id) IN`, so a namespace's reads open only its partition's parts.
+`document_blobs` takes the same partition. `pass_sets` is partitioned by run, so a finished
+run's keys leave by `DROP PARTITION`, which is not a mutation; its 30-day TTL removes an
+abandoned run's. Every other table is unpartitioned. No table has a projection.
+
+`heads` and `vectors` write compact parts (`min_bytes_for_wide_part` above any part they
+merge), so a key's check or a candidate's rescoring reads one range of each part, and set
+`enable_block_number_column` and `enable_block_offset_column`: a delete run with
+`lightweight_delete_mode = 'lightweight_update_force'` writes a patch part, which reads
+apply and merges fold in, instead of rewriting a compact part whole. `heads` uses
+granularity 256 and 4 KiB compression blocks; `vectors` granularity 8.
+
+`segments` and `vectors` lead their keys with `content_version`, which rises with the
+batches that write it, so a merged part holds a run of versions and a key falls in the range
+of about one part. With the document leading, every merged part spans the namespace's
+documents, and a key brackets nearly every part. A version's segments are inserted once, by
+its batch, and never rewritten: a person showing a hidden passage writes a head row. A
+version's rows share the prefix `(content_version, org_id, ns_id, doc_key)` whichever batch
+inserted them, so a statement on `segments` or `vectors` names the versions it reads or
+deletes, and finds every part that holds them: vectors embedded a batch later land in the
+next part, whose range overlaps by those. A bulk insert (a move, a restore) inserts in
+`content_version` order, so the target's parts stay in write order too. A candidate's read
+of `vectors` is one range of its 8-row granule, and of the granule before it too when its
+version's rows start a granule: a granule's range closes on the next mark's key. A
+statement that names only `(org_id, ns_id)` reads every part of its partition. `heads`
+keeps the document after `(org_id, ns_id)`: it is also read by document alone, and the head
+rows a version gets later (its supersession, a metadata change, its erasure) carry its old
+version, so its parts would not stay in write order.
+
+`hold_waits` has no TTL: a done row's keys are read first and every version of each is
+deleted by those keys, so `FINAL` never shows an older waiting version. A delete whose
+subquery reads the table `FINAL` can leave the older version: the subquery is read again
+while the delete applies, after the done version's part lost its row.
+
+## Settings
+
+Every table sets `primary_key_lazy_load = 0`, so a part's primary index is in memory once
+the part is loaded, and leaves `prewarm_mark_cache` at its default, off: marks load as reads
+need them, so the mark cache holds those of the namespaces in use, not every part's. No
+table sets `cache_populated_by_fetch`: the inserting member writes its new and merged parts
+through its cache, and the other members cache parts as searches read them. Merges stop at
+4 GiB (`max_bytes_to_merge_at_max_space_in_pool`), so a merge's new and source parts fit
+the cache's headroom. `heads` stops at 8 GiB: a cold head check reads a granule in every
+part whose range brackets its key, and every heads part spans every document, so a full
+shard's partition keeps to a few big parts. `heads` and `vectors` set
+`merge_max_bytes_to_prewarm_cache` to their ceiling and
+`merge_total_max_bytes_to_prewarm_cache` to six merges at it (48 GiB and 24 GiB), so the
+inserting member caches the compact parts it merges.
+
+Each table sets `number_of_free_entries_in_pool_to_lower_max_size_of_merge` to the member's
+merge pool entries less `MERGES_AT_CEILING` (6), and at least 0, so ClickHouse lowers the
+largest merge once fewer entries are free and about six merges run at the ceiling at once.
+The migration files write it as `{free_entries_to_lower_merges}`, which the runner fills in
+from `system.metrics` `BackgroundMergesAndMutationsPoolSize`: the task count ClickHouse
+checks the setting against, which `system.server_settings` overstates where the server
+lowered its pool. ClickHouse checks the figure only at `CREATE` and `ALTER`, so a table
+keeps the figure of the pool it was made on. Every run of the runner therefore sets it again
+on each table whose figure differs (`content_migrate.set_figure`), before it applies a file:
+a run after a member is resized or replaced brings every table to the new pool.
+
+## Access groups
+
+A namespace's writer interns each distinct (source, access list) as an access group
+(`server/knowledge/domain/access_groups.py`). Its id is the first 16 bytes of the SHA-256 of
+(`ns_id`, source id, the list's stored form less the time it was read,
+`access_groups.stored_form`), kept in a `FixedString(16)`: every bucket and process that
+interns one list makes one id and one set of `access_members` rows, which ReplacingMergeTree
+keeps once, and a collision at 10^9 groups of a namespace is below 10^-20. A worker uploads
+a copy again with its list read anew; the list names the same group, and the copy's head
+keeps the time (`access_checked_at`), which admission puts back on the group's list
+(`access_groups.copy_list`), so each copy is judged by its own read. Each writer bucket
+keeps its own `access_groups` row for a group with a dense 32-bit index from the bucket's
+range, `(bucket % 64) << 26` plus a sequence. A shard holds at most 64 consecutive buckets
+of a namespace, so two buckets of one slice never share a range, and an index depends on its
+bucket number alone, so a split keeps every index. A writer that takes a bucket's lease
+reads the bucket's largest index on the shard (`access_groups.largest_index`) and interns
+above it; a batch whose new groups would pass the bucket's 2^26 indexes is refused whole
+(`IndexesExhausted`). The sequence is cumulative: a deleted group's index comes back only
+when it was the bucket's largest, after the pass that deleted the group rebuilt the bitmaps
+under the bucket's lease.
+
+A group's members are the principals its list names, each the first 16 bytes of the SHA-256
+of a key: `e:<email>` and `d:<domain>` as `access_list.key_spelling` spells them;
+`g:<source>:<group>` for an upstream group, written under both the list's source and the org
+identity source, since a namespace admin may switch the source's `group_evidence` after the
+list is interned and main reads the evidence it declares at check time; `owner:<owner>` for
+the list's owning account, spelled as an email is; and `anyone`. Both sides of the join are
+spelled in Python, as main's check compares: it intersects Python-lowered addresses, and its
+directory ties a list's owner to a person only by an ASCII-case match of the person's handle
+or of one of their addresses, so a non-ASCII entry needs no bucket key (main's `access_keys`
+carry such buckets because ClickHouse, not Python, spells those keys). A list's domain and
+`anyone` rows are `fetch_only` when the list is shared org-wide or by link, whatever its
+source's `discover_org_wide`: a fetch by address counts them, and search and listing only
+for a source that sets the option when they read (`access_sql`'s `shown`). The class of a
+list stored with none also depends on whether the source's writer classes its lists
+(`source_access.classifies`: a worker source's `anyone` is a link, any other source's is
+public), but a source's credential mode is fixed when it is created and the source id is
+part of the group id, so each group still has one set of member rows. An unread list's group
+has no members.
+
+In an ordinary namespace, direct writes and uploads are group 0 (16 zero bytes, the nil
+source) and each connector source has a namespace-wide group (`namespace_wide = 1`) with no
+member rows; both pass for every reader of the namespace. A mirror namespace has neither, so
+a mirrored head with no group, or with an unread list, admits nobody. A permission change
+writes a new head row for the same content version with the new group: the version's
+segments and vectors stay, its code rows and postings are inserted again under the new
+group's index, and the masking pass deletes its postings under the old index. A new read of
+an unchanged list also writes a new head row, with the new `access_checked_at` under the
+same group and index, and inserts nothing else again: a head left at the older time is
+judged by the older read's age.
+
+The head check's access term (`access_groups.access_sql`) passes a head whose group, in the
+caller's org and namespaces, has a member row naming one of the caller's principals, or is a
+namespace-wide group of an ordinary namespace. The statement sends principals, never groups,
+and joins `access_members` on its candidates' groups, since a reader of a namespace of
+per-file shares may read tens of millions of groups. A reader in thousands of upstream
+groups has more principals than one form field holds, so they are bound in as many
+parameters as they need (`ch_params.one_of`). The term only narrows: a mirrored copy's list
+is judged by main's check (`ReadPlan.admits`, through `access_scope.mirror_admitted`), with
+the plan's group evidence read on every call, its `discoverable` rule for search and
+listing, and no admission kept. That is main's `check` less its `confirm` and its
+`acl_stale` count, which the served path adds: a copy whose source sets a recheck age and
+whose listing is past it is asked of its source, and withheld where it cannot be asked,
+before it is served (`ReadPlan.confirm`), and under `keeps_stale` a copy refused only for
+the age of its evidence is counted withheld as `acl_stale` (`ReadPlan.stale_counted`). A
+caller's principals match every list main's check admits it to, so the narrowing loses no
+row. A person's principals are their verified addresses, the owner keys of their login
+handle and of each address, which are the spellings main's directory maps to them as a
+list's owner, and every upstream group whose current membership row names one of their
+addresses (`group_members.groups_naming`, read by member through the bloom filter index on
+the members' compared spelling, past every committed write, and not capped at
+`knowledge_identity_max_groups_per_reader`). They are kept per reader while the grant fence
+holds and the org's grant and group marks have not moved, for `grant_cache_ttl_seconds` at
+most and within a byte bound, since a reader's groups choose a set's size; a stale set
+admits no row on its own, since main's check decides every mirrored copy and an ordinary
+namespace's groups name no principal. A bot reads as the emails and groups its sources map
+it to, and a caller with no person as `anyone`. An interned list never changes, so lists are
+kept by group id.
+
+What a request withholds is `copy_freshness.withheld`'s answer turned into terms on the
+head's own address and tags (`access_groups.withheld_sql`), the predicates of
+`Withheld.hides_address`: a copy address of a withheld source by the source id it names, or
+any copy address where the stamps were not read; any other address carrying a withheld
+`source:<name>` tag, or any `source:` tag where the withhold cards were not read. The
+withheld pairs and tags take as many parameters as a form field's size needs, as main's do.
+The namespaces the request's audience cut, and their derived shadows, leave its scope, as
+main's `hides_address` cuts them, and a strict caller is refused where main's strict `kept`
+refuses (`access_scope.refuses`); the documents' tags are the heads' own, read by the
+statement that applies them. The vector leg may subtract the `ALL` bitmap rows of the
+withheld copy sources (`AccessScope.withheld_sources`), which only saves reads.
+
+A compaction pass deletes a group with its members only when it found no head row of any
+state referencing it at two passes at least a day apart: the first records the groups it
+finds unreferenced (`access_groups.unreferenced_now`) as `pass_sets` rows of kind
+`access_group`, and the next returns those still held and still unreferenced
+(`access_groups.unreferenced`). A batch inserts the group and member rows of every group it
+references, stored or not, so a batch that lands after a deletion restores them.
+
+## Statements
+
+Every statement sent to a shard joins `placement` or reads heads, holds, access groups or
+the rows a check or a pass relies on, so each runs with `ch.decision_settings()`, which
+turns the query condition cache off, and under sequential consistency. The shard's client
+(`ch.ContentShardClient`) sets both as client settings when it connects, and puts them over
+each statement's own settings and its traffic class's (`LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`),
+which the driver would otherwise send in their place. So every statement and insert sent
+through it carries them, and none can be sent without them
+(`tests/unit/test_content_statement_settings.py`).
+
+## Sealing
+
+A shard holds a document's text sealed: `segments.enc`, the head's metadata `enc`, the
+parses, the text and participant columns of `discussion_turns`, and the facet values and
+anchors that carry text (`server/knowledge/domain/content_seal.py`). Each sealed value is
+AES-256-GCM over compressed JSON under the version's document key, with associated data
+naming its table and column, `(org_id, ns_id, doc_key, content_version)` and the rest of its
+row's key (a segment's chunk, a facet item's field and value, a turn's revision), each part
+prefixed by its length, so a value copied to another column, row, namespace or org does not
+open. The head stores the document key wrapped by AES key wrap under its source key's wrap
+subkey, 40 bytes, with the source key's `key_no`; the source keys are in Postgres ([storage
+authority](storage-authority.md#content-shard-keys)).
+
+A reader reads the source keys its heads name by number in one statement, unwraps each
+document key it needs and opens the rows, holding the keys for that request alone. A number
+the statement does not return was erased: its rows answer as missing. A key wrap or a tag
+that does not check is an internal error, logged without key or content.
+
+The vectors of record, their codes and the centres are plaintext, since ClickHouse computes
+their distances in the search statement; the erasure passes remove them as they remove
+postings. `discussion_turns.speaker_keys` holds HMAC-SHA-256 values under the org's speaker
+key, so a speaker erasure finds its turns with `hasAny`, and the same person in another org
+matches nothing.
+
+## Registries
+
+The shard tables are named `content.<table>` in the registries:
+
+- The erasure census lists every one in `CONTENT_SHARD_SUBSTRATES`
+  (`server/erasure/store/census.py`) with its namespace predicate on `ns_id`, its user and
+  speaker predicates, and no session step. A user's rows of `segments`, `postings`,
+  `vectors` and `vector_codes` are those of the user's heads, read within the org's range of
+  `heads`, since tenants share a shard: postings, vectors and vector codes carry no
+  identity, and a read of `segments` names the versions it reads, as its key leads with
+  them. The cell's residue census never reads them. A namespace's drop deletes its rows from
+  every table but `placement`, whose `dropped` row is not residue: it keeps the namespace's
+  ids from being issued again ([content directory](content-directory.md#ids)).
+  `CONTENT_NO_MEMORY_CONTENT` names the tables that hold ids, marks and counts only,
+  `hold_waits` and `pass_sets` among them. `content_tables()` takes the rest.
+  `document_blobs` takes the predicates of the cell's `loom.document_blobs`: an original's
+  sealed rows are shared by every upload of the same bytes, so they have no user predicate,
+  and the uploader is in the cell's upload records (`loom.blob_uploads`, or Postgres
+  `document_uploaders`).
+- `PERSON_ID_TABLES` names `heads` and `discussion_turns` with the speaker rewrite, and the
+  access tables with the reason a person erasure removes words, not access.
+- `label_scope.CONTENT_HEAD_TABLES` holds `heads`, which carries the four head columns;
+  every other content table is in `UNLABELLED_TABLES`, read only through its head.
+- The governance guard names a table of a statement sent through a shard's client
+  `content.<table>` (`ContentShardClient.journal_database`), and so does the removal-path
+  scan for a bare table in a module that names the client
+  (`tests/unit/test_governance_removal_paths.py`). The guard watches the content tables
+  among them through `content_tables()`; a path that deletes on a shard names the tables it
+  deletes from in its rule.
+- The fault gate's census (`scripts/gates/testsupport/fault_gate/census.py`) names each
+  table with the change whose fault cases will cover it.

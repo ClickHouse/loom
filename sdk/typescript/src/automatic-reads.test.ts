@@ -11,6 +11,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Agent } from "./agent.js";
 import { OPS } from "./generated/ops.js";
+import { PER_ITEM_WARNING } from "./index.js";
 import { LoomMemoryService } from "./integrations/google-adk.js";
 import { LoomKnowledgeRetriever, LoomMemoryRetriever } from "./integrations/langchain.js";
 import { leftOut, warnLeftOut } from "./per-item.js";
@@ -30,21 +31,23 @@ function harness(reply: unknown = { results: [] }, options: Partial<TransportOpt
   return { agent, sent };
 }
 
-// The reads each integration makes on its own, through `automaticRead`, by file.
+// The reads each integration makes on its own, through `automaticRead` (or Mastra's wrapper
+// of it, `ownRead`), by file: the recall callbacks and knowledge readers, and the framework
+// stores and sessions reading their own scope back.
 const AUTOMATIC: Record<string, string[]> = {
   "langchain.ts": ["knowledge.search", "memory.search"],
   "google-adk.ts": ["memory.search", "knowledge.search"],
+  "langgraph.ts": ["memory.get", "memory.list", "memory.bulk_get", "memory.search"],
+  "mastra-memory.ts": ["memory.get", "memory.list"],
+  "openai-agents.ts": ["memory.list", "memory.get"],
+  "strands.ts": ["memory.search"],
 };
-// Every other read of the integrations, by file, with how many places make it: a framework
-// store or session reads its own scope back, Claude's memory tool reads at the model's
-// choice, and `ops.capabilities` answers no content. A read anywhere else fails until it goes
-// through `automaticRead` or is listed here.
+// Every other read of the integrations, by file, with how many places make it: Claude's
+// memory tool reads at the model's choice, and `ops.capabilities` answers no content. A read
+// anywhere else fails until it goes through `automaticRead` or is listed here.
 const NOT_AUTOMATIC: Record<string, Record<string, number>> = {
   "claude-memory.ts": { "knowledge.list": 1, "knowledge.get": 1 },
-  "langgraph.ts": { "memory.get": 1, "memory.list": 1, "memory.bulk_get": 1, "memory.search": 1 },
-  "mastra-memory.ts": { "memory.get": 1, "memory.list": 1 },
-  "openai-agents.ts": { "memory.list": 1, "memory.get": 1, "ops.capabilities": 1 },
-  "strands.ts": { "memory.search": 1 },
+  "openai-agents.ts": { "ops.capabilities": 1 },
 };
 
 const READS = OPS.filter((spec) => spec.readOnly);
@@ -53,9 +56,9 @@ const READ_NAMES = new Set<string>(READS.map((spec) => spec.name));
 const GROUP_READS = new Map<string, string>(READS.map((spec) => [`${spec.group}.${spec.method}`, spec.name]));
 const AGENT_READS: Record<string, string> = { recall: "memory.search", ask: "memory.ask", contextPack: "context.pack" };
 
-/** The ops a source reads through `automaticRead`, and every other read it makes, by op. */
+/** The ops a source reads through `automaticRead` or `ownRead`, and every other read it makes, by op. */
 function reads(source: string): { automatic: string[]; other: Record<string, number> } {
-  const automatic = [...source.matchAll(/\.automaticRead\(\s*"([a-z_.]+)"/g)].map((m) => m[1]);
+  const automatic = [...source.matchAll(/\.(?:automaticRead|ownRead)\(\s*"([a-z_.]+)"/g)].map((m) => m[1]);
   const other: Record<string, number> = {};
   const ops = [
     ...[...source.matchAll(/\.(?:call|callRaw|callWithResponse)\(\s*"([a-z_.]+)"/g)].map((m) => m[1]),
@@ -183,6 +186,8 @@ describe("the left-out warning", () => {
       ["OnceReader", { type: "LoomPerItemWarning" }],
       ["OtherReader", { type: "LoomPerItemWarning" }],
     ]);
+    // The package exports that type's name, which a listener of process warnings matches.
+    expect(emit.mock.calls.map((c) => c[1])).toEqual([{ type: PER_ITEM_WARNING }, { type: PER_ITEM_WARNING }]);
     expect(String(emit.mock.calls[0][0])).toContain("left out 2 documents you may read");
     expect(String(emit.mock.calls[0][0])).toContain("automaticPerItem: true");
     expect(String(emit.mock.calls[1][0])).toContain("left out 1 document you may read");

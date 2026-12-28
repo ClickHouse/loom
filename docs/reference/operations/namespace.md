@@ -190,7 +190,7 @@ Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code 
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `format` | `Literal['yaml', 'json']` | `'yaml'` | The document's format, yaml by default: yaml writes comments above a term (the seed's fields at export for a seed term it follows or copies, and the count of its code refs left out); json has none. |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` | The document's format, yaml by default: yaml writes comments above a term (the inherited term's fields at export for a term it follows or copies, and the count of its code refs left out); json has none. |
 | `with_meta` | `bool` | `False` | Add each term's meta (sha256, updated_at, changed_by, source), Loom's version of it, which changes with every write to the term in Loom; off by default. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
@@ -307,6 +307,7 @@ Fetch one namespace's metadata + settings (owner, visibility, feature flags, ret
 | `preferred_namespaces` | `list[str] \| None` | The namespaces that replace it, only those the caller reaches; None when not found. |
 | `archived_down_rank_factor` | `float \| None` | The factor a search's lifecycle down_rank multiplies its archived hits by; None when the server's search_archived_down_rank_factor applies. |
 | `decision_categories` | `list[str] \| None` | The categories its mined decisions take; [] when it stores none, which mines into the defaults. |
+| `mine_uploads` | `bool \| None` | Whether decisions are mined from its uploads; None when not found. |
 | `assistant_default_namespaces` | `list[str] \| None` | The namespaces an answer here reads when its request names none: whole to an admin of the namespace outside a narrowed audience, else only those the caller reaches; None when not found. |
 | `assistant_max_namespaces` | `int \| None` | The most namespaces one answer reads, this one included (the server's assistant_max_namespaces); None when not found. |
 | `attribution_opt_out` | `list[OptOutEntryOut] \| None` | The attribution opt-out list, oldest first; null unless the caller administers the namespace. |
@@ -596,7 +597,7 @@ List the namespace's vocabulary: its own terms, the org's and the seed relations
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | None = both |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | Only entries of this kind; None lists every kind. |
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
 | `origin` | `Literal['seed', 'org', 'namespace'] \| None` | `None` | Only the entries of one layer: the seed's, the org's or the namespace's own; None lists every layer. |
 | `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
@@ -788,6 +789,7 @@ Create a shared memory workspace within an org; on a new name the caller (a dele
 | `preferred_namespaces` | `list[str] \| None` | `None` | The namespaces that replace this one, at most 8; [] clears them and null keeps them. |
 | `archived_down_rank_factor` | `float \| None` | `None` | The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. |
 | `decision_categories` | `list[str] \| None` | `None` | The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps the stored list. |
+| `mine_uploads` | `bool \| None` | `None` | Whether decisions are mined from this namespace's uploads (the documents no source wrote), within the deployment's daily mining budget; null keeps the stored switch. |
 | `assistant_default_namespaces` | `list[str] \| None` | `None` | Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. |
 | `attribution_opt_out_add` | `list[str] \| None` | `None` | People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. |
 | `attribution_opt_out_remove` | `list[str] \| None` | `None` | Emails to take off the attribution opt-out list. |
@@ -1006,15 +1008,15 @@ Follow, hide or show a seed term in this namespace, or choose whether memory fac
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | The namespace the op reads or writes. |
-| `kind` | `str` |  |
-| `name` | `str` |  |
-| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` |  |
+| `kind` | `str` | Kind of the term (echoes the request). |
+| `name` | `str` | Name of the term (echoes the request). |
+| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` | The action asked (echoes the request). |
 | `entry` | `_OntologyEntry` | The term as list_ontology serves it after the change (with dry_run, as it would). |
 | `previous` | `_OntologyEntry` | The term before the change, with its memory-facts use, which an undo sends back. |
 | `written` | `bool` | False when the term already had the asked state (hide on a hidden term), or with dry_run: nothing was stored. |
 | `consequence` | `str` | What the change does here, in one sentence, with the stored facts it reads differently when they could be counted. |
 | `folds` | `list[str]` | The spellings (aliases, inverse) a memory-facts action starts or stops reading as the relation; empty when the relation is hidden or its use stays as it was. |
-| `dry_run` | `bool` |  |
+| `dry_run` | `bool` | True when the change was only previewed (echoes the request). |
 
 ## `namespace.snapshot`
 
@@ -1043,7 +1045,11 @@ Freeze a namespace's curated state as a portable JSON payload.
 | `grant_count` | `int` | Number of rows in `grants`. |
 | `audit_tail_count` | `int` | Number of rows in `audit_tail`. |
 | `include_embeddings` | `bool` | Echoes the request; the payload carries no vectors either way. |
-| `memories` | `list[_SnapshotMemoryRow]` | Every non-tombstoned memory row, oldest first, whatever its status. |
+| `memories` | `list[_SnapshotMemoryRow]` | Every non-tombstoned memory row the caller reads, oldest first, whatever its status, but those in `labelled_memories`. |
+| `labelled_memories` | `list[_SnapshotLabelledRow]` | The rows whose label carries items or a person's kept entry, oldest first: by default the caller's own (`include_per_item`), with `true` every one the caller's per-item check admits, within the collections' `bulk_per_item`. |
+| `labelled_memory_count` | `int` | Number of rows in `labelled_memories`. |
+| `kept_left_out` | `int` | The rows of the namespace kept for a person that the payload does not hold. |
+| `applied` | `list[Applied]` | The `include_per_item` entry: the rows the scope served, and how many the caller's per-item check admits that the payload leaves out. |
 | `types` | `list[_SnapshotTypeRow]` | The namespace's per-tag configuration rows. |
 | `grants` | `list[_SnapshotGrantRow]` | Active grants only; pending requests and revoked grants are left out. |
 | `audit_tail` | `list[_SnapshotAuditRow]` | The newest audit rows of the namespace, newest first, at most `include_audit_tail_n`. |
@@ -1231,7 +1237,7 @@ Integrity report for one namespace, in one call, shaped for the agent that just 
 | `sample_limit` | `int` | `5` | Sample rows per finding, 0 to 50; 0 lists none and still counts every finding. |
 | `conflict_age_seconds` | `int` | `604800` | A conflicted row older than this is a review that never happened. |
 | `confidence_floor` | `float` | `0.5` | Rows below this confidence with no source pointer are the agent's own unqualified inferences — reported as info, not error. |
-| `embed_grace_seconds` | `int` | `600` | A memory without a vector younger than this is the embedding worker's normal lag, not a finding. |
+| `embed_grace_seconds` | `int` | `600` | A memory whose `updated_at` is younger than this and that has no vector yet is the embedding worker's normal lag, not a finding. |
 | `strict` | `bool` | `False` | True makes `healthy` require zero warnings as well as zero errors. |
 | `keys` | `list[str]` | *(computed)* | Scope every check to these memory keys — the keys one session wrote — so a Stop hook can run the report per task at O(session) cost; a list that renders past 64 KiB as one bound parameter is refused with 422. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |

@@ -431,7 +431,18 @@ def test_the_table_refuses_the_names_the_check_before_the_queue_leaves_out() -> 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.parametrize(
-    "namespace", ["team-a", "~derived", MIRROR, STORE, "team-a~derived", "a\nb~derived"]
+    "namespace",
+    [
+        "team-a",
+        "~derived",
+        MIRROR,
+        STORE,
+        "team-a~derived",
+        "a\nb~derived",
+        "_org",
+        "_org2",
+        "team_org",
+    ],
 )
 def test_the_table_refuses_a_row_exactly_under_a_reserved_name(namespace: str) -> None:
     """Run against the dumped table: ClickHouse reads the reserved forms as
@@ -2484,6 +2495,7 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
 
     stored = {
         "memory_id": "id-k",
+        "namespace": "n",
         "memory_key": "k",
         "memory_type": "semantic",
         "value": '"v"',
@@ -2518,6 +2530,7 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
     def stored(key: str) -> dict[str, Any]:
         return {
             "memory_id": f"id-{key}",
+            "namespace": "n",
             "memory_key": key,
             "memory_type": "semantic",
             "value": '"v"',
@@ -3369,7 +3382,9 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     one later, so no receipted op is left without it: the design page names the ops
     labelled by name. A receipted read is labelled, never stamped: a `run_id` the
     transport added would narrow the read to that run's rows. A receipted write is
-    stamped, and its receipts take the run it names."""
+    stamped, and its receipts take the run it names. The citation check is labelled by
+    name too: its `citations` path writes no receipt, but its credits are filed under the
+    label of its request in the same way."""
     from server.operations.registry import OPERATIONS_BY_NAME
     from server.transport.mcp_op import is_hidden
     from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run
@@ -3389,8 +3404,9 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     assert {name for name in served if stamps_run(ops[name])} == _WRITES
     assert {name for name in served if not ops[name].read_only} == _WRITES
     without_field = {n for n in served if "run_id" not in ops[n].input_model.model_fields}
+    assert "run_id" not in ops["knowledge.citations.check"].input_model.model_fields
     assert (
-        without_field | {"run.get"}
+        without_field | {"run.get", "knowledge.citations.check"}
         == _LABELLED_READS
         == {
             "run.get",
@@ -3399,6 +3415,7 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
             "knowledge.get",
             "knowledge.list",
             "knowledge.grep",
+            "knowledge.citations.check",
             "memory.get_by_id",
             "memory.for_file",
             "procedure.match",

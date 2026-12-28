@@ -1160,9 +1160,11 @@ jobs:
     # tests/unit/test_test_shards.py holds a numbered part's files to the minutes of the
     # seconds in tests/shard_weights.json that end inside this limit (`_FIT`, with its
     # arithmetic). The unlatched part's steps take about 40 minutes with its setup. The
-    # isolation part runs its named files against its servers in turn, about 56 minutes
-    # with its setup, and then the analyzer corpus and the steps after it.
-    timeout-minutes: ${{ matrix.part == 'isolation' && 90 || 60 }}
+    # isolation part runs its named files against its servers in turn, about 75 minutes
+    # with its setup (its auth-on step about 60 of them), then the analyzer corpus and the
+    # steps after it, about 10. Its TypeScript, AutoGen and CrewAI recall steps add about 5
+    # to those, each under a limit of its own (16 minutes together).
+    timeout-minutes: ${{ matrix.part == 'isolation' && 120 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -1284,10 +1286,10 @@ jobs:
         name: Apply migrations
         id: migrate
         run: python -m server.cli migrate
-      # every part but isolation: the TypeScript rename fixture's tests run under Node's
-      # type stripping (22.18 or later) in whichever part holds them
+      # the TypeScript rename fixture's tests run under Node's type stripping (22.18 or
+      # later) in whichever part holds them, and the isolation part runs the TypeScript
+      # memory recalls of the per-item recall cases
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: matrix.part != 'isolation'
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -1371,6 +1373,14 @@ jobs:
           token="$(python -c 'from server.auth import keyring; keyring.sign_with_root_only(); from server.auth.jwt import mint_token; print(mint_token(subject="ci-mastra-memory", org="mastra-memory-ci", namespaces=["native"], roles=["writer"], ttl_seconds=600, is_service_account=True))')"
           echo "::add-mask::$token"
           LOOM_API_KEY="$token" LOOM_ORG=mastra-memory-ci LOOM_NAMESPACE=native make test-sdk-mastra-memory-live
+      - name: TypeScript framework stores against the control plane
+        if: ${{ !cancelled() && matrix.part == 'unlatched' }}
+        env:
+          LOOM_BASE_URL: http://localhost:7781
+        run: |
+          token="$(python -c 'from server.auth import keyring; keyring.sign_with_root_only(); from server.auth.jwt import mint_token; print(mint_token(subject="ci-store-per-item", org="store-per-item-ci", namespaces=["stores"], roles=["admin"], ttl_seconds=600, is_service_account=True))')"
+          echo "::add-mask::$token"
+          LOOM_API_KEY="$token" LOOM_ORG=store-per-item-ci LOOM_NAMESPACE=stores make test-sdk-stores-live
       - name: Native Google ADK live tests (Python and TypeScript)
         if: ${{ !cancelled() && matrix.part == 'unlatched' }}
         env:
@@ -1439,6 +1449,7 @@ jobs:
           --ignore=tests/integration/test_per_item_reads.py
           --ignore=tests/integration/test_collection_per_item_limits.py
           --ignore=tests/integration/test_sdk_per_item_recall.py
+          --ignore=tests/integration/test_framework_stores_per_item.py
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
@@ -1483,9 +1494,9 @@ jobs:
           curl -fsS http://localhost:7780/v1/health >/dev/null || { tail -100 server-bucket.log; exit 1; }
           pytest -q tests/integration/test_governance_outbox.py
       # The tenant-isolation gates against a server that enforces auth. The numbered
-      # parts run them with auth off, where every token is ignored and no refusal is seen.
-      # The checks of the isolation gates part are independent: a failure in
-      # one does not skip the next (`!cancelled()`).
+      # parts run them with auth off, where a call without a token is refused nothing and
+      # no write is labelled. The checks of the isolation gates part are independent: a
+      # failure in one does not skip the next (`!cancelled()`).
       - name: Boot control plane with auth on
         id: auth_on
         if: >-
@@ -1585,6 +1596,7 @@ jobs:
           tests/integration/test_assistant_sink.py
           tests/integration/test_assistant_live.py
           tests/integration/test_answer_feedback.py
+          tests/integration/test_answer_credits.py
           tests/integration/test_answer_defaults.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
@@ -1593,6 +1605,7 @@ jobs:
           tests/integration/test_labelled_audit_rows.py
           tests/integration/test_label_ingest.py
           tests/integration/test_stewardship_labels.py
+          tests/integration/test_label_default.py::test_a_copy_out_of_a_labelled_namespace_carries_its_label_and_a_move_is_refused
           tests/integration/test_extraction_status_mine.py
           tests/integration/test_token_mint.py
           tests/integration/test_token_toolset.py
@@ -1651,6 +1664,8 @@ jobs:
           tests/integration/test_compliance_export.py
           tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
           tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
+          tests/integration/test_source_profile.py::test_a_mirrored_preview_samples_the_copies_its_caller_is_listed
+          tests/integration/test_source_extractors.py::test_a_mirrored_dry_run_tells_nothing_of_hidden_copies_or_other_scopes
           tests/integration/test_compliance_sections.py
           tests/integration/test_compliance_residency.py
           tests/integration/test_compliance_scale.py
@@ -1701,8 +1716,9 @@ jobs:
           tests/integration/test_audience_leakage.py::test_a_mirrored_card_is_absent_for_the_public
           tests/integration/test_audience_leakage.py::test_a_mirrored_copy_is_not_counted_for_another_persons_audience
       # LangChain's knowledge retriever over the mirrored copy of the per-item recall cases,
+      # and its memory retriever over the rows drawn from a copy, served in this process,
       # with the SDK's langchain extra in a private target, outside the server's environment.
-      # The import check comes first: without the extra the case would skip, not fail.
+      # The import check comes first: without the extra the cases would skip, not fail.
       - name: Install the LangChain client in a private target
         id: langchain_client
         if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
@@ -1720,6 +1736,57 @@ jobs:
         run: |
           python -c 'import langchain_core.tools.retriever'
           pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_memory_retriever_reads_as_the_client_asks
+      # The TypeScript memory recalls and AutoGen's over the same rows, served in this process
+      # on a loopback port to a client in another process: vitest in node, and this
+      # interpreter run with -S -P, whose path then holds the SDK's autogen extra in a private
+      # target and the standard library alone, since the server's environment needs a later
+      # protobuf than autogen-core allows. Without its packages a case would skip, not fail:
+      # the recall step runs only after the install step succeeded, and starts with
+      # AutoGen's import check, which also fails on a target that does not import under -S.
+      - name: Install the TypeScript SDK and the AutoGen client in a private target
+        id: recall_clients
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        run: |
+          npm --prefix sdk/typescript ci --no-audit --no-fund
+          uv pip install --python "$PWD/.venv/bin/python" \
+            --target "$RUNNER_TEMP/loom-autogen-client" './sdk/python[autogen]'
+      - name: TypeScript and AutoGen memory recall per-item reads (auth on)
+        if: >-
+          matrix.part == 'isolation' && !cancelled()
+          && steps.recall_clients.outcome == 'success'
+        timeout-minutes: 6
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          LOOM_AUTOGEN_CLIENT: ${{ runner.temp }}/loom-autogen-client
+        run: |
+          PYTHONPATH="$LOOM_AUTOGEN_CLIENT" python -S -P -c 'import autogen_core, loom.integrations.autogen'
+          pytest -q \
+            tests/integration/test_sdk_per_item_recall.py::test_the_typescript_memory_recalls_read_as_the_client_asks \
+            tests/integration/test_sdk_per_item_recall.py::test_autogen_s_memory_recall_reads_as_the_client_asks
+      # The framework stores' reads of their own rows, a save kept for its person's and a
+      # labelled one's among them, with the SDK's OpenAI Agents, Agno and Haystack extras in a
+      # private target, outside the server's environment. The import check comes first:
+      # without an extra its cases would skip, not fail. The OpenAI Agents session's case
+      # skips here, on a server that does not serve memory.append_batch, and runs in the
+      # integration-postgres job's auth-on step.
+      - name: Install the framework store extras in a private target
+        id: store_extras
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        run: >-
+          uv pip install --python "$PWD/.venv/bin/python"
+          --target "$RUNNER_TEMP/loom-store-extras" './sdk/python[openai-agents,agno,haystack]'
+      - name: Framework stores' own scope reads (auth on)
+        if: >-
+          matrix.part == 'isolation' && !cancelled() && steps.store_extras.outcome == 'success'
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          PYTHONPATH: ${{ runner.temp }}/loom-store-extras
+        run: |
+          python -c 'import agents, agno, haystack'
+          pytest -q tests/integration/test_framework_stores_per_item.py
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -1757,6 +1824,27 @@ jobs:
       - name: analyzer statement corpus
         if: matrix.part == 'isolation' && steps.migrate.outcome == 'success' && !cancelled()
         run: pytest tests/analyzer -q
+      # CrewAI's memory recall over the rows drawn from a copy, served in this process on a
+      # loopback port to a SyncAgent that runs its own loop. The crewai extra installs beside
+      # the server with uv.lock's versions as constraints, so a resolution that would change
+      # a package of the server's environment fails the step. It adds packages no other step
+      # should see, so this step comes last. The import check comes first: without the extra
+      # the case would skip, not fail.
+      - name: CrewAI memory recall per-item reads (auth on)
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        timeout-minutes: 10
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          CREWAI_DISABLE_TELEMETRY: "true"
+        run: |
+          uv export --frozen --no-hashes --no-emit-project --extra dev --extra code \
+            -o "$RUNNER_TEMP/server-locked.txt"
+          uv pip install --python "$PWD/.venv/bin/python" \
+            --constraints "$RUNNER_TEMP/server-locked.txt" \
+            -r <(python scripts/gates/sdk_extra_requirements.py crewai)
+          python -c 'import crewai.memory.unified_memory'
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_crew_s_memory_recall_reads_as_the_client_asks
       - name: Upload server log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2142,6 +2230,7 @@ jobs:
           tests/integration/test_run_reads_pg.py
           tests/integration/test_run_read_items_pg.py
           tests/integration/test_label_sets_pg.py
+          tests/integration/test_doctor_rollback_pg.py
           tests/integration/test_namespace_invites_pg.py
           tests/integration/test_revocations_oauth_state_pg.py
           tests/integration/test_scim_users_pg.py
@@ -2273,6 +2362,7 @@ jobs:
           tests/integration/test_restore_erases_again.py
           tests/integration/test_copy_refusal_names_rows.py
           tests/integration/test_memory_conflicts.py
+          tests/integration/test_memory_set_after_answer.py
           tests/integration/test_ended_memory_peers.py
           tests/integration/test_restate_flags.py
           tests/integration/test_memory_touch.py
@@ -2407,6 +2497,8 @@ jobs:
           tests/integration/test_pg_mirrors_pg.py
           tests/integration/test_namespaces_head_pg.py
           tests/integration/test_content_directory_pg.py
+          tests/integration/test_content_source_keys_pg.py
+          tests/integration/test_access_groups_pg.py
           tests/integration/test_namespace_registry_columns.py
           tests/integration/test_namespace_grants_head_pg.py
           tests/integration/test_grant_expiry.py
@@ -2422,6 +2514,7 @@ jobs:
           tests/integration/test_registry_reads_pg.py
           tests/integration/test_code_repos_head_pg.py
           tests/integration/test_code_repo_name_stem.py::test_a_stem_a_retired_row_left_is_not_inherited_by_a_branch
+          tests/integration/test_code_repo_update.py::test_a_change_postgres_cannot_store_records_nothing_in_the_journal
           tests/integration/test_code_repos_changes_pg.py
           tests/integration/test_registry_settings_pg.py
           tests/integration/test_request_path_registry_pg.py
@@ -2804,6 +2897,10 @@ jobs:
       # A person's wrong label on an answer files its review drafts as knowledge reports,
       # Postgres heads under this authority, with the server's actor in place of the
       # caller's.
+      # Under this authority a mirrored copy's head and access list are Postgres rows, and
+      # a profile dry run of a mirrored source selects its sample from them, so the
+      # mirrored cases of tests/integration/test_source_profile.py that need an auth-on
+      # server run here and in the ClickHouse job's auth-on step.
       - name: pytest isolation gates (Postgres authority, auth on)
         if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
         env:
@@ -2845,6 +2942,32 @@ jobs:
           tests/integration/test_extraction_status_mine.py::test_a_held_job_is_reported_over_http_and_mcp
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_label_shadow_reads.py
+          tests/integration/test_source_profile.py::test_preview_writes_nothing_and_hides_unreadable_mirrored_items
+          tests/integration/test_source_profile.py::test_a_keyed_preview_sent_again_reads_what_its_caller_may_read_then
+          tests/integration/test_source_profile.py::test_a_mirrored_preview_samples_the_copies_its_caller_is_listed
+      # The OpenAI Agents session appends through memory.append_batch, which only this
+      # authority serves, so its case of the framework stores file runs here (the ClickHouse
+      # job's auth-on step runs the rest), with the SDK's extra in a private target outside
+      # the server's environment. The import check comes first: without the extra its case
+      # would skip, not fail.
+      - name: Install the OpenAI Agents extra in a private target
+        id: openai_agents_extra
+        if: ${{ !cancelled() && matrix.profile == 'isolation' && steps.auth_on.outcome == 'success' }}
+        run: >-
+          uv pip install --python "$PWD/.venv/bin/python"
+          --target "$RUNNER_TEMP/loom-openai-agents" './sdk/python[openai-agents]'
+      - name: pytest the OpenAI Agents session's kept reads (Postgres authority, auth on)
+        if: >-
+          matrix.profile == 'isolation' && !cancelled()
+          && steps.openai_agents_extra.outcome == 'success'
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          PYTHONPATH: ${{ runner.temp }}/loom-openai-agents
+        run: |
+          python -c 'import agents'
+          pytest -q \
+            tests/integration/test_framework_stores_per_item.py::test_the_openai_agents_session_reads_back_an_item_kept_for_its_person
       # Last in each storage part: `loom reconcile` acts on the whole database, the
       # part's storage tests' rows included, so it runs after them in its files' order.
       # Every part runs it, so it reconciles what each storage file leaves behind.

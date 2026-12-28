@@ -53,6 +53,7 @@ const base: NamespaceInfo = {
   attribution_opt_out: [],
   label_person_writes: false,
   decision_categories: [],
+  mine_uploads: false,
   label_settings: null,
   created_at: "",
   updated_at: "",
@@ -72,7 +73,7 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
     return needs ? answer(needs) : new Response(JSON.stringify({ detail: "no answer" }), { status: 503 });
   // The dialog's SQL read access line, from a server without the operation: no line.
   if (path === "/v1/insights.sql_access")
-    return new Response(JSON.stringify({ detail: { code: "NOT_FOUND", message: "unknown operation" } }), {
+    return new Response(JSON.stringify({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }), {
       status: 404,
     });
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);

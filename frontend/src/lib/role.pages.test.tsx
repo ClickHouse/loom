@@ -28,7 +28,6 @@ vi.mock("../api", async (importOriginal) => {
     ...actual,
     listTokens: vi.fn(async () => []),
     listMine: vi.fn(async () => []),
-    countMemories: vi.fn(async () => 0),
     listCodeRepos: vi.fn(async () => []),
     listBlacklist: vi.fn(async () => ({ rows: [] })),
     listErasures: vi.fn(async () => ({ rows: [] })),

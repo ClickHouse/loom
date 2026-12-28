@@ -456,8 +456,9 @@ of the taken-up or private-note reads beside it, less any namespace the caller n
 reads; a page call that sends another `entity_type` answers 422. A server that does not
 know the field answers hits of every type and names it in `ignored_args`: the Python and
 TypeScript SDKs raise `NotAppliedError`, and `loom memory-search --entity-type <type>`
-prints no hit and exits with status 1. `search.query` takes the field too and answers its
-memory section alone ([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
+prints no hit and exits with status 1. `search.query` takes the field too and answers
+its memory section alone
+([`loom_search`](../unified-search.md#memories-of-one-entity-type)).
 
 #### Memories kept for one session, branch or person
 
@@ -788,14 +789,31 @@ The key's other rows are on later pages. Under `include_superseded` the bound co
 key's replaced rows apart from those that hold, and a replaced row whose text the key
 still holds is on a later page too. With `paging=true`, a larger pool is parked and
 `next_page` returns a handle to pass as `page=`. The `loom_search` tool always asks, and
-names the memory leg's next page in `memory.cut.next`, the call to send as it is. A page
-serves its rows in their parked rank order and applies
-the `full`, `excerpt` or `none` bodies and the `short_summaries` of the call that reads
-it; under `unit` and `source` it expands only governed definitions. Every page of a
-search made with `reviewed_only` checks its rows again, whether or not the page call
-sends the field: a row whose review was revoked since the first page is dropped and
-counted in `stale_dropped`, and the page fills from the rows after it. A page call that
-sends `reviewed_only: true` for a page searched without it answers 422.
+names the memory leg's next page in `memory.cut.next`, the call to send as it is.
+
+A page keeps the saved order and applies the reader's `bodies` and `short_summaries`.
+On a ranked page, `unit` asks for the stored value and `source` asks for the passage
+behind the match, subject to the page's body budget. A weak match saved with
+`floor_mode: "ids_only"` stays empty. If the reply limit cut an answer short,
+the next call continues with the bodies the first call selected. Both kinds of
+page check governed definitions again. A review of the memory does not verify
+an excerpt from another source.
+
+Every page of a search made with `reviewed_only` checks its rows again, even if
+the page call omits the field or sends `false`. Request `bodies: "full"` to read
+the reviewed text. Loom refuses `"unit"` and `"source"` on every page because
+the review does not cover other text. Loom drops a row whose review was revoked
+since the first page, counts it in `stale_dropped` and fills its place from the
+following rows. A request with `reviewed_only: true` on a page searched without
+that option returns 422.
+
+When you request `bodies: "source"` on a later ranked page, Loom keeps the first
+search's user, session and run filters on the source passage. You can omit the
+filters or repeat them. To change a filter, start another search.
+
+When the unified search includes [replaced facts](../unified-search.md#replaced-facts), a weak older result can
+follow a stronger result from an earlier page. A result the reader did not see cannot qualify it. The continuation
+keeps the same expiry as the original ranking.
 
 ### Example
 
@@ -899,9 +917,9 @@ answer whose evidence holds a definition is not served before retrieval.
 Behaviour, each a setting in the
 [MemoryAsk section](../../reference/configuration.md#memoryask):
 
-| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and a fact served a source passage (`bodies: "source"`) whose row is one or stores no class Loom knows under an `external` fact, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. |
+| Setting                                       | Behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL` | Unattested `external` rows, the chunks, session digests, observations and shared-scope lifted facts that repeat one, and a fact served a source passage (`bodies: "source"`) whose row is one or stores no class Loom knows under an `external` fact, stay out of synthesis, whatever class they name, and the derived aggregate the answer's searches compute counts none; a read outside `memory.ask` still lists them; an answer as of a past time keeps them in `results`. Raw conversation turns stored or queued as `external` stay out of synthesis too. |
 
 The setting holds such rows and chunks out of the pool whichever leg added them, as they
 join it: the question's own search, the searches of a compound question's parts and of a
@@ -922,6 +940,42 @@ to. A stored answer whose window holds a key one of whose rows probation holds i
 served again, nor one served before retrieval whose window holds a typed record that
 probation holds or that can no longer be classed. While the setting is on, an ask that
 shows source passages (`bodies: "source"`) neither serves a stored answer nor stores one.
+A stored answer is served only to an ask made under the setting it was stored under. An
+`external` turn is held out of synthesis as well, by the class its evidence row stores,
+since no attestation covers an evidence row, wherever an ask reads raw conversation turns
+beside its memories: among the source turns opened behind the selected facts for an
+answer of `depth` `raw`, the turns that state a value a count question names, the turns
+of a batch still waiting for extraction, by the class the batch declared, and the dated
+turns recalled for an ordering question's time window or for the second reading of an
+answer that says the memories do not record the fact. A source turn that stores no class
+Loom knows is held too when a hit it is shown under names `external`: its memory, or a
+typed record that cites it. Any other turn that stores no such class stays and is read as
+copied text; `loom reextract` stores a class on it ([provenance](../provenance.md)). A
+turn that joins the pool as a hit names the class its evidence row stores, or the one its
+waiting batch declared. Only the dated turns are recalled before the hold:
+`memory.recall` reads the `top_k` turns it is asked for, and a held turn is one of them.
+In every other read a held turn takes none of the turns, rows or characters the read is
+limited to: the source turns opened behind the selected facts, the turns that state a
+value a count question names, and the turns of waiting batches, whose read still scans
+the newest batches whatever class they declared. The answer's `deep_chars`,
+`pending_evidence` and `when_evidence_turns` count only the turns that stay. A kept turn
+copied from outside Loom is fenced in the synthesis prompt as a memory's text is, and the
+prompt names the role of a source turn or a dated turn as `user`, `assistant` or `tool`,
+and as `turn` for any other role its row stores, `system` included; a dated turn that
+stores no role is named `user`.
+
+An ask reads raw conversation turns inside what its caller may read. The dated turns are
+`memory.recall`'s, so they lie in the caller's
+[session reach](../../architecture/security.md#session-reach). The turns that state a
+value a count question names and the turns of a batch still waiting for extraction are
+read inside the same reach and the request's read scope, the first only from the user the
+ask names. Where the caller reads only its own sessions, another writer's turn joins no
+pool and counts as no statement. The source turns behind the selected facts are the
+evidence of memories the caller reads. A caller who reads fewer turns gets an answer
+written from fewer turns, never a refusal; when the namespace directory cannot be read,
+the ask reads none of the turns its reach decides and `degraded` names the drop. An ask
+that read a raw turn on any of these paths stores no answer, so its answer is served to
+no later ask.
 
 Knowledge documents are searched too and cited as `[knowledge:<source>#<chunk>]` (per
 request `knowledge=false` opts out).
@@ -1023,7 +1077,8 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
 - **Fake providers make recall meaningless.** Judge ranking and `memory.ask` only with
   real providers.
 - **Writes are eventually consistent.** Deferred extraction reports `pending_extraction`.
-- **Hidden by default:** duplicates (the canonical takes the slot), superseded rows,
+- **Hidden by default:** duplicates (the canonical takes the slot if it passes the
+  search filters, including `exclude_keys`), superseded rows,
   proposals, `reflection` rows, expired rows, `high` sensitivity rows (never embedded,
   readable by key only), and `chunk` and `summary` hits whose text reads as high (a
   credential, card number, SSN or stated PIN). A `chunk:` key still reads by
@@ -1038,11 +1093,15 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
   memory authority a search scores the writes the publication lanes have not sent, parked
   ones included, beside what ClickHouse holds, so it waits for none while its namespace has
   at most `LOOM_PG_SEARCH_OVERLAY_ROWS` of them; past that it waits for the publication of
-  those not parked. On self-managed replicas a sent write that no confirm has yet seen on
-  every replica is scored from Postgres too, and counts toward that cap; the search waits
-  for its confirm only when it cannot score it
-  ([confirmed publication](../../architecture/storage-authority.md#confirmed-publication)).
-  A write ClickHouse kept refusing waits, parked, until an operator retries it ([Postgres
+  those not parked. Once the lanes publish the row of an ordinary new memory that answered
+  at its commit, a search neither scores nor waits for it until the step after its answer
+  stores its search document ([after the
+  answer](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)). On self-managed
+  replicas a sent write that no confirm has yet seen on every replica is scored from
+  Postgres too, and counts toward that cap; the search waits for its confirm only when it
+  cannot score it ([confirmed
+  publication](../../architecture/storage-authority.md#confirmed-publication)). A write
+  ClickHouse kept refusing waits, parked, until an operator retries it ([Postgres
   operations](../../operations/postgres.md#what-the-boot-checks)). A search reads without a
   parked write when it has a time field, when its namespace is past that cap, or when the
   write left no vectors to score, and names `memory.search: writes_parked` in `degraded`:

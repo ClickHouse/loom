@@ -4,9 +4,9 @@ audit rows as one payload, and that payload written back into a namespace."""
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.auth import field_access, identity_index, namespace_rows
 from server.auth.grant_claims import account_change
@@ -15,6 +15,7 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now_seconds, to_naive_utc, to_naive_utc_second
 from server.core.field_classes import check_defined
 from server.core.grant_sql import LIVE_GRANT
+from server.core.label_scope import ItemRef
 from server.core.principals import is_public
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.api.models import (
@@ -24,6 +25,8 @@ from server.identity.api.models import (
     NamespaceSnapshotOutput,
     _SnapshotAuditRow,
     _SnapshotGrantRow,
+    _SnapshotItem,
+    _SnapshotLabelledRow,
     _SnapshotMemoryRow,
     _SnapshotTypeRow,
 )
@@ -46,12 +49,22 @@ def snapshot_memory_row(r: Mapping[str, Any]) -> _SnapshotMemoryRow:
     return _SnapshotMemoryRow(**memory_snapshot.snapshot_fields(r, _SnapshotMemoryRow.model_fields))
 
 
+def snapshot_labelled_row(r: Mapping[str, Any], items: Sequence[ItemRef]) -> _SnapshotLabelledRow:
+    """One per-item row and the items its label carries → the payload model."""
+    fields = memory_snapshot.snapshot_fields(r, _SnapshotLabelledRow.model_fields)
+    carried = [_SnapshotItem(mirror=i.mirror, source_uri=i.source_uri) for i in items]
+    return _SnapshotLabelledRow(**fields, items=carried)
+
+
 async def handle_namespace_snapshot(
     input: NamespaceSnapshotInput,
 ) -> NamespaceSnapshotOutput:
     """Read every curated row for one namespace and pack it into a
     portable payload. ADMIN-on-namespace; one row written to
-    `loom.namespace_snapshots` for the audit trail."""
+    `loom.namespace_snapshots` for the audit trail. A bulk read: the rows whose label
+    carries items or a person's kept entry are the caller's own unless `include_per_item`
+    asks for none or for every one its check admits (`snapshot_rows.read_namespace`), and
+    every row carries the deployment's seal."""
     import uuid as _uuid
 
     from server.memory.app.namespace_types import list_type_configs
@@ -60,9 +73,11 @@ async def handle_namespace_snapshot(
     snapshot_id = str(_uuid.uuid4())
     created_at = naive_utc_now_seconds()
 
-    # Memories — active, non-tombstoned.
-    memory_rows = await memory_snapshot.read_namespace(ch, org=input.org, namespace=input.namespace)
-    memories = [snapshot_memory_row(r) for r in memory_rows]
+    # Memories — active, non-tombstoned; the per-item rows the request's scope serves apart.
+    read = await memory_snapshot.read_namespace(ch, org=input.org, namespace=input.namespace)
+    memories = [snapshot_memory_row(r) for r in read.rows]
+    labelled = [snapshot_labelled_row(r, items) for r, items in read.labelled]
+    memory_rows = [*read.rows, *(r for r, _ in read.labelled)]
     # Per-type configs.
     type_dicts = await list_type_configs(input.org, input.namespace)
     types = [_SnapshotTypeRow(**t) for t in type_dicts]
@@ -126,19 +141,25 @@ async def handle_namespace_snapshot(
     # A copy's source is named only to a reader of it, in a row's lineage and in the audit
     # tail alike, with one check per source: for any other caller the row carries no
     # lineage, and a restore stores it as an uncopied row. The same check decides which
-    # namespaces of a changed default label the tail names.
+    # namespaces of a changed default label the tail names, whether it names the other
+    # end of a document move, and which namespaces a declassification dropped. A
+    # restricted namespace the caller reads is recorded as one the op named, as
+    # `audit.list` and `erasure.export` record it: a lineage or any of those rows can
+    # name it.
     named = await named_namespaces(
         input.org,
         [
-            *(m.cross_promoted_from_namespace for m in memories),
+            *(m.cross_promoted_from_namespace for m in [*memories, *labelled]),
             *(name for event, subject in events for name in audit_names(event, subject)),
         ],
         op="namespace.snapshot",
-        transport="copy_lineage",
+        transport="op",
     )
-    for m in memories:
+    for m in [*memories, *labelled]:
         if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
             m.cross_promoted_from_namespace = m.cross_promoted_from_memory_id = ""
+    # Seal each row as the payload serves it, after the lineage cut above.
+    memory_snapshot.seal_rows(input.org, input.namespace, [*memories, *labelled])
     audit_tail = [
         _SnapshotAuditRow(
             ts=a["ts"],
@@ -146,9 +167,12 @@ async def handle_namespace_snapshot(
             actor=a.get("actor") or "",
             # An erasure failure an older build wrote with the driver's text is cut. A
             # repository group edit's member names, and the branches a trunk access
-            # change wrote, are withheld for every caller: the tail leaves the server
-            # inside the snapshot, a file read later by people no scope check saw.
-            subject_json=caller_audit_subject(event, subject, readable_sources=named),
+            # change wrote, and the documents a write cited, are withheld for every
+            # caller: the tail leaves the server inside the snapshot, a file read later by
+            # people no scope check saw.
+            subject_json=caller_audit_subject(
+                event, subject, readable_names=named, withhold_items=True
+            ),
         )
         for a, (event, subject) in zip(audit_rows, events, strict=True)
     ]
@@ -164,7 +188,7 @@ async def handle_namespace_snapshot(
                 "created_at": created_at,
                 "created_by": caller,
                 "include_embeddings": input.include_embeddings,
-                "memory_count": len(memories),
+                "memory_count": len(memories) + len(labelled),
                 "type_count": len(types),
                 "grant_count": len(grants),
                 "audit_tail_count": len(audit_tail),
@@ -198,26 +222,48 @@ async def handle_namespace_snapshot(
         audit_tail_count=len(audit_tail),
         include_embeddings=input.include_embeddings,
         memories=memories,
+        labelled_memories=labelled,
+        labelled_memory_count=len(labelled),
+        kept_left_out=read.kept_left_out,
         types=types,
         grants=grants,
         audit_tail=audit_tail,
     )
 
 
-async def _restore_payload(
-    input: NamespaceRestoreInput, version_base: int
-) -> tuple[list[dict[str, Any]], int, int]:
-    """Check the restored rows before the namespace or its grants change: what the columns
-    can hold, the blacklist, the org's memories limit and the required suites. The texts
-    the target's writers deleted are read after both are written
-    (`memory_snapshot.refuse_forgotten`). Returns the rows, and how many the restore
-    leaves out as erased and as protected."""
+class _Restored(NamedTuple):
+    """The rows a restore writes, the planned row of each (`restore_plan`), how many it
+    leaves out as erased and as protected, and the counts of the payload rows it could not
+    verify that it does not write."""
+
+    rows: list[dict[str, Any]]
+    planned: list[memory_snapshot.RestoredRow]
+    erased: int
+    protected: int
+    counts: memory_snapshot.RestoreCounts
+
+
+async def _restore_payload(input: NamespaceRestoreInput, version_base: int) -> _Restored:
+    """Check the restored rows before the namespace or its grants change: the label each
+    is stored with (`memory_snapshot.restore_plan`), what the columns can hold, the
+    blacklist, the org's memories limit and the required suites. The texts the target's
+    writers deleted are read after both are written (`memory_snapshot.refuse_forgotten`)."""
+    payload = input.payload
     memories, erased = await memory_snapshot.without_erased(
-        input.org, input.target_namespace, input.payload.memories
+        input.org, input.target_namespace, [*payload.memories, *payload.labelled_memories]
     )
-    rows = memory_snapshot.checked_rows(
+    planned, counted = await memory_snapshot.restore_plan(
+        memories,
+        org=input.org,
+        target=input.target_namespace,
+        payload_org=payload.org,
+        source_namespace=payload.source_namespace,
+        snapshot_id=payload.snapshot_id,
+        ch=get_client(),
+    )
+    built = memory_snapshot.checked_rows(
         memory_snapshot.restore_rows(
-            memories,
+            planned,
             org=input.org,
             target_namespace=input.target_namespace,
             rebind_agent=input.rebind_agent,
@@ -225,7 +271,9 @@ async def _restore_payload(
             actor=writer_actor(),
         )
     )
-    rows, protected = await memory_snapshot.without_protected(rows, ch=get_client())
+    # Each built row matches the planned row at the same position.
+    plan_of = {memory_snapshot.row_key(r): p for r, p in zip(built, planned, strict=True)}
+    rows, protected = await memory_snapshot.without_protected(built, ch=get_client())
     await blacklist_guard.enforce_named(rows)
     # Its batches commit one by one: a restore past the org's memories limit is refused
     # whole here, counting each key whose last restored row is live as a new head.
@@ -239,11 +287,17 @@ async def _restore_payload(
     # Last: a refused restore leaves the target's namespace row, its grants and its
     # memory as they were, and writes no audit row, so the same snapshot restores later.
     await memory_snapshot.refuse_held(rows, ch=get_client())
-    # The rows' label sets and removal entries, before any row: each refuses alone.
+    # The rows' item sets, label sets and removal entries, before any row: each refuses
+    # alone.
+    written = [plan_of[memory_snapshot.row_key(r)] for r in rows]
     await memory_snapshot.record_labels(
-        input.org, input.target_namespace, rows, actor=writer_actor()
+        input.org,
+        input.target_namespace,
+        [row.label for row in written],
+        new_items={row.label.item_set_id for row in written if row.new_items},
+        actor=writer_actor(),
     )
-    return rows, erased, protected
+    return _Restored(rows, written, erased, protected, counted)
 
 
 async def _write_target_row(
@@ -387,7 +441,8 @@ async def handle_namespace_restore(
             await field_access.require_rollout()
 
         version_base = _time.time_ns()
-        rows, erased, protected = await _restore_payload(input, version_base)
+        restored = await _restore_payload(input, version_base)
+        rows = restored.rows
         now = naive_utc_now_seconds()
 
         # Only CREATE the namespace row when absent — an RMT insert over an
@@ -403,7 +458,7 @@ async def handle_namespace_restore(
     await memory_snapshot.refuse_forgotten(rows, ch=ch)
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
-    pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, 0)
+    pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, [])
     # A restored key's version under the other name (target or its derived shadow) goes once
     # the restored one is in: a crash between the two leaves two live versions, which reads
     # resolve by the served one.
@@ -434,13 +489,20 @@ async def handle_namespace_restore(
             ],
             ch=ch,
         )
+    # Count only the rows written: the insert leaves out a row that became protected
+    # after the plan was checked (`late`).
+    counted, left = restored.counts, {memory_snapshot.row_key(r) for r in late}
+    for r, planned in zip(rows, restored.planned, strict=True):
+        if memory_snapshot.row_key(r) not in left:
+            counted.count(planned)
     counts = {
-        "memories": payload.memory_count,
+        "memories": payload.memory_count + payload.labelled_memory_count,
         "types": payload.type_count,
         "grants": payload.grant_count,
-        "erased_skipped": erased,
+        "erased_skipped": restored.erased,
+        **counted.nonzero(),
     }
-    if protected := protected + late:
+    if protected := restored.protected + len(late):
         counts["skipped_protected"] = protected
     if reserved := len(payload.grants) - len(named):
         counts["grants_public_reserved"] = reserved

@@ -224,6 +224,7 @@ class FakePg:
                     "dropped": vi.DROPPED_AT in row["detail"],
                     "graph_build": slot == vi.BUILD
                     and vi.builds_graph(row["value"], row["detail"]),
+                    "graph_kept": vi.GRAPH_KEPT in row["detail"],
                     **{
                         key: row["detail"].get(key) if slot == vi.DISCOVERY else None
                         for key in (vi.WAITING, vi.OVER_BUDGET)
@@ -233,9 +234,19 @@ class FakePg:
                 if o == args[0]
                 for row in [self.rows[(o, ns, slot)]]
             ]
+        # The graph slot rows of the namespaces that hold a `method` or a `build` row.
+        graphs = [
+            k
+            for k in keys
+            if k[2] == s.GRAPH_SLOT
+            and ((*k[:2], vi.METHOD) in self.rows or (*k[:2], vi.BUILD) in self.rows)
+        ]
         if sql in (s.BUILD_STATES, s.ORG_BUILD_STATES, s.BUILD_STATE):
             scope = args
-            return self._raw([k for k in keys if k[2] in build and k[: len(scope)] == scope])
+            held = [k for k in keys if k[2] in build] + graphs
+            return self._raw([k for k in held if k[: len(scope)] == scope])
+        if sql == s.GRAPH_SLOTS:
+            return self._raw(graphs)
         if sql == s.GRAPH_BYTES_HELD:
             # A ready graph, one catching up, and a graph a build or a move to another
             # method keeps serving, at the figure that graph's build recorded.
@@ -263,14 +274,14 @@ class FakePg:
                 and _pending(self.rows[(o, ns, slot)]["detail"])
             ]
         if sql in (s.FILL_STARTS_ORG, s.FILL_STARTS):
-            org, slot = args[0], args[1]
+            org, slots = args[0], set(args[1])
             names = None if sql == s.FILL_STARTS_ORG else set(args[2])
             now_ms = self.clock() + self.later_ms
             return [
                 {"started": self.rows[k]["detail"][vi.FILL_STARTED_AT], "now_ms": now_ms}
                 for k in keys
                 if k[0] == org
-                and k[2] == slot
+                and k[2] in slots
                 and (names is None or k[1] in names)
                 and vi.FILL_STARTED_AT in self.rows[k]["detail"]
             ]
@@ -294,6 +305,10 @@ class FakePg:
             return self._raw(
                 [k for k in keys if k[2] in slots and k[: len(scope)] == tuple(scope)], sample
             )
+        if sql == s.PAIR_SLOT_ROWS:
+            slots, sample, orgs, names = args
+            pairs = set(zip(orgs, names, strict=True))
+            return self._raw([k for k in keys if k[2] in slots and k[:2] in pairs], sample)
         raise AssertionError(f"unexpected Postgres read: {sql}")
 
 

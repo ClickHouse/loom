@@ -327,6 +327,14 @@ Then it writes from each build and reads from the other, and checks:
   derived shadow and tombstones its row under the target at the same version, and the
   base build, started again, reads one head for the key at most, never its own earlier
   text (skipped where N-1 carries the gate);
+- a `namespace.snapshot` either build takes restores on the other into a namespace of its
+  own, and the restored row reads back with the source's text: N restores an N-1 file,
+  whose rows carry no seal and no `version_text`, by the version each row holds in the
+  source, writing none as the restorer's content, and N-1 restores an N file, ignoring
+  `labelled_memories`, its counts and each row's `seal` and `version_text`; a row written
+  with `labels` restores into the target's derived shadow with the source row's label
+  entries (skipped where N-1 has no derived label columns). The gate stores no per-item
+  row, so the N file's `labelled_memories` is empty;
 - a column only a newer schema has (`ALTER ADD` here, as N+1's migration
   would) survives a version write by a build that does not know it
   (server/core/rmt_carry.py);
@@ -417,11 +425,11 @@ Then it writes from each build and reads from the other, and checks:
   settings, N's in the embedder's tokens), and a lexical `knowledge.search` on either
   build finds the passage near the end of both;
 - a namespace whose `method` row says `ivf`, and that holds an `ivf` row of another
-  class's slot, is searched by each build through its clusters, or by the scan on a
-  base build before the migration that stores chunk vectors in the copy alone, with
-  the rows a search that asks for brute force returns; each build answers its status,
-  N with a default method for every vector class; and a `brute_force` set through N
-  writes its row over the `ivf` one, after which N-1 searches by the scan within one
+  class's slot, is searched by each build through its clusters, or by the scan on a base
+  build before the migration that lets a write store chunk vectors in the copy alone,
+  with the rows a search that asks for brute force returns; each build answers its
+  status, N with a default method for every vector class; and a `brute_force` set through
+  N writes its row over the `ivf` one, after which N-1 searches by the scan within one
   method state cache period (the base build's checks skipped where it has no vector
   search method);
 - a `decision.record` naming an owner is served by a base build without the people
@@ -540,6 +548,10 @@ Then it writes from each build and reads from the other, and checks:
 - `search.query` sent through N's Python SDK to N-1 with a field of N's stable-op vectors
   that N-1 names in `ignored_args` makes the SDK raise `NotAppliedError` naming it
   (skipped where N-1 names none);
+- `knowledge.search` and `search.query` with `citation_prior` over documents nobody
+  cited serve each build's order without the field, and no hit matched by
+  `citation_prior`; a base build that does not know the field names it in
+  `ignored_args` (one that knows it answers as N);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -552,6 +564,12 @@ Then it writes from each build and reads from the other, and checks:
   admin, and `applied` naming the field for a writer; a base build that does not know
   the field answers the plain list and names it in `ignored_args`, so makes the Python
   SDK raise `NotAppliedError` (a base build that knows it answers as N);
+- N-1's link target check pass, run in its tree, writes a namespace's check rows without
+  their link's removals; while N-1 serves N's pass idles, N reports the namespace
+  incomplete and N-1 complete; once N-1 stops, N's pass walks the links again, so a row
+  carries its link's removals, and replays the tail from where N-1 left it, so a link
+  retracted after N-1's tail is tombstoned, and N reports the namespace complete (rule
+  948; skipped where N-1 has no check pass or carries the check rows' label columns);
 - a build that boots on a ledger with migrations it does not carry logs the
   WARNING naming them;
 - every asset a build's dashboard page names loads from a replica of the other
@@ -752,6 +770,40 @@ async def main():
         with pipeline_actor(SYNC_WORKER_ACTOR):
             wrote = await source_sync.write_document(src, item, uri, text, ingested_format="")
     print(json.dumps({"wrote": wrote, "deferred": sum(deferred)}))
+
+
+asyncio.run(main())
+"""
+# One pass of the link target check worker in a build's own tree, as its worker runs one,
+# over the sources of one namespace alone, so no other check's namespace gets a check row.
+# Arguments: org, namespace. Prints the pass's counts ({} while it idles) and the
+# namespace's cursor state after it.
+LINK_PASS = """
+import asyncio, json, sys
+from server.code.app.anchor_reads import Cursor
+from server.knowledge.app import link_checks
+from server.knowledge.domain.link_checks import CURSOR_NS, cursor_key
+from server.knowledge.store import sources
+from server.wiring import wire
+from tests.integration._in_process import stores
+
+org, namespace = sys.argv[1:]
+every = sources.all_active_sources
+
+
+async def of_namespace(**kw):
+    return [s for s in await every(**kw) if (s.org, s.namespace) == (org, namespace)]
+
+
+sources.all_active_sources = of_namespace
+wire()  # as a server does at import: the pass's inserts stamp rows through its seams
+
+
+async def main():
+    async with stores():
+        counts = await link_checks.run_pass()
+        state = await Cursor(cursor_key(org, namespace), {}, namespace=CURSOR_NS).read()
+    print(json.dumps({"counts": counts, "cursor": state}))
 
 
 asyncio.run(main())
@@ -1255,6 +1307,16 @@ def outline_resumes(tree: Path) -> bool:
     )
 
 
+def _document_order(op: str, answer: dict[str, Any]) -> list[tuple[Any, Any, tuple[str, ...]]]:
+    """The document hits of `answer` in order, each with how it matched: a
+    `knowledge.search` answer's results, a `search.query` answer's knowledge section."""
+    section = answer if op == "knowledge.search" else answer.get("knowledge") or {}
+    return [
+        (hit.get("source_uri"), hit.get("chunk_idx"), tuple(hit.get("matched_by") or ()))
+        for hit in section.get("results") or []
+    ]
+
+
 class Scenario:
     """The checks, each run in both directions between the two builds."""
 
@@ -1338,6 +1400,7 @@ class Scenario:
         self.labelled_rows_across()
         self.labelled_row_stays_hidden()
         self.labelled_blocks_wait_for_the_fleet()
+        self.snapshot_restore_across()
         self.default_label_across()
         self.answer_sets_across()
         self.workstream_briefs_across()
@@ -1354,6 +1417,7 @@ class Scenario:
         self.lifecycle_across()
         self.link_target_checks_across()
         self.unresolved_report_across()
+        self.link_target_checks_labels_across()
         self.derived_relations_across()
         self.findings_across()
         self.person_grouping_waits_for_the_fleet()
@@ -1423,6 +1487,7 @@ class Scenario:
         self.unfurl_option_across()
         self.unfurl_sections_across()
         self.pinned_fields_across()
+        self.citation_prior_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -1451,6 +1516,80 @@ class Scenario:
             got = self.get(label, f"facts/{other}")
             self.check(got.get("value") == f"by {other}", f"{label} reads what {other} wrote")
         return ids
+
+    def snapshot_restore_across(self) -> None:
+        """A snapshot one build takes restores on the other, into a namespace of its own.
+        N restores an N-1 file, whose rows carry no seal and no `version_text`, by the
+        version each holds in the source, so no row is the restorer's content; N-1 restores
+        an N file and ignores what it does not know (`labelled_memories` and its counts,
+        each row's `seal` and `version_text`). Each restored row reads back on the build
+        that restored it with the text the source holds. Where N-1 carries the derived
+        label columns, without which a snapshot of a labelled row is refused, the source
+        also holds a row written with `labels` naming `r1`, which the taker stores in the
+        source's derived shadow: the restored row sits in the target's derived shadow with
+        the same label entries. The gate stores no per-item row (that takes a mirrored
+        source), so `labelled_memories` is empty here."""
+        from server.core.naming import shadow_of
+
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        labelled = any(migrations.glob("*_derived_label_columns.sql"))
+        tag = uuid.uuid4().hex[:6]
+        for taker, restorer in (("N-1", "N"), ("N", "N-1")):
+            name = taker.lower().replace("-", "")
+            source, target = f"snap-{name}-{tag}", f"snap-{name}-to-{tag}"
+            r1 = f"snap-{name}-r1-{tag}"
+            token = mint(self.org, source, subject=f"sa:snap-{name}-{tag}", also=(target, r1))
+            text = f"the snapshot {taker} took"
+            at = {"org": self.org, "agent": "gate", "memory_key": "fact"}
+            summary = {
+                **at,
+                "namespace": source,
+                "memory_key": "summary",
+                # Far from `text`: a value close to another key's would be merged into it.
+                "value": f"the north stairwell holds {tag} folding chairs",
+                "labels": [r1],
+            }
+            what = f"{restorer} restores a snapshot {taker} took"
+            try:
+                self.call(taker, "memory.set", {**at, "namespace": source, "value": text}, token)
+                if labelled:
+                    self.call(taker, "memory.set", summary, token)
+                payload = self.call(
+                    taker, "namespace.snapshot", {"org": self.org, "namespace": source}, token
+                )
+                body = {"org": self.org, "target_namespace": target, "payload": payload}
+                out = self.call(restorer, "namespace.restore", body, token)
+                got = self.call(restorer, "memory.get", {**at, "namespace": target}, token)
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, what)
+                continue
+            counts = out.get("counts") or {}
+            self.check(
+                out.get("restored") is True and "written_as_content" not in counts,
+                f"{what}, each row by its stored version",
+            )
+            served = dict(got.get("memory") or got)
+            self.check(served.get("value") == text, f"{restorer} serves the row it restored")
+            if labelled:
+                held = self.label_entries(shadow_of(source), "summary")
+                restored = self.label_entries(shadow_of(target), "summary")
+                self.check(
+                    bool(held) and restored == held,
+                    f"{restorer} restores the labelled row {taker} took with its entries "
+                    f"({held!r}, restored {restored!r})",
+                )
+
+    def label_entries(self, namespace: str, key: str) -> str:
+        """The label entries of the live row of `key` in `namespace`, sorted and joined by
+        commas; '' when the row holds none or there is no such row."""
+        return sql(
+            self.ch_port,
+            "SELECT arrayStringConcat(arraySort(input_namespaces), ',') FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND memory_key = {key:String} AND tombstoned_at IS NULL",
+            {"org": self.org, "ns": namespace, "key": key},
+        )
 
     def shared_history_across(self) -> None:
         """A promote by each build, and a demote by N-1, are in the history of shared
@@ -5732,6 +5871,150 @@ class Scenario:
                 "the Python SDK raises NotAppliedError for the report N-1 did not apply",
             )
 
+    def link_target_checks_labels_across(self) -> None:
+        """Link target checks carry their link's removals (rule 948). N-1's own check pass,
+        run in its tree, walks a namespace whose link carries a removal and writes its row
+        without it. While N-1 serves, N's pass idles, and N reports the namespace
+        incomplete, since N-1 wrote its cursor last, where N-1 reports it complete. A link
+        is retracted after N-1's tail position, and N-1 stops: N's pass walks the links
+        again, so the row carries its link's removal, and replays the tail from where N-1
+        left it, so the retracted link's row is a tombstone, and N then reports the
+        namespace complete. Skipped where N-1 has no check pass, or carries the check rows'
+        label columns, since the fleet is then at them."""
+        from server.knowledge.domain.item_links import (
+            Authority,
+            Basis,
+            DerivationCounts,
+            ItemRef,
+            LinkAssertion,
+            Writer,
+            field_asserter,
+        )
+        from server.knowledge.domain.sources import KnowledgeSource
+        from server.knowledge.store import sources as sources_store
+        from server.knowledge.store.item_links import derivation_row, link_row
+
+        base = self.builds["N-1"]
+        if not (base.tree / "server" / "knowledge" / "app" / "link_checks.py").is_file():
+            print("  skip  link check labels: N-1 runs no link target check pass")
+            return
+        if any((base.tree / "schemas" / "migrations").glob("*_link_check_labels.sql")):
+            print("  skip  link check labels: N-1 carries the check rows' label columns")
+            return
+        # a namespace of its own, the only one whose sources the passes walk (LINK_PASS)
+        org, ns = self.org, f"checks-{uuid.uuid4().hex[:6]}"
+        admin = mint(org, ns)
+        source = KnowledgeSource(
+            org=org,
+            namespace=ns,
+            name="gate-checks",
+            kind="gdrive",
+            source_id=str(uuid.uuid4()),
+            items=[{"type": "folder", "id": "gate-checks-folder"}],
+            credential_enc="not-a-sealed-value",
+            created_at=datetime.now(UTC).replace(microsecond=0),
+            active=True,
+        )
+        store = StoreRows(self.ch_port)
+        asyncio.run(sources_store.insert_source(source, ch=store))
+        entry = "mixed-elsewhere#0:default_label"
+        writer = Writer(actor="human:gate", source_class="imported", user_id="gate")
+        at = datetime.now(UTC).replace(tzinfo=None, microsecond=0) - timedelta(hours=1)
+        version = time.time_ns() - 3600 * 10**9
+        # an item derived from content a removal reaches, and a plain one
+        held = ItemRef(org, ns, "kb://checks/held.md", 1, source.name, reach_removed=(entry,))
+        plain = ItemRef(org, ns, "kb://checks/plain.md", 1, source.name)
+        carried, gone = "kb://checks/missing-1.md", "kb://checks/missing-2.md"
+
+        def link(item: ItemRef, to: str, at_version: int, removed: bool = False) -> dict[str, Any]:
+            a = LinkAssertion(
+                "references",
+                item.owner_uri,
+                to,
+                Basis.STATED,
+                Authority.LEAD,
+                field_asserter("refs"),
+            )
+            gone_at = at if removed else None
+            return link_row(item, a, writer, asserted_at=at, version=at_version, removed_at=gone_at)
+
+        records = [
+            derivation_row(
+                item,
+                writer,
+                content_sha256="ab" * 32,
+                profile_version=1,
+                profile_digest="d",
+                state="current",
+                counts=DerivationCounts(links_written=1),
+                version=version,
+            )
+            for item in (held, plain)
+        ]
+        asyncio.run(store.insert("loom.item_derivations", records))
+        links = [link(held, carried, version), link(plain, gone, version)]
+        asyncio.run(store.insert("loom.item_links", links))
+
+        def checks() -> dict[str, tuple[int, list[str]]]:
+            """Each check row of the namespace: whether it is a tombstone, its removals."""
+            out = sql(
+                self.ch_port,
+                "SELECT to_address, removed, reach_removed FROM loom.link_target_checks FINAL "
+                "WHERE org = {org:String} AND namespace = {ns:String} FORMAT JSONEachRow",
+                {"org": org, "ns": ns},
+            )
+            rows = (json.loads(line) for line in out.splitlines())
+            return {r["to_address"]: (int(r["removed"]), list(r["reach_removed"])) for r in rows}
+
+        def complete(build: str) -> Any:
+            """`complete` of the source's unresolved-reference report on `build`; None
+            where the build answers none."""
+            body = {"org": org, "namespace": ns, "unresolved": True}
+            out = self.call(build, "knowledge.source.list", body, admin)
+            found = [e for e in out.get("sources") or [] if e.get("name") == source.name]
+            return (found[0].get("unresolved") or {}).get("complete") if found else None
+
+        old = self.link_pass("N-1", org, ns)
+        written = checks()
+        self.check(
+            written == {carried: (0, []), gone: (0, [])},
+            f"N-1's pass writes each link's check row without its removals ({written})",
+        )
+        idle = self.link_pass("N", org, ns)
+        self.check(
+            idle["counts"] == {} and checks() == written,
+            f"N's pass idles while N-1 serves ({idle['counts']})",
+        )
+        self.check(complete("N") is False, "N reports incomplete a namespace N-1 walked last")
+        if (shown := complete("N-1")) is not None:
+            self.check(shown is True, "N-1 reports the namespace its pass walked complete")
+        # retracted after N-1's tail position, so its walk never saw it
+        tail = int((old["cursor"].get("after") or [version])[0])
+        asyncio.run(store.insert("loom.item_links", [link(plain, gone, tail + 1, removed=True)]))
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            new = self.link_pass("N", org, ns)
+            while not new["counts"] and time.monotonic() < deadline:
+                time.sleep(2)  # until N-1's stop row lands and N reads the fleet again
+                new = self.link_pass("N", org, ns)
+            rebuilt = checks()
+            self.check(
+                rebuilt == {carried: (0, [entry]), gone: (1, [])},
+                "N's pass rebuilds the row with its link's removal and tombstones the link "
+                f"retracted after N-1's tail ({rebuilt})",
+            )
+            state = new["cursor"]
+            self.check(
+                bool(state.get("after"))
+                and "backfill" not in state
+                and "resume_after" not in state,
+                "N's walk ends, and its tail replays from where N-1 left it",
+            )
+            self.check(complete("N") is True, "N reports the namespace complete once it walked")
+        finally:
+            base.start()
+
     def derived_relations_across(self) -> None:
         """A derived rule sent to `namespace.register_ontology`, and `links.derived` on
         `knowledge.get`. N-1 does not know the rule: it names `derived` in `ignored_args`
@@ -7219,13 +7502,14 @@ class Scenario:
     def vector_methods_across(self) -> None:
         """A namespace's `method` row of `ivf`, and an `ivf` row of a code slot in it,
         which no build serves for code, in an org of its own so that no build holds its
-        state from before the rows. A build whose tree carries the migration that stores
-        chunk vectors in the coded copy alone (`vector_copy.VECTORS_IN_COPY_MIGRATION`)
-        reads the namespace through its clusters, the whole copy as one cluster while no
-        `ivf` build has run, and names `ivf` in `vector_methods`. An earlier base build
-        scans it: one without the centroids' migration serves no `ivf`, and one with it
-        reads the clusters only once an index worker pass has filled the copy and
-        written its `ready` row, and the builds run no workers before `one_leader`.
+        state from before the rows. A build whose tree carries the migration that lets a
+        write store chunk vectors in the coded copy alone
+        (`vector_copy.VECTORS_IN_COPY_MIGRATION`) reads the namespace through its
+        clusters, the whole copy as one cluster while no `ivf` build has run, and names
+        `ivf` in `vector_methods`. An earlier base build scans it: one without the
+        centroids' migration serves no `ivf`, and one with it reads the clusters only
+        once an index worker pass has filled the copy and written its `ready` row, and
+        the builds run no workers before `one_leader`.
         Either way a search returns what one that asks for brute force returns. Each
         answers the namespace's status: N one block per vector class with its default,
         and the documents namespace-wide scope configured `ivf` by its override, in a
@@ -7301,8 +7585,8 @@ class Scenario:
             )
             served = answered(label, "knowledge.search", search)
             exact = answered(label, "knowledge.search", {**search, "brute_force": True})
-            # A tree with the migration that stores chunk vectors in the copy alone reads
-            # a new `ivf` namespace through its clusters.
+            # A tree with the migration that lets a write store chunk vectors in the copy
+            # alone reads a new `ivf` namespace through its clusters.
             migrations = self.builds[label].tree / "schemas" / "migrations"
             clustered = any(migrations.glob("*_chunk_vectors_in_copy.sql"))
             method = "ivf" if clustered else "brute_force"
@@ -8880,13 +9164,24 @@ class Scenario:
 
     def sync_write(self, build: str, source: Any, uri: str, text: str) -> dict[str, Any]:
         """What `build`'s sync write of `uri` with `text` in `source` answered
-        (SYNC_WRITE), run in that build's tree on its environment. RuntimeError, with
-        what it printed last, when the process fails or outlasts two calls."""
+        (SYNC_WRITE), run in that build's tree (`in_tree`)."""
+        args = [source.org, source.namespace, source.name, uri, text]
+        return self.in_tree(build, "sync write", SYNC_WRITE, args)
+
+    def link_pass(self, build: str, org: str, namespace: str) -> dict[str, Any]:
+        """What `build`'s link target check pass over `namespace` answered (LINK_PASS),
+        run in that build's tree (`in_tree`): its counts and the namespace's cursor state
+        after it."""
+        return self.in_tree(build, "link check pass", LINK_PASS, [org, namespace])
+
+    def in_tree(self, build: str, what: str, script: str, args: list[str]) -> dict[str, Any]:
+        """The JSON object `script` printed last, run with `args` in `build`'s tree on its
+        environment. RuntimeError, with what it printed last, when the process fails or
+        outlasts two calls."""
         srv = self.builds[build]
         try:
             done = subprocess.run(
-                [sys.executable, "-c", SYNC_WRITE, source.org, source.namespace, source.name]
-                + [uri, text],
+                [sys.executable, "-c", script, *args],
                 cwd=srv.tree,
                 env=srv.env(),
                 capture_output=True,
@@ -8894,9 +9189,9 @@ class Scenario:
                 timeout=CALL_TIMEOUT_S * 2,
             )
         except subprocess.TimeoutExpired as e:
-            raise RuntimeError(f"{build}'s sync write did not end in {e.timeout:.0f} s") from e
+            raise RuntimeError(f"{build}'s {what} did not end in {e.timeout:.0f} s") from e
         if done.returncode != 0:
-            raise RuntimeError(f"{build}'s sync write failed:\n{done.stderr[-LOGGED_MAX:]}")
+            raise RuntimeError(f"{build}'s {what} failed:\n{done.stderr[-LOGGED_MAX:]}")
         return dict(json.loads(done.stdout.strip().rsplit("\n", 1)[-1]))
 
     def put_batch_across(self) -> None:
@@ -10387,6 +10682,50 @@ class Scenario:
                 "not apply",
             )
             return
+
+    def citation_prior_across(self) -> None:
+        """`knowledge.search` and `search.query` with `citation_prior` over two documents
+        N wrote and nobody cited: each build serves the order it serves without the
+        field, and no hit reads `citation_prior` in `matched_by`. N reads the field; a base
+        build that does not declare it names it in `ignored_args`, and one that does
+        answers as N."""
+        models = self.builds["N-1"].tree / "server" / "knowledge" / "api" / "models_knowledge.py"
+        base_knows = models.is_file() and "citation_prior:" in models.read_text()
+        scope = {"org": self.org, "namespace": self.ident["namespace"]}
+        for i, text in enumerate(
+            (
+                "The lighthouse keeper logs each passing ship.",
+                "The lighthouse lamp turns once every ten seconds.",
+            )
+        ):
+            body = {**scope, "source_uri": f"gate://citation-prior-{i}", "content": text}
+            try:
+                self.call("N", "knowledge.add", body)
+            except AssertionError as e:
+                print(f"  {e}")
+                self.check(False, "N answers knowledge.add")
+        searches = {
+            "knowledge.search": {**scope, "query": "lighthouse", "namespace_scope": "this"},
+            "search.query": {**self.ident, "query": "lighthouse", "namespace_scope": "this"},
+        }
+        for op, search in searches.items():
+            for label in self.builds:
+                try:
+                    plain = self.call(label, op, search)
+                    prior = self.call(label, op, {**search, "citation_prior": 0.5})
+                except AssertionError as e:
+                    print(f"  {e}")
+                    plain, prior = {}, {}
+                order, kept = _document_order(op, plain), _document_order(op, prior)
+                ignored = "citation_prior" in (prior.get("ignored_args") or [])
+                self.check(
+                    bool(order) and kept == order,
+                    f"{label} serves {op} in one order with and without citation_prior",
+                )
+                if label == "N" or base_knows:
+                    self.check(not ignored, f"{label} reads citation_prior on {op}")
+                else:
+                    self.check(ignored, f"N-1 names citation_prior on {op} in ignored_args")
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

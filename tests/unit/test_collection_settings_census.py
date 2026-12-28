@@ -43,6 +43,7 @@ SHARED_FIELDS: dict[str, str] = {
     "facet_person_grouping": "facet_person_grouping",
     "assistant_default_namespaces": "assistant_default_namespaces",
     "decision_categories": "decision_categories",
+    "mine_uploads": "mine_uploads",
     # read back at the top level too, and set by its own row
     "label_person_writes": "label_person_writes",
     **{f: f"label_settings.{f}" for f in LABEL_FIELDS if f != "label_person_writes"},

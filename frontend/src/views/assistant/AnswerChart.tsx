@@ -11,7 +11,9 @@ import { monthYear, utcDate, utcTime } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
 
 export const VEGA_LITE_V5 = "https://vega.github.io/schema/vega-lite/v5.json";
-// The most values one spec may hold, and the longest title or axis title it may carry.
+// The most values one spec may hold, and the longest title or axis title it may carry: a
+// ceiling above the server's bounds (a title of at most 134 code points with its lower-bound
+// note, an axis title a column name of at most 64), so it refuses no title a server writes.
 const MAX_VALUES = 10_000;
 const MAX_TITLE = 200;
 // A number written as text, as the server parses one for y, or for x on a number scale.
@@ -60,6 +62,9 @@ const isTitle = (v: unknown): v is string =>
   typeof v === "string" && v.length <= 2 * MAX_TITLE && [...v].length <= MAX_TITLE;
 
 const text = (v: Scalar) => (v === null ? "" : String(v));
+/** An x or colour value as a band, slice or series is named: a null or an empty value reads
+ *  "(empty)", so none goes without a name. */
+const nameOf = (v: Scalar) => text(v) || "(empty)";
 
 /** An x or colour value as it is drawn: a scalar as it is, a list or an object (an array,
  *  map or tuple column's value) as its JSON text. */
@@ -145,7 +150,7 @@ export function chartModel(spec: unknown): ChartModel | null {
     const y = yOf(written, parse);
     // A slice below zero cannot be drawn.
     if (y === undefined || (mark === "arc" && y !== null && y < 0)) return null;
-    const name = axes.colorTitle === null ? "" : text(labelOf(color));
+    const name = axes.colorTitle === null ? "" : nameOf(labelOf(color));
     series.add(name);
     rows.push({ x: labelOf(x), y, yText: text(written), series: name });
   }
@@ -183,9 +188,10 @@ const CHAR_W = 6.5;
 const DAY_MS = 86_400_000;
 
 // One series is drawn in the accent, as the dashboard draws a single series. Several, and a
-// pie's slices, take these chart colours in turn: red, orange, yellow and sunrise stay out,
-// since they carry state and the accent in the dashboard. Past the seventh, a series takes
-// the colours again with a second cue: a line's or point's marker, a bar's or slice's paint.
+// pie's categories, take these chart colours in turn: red, orange, yellow and sunrise stay
+// out, since they carry state and the accent in the dashboard. Past the seventh, a series or
+// category takes the colours again with a second cue: a line's or point's marker, a bar's or
+// slice's paint.
 const ACCENT = "var(--color-accent)";
 const SERIES_COLORS = [
   "var(--click-chart-color-default-blue)",
@@ -362,23 +368,33 @@ const timeOf = (x: Scalar): number | null => (typeof x === "string" ? (parseChTi
 const numberOf = (x: Scalar): number | null =>
   typeof x === "number" ? x : typeof x === "string" && NUMERIC.test(x) ? Number(x) : null;
 
+/** The distinct x values of `rows` in first-seen order, the query's and never sorted, each
+ *  by its name (`nameOf`), and each row's index among them: a bar's bands, a pie's
+ *  categories. */
+function categoriesOf(rows: readonly ChartRow[]): { names: string[]; of: number[] } {
+  const index = new Map<string, number>();
+  const names: string[] = [];
+  const of = rows.map((r) => {
+    const key = JSON.stringify(r.x);
+    let k = index.get(key);
+    if (k === undefined) {
+      k = names.push(nameOf(r.x)) - 1;
+      index.set(key, k);
+    }
+    return k;
+  });
+  return { names, of };
+}
+
 /** The x axis across a plot `plotW` wide. */
 function xAxis(model: ChartModel, plotW: number): XAxis {
   if (model.xType === "ordinal") {
-    // Bands in first-seen order: the query's order, never sorted.
-    const index = new Map<string, number>();
-    const names: string[] = [];
-    for (const r of model.rows) {
-      const key = JSON.stringify(r.x);
-      if (!index.has(key)) {
-        index.set(key, names.length);
-        names.push(text(r.x));
-      }
-    }
+    const { names, of } = categoriesOf(model.rows);
     const band = plotW / Math.max(1, names.length);
     const centre = (i: number) => LEFT + band * (i + 0.5);
+    const at = new Map(model.rows.map((r, i) => [r, centre(of[i])]));
     return {
-      at: (r) => centre(index.get(JSON.stringify(r.x)) ?? 0),
+      at: (r) => at.get(r) ?? centre(0),
       labels: placeLabels(
         names.map((_, i) => centre(i)),
         plotW,
@@ -689,29 +705,22 @@ interface PieModel {
  *  rows can repeat one: each row stays its own slice, painted as its category, and the
  *  legend lists the category once. */
 function pieOf(rows: readonly ChartRow[]): PieModel {
-  const index = new Map<string, number>();
-  const categories: PieModel["categories"] = [];
+  const { names, of } = categoriesOf(rows);
+  const categories: PieModel["categories"] = names.map((name) => ({ name, value: null }));
   let total = 0;
-  const of = rows.map((r) => {
-    const key = JSON.stringify(r.x);
-    let k = index.get(key);
-    if (k === undefined) {
-      k = categories.push({ name: text(r.x), value: null }) - 1;
-      index.set(key, k);
-    }
-    if (r.y !== null) {
-      categories[k].value = (categories[k].value ?? 0) + r.y;
-      total += r.y;
-    }
-    return k;
-  });
+  for (const [i, r] of rows.entries()) {
+    if (r.y === null) continue;
+    const category = categories[of[i]];
+    category.value = (category.value ?? 0) + r.y;
+    total += r.y;
+  }
   return { categories, of, total };
 }
 
 const categoryPaint = (k: number) => areaPaint(k, seriesColor(k));
 
-/** A pie of the rows in data order, centred, each slice in its category's paint; a slice of
- *  no value or 0 is listed, not drawn. */
+/** A pie of the rows in data order, centred, each slice in its category's paint; a row of no
+ *  value or 0 draws no slice, and the legend lists its category with the others. */
 const Pie = memo(function Pie({ model, pie, label, width }: PlotProps & { pie: PieModel }) {
   const cx = width / 2;
   const cy = H / 2;
@@ -798,7 +807,7 @@ function DataTable({ model }: { model: ChartModel }) {
         {model.rows.map((r, i) => (
           <tr key={i}>
             <th scope="row" className="pr-3 font-normal">
-              {text(r.x)}
+              {nameOf(r.x)}
             </th>
             <td className="pr-3">{r.yText}</td>
             {model.colorTitle !== null && <td>{r.series}</td>}

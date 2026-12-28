@@ -54,7 +54,7 @@ _HEADER = (
 _TURNS = (
     "turn_speaker, turn_speaker_ref, turn_start_ms, turn_end_ms, turn_file, turn_said_at, "
     "turn_char_start, turn_char_end, turn_permalink, turn_confidence, turn_author_kind, "
-    "low_confidence"
+    "turn_kind, low_confidence"
 )
 _KEYS = "(namespace, source_uri, revision) IN {keys:Array(Tuple(String, String, UInt64))}"
 # A delete returns once every replica holds its mask, as the retired purge's do.
@@ -121,6 +121,7 @@ class TurnRow(TypedDict):
     turn_permalink: list[str]
     turn_confidence: list[float]
     turn_author_kind: list[str]
+    turn_kind: list[str]
     low_confidence: list[tuple[int, int, float, int]]
     version: int
 
@@ -186,6 +187,9 @@ def turn_row(doc: MapOwner, turn_map: TurnMap, *, version: int) -> TurnRow:
         turn_permalink=[t.permalink for t in turns],
         turn_confidence=[math.nan if t.asr_confidence is None else t.asr_confidence for t in turns],
         turn_author_kind=[t.author_kind for t in turns],
+        # Only a map with an event turn holds the kinds, so a chat's or a meeting's row is
+        # written as a build without the column writes it.
+        turn_kind=[t.turn_kind for t in turns] if any(t.turn_kind for t in turns) else [],
         low_confidence=list(turn_map.low_confidence),
         version=version,
     )
@@ -203,6 +207,16 @@ def _author_kinds(row: Mapping[str, Any]) -> list[AuthorKind | Literal[""]]:
     if len(kinds) != len(row["turn_speaker"]):
         return [""] * len(row["turn_speaker"])
     return [k if k in AUTHOR_KINDS else "" for k in kinds]
+
+
+def _turn_kinds(row: Mapping[str, Any]) -> list[Literal["", "event"]]:
+    """Each turn's kind; '' for a message, and for every turn of a row whose array does
+    not match its turns (a map with no event turn, one written before the column, or by a
+    build that does not write it)."""
+    kinds = list(row.get("turn_kind") or [])
+    if len(kinds) != len(row["turn_speaker"]):
+        return [""] * len(row["turn_speaker"])
+    return ["event" if k == "event" else "" for k in kinds]
 
 
 def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
@@ -238,6 +252,7 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
             strict=True,
         )
         kinds = _author_kinds(row)
+        turn_kinds = _turn_kinds(row)
         turns = tuple(
             Turn(
                 turn_id=n,
@@ -252,6 +267,7 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
                 asr_confidence=None if math.isnan(score) else _score(score),
                 recording_file=int(file),
                 author_kind=kinds[n - 1],
+                turn_kind=turn_kinds[n - 1],
             )
             for n, (
                 speaker,
@@ -327,6 +343,26 @@ async def turn_maps_many(
             r, with_turns=with_turns
         )
         for r in rows
+    }
+
+
+async def last_said(
+    org: str, keys: Sequence[MapKey], *, ch: _CHClient | None = None
+) -> dict[MapKey, datetime]:
+    """The time of the last timed turn of each map of `keys` that has one: when a chat or
+    a thread was last said. Keyed reads of a form field's worth of keys each, reading one
+    array of turns. No key, no read."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        "SELECT namespace, source_uri, revision, arrayReduce('max', turn_said_at) AS said "
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {_KEYS}",
+        {"org": org, "keys": sorted(set(keys))},
+        "keys",
+    )
+    return {
+        (str(r["namespace"]), str(r["source_uri"]), int(r["revision"])): as_aware_utc(r["said"])
+        for r in rows
+        if r["said"] is not None
     }
 
 
@@ -710,6 +746,7 @@ __all__ = [
     "delete_revisions",
     "has_turn_map",
     "item_rows",
+    "last_said",
     "linked_among",
     "linked_keys",
     "mapped_among",

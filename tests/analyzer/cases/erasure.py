@@ -194,10 +194,12 @@ async def _run_steps(
             # takes them after its scope. A step whose scope is the namespaces (the label
             # settings) takes the scope there.
             spelled = (["alice"],) if {"user_id", "spellings"} <= params.keys() else ()
+            # The ledger scrub also takes the spellings that name the user and nobody else.
+            named = (["alice"],) if "naming" in params else ()
             claimed = (["n", "n2"],) if "namespaces" in list(params)[1 + len(scope) :] else ()
             keywords = {k: v for k, v in _STEP_KEYWORDS.items() if k in params}
             try:
-                await fn(ORG, *scope, *spelled, *claimed, ch=ch, **keywords)
+                await fn(ORG, *scope, *spelled, *named, *claimed, ch=ch, **keywords)
             except Exception as exc:  # noqa: BLE001 — one step's stub mismatch must not hide the rest
                 # A drive defect (a moved symbol or signature) fails the case once the
                 # other steps have rendered.
@@ -432,14 +434,23 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
                 pass
     await steps_graph.count_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     await steps_graph.delete_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
-    # The receipt step as a re-verify of a completed erasure bounds it, and its count.
+    # The receipt and credit steps as a re-verify of a completed erasure bounds them, and
+    # their counts.
     if by_user:
         await steps_ledgers.delete_read_receipts_by_user(ORG, ["alice"], up_to_recorded=True, ch=ch)
+        await steps_ledgers.delete_citation_credits_by_user(
+            ORG, ["alice"], up_to_recorded=True, ch=ch
+        )
     else:
         await steps_ledgers.delete_read_receipts_by_namespace(ORG, scope_value, before=cut, ch=ch)
-    await steps_ledgers.count_late_read_receipts(
-        ORG, scope_type, scope_value, spellings=["alice"], verified_at=cut, ch=ch
-    )
+        await steps_ledgers.delete_citation_credits_by_namespace(
+            ORG, scope_value, before=cut, ch=ch
+        )
+    for count_late in (
+        steps_ledgers.count_late_read_receipts,
+        steps_ledgers.count_late_citation_credits,
+    ):
+        await count_late(ORG, scope_type, scope_value, spellings=["alice"], verified_at=cut, ch=ch)
     if by_user:
         from server.erasure.store import steps_memory
 
@@ -486,6 +497,7 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
             before=cut, refused=["held"], after=after, limit=1000, ch=ch
         )
     await erasure_ledger.stamp_storage_clear([_ID], cut, before=cut, ch=ch)
+    await erasure_ledger.leave_to_reconcile([(ORG, _ID)], ch=ch)
     await erasure_mutations.find_pending_mutation("loom.memory", "tag", ch=ch)
 
 
@@ -524,10 +536,6 @@ async def _exports(ch: RecordingCH, c: dict[str, Any]) -> None:
     await erasure_exports.export_knowledge(ORG, "user_id", "u", limit=100, ch=ch)
     await erasure_exports.export_audit_namespaces(ORG, ["n"], limit=100, ch=ch)
     await erasure_exports.export_audit_by_subject_substring(ORG, "alice", limit=100, ch=ch)
-    # A person's later user id, less the rows naming an earlier one.
-    await erasure_exports.export_audit_by_subject_substring(
-        ORG, "alice.r", limit=100, earlier=["alice"], ch=ch
-    )
 
 
 # A sort-key value of each cursor parameter type the refusal capture binds.

@@ -41,6 +41,7 @@ export function memoryTargets(
     const role = roleOnNamespace(whoami, rows, r.namespace);
     const offered =
       role !== null &&
+      role !== "none" &&
       r.namespace !== source &&
       r.status !== "pending" &&
       (r.kind ?? "memory") === "memory" &&

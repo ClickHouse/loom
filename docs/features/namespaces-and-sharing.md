@@ -345,7 +345,10 @@ sending `include_per_item: true` is served from the collection:
   `memory.export_evidence`, `namespace.snapshot`). No bulk read reads a mirrored
   document, so this limit binds the memories derived from the collection's documents
   ([labels](../architecture/labels.md#per-item-entries)). A bulk read that does not send
-  `true` serves none of those memories.
+  `true` serves none of those memories. A snapshot sent `true` holds another writer's
+  memory that carries a document of the collection only when this limit admits the
+  caller; the caller's own are held either way
+  ([per-item memories in a snapshot](memory/history-and-provenance.md#per-item-memories-in-a-snapshot)).
 
 Each takes `any`, every caller; `people`, a call with a person behind its credential: a
 person's sign-in, such as a CLI login, a token that reads as the person who created it,
@@ -355,11 +358,15 @@ delegated token or an impersonation; or `off`, no caller. Empty, the default, ap
 deployment's `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`,
 `any` unless a platform admin narrows it ([configuration](../reference/configuration.md)).
 A value this build does not know reads as `off`. Neither limit binds a caller's own rows
-read by key or listed (`memory.get`, `memory.bulk_get`, `memory.list`, `memory.keys`), a
-question or keyed read an agent calls without the automatic mark, a person's own reads on
-the dashboard or a person's data export (`erasure.export` of a `user_id`). The dashboard
-asks for per-item content on the bulk and recall reads and on the reads an earlier
-release's clients make on their own, so a person sees there what their access admits.
+read by key, listed or read for a file (`memory.get`, `memory.bulk_get`, `memory.list`
+with no time field, `memory.keys`, `memory.for_file`) or served among the pinned and
+recent memories of the memory stack (`memory.stack`, `context.pack`) or in the profile
+(`profile.render`), a question or keyed read an agent calls without the automatic mark, a
+person's own reads on the dashboard or a person's data export (`erasure.export` of a
+`user_id`). A `memory.list` with `as_of` or `known_as_of` and `memory.proposals` read no
+writer, so a limit leaves out the caller's own rows there too. The dashboard asks for
+per-item content on the bulk and recall reads and on the reads an earlier release's
+clients make on their own, so a person sees there what their access admits.
 
 A read that a limit refuses leaves the collection's per-item content out: its documents
 and the memories derived from them, except the memories the caller wrote, on the reads
@@ -367,13 +374,16 @@ above; a search serves none of them. The reads that count what they leave out, t
 document searches (`knowledge.search`, `search.query`) and the knowledge of
 `context.pack`, then answer the `include_per_item` entry of `applied` with
 `reason: "clamped"` and the limit's name in `setting` ([the read
-envelope](../reference/read-envelope.md)); any other read, such as `knowledge.get` or
-`knowledge.list`, leaves the collection's documents out and answers no entry. The entry
-names the limit whether or not any of the collection's documents matched, and counts in
-`left_out` only the documents the caller's own access admits, never a memory, so when a
-limit leaves out memories the caller's access admits, the entry answers `left_out: null`.
-A failed read of the limits serves no per-item content, notes `mirror_unread` in
-`degraded` and answers `left_out: null`.
+envelope](../reference/read-envelope.md)), and so do `memory.list`, the memories of
+`context.pack`, `profile.render` and `namespace.snapshot` when a label set they read
+carries a document the limit refuses. A search's entry counts the memories its memory
+legs leave out with its documents. Any other read, such as `knowledge.get`,
+`knowledge.list` or `memory.get`, leaves the collection's content out and answers no
+entry. The entry names the limit whether or not any of the collection's documents or
+memories matched, and counts in `left_out` only what the caller's own access admits:
+each such document once, whether the document, a memory or a profile section carrying it
+was left out. A failed read of the limits serves no per-item content and answers
+`left_out: null`; a document read notes `mirror_unread` in `degraded`.
 
 An administrator of the collection sets them through `collection.settings_set`, from a
 person's credential: an MCP call is refused. A call that sends the stored values changes
@@ -429,6 +439,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `label_person_writes`                                   | Governance | admin     | no      | `label_person_writes=true`                 |
 | `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
 | `decision_categories`                                   | Governance | admin     | no      | `decision_categories:='["billing"]'`       |
+| `mine_uploads`                                          | Governance | admin     | no      | `mine_uploads=true`                        |
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
@@ -2993,7 +3004,7 @@ this namespace's, and its `apply` names how the setting is changed (`via`).
   `skipped` (`extractor.<format>`), as are failed sources whose service declares the
   format now, which are ingested again instead.
 
-Decision extraction (`loom decisions extract` and the source sync's mining) builds its
+Decision extraction (`loom decisions extract` and the decision mining worker) builds its
 prompt from fixed text and takes no instructions from a request, a namespace or an org,
 so no instruction is drafted for it; `skipped` says so when the namespace has documents.
 Stored documents keep their chunks and extraction: cutting or extracting them again is a
@@ -3178,18 +3189,18 @@ when it holds one, else the audience its request reads for (the `audience` it se
 person a bot reads for), so one token is told each audience's counts apart. When a claim
 does not resolve, neither is counted, and both are named in `skipped`. Callers share a read
 of the agent only when their scopes match whole (`LabelScope.cache_key`: the rows left out,
-the label holders let in, the org and the audience's admission), every scope that leaves out
-no row as one. The read under a scope that leaves out no row is the deployment's, stored in
-`loom.stored_advice` and made again once per `LOOM_MENTOR_TTL_SECONDS`; a server process
-reads the agent once for each other label scope its callers read the namespace under. When
-the caller's scope cannot be worked out, or rests on label state or a grant that could not
-be read, no labelled row is counted: those counts are left out and `skipped` names each one
-(`namespace_rows: LabelScopeUnresolved`), the four planes' `available` is `null`, no hint
-that rests on them is told, and the profile is read again within five minutes. In an org
-past `LOOM_LABEL_REMOVALS_MAX`, where every row that carries a removal is hidden from every
-reader, the rows are counted without those rows, and that profile is read again within five
-minutes too. A label or grant change shows in a token's profile within
-`LOOM_MENTOR_TTL_SECONDS`.
+the label holders let in, the org and the audience's admission), every plain scope as one: a
+plain scope leaves out no row and reads no derived shadow. The read is the deployment's,
+made again once per `LOOM_MENTOR_TTL_SECONDS` and stored for each scope: in
+`loom.stored_advice` under a plain scope, in `loom.scoped_advice` under a digest of any
+other scope. When the caller's scope cannot be worked out, or rests on label state or a
+grant that could not be read, no labelled row is counted: those counts are left out and
+`skipped` names each one (`namespace_rows: LabelScopeUnresolved`), the four planes'
+`available` is `null`, no hint that rests on them is told, and the read is not stored and is
+made again within five minutes. In an org past `LOOM_LABEL_REMOVALS_MAX`, where every row
+that carries a removal is hidden from every reader, the rows are counted without those rows,
+and that read is not stored and is made again within five minutes too. A label or grant
+change shows in a token's profile within `LOOM_MENTOR_TTL_SECONDS`.
 `tracker` is available only in an org that has a tracker source, and a hint names only that
 org's own sources. A tracker source added to or removed from the
 configuration shows in a profile within `LOOM_MENTOR_TTL_SECONDS`.
@@ -3221,12 +3232,13 @@ value is not short (160 characters or more); `evidence.top_prefix` is absent whe
 shared prefix is empty or under its count, or when no live row has a numbered key under
 it; both are absent when a read fails (`mentor.brief: keys_unread` in `degraded`). A hint
 whose key or prefix is not named keeps its counts and its text. A profile kept by a server
-process, like the agent's read stored for the deployment (`loom.stored_advice`, dropped 7
-days after it was made), holds counts, never a key. A process keeps a session's hint state
-for use during the six hours after the session's first call there, filed under the org,
-namespace, the subject the call acts as, user id and session id of its calls: the hint codes
-told, how many, and how often each key was set, counted under a digest of the key and never
-under the key. Two subjects that send the same user id and session id share no state.
+process, like the agent's read stored for the deployment (`loom.stored_advice` and
+`loom.scoped_advice`, dropped 7 days after it was made), holds counts, never a key. A
+process keeps a session's hint state for use during the six hours after the session's first
+call there, filed under the org, namespace, the subject the call acts as, user id and
+session id of its calls: the hint codes told, how many, and how often each key was set,
+counted under a digest of the key and never under the key. Two subjects that send the same
+user id and session id share no state.
 
 A brief's `usage_evidence` lists what the agent's use of Loom shows, one rung each, with
 who recorded it (`server`: Loom saw it; `client`: a caller reported it, unverified). The

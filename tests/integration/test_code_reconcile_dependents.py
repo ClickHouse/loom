@@ -894,3 +894,62 @@ async def test_a_full_closure_read_repairs_the_remaining_callers(
         (edge,) = await _edges_to(repo, cfg, path, helper)
         assert _text(edge["indexed_commit"]) == head
         assert await _declined(repo, cfg, path) == []
+
+
+async def _refusal_rows(repo: Any, cfg: Any) -> list[dict[str, Any]]:
+    """Every column of the entry's `code_ingest_refusals` rows, the newest version of each path."""
+    rows = await repo._ch.query_all(
+        "SELECT org, namespace, path, blob_sha, tombstoned_at IS NOT NULL AS retired, version"
+        " FROM loom.code_ingest_refusals FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} ORDER BY path",
+        {"org": cfg.org, "ns": cfg.namespace},
+    )
+    return [{**r, "blob_sha": _text(r["blob_sha"])} for r in rows]
+
+
+async def test_a_refused_backfill_is_recorded_left_out_and_retired_with_its_path(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A binary at the head with no row is backfilled, refused and recorded with its blob;
+    the next measure leaves it out, and the row retires once the head drops the path."""
+    from server.code.app.index import reconcile
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    monkeypatch.setattr(settings, "code_reconcile_interval_seconds", 0)
+    backfills: list[list[str]] = []
+    real_backfill = reconcile.backfill_missing
+
+    async def backfill(repo: Any, cfg: Any, head: str, missing: Any, **k: Any) -> Any:
+        backfills.append(list(missing))
+        return await real_backfill(repo, cfg, head, missing, **k)
+
+    monkeypatch.setattr(reconcile, "backfill_missing", backfill)
+    head = _commit(work, {"src/lib.cpp": _LIB, "src/logo.bin": b"\x89PNG\r\n\x1a\n\x00\x01\x02"})
+    await _index(repo, cfg, embedder, head, ["src/lib.cpp"])
+    blob = _git(work, "rev-parse", f"{head}:src/logo.bin")
+
+    await _reconcile(repo, cfg, head)
+    (row,) = await _refusal_rows(repo, cfg)
+    assert row["version"] > 0
+    assert {k: v for k, v in row.items() if k != "version"} == {
+        "org": cfg.org,
+        "namespace": cfg.namespace,
+        "path": "src/logo.bin",
+        "blob_sha": blob,
+        "retired": 0,
+    }
+    assert await repo.ingest_refusals(cfg.org, cfg.namespace) == {"src/logo.bin": blob}
+    detail = await _reconcile_detail(repo, cfg)
+    assert (detail["missing"], detail["backfilled"]) == (0, 0) and "unindexable" not in detail
+
+    await _reconcile(repo, cfg, head)
+    assert backfills == [["src/logo.bin"], []], "the second measure leaves the refused path out"
+
+    _git(work, "rm", "-q", "src/logo.bin")
+    _git(work, "commit", "-qm", "drop logo")
+    await _reconcile(repo, cfg, _git(work, "rev-parse", "HEAD"))
+    (retired,) = await _refusal_rows(repo, cfg)
+    assert {**retired, "version": row["version"]} == {**row, "retired": 1}
+    assert retired["version"] > row["version"]
+    assert await repo.ingest_refusals(cfg.org, cfg.namespace) == {}

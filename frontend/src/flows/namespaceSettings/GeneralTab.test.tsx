@@ -37,6 +37,7 @@ const INFO: NamespaceInfo = {
   facet_person_grouping: "allow",
   label_person_writes: false,
   decision_categories: [],
+  mine_uploads: false,
   label_settings: null,
   recall_per_item: "",
   bulk_per_item: "",
@@ -59,7 +60,7 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
       ? json({ detail: { code: "BACKEND_UNAVAILABLE", message: "Loom couldn't read the namespace." } }, 503)
       : json({ found: true, ...stored });
   if (path !== "/v1/namespace.register" && path !== "/v1/collection.settings_set")
-    return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+    return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   if (absent) return json({ detail: { code: "UNKNOWN_OP", message: "unknown operation" } }, 404);
   await gate;
   const body = JSON.parse(init.body) as Record<string, unknown>;

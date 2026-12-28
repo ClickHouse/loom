@@ -8,6 +8,7 @@ the gauge probe of the reports below the gate with its runbook's query."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -20,6 +21,7 @@ import pytest
 
 from server.core import ch_params
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS
+from server.core.hashing import served_content_sha256
 from server.knowledge.api.models_decision_strata import (
     DecisionSampleInput,
     OriginFigures,
@@ -32,15 +34,20 @@ from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
 from server.memory.app.decision_sample import MinedOn, Review
+from server.memory.domain.decision_people import PEOPLE_FIELDS
 from server.memory.domain.lineage import EXTRACTOR_AGENT
-from server.memory.domain.review_state import ReviewOutcome, ReviewRecord
+from server.memory.domain.review_state import CORRECTABLE_FIELDS, ReviewOutcome, ReviewRecord
+from server.memory.store import decision_reviews as review_store
 from server.memory.store import decision_sample as sample_store
+from server.memory.store.rows import MemoryRow
 from server.observability import otel_probes
 from tests.unit.ch_fake import RecordingCH
 
 ORG, NS, TASK = "acme", "policies", "t1"
 T0 = datetime(2027, 4, 1, tzinfo=UTC)
 ANA, BO, CY = "ana@example.com", "bo@example.com", "cy@example.com"
+# The review read itself, which the `world` fixture replaces with its own stub.
+READ_REVIEWS = decision_sample.reviews
 
 
 def _reviewed(
@@ -62,25 +69,44 @@ def _nothing() -> dict[str, dict[str, ds.Figure]]:
     return {o: {k: ds.figure(k, 0, 0) for k in ds.FIGURE_KEYS} for o in ds.STRATUM_ORIGINS}
 
 
+def _correct(review_id: str, before: str, after: str, *fields: str) -> ReviewRecord:
+    """A person's correction of decision m1 from content `before` to `after`, changing
+    `fields`."""
+    return ReviewRecord(
+        review_id=review_id,
+        memory_id="m1",
+        action="correct",
+        via="decision.review",
+        actor=f"human:{ANA}",
+        at=T0,
+        participant=False,
+        sha256_before=before,
+        sha256_after=after,
+        fields=fields,
+    )
+
+
 # --- the precision half ---------------------------------------------------------------------
 
 
-def test_precision_counts_the_reviewed_decisions_and_the_people_a_review_can_correct() -> None:
+def test_precision_counts_the_reviewed_decisions_and_the_people_they_kept() -> None:
     reviewed = [
         _reviewed(stated={"owner", "maker"}),
         _reviewed(stated={"owner"}, corrected={"owner"}),
+        # A due date the miner did not state, set by the correction, says nothing of it.
+        _reviewed(stated={"maker"}, corrected={"maker", "due"}),
         _reviewed("wrong", stated={"owner"}),  # a wrong decision says nothing of its people
         _reviewed("pending", stated={"owner"}),  # nor does one nobody reviewed
         _reviewed(origin="chat", source="chat-room"),
         _reviewed(origin="elsewhere"),  # no origin of the stratum
     ]
-    figs = ds.precision_figures(reviewed, checked={"owner"})
+    figs = ds.precision_figures(reviewed)
     assert list(figs) == list(ds.STRATUM_ORIGINS)
     assert list(figs["meeting"]) == list(ds.REVIEWED_KEYS)
     meeting = {k: (f.hits, f.n) for k, f in figs["meeting"].items()}
     assert meeting == {
-        "decision_precision": (2, 3),
-        "maker_precision": (0, 0),  # outside `checked`: no review can correct it
+        "decision_precision": (3, 4),
+        "maker_precision": (1, 2),
         "owner_precision": (1, 2),
         "due_precision": (0, 0),
     }
@@ -88,15 +114,20 @@ def test_precision_counts_the_reviewed_decisions_and_the_people_a_review_can_cor
         1,
         1,
     )
-    unchecked = ds.precision_figures(reviewed, checked=decision_sample.CHECKED_PEOPLE)
-    assert all(unchecked[o][k].n == 0 for o in unchecked for k in ds.PEOPLE_PRECISION.values())
+
+
+def test_every_people_figure_is_one_a_review_can_correct() -> None:
+    """A people figure counts a confirmed decision's stated field as kept, which holds only
+    while `decision.review` can correct that field: a correction naming every people field
+    changes every field a people figure counts."""
+    assert set(PEOPLE_FIELDS) <= set(CORRECTABLE_FIELDS)
+    every = _correct("r1", "a", "b", *PEOPLE_FIELDS)
+    assert decision_sample.corrected_people([every], current_sha256="b") == set(ds.PEOPLE_PRECISION)
 
 
 def test_a_figure_over_fewer_than_the_alert_minimum_reads_too_few_and_raises_nothing() -> None:
     few = [_reviewed("wrong")] * (ds.ALERT_MIN_N - 1)
-    figs = ds.report_figures(
-        few, _nothing(), _nothing(), ("meeting", "chat"), checked=ds.PEOPLE_PRECISION
-    )
+    figs = ds.report_figures(few, _nothing(), _nothing(), ("meeting", "chat"))
     assert list(figs) == ["meeting", "chat"]
     assert list(figs["meeting"]) == list(ds.FIGURE_KEYS)
     assert figs["meeting"]["decision_precision"].n == ds.ALERT_MIN_N - 1
@@ -105,22 +136,18 @@ def test_a_figure_over_fewer_than_the_alert_minimum_reads_too_few_and_raises_not
     assert ds.below_gate(figs) == []
 
 
-def test_a_people_figure_no_review_can_correct_reads_not_measured_and_never_fails() -> None:
-    reviewed = [_reviewed(stated={"maker", "owner"}, corrected={"maker", "owner"})] * 30
-    figs = ds.report_figures(reviewed, _nothing(), _nothing(), ("meeting",), checked={"owner"})
+def test_a_people_figure_is_gated_as_every_other_figure() -> None:
+    corrected = _reviewed(stated={"maker", "owner"}, corrected={"maker", "owner"})
+    kept = _reviewed(stated={"due"})
+    few = ds.report_figures([corrected] * 29, _nothing(), _nothing(), ("meeting",))
+    assert _counts(few["meeting"])["owner_precision"] == (0, 29, "too_few")
+    assert ds.below_gate(few) == []
+    figs = ds.report_figures([corrected] * 30 + [kept] * 30, _nothing(), _nothing(), ("meeting",))
     meeting = _counts(figs["meeting"])
-    assert meeting["owner_precision"] == (0, 30, "fail")
-    assert meeting["maker_precision"] == meeting["due_precision"] == (0, 0, "not_measured")
+    assert meeting["owner_precision"] == meeting["maker_precision"] == (0, 30, "fail")
+    assert meeting["due_precision"] == (30, 30, "pass")
     assert ds.below_gate(figs) == ["meeting"]
-    # `decision.review` corrects no people field yet: however many reviews come in, every
-    # people figure reads not_measured, never too_few, and none fails.
-    today = ds.report_figures(
-        reviewed, _nothing(), _nothing(), ("meeting",), checked=decision_sample.CHECKED_PEOPLE
-    )
-    assert {k: today["meeting"][k].state for k in ds.PEOPLE_PRECISION.values()} == dict.fromkeys(
-        ds.PEOPLE_PRECISION.values(), "not_measured"
-    )
-    assert ds.below_gate(today) == []
+    assert "not_measured" not in {f.state for f in figs["meeting"].values()}
 
 
 def test_each_figure_comes_from_the_half_that_measures_it() -> None:
@@ -130,7 +157,7 @@ def test_each_figure_comes_from_the_half_that_measures_it() -> None:
     labelled["meeting"]["lineage_recall"] = ds.figure("lineage_recall", 40, 40)  # not taken
     lineage["chat"]["lineage_precision"] = ds.figure("lineage_precision", 30, 30)
     lineage["chat"]["decision_recall"] = ds.figure("decision_recall", 0, 40)  # not taken
-    figs = ds.report_figures(reviewed, labelled, lineage, ("meeting", "chat"), checked=())
+    figs = ds.report_figures(reviewed, labelled, lineage, ("meeting", "chat"))
     assert _counts(figs["meeting"])["decision_precision"] == (24, 30, "fail")
     assert _counts(figs["meeting"])["decision_recall"] == (20, 40, "fail")
     assert _counts(figs["meeting"])["lineage_recall"] == (0, 0, "too_few")
@@ -157,16 +184,10 @@ def test_source_figures_count_each_source_apart() -> None:
 
 
 def test_a_correction_changes_the_people_fields_on_the_way_to_the_current_content() -> None:
-    def correct(review_id: str, before: str, after: str, *fields: str) -> ReviewRecord:
-        return ReviewRecord(
-            review_id, "m1", "correct", "decision.review", f"human:{ANA}", T0, False,
-            before, after, fields,
-        )  # fmt: skip
-
     records = [
-        correct("r1", "a", "b", "owner", "outcome"),
-        correct("r2", "b", "c", "due"),
-        correct("r3", "a", "x", "decision_maker"),  # a correction the content moved past
+        _correct("r1", "a", "b", "owner", "outcome"),
+        _correct("r2", "b", "c", "due"),
+        _correct("r3", "a", "x", "decision_maker"),  # a correction the content moved past
     ]
     assert decision_sample.corrected_people(records, current_sha256="c") == {"owner", "due"}
     assert decision_sample.corrected_people(records, current_sha256="b") == {"owner"}
@@ -300,7 +321,7 @@ def test_an_item_that_moved_drifts_under_a_holders_label_and_is_pinned_again_wit
 
 
 def test_a_report_body_holds_every_figure_and_reads_back_as_the_wire_models() -> None:
-    figs = ds.report_figures([_reviewed()] * 30, _nothing(), _nothing(), ("meeting",), checked=())
+    figs = ds.report_figures([_reviewed()] * 30, _nothing(), _nothing(), ("meeting",))
     by_source = ds.source_figures([_reviewed()] * 30, [("calls", False)])
     body = json.loads(ds.report_to_json(figs, by_source, ds.below_gate(figs)))
     assert set(body) == {"figures", "by_source", "below"} and body["below"] == []
@@ -531,12 +552,11 @@ async def test_a_fresh_task_reports_no_figure_against_the_gate_and_nothing_below
     assert (world.sets_read, world.progress_read, world.heads_read) == (1, 1, [NS, NS])
     assert world.reports_read == 1
     assert list(out.figures) == list(RULE.origins)
-    # No review corrects a people field yet: those figures are not measured, the rest too few.
-    people = set(ds.PEOPLE_PRECISION.values())
+    # No figure counts 30 items yet, a people figure included: every one reads too_few.
     for figs in out.figures.values():
-        assert {k: f["state"] for k, f in figs.model_dump().items()} == {
-            k: "not_measured" if k in people else "too_few" for k in ds.FIGURE_KEYS
-        }
+        assert {k: f["state"] for k, f in figs.model_dump().items()} == dict.fromkeys(
+            ds.FIGURE_KEYS, "too_few"
+        )
     assert (out.below_gate, out.by_source) == ([], {})
     assert out.reported_at == T0
     assert out.origins["meeting"].precision_drawn == 3
@@ -556,8 +576,10 @@ async def test_reviews_below_the_gate_raise_their_origin_and_write_only_the_repo
     gone = _precision(30, "meeting", "calls")
     world.add(*meeting, *chat)
     world.add(gone, revision=None)
-    for r in meeting[:24] + chat:
+    for r in meeting[:24] + chat[2:]:
         world.reviews[(NS, r["memory_id"])] = Review("correct")
+    for r in chat[:2]:
+        world.reviews[(NS, r["memory_id"])] = Review("correct", frozenset({"maker"}))
     for r in [*meeting[24:], gone]:
         world.reviews[(NS, r["memory_id"])] = Review("wrong")
 
@@ -567,9 +589,12 @@ async def test_reviews_below_the_gate_raise_their_origin_and_write_only_the_repo
     assert out.figures["meeting"].decision_precision.hits == 24
     assert out.figures["meeting"].decision_precision.state == "fail"
     assert out.figures["chat"].decision_precision.state == "pass"
-    # Each mined version stated its maker, which no review can correct: nothing counted.
+    # Each mined version stated its maker: its figure counts the kept decisions alone, and
+    # one a correction changed as a miss.
     maker = out.figures["meeting"].maker_precision
-    assert (maker.n, maker.state) == (0, "not_measured")
+    assert (maker.hits, maker.n, maker.state) == (24, 24, "too_few")
+    maker = out.figures["chat"].maker_precision
+    assert (maker.hits, maker.n, maker.state) == (28, 30, "pass")
     assert out.below_gate == ["meeting"]
     assert out.by_source["calls"].decision_precision.state == "fail"
     assert out.by_source["chat-room"].decision_precision.state == "pass"
@@ -582,6 +607,96 @@ async def test_reviews_below_the_gate_raise_their_origin_and_write_only_the_repo
     assert again.figures == out.figures and again.by_source == out.by_source
     assert (again.below_gate, again.reported_at) == (out.below_gate, out.reported_at)
     assert len(world.inserted) == 1, "a get writes nothing"
+
+
+def _review_row(
+    memory_id: str, n: int, action: str, before: str, after: str, *fields: str
+) -> dict[str, Any]:
+    """A stored review record of decision `memory_id`, as the records read answers it."""
+    return {
+        "namespace": NS,
+        "mid": memory_id,
+        "at": (T0 + timedelta(seconds=n)).replace(tzinfo=None),
+        "review_id": f"r{n:02d}",
+        "action": action,
+        "via": "decision.review",
+        "actor": f"human:{ANA}",
+        "participant": 0,
+        "sha256_before": before,
+        "sha256_after": after,
+        "fields": list(fields),
+        "reason": "",
+        "note": "",
+        "withdraws": "",
+    }
+
+
+async def test_a_stored_correction_reaches_the_people_figures_through_the_review_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report folds each sampled decision's stored review records itself: a person's
+    correction at the current content counts the decision as correct and each people field
+    it changed, named as its record names it, as a miss of that field's figure."""
+    monkeypatch.setattr(decision_sample, "reviews", READ_REVIEWS)
+    items = [
+        _precision(n, "meeting", "calls")
+        | {"memory_id": f"00000000-0000-4000-8000-{n:012d}"}
+        | {"body": json.dumps({"maker": True, "owner": True, "due": False})}
+        for n in range(30)
+    ]
+    world.add(*items)
+    heads = {
+        r["memory_id"]: MemoryRow(
+            memory_id=r["memory_id"],
+            org=ORG,
+            namespace=NS,
+            agent=EXTRACTOR_AGENT,
+            user_id="-",
+            session_id="-",
+            memory_key=r["memory_key"],
+            memory_type="decision",
+            value={"decision": f"Ship release {n}"},
+            confidence=1.0,
+            version=n + 1,
+            pinned=False,
+            created_at=T0.replace(tzinfo=None),
+            expires_at=None,
+            actor=f"human:{ANA}",
+        )
+        for n, r in enumerate(items)
+    }
+    stored = []
+    for n, (memory_id, head) in enumerate(heads.items()):
+        now = served_content_sha256(head.value)
+        if n < 2:
+            stored.append(_review_row(memory_id, n, "correct", "a" * 64, now, "owner"))
+        elif n == 2:
+            stored.append(_review_row(memory_id, n, "correct", "a" * 64, now, "decision_maker"))
+        else:
+            stored.append(_review_row(memory_id, n, "confirm", now, now))
+
+    async def heads_by_ids(org: str, ns: str, ids: Sequence[str]) -> dict[str, MemoryRow]:
+        return {i: heads[i] for i in ids if i in heads}
+
+    def records(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        asked = {tuple(p) for p in params["pairs"]}
+        return [r for r in stored if (r["namespace"], r["mid"]) in asked]
+
+    ch = RecordingCH().on("FROM loom.decision_reviews", records)
+    monkeypatch.setattr(review_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
+
+    out = await app.handle_decision_sample(_input("report"))
+    figs = out.figures["meeting"]
+    counted = {k: (f.hits, f.n, f.state) for k, f in figs if k in ds.REVIEWED_KEYS}
+    assert counted == {
+        "decision_precision": (30, 30, "pass"),
+        "maker_precision": (29, 30, "pass"),
+        "owner_precision": (28, 30, "pass"),
+        "due_precision": (0, 0, "too_few"),
+    }
+    asked = [tuple(p) for c in ch.calls for p in c.params["pairs"]]
+    assert sorted(asked) == sorted((NS, i) for i in heads), "every sampled decision is read"
 
 
 async def test_recall_scores_quotes_placed_in_turns_against_the_settled_gold(
@@ -1115,21 +1230,30 @@ async def test_a_report_holds_a_bounded_number_of_texts_while_it_cuts_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the texts of every item a report compares names in are read and held at
-    once: at a rule's limits one report would hold thousands of documents."""
+    once: at a rule's limits one report would hold thousands of documents. Fails too when
+    the reads run one after another, each a round trip of its own."""
     held: list[list[str]] = []
+    running = most = 0  # the reads running now, and the most at once
 
     async def item_texts(org: str, rows: Iterable[Mapping[str, Any]]) -> dict:
+        nonlocal running, most
         part = [str(r["item_id"]) for r in rows]
         held.append(part)
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0)
+        running -= 1
         return {(NS, f"doc://{i}"): ds.ItemText(f"{i} owns it.", "") for i in part}
 
     monkeypatch.setattr(app, "NAME_TEXTS_HELD", 2)
+    monkeypatch.setattr(app, "NAME_READS_AT_ONCE", 2)
     monkeypatch.setattr(app, "item_texts", item_texts)
     ids = ("d1", "d2", "d3", "d4", "d5")
     names = app._Names(ORG, {i: _row("item", i) for i in ids}, {})
     asked = [(i, ds.Span(0, 0, 2)) for i in ids] + [("d1", ds.Span(0, 3, 7))]
     await names.read(asked)
     assert held == [["d1", "d2"], ["d3", "d4"], ["d5"]], "each text is read once"
+    assert most == 2, "two reads at once, never three"
     assert [names(i, span) for i, span in asked] == [*ids, "owns"]
     await names.read(asked)
     assert len(held) == 3, "a name cut once is not read again"

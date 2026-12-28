@@ -94,10 +94,12 @@ NOT_STORING: dict[str, str] = {
     ),
     "code.reindex": _CODE,
     "code.repo.add": _CODE,
+    "code.repo.add_branch": _CODE,
     "code.repo.remove": "erases a repository's index and copies, keeping no new text",
     "code.repo.remove_all": "erases every repository's index and copies, keeping no new text",
     "code.repo.set_access": _CODE,
     "code.repo.set_documents": _CODE,
+    "code.repo.update": _CODE,
     "code.repo_group.delete": _CODE,
     "code.repo_group.set": _CODE,
     "code.scip_ingest": _CODE,
@@ -410,8 +412,9 @@ UNLABELLED: dict[str, str] = {
     "memory.update": "revises a memory in the namespace",
     "memory.update_by_id": "revises a memory in the namespace",
     "namespace.restore": (
-        "restores a snapshot's memories with the labels they were stored with, a labelled "
-        "row in the namespace's derived shadow; it adds no label of the restorer's reads"
+        "restores a snapshot's memories with the labels of the stored versions or seals "
+        "they match, a labelled row in the namespace's derived shadow; a row neither "
+        "verifies takes only the per-item labels of the restorer's reads"
     ),
     "observe.record": (
         "stores a tool call's input and output as an episodic memory in the namespace"

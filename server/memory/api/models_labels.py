@@ -13,6 +13,10 @@ own scope (`withheld` with `kept_in`), stored for the target's readers that ever
 list admits (`withheld_from_readers`, or `withheld` without `kept_in` when they could not be
 counted), or neither when every reader is admitted. The answer's `applied`
 (`PerItemApplied`) says when the outcome asked for was served otherwise.
+
+A person who may publish such a row to its target's readers whatever the items' lists admit
+sends `disclosure` (`DisclosureFields`) from the dashboard: first as a dry run, answered
+with `disclosure_preview` (`DisclosureAnswer`), then with its `preview_sha256`.
 """
 
 from __future__ import annotations
@@ -176,6 +180,13 @@ class KeptIn(BaseModel):
     user_id: str = Field(description="The user the row is stored under.")
 
 
+class SharedUnchanged(BaseModel):
+    """The shared version of a memory key a kept write left as it was."""
+
+    memory_id: str = Field(description="The shared version's memory id.")
+    key: str = Field(description="Its key.")
+
+
 class Withheld(BaseModel):
     """Why a stored row is not served to every reader of its target."""
 
@@ -205,6 +216,13 @@ class Withheld(BaseModel):
     )
     items_total: int | None = Field(
         default=None, description="How many items the row carries; set with items."
+    )
+    shared_unchanged: SharedUnchanged | None = Field(
+        default=None,
+        description=(
+            "For a kept memory, the key's shared version, which it left as it was for its "
+            "other readers; null when there is none, and for a document or a block."
+        ),
     )
 
 
@@ -236,4 +254,103 @@ class PerItemApplied(BaseModel):
             "Set when per_item_outcome was served otherwise: kept asked by a writer with no "
             "person is stored labelled."
         ),
+    )
+
+
+# --- Disclosure ----------------------------------------------------------------------------
+
+# The items one disclosure names at most: the most `kept_label_max_items` may be set to,
+# so a row or write any limit allows can be disclosed whole.
+# not a setting: the size of a wire list, fixed by the setting's ceiling
+DISCLOSE_ITEMS_MAX: Final = 4_096
+# A dry run's `preview_sha256`, as every op that confirms one takes it.
+PREVIEW_SHA256_PATTERN: Final = r"^[0-9a-f]{64}$"
+
+
+class Disclosure(BaseModel):
+    """A person's publication of a row to readers its items' lists do not admit.
+
+    It names the namespace the row is written in and, to confirm, the items the dry run
+    named."""
+
+    target: LabelName = Field(
+        description="The namespace the row is published to: where it is written."
+    )
+    disclose_items: list[Annotated[str, StringConstraints(min_length=1, max_length=2048)]] = Field(
+        default_factory=list,
+        max_length=DISCLOSE_ITEMS_MAX,
+        description=(
+            "The items the dry run's disclosure_preview named, to confirm; empty for the dry run."
+        ),
+    )
+
+
+class DisclosurePreview(BaseModel):
+    """What a disclosure would widen: the items it publishes and who would read them."""
+
+    items: list[str] | None = Field(
+        default=None,
+        description="The items, as derived_from names them; only for a caller every item's "
+        "list admits.",
+    )
+    item_count: int = Field(description="How many items the disclosure publishes.")
+    target_readers: int | None = Field(
+        default=None,
+        description="The people who read the target; null when there are too many to count.",
+    )
+    newly_reading: int | None = Field(
+        default=None,
+        description="Readers of the target whom some item's list leaves out, who would read "
+        "it; null when the readers are not counted.",
+    )
+    readers_over: int | None = Field(
+        default=None,
+        description="Set when the target has more readers than a preview counts: the bound.",
+    )
+    preview_sha256: str = Field(
+        description="Send it back with the same call, without dry_run, to confirm."
+    )
+
+
+class DisclosureFields(BaseModel):
+    """A person's disclosure of a write or a row, from the dashboard: the call with
+    `dry_run: true` previews it; the same call with the preview's `preview_sha256`
+    confirms it. A call with neither previews it too, but a build before disclosure stores
+    that call as a write, so a client sends `dry_run`. Neither field is served on MCP, and
+    memory.pin, which takes memory.set's input, refuses both."""
+
+    disclosure: Disclosure | None = Field(
+        default=None,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Publish the row to its target's readers past its items' lists: a person's "
+            "dashboard decision, previewed with dry_run first; memory.set and "
+            "memory.update_by_id only. Default none."
+        ),
+    )
+    preview_sha256: str | None = Field(
+        default=None,
+        pattern=PREVIEW_SHA256_PATTERN,
+        examples=["0" * 64],
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "The disclosure dry run's preview_sha256, to confirm it; memory.set and "
+            "memory.update_by_id only."
+        ),
+    )
+
+
+class DisclosureAnswer(BaseModel):
+    """A disclosure dry run's answer."""
+
+    disclosure_preview: DisclosurePreview | None = Field(
+        default=None, description="Set on a disclosure's dry run: what it would publish."
+    )
+
+
+def disclosure_sent(input: object) -> tuple[str, ...]:
+    """The disclosure fields a call sent: only a person gives them, so MCP refuses a call
+    that sends one (`Operation.person_fields`)."""
+    return tuple(
+        name for name in ("disclosure", "preview_sha256") if getattr(input, name, None) is not None
     )

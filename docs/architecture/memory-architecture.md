@@ -258,11 +258,11 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     names no row, id or value, so the narrowed token learns only that its write was
     refused.
 
-    Under ClickHouse alone an ordinary new key whose call does not wait (a call over MCP
-    does) runs this phase after its answer, once its search document is stored, against the
-    rows stored before it and pinned rows, and lands the verdict on its stored row
-    (`memory/app/set_after_answer.py`; which writes, in [a verdict reached after the
-    answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+    An ordinary write whose call does not wait (a call over MCP does), a new key or under
+    ClickHouse alone a key's next value, runs this phase after its answer, once its search
+    document is stored, against the rows stored before it and pinned rows, and lands the
+    verdict on its stored row (`memory/app/set_after_answer.py`; which writes, in
+    [a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
     No verdict on the write calls an LLM. With the conflict resolver on, the peer read
     reaches down to `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` (0.60), and a write
@@ -376,18 +376,21 @@ substitute a query vector when a document batch is malformed or unavailable.
 an embed failure fails the call and writes nothing; `memory.copy_to` and
 `memory.cross_promote` embed the copy the same way, from the texts `memory.set` embeds, and
 store it with its search document, so a search finds a copy once the call answers. A `high`
-copy and an `episodic` or `profile` one get no search document, as from `memory.set`. Writers
-that store a memory without its vector (`memory.promote` on an embed failure,
+copy and an `episodic` or `profile` one get no search document, as from `memory.set`.
+Writers that store a memory without its vector (`memory.promote` on an embed failure,
 `namespace.rollback`, a copy rule's run, `namespace.restore`) write a stub in the same call:
-`embedding_dim = 0` and a zero vector. A new key answered `pending` whose step after the
-answer fails or is cancelled before its search document is stored queues the row the same way
-(`memory/app/set_after_answer.py`). Under the Postgres authority a restore batch its request
-did not publish is queued by the delivery worker when it publishes the batch. The orphan scan
-of `embedding_worker` queues a memory whose key holds no live embedding row, such as a write
-that stopped before its stub, once the memory is older than
-`orphan_vector_reconcile_grace_seconds`: a younger one may be a write between its memory
-insert and its embedding insert, and a stub over that writer's vector would be filled
-without the write's conflict mark. Among the memories created in the last
+`embedding_dim = 0` and a zero vector. A write answered `pending` over a key's live value
+writes its stub in the same call, held from `embedding_worker` for
+`orphan_vector_reconcile_grace_seconds` (`embed_retry_at`) so the worker leaves it to the
+step after the answer. A step that fails or is cancelled before its search document is
+stored queues the row, as for a new key; the queue writes nothing over the held stub, which
+the worker fills once its hold ends (`memory/app/set_after_answer.py`). Under the Postgres
+authority a restore batch its request did not publish is queued by the delivery worker when
+it publishes the batch. The orphan scan of `embedding_worker` queues a memory whose key
+holds no live embedding row, such as a write that stopped before its stub, once the memory
+is older than `orphan_vector_reconcile_grace_seconds`: a younger one may be a write between
+its memory insert and its embedding insert, and a stub over that writer's vector would be
+filled without the write's conflict mark. Among the memories created in the last
 `embedding_worker_orphan_recent_seconds` the scan also queues one whose key holds live
 embedding rows, none of them the memory's text under the served model (a copy over a key
 that held a vector, whose stub write failed): the statement compares the head's content hash
@@ -1234,8 +1237,8 @@ reads the rows those links name from `loom.memory` by that whole sort key, where
 link's value. The rows read are the rows the links name: they do not grow with the
 sessions, agents or users that share a key name, and the test reads neither key links
 nor `loom.memory_versions`. Every write that links a pair or a triple to a row sets the
-key. A link with no key names no row and supports nothing. The relink worker writes
-each link stored without a key again with its row's key
+key. A link with no key names no row and supports nothing. The first relink sweep a
+build begins writes each link stored without a key again with its row's key
 (`store.graph_relink.key_links`), and the keyed copy replaces the stored one at a merge.
 It leaves a link whose row is gone or is stored under another user, and a pair link of a
 `high` row to a pair the row does not name. The links are not read under `FINAL`, which
@@ -1771,6 +1774,70 @@ and ends it in one transaction, which clears the request of a done one and keeps
 status, a retry makes it ready in one statement, and the status reads, the pending count
 and a session's erasure read its columns and summary, never the transcript.
 
+### The capture inbox
+
+Under the ClickHouse authority `observe.record` answers once its observation is an entry of
+`loom.capture_inbox`, a KeeperMap table: one Keeper write, where a `loom.memory` insert
+writes parts for the table and its views. The request does what the answer needs first: the
+token, the row with its identity tuple and provenance, and the protection rule's judgment of
+the caller. The answer says `queued: true`. After the answer the same request lands the row
+through the checked insert every `loom.memory` write takes (the key fences, the head read,
+the admission and the refusal check), then deletes the entry. Each row's narrative and call
+ids are checked against the blacklist again as it lands, as its request checked them: a row
+a pattern added while the capture waited matches is dropped, as a row refused for good is,
+and the pattern's hit counted. `observe.crystallize` lands the session's entries before it
+reads them and answers 503 while one is left by an error that may pass, such as an
+unfinished erasure or a store that does not answer now. A fix record's read of a session's
+steps lands them the same way and writes no record while one is left so. An entry left by an
+error that may be its own (below) holds neither, since a later landing meets the same error:
+they read the session without it, and its row, should it land later, waits for the session's
+next crystallize. Both then read with sequential consistency, since the session's last rows
+may have just landed through another replica, in this process or another. The
+`capture_sweep` worker lands every entry older than `capture_sweep_grace_seconds`, those a
+stopped process or a failed landing left, and stops landing 10 s before its pass's deadline.
+Two landings of one entry write the same row, which `loom.memory` keeps once.
+
+Entries land 16 rows a write, each write of one org, namespace and judgment: every group's
+first write, in the order of its first entry, before any group's second, so one org's
+backlog does not hold back another org's oldest rows. A write refused for good (a 4xx answer
+other than a timeout or a rate limit), or failed by an error with no status that a retry
+would not pass (a bug, a row ClickHouse cannot take; not a state of ClickHouse's own that
+clears by itself, such as too many parts), is tried again row by row, since the cause may be
+one row's: a row refused for good deletes its entry and is counted in `loom.memory.drops`
+(stage `capture_landing`). Rows that fail otherwise are left for a later landing. When their
+error may pass and no row of their write landed or was refused, as when ClickHouse is
+unavailable or an erasure in their scope still runs, the org's later entries in that landing
+wait too, in every namespace and session: while an erasure holds one of an org's entries,
+the sweep may land none of the org's newer ones until it finishes. An error that may be a
+row's own stops nothing, since a later landing meets it again. A landing runs inside
+`refusals.landing_captures`: an erasure requested since the capture was accepted, or up to
+5 s before (the clock skew allowed), refuses it if its scope reaches the capture; one
+requested earlier and still running holds it until it is done, and it lands then. An
+erasure's own step, `capture_inbox.delete`, deletes the entries in its scope accepted before
+the erasure was requested or up to those 5 s after, the ones whose landing it refuses
+([erasure saga](#erasure-saga)). An entry carries whether the protection rule judged its
+call: one it judged is judged as an agent's call when it lands, in a person's own call too,
+and one it did not judge lands exempt (`protection.exempt("capture")`).
+
+A capture is written before its answer in four cases (`capture_landing.may_queue`). Under
+the Postgres authority, the inbox is not used. In the namespace's shared scope (no `user_id`
+and no `session_id`), the review rule judges a row by its writer, and a later landing cannot
+be that writer. While a live replica runs a build without the inbox, that build's erasure
+would leave the entries. For 30 s after a capture's own landing after its answer was left,
+whatever the error, in the process that accepted it: what held it most likely holds the
+org's next, and the org's captures would wait in the inbox and could fill it for every org.
+A full inbox (20,000 entries), a row whose entry would be over 8 KB
+(`capture_inbox.ENTRY_BYTES_MAX`, which bounds the inbox's Keeper memory; mostly text
+outside ASCII, 7 bytes a character: `\uXXXX` in `value`'s JSON, its backslash escaped again
+in the entry) and an inbox write that fails fall back the same way. `loom.capture.inbox_age`
+and `LoomCaptureLandingBehind` measure and alert on the lag ([captures landing
+behind](../operations/monitoring.md#captures-landing-behind)), leaving out the captures of
+an org whose work is refused or whose landing waits only for an erasure: they land once the
+org takes work or the erasure finishes, and `LoomErasureBehind` alerts on an erasure that
+does not. Under the Postgres authority nothing lands or erases an entry, so the first boot
+under it refuses while the inbox holds one (the one-time step `captures_landed`), before any
+other step has copied a table.
+
 ## `memory.search`
 
 Search hits expose the stored writer as `agent` when the retrieval leg read the
@@ -1883,13 +1950,13 @@ and shared duplicate selection by phrase completion.
    they did not take (every key when they failed), the rows are read after the legs. The
    `memory_embeddings` read also takes each row's class and attestation at its newest
    version. A chunk none of those rows' values cuts is dropped, and so is every chunk whose
-   key the read after the legs failed to take. Under shared scope (`fold_shared_set_chunks`)
-   a chunk folds onto a pooled fact of its key, or becomes the hit of the key's promoted row
-   `(_shared, -, -)`. A chunk that out-scores the fact it folds onto lends it its passage.
-   Under shared scope, where the chunk may be another writer's, a copied passage also lends
-   the stricter class of the two, and the fact is held by probation when the chunk's key or
-   the fact's own row holds an `external` row nobody attested; a chunk made the promoted
-   row's hit keeps its own class and flag. Under private scope the passage is the row's own
+   key the read after the legs failed to take. Under shared scope the read checks the
+   promoted row `(_shared, -, -)` against the same search conditions as the fact leg.
+   The live copy must have the same type and content hash as its vector and its value
+   must contain the passage. A promotion under a new key cannot add a hit under the
+   writer's original key. A passage that scores higher than its fact supplies the excerpt.
+   A copied passage keeps the stricter source class. An unattested external source on
+   either side holds the result for review. Under private scope the passage is the row's own
    current value, so the row keeps its class and attestation, and a chunk made its row's hit
    takes that row's. The match recomputes a row's chunks with the running build's chunker
    (`set_chunks.py`): a change to its geometry leaves stored chunks unmatched until their
@@ -3339,7 +3406,8 @@ the step again. A legal hold's release runs it for the released documents
 ([the coded copy](clickhouse.md#the-coded-copy-of-document-vectors)).
 
 The `chunk_vectors.drop` step follows `chunks.supersede` in both sagas. It removes the
-scope's rows of the index table `loom.chunk_vectors` by dropping partitions: those of
+scope's rows of the document graph tables (`loom.chunk_vectors` and the three a
+namespace's index can be placed in instead) by dropping partitions: those of
 the named namespaces, or, for a user, those of every namespace that holds a row of the
 user. A row of another user that leaves with such a partition is a copy of a vector
 `loom.chunks` still holds ([Deletes and mutations](clickhouse.md#deletes-and-mutations)).
@@ -3364,7 +3432,7 @@ namespace's state rows, which the census lists under `STEP_ONLY_TABLES`. A write
 finds its document erased, whether an add, a move or a restore, withdraws its chunks and
 reads the state again, since index rows the write inserted first may remain: it writes a
 `reset` for the namespace when the namespace has an index, and drops the namespace's
-partitions of `loom.chunk_vectors` when it has none, as after the erasure of the
+partitions of every document graph table when it has none, as after the erasure of the
 namespace itself. After such a drop it reads the state once more, and writes the `reset`
 when the namespace has an index by then. A namespace whose method was turned off and
 whose index the build has still to drop keeps its partitions for that drop, which waits

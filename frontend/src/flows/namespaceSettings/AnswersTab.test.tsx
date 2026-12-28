@@ -65,7 +65,7 @@ const fetchMock = vi.fn(async (path: string, _init: { body: string }) => {
   if (path === "/v1/collection.list")
     return typeof collections === "function" ? collections() : json({ collections, next_cursor: null });
   if (path !== "/v1/namespace.register" && path !== "/v1/collection.settings_set")
-    return json({ detail: { code: "NOT_FOUND", message: "unknown" } }, 404);
+    return json({ detail: { code: "UNKNOWN_OP", message: "no such operation" } }, 404);
   const next = answers.shift() ?? { registered: true, namespace: ROLE_NAMESPACE };
   return Array.isArray(next)
     ? json({ detail: next[1] }, next[0], { "X-Request-Id": "req-7" })

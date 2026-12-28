@@ -1,14 +1,15 @@
 """knowledge.suites.decision_sample on the real schema: a namespace admin draws a task of
 documents per origin by a stated rule, each origin by its own share, reads its progress
 and items, closes it, and draws the same items again with the same seed. Each origin's
-mined decisions are drawn by its own share too, each under the item it was first said in.
-A second draw while a task is open is refused; a writer, and an admin of another
-namespace, are refused as for a namespace that holds nothing; a namespace that never drew
-answers `none` and writes nothing. A privacy removal of a sampled document deletes its
-rows, and a namespace erasure every row of the namespace, with the census at 0. A mirrored
-source's document is drawn as a per-item item: the admin its access list names reads it as
-the namespace's, an admin it leaves out reads only its count, and an erasure of the mirror
-takes its row.
+mined decisions are drawn by its own share too, each under the item it was first said in,
+and an item is hidden once the decision it sampled is purged while another writer's
+record holds its key. A second draw while a task is open is refused; a writer, and an
+admin of another namespace, are refused as for a namespace that holds nothing; a
+namespace that never drew answers `none` and writes nothing. A privacy removal of a
+sampled document deletes its rows, and a namespace erasure every row of the namespace,
+with the census at 0. A mirrored source's document is drawn as a per-item item: the admin
+its access list names reads it as the namespace's, an admin it leaves out reads only its
+count, and an erasure of the mirror takes its row.
 
 Documents, decisions with their edges, and the removals run in-process; the op goes to
 the server. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
@@ -16,6 +17,7 @@ the server. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -263,6 +265,68 @@ async def test_a_draw_takes_each_origins_mined_decisions_by_where_each_was_first
         if row["row_kind"] == "item":
             assert row["item_namespace"] == ns, row
             assert json.loads(row["body"]) == stated[(ns, row["memory_key"])], row
+
+
+async def test_a_decision_purged_while_another_writer_holds_its_key_is_hidden(
+    org: str, client: httpx.AsyncClient, mint_test_token: Callable[..., str]
+) -> None:
+    """Fails when a precision item is hidden while the decision it sampled is live beside
+    another writer's active record of its key, or listed once that decision is purged
+    while the other record holds the key: the reply would name the purged decision's id
+    beside its key and document."""
+    from server.memory.app import decision_purge
+    from server.memory.domain.lineage import EXTRACTOR_AGENT
+    from server.memory.store import memory_rows_by_identity_keys
+
+    ns, (meeting,) = await _namespace(org, meetings=1, threads=0)
+    said = _said(TRANSCRIPT, "calls", lineage.MEETING_START)
+    key = await _decided(org, ns, "storage", (meeting, said))
+    admin = _person(mint_test_token, org, ns)
+    rule = {**RULE, "origins": ["meeting"], "precision_per_origin": 1, "documents_per_origin": 0}
+    await _ok(client, admin, org, ns, action="draw", rule=rule)
+    (item,) = await _items(client, admin, org, ns)
+    sampled = (await lineage.rows(org, ns))[key]["memory_id"]
+    assert (item["memory_key"], item["memory_id"]) == (key, sampled), item
+
+    # A person records the decision of the same category and scenario: the same key.
+    writer = _person(mint_test_token, org, ns, role="writer")
+    body = {
+        "org": org,
+        "namespace": ns,
+        "agent": "ada",
+        "category": "design:fake",
+        "scenario": "storage",
+        "reasoning": "We settle the storage plan.",
+        "outcome": "We settle the storage plan.",
+        "confidence": 0.9,
+    }
+    recorded = await client.post(
+        "/v1/decision.record", json=body, headers={"Authorization": f"Bearer {writer}"}
+    )
+    assert recorded.status_code == 200, recorded.text[:600]
+    assert recorded.json()["memory_key"] == key
+    # Both writers' rows hold the key; `ada`'s record is the active one.
+    assert await _items(client, admin, org, ns) == [item]
+
+    for _ in range(60):
+        if await decision_purge.purge_decisions(
+            org,
+            [(ns, EXTRACTOR_AGENT, "-", "-", key)],
+            cause="retention",
+            pass_id="p_strata",
+            vectors="now",
+        ):
+            break
+        await asyncio.sleep(0.5)
+    else:
+        raise AssertionError("the sampled decision never read purged")
+    assert key not in await lineage.rows(org, ns)
+    other = (org, ns, "ada", "-", "-", key)
+    assert other in await memory_rows_by_identity_keys([other], sequential=True)
+
+    out = await _ok(client, admin, org, ns, action="get", include_items=True)
+    assert (out["items"], out["hidden_items"]) == ([], 1), out
+    assert out["origins"]["meeting"]["precision_drawn"] == 1
 
 
 async def test_a_privacy_removal_and_a_namespace_erasure_take_the_rows(

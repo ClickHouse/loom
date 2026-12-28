@@ -151,6 +151,7 @@ async def _run_digest_descent(ctx: SearchContext) -> None:
                     source_resource_id=str(row.get("source_resource_id") or ""),
                     source_class=fenced_class(str(row.get("source_class") or "")),
                     verified=bool(int(row.get("verified") or 0)),
+                    status=str(row.get("status") or ""),
                     namespace=ns,
                     session_id=sid,
                     score_components={

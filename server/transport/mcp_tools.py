@@ -21,7 +21,7 @@ from typing import Any, get_args
 from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, result_size_hint_chars
 from server.core.datetimes import utc_now as _now
-from server.core.read_envelope import SERVED_STATES, UNREAD_REASONS, CoverageView
+from server.core.read_envelope import SERVED_STATES, TIER_STOP, UNREAD_REASONS, CoverageView
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_docset import ReplyFormat
@@ -71,7 +71,9 @@ from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
+    MCP_RECALL_OPS,
     PLUGIN_HOOK_OPS,
+    RECALL_TOOLSET,
     SYNTHETIC_TOOL_OPS,
     assistant_ops,
     capped_list_properties,
@@ -171,9 +173,9 @@ def _name_ops_in_fields(schema: Any, listed: Set[str], *, writes: bool) -> Any:
     return out
 
 
-# The hand-written tools of every listing but `assistant` and the listing of
-# code tools alone (which leaves them callable by name); the builder below makes
-# one descriptor for each. A plugin connection lists no `loom_activate` (`_listing`),
+# The hand-written tools. The assistant and recall rosters list search from
+# the registry instead. A code-only listing leaves these callable by name.
+# A plugin connection lists no `loom_activate` (`_listing`),
 # and in code mode a toolset with a `context` part keeps `loom_search` and `loom_op`.
 SYNTHETIC_TOOL_NAMES = frozenset(
     {LOOM_OP_TOOL_NAME, _LOOM_SEARCH_TOOL_NAME, _LOOM_ACTIVATE_TOOL_NAME}
@@ -413,6 +415,8 @@ def search_output_schema() -> dict[str, Any]:
 
 def _op_output_schema(op: Operation) -> dict[str, Any]:
     """The `outputSchema` of an op's tool."""
+    if op.name == "search.query":
+        return search_output_schema()
     schema = structured_output_schema(op.output_model)
     if op.name == "code.search":
         # The transport may answer in place of the op, with codes the op does not have.
@@ -706,6 +710,30 @@ def without_private(tool: dict[str, Any]) -> dict[str, Any]:
     return {**tool, "inputSchema": _without(tool["inputSchema"], {"private"})}
 
 
+# A search hit names the writer, user and session to pass on an exact follow-up.
+RECALL_FIELDS = {
+    "memory.get": frozenset({"memory_key", "namespace", "agent", "user_id", "session_id"}),
+    "search.query": frozenset({"query", "top_k", "tags", "page", "bodies"}),
+}
+
+
+def _listed_input_fields(schema: dict[str, Any], name: str, toolset: str) -> dict[str, Any]:
+    """Recall names the fields to keep. Other toolsets name fields to omit."""
+    omitted = (
+        schema["properties"].keys() - RECALL_FIELDS[name]
+        if toolset == RECALL_TOOLSET
+        else _unlisted(name, toolset)
+    )
+    return _without(schema, omitted) if omitted else schema
+
+
+def recall_connection(requested: str | None) -> bool:
+    """Whether the resolved connection serves only exact reads and searches."""
+    from server.settings import settings
+
+    return resolve_toolset(requested, settings.mcp_toolset) == RECALL_TOOLSET
+
+
 def assistant_connection(requested: str | None) -> bool:
     """Whether a connection's ``?toolset=`` (resolved against the deployment's) is the
     assistant toolset, where only its reads are callable."""
@@ -734,12 +762,17 @@ def _context_description(op_name: str) -> str:
 
 
 def _curated_description(toolset: str, op_name: str) -> str | None:
-    """The curated prose for ``op_name`` on ``toolset``: a `context` tool has its
-    `context` text on a listing with a `context` part, a union included, where the other
-    part's tools keep their tier's; the atomic tier has its own policy-shaped texts; the
-    coding tier trims a few sentences a coding session does not act on; the assistant
-    toolset replaces those that point at tools it does not carry; the rest share
-    TOOL_DESCRIPTIONS."""
+    """The description for this listing. Recall has two short descriptions and
+    assistant replaces pointers to tools it lacks. A context tool keeps its own
+    description in a union. Other tools use their tier's text or TOOL_DESCRIPTIONS."""
+    if toolset == RECALL_TOOLSET:
+        return {
+            "memory.get": "Read a known memory_key once. A miss ends an exact lookup.",
+            "search.query": (
+                "Find related findings by symptom when the key is unknown. "
+                "Defaults to memory in the connection's namespace."
+            ),
+        }[op_name]
     if is_assistant(toolset):
         return _ASSISTANT_TOOL_DESCRIPTIONS.get(op_name) or _TOOL_DESCRIPTIONS.get(op_name)
     if op_name in CONTEXT_TOOL_DESCRIPTIONS and has_context(toolset):
@@ -812,7 +845,11 @@ def mentor_text_for_toolset(text: str, toolset: str | None) -> str:
 def _tool_names(ops: list[Operation], resolved: str) -> set[str]:
     """``ops``' tool names plus the synthetic ones, on a resolved toolset."""
     names = {op.mcp_tool_name for op in ops}
-    return names if is_assistant(resolved) else names | SYNTHETIC_TOOL_NAMES
+    return (
+        names
+        if is_assistant(resolved) or resolved == RECALL_TOOLSET
+        else names | SYNTHETIC_TOOL_NAMES
+    )
 
 
 def _listing(resolved: str, *, plane: str, plugin: bool) -> tuple[list[Operation], set[str]]:
@@ -865,6 +902,8 @@ def listed_ops(toolset: str | None, *, hook_ops: frozenset[str] = frozenset()) -
     readonly = toolset == "readonly"
     if is_assistant(toolset):
         return assistant_ops()
+    if toolset == RECALL_TOOLSET:
+        return [op for op in ALL_OPERATIONS if op.name in MCP_RECALL_OPS and op.read_only]
     code_tools = bool(settings.mcp_code_tools)
     core_ops = curated_roster(toolset, code_tools=code_tools, hook_ops=hook_ops) or frozenset()
     # The code tools are the coding tier's point: listed there regardless of
@@ -903,6 +942,8 @@ def _upfront_tools(configured: str, toolset: str, profile: str) -> set[str]:
         # Nothing asks this plugin's session for a first Loom call: no schema is
         # read on every request of a session that may never make one.
         return set()
+    if toolset == RECALL_TOOLSET:
+        return {"memory.get"}
     if toolset == "coding":
         # Outside the compact shapes the instructions send a definition lookup to
         # code.symbol, so it loads with the pre-edit read and literal search.
@@ -1177,7 +1218,7 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
-        input_schema = _without(input_schema, _unlisted(op.name, toolset))
+        input_schema = _listed_input_fields(input_schema, op.name, toolset)
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":
@@ -1205,7 +1246,7 @@ async def _tools_descriptor(
         if profile == "full":  # the one profile that sends it
             descriptor["outputSchema"] = _op_output_schema(op)
         descriptors.append(descriptor)
-    if not is_assistant(toolset) and (not code_only or context):
+    if toolset != RECALL_TOOLSET and not is_assistant(toolset) and (not code_only or context):
         descriptors.extend(
             _synthetic_tool_descriptors(toolset, listed, writes=writes, full=profile == "full")
         )
@@ -1590,18 +1631,51 @@ def _held_back(payload: dict[str, Any]) -> str:
     )
 
 
-def _not_read(payload: dict[str, Any]) -> str:
-    """The line naming the readable namespaces a limit left unread, from the coverage
-    legs; "" when none was."""
-    # Each distinct list of names a leg left unread, with the names the summary view cut
-    # from it to a count.
-    unread = list(
-        dict.fromkeys(
-            (tuple(leg.get("namespaces") or ()), int(leg.get("namespaces_more") or 0))
-            for leg in (payload.get("coverage") or {}).get("legs") or ()
-            if leg.get("reason") in UNREAD_REASONS
+def _not_read(payload: dict[str, Any]) -> list[str]:
+    """The lines naming the readable namespaces the coverage legs name: those a limit left
+    unread, then those the vector search of the question ended before (`TIER_STOP`),
+    which the search's other legs may have read; none when no leg names any. The memory
+    leg names both groups under the limit's reason, the limit's first (`fanout_leg`),
+    and its section tells them apart: `namespaces_searched` lists a name the vector
+    search ended before, and `namespaces_skipped` the names the limit left unread, so it
+    says how many of the names the summary view cut to a count are the limit's. A
+    section that lists none leaves that count with the limit."""
+    memory = payload["memory"]
+    in_scope = set(memory.get("namespaces_searched") or ())
+    skipped = memory.get("namespaces_skipped") or ()
+    limited: list[tuple[tuple[str, ...], int]] = []
+    ended: list[tuple[tuple[str, ...], int]] = []
+    for leg in (payload.get("coverage") or {}).get("legs") or ():
+        reason = leg.get("reason")
+        if reason not in UNREAD_REASONS:
+            continue
+        names = tuple(leg.get("namespaces") or ())
+        cut = int(leg.get("namespaces_more") or 0)
+        if reason == TIER_STOP:
+            ended.append((names, cut))
+        elif leg.get("leg") != "memory":
+            limited.append((names, cut))
+        else:
+            # The limit's names the leg does not show, of the `cut` it counts.
+            hidden = min(cut, len([ns for ns in skipped if ns not in names])) if skipped else cut
+            limited.append((tuple(ns for ns in names if ns not in in_scope), hidden))
+            ended.append((tuple(ns for ns in names if ns in in_scope), cut - hidden))
+    lines: list[str] = []
+    if named := _named(limited):
+        lines.append(f"Not read: {named}; name one to search it.")
+    if named := _named(ended):
+        lines.append(
+            f"The vector search of the question ended before: {named}; "
+            "name one to search it if this answer falls short."
         )
-    )
+    return lines
+
+
+def _named(listed_by_leg: list[tuple[tuple[str, ...], int]]) -> str:
+    """The readable namespaces of `listed_by_leg`, each leg's list of names with the
+    count the summary view cut from it, as a line lists them; "" when it holds none."""
+    # Each distinct list of names, with the names the summary view cut from it to a count.
+    unread = [entry for entry in dict.fromkeys(listed_by_leg) if any(entry)]
     names = list(dict.fromkeys(ns for listed, _ in unread for ns in listed))
     total = max([len(names), *(len(listed) + cut for listed, cut in unread)])
     if not total:
@@ -1612,12 +1686,10 @@ def _not_read(payload: dict[str, Any]) -> str:
     floor = "" if len(unread) == 1 or not any(cut for _, cut in unread) else "at least "
     # The summary view can count every name and name none: `coverage: "full"` names them.
     if not shown:
-        listed = f"{floor}{more} namespaces"
-    elif more:
-        listed = f"{', '.join(shown)} ({floor or '+'}{more} more)"
-    else:
-        listed = ", ".join(shown)
-    return f"Not read: {listed}; name one to search it."
+        return f"{floor}{more} namespaces"
+    if more:
+        return f"{', '.join(shown)} ({floor or '+'}{more} more)"
+    return ", ".join(shown)
 
 
 def _covered(payload: dict[str, Any]) -> list[str]:
@@ -2099,8 +2171,7 @@ def search_answer(
         lines.append(_cut_line(cut))
     if applied := _applied_line(payload.get("applied") or ()):
         lines.append(applied)
-    if not_read := _not_read(payload):
-        lines.append(not_read)
+    lines.extend(_not_read(payload))
     # The memory section's `identity` block prints nothing but one line for each name a
     # person marked not an entity, with or without hits.
     lines.extend(

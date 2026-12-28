@@ -320,10 +320,10 @@ answer, follow a post that landed: one the platform refuses, as when the asker l
 conversation meanwhile, is logged (`pointer_failed`, `withheld_note_failed`), and the
 turn settles from what landed. The answer starts with `dm_header`: the question on one
 line, cut to 300 characters, and a link to it labelled `dm_header_link`
-(`Adapter.permalink`). A reply under that answer in the direct conversation is a
-follow-up: `Store.turn_by_dm` finds the turn it answered, and the follow-up's history
-starts with that turn's question, read again where it was asked, and the answer (see
-[Questions and history](#questions-and-history)).
+(`Adapter.permalink`). A reply under that answer's last message in the direct
+conversation is a follow-up: `Store.turn_by_dm` finds the turn it answered, and the
+follow-up's history starts with that turn's question, read again where it was asked, and
+the answer (see [Questions and history](#questions-and-history)).
 
 **What Loom echoes.** The question carries `loom.namespaces` when `loom.namespaces` is
 set. The answer's last event echoes the audience it was read for and the namespaces it
@@ -728,8 +728,8 @@ part of the `answer` entry (`inventory.render_parts`).
    cell is plain text: a link in it, kept or not, reads `label (url)`.
 4. The body is the header, when there is one (under `asker` delivery the question,
    quoted, and a link to it; the late-reply line), then the answer's blocks. The tail is
-   the support lines, the `Sources` heading with one line per numbered source, the
-   attachments note, the cost footer and the buttons.
+   the support lines, the `Sources` heading with one line per numbered source, the change
+   histories, the attachments note, the cost footer and the buttons.
 5. `split.parts` cuts a block that does not fit one platform block: text at a sentence
    end, else at a space, else at the limit; a list between its items; code only between
    lines, each part a whole code block in the same language, and a line longer than a
@@ -793,7 +793,20 @@ dates in English month names in UTC:
 | any other kind                     | `[1] <its marker>`                                                                       | none                                                                                              |
 
 A chat discussion is a `doc` citation whose `discussion` is `chat`, named by its `topic`
-(the server's display fields, [assistant](assistant.md)).
+(the server's display fields, [assistant](assistant.md)). A citation of a decision, of any
+kind, reads as `[1] ` and the line Loom built for it (`decision.line`), linked to its quote
+when its link is `http` or `https`: where it came from, who said it and when, who decided
+it and who owns it, a person no one confirmed followed by "(unconfirmed)". The app never
+rewords the line, so it shows the bytes the dashboard shows after its own number.
+
+An answer that cites two or more versions of one decision carries their change history
+(`decision_history`). After the sources it posts the heading "Change history", then one
+line per version in the order they were said, `[2] Version 1, superseded: <line>`, under
+the number the source the version rests on got here, never Loom's index of that citation.
+A version whose citation got no number is left out, and a history left with fewer than two
+versions is not posted. With two or more histories each heading names the source its first
+version was said in, "Change history — Kickoff". The history is part of the answer: it
+splits with it into messages and never posts on its own.
 
 Above the sources, the support lines say how far the answer rests on them, from its
 `support`:
@@ -984,9 +997,9 @@ turn waited to be tried again. Its signals then move: the progress message is de
 and posted again where the answer now goes, and under `asker` delivery the status an
 earlier pass set is set idle. A pass whose lease lapsed may still claim its progress
 message, where it sent the answer, before the current pass claims its own: the current
-pass deletes both and shows none, and `dm_conversation` never names the question's
-conversation. Loom reads for `asker` delivery with the asker's own reach, so no step
-label of it reaches the conversation.
+pass deletes that message and shows its own in its place, and `dm_conversation` never
+names the question's conversation. Loom reads for `asker` delivery with the asker's own
+reach, so no step label of it reaches the conversation.
 
 Every exit clears the signals (`Progress.settle`): the answer posted, a refusal or
 failure after the checks, a dead turn, a lost answer and a Stop. The progress message is
@@ -1144,11 +1157,11 @@ only `{welcome}`, and keeps the operator's links. A source's name and descriptio
 channel's name fill plain nodes. Nothing splits a command reply or the welcome, so the
 config load refuses a welcome whose blocks, with the help reply's one line more, exceed
 one message of the platform (`split.Limits.blocks_per_message`), whose block of text
-passes the platform's characters a block or whose blocks together pass its characters a
-message (`chars_per_block`, `chars_per_message`, measured as `split.size` measures an
-answer's), that holds two tables, which one message cannot show, or whose table the
-platform would show as a table past the bounds an answer's table keeps
-(`split.table_fits`: the rows, the columns and the cell text one message takes).
+passes the platform's characters a block or whose blocks, with that line, pass its
+characters a message (`chars_per_block`, `chars_per_message`, measured as packing measures
+an answer's, `split.message_chars`), that holds two tables, which one message cannot
+show, or whose table the platform would show as a table past the bounds an answer's table
+keeps (`split.table_fits`: the rows, the columns and the cell text one message takes).
 
 ## Adapters
 
@@ -1192,7 +1205,9 @@ The first chat platform's adapter, `slack`:
 - **Scopes.** `METHODS` names the bot scopes each method needs and `scopes.EVENTS` those
   of each event. `scopes.scope_problems` holds them, the methods the code calls and
   `manifest.yaml`, the app's manifest, to one another: the manifest asks for exactly the
-  scopes the adapter uses (`chat_app/tests/adapters/test_slack_scopes.py`).
+  scopes the adapter uses (`chat_app/tests/adapters/test_slack_scopes.py`). Each call
+  names its method as written; one that names it by a value fails the check, which could
+  not read it.
 - **Conversations.** `conversation` reads `conversations.info`: a direct conversation,
   one of several people, a private or a public channel, and shared when it is shared
   with, or pending to, another organisation. A direct conversation is also shared when
@@ -1532,7 +1547,7 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.answers{outcome,reason}`               | counter   | settled turns by outcome and reason                                                               |
 | `loom.chat_app.loom_duplicates{reason}`               | counter   | questions Loom refused because another request has the turn key                                   |
 | `loom.chat_app.misconfigured_turns{reason}`           | counter   | turns Loom refused as misconfigured: what to alert on                                             |
-| `loom.chat_app.refusals{reason}`                      | counter   | turns refused for their conversation, their person or a limit                                     |
+| `loom.chat_app.refusals{reason}`                      | counter   | turns refused for their conversation, their person, their question or a limit                     |
 | `loom.chat_app.requeued{reason}`                      | counter   | turns Loom had no room for that went back to wait                                                 |
 | `loom.chat_app.ready`                                 | gauge     | 1 while every readiness check passes, else 0                                                      |
 | `loom.chat_app.not_ready{check}`                      | gauge     | 1 for each check failing at the last pass, 0 for each passing one                                 |

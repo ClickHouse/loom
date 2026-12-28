@@ -10,7 +10,10 @@ not name, so a new table states its class before any search ranks it.
 `CLASS_TABLES` names, for each base table of a class, the state table its method
 rows live in (documents' in `loom.chunk_vector_state`, memory's in
 `loom.memory_vector_state`, each other class's in its own `loom.<class>_vector_state`),
-the graph index tables built from it and its narrow coded copy.
+the graph index tables built from it and its narrow coded copy. A class with several graph
+tables places each namespace's graph in one of them
+(`server/core/vectors/index/placement.py`); the first is the table of a namespace with no
+graph slot row.
 
 The classes code, conversations, entities, tracker and other each have one graph table,
 `loom.<class>_hnsw`, which every indexed base table of the class shares (`BASES`): a row
@@ -62,12 +65,17 @@ class ClassTables:
     # The graph index tables built from the base table, read by a scope on `hnsw`.
     graph: tuple[str, ...] = ()
     # The narrow coded copy of the base table's vectors, one row per base row version;
-    # '' for a class with none. The documents' copy holds every namespace's rows
-    # (`WHOLE_COPY_CLASSES`); memory's only those of its `ivf` scopes.
+    # '' for a class with none. The documents' copy holds the rows of every namespace but
+    # a derived shadow (`WHOLE_COPY_CLASSES`); memory's only those of its `ivf` scopes.
     copy: str = ""
 
 
-# The classes whose copy holds the vectors of every namespace, which their scans read.
+# The documents class's graph tables, without the database, the first first: every index
+# with no graph slot row is in it.
+_DOCUMENT_GRAPHS: Final = ("chunk_vectors", "chunk_vectors_2", "chunk_vectors_3", "chunk_vectors_4")
+
+# The classes whose copy holds the vectors of every namespace but those it leaves out (a
+# derived shadow), which their scans read.
 WHOLE_COPY_CLASSES: Final[frozenset[VectorClass]] = frozenset({"documents"})
 
 
@@ -130,9 +138,10 @@ VECTOR_COLUMNS: Final[Mapping[tuple[str, str], VectorClass | Excluded]] = Mappin
             "the request telemetry stream, whose rows record that a call ran: no writer"
             " fills the column and no search ranks it"
         ),
-        ("chunk_vectors", "embedding"): Excluded(
-            "the documents graph table: a copy of chunks.embedding"
-        ),
+        **{
+            (table, "embedding"): Excluded("a documents graph table: a copy of chunks.embedding")
+            for table in _DOCUMENT_GRAPHS
+        },
         ("memory_vectors", "embedding"): Excluded(
             "the memory graph table: a copy of memory_embeddings.embedding"
         ),
@@ -476,7 +485,10 @@ CLASS_TABLES: Final[Mapping[VectorClass, tuple[ClassTables, ...]]] = MappingProx
     {
         "documents": (
             ClassTables(
-                "loom.chunks", _CHUNK_STATE, ("loom.chunk_vectors",), copy="loom.chunk_ivf"
+                "loom.chunks",
+                _CHUNK_STATE,
+                tuple(f"loom.{t}" for t in _DOCUMENT_GRAPHS),
+                copy="loom.chunk_ivf",
             ),
         ),
         "memory": (
@@ -522,13 +534,51 @@ def class_of(table: str, column: str = "embedding") -> VectorClass:
     return found
 
 
+# The graph tables of each class, `loom.`-qualified, the first first.
+_GRAPHS_OF: Final[Mapping[VectorClass, tuple[str, ...]]] = MappingProxyType(
+    {
+        cls: tuple(dict.fromkeys(t for entry in entries for t in entry.graph))
+        for cls, entries in CLASS_TABLES.items()
+    }
+)
+
+
+def graph_tables(cls: VectorClass) -> tuple[str, ...]:
+    """Every graph table of `cls`, those of each of its indexes (`index_graphs`),
+    `loom.`-qualified, the first first. Empty for a class that builds no graph."""
+    return _GRAPHS_OF[cls]
+
+
+# The graph tables of each index, by its first (`IndexSpec.index_table`): those of the
+# base table it indexes (`ClassTables.graph`).
+_INDEX_GRAPHS: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {t.graph[0]: t.graph for entries in CLASS_TABLES.values() for t in entries if t.graph}
+)
+
+
+def index_graphs(index_table: str) -> tuple[str, ...]:
+    """Every graph table the index whose first graph table is `index_table` may be placed
+    in, `loom.`-qualified, the first first: an index with no graph slot row is in it.
+    Raises ValueError for a table that leads no index's graph tables."""
+    found = _INDEX_GRAPHS.get(index_table)
+    if found is None:
+        raise ValueError(f"{index_table} leads no graph tables of a vector index")
+    return found
+
+
+# The class of each graph table, `loom.`-qualified.
+_GRAPH_CLASS: Final[Mapping[str, VectorClass]] = MappingProxyType(
+    {table: cls for cls, tables in _GRAPHS_OF.items() for table in tables}
+)
+
+
 def graph_class(table: str) -> VectorClass:
-    """The class whose graph index tables (`ClassTables.graph`) include `table`,
-    `loom.`-qualified. Raises ValueError for a table no class builds a graph in."""
-    for cls, tables in CLASS_TABLES.items():
-        if any(table in t.graph for t in tables):
-            return cls
-    raise ValueError(f"{table} is no graph index table of a vector class")
+    """The class whose graph tables hold `table` (`loom.`-qualified); raises ValueError
+    for a table no class names."""
+    found = _GRAPH_CLASS.get(table)
+    if found is None:
+        raise ValueError(f"{table} is no graph table of a vector class")
+    return found
 
 
 def columns_of(cls: VectorClass) -> list[tuple[str, str]]:
@@ -559,9 +609,9 @@ def codes_first_multiplier(cls: VectorClass) -> float:
 
 def scanned_columns(cls: VectorClass) -> list[tuple[str, str]]:
     """The (table, column) pairs a scan of the class reads, the first of which decides its
-    scan method: the copy of a class whose copy holds every namespace's vectors
-    (`WHOLE_COPY_CLASSES`: the documents' `chunk_ivf`), whose base table keeps the vectors
-    only of the namespaces the copy leaves out; else every column of the class but its
+    scan method: the copy of a class whose copy holds every namespace's vectors but those it
+    leaves out (`WHOLE_COPY_CLASSES`: the documents' `chunk_ivf`), whose base table a scan
+    reads only for the namespaces the copy leaves out; else every column of the class but its
     copies, which hold the rows of `ivf` scopes alone."""
     tables = CLASS_TABLES[cls]
     if cls in WHOLE_COPY_CLASSES:

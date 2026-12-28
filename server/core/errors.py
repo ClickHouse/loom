@@ -11,7 +11,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 from server.core.listed_names import KEY_NOT_SHOWN, quoted_name, quoted_names, shown_loc
@@ -404,9 +404,10 @@ class ValidationError(LoomServerError):
     name, `limit_exceeded`, `field`, `setting` `knowledge_links_traverse_max_nodes` and
     `limit` for an item with more links, or more candidate documents holding a link,
     than that setting, and `link_filter_candidates` and `field` `not_linked` for a search
-    with more candidate documents than one `not_linked` reads; the message names the
-    narrowing to send, and nothing was searched. A read that takes `fields` answers it with
-    `reason` `unknown_field`, `field` (the first unknown name sent), `unknown_fields` and
+    with more candidate documents than one `not_linked` reads, or whose mirrored copies
+    take longer to read than one read may run; the message names the narrowing to send, and
+    nothing was searched. A read that takes `fields` answers it with `reason`
+    `unknown_field`, `field` (the first unknown name sent), `unknown_fields` and
     `known_fields` for a name the op does not serve, before any read.
     `insights.query` answers it with `reason` `limit_exceeded` (`field` `doc_sets`) for
     more document sets than `insights_doc_sets_max`, and with a search's refusals of a
@@ -462,11 +463,14 @@ class ValidationError(LoomServerError):
     be written alone for their labels, which another call writes.
     `procedure.evolve`, `procedure.revise` and `procedure.fork` answer it with `reason`
     `procedure_unreadable` and the `fields` at fault for a stored procedure that holds
-    its `revision`, `steps`, `tags`, `metadata` or `graph` in another shape than Loom
-    writes, as does the check of a correction plan's `procedure` item; nothing was
-    written. The row's writer writes it again in Loom's shape: with `procedure.add` when
-    a name makes its key, with `memory.set` of the value otherwise, and a copied row by
-    the import that copied it."""
+    its `revision`, `steps`, `tags`, `metadata` or `graph`, or a bookkeeping record of
+    its writes, in another shape than Loom writes, as does the check of a correction
+    plan's `procedure` item, and `procedure.record_run` for `ledger_folded_through`
+    alone, before it records its run; nothing was written. The row's writer writes it
+    again in Loom's shape: with `procedure.add` when a name makes its key, with
+    `memory.set` of the value otherwise, and a copied row by the import that copied it. A
+    procedure of more than 256 steps or nodes is written again as several, each within
+    the bound, and a `graph` of more than 66,560 edges without its repeated transitions."""
 
     code = "VALIDATION_FAILED"
     status_code = 422
@@ -546,23 +550,54 @@ PER_ITEM_OVER_LABEL_LIMIT_NEXT: Final = (
     "Write it from a run that read fewer restricted items, or from an agent that acts for "
     "a person, which keeps it for that person."
 )
+# The refusal of a share of a kept row whose items are more than one shared row carries
+# (`write_label_max_items`): it names no item and no count, and points to a disclosure.
+PER_ITEM_SHARE_TOO_WIDE_TEXT: Final = (
+    "This row draws on more restricted items than a share may carry, so it was not shared "
+    "and nothing was stored."
+)
+PER_ITEM_SHARE_TOO_WIDE_NEXT: Final = (
+    "Disclose it instead: open the memory in the dashboard and use Publish to the target, "
+    "or Request publication if you cannot publish it."
+)
 _OVER_LIMIT: Final = {
     "kept_limit": (PER_ITEM_OVER_KEPT_LIMIT_TEXT, PER_ITEM_OVER_KEPT_LIMIT_NEXT),
     "label_limit": (PER_ITEM_OVER_LABEL_LIMIT_TEXT, PER_ITEM_OVER_LABEL_LIMIT_NEXT),
+    "share_width": (PER_ITEM_SHARE_TOO_WIDE_TEXT, PER_ITEM_SHARE_TOO_WIDE_NEXT),
 }
 
 
 class PerItemLabelOverLimitError(ValidationError):
     """422 VALIDATION_FAILED, reason `per_item_label_over_limit`: the write draws on more
     per-item reads than one row carries, and nothing was stored. `cause` says which bound:
-    `kept_limit` (`kept_label_max_items`), or `label_limit` (`write_label_max_items`) for a
-    write a person must read from a writer with no person; `next_step` says what to do.
-    Every write that takes per-item reads names a key (a memory key, a document's address,
-    a block, a question), whose current version the refusal leaves as it was."""
+    `kept_limit` (`kept_label_max_items`), `label_limit` (`write_label_max_items`) for a
+    write a person must read from a writer with no person, or `share_width` for a share of
+    a kept row past `write_label_max_items`; `next_step` says what to do. Every write that
+    takes per-item reads names a key (a memory key, a document's address, a block, a
+    question), whose current version the refusal leaves as it was."""
 
-    def __init__(self, *, cause: Literal["kept_limit", "label_limit"]) -> None:
+    def __init__(self, *, cause: Literal["kept_limit", "label_limit", "share_width"]) -> None:
         text, next_step = _OVER_LIMIT[cause]
         super().__init__(text, reason="per_item_label_over_limit", cause=cause, next_step=next_step)
+
+
+# The refusal of a share of a row that carries a person entry from a read made for one
+# person: no share, disclosure or publication request removes such an entry.
+AUDIENCE_PERSON_ENTRY_TEXT: Final = (
+    "This row also carries a person entry from a read made for one person, which no share, "
+    "disclosure or publication request removes; it stays readable by that person only. "
+    "Nothing was stored."
+)
+
+
+class AudiencePersonEntryError(ValidationError):
+    """422 VALIDATION_FAILED, reason `audience_person_entry`: a share of a kept row, or a
+    disclosure of a row or a write, whose label also carries a person entry from an
+    audience read (`user:<P>` or `user:<P>/<bot>`, other than a kept entry). It names no
+    item, and nothing was stored."""
+
+    def __init__(self) -> None:
+        super().__init__(AUDIENCE_PERSON_ENTRY_TEXT, reason="audience_person_entry")
 
 
 class LabelTooWideError(ValidationError):
@@ -598,6 +633,49 @@ class AudienceRequiredError(AudienceRequestError):
     `GET /v1/knowledge.download`, that names none by its field, its `X-Loom-Audience`
     header or its token (`reason` `audience_required`, `field` `audience`): send the
     audience. Counted in `loom.auth.refusals` too. The code stays `VALIDATION_FAILED`."""
+
+
+# A disclosure's refusals: `AuthInsufficientError(..., reason="disclosure_not_allowed")` with
+# the session, rights or writer text, `ValidationError(..., field="disclosure.target")` with a
+# target text. None names an item; `{target}` is the namespace the row is published to.
+DISCLOSURE_SESSION_TEXT: Final = (
+    "Disclosure to {target} is accepted only from a person's dashboard session: open the "
+    "dashboard and make this change there, where it is previewed before you confirm it."
+)
+DISCLOSURE_RIGHTS_TEXT: Final = (
+    "Publishing this to {target} needs the declassify role on each item's collection, a place "
+    "on every item's list and sources that allow disclosure."
+)
+DISCLOSURE_WRITER_TEXT: Final = "Publishing this to {target} needs writer on {target}."
+DISCLOSURE_TARGET_TEXT: Final = (
+    "This is published where it is written, in {target}: send that namespace as the "
+    "disclosure target."
+)
+DISCLOSURE_NO_TARGET_TEXT: Final = (
+    "This memory is kept in your personal collection, which is not a place to publish to: it "
+    "has no target of its own to be disclosed to."
+)
+DISCLOSURE_NOTHING_TEXT: Final = (
+    "This draws on no restricted item, so there is nothing to publish: save it without disclosure."
+)
+DISCLOSURE_INCOMPLETE_TEXT: Final = (
+    "The confirm names {n} fewer items than the preview did. Preview again and confirm with "
+    "every item it names."
+)
+
+
+class DisclosureIncompleteError(ValidationError):
+    """422 VALIDATION_FAILED, reason `disclosure_incomplete`: a disclosure's confirm names
+    fewer items than the server fills from the row or the write (`omitted` counts them).
+    The caller previewed every item and is admitted to each, so the count reveals nothing;
+    nothing was stored."""
+
+    def __init__(self, omitted: int) -> None:
+        super().__init__(
+            DISCLOSURE_INCOMPLETE_TEXT.format(n=omitted),
+            reason="disclosure_incomplete",
+            omitted=omitted,
+        )
 
 
 class SelfLinkError(ValidationError):
@@ -1062,16 +1140,17 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     answers it to those and to an MCP client's sign-in, which is not first-party: connect
     from the dashboard signed in with single sign-on. With sign-in off the message names
     `LOOM_AUTH_REQUIRED=true` instead.
-    A content read answers it with `reason: audience_bound` when the request names
-    another audience than the one its token is bound to (`aud_principal`), and with
-    `reason: audience_user_rows` when it names an audience and a user's rows (a
-    `user_id`, `read_scope` `own_session`), and for a token pinned to a user under any
-    audience but the person it reads as, spelled as the request names that person (the
-    token's subject, or `X-Loom-On-Behalf-Of`); an op that cannot keep its answer to an
-    audience, and a route outside the op endpoint called with an audience-bound token or
-    `X-Loom-Audience` (an MCP request with the header among them), answer
-    `reason: audience_unsupported`: send it without an audience, or read through an op
-    that takes one.
+    A content read answers it with `reason: audience_bound` when the request names another
+    audience than the one its token is bound to (`aud_principal`), with
+    `reason: audience_not_permitted` when a public client on a person's device names
+    `user:<another person>`, and with `reason: audience_user_rows` when it names an audience
+    and a user's rows (a `user_id`, `read_scope` `own_session`), and for a token pinned to a
+    user under any audience but the person it reads as, spelled as the request names that
+    person (the token's subject, or `X-Loom-On-Behalf-Of`); an op that cannot keep its
+    answer to an audience, and a route outside the op endpoint called with an audience-bound
+    token or `X-Loom-Audience` (an MCP request with the header among them), answer
+    `reason: audience_unsupported`: send it without an audience, or read through an op that
+    takes one.
     `knowledge.download` answers `reason: field_class_not_granted` for an original file
     whose item holds a value of a field class the request does not read: its
     bytes cannot be masked, and `knowledge.get` serves the masked text. `knowledge.query`,
@@ -1087,7 +1166,16 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     `knowledge.suites.decision_label` answers it with `reason: person_required` to a
     credential with no person behind it, and with `reason: not_assigned` for an item the
     caller holds no claim on, no longer reads, or holds to do something else with (a
-    label of a set held to adjudicate, or the reverse).
+    label of a set held to adjudicate, or the reverse). `memory.update_by_id` sharing a
+    kept row (`per_item_outcome: labelled`) answers it with `reason: writer_required` to
+    the row's person without write access on its target, and with `reason:
+    personal_collection` for a row kept in a personal collection; it names no item and
+    stores nothing.
+    A disclosure (`memory.set` or `memory.update_by_id` with `disclosure`) answers it with
+    `reason: disclosure_not_allowed` off a person's own dashboard session, without the
+    declassify role on each item's collection, a place on every item's list or sources that
+    allow disclosure, and without writer on the target; the message names the target and
+    no item.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -1469,6 +1557,13 @@ class PreconditionFailedError(LoomServerError):
     hash.
     `governance.declassify` answers it with `reason: "preview_changed"` when the selection
     changed since the dry run: run the dry run again and confirm its new `preview_sha256`.
+    A disclosure's confirm answers it with `reason: "preview_changed"` when the target's
+    readers, the items or the row changed since its preview, or it names an item the
+    preview did not: preview again and confirm the new `preview_sha256`; nothing is stored.
+    A disclosure answers it with `reason: "already_stated"` when a kept row's copy, or a
+    `memory.set` confirm's new write, merged into a row of the target that states the value
+    already (`memory_key` names that row when the caller reads it): nothing was stored or
+    recorded.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -1603,7 +1698,8 @@ class ChecksRequiredError(LoomServerError):
     read the row with `memory.get_by_id` for its hash, or, when a restore is refused, the
     key's newest version with `memory.history`, or, when a namespace rollback is refused,
     the key's newest version at or before the rollback's instant with `memory.history`
-    (`until`). Resending the write alone changes nothing.
+    (`until`). Resending the write alone changes nothing. A held row the caller's label
+    scope leaves out is counted in `held_total` and named nowhere (`withhold`).
 
     A document write answers it the same way for new text under an address a required
     suite covers: each `held` entry carries `source_uri` in place of `memory_key`, and
@@ -1613,7 +1709,8 @@ class ChecksRequiredError(LoomServerError):
 
     code = "CHECKS_REQUIRED"
     status_code = 409
-    # The entries `detail.held` serves; the error keeps every one in `held`.
+    # The entries `detail.held` serves; `held` keeps every entry the caller may be told of,
+    # and `unnamed` counts the rest.
     WIRE_MAX = 50
     # The read the message names for the hash of a `high` row the request did not carry.
     # A restore's key holds no live row, so `memory.get_by_id` answers nothing for it.
@@ -1634,7 +1731,19 @@ class ChecksRequiredError(LoomServerError):
         self.narrowed = narrowed
         self.value_carried = False
         self.hash_read = self.LIVE_ROW_READ
+        # Held rows the caller may not read: counted in `held_total`, named nowhere.
+        self.unnamed = 0
         self._render()
+
+    def withhold(self, shown: Callable[[Any], bool]) -> ChecksRequiredError:
+        """Name only the held entries `shown` keeps, and count the others in `held_total`
+        alone: rows the caller's label scope leaves out, whose key and hash the refusal
+        would otherwise tell. Returns the error, to raise."""
+        kept = [entry for entry in self.held if shown(entry)]
+        self.unnamed += len(self.held) - len(kept)
+        self.held = kept
+        self._render()
+        return self
 
     def mark_value_carried(self, carried: bool = True) -> ChecksRequiredError:
         """Say whether the request carried the held values, which decides whether the
@@ -1658,8 +1767,8 @@ class ChecksRequiredError(LoomServerError):
             else entry.wire(narrowed=self.narrowed, value_carried=self.value_carried)
             for entry in self.held
         ]
-        self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire)}
-        self.message = _checks_required_message(wire, self.hash_read)
+        self.extra = {"held": wire[: self.WIRE_MAX], "held_total": len(wire) + self.unnamed}
+        self.message = _checks_required_message(wire, self.hash_read, self.unnamed)
         self.args = (self.message,)
 
 
@@ -1688,10 +1797,19 @@ def suite_repin_remedy(suite: str, drifted: int) -> str:
     )
 
 
-def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
+def _checks_required_message(wire: list[dict[str, Any]], hash_read: str, unnamed: int) -> str:
     """The one sentence of the refusal, worded from its first entry: a memory key's, or
     a document's when the entry names a `source_uri`. An entry with drifted cases names
-    the re-pin first: the publish writes a revision, and results count only at it."""
+    the re-pin first: the publish writes a revision, and results count only at it. With
+    no entry, the count of the `unnamed` keys the caller may not read."""
+    if not wire:
+        keys = "key is" if unnamed == 1 else "keys are"
+        return (
+            f"{unnamed} {keys} held by a required regression suite in rows the caller may "
+            "not read: the same call by a caller who reads them names each key and the "
+            "content hash an administrator of the namespace records passing results for "
+            "with knowledge.suites.submit_results"
+        )
     first = wire[0]
     document = "source_uri" in first
     state = f", {first['state']}" if first["state"] else ""
@@ -1721,7 +1839,7 @@ def _checks_required_message(wire: list[dict[str, Any]], hash_read: str) -> str:
         )
     if drifted:
         act = f"{_cases_drifted(drifted)}; {act}"
-    more = len(wire) - 1
+    more = len(wire) - 1 + unnamed
     one, many = ("document is", "documents are") if document else ("key is", "keys are")
     rest = f"; {more} more {one if more == 1 else many} held" if more else ""
     name = first["source_uri"] if document else first["memory_key"]
@@ -1927,13 +2045,17 @@ class OrgNotFoundError(LoomServerError):
 
 
 class OrgExistsError(LoomServerError):
-    """409 — `org.create` names an org the org directory holds from another create request,
-    an org placed before the directory registered it, or another spelling of a placed org's
-    name; with no router, a sign-up names an org already in use. Any create or sign-up
-    also refuses an org that an absorb begun here and not landed brings
-    (docs/architecture/cells.md, "The org directory"; docs/architecture/deployment-moves.md).
-    Nothing was written: `org.get` reads an org the directory holds, though not one an
-    absorb brings until it lands; or create the org under another name."""
+    """409 — `org.create` or a sign-up names an org that already exists here
+    (docs/architecture/cells.md, "The org directory"). The org directory holds it from
+    another create request, or, with no router, from no request: a `config` row a start
+    wrote or a `backfill` row the host's `loom org admin add` wrote, whose owner claim
+    `org.update reissue_owner_claim` issues. Or the org was placed before the directory
+    registered it, a placed org has the name under another spelling, or with no router a
+    sign-up names an org in use. Any create or sign-up, and the host's command, also refuse
+    an org that an absorb begun here and not landed brings
+    (docs/architecture/deployment-moves.md). Nothing was written: `org.get` reads an org the
+    directory holds, though not one an absorb brings until it lands; or create the org under
+    another name."""
 
     code = "ORG_EXISTS"
     status_code = 409
@@ -2133,11 +2255,12 @@ class ErasureRunningError(LoomServerError):
     a live source's add, rotate or remove while an erasure of its namespace is, and a
     proposed live operation's approval while an erasure of the person who wrote the kept
     run its golden parameters come from is. `knowledge.suites.decision_label` answers it
-    while an erasure of the namespace, of a sampled item's namespace or of the person who
-    drew the items is unfinished or finished after the request began, when the action
-    would pin an item again or mark it drifted: that row copies the item row the erasure
-    may have taken. A content shard's writer answers it while its namespace's directory
-    row is `dropping` (docs/architecture/content-directory.md)."""
+    before any row an action writes (a claim, a label, an adjudication, a release, or an
+    item pinned again or marked drifted) while an erasure of the namespace or of an item's
+    namespace that row names, or of the person who drew the items when it copies an item
+    row, is unfinished or finished after the request began. A content shard's writer
+    answers it while its namespace's directory row is `dropping`
+    (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -2333,9 +2456,12 @@ class OverloadedError(LoomServerError):
     nothing was written); a `knowledge.source.add` whose profile declares
     `unresolvable_schemes`, or a `.update` that changes them to a non-empty list, while a
     live replica lacks the link target checks table (the same reason and retry; nothing
-    was written); a `namespace.register` or `collection.settings_set` changing a label
-    setting while a live replica runs a build that does not apply default labels (the same
-    reason, retry and text; nothing was written); a
+    was written); a disclosure's preview or confirm, and a `knowledge.source.update` of a
+    source's `disclosure`, while a live replica runs a build that does not keep a row's
+    items on each write or does not read the option (the same reason, retry and text;
+    nothing was written); a `namespace.register` or `collection.settings_set` changing a
+    label setting while a live replica runs a build that does not apply default labels (the
+    same reason, retry and text; nothing was written); a
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
@@ -2351,9 +2477,9 @@ class OverloadedError(LoomServerError):
     documents, a repository documents option with a collection, link rules, path facets
     or `{doc_path}` (`code.repo.set_documents`), a `namespace.register` or
     `collection.settings_set` that sets an archive field (`archived_on`,
-    `preferred_namespaces`, `archived_down_rank_factor`) or `decision_categories`, turns
-    `memory_protection` on, changes the attribution opt-out list (its dry run too), changes
-    `facet_person_grouping` or changes the default answer set, a
+    `preferred_namespaces`, `archived_down_rank_factor`), `decision_categories` or
+    `mine_uploads`, turns `memory_protection` on, changes the attribution opt-out list
+    (its dry run too), changes `facet_person_grouping` or changes the default answer set, a
     `namespace.register_ontology` that sends a relation field, a derived rule or an entity
     kind's spec, a `memory_schema.register` or `.propose` that declares a `link`,
     an archive import (`knowledge.source.import_archive`), a source's assignment to a
@@ -2376,10 +2502,12 @@ class OverloadedError(LoomServerError):
     `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
     preview record holds a derived document, memory or shadow row, a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
-    (`delegation.revoke`), a `content.screen_terms.set` while a live replica lacks the
-    outbound screen's terms table, and a `learnings.review` promote of a proposed live
-    operation, which a later build approves; a live source's add, rotate or remove while
-    another change of the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
+    (`delegation.revoke`), a `knowledge.source.worker.put` of an issue or an email thread's
+    record and a `knowledge.source.worker.put_batch` entry of one, which answers `failed`
+    with this code, a `content.screen_terms.set` while a live replica lacks the outbound
+    screen's terms table, and a `learnings.review` promote of a proposed live operation,
+    which a later build approves; a live source's add, rotate or remove while another change of
+    the namespace's live sources holds their claim (`retry_after_s` 1; nothing was
     written); an archive import
     while the org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
     `retry_after_s` 60; nothing was written); an archive import's undo while a document
@@ -2810,8 +2938,8 @@ class RunLabelUnavailableError(BackendUnavailableError):
     `run.begin` whose run's record cannot be stored durably, refused before its handler
     runs or, for a read, once it answered, so nothing it found was sent. A read refused
     after its handler may have left its audit row. A call that writes
-    (`content_writes.WRITES`) is never refused after its handler; an audited read and one
-    above the viewer role are reads. `cause` says why:
+    (`content_writes.writes`) is never refused after its handler; an audited read and one
+    above the viewer role are reads, and so is a dry run. `cause` says why:
     `store_unavailable` (the waited insert failed, or the run the request names could not
     be read, which refuses a person's call too), `label_state` (the namespaces' label
     state could not be read), `served_unknown` (a served item's namespace could not be
@@ -2833,19 +2961,31 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
 )
 
 
+# How a write held for good by reads a run lost passes (`DerivationPendingError`); the
+# messages that hold it end with these words.
+RUN_INCOMPLETE_NEXT_STEP = (
+    "Write from a new run that neither continues nor cites a run that lost reads, and from "
+    "a new MCP session when the MCP session's own run lost them."
+)
+
+
 class DerivationPendingError(BackendUnavailableError):
     """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: what the write's label is
     built from could not be read (the record of the run's reads, the label state of a
     namespace the write read, an item it names, a grant to everyone, a personal
     collection's owner or the writer's reach on a namespace), so the write's label is
-    unknown and nothing was stored. Retryable after `retry_after_s`, but for a person's
-    write, into a namespace that labels people's writes, from a run that lost reads, that
-    continues one or that cites one (`run_incomplete`): that one passes only from a new run
-    that neither continues nor cites such a run (the message says so), so it carries no
-    retry hint and is classed `configuration`, which no SDK resends. A write held by its
-    writer's reads within `labels_token_run_window_s` that were not all recorded passes,
-    from any run, only once they have left that window: its retry hint is how long that
-    may take (`held_s`), and its `next_step` says so."""
+    unknown and nothing was stored. Retryable after `retry_after_s`, but not when reads a
+    run lost hold it (`run_incomplete`): any content write, a bot's too, whose run, a run
+    it continues, the run it cites or its MCP session's run lost item reads, or read a
+    mirror while items may have gone unrecorded; and a person's write, into a namespace
+    that labels people's writes, whose run, a run it continues or the run it cites lost
+    reads. That one passes only from a new run that neither continues nor cites such a
+    run, and from a new MCP session when the session's own run lost them (its `next_step`,
+    `RUN_INCOMPLETE_NEXT_STEP`), so it carries no retry hint and is classed
+    `configuration`, which no SDK resends. A write held by its writer's reads within
+    `labels_token_run_window_s` that were not all recorded passes, from any run, only once
+    they have left that window: its retry hint is how long that may take (`held_s`), and
+    its `next_step` says so."""
 
     def __init__(
         self, message: str, *, run_incomplete: bool = False, held_s: int | None = None
@@ -2862,9 +3002,7 @@ class DerivationPendingError(BackendUnavailableError):
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"
         # No resend passes, so the row's retry step does not apply.
-        self.extra["next_step"] = (
-            "Write from a new run that neither continues nor cites a run that lost reads."
-        )
+        self.extra["next_step"] = RUN_INCOMPLETE_NEXT_STEP
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):
@@ -2931,12 +3069,12 @@ class ProviderUnavailableError(LoomServerError):
     last try, once the call's retry budget (`LOOM_LLM_RETRY_TOTAL_S`,
     `LOOM_EMBEDDING_RETRY_TOTAL_S`) leaves no time for another. The op that
     needed the answer stops there: `memory.set` and `memory.bulk_set` embed before they
-    write, so they have stored nothing (a new memory that answers before its embed raises
-    none: the embedding worker embeds it), and `memory.ask` has no answer without its
-    synthesis. `provider` and `model` name the call; the message names the last failure's
-    status and any error code the body adds to it, never the provider's answer body. A
-    request the provider refused (another 4xx) keeps its own error, and a leg that can do
-    without the call drops and is named in `degraded` instead."""
+    write, so they have stored nothing (a write that answers before its embed raises none:
+    the embedding worker embeds it), and `memory.ask` has no answer without its synthesis.
+    `provider` and `model` name the call; the message names the last failure's status and
+    any error code the body adds to it, never the provider's answer body. A request the
+    provider refused (another 4xx) keeps its own error, and a leg that can do without the
+    call drops and is named in `degraded` instead."""
 
     code = "PROVIDER_UNAVAILABLE"
     status_code = 503

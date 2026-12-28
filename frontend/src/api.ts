@@ -593,11 +593,16 @@ const REQUEST_TIMEOUT_MS = 60_000;
 /** The bound for a call that runs a whole erasure, clear or consolidation inside it, or
  *  waits out publishers there: up to the shipped proxy's 600 s read timeout. */
 export const LONG_CALL_MS = 10 * 60_000;
-/** The long bound, which the caller's own signal can still cancel sooner. */
-export function longSignal(signal?: AbortSignal): AbortSignal {
-  const bound = AbortSignal.timeout(LONG_CALL_MS);
+/** A call that aborts after `ms`, or sooner when the caller's own signal does. */
+function withBound(ms: number, signal?: AbortSignal): AbortSignal {
+  const bound = AbortSignal.timeout(ms);
   return signal ? AbortSignal.any([signal, bound]) : bound;
 }
+/** The long bound, which the caller's own signal can still cancel sooner. */
+export const longSignal = (signal?: AbortSignal): AbortSignal => withBound(LONG_CALL_MS, signal);
+/** The caller's signal and the 60 s bound, which `boundedSignal` drops: a read its view
+ *  can cancel must still end on its own. */
+export const withRequestBound = (signal?: AbortSignal): AbortSignal => withBound(REQUEST_TIMEOUT_MS, signal);
 export function boundedSignal(signal?: AbortSignal): AbortSignal | undefined {
   if (signal) return signal;
   try {
@@ -783,18 +788,6 @@ export async function post<T>(
 /** A GET read on the shared request path, parsed as JSON. */
 export async function getJson<T>(path: string, opts: RequestOpts = {}): Promise<T> {
   return readJson(await request("GET", path, undefined, opts.signal));
-}
-
-/** The namespace's memory total, and nothing else: `memory.list` with `count_only`, two
- *  cached counts and no page — asking for `limit 1` instead would cost the whole page
- *  statement. */
-export async function countMemories(id: Identity, opts: RequestOpts = {}): Promise<number> {
-  const r = await post<{ total?: number | null }>(
-    "/v1/memory.list",
-    { ...id, agent: "*", limit: 1, count_only: true },
-    opts.signal,
-  );
-  return r.total ?? 0;
 }
 
 /** Where a decision came from: a meeting transcript, a chat thread or channel-day, an email
@@ -1457,8 +1450,13 @@ export interface MyNamespaceEntry {
   role: "viewer" | "writer" | "admin" | "jwt";
   /** The role the token holds there, as the server's gate answers it: on a `jwt` row, and on
    *  every active row of a token scoped per namespace or delegated, whose own role can be
-   *  below the grant's. Null on other rows, and when it holds none or it was not read. */
+   *  below the grant's. Null on other rows, and when it holds none or it was not read:
+   *  list_mine's `token_roles_read` tells those two apart (`rowRole`). */
   token_role?: "viewer" | "writer" | "admin" | null;
+  /** Set by the dashboard on a row it built itself: a namespace the server admits the token
+   *  to past its rows (`lib/ownReach.ts`). list_mine did not answer such a row, so it says
+   *  nothing of a role the token does not hold there (`rowRole`). Never sent by the server. */
+  added?: true;
   status?: "active" | "pending";
   pending_role?: "viewer" | "writer" | "admin" | null;
   pending_since?: string | null;
@@ -1498,8 +1496,9 @@ export interface CompletableEntry {
 /** list_mine's rows, with its `completes_registration` and `token_roles_read` beside them on
  *  the array: one read answers all three, and a caller that reads only the rows sees an
  *  array. `completes_registration` is absent from a server a release behind.
- *  `token_roles_read` false: the token's own role on each row could not be read, so a null
- *  `token_role` there is not "no role" (`tokenRolesUnread`). */
+ *  `token_roles_read` true: the gate answered the token's own role on each row it is asked
+ *  on, so a null `token_role` there is "no role". False, or absent from an older replica:
+ *  the roles were not read, and a null there is unknown (`rowRole`, `tokenRolesUnread`). */
 export type MineRows = MyNamespaceEntry[] & {
   completes_registration?: CompletableEntry[];
   token_roles_read?: boolean;

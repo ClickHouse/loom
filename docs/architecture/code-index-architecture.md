@@ -1868,6 +1868,14 @@ not its to drain: each pass's drain leg takes them before the walk. By hand:
 way. The `loom.code.entries_with_stale_files` gauge counts the entries whose stale paths
 outnumber one pass's heal.
 
+The same check then lists the paths at head inside the entry's scope that have no
+`code_files` row, such as a widened prefix list or a file the commit walk never reached, and
+ingests them with what the stale paths left of the heal batch. A file read there that ingest
+refuses (a binary, a file of no language) is recorded in `code_ingest_refusals`, one row a
+path naming the blob it refused. The next check leaves the path out while the head holds it
+at that blob, and retires the row once the head no longer holds the path, the path has a
+file row or the scope excludes it. A path whose blob changed is tried again.
+
 ## Watermarks and coverage
 
 `code_index_state` (`ReplacingMergeTree(version)`, keyed `(org, namespace, state_key)`)
@@ -1890,16 +1898,16 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
 
-| Table                                                  | Writer                                                                  | Holds                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
-| `code_pr_decision_reads`                               | `code_pr_history`, in a trunk whose read-back is on                     | Merged PR descriptions queued for read-back, one row per PR and stripped text.                     |
-| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                          |
-| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
-| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk.                                                     |
-| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                 |
-| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.   |
-| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.         |
+| Table                                                  | Writer                                                                  | Holds                                                                                                                                                                            |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.                                                                                   |
+| `code_pr_decision_reads`                               | `code_pr_history`, in a trunk whose read-back is on                     | Merged PR descriptions queued for read-back, one row per PR and stripped text.                                                                                                   |
+| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                                                                                                        |
+| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected.                                                                               |
+| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk. A due risk row is copied, not rebuilt, while the namespace's `unit_risk_inputs` state row holds (`server/code/app/unit_risk.py`). |
+| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                                                                                               |
+| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.                                                                                 |
+| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.                                                                                       |
 
 `code.repo.set_source` links a repository to its trackers, in order; the first is the
 primary, whose numbers are the repository's issue and PR numbers. The links are the
@@ -1952,6 +1960,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
 | `code_repair_done`                                             | RMT, keyed by namespace, Git head, path and tombstone identity and version                    | Exact tombstones a completed repair wrote. `code.branch.diff` uses them when checking publication.    |
+| `code_ingest_refusals`                                         | RMT(`version`), `(org, namespace, path)`                                                      | Files a backfill read and ingest refused, with the blob ([reconciliation](#reconciliation)).          |
 
 `code_symbols` is sorted by tier and qualified name, so the definitions of one file are
 spread over the namespace. A read of the definitions of some paths (`keyed_by_index` in

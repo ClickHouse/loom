@@ -15,6 +15,7 @@ import {
   knowledgeSourcesFixture,
   liveSourceRow,
   MIN_TARGET_PX,
+  memoryDetail,
   NAMESPACE,
   pickOption,
   queuePage,
@@ -165,7 +166,7 @@ test("the Decisions tab's edit, accept and decline dialogs", async ({ page }) =>
 
   await item.getByRole("button", { name: "Edit and confirm…" }).click();
   const edit = page.getByRole("dialog", { name: "Edit and confirm" });
-  await expect(edit.getByLabel("Owner")).toHaveValue("Ben");
+  await expect(edit.getByRole("textbox", { name: "Owner", exact: true })).toHaveValue("Ben");
   await expect(edit.getByRole("button", { name: "Clear Owner" })).toBeVisible();
   expect(await violations(page)).toEqual([]);
   await page.keyboard.press("Escape");
@@ -180,6 +181,91 @@ test("the Decisions tab's edit, accept and decline dialogs", async ({ page }) =>
   await expect(page.getByRole("dialog", { name: "Decline the proposed revision" })).toBeVisible();
   expect(await violations(page)).toEqual([]);
 });
+
+// Publish to <namespace>… on a row whose label view offers it: the preview the server filled,
+// and the Disclosures list of Labelled outputs.
+for (const width of [1400, 375]) {
+  test(`the Publish dialog at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page, { memoryRows: 8 });
+    await page.route("**/v1/memory.get", (route) =>
+      route.fulfill({
+        json: memoryDetail(route.request().postDataJSON().memory_key, {
+          ...route.request().postDataJSON(),
+          memory_id: "0190f3b4-5d1c-7e2a-9b3c-4d5e6f708192",
+          label: {
+            namespaces: [],
+            person_only: true,
+            lapsed: [],
+            can_disclose: true,
+            disclosure_target: NAMESPACE,
+            can_share: true,
+          },
+        }),
+      }),
+    );
+    await page.route("**/v1/memory.update_by_id", (route) =>
+      route.fulfill({
+        json: {
+          updated: false,
+          dry_run: true,
+          disclosure_preview: {
+            items: ["knowledge:acl-0123456789abcdef01234567/https://docs.example.com/plan#a"],
+            item_count: 1,
+            target_readers: 12,
+            newly_reading: 4,
+            readers_over: null,
+            preview_sha256: "e".repeat(64),
+          },
+        },
+      }),
+    );
+    await page.goto("/memories");
+    await page.locator("[data-memory-open]").first().click();
+    const drawer = page.getByRole("dialog");
+    await drawer.getByRole("button", { name: "More actions" }).click();
+    await page.getByRole("menuitem", { name: `Publish to ${NAMESPACE}…` }).click();
+    const dialog = page.getByRole("dialog", { name: `Publish to ${NAMESPACE}` });
+    await expect(
+      dialog.getByText(`12 people read ${NAMESPACE}; 4 of them will read it for the first time.`),
+    ).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+
+  test(`the Disclosures list at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    await page.route("**/v1/governance.labelled_list", (route) => {
+      const view = route.request().postDataJSON().view;
+      route.fulfill({
+        json:
+          view === "namespaces"
+            ? { view, namespaces: [{ namespace: NAMESPACE, role: "target_admin", pending: null }] }
+            : {
+                view,
+                disclosures: [
+                  {
+                    memory_id: "0190f3b4-5d1c-7e2a-9b3c-4d5e6f708192",
+                    from_memory_id: "0190f3b4-5d1c-7e2a-9b3c-4d5e6f708193",
+                    op: "memory.update_by_id",
+                    person: "ana@example.com",
+                    disclosed_at: "2026-03-01T10:00:00Z",
+                    item_count: 2,
+                    items: null,
+                    sources: [{ source: "Team drive", count: 2 }],
+                  },
+                ],
+              },
+      });
+    });
+    await page.goto("/admin/review_queue?tab=labelled");
+    await page.getByRole("button", { name: "Disclosures", exact: true }).click();
+    await expect(page.getByText("2 items from Team drive")).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  });
+}
 
 // A pair of duplicate memories with its texts open: the key is the row's disclosure, and the
 // row keeps Keep both and its menu in the window. At 375 px the screen is a touch screen, so

@@ -732,6 +732,8 @@ _RESTRICTED = "_restricted"
 # The entry that names each field a row withholds by its mark, with its length
 # (`project_args`).
 WITHHELD_KEY = "_withheld"
+# The entry that holds the digest of a call's arguments (`project_args`).
+DIGEST_KEY = "_sha256"
 
 
 def namespace_is_restricted(org: str, namespace: str) -> bool:
@@ -1002,7 +1004,7 @@ def project_args(raw: Any, model: type[BaseModel] | None) -> dict[str, str]:
         # The identity keys are columns of the row, never part of the map.
         stripped = {k: v for k, v in sent.items() if k not in IDENTITY_KEYS}
         if stripped:
-            out["_sha256"] = _digest(_canonical(stripped))
+            out[DIGEST_KEY] = _digest(_canonical(stripped))
         if lengths := _numeric_map({str(k): n for k, n in withheld.items()}):
             out[WITHHELD_KEY] = lengths
         for key in sorted(stripped):
@@ -1255,8 +1257,8 @@ def request_work_columns(work: Any) -> dict[str, str]:
     time leaves out;
     `out_injected_facts` / `out_injected_chunks` from identifier injection; `schema_skipped`
     — the tables a pending migration creates that a leg tried to read and continued without;
-    `out_vector_fallback`, why a vector leg read a scan in place of a graph (`cold`),
-    comma-joined;
+    `out_vector_fallback`, why a vector leg read a namespace's fallback in place of its
+    graph (`cold`, or the read plan's skip reason), comma-joined;
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
@@ -1737,7 +1739,7 @@ _PRIVATE = "the caller's private notes, which a row the team reads never counts"
 # The lists of a memory search's and of a knowledge search's answer beside their hits,
 # which a sectioned search's memory and knowledge sections hold too.
 _MEMORY_SEARCH_NOTES = {
-    "namespaces_searched": "the namespaces the search read",
+    "namespaces_searched": "the namespaces in the search's scope",
     "namespaces_skipped": "the namespaces the search left unread",
     "degraded": _DEGRADED,
     "identity": _IDENTITY,
@@ -1779,6 +1781,10 @@ UNSERVED_LISTS: dict[str, dict[str, str]] = {
         },
         "own.refs": "the identity column and scope the view's definition names",
         "others.refs": "the identity column and scope the view's definition names",
+    },
+    "memory.chain": {
+        "edges": "the links between the shown nodes, each naming two of them",
+        "suggested": "the pending suggestions about the shown nodes, apart from the path",
     },
     "facts.traverse": {
         "hubs": "the entities the walk reported but did not expand",
@@ -2164,6 +2170,7 @@ def marked_request_args(args: dict[str, str]) -> dict[str, str]:
 __all__ = [
     "COUNTED_KEYS",
     "COVERAGE_OPS",
+    "DIGEST_KEY",
     "IDENTIFIER_KEYS",
     "IDENTITY_KEYS",
     "NAME_LIST_KEYS",

@@ -136,12 +136,12 @@ import {
 } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { docsText } from "../lib/docsText";
-import { isOwnPlace } from "../lib/namespace";
+import { isOwnPlace, kindOf } from "../lib/namespace";
 import { detectEncodedValue } from "../lib/encoded";
-import { roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { roleOnNamespace } from "../lib/namespaceRole";
+import { isOpAbsent } from "../lib/opAbsent";
 import { PRIVATE_TAG } from "../lib/privateNotes";
-import { canCall } from "../lib/canCall";
-import { ACCESS_LOADING, callReason, codeMember } from "../lib/callReason";
+import { ACCESS_LOADING, callReason, canCallPage, codeMember } from "../lib/callReason";
 import {
   clearedMarks,
   NO_PERSON_HERE,
@@ -154,6 +154,7 @@ import {
 import { hasWriterClaim } from "../lib/namespaceUpdate";
 import { prCitationUrl } from "../lib/prCitation";
 import { callerActor, useTrunkRepository } from "../lib/trunkRepository";
+import { useRoleRead } from "../lib/useGrantRows";
 import { historyChange, previousVersion } from "../lib/historyChange";
 import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
 import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";
@@ -262,6 +263,9 @@ const AskToRemoveDialog = lazy(() =>
   import("../flows/AskToRemoveDialog").then((m) => ({ default: m.AskToRemoveDialog })),
 );
 const MoveToTeamDialog = lazy(() => import("../flows/MoveToTeamDialog").then((m) => ({ default: m.MoveToTeamDialog })));
+
+// Publish to <namespace>… loads on its first open, with the labels client its calls use.
+const PublishDialog = lazy(() => import("./PublishDialog").then((m) => ({ default: m.PublishDialog })));
 
 // The served revisions of the memory are read when their section opens: the chunk loads then.
 const ServedRevisions = lazy(() => import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
@@ -517,6 +521,8 @@ export function MemoryInspector({
   // A removal request of a meeting or chat decision, asked in a dialog over the drawer.
   const [askingRemoval, setAskingRemoval] = useState(false);
   const [moving, setMoving] = useState(false);
+  // Publish to <namespace>…: the row's id and its own target, fixed when the dialog opened.
+  const [publishing, setPublishing] = useState<{ memoryId: string; target: string; keeps: string[] } | null>(null);
   // The source conversation, replayed in a dialog over the drawer.
   const [sourceThread, setSourceThread] = useState<ReplayThread | null>(null);
   const moreFocus = useMenuFocusReturn();
@@ -891,9 +897,6 @@ export function MemoryInspector({
   const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
   // Tags print as the list's chips print them; a chip still filters by the stored tag.
   const userSaid = !!detail?.tags?.includes(USER_TAG);
-  const roleRead = useNamespaceRoleRead(identity.namespace);
-  const { role } = roleRead;
-  const conflictsReadable = canCall("conflicts.list", role, whoami);
   // A repository's trunk, by its `owner/name` ("" elsewhere): the drawer offers its review
   // alone there (decide, edit or delete), and every reason names its maintainer, the one
   // role a repository grants that its writes need. Until code.repos answers the drawer
@@ -903,6 +906,12 @@ export function MemoryInspector({
   const trunk = useTrunkRepository(identity.org, identity.namespace, myNamespaces, true);
   const repository = trunk.repository;
   const reading = loading || trunk.loading;
+  // On a code namespace, a trunk or a branch's, the role is the repository's own, as the
+  // trunk's page reads it: an org or platform admin's own reach covers no repository.
+  const isCode = kindOf(identity.namespace, myNamespaces) === "code";
+  const roleRead = useRoleRead(identity.org, identity.namespace, isCode);
+  const { role } = roleRead;
+  const conflictsReadable = canCallPage("conflicts.list", role);
   const showActions = !reading && detail?.found;
   useLayoutEffect(() => {
     // A refresh can remove the menu without firing its close handler.
@@ -1893,6 +1902,22 @@ export function MemoryInspector({
             icon: "folder-open",
             reason: copyReason,
             onSelect: handOff(() => setCopyOpen(true)),
+          },
+        // Offered from the row's own label view, never from whoami: the server names the
+        // target the row is published to, and the dialog offers no other.
+        !repository &&
+          detail.label?.can_disclose === true &&
+          !!detail.label.disclosure_target &&
+          !!detail.memory_id && {
+            label: `Publish to ${detail.label.disclosure_target}…`,
+            icon: "share",
+            onSelect: handOff(() =>
+              setPublishing({
+                memoryId: detail.memory_id ?? "",
+                target: detail.label?.disclosure_target ?? "",
+                keeps: detail.label?.namespaces ?? [],
+              }),
+            ),
           },
         // Reviewed in the other namespace, where a live copy is not: the target list holds
         // only the namespaces the person writes.
@@ -3169,6 +3194,19 @@ export function MemoryInspector({
               />
             </Suspense>
           )}
+          {publishing && (
+            <Suspense fallback={null}>
+              <PublishDialog
+                org={identity.org}
+                memoryId={publishing.memoryId}
+                memoryKey={memoryKey}
+                target={publishing.target}
+                keeps={publishing.keeps}
+                onClose={() => setPublishing(null)}
+                onDone={() => void reread()}
+              />
+            </Suspense>
+          )}
           {askingRemoval && detail?.memory_id && (
             <Suspense fallback={null}>
               <AskToRemoveDialog
@@ -4264,7 +4302,7 @@ const APPLY_EVERYWHERE_REASONS: Partial<Record<string, string>> = {
 /** What a refused apply everywhere says, or null for an error the toast words itself. */
 function applyEverywhereRefusal(e: unknown): string | null {
   if (!(e instanceof ApiError)) return null;
-  if (e.status === 404) return "Apply everywhere is not on this server yet; try again after the upgrade.";
+  if (isOpAbsent(e)) return "Apply everywhere is not on this server yet; try again after the upgrade.";
   if (e.status !== 409) return null;
   if (e.code === "PRECONDITION_FAILED") return "This memory changed since it was read; reload it.";
   if (e.code === "PINNED_CONFLICT")

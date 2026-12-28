@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from annotated_types import Le
 
+from server.auth import context as auth_context
 from server.auth import machines
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
@@ -23,6 +24,7 @@ from server.core.errors import (
     PER_ITEM_OVER_KEPT_LIMIT_NEXT,
     PER_ITEM_OVER_KEPT_LIMIT_TEXT,
     DerivationPendingError,
+    DerivationRequiredError,
     DerivedFromMirrorError,
     OverloadedError,
     PerItemLabelOverLimitError,
@@ -83,6 +85,9 @@ class World:
         self.checks: list[bool] = []
         self.identities: list[dict[str, Any] | None] = []
         self.retired_reads: list[int] = []
+        # The newest lost-read marker of the writer identity asked about; None for none.
+        self.lost_at: datetime | None = None
+        self.lost_asked: list[str] = []
 
 
 def _record(key: str, *items: ItemEntry, entries: Sequence[str] = (), **more: Any) -> RunReads:
@@ -139,6 +144,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
             raise run_reads.RunReadsUnavailable("down")
         return w.unrecorded_until
 
+    async def identity_lost_at(org: str, key: str) -> datetime | None:
+        w.lost_asked.append(key)
+        return w.lost_at
+
     async def people_reading(org: str, namespace: str) -> frozenset[str] | None:
         return w.people
 
@@ -182,6 +191,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(run_reads, "items_recorded", lambda: w.recorded)
     monkeypatch.setattr(run_reads, "unrecorded_until", unrecorded_until)
     monkeypatch.setattr(run_reads, "window_start", lambda: SINCE)
+    monkeypatch.setattr(run_reads, "identity_lost_at", identity_lost_at)
     monkeypatch.setattr(readers, "people_reading", people_reading)
     monkeypatch.setattr(item_check, "check_for_readers", check_for_readers)
     monkeypatch.setattr(labels.label_item_sets, "retired", retired)
@@ -575,8 +585,8 @@ async def test_reads_the_writer_identity_lost_hold_its_writes_for_the_window(
 ) -> None:
     """Fails when the writer identity key's lost item reads tell the writer to write from a
     new run, which they hold too, or to resend in 5 seconds: they hold every write of that
-    writer until they leave the window, whose length bounds the retry hint, since a
-    marker's time is not read."""
+    writer until they leave the window, whose length bounds the retry hint when no
+    marker's time is read."""
     key = "wid:ses:sid-1"
     world.records[key] = _record(key, _entry(1, key), items_lost=frozenset({key}))
     with pytest.raises(DerivationPendingError) as e:
@@ -588,6 +598,23 @@ async def test_reads_the_writer_identity_lost_hold_its_writes_for_the_window(
         f"Retry after {window} seconds"
     )
     assert detail["message"] == labels.IDENTITY_ITEMS_LOST_TEXT and world.stored_sets == []
+    assert world.lost_asked == [key]
+
+
+async def test_the_writer_identitys_hold_lasts_until_its_newest_marker_leaves_the_window(
+    world: World,
+) -> None:
+    """Fails when a writer whose newest lost-read marker leaves the window in 90 seconds
+    is told to wait the whole window: an agent that follows the hint would stop writing
+    for hours after the hold ended."""
+    key = "wid:ses:sid-1"
+    world.records[key] = _record(key, _entry(1, key), items_lost=frozenset({key}))
+    world.lost_at = SINCE + timedelta(seconds=90)
+    with pytest.raises(DerivationPendingError) as e:
+        await _write()
+    detail = _classified(e.value)
+    assert (detail["retryable"], detail["retry_after_s"]) == (True, 90)
+    assert detail["next_step"].startswith("Retry after 90 seconds")
 
 
 async def test_item_reads_are_read_with_their_markers(
@@ -630,6 +657,82 @@ async def test_a_mirror_read_no_longer_refuses_a_write_that_stores_content(
     assert got.entries == ("r1#0",) and got.items == (_item(1),)
     with pytest.raises(DerivedFromMirrorError):
         await _write(BOT, op="memory.copy_to")
+
+
+async def test_a_restore_labels_a_row_it_writes_as_content_as_a_write_of_its_text(
+    world: World,
+) -> None:
+    """Fails when the rows a restore writes as its caller's content, which Loom could not
+    verify, take the caller's per-item reads alone: the namespaces the caller's run read
+    label them as they label `memory.set` of the same text, beside each row's own entries,
+    and its item reads settle them."""
+    key = "tok:jti-b::"
+    world.records[key] = _record(key, _entry(1, "wid:bot:sa:helper", ""), entries=("r1", MIRROR))
+    written = await _write(BOT)
+    ctx = _ctx(BOT, op="namespace.restore")
+    with labels.one_call():
+        read, found = await labels.restore_reads(ctx)
+        got = await labels.restored_label(ctx, (("ops#5",), ()), read, found)
+    assert read.entries == written.entries == ("r1#0",)
+    assert got.entries == ("ops#5", "r1#0") and got.items == written.items == (_item(1),)
+
+
+async def test_a_restore_by_a_bot_that_read_nothing_is_not_refused(world: World) -> None:
+    """A bot's `memory.set` that declares nothing after reading nothing is refused; the
+    rows a restore writes as that bot's content carry what the payload names, as an
+    ingest write's implicit `labels: []` does."""
+    with pytest.raises(DerivationRequiredError):
+        await _write(BOT)
+    read, _ = await labels.restore_reads(_ctx(BOT, op="namespace.restore"))
+    assert (read.entries, read.declaration) == ((), "implicit")
+
+
+async def test_a_person_entry_is_its_writers_by_person_or_writer_identity_in_any_case(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a restore keeps a row whose person entry, plain or kept, names someone
+    other than its writer, which would file the row in that person's scope, or refuses the
+    writer's own: a kept entry lower-cases the writer identity. A line keeps that identity
+    as spelled, so its writes and its reads hold it at that spelling alone, and agree."""
+    other = "p2@example.com"
+    mine = (f"user:{P1}", f"user:{P1.upper()}/helper", label_scope.kept_entry(P1))
+    theirs = (f"user:{other}", f"user:{other}/helper", label_scope.kept_entry(other))
+    assert all(labels.held_by_writer(_ctx(PERSON), e) for e in mine)
+    assert not any(labels.held_by_writer(_ctx(PERSON), e) for e in theirs)
+    bot = _auth("sa:Helper", "jti-h", is_service_account=True, bot_flags=BotFlags())
+    assert label_scope.kept_entry("bot:sa:Helper") == "user:bot:sa:helper#kept"
+    assert labels.held_by_writer(_ctx(bot), label_scope.kept_entry("bot:sa:Helper"))
+    assert not labels.held_by_writer(_ctx(bot), label_scope.kept_entry("bot:sa:other"))
+    monkeypatch.setattr(auth_context, "current_auth", lambda: bot)
+    ctx = _ctx(bot, "task.complete")
+    for holder, held in (("bot:sa:Helper", True), ("bot:sa:helper", False)):
+        assert labels.holds_line(holder) is held, holder
+        # A write that read no item over the line describes it as its own or another's.
+        left = (await labels.line_label(ctx, stored=labels.Line(5, holder))).left
+        assert left is not None and (left.message != labels.LINE_HELD_MESSAGE) is held, holder
+
+
+async def test_a_calls_rows_kept_for_one_person_read_the_directory_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when each row of one call that is kept for the same person reads the directory
+    for that person's login handle again, as a restore's rows written as its caller's
+    content would, one read after another before the first write."""
+    asked: list[str] = []
+
+    async def account_handle(org: str, person: str) -> str:
+        asked.append(person)
+        return "Ana"
+
+    monkeypatch.setattr(labels.aliases, "account_handle", account_handle)
+    label = LabelSet((label_scope.kept_entry("ana"),), (), "person", "person")
+    ctx = _ctx(PERSON)
+    with labels.one_call():
+        assert [await labels.person_user(ctx, label, "-") for _ in range(3)] == ["Ana"] * 3
+    assert asked == ["ana"]
+    # Outside a call, each read stands alone.
+    await labels.person_user(ctx, label, "-")
+    assert asked == ["ana", "ana"]
 
 
 async def test_a_mirror_read_waits_for_the_rollout_while_items_are_not_recorded(
@@ -701,7 +804,13 @@ def revising(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(labels.namespace_labels, "shadow_sets", shadow_sets)
     monkeypatch.setattr(labels.namespace_labels, "item_sets", item_sets)
-    return {"namespace": "team~derived", "label_set_id": 7, "input_namespaces": []}
+    return {
+        "namespace": "team~derived",
+        "label_set_id": 7,
+        "input_namespaces": [],
+        "memory_id": "m-shared",
+        "memory_key": "k",
+    }
 
 
 async def test_a_revision_keeps_the_items_of_what_it_revises(
@@ -935,7 +1044,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, served: Any) -> None:
 
     async def split_key(identity: Any, rows: Any, **kw: Any) -> Pair[Any]:
         row = served(identity.user_id) if callable(served) else served
-        return Pair(served=row, hidden=(), live=(row,) if row is not None else ())
+        return Pair(served=row, hidden=(), live=(row,) if row is not None else (), shared=row)
 
     monkeypatch.setattr(labels, "split_key", split_key)
 
@@ -997,7 +1106,8 @@ async def test_a_write_its_own_reads_keep_reads_the_key_under_its_persons_user(
 ) -> None:
     """A person's write its own reads keep is that person's from the start: it reads the
     key under the person's user, so a version held under `-` is not the one it revises and
-    stays live for that version's readers beside the new kept row."""
+    stays live for that version's readers beside the new kept row, which the answer names
+    (`shared_unchanged`), read under the user the request asked for."""
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import write
 
@@ -1013,9 +1123,227 @@ async def test_a_write_its_own_reads_keep_reads_the_key_under_its_persons_user(
     body._label = await write._write_label(body, "memory.set")
     assert body.user_id == P1
     reads = await write._set_fetch_existing(body, None)
-    assert key_reads == [P1] and reads.pair.served is None
+    assert key_reads == [P1, "-"] and reads.pair.served is None
     assert reads.label is not None and reads.label.items == (_item(1),)
     assert reads.label.resolved is not None and reads.label.resolved.kept_in == ("team", P1)
+    assert reads.label.resolved.shared_unchanged == ("m-shared", "k")
+
+
+async def test_every_write_filed_under_its_person_notes_the_user_the_request_named(
+    world: World,
+    person_read: Any,
+    revising: dict[str, Any],
+    key_reads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bulk or import entry written alone is filed under its person by
+    `labels.file_under_person` itself, outside memory.set's own label step: the user the
+    request named is noted there, once, so its kept row also names the shared version
+    under that user (`shared_unchanged`)."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+
+    _serve(monkeypatch, lambda user: revising if user == "-" else None)
+    person_read(1)
+    world.admitted = frozenset()
+    ctx = _ctx(PERSON, "memory.import")
+    monkeypatch.setattr(labels.WriteContext, "current", classmethod(lambda cls, *a, **kw: ctx))
+    body = MemorySetInput(org=ORG, namespace="team", agent="a", memory_key="k", value="v")
+    label = await labels.label_for_write(ctx, labels.Declared())
+    body._label = await labels.file_under_person(ctx, label, body)
+    assert (body.user_id, body._asked_user) == (P1, "-")
+    await labels.file_under_person(ctx, label, body)
+    assert body._asked_user == "-"
+    reads = await write._set_fetch_existing(body, None)
+    assert key_reads == [P1, "-"]
+    assert reads.label is not None and reads.label.resolved is not None
+    assert reads.label.resolved.shared_unchanged == ("m-shared", "k")
+
+
+async def test_a_kept_write_filed_under_its_person_carries_the_items_of_what_it_replaces(
+    world: World,
+    person_read: Any,
+    revising: dict[str, Any],
+    key_reads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write settled kept by the items of the version under `-` is filed under its
+    person's user, where it is served the person's earlier kept version, whose row key it
+    lands on: its label is settled again over that version, so the row keeps that
+    version's items beside the ones under `-`, as a write naming the person's user does,
+    and stays kept under the person's handle."""
+    from server.memory.api.models_crud import MemorySetInput
+    from server.memory.app import write
+
+    sets = (ShadowSet(7, (), 70, 1), ShadowSet(8, (label_scope.kept_entry(P1),), 80, 1))
+
+    async def shadow_sets(org: str, shadows: Any) -> dict[str, ShadowSets]:
+        return {"team~derived": ShadowSets(sets)}
+
+    async def item_sets(org: str, ids: Any) -> dict[int, tuple[ItemRef, ...]]:
+        return {70: (_item(9),), 80: (_item(5),)}
+
+    earlier = {
+        **revising,
+        "label_set_id": 8,
+        "input_namespaces": [label_scope.kept_entry(P1)],
+        "memory_id": "m-kept",
+    }
+    monkeypatch.setattr(labels.namespace_labels, "shadow_sets", shadow_sets)
+    monkeypatch.setattr(labels.namespace_labels, "item_sets", item_sets)
+    _serve(monkeypatch, lambda user: revising if user == "-" else earlier)
+    monkeypatch.setattr(
+        labels.WriteContext,
+        "current",
+        classmethod(lambda cls, org, target, op, **kw: _ctx(PERSON, op, **kw)),
+    )
+    person_read()
+    world.admitted = frozenset()
+    body = MemorySetInput(org=ORG, namespace="team", agent="a", memory_key="k", value="v")
+    body._label = await write._write_label(body, "memory.set")
+    reads = await write._set_fetch_existing(body, None)
+    assert key_reads == ["-", P1] and (body.user_id, body._asked_user) == (P1, "-")
+    assert reads.pair.served is earlier and reads.label is not None
+    assert reads.label.items == (_item(5), _item(9))
+    assert reads.label.entries == (label_scope.kept_entry(P1),)
+    assert reads.label.resolved is not None and reads.label.resolved.kept_in == ("team", P1)
+    assert reads.label.resolved.shared_unchanged == ("m-shared", "k")
+
+
+@pytest.mark.parametrize("sent", ["shared", "absent"])
+async def test_a_kept_write_filed_under_its_person_checks_the_hash_it_was_served(
+    world: World,
+    person_read: Any,
+    revising: dict[str, Any],
+    key_reads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    sent: str,
+) -> None:
+    """A compare-and-set over the version stored under `-`, settled kept by that version's
+    items, is filed under its person's user: it first runs again holding that user's key
+    lock too (`_FiledUnderPerson`), then reads the key there, where it is served none. Its
+    hash is still matched against the version it was served under `-`, so naming that
+    version passes and `absent` is refused 409."""
+    from server.memory.app import write
+
+    shared = SimpleNamespace(**revising, value="the team's plan", sensitivity="normal")
+    _serve(monkeypatch, lambda user: shared if user == "-" else None)
+    monkeypatch.setattr(
+        labels.WriteContext,
+        "current",
+        classmethod(lambda cls, org, target, op, **kw: _ctx(PERSON, op, **kw)),
+    )
+    person_read()
+    world.admitted = frozenset()
+    body = _compare_and_set(write.served_sha256(shared) if sent == "shared" else "absent")
+    body._label = await write._write_label(body, "memory.set")
+    assert body.user_id == "-"
+    with pytest.raises(write._FiledUnderPerson) as moved:
+        await write._set_fetch_existing(body, None)
+    assert (moved.value.user_id, body.user_id, key_reads) == (P1, "-", ["-"])
+    body._locked_person = P1
+    reads = await write._set_fetch_existing(body, None)
+    assert key_reads == ["-", "-", P1] and body.user_id == P1 and reads.pair.served is None
+    assert reads.label is not None and reads.label.items == (_item(9),)
+    await _checked_against(body, reads, shared, sent)
+
+
+@pytest.mark.parametrize("sent", ["shared", "absent"])
+async def test_a_write_its_own_reads_file_under_its_person_checks_the_hash_it_read(
+    world: World,
+    person_read: Any,
+    revising: dict[str, Any],
+    key_reads: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    sent: str,
+) -> None:
+    """A compare-and-set its own reads keep is filed under its person's user before the
+    key is read (`labels.file_under_person`), and the key there serves it none: its hash
+    is matched against the version under `-`, the user its request named, so naming that
+    version passes and `absent` is refused 409. Naming it revises it, so the row keeps its
+    item beside the person's own, as a compare-and-set the settle filed there does."""
+    from server.memory.app import write
+
+    shared = SimpleNamespace(**revising, value="the team's plan", sensitivity="normal")
+    _serve(monkeypatch, lambda user: shared if user == "-" else None)
+    monkeypatch.setattr(
+        labels.WriteContext,
+        "current",
+        classmethod(lambda cls, org, target, op, **kw: _ctx(PERSON, op, **kw)),
+    )
+    person_read(1)
+    world.admitted = frozenset()
+    body = _compare_and_set(write.served_sha256(shared) if sent == "shared" else "absent")
+    body._label = await write._write_label(body, "memory.set")
+    assert (body.user_id, body._asked_user) == (P1, "-")
+    reads = await write._set_fetch_existing(body, None)
+    assert key_reads == [P1, "-"] and reads.pair.served is None
+    assert reads.label is not None and reads.label.resolved is not None
+    items = (_item(1), _item(9)) if sent == "shared" else (_item(1),)
+    assert reads.label.items == items and reads.label.resolved.kept_in == ("team", P1)
+    await _checked_against(body, reads, shared, sent)
+
+
+async def test_an_absent_compare_filed_under_its_person_holds_the_named_key_empty(
+    world: World, person_read: Any, key_reads: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`absent`, filed under its person's user by its own reads and served no version
+    under `-`, the user its request named, passes there; under Postgres its commit holds
+    that key's target to having no live head, beside the person's own key, so a version
+    created under `-` since sends the write back."""
+    from server.memory.app import set_commit, write
+
+    _serve(monkeypatch, None)
+    monkeypatch.setattr(
+        labels.WriteContext,
+        "current",
+        classmethod(lambda cls, org, target, op, **kw: _ctx(PERSON, op, **kw)),
+    )
+    person_read(1)
+    world.admitted = frozenset()
+    body = _compare_and_set("absent")
+    body._label = await write._write_label(body, "memory.set")
+    reads = await write._set_fetch_existing(body, None)
+    assert reads.asked is not None and reads.asked.served is None
+    await write._set_check_if_match(SimpleNamespace(input=body, existing=None, asked=reads.asked))  # type: ignore[arg-type]
+    row = {"org": ORG, "namespace": "team~derived", "agent": "a", "memory_key": "k"}
+    w = SimpleNamespace(
+        input=body,
+        asked=reads.asked,
+        existing=None,
+        head=None,
+        stored_apart=True,
+        memory_row={**row, "user_id": P1, "session_id": body.session_id},
+    )
+    named = (ORG, "team", "a", "-", body.session_id, "k")
+    own = (ORG, "team", "a", P1, body.session_id, "k")
+    assert set_commit._other_name_guard(w) == {named: None, own: None}  # type: ignore[arg-type]
+
+
+def _compare_and_set(sha: str) -> Any:
+    from server.memory.api.models_crud import MemorySetInput
+
+    return MemorySetInput(
+        org=ORG, namespace="team", agent="a", memory_key="k", value="v", if_match_sha256=sha
+    )
+
+
+async def _checked_against(body: Any, reads: Any, shared: Any, sent: str) -> None:
+    """The precondition of a kept write filed under its person holds to `shared`, the
+    version its request read under the user it named: its hash passes, `absent` is 409."""
+    from fastapi import HTTPException
+
+    from server.memory.app import write
+
+    assert reads.asked is not None and reads.asked.served is shared
+    assert reads.label.resolved.shared_unchanged == ("m-shared", "k")
+    w = SimpleNamespace(input=body, existing=reads.pair.served, asked=reads.asked)
+    if sent == "shared":
+        await write._set_check_if_match(w)  # type: ignore[arg-type]
+        return
+    with pytest.raises(HTTPException) as raised:
+        await write._set_check_if_match(w)  # type: ignore[arg-type]
+    assert raised.value.status_code == 409
 
 
 async def test_a_kept_write_answers_the_handle_it_is_stored_under(
@@ -1114,6 +1442,124 @@ async def test_a_kept_document_revision_answers_the_user_it_is_stored_under(
     out = await writes.handle_knowledge_upsert_op(body)
     assert out.withheld is not None and out.withheld.kept_in == KeptIn(namespace="team", user_id=P1)
     assert stamps == [{"agent": "a", "user_id": P1, "session_id": "-", "actor": P1}]
+
+
+def _doc(namespace: str, version: int, **label: Any) -> SimpleNamespace:
+    return SimpleNamespace(
+        namespace=namespace,
+        source_uri="a.md",
+        version=version,
+        tags=[],
+        tombstoned_at=None,
+        label_set_id=label.get("label_set_id", 0),
+        input_namespaces=list(label.get("entries", ())),
+    )
+
+
+@pytest.mark.parametrize("later", ["its person", "another reader"])
+async def test_a_kept_document_revision_stays_beside_the_shared_one(
+    world: World, person_read: Any, monkeypatch: pytest.MonkeyPatch, later: str
+) -> None:
+    """A person's kept knowledge.upsert revision of a document the target holds for every
+    reader is stored under the shadow beside it and removes nothing. A later upsert that
+    read no item, stored under the target, revises the shared document there and leaves
+    the kept one, whether its writer is served the kept one (its person) or not (another
+    reader). A kept revision that would land on a labelled shared document under the
+    shadow, one row at its address, is refused and names another source_uri."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
+    from server.knowledge.app import writes
+    from server.memory.domain.labels import Pair
+
+    def authorship(_: Any) -> dict[str, str]:
+        return {"agent": "a", "user_id": "-", "session_id": "-", "actor": P1}
+
+    monkeypatch.setattr(writes, "authorship", authorship)
+    body = KnowledgeUpsertInput(org=ORG, namespace="team", source_uri="a.md", content="text")
+    person_read(1)
+    world.admitted = frozenset()
+    ctx = _ctx(PERSON, "knowledge.upsert")
+    label = await labels.label_for_write(ctx, labels.Declared())
+    assert labels.is_kept(label)
+    shared = _doc("team", 1)
+    first = Pair(served=shared, hidden=(), live=(shared,), shared=shared)
+    kept = await writes._labelled(ctx, body, label, first)
+    assert (kept.stored_in, kept.elsewhere) == ("team~derived", ())
+    assert kept.stamp is not None and kept.stamp["user_id"] == P1
+
+    held = _doc("team~derived", 2, label_set_id=label.label_set_id, entries=label.entries)
+    both = (shared, held)
+    if later == "its person":
+        pair = Pair(served=held, hidden=(), live=both, kept=held, shared=shared, kept_side=(held,))
+    else:
+        pair = Pair(served=shared, hidden=(held,), live=both, shared=shared, kept_side=(held,))
+    world.records.clear()
+    plain_ctx = _ctx(PERSON, "knowledge.upsert")
+    plain = await labels.label_for_write(plain_ctx, labels.Declared())
+    assert not labels.is_kept(plain)
+    revised = await writes._labelled(plain_ctx, body, plain, pair)
+    assert (revised.stored_in, revised.elsewhere) == ("team", ())
+
+    labelled = _doc("team~derived", 1, label_set_id=7, entries=("team",))
+    over = Pair(served=labelled, hidden=(), live=(labelled,), shared=labelled)
+    with pytest.raises(ValidationError) as raised:
+        await writes._labelled(ctx, body, label, over)
+    assert raised.value.extra == {"reason": "kept_beside_shared"}
+    assert str(raised.value) == labels.KEPT_DOCUMENT_BESIDE_SHARED_TEXT
+
+
+@pytest.mark.parametrize("serves_kept", [True, False], ids=["served kept", "served shared"])
+async def test_a_document_delete_removes_the_served_side_alone(
+    monkeypatch: pytest.MonkeyPatch, serves_kept: bool
+) -> None:
+    """knowledge.delete served a person's kept document deletes that one alone: the
+    shared document under the other name stays for every other reader. Served the shared
+    one, it deletes that and leaves the kept document, which no delete removes in passing,
+    served or hidden."""
+    from contextlib import asynccontextmanager
+
+    from server.knowledge.api.models_knowledge import KnowledgeDeleteInput
+    from server.knowledge.app import writes
+    from server.memory.domain.labels import Pair
+
+    shared = _doc("team", 1)
+    held = _doc("team~derived", 2, label_set_id=5, entries=(label_scope.kept_entry(P1),))
+    both = (shared, held)
+    if serves_kept:
+        pair = Pair(served=held, hidden=(), live=both, kept=held, shared=shared, kept_side=(held,))
+    else:
+        pair = Pair(served=shared, hidden=(held,), live=both, shared=shared, kept_side=(held,))
+    deleted: list[str] = []
+    removed: list[Any] = []
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    @asynccontextmanager
+    async def holding(*_: Any) -> Any:
+        yield
+
+    async def document_pair(*_: Any) -> Pair[Any]:
+        return pair
+
+    async def delete(input: Any, route: str, namespace: str) -> Any:
+        deleted.append(namespace)
+        return SimpleNamespace(outcome="deleted")
+
+    async def gone(org: str, docs: Sequence[Any], *_: Any) -> None:
+        removed.extend(docs)
+
+    monkeypatch.setattr(writes, "require_live_card_writer", lambda *_: None)
+    monkeypatch.setattr(writes.label_scope, "scope", nothing)
+    monkeypatch.setattr(writes.legal_holds, "assert_not_held", nothing)
+    monkeypatch.setattr(writes.source_claims, "holding_source", holding)
+    monkeypatch.setattr(writes.source_claims, "document_pair", document_pair)
+    monkeypatch.setattr(writes, "_delete", delete)
+    monkeypatch.setattr(writes, "_judge_removed", gone)
+    monkeypatch.setattr(writes, "_remove_unserved", gone)
+    body = KnowledgeDeleteInput(org=ORG, namespace="team", source_uri="a.md")
+    out = await writes.handle_knowledge_delete(body)
+    assert out.outcome == "deleted" and removed == []
+    assert deleted == (["team~derived"] if serves_kept else ["team"])
 
 
 @pytest.mark.parametrize(

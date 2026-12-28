@@ -233,6 +233,11 @@ NOTION_UNSHARE_MIGRATION = 384
 # kind's `board_rules` option. Either is written only once every live process runs it: an
 # older build refuses the item field on an update and keeps no proposal or board link.
 GITHUB_BOARDS_MIGRATION = 438
+# The migration whose build first writes an issue's field changes as event turns
+# (`discussion_turns.turn_kind`) and reads the `github` and `linear` kinds'
+# `issue_event_fields` option. Before every live process runs it, a turn reads no history
+# and the option is refused: an older build would write the event turns as messages.
+ISSUE_EVENTS_MIGRATION = 479
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -346,6 +351,10 @@ SOURCE_METADATA_OWNERS = {
     REPO_DOCUMENTS_ACTOR: "the code index, from a repository's Markdown file",
     LIVE_CARDS_ACTOR: "a live source's schema cards",
 }
+# The writers whose documents are a source's, a repository's Markdown files or a live
+# source's schema cards: never a pushed set or an upload, though only a source's carry a
+# `source:` tag.
+SOURCE_ACTORS: Final = tuple(SOURCE_METADATA_OWNERS)
 
 # The sync state of a source lives in loom.code_index_state under this key, and in
 # Postgres mode in loom.cursors (`server/core/pg_cursors.py`) under this consumer.
@@ -469,8 +478,9 @@ class KnowledgeSource:
     # The worker subject an administrator assigned the source to (`is_assigned`); '' on
     # every other row, and on one a build without the column rewrote.
     worker_subject: str = ""
-    # Whether the sync worker mines the source's documents for decisions (`mines`);
-    # stored only when off, so a row without the key reads on.
+    # The mining switch of a source this build serves (`mining.switch_of`); stored only
+    # when off, so a row without the key reads on. An assigned source's switch is its
+    # controls' `mining_json`, never this field.
     mine_decisions: bool = True
     # The repository id its documents are tagged `repo:<id>` with, so their names written
     # as code anchor there; '' none. Stored only when set.
@@ -1596,18 +1606,6 @@ def retention_governed(src: KnowledgeSource) -> bool:
     return served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS)
 
 
-def mines(src: KnowledgeSource) -> bool:
-    """Whether the sync worker mines `src`'s documents for decisions: a source this
-    build serves, with `mine_decisions` on, that is not rolling. A mirrored document is
-    shown only to the readers its list admits and a decision row to every reader of the
-    namespace, a source assigned to a worker subject is written by that subject's
-    uploads, and a decision would outlive a rolling source's copy: none is mined, whatever
-    the row holds."""
-    from server.knowledge.domain import rolling  # rolling imports this module
-
-    return served(src) and src.mine_decisions and rolling.rolling_of(src) is None
-
-
 def mirror_synced(src: KnowledgeSource) -> bool:
     """Whether the sync worker writes `src` into its namespace's mirror: a mirrored
     folder-store source, a person's connected page/project source, a chat source whose
@@ -2565,8 +2563,8 @@ _MIRRORED_SYNC_SHOWN = frozenset(
         FIRST_FULL_KEY,
     }
 )
-# What the extraction leg records about documents that wait. With mining off none
-# waits and the leg leaves the source out, so the stored values describe nothing.
+# What a source's sync state records about documents waiting to be mined. With mining off
+# none waits, so the stored values describe nothing.
 _WAITING_TO_BE_MINED = frozenset({"pending_extract", "extract_error"})
 
 
@@ -2605,7 +2603,9 @@ def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, A
     days = settings.knowledge_source_revoked_purge_days
     if (due := revoked_purge_at(shown.get("revoked_since"), days)) is not None:
         shown["revoked_purge_at"] = due.isoformat()
-    if not mines(src):
+    from server.knowledge.domain import mining  # mining imports this module
+
+    if not mining.served_mines(src):
         return {k: v for k, v in shown.items() if k not in _WAITING_TO_BE_MINED}
     return shown
 
@@ -2655,6 +2655,7 @@ __all__ = [
     "IDENTITY_STREAM",
     "IDS_STATUSES",
     "IGNORE_LISTS",
+    "ISSUE_EVENTS_MIGRATION",
     "ITEM_FIELDS",
     "KINDS",
     "KIND_OPTIONS_MIGRATION",
@@ -2721,6 +2722,7 @@ __all__ = [
     "SLACK_NAME_RULES_MIGRATION",
     "SLACK_PRIVATE_MIGRATION",
     "SLACK_SOURCE_MIGRATION",
+    "SOURCE_ACTORS",
     "SOURCE_KEY_FIELDS",
     "SOURCE_PAUSE_MIGRATION",
     "STATE_KEY_PREFIX",
@@ -2783,7 +2785,6 @@ __all__ = [
     "media_kind_of",
     "meeting_id_of",
     "max_items",
-    "mines",
     "mirror_synced",
     "mirror_uri",
     "mirror_uri_suffix",

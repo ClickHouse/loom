@@ -418,7 +418,7 @@ class MembershipCheck:
         group: str,
         *,
         request_id: str,
-        fresh: bool = False,
+        private_now: bool = False,
     ) -> MemberResult:
         """`ok`; `became_public` for a conversation now public; `guest_member` when a
         guest of the workspace is a member, whose answer goes to the asker alone whatever
@@ -426,13 +426,13 @@ class MembershipCheck:
         when Loom finds one outside the group or names none; `platform_failed` when the
         platform did not answer or listed no reader (`NO_READERS`), and `lookup_failed`
         when Loom did not. The members a check reads are kept as `Directory.members`
-        keeps them. `fresh`: the platform answered just now that the conversation is
+        keeps them. `private_now`: the platform answered just now that the conversation is
         private; the check is then made now whatever is kept, kept in its place, and reads
         the conversation no more."""
-        if not fresh and (kept := self._results.get((ref, group))) is not None:
+        if not private_now and (kept := self._results.get((ref, group))) is not None:
             return kept
         try:
-            result = await self._check(ref, group, request_id, fresh)
+            result = await self._check(ref, group, request_id, private_now)
         except (PlatformError, LoomFailure) as e:
             logs.warning("membership_check_failed", error=e.code, request_id=request_id)
             return _PLATFORM_FAILED if isinstance(e, PlatformError) else _LOOKUP_FAILED
@@ -440,9 +440,9 @@ class MembershipCheck:
         return result
 
     async def _check(
-        self, ref: ConversationRef, group: str, request_id: str, fresh: bool
+        self, ref: ConversationRef, group: str, request_id: str, private_now: bool
     ) -> MemberResult:
-        if not fresh and (await self._adapter.conversation(ref)).kind == "public":
+        if not private_now and (await self._adapter.conversation(ref)).kind == "public":
             return MemberResult(False, "became_public")
         people = readers(await self._directory.members(ref, fresh=True))
         if not people:

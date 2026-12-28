@@ -5,7 +5,7 @@ seo:
 
 # Ontology files
 
-A namespace's [team vocabulary](team-vocabulary.md) exports as one `loom-ontology/1` file, YAML or JSON, to keep in a repository, review in a pull request or read into another tool, and a file applies back: Loom plans it against the namespace term by term, and an apply writes exactly the plan. A file past the 2 MiB a plan reads applies back in parts ([below](#files-past-2-mib)). This page covers the format, the export, plan and apply ops, the `loom ontology export`, `apply` and `applied` commands, the dashboard's **Export vocabulary** and **Apply file**, and the GitHub Actions workflow that plans a pull request and applies a merge.
+A namespace's [team vocabulary](team-vocabulary.md) exports as one `loom-ontology/1` file, YAML or JSON, to keep in a repository, review in a pull request or read into another tool, and a file applies back: Loom plans it against the namespace term by term, and an apply writes exactly the plan. A file past the 2 MiB a plan reads applies back in parts ([below](#files-past-2-mib)). This page covers the format, the export, plan and apply ops, the `loom ontology export`, `apply` and `applied` commands, the dashboard's **Export vocabulary** and **Apply file**, the GitHub Actions workflow that plans a pull request and applies a merge, and mapping a SKOS taxonomy into a file.
 
 ## The format
 
@@ -85,7 +85,7 @@ An org term is hidden, never retired, and takes no `memory_facts`. A follow, cop
 
 YAML carries two comments above an entry, which a reader of the file sees and nothing reads back:
 
-- Above a `follow` or `copy_of` entry, the inherited term's shared fields as they were at export (`seed at export: …`, `org acme at export: …`), each value cut at 80 characters. The entry does not hold them, so a re-export after the seed or the org changes changes only this line.
+- Above a `follow` or `copy_of` entry, the inherited term's shared fields as they were at export (`seed at export: …`, `org acme at export: …`, or `seed and org acme at export: …` for a seed relation whose description, usage notes, cardinality or relation fields the org changed), each value cut at 80 characters. The entry does not hold them, so a re-export after the seed or the org changes changes only this line.
 - Above a term with code refs in repositories you cannot read, how many: `# 2 code refs in repositories you cannot read are left out`. The refs are never named.
 
 ## Export
@@ -159,24 +159,24 @@ Every document loads back as the tree it was written from under both PyYAML's lo
 
 Both take `audience`, as every read of content does, and serve only what you and that audience may both read: a code ref in a repository either of you cannot read is never named. A plan for an audience leaves the live binding check to the apply, as a viewer's plan does. A plan past its reply budget (`reply_chars`, or over MCP `mcp_reply_max_chars`) is refused with `reply_budget_too_small`, never cut, since an apply sent its `expect` writes what the plan previewed: narrow it with `only`.
 
-| Input         | Default         | Means                                                                                                                                            |
-| ------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `document`    | none            | The `loom-ontology/1` document. Send it or `starter`, not both.                                                                                  |
-| `starter`     | none            | A starter vocabulary, `engineering` or `engineering@1`; without a version, the latest. Takes no `base`, `prune`, `source` or `commit`.           |
-| `format`      | `yaml`          | `yaml` or `json`.                                                                                                                                |
-| `base`        | none            | The version of the file Loom last applied, in the file's `format`: it turns on the three-way comparison below.                                   |
-| `mode`        | `create_update` | `create_only` adds terms and never changes one Loom holds; a starter is always `create_only`.                                                    |
-| `prune`       | `false`         | Also retire terms the file does not hold; with `base`, only the ones the base held, at the layer it held them. Refused with `create_only`.       |
-| `take_file`   | `[]`            | Terms whose conflicts take the file's values.                                                                                                    |
-| `keep_loom`   | `[]`            | Terms that keep Loom's version, whatever the file or `prune` would change in them.                                                               |
-| `only`        | none            | Only these terms; every other row is `untouched`.                                                                                                |
-| `retarget`    | `false`         | Allow `prune` for a file whose `scope` names another namespace.                                                                                  |
-| `source`      | none            | The file's label, such as `acme/shop:ontology.yaml`: an apply records the version it applied, and a plan answers the last one in `last_applied`. |
-| `commit`      | none            | The file's commit, recorded with `source`.                                                                                                       |
-| `keep_source` | `false`         | Keep each written term's recorded source, for an edit built from listed terms; refused with `source`, `commit` or `starter`.                     |
-| `on_refusal`  | `stop`          | `stop` writes nothing while a term is refused; `skip` leaves refused terms out. A conflict nobody resolved stops either way.                     |
-| `status`      | `accepted`      | The status of the terms an apply adds; `pending` adds them for review.                                                                           |
-| `expect`      | none            | Apply only, optional: the plan's `expect`, so the apply writes exactly what the plan showed; left out, it writes what it plans now.              |
+| Input         | Default         | Means                                                                                                                                                                             |
+| ------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `document`    | none            | The `loom-ontology/1` document. Send it or `starter`, not both.                                                                                                                   |
+| `starter`     | none            | A starter vocabulary, `engineering` or `engineering@1`; without a version, the latest. Takes no `base`, `prune`, `source` or `commit`.                                            |
+| `format`      | `yaml`          | `yaml` or `json`.                                                                                                                                                                 |
+| `base`        | none            | The version of the file Loom last applied, in the file's `format`: it turns on the three-way comparison below.                                                                    |
+| `mode`        | `create_update` | `create_only` adds terms and never changes one Loom holds or an org term the namespace inherits; it still writes a seed relation the org sets. A starter is always `create_only`. |
+| `prune`       | `false`         | Also retire terms the file does not hold; with `base`, only the ones the base held, at the layer it held them. Refused with `create_only`.                                        |
+| `take_file`   | `[]`            | Terms whose conflicts take the file's values.                                                                                                                                     |
+| `keep_loom`   | `[]`            | Terms that keep Loom's version, whatever the file or `prune` would change in them.                                                                                                |
+| `only`        | none            | Only these terms; every other row is `untouched`.                                                                                                                                 |
+| `retarget`    | `false`         | Allow `prune` for a file whose `scope` names another namespace.                                                                                                                   |
+| `source`      | none            | The file's label, such as `acme/shop:ontology.yaml`: an apply records the version it applied, and a plan answers the last one in `last_applied`.                                  |
+| `commit`      | none            | The file's commit, recorded with `source`.                                                                                                                                        |
+| `keep_source` | `false`         | Keep each written term's recorded source, for an edit built from listed terms; refused with `source`, `commit` or `starter`.                                                      |
+| `on_refusal`  | `stop`          | `stop` writes nothing while a term is refused; `skip` leaves refused terms out. A conflict nobody resolved stops either way.                                                      |
+| `status`      | `accepted`      | The status of the terms an apply adds; `pending` adds them for review.                                                                                                            |
+| `expect`      | none            | Apply only, optional: the plan's `expect`, so the apply writes exactly what the plan showed; left out, it writes what it plans now.                                               |
 
 Each row names the term's `kind` and `name`, its `action`, the `fields` whose versions differ (each with its value in the base, in Loom, in the file and as the apply writes it), a `consequence` sentence, who last changed the term in Loom and when, its `sha256` in Loom now, and `type_delta`, what the row does to the count of accepted entity types.
 
@@ -185,7 +185,7 @@ Each row names the term's `kind` and `name`, its `action`, the `fields` whose ve
 | `same`      | Loom holds the term as the file does.                                                                                                                                                                        |
 | `add`       | The term is new.                                                                                                                                                                                             |
 | `change`    | The apply writes the file's fields over Loom's.                                                                                                                                                              |
-| `kept`      | Loom's values stay: `keep_loom`, a field only Loom changed since the base, or a term `create_only` leaves.                                                                                                   |
+| `kept`      | Loom's values stay: `keep_loom`, a field only Loom changed since the base, or a term `create_only` leaves: one Loom holds, or an org term the namespace inherits and holds no row of.                        |
 | `conflict`  | Loom and the file both changed the term since the base; `take_file` or `keep_loom` resolves it.                                                                                                              |
 | `retire`    | `prune` retires a term the file does not hold.                                                                                                                                                               |
 | `follow`    | A seed relation's copy is dropped and the namespace follows the seed again.                                                                                                                                  |
@@ -280,9 +280,9 @@ Sending the apply again after it landed writes nothing: every term plans `same`,
 
 ## Apply file in the dashboard
 
-Settings → Structure → **More** → **Apply file**, or **Apply a file** on a namespace with no terms of its own, opens a dialog. Pick a file, and optionally the earlier version to compare with, in the same format, which picking a file in the other format drops; a file past 2 MiB is refused before any plan, to be [split into parts](#files-past-2-mib), and an earlier version past it, to be cut to the terms the file holds; **Mode** and **Also retire terms not in the file** plan again; **Create only** clears the second, which it cannot take. The review table lists each row an apply changes, with chips that filter by action, each field's base, Loom and file values, and the consequence. A conflict asks **Keep Loom's** or **Use the file's** for the whole term; a change over a term last changed in Loom, with no earlier version to tell edits apart, offers **Keep Loom's**. **Apply** stays unavailable while a conflict is unresolved or a term refused; **Skip refused and apply** leaves refused terms out. An apply refused for a term changed in Loom since the preview, or for a term refused only when applied, shows that term as the apply planned it, to be chosen again or skipped, and keeps every other row as previewed. An apply that meets another save of the vocabulary is sent once more after a moment, and then says so. A file or an earlier version Loom cannot read shows its text with the faulty line marked. A viewer opens the same dialog as a preview, with **Apply** unavailable. The dashboard sends no `source`, so its applies record no file version; their terms read **Applied from a file**.
+Settings → Structure → **More** → **Apply file**, or **Apply a file** on a namespace with no terms of its own, opens a dialog. Pick a file, and optionally the earlier version to compare with, in the same format, which picking a file in the other format drops and **Remove** drops with another plan; a file past 2 MiB is refused before any plan, to be [split into parts](#files-past-2-mib), and an earlier version past it, to be cut to the terms the file holds; **Mode** and **Also retire terms not in the file** plan again; **Create only** clears the second, which it cannot take. Ticking **Also retire terms not in the file** asks with the count of terms it retires before the table shows them, and so does every later plan that retires more of them, after another file or another earlier version or none is picked; **Cancel** there unticks it, and the table keeps the plan it showed. The review table lists each row an apply changes, with chips that filter by action, each field's base, Loom and file values, and the consequence. A conflict asks **Keep Loom's** or **Use the file's** for the whole term; a change over a term last changed in Loom, with no earlier version to tell edits apart, offers **Keep Loom's**. **Apply** stays unavailable while a conflict is unresolved or a term refused; **Skip refused and apply** leaves refused terms out. Both send the plan the table shows: while a plan runs, they wait for it, and when a plan fails, they send the plan still shown, without the change that started the failed one. An apply refused for a term changed in Loom since the preview, or for a term refused only when applied, shows that term as the apply planned it, to be chosen again or skipped, and keeps every other row as previewed. An apply that meets another save of the vocabulary is sent once more after a moment, and then says so. A file or an earlier version Loom cannot read shows its text with the faulty line marked. While an apply runs, the pickers, **Mode**, the checkboxes and the table's choices are disabled; once it is sent, **Cancel** and **Close** are disabled too and Escape does nothing until the apply answers, so the status line always says what it wrote. At the org scope the review shows the whole plan's reach above the table and each row's reach in its Consequence cell. **Apply** then plans what it sends, without the changes kept as Loom's and the refused terms it skips, while the status line says "Checking where the changes reach…"; closing the dialog then writes nothing. It asks with that reach, "Apply 6 changes for 14 namespaces?"; **Cancel** there writes nothing, and a reach Loom cannot check says so: "Could not check where the changes reach. Nothing was applied." A viewer opens the same dialog as a preview, with **Apply** unavailable. The dashboard sends no `source`, so its applies record no file version; their terms read **Applied from a file**.
 
-On the list, a term's row says where a file or a starter last set the term (**Applied from acme/shop:ontology.yaml at 3f2a1c9e4b7d**), and the latest file version applied stands above the list. Retiring an entity type that is the parent type of live types, from its row or by setting **Retired** in its dialog, asks first, offering to retire it with its subtypes or to make them top-level; a pending subtype of a pending parent type offers **Accept service too**. Each of these is one apply.
+On the list, a term's row says where a file or a starter last set the term (**Applied from acme/shop:ontology.yaml at 3f2a1c9e4b7d by ci-bot**, naming who applied it when the list's `files` records that commit of the file; for another commit, or a file applied with a label and no commit, the line names no one and the row's "updated … by …" says who changed it last), and the latest file version applied stands above the list, saying that an edit made in Structure is kept until the file changes the same field, when the next apply reports a conflict. The dialog of a term a labelled file manages says the same; a term applied from a file with no label (`file:`) records no file version, and its dialog says nothing of it. Retiring an entity type that is the parent type of live types, from its row or by setting **Retired** in its dialog, asks first, offering to retire it with its subtypes or to make them top-level; a pending subtype of a pending parent type offers **Accept service too**. Each of these is one apply.
 
 ## From GitHub Actions
 
@@ -292,6 +292,85 @@ On the list, a term's row says where a file or a starter last set the term (**Ap
 - **On a push to the default branch**, it applies the file with an admin token that only the default branch's job reads, from the GitHub environment `loom-ontology`. Applies run one at a time, in push order.
 - **The base** of every plan is the file at the commit Loom last applied (`loom ontology applied --source <repository>:<path>`), never the branch's previous commit. A failed apply writes nothing, so Loom keeps the earlier commit and the next push plans the failed commit's changes again. The run that applies a commit reads the resolution lines of every commit since the one Loom holds, and a pull request's plan reads them too, before its body's, so it resolves what merging would apply.
 - **After a failed push**, **Run workflow** with `take_file` or `keep_loom` resolves the conflicts against the same base; the failed job's comment prints the `gh workflow run` command that names every conflict.
+
+## From a SKOS taxonomy
+
+Loom reads no SKOS or RDF. A team that keeps a taxonomy in SKOS maps the concepts its agents need into a `loom-ontology/1` file on its own machine and applies that file through the plan, so the review step stays. Save this script as `skos_to_loom.py`. With [rdflib](https://rdflib.readthedocs.io/) installed, it reads the literals of one language, `LANG`: a bare code such as `en`, whose regional tags such as `en-GB` and untagged literals count too, the exact tag first. It prints one entity type per `skos:Concept` with a `skos:prefLabel` in `LANG` that holds a letter or digit:
+
+- `name`: the first of those labels in lower case, each run of characters other than a letter, a digit or `_` as one `_`, cut to 200 characters with no `_` at either end.
+- `aliases`: the labels, which keep their spelling, and the `skos:altLabel`s in `LANG` that hold a letter or digit, except one spelled as the name; the first 16 of at most 64 characters, which is what a term takes.
+- `description`: the first `skos:definition` in `LANG`, cut to 4,000 characters.
+- `parent_type`: the broader concept the script mapped, stated by `skos:broader` on the concept or `skos:narrower` on the parent, when there is exactly one other than the concept itself; a concept with several gets none.
+
+```python
+import json
+import re
+import sys
+
+from rdflib import Graph, Literal
+from rdflib.namespace import RDF, SKOS
+
+LANG = "en"  # a bare code in lower case; its regional tags (en-GB) and untagged labels count too
+g = Graph().parse(sys.argv[1])  # Turtle, RDF/XML or JSON-LD
+
+
+def texts(concept, prop):
+    """The literals of `prop` in LANG: the exact tag first, then regional tags, then untagged."""
+    rank = {}
+    for t in g.objects(concept, prop):
+        if not isinstance(t, Literal):
+            continue
+        tag = (t.language or "").lower()
+        if tag == LANG:
+            r = 0
+        elif tag.split("-")[0] == LANG:
+            r = 1
+        elif not tag:
+            r = 2
+        else:
+            continue
+        rank[str(t)] = min(r, rank.get(str(t), r))  # one text under two tags takes the better
+    return sorted(rank, key=lambda text: (rank[text], text))
+
+
+def slug(label):
+    return re.sub(r"\W+", "_", label.lower()).strip("_")[:200].rstrip("_")
+
+
+name, labels_of = {}, {}
+for concept in g.subjects(RDF.type, SKOS.Concept):
+    labels = [label for label in texts(concept, SKOS.prefLabel) if slug(label)]
+    if labels:
+        name[concept], labels_of[concept] = slug(labels[0]), labels
+terms = []
+for concept, term_name in sorted(name.items(), key=lambda item: item[1]):
+    term = {"kind": "entity_type", "name": term_name}
+    broader = {*g.objects(concept, SKOS.broader), *g.subjects(SKOS.narrower, concept)}
+    parents = sorted({name[b] for b in broader if b in name and b != concept})
+    if len(parents) == 1:  # parent_type is one subclass parent
+        term["parent_type"] = parents[0]
+    # the labels keep their spelling; a term takes at most 16 aliases of 1 to 64 characters
+    spellings = labels_of[concept] + texts(concept, SKOS.altLabel)
+    kept = (a for a in spellings if a != term_name and slug(a) and len(a) <= 64)
+    if aliases := list(dict.fromkeys(kept))[:16]:
+        term["aliases"] = aliases
+    if definitions := texts(concept, SKOS.definition):
+        term["description"] = definitions[0][:4000]  # a description holds 4,000 characters
+    terms.append(term)
+json.dump({"format": "loom-ontology/1", "terms": terms}, sys.stdout, indent=2)
+```
+
+```bash
+python skos_to_loom.py taxonomy.ttl > ontology.json
+loom ontology apply ontology.json --namespace billing --create-only            # the plan
+loom ontology apply ontology.json --namespace billing --create-only --apply
+```
+
+`--create-only` adds the concepts as new terms and leaves as it is (`kept`) every term the namespace already has, its own or one it inherits from its org. Without it, a concept with the name of a term the namespace holds replaces that term whole: its status, parent type, aliases, description, usage notes, entity spec and the code refs you can read become the file's. One with the name of an org term the namespace inherits becomes the namespace's own copy, which later org changes do not reach.
+
+Cut the file down to the types agents name before the plan: extraction offers 20 types per input, and a scheme often holds hundreds of concepts, many of them topics or instances rather than types. A single broader concept becomes the parent type even when SKOS means a part or a topic by it, and agents read a parent type as "a kind of", so check each `parent_type` in `ontology.json` before the apply (the printed plan lists an added term without its fields; `--json` prints them).
+
+With `--create-only`, the plan refuses a row such as a type with more than three parent types above it, a type on a cycle of `parent_type`s among the concepts the file adds (for naming a parent type not yet written), or a name or alias that folds to another term's name or alias (`policy` and `policies`, or a seed relation's name, such as `references`). A type whose parent type is refused is refused too. `--apply` then writes nothing; drop or rename what the row names, or pass `--skip-refused` to write the rows that are not refused, which leaves out each refused type and every type below it. Two concepts whose labels give one name make the file list that name twice, and the plan refuses the whole file.
 
 ## Where to use it
 

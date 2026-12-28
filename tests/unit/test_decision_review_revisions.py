@@ -54,6 +54,8 @@ class _People:
         self.m = m
         self.record: dict[str, Any] = dict(LEAD)
         self.record_id = "rec-1"
+        # The class the record stores; '' for none.
+        self.record_class = ""
         self.version = 10
         # Another rewrite of the record lands after each read of it, as a scrub may.
         self.moves = False
@@ -77,6 +79,7 @@ class _People:
                 False,
                 people.record_id,
                 (head.agent, head.user_id, head.session_id),
+                source_class=people.record_class,
                 version=people.version,
             )
             people.version += int(people.moves)
@@ -85,7 +88,12 @@ class _People:
         async def live_writer_record(org: str, ns: str, key: str, **kw: Any) -> Any:
             head = m.op.head
             return WriterRecord(
-                head.agent, head.user_id, head.session_id, json.dumps(people.record), T0
+                head.agent,
+                head.user_id,
+                head.session_id,
+                json.dumps(people.record),
+                T0,
+                people.record_class,
             )
 
         async def restamp_records(org, ns, schema, key, changes, **kw):
@@ -187,8 +195,8 @@ async def test_a_correction_sets_the_people_fields_as_reviewed(people: _People) 
     assert payload["outcome"] == RECORD["outcome"]
     (record,) = people.m.op.world.records
     assert (record.action, record.fields) == ("correct", ("owner", "due"))
-    assert out.people is not None and out.people.owner == "Dana"
-    assert out.people.unlinked == ["owner"]
+    assert out.stored_people is not None and out.stored_people.owner == "Dana"
+    assert out.stored_people.unlinked == ["owner"]
 
 
 async def test_a_correction_links_a_person_named_verifiably(
@@ -212,8 +220,8 @@ async def test_a_correction_links_a_person_named_verifiably(
     assert json.loads(payload["owner_ref"])["keys"] == ["k-dana"]
     assert json.loads(payload["decision_maker_ref"])["keys"] == []
     assert people_tags(read_people(payload, writer_agent="")) == ["decision:owner:k-dana"]
-    assert out.people is not None
-    assert (out.people.owner_address, out.people.unlinked) == (
+    assert out.stored_people is not None
+    assert (out.stored_people.owner_address, out.stored_people.unlinked) == (
         "entity:person/k-dana",
         ["decision_maker"],
     )
@@ -260,7 +268,7 @@ async def test_a_persons_confirm_turns_the_people_leads_reviewed(people: _People
     assert stamp["record"]["owner_basis"] == "reviewed"
     (record,) = people.m.op.world.records
     assert (record.action, record.fields) == ("confirm", ("owner",))
-    assert out.people is not None and out.people.owner_basis == "reviewed"
+    assert out.stored_people is not None and out.stored_people.owner_basis == "reviewed"
     # A repeat rewrites nothing.
     await _review(BEN)
     assert len(people.restamps) == 1
@@ -285,7 +293,7 @@ async def test_a_confirm_leaves_a_quoted_owner_as_quoted(people: _People) -> Non
     bases = (stamp["record"]["owner_basis"], stamp["record"]["decision_maker_basis"])
     assert bases == ("stated", "reviewed")
     assert people.m.op.world.records[0].fields == ("decision_maker",)
-    assert out.people is not None and out.people.owner_basis == "stated"
+    assert out.stored_people is not None and out.stored_people.owner_basis == "stated"
 
 
 async def test_a_confirm_changes_only_the_basis_keys(people: _People) -> None:
@@ -313,7 +321,7 @@ async def test_a_confirm_names_its_leads_and_leaves_a_record_that_moved(people: 
     assert people.restamps == [] and people.record["owner_basis"] == "field"
     (record,) = people.m.op.world.records
     assert (record.action, record.fields) == ("confirm", ("owner",))
-    assert out.people is not None and out.people.owner_basis == "field"
+    assert out.stored_people is not None and out.stored_people.owner_basis == "field"
 
 
 async def test_a_confirm_restamps_only_once_its_record_stands(
@@ -347,7 +355,7 @@ async def test_a_repeated_confirm_finishes_the_restamp_its_record_names(people: 
     assert stamp["record"]["owner_basis"] == "reviewed"
     (record,) = people.m.op.world.records  # the repeat writes no record of its own
     assert again.changed and again.review_id == record.review_id
-    assert again.people is not None and again.people.owner_basis == "reviewed"
+    assert again.stored_people is not None and again.stored_people.owner_basis == "reviewed"
     assert not (await _review(BEN)).changed
 
 
@@ -519,3 +527,107 @@ async def test_the_audit_row_names_the_revision(people: _People) -> None:
     )
     out = (await _decide(BEN, "decline")).model_dump()
     assert dr.review_audit_subject(inp, out)["proposed_revision_id"] == "p1"
+
+
+# The class a reviewer's version stores, and the class the answer names
+
+
+def _classed(people: _People, *, row: str, record: str) -> None:
+    """The decision's row stores the class `row` and its record the class `record`."""
+    heads = people.m.op.world.heads
+    heads[MID] = heads[MID].model_copy(update={"source_class": row})
+    people.record_class = record
+
+
+def _declared(people: _People, monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """The class each version a review writes declares: the review's write goes through
+    `decision.rewrite_decision`, whose row and record write is the fixture's."""
+    from server.memory.app import decision
+
+    declared: list[str | None] = []
+    move_head = dr.rewrite_decision
+
+    async def rewrite(row: Any, writer: Any, payload: Any, **kw: Any) -> WrittenDecision:
+        async def write(**fields: Any) -> WrittenDecision:
+            declared.append(fields["source_class"])
+            written: WrittenDecision = await move_head(row, writer, payload, **kw)
+            return written
+
+        monkeypatch.setattr(decision, "_write_decision", write)
+        return await decision.rewrite_decision(row, writer, payload, **kw)
+
+    monkeypatch.setattr(dr, "rewrite_decision", rewrite)
+    return declared
+
+
+@pytest.mark.parametrize("action", ["correct", "accept"])
+@pytest.mark.parametrize(
+    ("record", "written"),
+    [("imported", "imported"), ("external", "external"), ("asserted", None), ("", None)],
+    ids=["imported", "external", "asserted", "unclassed"],
+)
+async def test_a_reviewers_version_keeps_the_class_its_record_is_read_by(
+    people: _People,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    record: str,
+    written: str | None,
+) -> None:
+    """Fails when a reviewer's correction or an accepted revision over a record that
+    stores a copied class, under a row a write in Loom replaced, declares none for the
+    version it writes: the version keeps the record's text and would store it as written
+    in Loom. A record written in Loom, and one that stores no class, declare none under
+    such a row."""
+    _classed(people, row="asserted", record=record)
+    declared = _declared(people, monkeypatch)
+    if action == "accept":
+        people.propose()
+        await _decide(BEN, "accept")
+    else:
+        fields = CorrectFields(outcome="Keep the cache")
+        await _review(BEN, "correct", if_match_sha256=SHA, fields=fields)
+    assert declared == [written]
+
+
+@pytest.mark.parametrize(
+    ("row", "record", "named"),
+    [
+        ("asserted", "imported", "imported"),
+        ("asserted", "external", "external"),
+        ("external", "imported", "imported"),
+        ("asserted", "asserted", ""),
+        ("asserted", "", ""),
+        ("external", "asserted", "external"),
+        ("", "asserted", "imported"),
+    ],
+    ids=[
+        "imported record",
+        "external record",
+        "imported record, external row",
+        "written in loom",
+        "unclassed record",
+        "external row",
+        "unclassed row",
+    ],
+)
+async def test_a_review_answer_names_the_class_its_stored_people_are_read_by(
+    people: _People, row: str, record: str, named: str
+) -> None:
+    """Fails when the answer that serves the people a decision's record stores names the
+    class of the decision's row alone: a person the writer of a copied record sent would
+    be read as written in Loom after a write in Loom replaced that row. A record that
+    stores no class is read by its row."""
+    _classed(people, row=row, record=record)
+    out = await _review(BEN, "confirm")
+    assert out.stored_people is not None and out.stored_people.owner == "Priya"
+    assert out.source_class == named
+
+
+async def test_a_review_answer_with_no_stored_people_names_its_rows_class(
+    people: _People,
+) -> None:
+    """Fails when an answer that serves none of the record's people (a mark, which reads
+    no record) names anything but the copied class of the decision's row."""
+    _classed(people, row="external", record="imported")
+    out = await _mark()
+    assert out.stored_people is None and out.source_class == "external"

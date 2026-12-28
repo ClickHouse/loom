@@ -170,6 +170,23 @@ def _site(pf: ParsedFile, caller: Symbol | None, name: str, line: int) -> CallSi
     return CallSite(caller=owner, name=sys.intern(name), line=line)
 
 
+def _go_method_value(node: Any, source: bytes, types: set[str]) -> tuple[str, int] | None:
+    """A selector sharing the name of a type can still name a method value."""
+    # Calls already count d.M() on the first line. A line break after the
+    # dot does not turn M into a second occurrence.
+    parent = node.parent
+    if (
+        parent is not None
+        and parent.type == "call_expression"
+        and parent.child_by_field_name("function") == node
+    ):
+        return None
+    member = node.child_by_field_name("field")
+    if member is None or (name := node_text(member, source)) not in types:
+        return None
+    return sys.intern(name), member.start_point[0] + 1
+
+
 def sent_text(pf: ParsedFile) -> SentText:
     """The file's code apart from its strings, by the syntax tree; empty for a lane without
     one, whose every edge is one of its sites. So is a component's markup."""
@@ -179,6 +196,12 @@ def sent_text(pf: ParsedFile) -> SentText:
     parts = bytearray(len(source))
     aliases: dict[str, tuple[str, ...]] = {}
     by_value: dict[int, int] = {}  # node id -> its part, of the imports by an expression
+    go_types = (
+        {s.name for s in pf.symbols if s.kind in ("type", "struct", "interface")}
+        if pf.lang == "go"
+        else set()
+    )
+    selectors: set[tuple[str, int]] = set()
 
     def mark(node: Any, part: int) -> None:
         size = node.end_byte - node.start_byte
@@ -191,6 +214,9 @@ def sent_text(pf: ParsedFile) -> SentText:
         if node.type == "variable_declarator":
             found, renamed = _imported_by_value(node, source)
             by_value.update(found)
+        elif go_types and node.type == "selector_expression":
+            if value := _go_method_value(node, source, go_types):
+                selectors.add(value)
         part = _IN_IMPORT if _exports_from(node) else _part_of(node.type)
         part = by_value.get(node.id, part)
         if part or in_string:  # what a string interpolates is code
@@ -231,6 +257,7 @@ def sent_text(pf: ParsedFile) -> SentText:
         aliases=aliases,
         defaults=defaults,
         packages=packages,
+        go_selectors=frozenset(selectors),
     )
 
 

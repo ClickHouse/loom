@@ -234,10 +234,10 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
         try:
             pr = await pr_history.merged_pr(cfg, args.pr)
         except GitHubError as e:
-            print(f"error: #{args.pr} of {cfg.repo} could not be read: {e}", file=sys.stderr)
+            print(f"error: #{args.pr} of {cfg.remote_repo} could not be read: {e}", file=sys.stderr)
             return 1
         if pr is None:
-            print(f"error: #{args.pr} is not a merged PR of {cfg.repo}", file=sys.stderr)
+            print(f"error: #{args.pr} is not a merged PR of {cfg.remote_repo}", file=sys.stderr)
             return 1
         repo = display_repo(cfg)
         stripped = strip_for_read_back(pr.title, pr.body)
@@ -286,12 +286,15 @@ def exit_code(report: ExtractReport) -> int:
     dry run without their lineage edge yet, a PR's missing lineage edge not written, no
     window read),
     2 when a write, or a read it needed (a window or its support check the model could not
-    answer readably included), was refused or failed (in a dry run too), else 0. A row
-    deleted or rewritten since the run read it, or one whose lineage edge was not written
-    or changed since the run read it, is reported, not counted."""
+    answer readably included), was refused or failed (in a dry run too), or a candidate
+    waits for the label of the decisions its placement or its link scopes' search found
+    (`label_wait`), else 0. A row deleted or rewritten since the run read it, or one whose
+    lineage edge was not written or changed since the run read it, is reported, not
+    counted."""
     if report.error:
         return 1
-    return 2 if report.refused or any(d.refused for d in report.dropped) else 0
+    refused = report.refused or any(d.refused for d in report.dropped)
+    return 2 if refused or report.label_wait else 0
 
 
 def print_report(report: ExtractReport) -> None:

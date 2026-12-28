@@ -229,7 +229,12 @@ Commands fall into three kinds:
     `not applied by the server: <field>, ...` for a field the server served the call
     without and one `degraded: <entry>` line for each part the answer is missing; where
     `--json` prints the operation's answer, that answer holds both. `loom call` prints
-    the first line after its JSON.
+    the first line after its JSON. Where its `--help` says so, a command reads a field it
+    sent as not applied instead: `loom compliance declassify` and `loom compliance export`
+    print no answer, print
+    `not applied by this server: <field>, ...; try again after the upgrade`
+    on standard error (after a `declassify --confirm` that rewrote rows or marked a run
+    reviewed, whose write stands, `...; the server stored the call without it`) and exit 1.
   - Where a command's row ends with the fields of an operation, the command takes that
     operation's other fields as tokens ([Operation fields](#operation-fields)).
 
@@ -1090,7 +1095,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source search` | Search up to three connected sources now, beside the namespace's documents, and print each source's hits and what happened to it; nothing is stored (knowledge.search). | `<query>`, `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--source`, `--top-k`, `--json` |
 | `loom knowledge vector-search` | A namespace's vector search method per class and scope, over a running server. |  |
 | `loom knowledge vector-search status` | Print each vector class's default and, for every class the namespace holds, each scope's method, phase and figures (knowledge.vector_search_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--class`, `--json` |
-| `loom knowledge vector-search set` | Set the method of one class and scope. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<method>`, `--class`, `--scope`, `--apply`, `--json` |
+| `loom knowledge vector-search set` | Set the method of one class and scope, what a documents scope reads while its graph cannot serve (--fallback), or both. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<method>`, `--fallback`, `--class`, `--scope`, `--apply`, `--json` |
 | `loom knowledge schema-checks` | A namespace's schema checks, over a running server. |  |
 | `loom knowledge schema-checks list` | Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--state` |
 | `loom knowledge schema-checks run` | Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<target_key>`, `--kind`, `--agent`, `--all` |
@@ -1143,7 +1148,9 @@ python scripts/codegen/docs_reference.py
 | `loom instance absorb` | Bring every row of another deployment's orgs here, history included: copy while it serves (--live), then a last pass with it stopped lands its accounts and fences it. | `--from-clickhouse`, `--from-postgres`, `--org`, `--source-secret-file`, `--live`, `--abandon`, `--apply`, `--dry-run` |
 | `loom workers` | The background workers of a running server. |  |
 | `loom workers status` | Print each worker's state, its last pass and what the pass counted, and under the retirement of source copies its reading over 28 days (GET /v1/admin/workers.status; platform administrator). | `--worker`, `--failing`, `--json`, `--server`, `--token`, `--profile` |
-| `loom org` | An org's deletion on this cell or deployment. |  |
+| `loom org` | An org's first admin and its deletion, on this cell or deployment. |  |
+| `loom org admin` | An org's org admins, written on the host. |  |
+| `loom org admin add` | Make an account of the org its org admin, or with --claim print the org's owner claim, whose redeem makes whoever posts it an org admin. | `--org`, `--subject`, `--claim` |
 | `loom org erase` | Run a deleted org's deletion again at the next org_delete pass: it erases and counts the org's rows again, then posts the deletion again. | `--org` |
 | `loom reembed` | Re-embed vectors whose embedding_model != the configured embedder (run after changing LOOM_EMBEDDING_MODEL — Loom does not auto-re-embed). | `--org`, `--namespace`, `--batch-size`, `--in-database`, `--dry-run`, `--delete-old`, `--key-only`, `--resume` |
 | `loom reextract` | Replay a namespace's raw evidence (memory.set_from_messages turns) through a running server's write path into ANOTHER namespace — the current extractor over the stored transcripts; the source is… | `--org`, `--namespace`, `--into`, `--base-url`, `--token`, `--dates`, `--concurrency`, `--limit-sessions`, `--dry-run` |

@@ -119,9 +119,10 @@ class RequestWork:
     # Schema guard: tables a pending migration creates that a
     # leg of this request tried to read; the leg continued without them.
     schema_skipped: list[str] = field(default_factory=list)
-    # Why a vector leg read a namespace's scan in place of the graph its method names
+    # Why a vector leg read a namespace's fallback in place of the graph its method names
     # (`note_vector_fallback`): `cold`, a graph not loaded on every replica or read too
-    # slowly. Each reason once.
+    # slowly, or the read plan's skip reason (`building`, `filtered`, `failed`, ...).
+    # Each reason once.
     vector_fallback: list[str] = field(default_factory=list)
     # Each hit a knowledge search render ranked, by its (namespace, source_uri,
     # chunk_idx): `namespace|source_uri#section_key` of the stored document and the
@@ -286,6 +287,9 @@ class RequestWork:
     # be it while a key holds it. Not an init field: no caller can pass another bag's key,
     # and a copy (`dataclasses.replace`) gets its own.
     share_key: object = field(default_factory=object, init=False, compare=False, repr=False)
+    # Facts a request reads once and shares between its reads, by name (`memo`). Kept with
+    # the bag, so none outlives the request, and out of the repr.
+    memos: dict[str, dict[Any, Any]] = field(default_factory=dict, repr=False)
 
     def mark(self, name: str) -> float:
         now = time.perf_counter()
@@ -604,8 +608,9 @@ def note_served_row(
 
 def note_served_item(mirror: str, source_uri: str) -> None:
     """Note a mirrored document the running content read serves, by its mirror and source
-    URI; nothing outside `collect_served` or for an empty one. Only a served document is
-    noted: a read that counts or checks an item without serving it notes nothing."""
+    URI; nothing outside `collect_served` or for an empty one. A content read notes each
+    mirrored document it serves, and a search also notes each copy it ranked for its page
+    before the page is cut; a read that only counts or checks an item notes nothing."""
     served = _served.get()
     if served is not None and mirror and source_uri:
         served.items.add(ItemRef(mirror, source_uri))
@@ -927,6 +932,16 @@ def audience_label_lookups() -> dict[tuple[str, str], asyncio.Future[Any]]:
     the reply, not a diagnostic. A fresh dict outside a request."""
     bag = _current.get()
     return bag.audience_labels if bag is not None else {}
+
+
+def memo(name: str) -> dict[Any, Any]:
+    """The request's memo `name`: one dict shared by every read of the request that names
+    it, so a fact read once is not read again. Outside a request, a fresh dict kept
+    nowhere."""
+    bag = _current.get()
+    if bag is None:
+        return {}
+    return bag.memos.setdefault(name, {})
 
 
 def note_live_legs(legs: Iterable[Any]) -> None:
@@ -1289,8 +1304,8 @@ def note_injected(*, facts: int = 0, chunks: int = 0) -> None:
 
 
 def note_vector_fallback(reason: str) -> None:
-    """Note that a vector leg of the request read a scan in place of a graph, for
-    `reason`; nothing outside a request."""
+    """Note that a vector leg of the request read a namespace's fallback, a scan or its
+    clusters, in place of its graph, for `reason`; nothing outside a request or for ''."""
     bag = current()
     if bag is None or not reason or reason in bag.vector_fallback:
         return
@@ -1375,6 +1390,7 @@ __all__ = [
     "filed_in",
     "keep_policy_call",
     "mark_stage",
+    "memo",
     "next_query_seq",
     "note_argument_clamp",
     "note_ch_refused",

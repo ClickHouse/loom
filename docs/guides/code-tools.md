@@ -221,8 +221,14 @@ A name can identify an implementation file. A question such as
 be qualified, and all matching declarations must belong to one file.
 A question that asks for an implementation also requires every match
 to be a function. A declaration alone can point to an interface that
-another file implements. A condition or follow-up in the question
-rules out this shortcut.
+another file implements.
+
+You can ask two or three independent questions in separate sentences,
+such as “Where is `Resize` defined? Which file declares `Rotate`?”
+The catalog checks each name separately and returns paths in question
+order only if each question identifies a distinct file. A condition or
+a follow-up about behavior rules out this shortcut.
+
 Two named endpoints can identify two files. A topic can match a
 module and its declarations. A filename that only names the destination
 of a later action does not suffice. For example, “decode a frame and save it
@@ -340,13 +346,63 @@ the named operation's error and return it directly. Inspect both files to
 confirm the behavior. A missing link or competing call leaves the choice
 to live search.
 
-For a question about two locations, pass the result of `with_sources`
+When the SDK has its `scip` extra, a Java source catalog can answer
+“Where does the encoder escape Unicode em dash and copyright sign?”
+by looking up both character names. The client checks the Java syntax
+for a comparison, the matching escape string and a write of the same
+value. Both characters must occur in one branch chain. A mode in the
+question must select the lookup table in that chain. Without the Java
+parser this check supplies no suggestion.
+
+For Python classes with the same name, `include_links=True` lets the
+source index check a constructor call across files. For example, “Where
+does `GroupCode` insert its default check before custom rules, and why
+can the suffix `~pilot` skip the regular expression?” asks for two
+locations. The client checks the import, insertion at index zero, literal
+exception and guarded pattern match. Inspect both files to confirm how
+the application uses the check.
+
+For a Java trace, the input and result types can describe a call
+without naming either file to inspect. With the Python SDK's `scip`
+extra, the source catalog can suggest a caller and a static helper.
+It checks the imports, declaration spans and parameter types. The
+caller must return the call with its argument unchanged. The helper
+must return a constant of the named class under a matching condition.
+A question about restoring a setting needs a matching getter and a
+setter in `finally`. Inspect both files to check the runtime behavior.
+Missing syntax support or ambiguous calls leave the choice to live search.
+
+For a Rust library, the Python SDK's `scip` extra can help trace two
+operations past public methods in `src/lib.rs`. For example, “How does
+the writer store the checksum and how does the reader check the offset?”
+can point to the modules that receive the calls. The client checks
+arguments and imports, then follows up to two calls inside each module.
+Both modules must mention both details in code. If matching types lead
+to different file pairs, use live search. Inspect the files to confirm
+how the code runs.
+
+To check a search preview locally, pass the result of `with_sources`
 as `sources` to `await agent.code.file_selection(question, namespace=ns, sources=local)`.
 The live call sends the usual query. The client can check an undecided
 preview against the local ranking without sending source, hashes or paths.
 Use the same authorized reader, repository and checkout throughout.
 
-For example, “Where does checkout record the invoice currency and where
+For a report followed by one location question, the client can check
+which implementation branches on the reported inputs. For example, a
+description of a damaged parcel and a question about its backup carrier
+can match a condition that uses both details. The client checks identifiers
+in code, including the words in a name such as `backup_carrier`. A comment
+alone cannot establish the match. One file must stand out across the
+checkout and appear in both search rankings at the catalog commit.
+
+This check uses the optional syntax parsers for Python, Go, Java and
+TypeScript. It covers a single language and up to 1 MiB of source.
+Both compiler and syntax records need to match a local declaration by
+name and line range.
+A suggestion identifies a file to inspect. It does not establish that
+the branch ran.
+
+“Where does checkout record the invoice currency and where
 does the notification queue resume delivery?” asks about two operations.
 This check handles plain prose. It skips calls and quoted expressions.
 The rankings must agree on the first two files. The live reply must match
@@ -354,6 +410,13 @@ the catalog scope and commit. Both files need matching declarations and
 support for the two operations. If the same words appear in both files,
 a relevant link can distinguish the pair. A suggestion follows the live
 ranking. Check the code before inferring a call or its direction.
+
+A filename example such as “a filename ending in daily-sales.csv” can
+look like a symbol. When a hyphenated example describes the input to
+the first operation, the SDK can use the rest of the question if the
+caller and target names identify the same pair through a cataloged
+call. It still checks other identifiers in the question.
+Use `include_links=True` to include calls in the catalog.
 
 `source_paths` lists the required implementation files. It returns `()`
 for unsupported file types or missing size information. `with_sources`

@@ -1,6 +1,8 @@
 """The confirm of a declassification: it counts the rows it rewrote, a row that moved since the
 selection left out, a memory row whose head moved before its write among them, and a memory
-row whose version landed before what follows it failed counted in; its audit row names the
+row whose version landed before what follows it failed counted in; a memory row moved from
+the shadow to the target answers the event the target's webhooks are sent for it, which a
+disclosure's rewrite sends and one left in the shadow does not; its audit row names the
 rows written by kind and id, its journal record counts them; a refusal part-way still writes
 the audit row and the journal record of the rows already widened, then answers; the audit
 row is written before the removal estimates are lowered, and a failure of those, or of the
@@ -33,6 +35,7 @@ from server.knowledge.app import move, writes
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
 from server.memory.app import declassify, declassify_places, read_receipts
+from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.labels import LabelSet
 from server.memory.store import declassify as store
 from server.memory.store.pg_memory import AdmissionContendedError
@@ -163,6 +166,41 @@ async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
     assert after == []
 
 
+async def test_a_memory_row_under_a_newer_live_version_of_its_key_is_superseded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a shadow row a failed supersede left live beside a newer version of its
+    key under the target is written over that version, which would serve the older text
+    and lose the newer write without an error, or is left live, which every later dry run
+    would select again under a confirm that never declassifies it."""
+    row = _row(5)
+    current = SimpleNamespace(version=5, tombstoned_at=None)
+    newer = SimpleNamespace(version=7, tombstoned_at=None)
+    after: list[str] = []
+    superseded: list[tuple[list[Any], str]] = []
+
+    async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        return {keys[0]: newer, keys[1]: current}
+
+    async def unexpected(*a: Any, **kw: Any) -> None:
+        after.append("written")
+
+    async def supersede(rows: list[Any], op: str) -> None:
+        superseded.append((rows, op))
+
+    repo = declassify_places.memory_repo
+    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
+    monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
+    monkeypatch.setattr(repo, "insert_versions_over_heads", unexpected)
+    monkeypatch.setattr(declassify_places.labels, "supersede_other_name", supersede)
+    monkeypatch.setattr(declassify_places, "queue_written", unexpected)
+    label = LabelSet(entries=(), reach_removed=(), writer_rule="person", writer_kind="person")
+    await declassify_places.place("acme", "team", row, label, lambda: after.append("landed"))
+    assert after == []
+    assert superseded == [([current], "governance.declassify")]
+
+
 async def test_a_memory_row_counts_once_its_version_landed(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -201,6 +239,115 @@ async def test_a_memory_row_counts_once_its_version_landed(
     ((_, subject),) = world["audit"]
     assert (subject["count"], subject["moved"]) == (1, 1)
     assert [c.body["count"] for c in world["journal"]] == [1]
+
+
+def _written(monkeypatch: pytest.MonkeyPatch, head: Any) -> None:
+    """The writer's stores, `team~derived`'s row at version 5 and `head` its key's version
+    in `team`: each write lands as version 6, and the version stored is the row of its
+    columns."""
+    current = SimpleNamespace(version=5, tombstoned_at=None)
+
+    async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        found = {"team~derived": current, "team": head}
+        return {k: found[k[1]] for k in keys if found[k[1]] is not None}
+
+    async def done(*a: Any, **kw: Any) -> None:
+        return None
+
+    repo = declassify_places.memory_repo
+    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
+    monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
+    monkeypatch.setattr(repo, "insert_versions_over_heads", done)
+    monkeypatch.setattr(repo, "reemit_embedding_rows_for_keys", done)
+    monkeypatch.setattr(declassify_places, "next_version", lambda: 6)
+    monkeypatch.setattr(declassify_places, "version_over", lambda head: 6)
+    monkeypatch.setattr(declassify_places.labels, "supersede_other_name", done)
+    monkeypatch.setattr(declassify_places, "queue_written", done)
+    monkeypatch.setattr(declassify_places.set_chunks, "relabel_row_chunks", done)
+
+
+_GONE = datetime(2026, 1, 2)
+
+
+@pytest.mark.parametrize(
+    ("head", "event"),
+    [
+        (None, "memory.written"),
+        (SimpleNamespace(version=4, tombstoned_at=None, source_trace=""), "memory.revised"),
+        (SimpleNamespace(version=4, tombstoned_at=_GONE, source_trace=""), "memory.written"),
+        (
+            SimpleNamespace(version=4, tombstoned_at=_GONE, source_trace=SUPERSEDED_TRACE),
+            "memory.revised",
+        ),
+    ],
+)
+async def test_a_memory_row_moved_to_the_target_answers_its_event(
+    monkeypatch: pytest.MonkeyPatch, head: Any, event: str
+) -> None:
+    """Fails when a row moved from the shadow to the target is announced as a new key over
+    a version the target's webhooks last announced as live, a live one or the one a write
+    to the shadow deleted unannounced, or as a revision of a key they last heard deleted
+    or never heard of."""
+    _written(monkeypatch, head)
+    label = LabelSet(entries=(), reach_removed=(), writer_rule="person", writer_kind="person")
+    moved = await declassify_places.place("acme", "team", _row(5), label, lambda: None)
+    assert moved is not None
+    assert (moved[0], moved[1]["namespace"], moved[1]["version"]) == (event, "team", 6)
+
+
+async def test_a_memory_row_left_in_the_shadow_answers_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _written(monkeypatch, None)
+    label = LabelSet(
+        entries=("hr#0",), reach_removed=(), writer_rule="person", writer_kind="person"
+    )
+    assert await declassify_places.place("acme", "team", _row(5), label, lambda: None) is None
+
+
+@pytest.mark.parametrize("moved", [None, ("memory.written", {"memory_key": "k1"})])
+async def test_a_disclosure_announces_the_row_it_moved_to_the_target(
+    monkeypatch: pytest.MonkeyPatch, moved: Any
+) -> None:
+    """Fails when a labelled row a disclosure moves to the target sends no event, though
+    every reader of the target reads it now, or when one left in the shadow sends one."""
+    announced: list[Any] = []
+
+    async def place(org: str, target: str, row: Any, label: Any, landed: Any) -> Any:
+        landed()
+        return moved
+
+    async def announce(changes: Any, **kw: Any) -> bool:
+        announced.extend(changes)
+        return True
+
+    async def store_set(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(declassify_places, "place", place)
+    monkeypatch.setattr(declassify.webhooks, "announce", announce)
+    monkeypatch.setattr(declassify.labels, "record_write", store_set)
+    monkeypatch.setattr(declassify, "writer_actor", lambda: "ana@example.com")
+    row = SimpleNamespace(
+        namespace="team~derived",
+        agent="-",
+        user_id="-",
+        session_id="-",
+        memory_key="k1",
+        version=1,
+        memory_id="m1",
+        input_namespaces=(),
+        reach_removed=(),
+        label_set_id=0,
+        derived_from_run="",
+        actor="ana",
+        updated_at=None,
+        created_at=datetime(2026, 1, 1),
+    )
+    label = await declassify.drop_items("acme", "team", row)  # type: ignore[arg-type]
+    assert label is not None
+    assert announced == ([] if moved is None else [moved])
 
 
 async def test_a_refusal_part_way_audits_the_rows_already_widened(world: dict[str, Any]) -> None:
@@ -330,6 +477,11 @@ async def test_a_document_another_write_holds_is_left_and_the_others_rewritten(
     async def store_edit(now: Any, row: Any, *a: Any, **kw: Any) -> None:
         stored.append(now.source_uri)
 
+    owners: list[tuple[str, str, int]] = []
+
+    async def relabel_owner(org: str, ns: str, uri: str, label: Any) -> None:
+        owners.append((ns, uri, int(label["label_set_id"])))
+
     async def record_write(*a: Any, **kw: Any) -> None:
         return None
 
@@ -341,8 +493,12 @@ async def test_a_document_another_write_holds_is_left_and_the_others_rewritten(
     monkeypatch.setattr(writes.source_claims, "heads_under_claim", heads_under_claim)
     monkeypatch.setattr(writes.document_gate, "admit", admit)
     monkeypatch.setattr(writes, "_store_edit", store_edit)
+    monkeypatch.setattr(writes.item_links_write, "relabel_owner", relabel_owner)
     out = await _confirm()
     assert (out.count, out.declassified, stored) == (3, 2, ["notes/1.md", "notes/3.md"])
+    # Fails when a document relabelled in place keeps the rows it owns under its old label.
+    narrowed = set_ids.set_id(("hr#0",))
+    assert owners == [("team~derived", f"notes/{i}.md", narrowed) for i in (1, 3)]
     ((_, subject),) = world["audit"]
     assert subject["rows"] == {"document": ["d1", "d3"]}
 

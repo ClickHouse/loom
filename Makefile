@@ -184,7 +184,7 @@ SDK_ADAPTERS_RESOLUTION ?= highest
 # The adapters typed through structural twins need no extra: every venv checks them too.
 SDK_ADAPTERS_NO_EXTRA = $(addprefix sdk/python/loom/integrations/,__init__.py langgraph.py strands.py)
 test-sdk-adapters: $(addprefix test-sdk-adapter-,$(SDK_ADAPTER_EXTRAS))
-.PHONY: test-sdk-mastra-memory test-sdk-mastra-memory-live
+.PHONY: test-sdk-mastra-memory test-sdk-mastra-memory-live test-sdk-stores-live
 test-sdk-mastra-memory:
 	npm --prefix sdk/typescript run test -- src/integrations/mastra-memory.test.ts
 
@@ -192,6 +192,12 @@ test-sdk-mastra-memory-live:
 	@test -n "$(LOOM_BASE_URL)" || (echo "LOOM_BASE_URL must name the task's Loom server"; exit 1)
 	@test -n "$(LOOM_API_KEY)" || (echo "LOOM_API_KEY must authorize the test namespace"; exit 1)
 	npm --prefix sdk/typescript run test:integ -- test/integ/mastra-memory.test.ts
+
+# The TypeScript stores' reads of their own rows; a session turns conversation recording on.
+test-sdk-stores-live:
+	@test -n "$(LOOM_BASE_URL)" || (echo "LOOM_BASE_URL must name the task's Loom server"; exit 1)
+	@test -n "$(LOOM_API_KEY)" || (echo "LOOM_API_KEY must administer the test namespace"; exit 1)
+	npm --prefix sdk/typescript run test:integ -- test/integ/store-per-item.test.ts
 
 test-sdk-adapter-%: PY = $(abspath $(SDK_ADAPTERS_VENV))/$*/bin/python
 test-sdk-adapter-%: MODULE = $(subst -,_,$*)
@@ -231,9 +237,10 @@ write-shapes:
 
 # Rewrites tests/fixtures/previous_release.json from the release tags' trees: the highest
 # version each first-party client was released at, which fixes its per-item entry
-# (server/core/client_build.py). By hand only, never in CI, so the entries stay fixed.
+# (server/core/client_build.py), and the last release's tag, whose plugins an integration
+# case runs. By hand only, never in CI, so the entries stay fixed.
 previous-release:
-	$(PYTHON) scripts/release/previous_release.py
+	$(PYTHON) -m scripts.release.previous_release
 
 # Write latency of the working tree against BASE (default the merge base with
 # origin/main), per op and mode, under each storage authority or the one AUTHORITY
@@ -523,9 +530,9 @@ bench-clickgap-replay:
 # typecheck). Every generated file with a --check (SDK tables, the refusal vectors,
 # the SDK's copy of the section split, the plugins' copy of the `loom pr decisions`
 # lines, Codex plugin copies, the served skills, the configuration and docs/reference
-# tables, the reach manifest, the plugin eval's tool definitions, the
-# invisible-character fixture, the stable-op vectors every SDK reads) must match its
-# source; regenerate with the script named in the failure.
+# tables, the reach manifest, the content shard schema, the plugin eval's tool
+# definitions, the invisible-character fixture, the stable-op vectors every SDK reads)
+# must match its source; regenerate with the script named in the failure.
 lint:
 	$(PYTHON) -m ruff check server extractor sdk/python tests scripts .claude
 	$(PYTHON) scripts/gates/function_length_gate.py
@@ -551,6 +558,7 @@ lint:
 	$(PYTHON) scripts/codegen/docs_reference.py --check
 	$(PYTHON) scripts/codegen/op_reach_census.py --check
 	$(PYTHON) scripts/codegen/content_census.py --check
+	$(PYTHON) scripts/codegen/content_schema.py --check
 	$(PYTHON) scripts/codegen/plugin_eval_tools.py --check
 	$(PYTHON) scripts/codegen/invisible_chars.py --check
 	$(PYTHON) scripts/codegen/coverage_words.py --check

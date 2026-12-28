@@ -1,6 +1,8 @@
 """The first boot's steps `heads_copied:records` and `heads_copied:record_fields` under
-the Postgres authority (`boot.MODE_STEPS`, `server/core/mode_steps.py`), and `loom
-reconcile`'s repair of the record heads after a restore (`reconcile_after_restore`).
+the Postgres authority (`boot.MODE_STEPS`, `server/core/mode_steps.py`), `loom
+reconcile`'s repair of the record heads after a restore (`reconcile_after_restore`), and
+the pages of the one-time relabel of the heads the `record_relabel` worker runs
+(`relabel_page`).
 
 The first step makes each head's newest active ClickHouse record the head (one a key, or
 one a writer for `pg_records.PER_WRITER`) and closes the head's other active records in a
@@ -13,12 +15,14 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from itertools import groupby
-from typing import Any
+from operator import itemgetter
+from typing import Any, Final, NamedTuple
 
-from server.core import mode_steps, pg
-from server.core.datetimes import naive_utc_now_seconds
+from server.core import jobs, label_scope, mode_steps, org_registry, pg
+from server.core.datetimes import as_aware_utc, naive_utc_now_seconds
 from server.erasure.domain.scopes import Unfinished
 from server.memory.store import next_version, pg_records, records_copy
 
@@ -138,11 +142,13 @@ _RECONCILE_KEYS = 1000  # not a setting: an operator command's page
 async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> tuple[int, int]:
     """`loom reconcile`, after the erasures ran again, over each key a head or a projection
     row was written for at or after `after`: a head the projection holds no active row of
-    is sent again, and an active record no head holds is closed (`records_copy.republish`
-    checks both again under the keys' record locks). Nothing is deleted. Under `apply` the
-    copy steps run first when a restore undid them; a dry run of such a restore counts
-    nothing. Returns the heads sent and the records closed (to send and to close, in a
-    dry run)."""
+    is sent again, one it holds at the head's version with other label columns than its
+    writer's row carries, or than the head stores as published, is sent again at that
+    version with its writer's row's label, which the head then stores, and an active
+    record no head holds is closed (`records_copy.republish` checks each again under the
+    keys' record locks). Nothing is deleted. Under `apply` the copy steps run first when a
+    restore undid them; a dry run of such a restore counts nothing. Returns the heads sent
+    and the records closed (to send and to close, in a dry run)."""
     if apply:
         for name, make in STEPS.items():
             await mode_steps.run_once(name, make(ch, Unfinished()))
@@ -161,11 +167,11 @@ async def reconcile_after_restore(after: datetime, *, apply: bool, ch: Any) -> t
             part = pairs[start : start + _RECONCILE_KEYS]
             heads = await records_copy.heads_of_keys(org, namespace, part)
             active, newest = await records_copy.projection_of_keys(org, namespace, part, ch=ch)
-            stale, closing = _repairs(heads, active, newest)
+            stale, closing, due = _repairs(heads, active, newest)
             if not apply:
-                sent, closed = sent + len(stale), closed + len(closing)
-            elif stale or closing:
-                raised, shut = await records_copy.republish(org, namespace, stale, closing)
+                sent, closed = sent + len(stale) + len(due), closed + len(closing)
+            elif stale or closing or due:
+                raised, shut = await records_copy.republish(org, namespace, stale, closing, due)
                 sent, closed = sent + raised, closed + shut
     return sent, closed
 
@@ -174,11 +180,15 @@ def _repairs(
     heads: dict[tuple[str, ...], pg_records.Prior],
     active: list[dict[str, Any]],
     newest: dict[str, int],
-) -> tuple[list[tuple[pg_records.Prior, int]], list[tuple[dict[str, Any], str | None]]]:
+) -> tuple[
+    list[tuple[pg_records.Prior, int]],
+    list[tuple[dict[str, Any], str | None]],
+    list[pg_records.Prior],
+]:
     """The heads the projection holds no active row of, each with the newest version it
-    holds of that record, and the closed versions of its active rows no head holds, each
-    with the record id of the head it would have (`pg_records.head_key`; None for none),
-    which the repair checks again under the key's lock."""
+    holds of that record; the closed versions of its active rows no head holds, each with
+    the record id of the head it would have (`pg_records.head_key`; None for none); and
+    the heads `relabelled` names. The repair checks each again under the key's lock."""
     shown = {str(r["record_id"]) for r in active}
     stale = [
         (head, newest.get(head.record["record_id"], 0))
@@ -202,4 +212,170 @@ def _repairs(
             now=now,
         )
         closing.append((shut, head.record["record_id"]))
-    return stale, closing
+    return stale, closing, relabelled(heads, active)
+
+
+def relabelled(
+    heads: dict[tuple[str, ...], pg_records.Prior], active: list[dict[str, Any]]
+) -> list[pg_records.Prior]:
+    """The heads the projection holds an active row of at their version whose label
+    columns differ from their writer's row's (`Prior.label`), a version published before
+    the build that labels record versions or before that row took or lost a removal, or
+    from those its close would carry (`Prior.published`), which a restore of one store or
+    an older build's repair leaves apart."""
+    shown = {str(r["record_id"]): r for r in active}
+    return [
+        head
+        for head in heads.values()
+        if (row := shown.get(head.record["record_id"])) is not None
+        and int(row["version"]) == head.record["version"]
+        and _label_drifted(row, head)
+    ]
+
+
+# The record of the one-time relabel of the heads in `loom.mode_step_passes`.
+RELABEL_STEP: Final = "records_relabelled"
+# The first migration whose every build publishes a record version's label beside its rows
+# (the `label` entry of a `record.publish` job), which came with no migration of its own:
+# schemas/migrations/477_kept_sides_gate.sql is the first file after it. A publisher below
+# it sends a relabel's rows with the defaults at the same version, which `FINAL` keeps as
+# the last insert, and a job it enqueued carries no label.
+RECORD_LABELS_MIGRATION: Final = 477
+
+
+class RelabelCursor(NamedTuple):
+    """Where the relabel stands, as its record's cursor holds it (`_asdict`, and
+    `RelabelCursor(**cursor)` back): the time on Postgres's clock of the pass that started
+    the walk, before which an org's open `record.publish` jobs hold its heads back
+    (`since`); the last head the round read, None once the round has read each of its
+    heads (`after`); the orgs whose heads a round skipped, left to walk (`skipped`); and
+    the one org the round walks, None for the first round, which walks every org (`org`)."""
+
+    since: str
+    after: list[str] | None
+    skipped: list[str]
+    org: str | None = None
+
+    @property
+    def started(self) -> datetime:
+        """`since` as a time."""
+        return datetime.fromisoformat(self.since)
+
+    def past(self, page: RelabelPage) -> RelabelCursor:
+        """The cursor after `page`, one of this round's pages."""
+        return self._replace(after=page.last, skipped=sorted({*self.skipped, *page.left_out}))
+
+
+class RelabelPage(NamedTuple):
+    """What one page of the relabel did: the heads it read, those it sent again and those
+    it skipped; the cursor to go on from, None once no head was left past the one it
+    started at; whether a shut cell gate held it at that cursor before the page's end; and
+    the orgs whose heads it skipped, sorted."""
+
+    read: int
+    sent: int
+    skipped: int
+    last: list[str] | None
+    held: bool = False
+    left_out: tuple[str, ...] = ()
+
+
+async def relabel_page(
+    after: Sequence[str],
+    refused: Collection[str],
+    *,
+    since: datetime,
+    ch: Any,
+    only: str | None = None,
+) -> RelabelPage:
+    """One page of the relabel: the next heads past `after` (org, namespace, record id;
+    `records_copy.heads_page`), of the org `only` alone when it is given, and each of them
+    `relabelled` names sent again at its version with its field rows and its writer's label
+    (`records_copy.republish`, which checks it again under the key's record lock). The
+    heads of an org are skipped and the org named while it holds a `record.publish` job
+    enqueued before `since` (`jobs.open_before`), which may carry no label and land after
+    the page passed its head, or while it takes no work (`org_registry.takes_work`:
+    suspended, deleting or deleted). A shut cell gate holds the page before the namespace
+    it reached, and the page counts the heads of the namespaces before that one alone."""
+    rows = await records_copy.heads_page(after, org=only)
+    if not rows:
+        return RelabelPage(0, 0, 0, None)
+    waiting = await jobs.open_before(pg_records.KIND, since, {r["org"] for r in rows})
+    last, read, sent, skipped = list(after), 0, 0, 0
+    left_out: set[str] = set()
+    for (org, namespace), group in groupby(rows, key=itemgetter("org", "namespace")):
+        part = list(group)
+        if org not in waiting and org_registry.takes_work(org, refused):
+            sent += await _relabel(org, namespace, part, ch=ch)
+        elif org not in waiting and org_registry.gate_shut():
+            return RelabelPage(read, sent, skipped, last, True, tuple(sorted(left_out)))
+        else:
+            skipped += len(part)
+            left_out.add(org)
+        read += len(part)
+        last = [org, namespace, part[-1]["record_id"]]
+    return RelabelPage(read, sent, skipped, last, False, tuple(sorted(left_out)))
+
+
+async def _relabel(org: str, namespace: str, part: list[dict[str, Any]], *, ch: Any) -> int:
+    """Send again each head of `part`, one namespace's heads of a page, that `relabelled`
+    names; the heads sent. The heads of their keys outside the page (another writer's, for
+    a schema of `pg_records.PER_WRITER`) are left to their own page."""
+    keys = sorted({(r["schema_name"], r["memory_key"]) for r in part})
+    ids = {r["record_id"] for r in part}
+    heads = await records_copy.heads_of_keys(org, namespace, keys)
+    active = await records_copy.active_of_keys(org, namespace, keys, ch=ch)
+    due = [h for h in relabelled(heads, active) if h.record["record_id"] in ids]
+    if not due:
+        return 0
+    sent, _ = await records_copy.republish(org, namespace, (), (), due)
+    return sent
+
+
+async def next_round(cursor: RelabelCursor, refused: Collection[str]) -> RelabelCursor | None:
+    """The round after `cursor`'s, which has read each of its heads: None once no org is
+    left to walk; else the heads of the first org left that takes work now and holds no
+    `record.publish` job enqueued before the walk started (`jobs.open_before`), from its
+    first, or while none does a round that reads nothing, its orgs still left. An org a
+    round skipped is left to walk while it holds a head and is neither deleting nor deleted
+    (`org_registry.retired_of`), so one whose job stays open stays left, as a suspended org
+    does."""
+    if not cursor.skipped:
+        return None
+    retired = await org_registry.retired_of(cursor.skipped)
+    held = await records_copy.orgs_with_heads(cursor.skipped)
+    left = [org for org in cursor.skipped if org in held and org not in retired]
+    if not left:
+        return None
+    working = [org for org in left if org_registry.takes_work(org, refused)]
+    waiting = await jobs.open_before(pg_records.KIND, cursor.started, working)
+    ready = [org for org in working if org not in waiting]
+    if not ready:
+        return cursor._replace(after=None, skipped=left, org=None)
+    org = ready[0]
+    start = [org, *records_copy.HEADS_START[1:]]
+    return cursor._replace(after=start, skipped=[o for o in left if o != org], org=org)
+
+
+async def relabel_after_restore(after: datetime, *, apply: bool) -> bool:
+    """After a ClickHouse restore, `after` its point less the write margin: whether the
+    relabel's record goes (in a dry run, would go), as it does when it exists and its walk
+    did not pass before `after`, since the restore took back what the walk sent after that
+    and nothing else sends it again. Under `apply` the record is deleted, so the
+    `record_relabel` worker walks every head again from the first; a restore runs with
+    every process stopped, so none holds the walk passed in memory."""
+    cursor, passed_at = await mode_steps.recorded(RELABEL_STEP)
+    if cursor is None and passed_at is None:
+        return False
+    if passed_at is not None and as_aware_utc(passed_at) < as_aware_utc(after):
+        return False
+    if apply:
+        await mode_steps.forget(RELABEL_STEP)
+    return True
+
+
+def _label_drifted(row: dict[str, Any], head: pg_records.Prior) -> bool:
+    """Whether the projection's active row of `head` carries other label columns than its
+    writer's row (`Prior.label`) or than its close would (`Prior.published`)."""
+    shown = label_scope.carried(row)
+    return any(shown != label_scope.carried(held or {}) for held in (head.label, head.published))

@@ -210,8 +210,9 @@ what may reach anyone a reply goes to. Its grant opens the shared collection it 
 and none of that collection's children, and at most to read: a `public` grant above
 `viewer` counts as `viewer`. It opens no personal collection. No grant is written under
 `public` but such a public grant, no token is ever `public`, and no account takes it as
-its login handle. A person's grant ranks a row under `public` as no grant of theirs,
-and revoking a person never takes the public principal's rows.
+its login handle. A row under `public` is the public principal's alone: no read of a
+person's grants counts it, a person's join, leave or withdrawn request leaves it as it
+is, and revoking a person never takes it.
 
 The public's grant stops at its collection because a person decided it on that
 collection's dry run, which counts that collection alone. A child created or moved under
@@ -621,7 +622,11 @@ before its budget counts them), a citation check's discussion, the passage aroun
 each quote a correction's citations are served with (cut on both sides), the title,
 description and tags `knowledge.update_metadata` answers with, a draft decision's answer,
 the title of each document `governance.labelled_list` names (a listed row, a cited item, a
-declared write) and a dry run of `governance.declassify` lists, and the live broker mask.
+declared write) and a dry run of `governance.declassify` lists, the knowledge entries of a
+stack (`memory.stack`, and a context pack's), the passages a run's reliance record serves
+(`run.reliance`), the items a search links to its hits (`expand.links`: a node by its own
+item, an edge by the item the hit's links were read from and by each item that asserts
+it), and the live broker mask.
 A stored live result is masked again on each page read, under the namespace each row is
 filed under, so a class revoked since the call that stored it is honoured. A synthesis
 masks each chunk, and the line a demoting mark leads a section with, before a model reads
@@ -678,18 +683,22 @@ stored (a metadata update, a dataset approval, a draft decision, each correction
 `knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) is served
 instead with each text it would mask, and each document title of a hold, reading `masked`
 whole, and `degraded` names `field_classes_unread`, as a 503 would say the write failed. A
-live leg whose rows cannot be masked reads `unavailable: reach_unverified`. Off a
-collection a role that cannot be read is no admin's: a caller whose check as an admin of
-the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
-role by its grants cannot be read, read the classes the grant maps list and never every
-class, and a service account whose own grant cannot be read takes no role from its
-creator. A read that masks is then served, with those classes. A read that refuses a
-hidden class (the reads above that mask nothing, a facet filter and an original file's
-download) answers 503 `field_classes_unavailable` where the class is hidden only in
-namespaces read that way, as the request may read it and the call can be sent again, and
-its 403 where a class is hidden in a namespace whose roles were all read. No class is
-written until every live replica masks ([rolling upgrades](rolling-upgrades.md), rule
-777). `loom.read.masked_values` counts what was masked, by class and surface.
+live leg whose rows cannot be masked reads `unavailable: reach_unverified`. A stack whose
+knowledge entries cannot be masked serves none of them, and `degraded` names
+`memory.stack: knowledge_dropped`; a search whose linked items cannot be masked expands no
+hit, its `links_expand` leg reads `unavailable` and `degraded` names
+`search: links_expand_dropped`. Off a collection a role that cannot be read is no admin's:
+a caller whose check as an admin of the namespace cannot be verified, and a bot, a trusted
+caller or a person audience whose role by its grants cannot be read, read the classes the
+grant maps list and never every class, and a service account whose own grant cannot be
+read takes no role from its creator. A read that masks is then served, with those classes.
+A read that refuses a hidden class (the reads above that mask nothing, a facet filter and
+an original file's download) answers 503 `field_classes_unavailable` where the class is
+hidden only in namespaces read that way, as the request may read it and the call can be
+sent again, and its 403 where a class is hidden in a namespace whose roles were all read.
+No class is written until every live replica masks
+([rolling upgrades](rolling-upgrades.md), rule 777). `loom.read.masked_values` counts what
+was masked, by class and surface.
 
 The stored answer of a keyed write is replayed only to the caller it was built for, whose
 key holds the subject, the pinned end user and each party the call runs through
@@ -909,7 +918,7 @@ these rules too.
 An invitation never outlasts its maker's admin. Its maker is the account the admin
 rests on: the caller, or a delegated token's creator, whose live grant holds the token to
 it. `grants.invite` and `grants.accept_invite` both read that account's grants as the gate
-reads them (`authz.subject_grant_role`): on a collection its own, its groups' and
+reads them (`authz.account_grant_role`): on a collection its own, its groups' and
 everyone's, there or on a collection above; elsewhere its grant, or an inheriting service
 account's creator's. The maker's account must also be active and their subject not
 revoked, as for a token they delegated (`delegation.creator_account_active`,
@@ -1065,19 +1074,25 @@ already past its maker check as that step runs can still write their id, as a gr
 issuer or an invitation's maker, as a `grants.create` in flight can; such a link admits
 nobody, since the step revokes the user's grants first. The request ledger keeps the
 user's calls for cost with their `user:<id>` subject scrubbed. A call answered to the user
-has its audience scrubbed when it names them under any spelling the directory ties to
-them (a read records a person audience by login handle), and keeps its caller's
-identity. The user's newest-call
-row is deleted. Deleting a SCIM group revokes the grants that named it, so a group made
-later under the same id starts with none. Collections that hold other writers' documents
-stay: Loom deletes only what its writer asked to delete. `collection.delete` purges what
-its collection held (a namespace erasure that takes the rows off disk) before the
-collection leaves the tree. A user-scope `erasure.export` returns the chunks and the
-conversation rows (transcript turns, saved messages and threads) that user owns in the
-collections its caller may read, and in the user's own personal collection. An org admin
-may erase a collection's rows without reading them; a platform admin sees every
-collection. Each section's read leaves out what the caller may not see before its limit,
-so a hidden row never takes a visible row's place on the page.
+has its audience scrubbed when it names them under any spelling the directory ties to them
+that names no other account (a read records a person audience by login handle), and keeps
+its caller's identity. A call of another caller whose `subject` or `read_user_id` entry
+names the user and nobody else (by their id, the login handle of their account, active or
+deactivated, an address the directory ties to them that no other account holds, apart from
+an email their account stores unverified where the account is deactivated or another
+person holds the address as a verified alias, or, while their account holds a verified
+email, a verified alias of theirs that no other account holds) has that entry and the
+digest of its arguments scrubbed, and keeps its caller's identity and every other entry.
+The user's newest-call row is deleted. Deleting a SCIM group revokes the grants that named
+it, so a group made later under the same id starts with none. Collections that hold other
+writers' documents stay: Loom deletes only what its writer asked to delete.
+`collection.delete` purges what its collection held (a namespace erasure that takes the
+rows off disk) before the collection leaves the tree. A user-scope `erasure.export`
+returns the chunks and the conversation rows (transcript turns, saved messages and
+threads) that user owns in the collections its caller may read, and in the user's own
+personal collection. An org admin may erase a collection's rows without reading them; a
+platform admin sees every collection. Each section's read leaves out what the caller may
+not see before its limit, so a hidden row never takes a visible row's place on the page.
 
 ## Namespace guides
 

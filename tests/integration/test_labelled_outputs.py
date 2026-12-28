@@ -309,7 +309,15 @@ async def test_a_read_serves_the_label_to_a_reader_of_its_namespaces_only(
     await _remember(w, "lo-read", "plan")
     doc = {"namespace": NS, "source_uri": "notes/plan.md", "content": f"# Plan\n\n{TEXT}\n"}
     await w.ok(w.x, "knowledge.upsert", {**doc, "derived_from_run": "lo-read"})
-    label = {"namespaces": ["r1"], "person_only": False, "lapsed": []}
+    # p1 holds no declassify role and the row is kept for nobody: nothing to disclose or share.
+    label = {
+        "namespaces": ["r1"],
+        "person_only": False,
+        "lapsed": [],
+        "can_disclose": False,
+        "disclosure_target": None,
+        "can_share": False,
+    }
     memory = {"namespace": NS, "agent": "a", "memory_key": "plan"}
     document = {"namespace": NS, "source_uri": "notes/plan.md"}
 
@@ -317,6 +325,12 @@ async def test_a_read_serves_the_label_to_a_reader_of_its_namespaces_only(
     assert (got["found"], got.get("label")) == (True, label), got
     got = await w.ok(w.p1, "knowledge.get", document)
     assert got.get("label") == label, got
+
+    by_score = {"namespace": NS, "agent": "a", "sort_by": "score"}
+    listed = await w.ok(w.p1, "memory.list", by_score)
+    assert [(e["memory_key"], e.get("label")) for e in listed["entries"]] == [("plan", label)]
+    hidden_list = await w.ok(w.y, "memory.list", by_score)
+    assert (hidden_list["total"], hidden_list["entries"]) == (0, [])
 
     hidden = await w.ok(w.y, "memory.get", memory)
     assert (hidden["found"], "label" in hidden) == (False, False), hidden

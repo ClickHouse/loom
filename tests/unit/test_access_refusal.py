@@ -114,7 +114,7 @@ def test_a_refused_collection_points_at_collection_list_and_a_namespace_does_not
     assert mcp_auth.DASHBOARD_REQUEST in other["structuredContent"]["error"]
 
 
-def test_an_assistant_connection_is_pointed_at_no_tool_it_cannot_call() -> None:
+def test_a_connection_without_a_router_is_pointed_at_no_tool_it_cannot_call() -> None:
     auth = AuthInfo(
         subject="avery@example.com",
         org="clickhouse",
@@ -123,13 +123,13 @@ def test_an_assistant_connection_is_pointed_at_no_tool_it_cannot_call() -> None:
         is_service_account=False,
     )
     col = mcp_auth._not_accessible_result(
-        "loom_knowledge_search", auth, "col-research", org="clickhouse", assistant=True
+        "loom_knowledge_search", auth, "col-research", org="clickhouse", no_router=True
     )
     text = col["structuredContent"]["error"]
     assert "admin" in text
     assert "loom_op" not in text and "loom_search" not in text
     plain = mcp_auth._not_accessible_result(
-        "loom_knowledge_search", auth, "other", org="clickhouse", assistant=True
+        "loom_knowledge_search", auth, "other", org="clickhouse", no_router=True
     )
     assert mcp_auth.DASHBOARD_REQUEST in plain["structuredContent"]["error"]
     assert "loom_search" not in plain["structuredContent"]["error"]
@@ -327,7 +327,7 @@ def test_a_namespace_or_collection_refusal_says_why_a_held_platform_admin_does_n
         writer = replace(holder, roles=(Role.WRITER,))
         for ns in ("team-x", "col-team-docs", "col-me-0123456789abcdef"):
             for auth, noted in ((holder, True), (writer, False)):
-                for flags in ({}, {"unverified": True}, {"assistant": True}, {"away": True}):
+                for flags in ({}, {"unverified": True}, {"no_router": True}, {"away": True}):
                     text = mcp_auth._not_accessible_result(
                         "loom_memory_get", auth, ns, org="clickhouse", **flags
                     )["structuredContent"]["error"]

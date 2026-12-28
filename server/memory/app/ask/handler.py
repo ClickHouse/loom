@@ -12,7 +12,7 @@ behave exactly as memory.search.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from server.core import tenant_slots
 from server.core.llm_free import refuse_synthesis
@@ -225,16 +225,17 @@ def _precedents_on(input: MemoryAskInput, settings: Any) -> bool:
 
 
 async def _ask_precedent(
-    input: MemoryAskInput, llm: Any, settings: Any
+    input: MemoryAskInput, llm: Any, settings: Any, *, held_out: bool
 ) -> tuple[str, str, dict[str, LabelScope] | None]:
     """(precedent key, request-shape digest, the label scopes the shape was hashed from);
-    '', '' and None when precedent reuse is off."""
+    '', '' and None when precedent reuse is off. `held_out` is the probation hold the ask
+    read (`ask_shape_sha256`)."""
     if not (_precedents_on(input, settings) and llm is not None):
         return "", "", None
     from server.memory.domain.precedents import precedent_key
 
     scopes = await precedent_scopes(input, settings)
-    precedent_shape = await ask_shape_sha256(input, settings, scopes)
+    precedent_shape = await ask_shape_sha256(input, settings, scopes, held_out=held_out)
     return precedent_key(input.query, precedent_shape), precedent_shape, scopes
 
 
@@ -337,12 +338,17 @@ async def _handle_prepared_ask(
             update={"namespace_scope": settings.memory_search_default_namespace_scope}
         )
     search_input = _ask_search_input(input, retrieval_query, uid=uid, rid=rid, sid=sid)
+    # The probation hold is live too and read once, here: the precedent's key and every
+    # leg of the ask take this value.
+    held_out = bool(settings.memory_ask_exclude_unverified_external)
 
     llm, llm_cheap, llm_mid, llm_cached, budget_capped, budget_ratio = await _ask_clients(
         input, settings
     )
 
-    precedent_key, precedent_shape, scopes = await _ask_precedent(input, llm, settings)
+    precedent_key, precedent_shape, scopes = await _ask_precedent(
+        input, llm, settings, held_out=held_out
+    )
 
     # The run's own notes precede the memories in the prompt.
     scratchpad = ""
@@ -385,6 +391,7 @@ async def _handle_prepared_ask(
         route_prior_max_cheap=input.route_prior_max_cheap,
         default_answer_chars=input.default_answer_chars,
         prepared_knowledge=prepared,
+        held_out=held_out,
     )
     degradations.restore(pending_noted)
 
@@ -749,13 +756,19 @@ _ASK_SHAPE_EXCLUDE = frozenset({"query", "org", "namespace", "run_id", "preceden
 # fields, only a value off its default is hashed, so a release that adds a setting
 # keeps the stored precedents. The precedent settings only decide whether to reuse.
 _ASK_SHAPE_SETTINGS = ("memory_ask_", "memory_search_", "memory_rrf_")
+# The probation hold, read by `_handle_prepared_ask` and passed on as `held_out`.
+_PROBATION_HOLD: Final = {
+    "memory_ask_exclude_unverified_external": "read once per ask, hashed as read"
+}
 
 
 # Names of the settings that bound how long a call waits or retries, not what it answers.
 _OPERATIONAL_SUFFIXES = ("_timeout_s", "_timeout_ms", "_bound_s", "_bound_retries", "_wall_ms")
 
 
-def _shape_settings(settings: Any) -> dict[str, Any]:
+def _shape_settings(settings: Any, held_out: bool) -> dict[str, Any]:
+    """The settings of the shape that are off their default, by name. The probation hold
+    is hashed as `held_out`, the value the ask read, not as the live setting reads now."""
     shape = {}
     for name, field in type(settings).model_fields.items():
         if not name.startswith(_ASK_SHAPE_SETTINGS) or name.startswith("memory_ask_precedent"):
@@ -764,7 +777,7 @@ def _shape_settings(settings: Any) -> dict[str, Any]:
         # a call cut short already changes the window the precedent is checked against.
         if name.endswith(_OPERATIONAL_SUFFIXES) or "_ttl" in name:
             continue
-        value = getattr(settings, name)
+        value = held_out if name in _PROBATION_HOLD else getattr(settings, name)
         if value != field.get_default(call_default_factory=True):
             shape[name] = value
     return shape
@@ -794,20 +807,15 @@ def _label_shape(namespace: str, scopes: Mapping[str, LabelScope]) -> dict[str, 
     an answer with one who does not."""
     if all(s.plain for s in scopes.values()):
         return {"beside": [t for t in sorted(scopes) if t != namespace]}
-    return {"scopes": [_canonical(scopes[t].cache_key) for t in sorted(scopes)]}
-
-
-def _canonical(value: Any) -> Any:
-    """`value` with every set sorted, so its JSON is the same in every process."""
-    if isinstance(value, (set, frozenset)):
-        return sorted(_canonical(v) for v in value)
-    if isinstance(value, (tuple, list)):
-        return [_canonical(v) for v in value]
-    return value
+    return {"scopes": [scopes[t].cache_key for t in sorted(scopes)]}
 
 
 async def ask_shape_sha256(
-    input: MemoryAskInput, settings: Any, scopes: Mapping[str, LabelScope] | None = None
+    input: MemoryAskInput,
+    settings: Any,
+    scopes: Mapping[str, LabelScope] | None = None,
+    *,
+    held_out: bool,
 ) -> str:
     """sha256 over the ask's non-default, non-identity fields and what its search may read
     (`_label_shape` of `scopes`, read here when not given). A `user_id` or `session_id` the
@@ -818,7 +826,9 @@ async def ask_shape_sha256(
     token bound to one end user never shares a precedent with another user's token whatever
     the body names. The agent whose promoted rules the knowledge passages serve is part of
     the shape when it is not the body's agent ('-' when the body sends none), so a bot's
-    token never reuses an answer drawn from another bot's rule."""
+    token never reuses an answer drawn from another bot's rule. `held_out` is the probation
+    hold as the ask read it, the value its legs take: the shape reads the live setting for
+    it nowhere, since that can change while the ask runs."""
     import hashlib
     import json
 
@@ -837,13 +847,22 @@ async def ask_shape_sha256(
         shape["rule_agent"] = rule_agent
     # Absent, not empty, at every default, so a release that adds a setting keeps the
     # stored precedents.
-    if shaped := _shape_settings(settings):
+    if shaped := _shape_settings(settings, held_out):
         shape["settings"] = shaped
     # Always set, so no precedent keyed by a shape without it, which every reader of the
     # namespace shared, matches.
     if scopes is None:
         scopes = await precedent_scopes(input, settings)
     shape["label_scope"] = _label_shape(input.namespace, scopes)
+    # Set while probation holds rows out, so no precedent keyed without it matches: a
+    # build that held no raw turn out may have written one from a turn this ask may not
+    # read, and a stored answer names no turn it read.
+    if held_out:
+        shape["held_turns"] = True
+    # Always set, so no precedent keyed by a shape without it matches: a build that
+    # stores the answer of an ask that read a raw turn may have written one from a turn
+    # this ask's caller does not read, and a stored answer names no caller's reach.
+    shape["read_no_turn"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

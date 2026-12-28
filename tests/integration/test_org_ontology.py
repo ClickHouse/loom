@@ -2,10 +2,12 @@
 the org, which follows it, adds its own alias, copies it, hides it or follows it again; an
 org change answers where it reaches before it is saved; a namespace spelling shadows the
 org's; a term the org retires leaves the namespaces that follow it; the org list counts
-where each term is copied, hidden and shadowed; an org document plans and applies in the org layer,
-again over the terms it leaves as they are, and its reach names the namespace terms its
-aliases shadow; what only a namespace sets is refused; and only an org admin reaches the
-org ops."""
+where each term is copied, hidden and shadowed, a seed relation's spellings included, as
+its dry run does; a namespace lists a seed relation the org hides as off at the org, with
+the org's version, and refuses every action on it; an org document plans and applies in
+the org layer, again over the terms it leaves as they are, and its reach names the
+namespace terms its aliases shadow; what only a namespace sets is refused; and only an org
+admin reaches the org ops."""
 
 from __future__ import annotations
 
@@ -77,6 +79,13 @@ def test_an_org_term_reaches_every_namespace_which_follows_copies_or_hides_it(
         usage_notes="Use for issued bills.",
     )
     assert saved["entry"]["origin"] == "org" and saved["namespace"] == "_org"
+    # The dry run answered the term the save stored, and that it wrote nothing.
+    assert (tried["sha256"], tried["layer_effect"], tried["written"]) == (
+        saved["sha256"],
+        saved["layer_effect"],
+        False,
+    )
+    assert saved["written"] is True
     listed = org.org_terms()
     assert listed["invoice"]["origin"] == "org"
 
@@ -183,6 +192,74 @@ def test_the_org_list_names_a_follow_of_one_org_term_that_shadows_another(
     shadowed = listed["receipt"]["shadowed_in"]
     assert [n["namespace"] for n in shadowed["names"]] == [billing]
     assert listed["invoice"]["shadowed_in"]["total"] == 0
+
+
+def test_the_org_list_reaches_a_seed_relation_as_its_dry_run_does(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when the list's reach of a seed relation the org uses reads the org row, which
+    stores none of the seed's spellings: billing hides `references` and names an entity
+    type after its alias `related_to`, which the relation's set_inherited dry run counts as
+    a shadow."""
+    org = _Org(control_plane_url, mint_test_token)
+    billing = org.namespaces[0]
+    seed = {"kind": "relation_verb", "name": "references"}
+    org.ok("org.set_inherited_ontology", **seed, action="use_for_memory_facts")
+    org.ok("namespace.set_inherited_ontology", namespace=billing, **seed, action="hide")
+    org.ok("namespace.register_ontology", namespace=billing, kind="entity_type", name="related_to")
+    dry = org.ok(
+        "org.set_inherited_ontology", **seed, action="stop_using_for_memory_facts", dry_run=True
+    )
+    assert dry["reach"]["shadowed"] == [{"namespace": billing, "spelling": "related_to"}]
+    listed = org.ok(
+        "org.list_ontology", kind="relation_verb", names=["references"], with_reach=True
+    )
+    [entry] = listed["entries"]
+    assert [n["namespace"] for n in entry["shadowed_in"]["names"]] == [billing]
+    assert [n["namespace"] for n in entry["hidden_in"]["names"]] == [billing]
+
+
+def test_a_seed_relation_the_org_hides_is_listed_off_and_refuses_every_action(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when a namespace lists a seed relation the org hides, which it stores no row
+    of, with no org version or without `off_at_org`, so Structure names no last change on
+    its row and offers its actions, or when an action sent over it is taken: it applies
+    nowhere there until an org admin shows it. A register that sends back its listed
+    status is told to leave it out, which stores the namespace's fields and answers the
+    term as the list serves it before and after."""
+    org = _Org(control_plane_url, mint_test_token)
+    billing = org.namespaces[0]
+    seed = {"kind": "relation_verb", "name": "blocks"}
+    org.ok("org.set_inherited_ontology", **seed, action="hide")
+    read = {"namespace": billing, "kind": "relation_verb", "names": ["blocks"], "status": None}
+    listed = org.ok("namespace.list_ontology", **read)
+    [entry] = listed["entries"]
+    assert (entry["origin"], entry["sha256"], entry["off_at_org"]) == ("seed", "absent", "hidden")
+    assert entry["inherited_updated_by"] and entry["inherited_updated_at"]
+    for action in ("hide", "use_for_memory_facts"):
+        refused = org.ask(
+            "namespace.set_inherited_ontology",
+            namespace=billing,
+            **seed,
+            action=action,
+            if_match_inherited_sha256=entry["inherited_sha256"],
+        )
+        assert refused.status_code == 422, refused.text[:400]
+        assert refused.json()["detail"]["reason"] == "not_inherited"
+    assert org.ok("namespace.list_ontology", **read)["entries"] == listed["entries"]
+    # A register that sends back the status listed for the org's hide asks for a hide here:
+    # it is told to leave the status out, and without it stores the namespace's fields.
+    register = {"namespace": billing, **seed, "description": "Ours."}
+    refused = org.ask("namespace.register_ontology", **register, status="tombstoned")
+    assert refused.status_code == 422, refused.text[:400]
+    detail = refused.json()["detail"]
+    assert detail["reason"] == "inherited_term"
+    assert "leave status out" in detail["message"] and "org.set_inherited" in detail["message"]
+    answer = org.ok("namespace.register_ontology", **register)
+    [saved] = org.ok("namespace.list_ontology", **read)["entries"]
+    assert (saved["description"], saved["off_at_org"]) == ("Ours.", "hidden")
+    assert (answer["previous"], answer["entry"]) == (entry, saved)
 
 
 def test_an_org_document_plans_and_applies_in_the_org_layer(

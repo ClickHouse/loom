@@ -121,5 +121,5 @@ export function renderCollectionsLine(result, { writes = true } = {}) {
 /** Whether the parsed roster routes the tools the collections line names: a
  *  roster left to the server (null) may, since its default lists `loom_op`. */
 export function listsCollections(toolset) {
-  return toolset !== "assistant";
+  return toolset !== "assistant" && toolset !== "recall";
 }

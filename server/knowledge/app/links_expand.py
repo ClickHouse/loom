@@ -51,7 +51,7 @@ LEG: Final = "links_expand"
 QUERY_TAG: Final = "knowledge.links.expand"
 # The request field that names the relations an expansion follows.
 RELATIONS_FIELD: Final = "expand.links.relations"
-# not a setting: one request's relation registry reads in flight, each cached a process
+# not a setting: one request's relation registry reads in flight, each cached per process
 _REGISTRY_READS_AT_ONCE: Final = 8
 
 
@@ -127,7 +127,7 @@ def _expired(e: Exception, budget: asyncio.Timeout) -> bool:
 
 async def _registries(org: str, namespaces: Collection[str]) -> dict[str, RelationIndex]:
     """The relation registry of each of `namespaces`, `_REGISTRY_READS_AT_ONCE` read at
-    once, each cached a process (`load_relations`)."""
+    once, each cached per process (`load_relations`)."""
     order = tuple(namespaces)
     found = await bounded_gather(_REGISTRY_READS_AT_ONCE, (load_relations(org, ns) for ns in order))
     return dict(zip(order, found, strict=True))
@@ -136,9 +136,9 @@ async def _registries(org: str, namespaces: Collection[str]) -> dict[str, Relati
 async def _unregistered(
     org: str, namespace: str, names: Sequence[str], reads: Reads
 ) -> tuple[RelationIndex, list[str]]:
-    """The addressed `namespace`'s relation registry, and those of `names` that neither it
-    nor any namespace `reads` resolves registers, so whichever hits rank, a name one of
-    them registers is served. Every registry holds the seed relations, so `reads` is
+    """The addressed `namespace`'s relation registry, and those of `names` registered
+    neither by it nor by any namespace `reads` resolves, so whichever hits rank, a name one
+    of them registers is served. Every registry holds the seed relations, so `reads` is
     resolved, and the registries of its namespaces read in one statement
     (`load_relations_of`), only for a name the addressed one lacks. Only the registry
     reads are tagged as the expansion's: `reads` may resolve the search's own scope."""
@@ -206,7 +206,8 @@ async def decorate(
     left of `op`'s latency budget. When no hit's namespace registers the relations sent,
     the leg is searched with no hit expanded and no scope is built. Past the budget, or
     past it in `prepare`'s relation check, the leg is cut off and no hit is expanded, so
-    the outcome names no hit. When they fail, or `prepare` could not check the
+    the outcome names no hit. When they fail, the field classes that mask the linked
+    items cannot be read (`item_links_read.expand`), or `prepare` could not check the
     relations, the leg is `unavailable` and no hit is expanded. Run it outside the
     answer's coverage tally, so the copies its reads leave out count nowhere."""
     if expanding is None or not hits:

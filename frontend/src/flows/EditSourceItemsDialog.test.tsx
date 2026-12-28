@@ -716,6 +716,26 @@ describe("a GitHub source's edit", () => {
       expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({ add_items: [{ ...item, pulls: true }] });
     });
 
+    it("ticks the history fields the entry answers and sends them once changed", async () => {
+      const { onClose } = open({ ...GITHUB, kind_options: { issue_event_fields: ["status", "assignee"] } });
+      expect(screen.getByRole("checkbox", { name: "Status" })).toBeChecked();
+      expect(screen.getByRole("checkbox", { name: "Resolution" })).not.toBeChecked();
+      await userEvent.click(screen.getByRole("checkbox", { name: "Title" }));
+      await userEvent.click(screen.getByRole("checkbox", { name: "Status" }));
+      await review();
+      expect(await screen.findByText(/history fields set to assignee, title/)).toBeVisible();
+      await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(vi.mocked(updateKnowledgeSource).mock.calls[0]?.[2]).toEqual({
+        kind_options: { issue_event_fields: ["assignee", "title"] },
+      });
+    });
+
+    it("shows no history fields where the entry answers none", () => {
+      open(GITHUB);
+      expect(screen.queryByRole("group", { name: "History fields" })).toBeNull();
+    });
+
     it("sends changed board rules in the kind options", async () => {
       const { onClose } = open(withBoards());
       const rules = screen.getByLabelText(/^Board rules/);

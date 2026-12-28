@@ -548,8 +548,8 @@ function marked(r: { entries: OntologyEntry[]; degraded?: string[] }): OntologyE
 
 /** Every term at every status, seed relations included, in the server's order (kind, then
  *  name), and whether agents are told them: the view filters by status. At the org scope,
- *  `withReach` also counts the namespaces that copy, hide or shadow each term, a read of the
- *  whole org's vocabulary. */
+ *  `withReach` also counts the namespaces that copy, hide or shadow each term the org layer
+ *  holds a row of, a read of the whole org's vocabulary. */
 export async function listOntology(id: Scope, opts: RequestOpts & { withReach?: boolean } = {}): Promise<OntologyList> {
   const { path, body } = vocabularyOp(id, "list_ontology");
   const reach = opts.withReach && isOrgScope(id) ? { with_reach: true } : {};
@@ -1229,6 +1229,9 @@ export interface PlanRow {
   refusal?: { reason: string; field: string; text: string } | null;
   /** What writing the row as planned does to the count of accepted entity types. */
   type_delta?: number;
+  /** An org plan's: where the row's change reaches, in words; empty on a row that changes
+   *  no term. */
+  reach_lines?: string[];
 }
 
 export interface TermRef {

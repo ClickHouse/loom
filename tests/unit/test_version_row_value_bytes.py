@@ -396,7 +396,7 @@ async def test_touch_version_row_carries_the_stored_bytes(
 @pytest.mark.parametrize("name", sorted(_CASES))
 def test_a_snapshot_restore_writes_the_payloads_serialized_value_verbatim(name: str) -> None:
     from server.identity.app.namespace_snapshot import snapshot_memory_row
-    from server.memory.app.snapshot_rows import restore_rows
+    from server.memory.app.snapshot_rows import RestoredRow, restore_rows
 
     stored, parsed = _CASES[name]
     source_row = mr.build_memory_version_row(_row(stored, parsed))
@@ -405,7 +405,7 @@ def test_a_snapshot_restore_writes_the_payloads_serialized_value_verbatim(name: 
     m = MemoryRow.from_snapshot(payload, org="o", namespace="n")
     assert m.value_text == stored
     (restored,) = restore_rows(
-        [payload],
+        [RestoredRow.as_sent(payload)],
         org="o",
         target_namespace="n",
         rebind_agent=None,

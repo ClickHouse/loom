@@ -21,9 +21,14 @@ from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
-from server.knowledge.domain.link_checks import LINK_CHECKS_MIGRATION
+from server.knowledge.domain.link_checks import LINK_CHECK_LABELS_MIGRATION, LINK_CHECKS_MIGRATION
 from server.knowledge.domain.mail_guard import MAIL_SOURCES_MIGRATION
 from server.knowledge.domain.media import SOURCE_MEDIA_MIGRATION
+from server.knowledge.domain.mining import (
+    DECISION_MINING_MIGRATION,
+    MINE_UPLOADS_MIGRATION,
+    MINING_SPEND_MIGRATION,
+)
 from server.knowledge.domain.recording_scope import (
     RECORDING_AUDIENCE_MIGRATION,
     RECORDING_CONTENT_MIGRATION,
@@ -41,6 +46,7 @@ from server.memory.domain.entity_kinds import (
 from server.memory.domain.person_identity import PERSON_IDENTITY_MIGRATION
 from server.memory.domain.protection import MEMORY_PROTECTION_MIGRATION
 from server.memory.domain.usage_score import USAGE_FORMULA_MIGRATION
+from server.memory.store.capture_inbox import MIGRATION as CAPTURE_INBOX_MIGRATION
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -580,6 +586,27 @@ def test_the_journal_files() -> None:
         "468_question_readers.sql",
         "469_memory_ivf.sql",
         "470_ontology_org_gate.sql",
+        "471_code_ingest_refusals.sql",
+        "472_reserved_names_org_layer.sql",
+        "473_scoped_advice.sql",
+        "474_sql_views_leave_out_org_layer.sql",
+        "475_link_check_labels.sql",
+        "476_citation_credits.sql",
+        "477_kept_sides_gate.sql",
+        "478_oauth_state_consent.sql",
+        "479_discussion_turn_kind.sql",
+        "480_code_repo_entry_settings.sql",
+        "481_issue_thread_shape_gate.sql",
+        "482_chunk_vector_tables.sql",
+        "483_source_disclosure.sql",
+        "484_relink_window_indexes.sql",
+        "485_group_members_by_member.sql",
+        "486_sql_history_shadowed_keys.sql",
+        "487_email_thread_shape_gate.sql",
+        "488_decision_mining.sql",
+        "489_capture_inbox.sql",
+        "490_decision_mining_spend.sql",
+        "491_namespace_mine_uploads.sql",
     ]
 
 
@@ -594,8 +621,10 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ENTITY_PAIRS_MIGRATION}_entity_pairs.sql").is_file()
     assert (MIGRATIONS / f"{ENTITY_PERSON_MIGRATION}_entity_person_erasure.sql").is_file()
     assert (MIGRATIONS / f"{LINK_CHECKS_MIGRATION}_link_target_checks.sql").is_file()
+    assert (MIGRATIONS / f"{LINK_CHECK_LABELS_MIGRATION}_link_check_labels.sql").is_file()
     assert (MIGRATIONS / f"{DERIVED_RULES_MIGRATION}_namespace_ontology_derived.sql").is_file()
     assert (MIGRATIONS / f"{SERVED_TEXT_MIGRATION}_served_text_derive_gate.sql").is_file()
+    assert (MIGRATIONS / f"{CAPTURE_INBOX_MIGRATION}_capture_inbox.sql").is_file()
     assert (MIGRATIONS / f"{PROVENANCE_MIGRATION}_provenance_columns.sql").is_file()
     assert (MIGRATIONS / f"{HOLD_COLUMNS_MIGRATION}_context_plane_columns.sql").is_file()
     assert (MIGRATIONS / f"{MEMORY_PROTECTION_MIGRATION}_memory_protection_gate.sql").is_file()
@@ -614,6 +643,9 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{ENTITY_CATALOG_MIGRATION}_entity_catalog_gate.sql").is_file()
     assert (MIGRATIONS / f"{MAIL_SOURCES_MIGRATION}_person_address_history.sql").is_file()
     assert (MIGRATIONS / f"{LIMITS_MIGRATION}_collection_per_item_limits.sql").is_file()
+    assert (MIGRATIONS / f"{DECISION_MINING_MIGRATION}_decision_mining.sql").is_file()
+    assert (MIGRATIONS / f"{MINING_SPEND_MIGRATION}_decision_mining_spend.sql").is_file()
+    assert (MIGRATIONS / f"{MINE_UPLOADS_MIGRATION}_namespace_mine_uploads.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:
@@ -768,10 +800,10 @@ def test_the_partition_guard_finds_a_column_that_places_the_tenant() -> None:
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:
-    """Exactly sixteen migration statements declare an HNSW index, the CREATEs of
-    loom.chunk_vectors, loom.memory_vectors, loom.memory_chunk_vectors and each vector
-    class's loom.<class>_hnsw and of their staging tables, one index each, and the schema
-    holds those alone: every other vector search is a cosineDistance scan."""
+    """Exactly nineteen migration statements declare an HNSW index, the CREATEs of the
+    four document graph tables, loom.memory_vectors, loom.memory_chunk_vectors and each
+    vector class's loom.<class>_hnsw and of their staging tables, one index each, and the
+    schema holds those alone: every other vector search is a cosineDistance scan."""
     from server.core.schema.journal import sorted_migrations, split_statements
     from server.core.schema.vector_index_ddl import INDEX_TABLES, declares_index
 
@@ -785,7 +817,7 @@ def test_vector_indexes_are_declared_only_on_index_tables() -> None:
         f"CREATE TABLE IF NOT EXISTS loom.{table}" for table in INDEX_TABLES
     ]
     assert all(declares_index(stmt) and stmt.count("vector_similarity(") == 1 for stmt in declaring)
-    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 16
+    assert schema_text().count("vector_similarity(") == len(INDEX_TABLES) == 19
     assert all("vector_similarity(" in ddl(table) for table in INDEX_TABLES)
     assert "vector_similarity(" not in BASELINE.read_text()
 

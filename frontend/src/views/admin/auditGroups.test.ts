@@ -197,6 +197,7 @@ describe("groupRows", () => {
     ]);
     expect(eventLabel("knowledge.document.rewritten")).toBe("Document rewritten");
     expect(eventLabel("governance.declassified")).toBe("Declassified");
+    expect(eventLabel("memory.disclosed")).toBe("Disclosed");
   });
 
   // Fails when an attribution opt-out's rewrites read as a speaker erasure that removed

@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from server.assistant.app import answer_judge
 from server.assistant.domain.feedback import AnswerRecord, CitedItem, FinishedAnswer
 from server.assistant.store import feedback as feedback_store
 from server.core import ch
 from server.core.naming import RESERVED_NAME_PATTERN
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import ddl
 
 ROOT = Path(__file__).resolve().parents[2]
 [MIGRATION] = (ROOT / "schemas/migrations").glob("*_answer_feedback.sql")
@@ -92,25 +92,23 @@ _NOT_HELD = {
 
 
 def _judge_row() -> dict[str, object]:
-    item = answer_judge.QueuedAnswer(
-        org="acme",
-        namespace="support",
-        namespaces_read=("support", "policies"),
-        carried=frozenset(),
-        run_id=ANSWER.run_id,
-        answered_at=datetime(2026, 3, 1),
-        answer_sha256="a" * 64,
-        user_id="ada@example.com",
-        question="",
-        answer="",
-        evidence=(),
-    )
-    return answer_judge._judge_row(
-        item,
-        "correct",
-        {"grounded": "pass"},
-        stored={"ts": datetime(2026, 3, 1), "retention_days": 90},
-        judge="f" * 16,
+    stored = {
+        "answered_at": datetime(2026, 3, 1),
+        "ts": datetime(2026, 3, 1),
+        "namespace": "support",
+        "run_id": ANSWER.run_id,
+        "answer_sha256": "a" * 64,
+        "namespaces_read": ["support", "policies"],
+        "user_id": "ada@example.com",
+        "retention_days": 90,
+    }
+    return feedback_store.judge_row(
+        "acme",
+        stored,
+        label="correct",
+        verdicts={"grounded": "pass"},
+        fingerprint="f" * 16,
+        actor="process:answer-judge",
     )
 
 
@@ -153,11 +151,12 @@ def test_the_table_indexes_the_run_lookup_and_refuses_every_reserved_namespace()
     assert re.findall(r"^    INDEX .*$", DDL, re.M) == [
         "    INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,"
     ]
+    # The dumped table's: a migration after the table's own replaces the check.
     assert re.search(
         r"CONSTRAINT ordinary_namespaces_only\s+CHECK NOT match\(namespace, '"
         + re.escape(RESERVED_NAME_PATTERN)
         + r"'\)",
-        DDL,
+        ddl("answer_feedback"),
     )
     assert "non_replicated_deduplication_window = 1000" in DDL
     assert "closed_by" not in COLUMNS
