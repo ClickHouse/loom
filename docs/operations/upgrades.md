@@ -2161,10 +2161,12 @@ Migration 514 marks the first release that keeps a person's acknowledgement of a
 read by every reader of its collection ([acknowledging a collection-wide
 source](../features/knowledge.md#acknowledging-a-collection-wide-source)). Until every
 live replica runs it, an add or assignment that needs one and carries no valid hash is
-stored with the acknowledgement due and `applied` naming it, no grant is checked or
-stamped, and no join turns into a request; from then on a person's add needs the hash its
-dry run answered, and a grant that adds readers past a source's count is renewed in its
-own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
+stored with the acknowledgement due and `applied` naming it, except a shared `notion` add
+that names no path, which is refused 422 `permission_path_missing` ([a shared page
+store's paths](../features/knowledge.md#a-shared-page-stores-paths)); no grant is checked
+or stamped, and no join turns into a request; from then on a person's add needs the hash
+its dry run answered, and a grant that adds readers past a source's count is renewed in
+its own confirm. An older replica names `collection_wide_ack` and `upstream_rights` in
 `ignored_args`, and would run a grant's `dry_run` for real, so the dashboard sends that
 only after this release refused the grant ([rolling
 upgrades](../architecture/rolling-upgrades.md), rule 1044). No step is needed. Sources

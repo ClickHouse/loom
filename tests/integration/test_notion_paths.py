@@ -26,7 +26,6 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any
 
 import httpx
@@ -38,9 +37,9 @@ from server.clients._checked_access import CheckedAccess
 from server.core import instances
 from server.core.ch import get_client, own_write_reads, sequential_reads, set_query_tag
 from server.identity.app import collection_readers
-from server.knowledge.app import conformance, connected_accounts, source_sync
+from server.knowledge.app import connected_accounts, source_sync
 from server.knowledge.app import presenters as presenting
-from server.knowledge.domain import access_list, native_proof, observed
+from server.knowledge.domain import access_list, observed
 from server.knowledge.domain.native_proof import NativePersonListing
 from server.knowledge.domain.source_contract import PERSON_LISTING
 from server.knowledge.domain.sources import KnowledgeSource, source_id_tag, stored_uri
@@ -58,6 +57,7 @@ from tests.unit.notion_fake import (
     at_workspace,
     oid,
     paragraph,
+    pin_person_listing,
     under_page,
 )
 
@@ -203,15 +203,6 @@ async def wiki(
         await client.aclose()
 
 
-def _verdict(monkeypatch: pytest.MonkeyPatch, listing: NativePersonListing | None) -> None:
-    """The page store's committed live verdict on person listing, as a release ships it,
-    None for none: the offers read it from the proof module, the observed add from
-    conformance."""
-    held = MappingProxyType({} if listing is None else {"notion": listing})
-    monkeypatch.setattr(native_proof, "NATIVE_PERSON_LISTING", held)
-    monkeypatch.setattr(conformance, "NATIVE_PERSON_LISTING", held)
-
-
 def _detail(r: httpx.Response, status: int) -> dict[str, Any]:
     assert r.status_code == status, r.text[:400]
     detail: dict[str, Any] = r.json()["detail"]
@@ -227,7 +218,7 @@ async def test_a_pathless_add_is_refused_before_its_probe_naming_collection_wide
     wiki: Wiki, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     w = wiki
-    _verdict(monkeypatch, None)
+    pin_person_listing(monkeypatch, None)
     refused = _detail(await w.add(), 422)
     assert (refused["code"], refused["reason"]) == ("VALIDATION_FAILED", "permission_path_missing")
     assert refused["paths"] == [COLLECTION_WIDE] == CASES["observed_unproven"]["paths"]
@@ -257,7 +248,7 @@ async def test_the_dry_run_s_hash_stores_the_acknowledgement_and_another_is_refu
     assert shown["reader_count"] == readers >= len(READERS)
     assert len(shown["ack_hash"]) == 64
 
-    stale = "0" * 64 if shown["ack_hash"] != "0" * 64 else "1" * 64
+    stale = "0" * 64
     assert _detail(await w.add(collection_wide_ack=stale), 409)["reason"] == "preview_changed"
     assert await _stored(w) is None
 
@@ -273,7 +264,7 @@ async def test_a_proven_verdict_offers_observed_and_its_pass_stores_copies_no_ot
     wiki: Wiki, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     w = wiki
-    _verdict(monkeypatch, NativePersonListing(True, "", False))
+    pin_person_listing(monkeypatch, NativePersonListing(True, "", False))
     mirrored_sources_on(monkeypatch)
     assert (await w.dry_run())["paths"] == [COLLECTION_WIDE, OBSERVED]
     refused = _detail(await w.add(), 422)

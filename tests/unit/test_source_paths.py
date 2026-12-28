@@ -18,7 +18,7 @@ import contextlib
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
-from types import MappingProxyType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -29,18 +29,17 @@ from server.core.errors import LoomServerError
 from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
 from server.knowledge.app import (
     collection_wide_ack,
-    conformance,
     connected_sources,
     mirror_readiness,
     source_paths,
 )
 from server.knowledge.app import sources as app
-from server.knowledge.domain import native_proof
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import Exposure
 from server.knowledge.domain.native_proof import NativePersonListing
 from server.settings import settings
 from tests.unit.connected_account_fake import checked
+from tests.unit.notion_fake import pin_person_listing
 from tests.unit.test_knowledge_sources import NS, ORG, _add, _Store
 from tests.unit.test_knowledge_sources import fake as fake  # the fixture
 
@@ -73,14 +72,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr("server.core.ch.get_client", lambda: None)
     monkeypatch.setattr(collection_wide_ack, "exposure_of", _exposure)
     return state
-
-
-def _verdict(monkeypatch: pytest.MonkeyPatch, listing: NativePersonListing | None) -> None:
-    """The page store's committed live verdict on `person_listing`, as a release ships it:
-    the offers read it from the proof module, the observed add from conformance."""
-    held = MappingProxyType({} if listing is None else {"notion": listing})
-    monkeypatch.setattr(native_proof, "NATIVE_PERSON_LISTING", held)
-    monkeypatch.setattr(conformance, "NATIVE_PERSON_LISTING", held)
 
 
 def _wiki(**kw: Any) -> Any:
@@ -124,7 +115,7 @@ def test_an_add_naming_no_path_is_refused_before_its_probe_with_the_offers(
     case: str,
     access: str | None,
 ) -> None:
-    _verdict(monkeypatch, listing)
+    pin_person_listing(monkeypatch, listing)
     world["serving"] = serving
     refused = _refusal(app.handle_knowledge_source_add(_wiki(access=access)))
     assert (refused["code"], refused["reason"]) == ("VALIDATION_FAILED", "permission_path_missing")
@@ -136,7 +127,7 @@ def test_an_add_naming_no_path_is_refused_before_its_probe_with_the_offers(
 def test_the_dry_run_answers_the_offers_and_the_hash_and_is_never_refused(
     fake: _Store, world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _verdict(monkeypatch, PROVEN)
+    pin_person_listing(monkeypatch, PROVEN)
     out = asyncio.run(app.handle_knowledge_source_add(_wiki(dry_run=True)))
     assert out.paths is not None
     assert [p.model_dump() for p in out.paths] == CASES["observed_offered"]["paths"]
@@ -149,7 +140,7 @@ def test_an_add_with_the_acknowledgement_names_its_path(
 ) -> None:
     """A call that is no person's act over HTTP stores the source due, as any registration
     of one does; the path is named all the same."""
-    _verdict(monkeypatch, None)
+    pin_person_listing(monkeypatch, None)
     asyncio.run(app.handle_knowledge_source_add(_wiki(collection_wide_ack=HASH)))
     src = fake.rows[KEY]
     assert src.access == domain.NAMESPACE_ACCESS and src.ack_due_at
@@ -158,7 +149,7 @@ def test_an_add_with_the_acknowledgement_names_its_path(
 def test_an_add_sent_observed_is_stored_observed_once_the_kind_proves_listing(
     fake: _Store, world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _verdict(monkeypatch, PROVEN)
+    pin_person_listing(monkeypatch, PROVEN)
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(mirror_readiness, "serving_now", lambda: True)
@@ -172,7 +163,7 @@ def test_a_sent_access_is_left_to_its_own_check(
 ) -> None:
     """Observed access on a kind that has not proved person listing, and per-item access
     on a kind that keeps no item's permission list, are refused for what they lack."""
-    _verdict(monkeypatch, None)
+    pin_person_listing(monkeypatch, None)
     for access in ("observed", "mirrored"):
         refused = _refusal(app.handle_knowledge_source_add(_wiki(access=access)))
         assert refused["reason"] == "capability_missing", refused

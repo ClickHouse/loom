@@ -4128,9 +4128,10 @@ org) and `ack_hash`. The hash binds both and no path, so one Check serves a late
 any offer. A connected or crawl add answers no `paths`, since its account sets its access.
 
 A person's add that stores such a source collection-wide sends `collection_wide_ack`, the
-dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_required`, and
-with another hash 409 `preview_changed`, which a new dry run answers. A source assigned to
-a worker (`knowledge.source.worker_assign`), and a push or table source, declares its
+dry run's `ack_hash`; without it the add is refused 422 `acknowledgement_required`, or
+`permission_path_missing` for a shared `notion` source, and with another hash 409
+`preview_changed`, which a new dry run answers. A source assigned to a worker
+(`knowledge.source.worker_assign`), and a push or table source, declares its
 upstream's rights in `upstream_rights`: `per_item`, which then needs the acknowledgement
 too, or `none`. One that reads mail needs it whatever it declares, from the assignment
 that adds the mailboxes. A person's assignment without a declaration is refused 422
@@ -4140,9 +4141,11 @@ stored with the acknowledgement due (`applied` names `collection_wide_ack` with
 `notion` add from any caller still names its path
 ([a shared page store's paths](#a-shared-page-stores-paths)). Until every live
 process runs the build that keeps acknowledgements, an add or assignment without a valid
-hash or declaration is stored due too, and refused for nobody. While the versions the live
-processes run cannot be read, a person's add or assignment without them is refused with a
-retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and nothing is written.
+hash or declaration is stored due too, and refused for nobody, except that a shared
+`notion` add that names no path is still refused 422 `permission_path_missing`. While the
+versions the live processes run cannot be read, a person's add or assignment without them
+is refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and nothing is
+written.
 
 `access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
 and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12 readers
