@@ -798,10 +798,11 @@ async def test_a_namespace_whose_shadow_holds_none_of_the_persons_sets_lists_non
 async def test_a_kept_list_that_would_be_short_raises(
     monkeypatch: pytest.MonkeyPatch, short: dict[str, Any]
 ) -> None:
-    """Label sets the scope could not read whole, a kept set whose items were not all
-    checked or were past the item rows the scope loads, and more of the person's sets in
-    the shadow than one item check takes: no list, as no count, rather than a partial one.
-    The two bounds refuse again while the sets stay past them."""
+    """Label sets the scope could not read or were past the sets one read loads, a kept
+    set whose items were not all checked or were past the item rows the scope loads, and
+    more of the person's sets in the shadow than one item check takes: no list, as no
+    count, rather than a partial one. The three bounds refuse again while the sets stay
+    past them."""
     world: dict[str, Any] = {
         "sets": {"eng~derived": frozenset({3})},
         "admitted": {"eng~derived": (3,)},
@@ -810,7 +811,7 @@ async def test_a_kept_list_that_would_be_short_raises(
 
     with pytest.raises(namespace_labels.LabelStateUnavailable) as raised:
         await _kept_list_ids()
-    past = "sets" in short or "items_past_bound" in short
+    past = not short.keys().isdisjoint({"sets", "capped", "items_past_bound"})
     assert isinstance(raised.value, namespace_labels.LabelSetsPastBound) is past
 
 

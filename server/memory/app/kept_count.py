@@ -142,8 +142,8 @@ async def kept_list_sets(org: str, namespace: str) -> tuple[int, ...]:
     `checking_only` of those sets, as the list's reads are. None for a request that reads as
     no person or for an audience. Raises `LabelStateUnavailable` where the list would be
     short, as the count does: the scope could not read the shadow's label sets whole or check
-    every item of those sets (`LabelSetsPastBound` past the sets one item check takes or the
-    item rows one read loads), and what a read raises."""
+    every item of those sets (`LabelSetsPastBound` past the label sets one read loads, the
+    sets one item check takes or the item rows one read loads), and what a read raises."""
     ids = await kept_ids(org, namespace)
     if not ids:
         return ()
@@ -151,8 +151,10 @@ async def kept_list_sets(org: str, namespace: str) -> tuple[int, ...]:
     # The list's own scope, which its reads take: a set read on the reader's own rows alone
     # (`own_only`) is listed on those rows, as the list of every row reads it.
     scope = await label_scope.scope(org, [namespace])
-    if scope.shadows_unread or scope.items_unchecked or shadow in scope.capped:
+    if scope.shadows_unread or scope.items_unchecked:
         raise namespace_labels.LabelStateUnavailable(_SHORT)
+    if shadow in scope.capped:
+        raise namespace_labels.LabelSetsPastBound(_PAST_SHADOWS)
     if scope.items_past_bound:
         raise namespace_labels.LabelSetsPastBound(_PAST_ITEMS)
     return tuple(sorted(ids.intersection(scope.readable_sets.get(shadow, ()))))
