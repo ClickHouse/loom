@@ -49,7 +49,7 @@ from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.fact_scope import FactScope, RankReason, ServeLine
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.past_time import StartBasis
-from server.memory.domain.provenance import copied_of
+from server.memory.domain.provenance import copied_with
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.search_types import ChunkRef, Looked, PageFilters, RecordParent
 from server.memory.domain.use_guidance import UseGuidance
@@ -786,7 +786,7 @@ class _MemorySearchHit(
         # A hit that carries a copied decision record's people is served under that
         # record's class, or the stricter copied one its own text names.
         if self._served_class and (named := data.get("source_class")) is not None:
-            data["source_class"] = copied_of(self._served_class, *([named] if named else ()))
+            data["source_class"] = copied_with(self._served_class, named)
         return without_unset_trust(data, self)
 
     # Keys dropped from the wire payload; private, set by the

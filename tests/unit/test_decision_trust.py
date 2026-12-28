@@ -1121,11 +1121,17 @@ async def test_a_row_that_carries_a_records_people_names_the_class_a_decision_re
     reads, records
 ):
     """Every pair of a row's class and its record's. A read that names the class its row
-    stores (`memory.get`) and one that names the row's copied class alone
-    (`memory.related`) both name, once they carry the record's people, the copied class a
-    decision read names (`decision.read_class`), and keep their own where that is none.
-    Fails when the people of a record a copy wrote are served under the class of a row
-    written in Loom, or a decision written in Loom is named copied."""
+    is read by (`memory.get`), one that names the row's copied class alone
+    (`memory.related`) and one that names the class its row stores, '' for a row that
+    stores none (`memory.inspect`, `namespace.worklist`), all name, once they carry the
+    record's people, the copied class a decision read names (`decision.read_class`), and
+    keep their own where that is none; under a record that stores no class the last
+    keeps the class its row stores. Fails when the people of a record a copy wrote are
+    served under the class of a row written in Loom, a decision written in Loom is named
+    copied, or a row that stores no class is named `external` under a record that
+    stores it."""
+    from server.identity.api.models_worklist import WorklistItem
+    from server.memory.api.models_inspect import InspectRow
     from server.memory.app.decision import read_class
 
     row = _row("beta-date", agent="claude")
@@ -1151,6 +1157,11 @@ async def test_a_row_that_carries_a_records_people_names_the_class_a_decision_re
             apply_trust(related, t)
             assert related.source_class == copied, (row_class, record_class)
             assert (related.decision_maker, related.owner) == ("Ana Ruiz", "Ben Lee")
+            for model in (InspectRow, WorklistItem):
+                listed = model.model_construct(source_class=row_class)
+                apply_trust(listed, t, stored_class=True)
+                named = (copied or row_class) if record_class else row_class
+                assert listed.source_class == named, (model.__name__, row_class, record_class)
 
 
 @pytest.mark.asyncio
@@ -1195,6 +1206,56 @@ async def test_a_people_read_that_fails_names_the_rows_class(reads, records):
         notes = degradations.current()
     assert (entry.source_class, entry.owner, entry.decision_maker) == ("derived", None, None)
     assert notes == ["decision_trust: people_unread (ConnectionError)"]
+
+
+@pytest.mark.asyncio
+async def test_related_and_timeline_decisions_name_the_class_their_record_is_read_by(
+    reads, records
+):
+    """`memory.related` and `memory.timeline` read a decision's head, then its trust
+    fields with its record's people (`apply_head_trust`). Fails when a hit or an entry
+    serves the people of a record a copy wrote and names no copied class, or names one
+    under a record written in Loom."""
+    copied, plain = _row("beta-date", agent="claude"), _row("launch", agent="claude")
+    reads.head_rows = {
+        (ORG, *_key(r)): {
+            "memory_id": r["memory_id"],
+            "source_resource_id": r["source_resource_id"],
+            **_HEAD_COLUMNS,
+        }
+        for r in (copied, plain)
+    }
+    records.by_ns = {NS: [_classed_record(copied, "external"), _classed_record(plain, "derived")]}
+    no_ids = [
+        {k: v for k, v in r.items() if k not in ("memory_id", "source_resource_id")}
+        for r in (copied, plain)
+    ]
+    related = [
+        _MemoryRelatedHit(
+            memory_key=r["memory_key"],
+            memory_type="decision",
+            content_excerpt="x",
+            overlap_count=1,
+            shared_entities=["beta"],
+        )
+        for r in (copied, plain)
+    ]
+    timeline = [
+        _MemoryTimelineEntry(
+            memory_key=r["memory_key"],
+            memory_type="decision",
+            content_excerpt="x",
+            created_at=SAID,
+            namespace=NS,
+        )
+        for r in (copied, plain)
+    ]
+    for served in (related, timeline):
+        await apply_head_trust(ORG, list(zip(served, no_ids, strict=True)))
+        assert [(m.source_class, m.owner) for m in served] == [
+            ("external", "Ben Lee"),
+            ("", "Ben Lee"),
+        ]
 
 
 @pytest.mark.asyncio

@@ -203,13 +203,15 @@ class _Inspect:
                 )
                 for r in newest
             ]
-            # A listed decision's trust fields, one read for the sample.
+            # A listed decision's trust fields, one read for the sample; a row names the
+            # class it stores.
             await apply_page_trust(
                 i.org,
                 [
                     (row, {**r, "memory_id": str(r["id"])})
                     for row, r in zip(out.newest, newest, strict=True)
                 ],
+                stored_class=True,
             )
         out.complete = self.published and counted and len(out.newest) >= out.live_rows
         return out

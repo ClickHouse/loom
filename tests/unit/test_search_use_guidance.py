@@ -1736,6 +1736,41 @@ async def test_a_decision_hit_is_served_under_the_class_of_the_record_its_people
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("trust_reads")
+@pytest.mark.parametrize("asked", [{}, {"format": "table"}], ids=["hits", "table"])
+@pytest.mark.parametrize("record_class", ["external", "imported"])
+async def test_a_projected_decision_hit_names_the_records_class_without_its_people(
+    monkeypatch: pytest.MonkeyPatch, record_class: str, asked: dict[str, str]
+) -> None:
+    """`search.query` with `fields` that take no people field, as the transport shapes the
+    answer after the hit is dumped (`reply_shaping.shaped`). The search read the record's
+    people for the hit, so the projected hit, or its table, still names the copied class
+    that record is read by, and the fence reads its text as copied. Fails when the
+    projection serves the hit under its row's class, or keeps a people field."""
+    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.api.models_trust import PEOPLE_SERVED
+    from server.transport.reply_shaping import PROJECTION_ALWAYS, shaped
+
+    hit, _head_row, _read = _recorded_decision(monkeypatch, record_class, "asserted")
+    assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
+    served = hit.model_dump(mode="json")
+    assert served["owner"] == "Ben Lee"
+    sent = SearchInput.model_validate(
+        {"org": "o", "namespace": "n", "query": "deploy", "fields": ["content_excerpt"], **asked}
+    )
+    memory = shaped({"memory": {"results": [served]}}, "search.query", sent)["memory"]
+    if asked:
+        row = dict(zip(memory["columns"], memory["rows"][0], strict=True))
+    else:
+        (row,) = memory["results"]
+    kept = PROJECTION_ALWAYS["memory"] | {"content_excerpt"}
+    assert row == {name: value for name, value in served.items() if name in kept}
+    assert row["source_class"] == record_class and not set(PEOPLE_SERVED) & row.keys()
+    fenced, count = fence_untrusted({"memory": memory}, "n0nce")
+    assert count == 1 and fenced["memory"] != memory
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("trust_reads")
 @pytest.mark.parametrize("record_class", ["asserted", "derived", ""])
 async def test_a_decision_hit_whose_record_was_written_in_loom_names_its_rows_class(
     monkeypatch: pytest.MonkeyPatch, record_class: str

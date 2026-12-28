@@ -87,7 +87,7 @@ from server.memory.domain.lineage import (
     parse_citation,
     pick_cited,
 )
-from server.memory.domain.provenance import copied_of
+from server.memory.domain.provenance import copied_of, copied_with, fenced_class
 from server.memory.domain.quote_turns import (
     flag_quote,
     precision_of,
@@ -505,11 +505,14 @@ def declared_trust_fields(*models: type[BaseModel]) -> frozenset[str]:
     return (TRUST_WIRE | PEOPLE_WIRE).intersection(name for m in models for name in m.model_fields)
 
 
-def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> None:
+def apply_trust(
+    model: BaseModel, t: TrustFields | DecisionTrustOut | None, *, stored_class: bool = False
+) -> None:
     """Set each trust field `model` declares from `t`, a row's computed fields or a decision
     row that carries them, and the people fields when `t` read or carries them; nothing
     when `t` is None. A model that takes its people from an active record names the class
-    that record is read by (`_name_people_class`)."""
+    that record is read by (`_name_people_class`), with `stored_class` a model that names
+    the class its row stores."""
     if t is None:
         return
     if not isinstance(t, TrustFields) or not t.people_only:
@@ -525,24 +528,36 @@ def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> N
     if people is not None and isinstance(model, (DecisionPeopleFields, DecisionTrustOptional)):
         model.set_people(people, addresses)
         if isinstance(t, TrustFields):
-            _name_people_class(model, t.people_class)
+            _name_people_class(model, t.people_class, stored_class=stored_class)
 
 
-def _name_people_class(model: BaseModel, record_class: str) -> None:
+def class_with_people(named: str, record_class: str) -> str:
+    """The class a memory row that names `named` names once it carries the people of its
+    decision's active record, which stores `record_class`: the copied class of the two
+    (`provenance.copied_with`), as a decision read names it (`decision.read_class`), and
+    `named` where that is none or the record stores no class, which is read by its row's."""
+    return (copied_with(record_class, named) if record_class else "") or named
+
+
+def _name_people_class(model: BaseModel, record_class: str, *, stored_class: bool = False) -> None:
     """Name on `model`, a memory row of any type whose people were read from its decision's
     active record, one that names no one included, the class that record is read by, as
     a decision read names it (`decision.read_class`): the copied class of `record_class`,
-    the class the record stores, and of the class the row names, where there is one. The
-    fence then reads the people as text copied from outside Loom, with the row's text
-    beside them. A record that stores no class is read by its row's, which the model
-    names already, and a model that names no class is left as it is: the fence reads a
-    pack guidance entry's people on any class and a conflict row's beside their basis
-    (`prompt_fence.UNCLASSED_PEOPLE_UNDER`)."""
+    the class the record stores, and of the class the row names, where there is one
+    (`class_with_people`). The fence then reads the people as text copied from outside
+    Loom, with the row's text beside them. A record that stores no class is read by its
+    row's, which the model names already, and a model that names no class is left as it
+    is: the fence reads a pack guidance entry's people on any class
+    (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) and a conflict row's beside their
+    basis (`prompt_fence.UNCLASSED_PEOPLE_UNDER`). `stored_class`: the model names the
+    class its row stores, '' for a row that stores none (`InspectRow`, `WorklistItem`),
+    so the record's class is joined to the one that row is read by (`fenced_class`)."""
     named = getattr(model, "source_class", None)
     if not record_class or not isinstance(named, str):
         return
-    if copied := copied_of(record_class, *([named] if named else ())):
-        setattr(model, "source_class", copied)  # noqa: B010 — the field is the model's, not BaseModel's
+    read_by = class_with_people(fenced_class(named) if stored_class else named, record_class)
+    if read_by != named:
+        setattr(model, "source_class", read_by)  # noqa: B010 — the field is the model's, not BaseModel's
 
 
 def quote_out(
@@ -1822,15 +1837,17 @@ async def apply_page_trust(
     *,
     want: frozenset[str] | None = None,
     timeout_s: float | None = None,
+    stored_class: bool = False,
 ) -> None:
     """Set the trust fields of each served model from its row, one `trust_fields` call
     for the page computing only the fields the models declare (and `want` names): a page
-    that serves no quote reads no cited document."""
+    that serves no quote reads no cited document. `stored_class`: the models name the
+    class their row stores (`apply_trust`)."""
     declared = declared_trust_fields(*{type(m) for m, _r in pairs})
     want = declared if want is None else declared & want
     trust = await trust_fields(org, [r for _m, r in pairs], want=want, timeout_s=timeout_s)
     for model, row in pairs:
-        apply_trust(model, trust.get(str(_field(row, "memory_id"))))
+        apply_trust(model, trust.get(str(_field(row, "memory_id"))), stored_class=stored_class)
 
 
 async def apply_head_trust(org: str, pairs: Sequence[tuple[BaseModel, Mapping[str, Any]]]) -> None:
@@ -2091,6 +2108,7 @@ __all__ = [
     "cited_doc",
     "cited_documents",
     "cited_facts",
+    "class_with_people",
     "decision_guidance",
     "declared_trust_fields",
     "edge_versions",
