@@ -5,6 +5,7 @@ only entry of a table's log has not caught up, and a heal's wait ends under load
 
 from __future__ import annotations
 
+import itertools
 import threading
 from collections.abc import Callable
 from typing import Any, cast
@@ -144,6 +145,21 @@ def test_a_catch_up_sees_an_entry_copied_from_the_log_while_it_reads() -> None:
     def query(sql: str) -> list[tuple[Any, ...]]:
         now = _waiting(8, 7, 100, entry) if next(copied) else _waiting(7, 7, 100)
         return now(sql)
+
+    assert CatchUp().left(query, {"memory": 0}) != []
+
+
+def test_a_catch_up_reads_the_clock_after_the_log() -> None:
+    """Read the clock first, and an entry logged in between is in the mark but dated after
+    it, so it would no longer count once copied."""
+    clock = itertools.count(100)
+    logged: list[int] = []
+
+    def query(sql: str) -> list[tuple[Any, ...]]:
+        now = next(clock)
+        if "system.replicas" in sql:
+            logged.append(now)
+        return _waiting(8, 7, now, (logged[0] if logged else 0, "GET_PART", ""))(sql)
 
     assert CatchUp().left(query, {"memory": 0}) != []
 

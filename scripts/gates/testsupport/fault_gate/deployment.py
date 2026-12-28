@@ -694,7 +694,7 @@ class ReplicatedDeployment(Deployment):
                 left = [f"replica {replica} does not answer: {type(e).__name__}: {str(e)[:200]}"]
                 return False
             if unread := [table for table, blocked, *_ in rows if blocked]:
-                left.append(f"replica {peer} cannot read the logs of {unread[:12]}")
+                left.insert(0, f"replica {peer} cannot read the logs of {unread[:12]}")
             return not left
 
         try:
