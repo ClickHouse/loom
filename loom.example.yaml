@@ -584,6 +584,17 @@ settings:
   # 0 = unknown, and no input is checked or cut; otherwise at least 64. [restart]
   # embedding_max_input_tokens: 0
 
+  # Content namespaces' embedding provider under the Postgres authority (design §2.3,
+  # §5.4): "" is the embedding provider, cut to content_embedding_model's prefix;
+  # "compatible" is the OpenAI-compatible endpoint at content_embedding_base_url serving
+  # that model. [restart]
+  # content_embedding_provider: ""
+
+  # API root of the content embedding endpoint, e.g.
+  # http://loom-content-embedder:8080/v1, with the key LOOM_CONTENT_EMBEDDING_API_KEY:
+  # needed by provider compatible, refused by "". [restart]
+  # content_embedding_base_url: ""
+
   # Seconds an embedding call and its retries may take before it fails
   # PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout
   # (http_client_timeout_s, or llm_request_timeout_s on Bedrock). [live]

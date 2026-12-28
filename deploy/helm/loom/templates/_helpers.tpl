@@ -87,6 +87,38 @@ without the block has none. */}}
 {{- if dig "enabled" false (.Values.transcriber | default dict) }}true{{ end }}
 {{- end }}
 
+{{/* The content embedder's pods are named and labelled apart, as the extractor's are, so no
+policy or Service that selects Loom's pods takes them in. */}}
+{{- define "loom.contentEmbedderName" -}}
+{{- include "loom.suffixed" (dict "root" . "suffix" "content-embedder") }}
+{{- end }}
+
+{{- define "loom.contentEmbedderSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "loom.name" . | trunc 46 | trimSuffix "-" }}-content-embedder
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/* "true" with contentEmbedder.enabled. A release upgraded with --reuse-values from a chart
+without the block has none. */}}
+{{- define "loom.contentEmbedderEnabled" -}}
+{{- if dig "enabled" false (.Values.contentEmbedder | default dict) }}true{{ end }}
+{{- end }}
+
+{{/* The content model's name, which the server answers to and the Loom pods embed with:
+<model>@<revision> for a hub id, so a new revision is a new name, or the directory. */}}
+{{- define "loom.contentEmbedderModel" -}}
+{{- $e := .Values.contentEmbedder -}}
+{{- $model := required "contentEmbedder.model is required: the embedding model's hub id, or a directory under /models" $e.model | toString -}}
+{{- if hasPrefix "/" $model -}}
+{{- if not (hasPrefix "/models/" $model) }}{{ fail "contentEmbedder.model must be a hub id or a directory under /models (contentEmbedder.models.volume)" }}{{ end -}}
+{{- if not (dig "volume" dict ($e.models | default dict)) }}{{ fail "contentEmbedder.model names a directory but contentEmbedder.models.volume mounts none at /models" }}{{ end -}}
+{{- $model -}}
+{{- else -}}
+{{- $revision := required "contentEmbedder.revision is required with a hub id: the commit its weights are read at" $e.revision | toString -}}
+{{- printf "%s@%s" $model $revision -}}
+{{- end -}}
+{{- end }}
+
 {{/* "true" when the operator sets the setting `name` (an env name) for the Loom pods:
 through env, extraEnv, secrets.extra or the settings file. Takes (dict "root" $ "name"
 <env name>). */}}
@@ -450,6 +482,27 @@ LOOM_DOCUMENT_EXTRACTORS_JSON: {{ dict "audio" $url "video" $url | toJson | quot
 # would wait extractor_busy, and more pods than calls would sit idle.
 LOOM_KNOWLEDGE_STT_JOBS_IN_FLIGHT: {{ .Values.transcriber.replicaCount | int | toString | quote }}
 {{- end }}
+{{- end }}
+{{- if include "loom.contentEmbedderEnabled" . }}
+{{- /* The chart owns these while its embedder runs: set anywhere else, the Loom pods would
+send content to another endpoint, name another model than it serves, or send another key. */}}
+{{- $contentNames := list "LOOM_CONTENT_EMBEDDING_PROVIDER" "LOOM_CONTENT_EMBEDDING_BASE_URL" "LOOM_CONTENT_EMBEDDING_MODEL" "LOOM_CONTENT_EMBEDDING_API_KEY" }}
+{{- $through := dict "LOOM_CONTENT_EMBEDDING_API_KEY" "secrets.contentEmbedderKey (or secrets.existingSecret)" }}
+{{- range $contentNames }}
+{{- $via := get $through . | default "contentEmbedder.*" }}
+{{- if hasKey $.Values.env . }}{{ fail (printf "set %s through %s, not env" . $via) }}{{ end }}
+{{- if hasKey $.Values.secrets.extra . }}{{ fail (printf "set %s through %s, not secrets.extra" . $via) }}{{ end }}
+{{- end }}
+{{- range .Values.extraEnv }}
+{{- if has .name $contentNames }}{{ fail (printf "set %s through %s, not extraEnv" .name (get $through .name | default "contentEmbedder.*")) }}{{ end }}
+{{- end }}
+{{- range $k, $_ := $settingsFile }}
+{{- if has (printf "LOOM_%s" (upper $k)) $contentNames }}{{ fail (printf "set %s through contentEmbedder.*, not settingsFile or settingsFileWithPostgres" $k) }}{{ end }}
+{{- end }}
+# The release's content embedder (content-embedder.yaml); its key is in the release Secret.
+LOOM_CONTENT_EMBEDDING_PROVIDER: compatible
+LOOM_CONTENT_EMBEDDING_BASE_URL: {{ printf "http://%s:8080/v1" (include "loom.contentEmbedderName" .) | quote }}
+LOOM_CONTENT_EMBEDDING_MODEL: {{ include "loom.contentEmbedderModel" . | quote }}
 {{- end }}
 {{- $ownAssistant := hasKey .Values.env "LOOM_ASSISTANT_ENABLED" }}
 {{- range .Values.extraEnv }}{{ if eq .name "LOOM_ASSISTANT_ENABLED" }}{{ $ownAssistant = true }}{{ end }}{{ end }}
@@ -917,6 +970,7 @@ key against; a root change itself rolls through the publish token. */}}
 {{- $keys := dict "ch" (ternary .Values.devClickhouse.password $s.clickhousePassword .Values.devClickhouse.enabled) "extra" $s.extra "extractor" (ternary $s.extractorToken "" (or .Values.extractor.enabled (eq (include "loom.transcriberEnabled" .) "true"))) -}}
 {{- /* Keyed only when set: a key manager's root, or the existing Secret, holds none. */}}
 {{- with $s.sealingSecret }}{{ $_ := set $keys "sealing" . }}{{ end -}}
+{{- if include "loom.contentEmbedderEnabled" . }}{{ $_ := set $keys "contentEmbedder" ($s.contentEmbedderKey | default "") }}{{ end -}}
 {{- with $s.sealingSecretPrevious }}{{ $_ := set $keys "sealingPrevious" . }}{{ end -}}
 {{- printf "%s\n%s" $s.jwtSecret ($keys | toJson) | sha256sum -}}
 {{- end }}

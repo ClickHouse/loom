@@ -119,6 +119,14 @@ spec:
       ports:
         - port: 8790
     {{- end }}
+    {{- if include "loom.contentEmbedderEnabled" . }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "loom.contentEmbedderSelectorLabels" . | nindent 14 }}
+      ports:
+        - port: 8080
+    {{- end }}
     {{- if .Values.devClickhouse.enabled }}
     - to:
         - podSelector:

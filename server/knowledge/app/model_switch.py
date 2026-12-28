@@ -68,7 +68,7 @@ async def start_at_boot() -> list[Entry]:
             raise ValueError(
                 f"content namespaces serve {served!r}, which this process cannot embed "
                 f"with: {why}. A change of content model keeps embedding_model and names "
-                "another width of it"
+                "another width of it, or moves to the endpoint's model"
             )
     async with content_directory.writing() as w:
         written = await content_directory.redirect_switches(w, model)

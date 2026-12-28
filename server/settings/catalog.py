@@ -7558,6 +7558,7 @@ _GATEWAY_CHECKED = (
     "anthropic_base_url",
     "local_llm_base_url",
     "embedding_base_url",
+    "content_embedding_base_url",
     "inference_token_url",
     "embedding_provider",
     "embedding_model",
@@ -7569,7 +7570,12 @@ def _model_roots(v: Mapping[str, Any], *, local: bool) -> list[tuple[str, str]]:
     unused included: a model named per request may be either provider's. The local root
     counts only with `local`, where a provider sends to it, since no model name reaches it
     otherwise."""
-    fields = ["openai_base_url", "anthropic_base_url", "embedding_base_url"]
+    fields = [
+        "openai_base_url",
+        "anthropic_base_url",
+        "embedding_base_url",
+        "content_embedding_base_url",
+    ]
     if local:
         fields.append("local_llm_base_url")
     return [(f, v[f]) for f in fields if v[f]]
@@ -7981,6 +7987,13 @@ class ProviderSettings(ModelSettings):
     embedding_max_input_tokens: Annotated[int, AfterValidator(_embedding_input_limit)] = Field(
         default=0, ge=0
     )
+    # Content namespaces' embedding provider under the Postgres authority (design §2.3, §5.4):
+    # "" is the embedding provider, cut to content_embedding_model's prefix; "compatible" is
+    # the OpenAI-compatible endpoint at content_embedding_base_url serving that model.
+    content_embedding_provider: Annotated[Literal["", "compatible"], CaseFolded] = ""
+    # API root of the content embedding endpoint, e.g. http://loom-content-embedder:8080/v1,
+    # with the key LOOM_CONTENT_EMBEDDING_API_KEY: needed by provider compatible, refused by "".
+    content_embedding_base_url: str = ""
     # Seconds an embedding call and its retries may take before it fails
     # PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout
     # (http_client_timeout_s, or llm_request_timeout_s on Bedrock).
@@ -8182,10 +8195,32 @@ class ProviderSettings(ModelSettings):
 
     def content_model(self) -> str:
         """`content_embedding_model` as content namespaces embed with it, read only under
-        the Postgres authority: "" is `prefix:<dims>:<served label>` at 1,024 dims, or at
-        `embedding_dim` when that is narrower. ValueError for a label
-        `content_model_refusal` refuses."""
+        the Postgres authority. With `content_embedding_provider` empty, "" is
+        `prefix:<dims>:<served label>` at 1,024 dims, or at `embedding_dim` when that is
+        narrower, and ValueError refuses a label `content_model_refusal` refuses and a
+        `content_embedding_base_url` nothing would send to. With it `compatible`, the label
+        is the endpoint's model, which answers at its native 1,024 dims; ValueError refuses
+        an empty one, a prefix label and an empty base URL."""
         label = self.content_embedding_model.strip()
+        if self.content_embedding_provider == "compatible":
+            if not label or parse_prefix_label(label) is not None:
+                raise ValueError(
+                    f"LOOM_CONTENT_EMBEDDING_MODEL={label!r}: with "
+                    "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible it names the model the "
+                    "endpoint serves"
+                )
+            if not self.content_embedding_base_url.strip():
+                raise ValueError(
+                    "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible needs "
+                    "LOOM_CONTENT_EMBEDDING_BASE_URL, the endpoint's API root"
+                )
+            return label
+        if self.content_embedding_base_url.strip():
+            raise ValueError(
+                "LOOM_CONTENT_EMBEDDING_BASE_URL is set but LOOM_CONTENT_EMBEDDING_PROVIDER "
+                "is empty, so content would embed with the embedding provider: set it to "
+                "compatible, or clear the URL"
+            )
         if not label:
             return f"prefix:{min(CONTENT_DIMS, self.embedding_dim)}:{self._served_label()}"
         if why := self.content_model_refusal(label):
@@ -8195,13 +8230,20 @@ class ProviderSettings(ModelSettings):
     def content_model_refusal(self, label: str) -> str | None:
         """Why this process cannot embed content with `label`, or None when it can: as the
         prefix embedder checks, the label must cut the label the served embedder stores
-        (`embedding_space.served_label`) to at most `embedding_dim` dims."""
+        (`embedding_space.served_label`) to at most `embedding_dim` dims, or be the
+        endpoint's model under `content_embedding_provider` compatible."""
+        if (
+            self.content_embedding_provider == "compatible"
+            and label == self.content_embedding_model.strip()
+        ):
+            return None
         served = self._served_label()
         parsed = parse_prefix_label(label)
         if parsed is None or parsed[1] != served:
             return (
                 f"content namespaces embed with prefix:<dims>:{served}, the served model's "
-                "vectors cut"
+                "vectors cut, or with the endpoint's model under "
+                "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible"
             )
         if parsed[0] > self.embedding_dim:
             return (

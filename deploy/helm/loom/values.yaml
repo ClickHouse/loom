@@ -159,6 +159,10 @@ secrets:
   # (LOOM_DOCUMENT_EXTRACTOR_TOKEN), 16 characters or more; needed with
   # extractor.enabled. With existingSecret, put that key in that Secret instead.
   extractorToken: ""
+  # The key between the Loom pods and the content embedder's
+  # (LOOM_CONTENT_EMBEDDING_API_KEY), 16 characters or more; needed with
+  # contentEmbedder.enabled. With existingSecret, put that key in that Secret instead.
+  contentEmbedderKey: ""
   # Extra keys, e.g. OPENAI_API_KEY, ANTHROPIC_API_KEY, LOOM_CH_READER_PASSWORD.
   extra: {}
 
@@ -689,6 +693,59 @@ transcriber:
   resources:
     requests: { cpu: "2", ephemeral-storage: 4Gi }
     limits: { ephemeral-storage: 5Gi }
+  nodeSelector: {}
+  tolerations: []
+
+# The regional content embedder (docs/operations/kubernetes.md#content-embedder): an
+# open-source inference server on a GPU, serving one open-weights embedding model over the
+# OpenAI-compatible embeddings wire format, which content namespaces embed with under the
+# Postgres authority (postgres.host; ClickHouse-only reads none of it). It batches the calls
+# of every Loom pod and org at once and keeps no state; the chart sets its log level below
+# its line a request and turns its spans off, so it logs no request. Only the release's web
+# and workers pods reach it, with secrets.contentEmbedderKey, and they get
+# LOOM_CONTENT_EMBEDDING_PROVIDER, _BASE_URL and _MODEL. Its Service is plain HTTP: content of
+# a restricted namespace reaches it only once model_endpoint_insecure_allowed lists its host,
+# <release>-content-embedder, with a reason. Off by default, so content embeds with the
+# embedding provider's prefix, until gates G-ans (answer quality) and G-embed (cost) pass.
+contentEmbedder:
+  enabled: false
+  image:
+    repository: ghcr.io/huggingface/text-embeddings-inference
+    # Required, since a tag can move: this is hopper-1.10.1, for H100-class GPUs. Another
+    # GPU architecture takes its own image of the same release, by its digest.
+    digest: sha256:fdce4cf43d04c91722dd59cd71f90ee373e4cffcd5c51a92d3ccb16a16ee1457
+    pullPolicy: IfNotPresent
+  # The model, required: its id on the model hub, read at start into the pod's cache, or a
+  # directory under /models (models.volume) holding its files. It answers at 1,024 dims;
+  # gate G-ans chooses it. The content model's name is <model>@<revision>, or the directory.
+  model: ""
+  # The hub commit its weights are read at, required with a hub id: a new revision is a new
+  # embedding space, which content namespaces switch to one at a time.
+  revision: ""
+  replicaCount: 1
+  # Tokens one batch holds across calls (the server's --max-batch-tokens).
+  maxBatchTokens: 16384
+  models:
+    # A volume source mounted read-only at /models, e.g.
+    # {persistentVolumeClaim: {claimName: content-embedder-models}}. {}: none.
+    volume: {}
+  cache:
+    sizeLimit: 8Gi # the hub cache a hub id is read into, an emptyDir
+  download:
+    # NetworkPolicy peers the pods read a hub id from on port, required with one: the hub's
+    # addresses, never a host name, or an egress proxy's pods (HTTPS_PROXY in env). []: no
+    # egress, so the model is a directory of models.volume. A /0 (every address) and an
+    # empty selector are refused.
+    to: []
+    port: 443
+    # DNS for the hub's name, with peers set.
+    allowDns: true
+  # More of the server's environment, values as strings, e.g. HTTPS_PROXY or HF_TOKEN for a
+  # gated model. LOG_LEVEL, API_KEY and OTLP_ENDPOINT are the chart's.
+  env: {}
+  resources:
+    requests: { cpu: "2", memory: 8Gi }
+    limits: { memory: 16Gi, nvidia.com/gpu: 1 }
   nodeSelector: {}
   tolerations: []
 

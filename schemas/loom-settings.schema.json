@@ -3241,10 +3241,24 @@
           "type": "integer",
           "description": "Clusters merged concurrently by memory.consolidate; 1 = sequential."
         },
+        "content_embedding_base_url": {
+          "default": "",
+          "type": "string",
+          "description": "API root of the content embedding endpoint, e.g. http://loom-content-embedder:8080/v1, with the key LOOM_CONTENT_EMBEDDING_API_KEY: needed by provider compatible, refused by \"\"."
+        },
         "content_embedding_model": {
           "default": "",
           "type": "string",
           "description": "Content namespaces' embedding model under the Postgres authority (docs/architecture/content-shards.md#vectors-of-record): \"\" is `prefix:1024:<served>`, the served embedder's vectors cut to 1,024 dims and renormalised, or its own width when narrower, where `<served>` is the label it stores vectors under (`embedding_model` for a provider's model); `prefix:<dims>:<served>` names another width, at most the model's. A change switches each content namespace to it from the next boot."
+        },
+        "content_embedding_provider": {
+          "default": "",
+          "enum": [
+            "",
+            "compatible"
+          ],
+          "type": "string",
+          "description": "Content namespaces' embedding provider under the Postgres authority (design §2.3, §5.4): \"\" is the embedding provider, cut to content_embedding_model's prefix; \"compatible\" is the OpenAI-compatible endpoint at content_embedding_base_url serving that model."
         },
         "content_model_switches": {
           "default": 4,
