@@ -642,12 +642,17 @@ class Mirror:
     headers: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
+# Held while the server's own client serves one caller (`with_server_client`).
+_ONE_CALLER: Final = threading.Lock()
+
+
 def with_server_client(write: Callable[[Any], Awaitable[None]]) -> None:
     """`write(ch)` with the server's own ClickHouse client, for the server store functions:
     it writes a naive datetime as UTC, as the server does, where the harness's driver
     would write it in the host's zone. It is the process's client, which the write path's
-    own checks read through, so one caller at a time: the mirror's registration, then
-    `Listing`. `served_store` holds it to the run's ClickHouse."""
+    own checks read through, so one caller at a time, which `_ONE_CALLER` holds: each
+    mirror's registration and each `Listing` thread. `served_store` holds it to the run's
+    ClickHouse."""
     from server.core.ch import get_client
 
     async def go() -> None:
@@ -658,7 +663,8 @@ def with_server_client(write: Callable[[Any], Awaitable[None]]) -> None:
         finally:
             await ch.disconnect()
 
-    asyncio.run(go())
+    with _ONE_CALLER:
+        asyncio.run(go())
 
 
 def _mirror_rows(mirror: Mirror, prefix: str) -> str:
@@ -681,18 +687,26 @@ def _installed(ch: Any, namespace: str) -> tuple[str, str] | None:
     return (str(rows[0][0]), str(rows[0][1])) if rows else None
 
 
-def install_mirror(ch: Any, kind: cf.AccessKind, rows: int, spec: cf.CorpusSpec) -> Mirror:
-    """An active mirrored source of `m-<kind>`, its mirror, and the mirror's documents and
-    chunks of corpus rows 0 to `rows - 1` under the model's lists, each loaded unless an
-    earlier run left it; a mirror of another size stops the run. Its listing is
-    `Listing`'s."""
+def install_mirror(
+    ch: Any,
+    kind: cf.AccessKind,
+    rows: int,
+    spec: cf.CorpusSpec,
+    *,
+    namespace: str = "",
+    lists: str = "",
+) -> Mirror:
+    """An active mirrored source of `namespace` (default `m-<kind>`), its mirror, and the
+    mirror's documents and chunks of corpus rows 0 to `rows - 1` under `lists`, an
+    `access_json_sql` expression (default the model's lists), each loaded unless an earlier
+    run left it; a mirror of another size stops the run. Its listing is `Listing`'s."""
     from uuid import uuid4
 
     from server.core.naming import new_mirror_name
     from server.knowledge.domain.sources import KnowledgeSource
     from server.knowledge.store import mirrors, sources
 
-    namespace = cf.mirror_namespace(kind)
+    namespace = namespace or cf.mirror_namespace(kind)
     held = _installed(ch, namespace)
     if held is None:
         held = new_mirror_name(), str(uuid4())
@@ -721,7 +735,9 @@ def install_mirror(ch: Any, kind: cf.AccessKind, rows: int, spec: cf.CorpusSpec)
             "start from an empty store"
         )
     if not loaded:
-        lay, _ = cf.layout(kind)
+        if not lists:
+            lay, _ = cf.layout(kind)
+            lists = cf.access_json_sql(lay.emails, lay.groups)
         batch = 100_000
         for first in range(0, rows, batch):
             selected = (
@@ -730,7 +746,7 @@ def install_mirror(ch: Any, kind: cf.AccessKind, rows: int, spec: cf.CorpusSpec)
                 f"concat('{DOC_URI}', toString(r), '#{mirror.source}') AS uri FROM {spec.numbered} "
                 f"WHERE r >= {first} AND r < {min(rows, first + batch)}"
             )
-            write_documents(ch, mirror, selected, spec, cf.access_json_sql(lay.emails, lay.groups))
+            write_documents(ch, mirror, selected, spec, lists)
             print(f"  mirror {namespace}: {min(rows, first + batch):,}/{rows:,} rows", flush=True)
     return mirror
 

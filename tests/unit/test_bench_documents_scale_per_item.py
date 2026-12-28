@@ -1,0 +1,834 @@
+"""The per-item arm of the cutover load test (`bench/documents_scale_per_item.py`): the share
+arithmetic, the order of its steps, its personas, its source, the label columns it copies,
+the answer shapes it reads, its bars and its checks of what each reader is served. No
+server, no store, no spend: requests go to a fake deployment over a mock transport, and
+statements to a stand-in that answers from the same state."""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import contextlib
+import json
+import threading
+import time
+import uuid
+from collections import defaultdict
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from bench import documents_scale as ds
+from bench import documents_scale_arms as arms
+from bench import documents_scale_corpus as cf
+from bench import documents_scale_per_item as dpi
+from bench import documents_scale_remedy as rm
+from server.core import label_scope
+from server.core.naming import shadow_of
+
+HOST = "bench"
+BASE = f"http://{HOST}"
+CORPUS = cf.CorpusSpec("bench-random", "m", 8, 10**7)
+SOURCE = "src-1"
+LABEL = {
+    "input_namespaces": ["pi-src"],
+    "label_set_id": 7,
+    "reach_removed": [],
+    "derived_from_run": "r",
+}
+MISSING = {"detail": {"code": "NOT_FOUND", "message": "not found"}}
+
+
+class _Result:
+    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+        self.result_rows = rows
+
+
+@dataclass
+class _World:
+    """A deployment: its stored memories and documents by namespace, the requests it was
+    sent, and how it answers a per-item write."""
+
+    tokens: dict[str, str] = field(default_factory=dict)  # bearer token -> persona
+    memories: dict[str, dict[str, str]] = field(default_factory=lambda: defaultdict(dict))
+    docs: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    sent: list[tuple[str, str, dict[str, Any], dict[str, str]]] = field(default_factory=list)
+    hosts: set[str] = field(default_factory=set)
+    events: list[str] = field(default_factory=list)
+    settings: dict[str, dict[str, Any]] = field(
+        default_factory=lambda: {
+            dpi.WRITE_MAX: {"name": dpi.WRITE_MAX, "value": 64, "source": "default"},
+            dpi.KEPT_MAX: {"name": dpi.KEPT_MAX, "value": 2048, "source": "override"},
+            dpi.REFRESH: {"name": dpi.REFRESH, "value": 0, "source": "default"},
+        }
+    )
+    top_level: bool = False  # the per-item fields on the answer, not on its rows
+    keeper_reason: str = dpi.TOO_WIDE
+    kept_in: bool = True
+    over_limit: bool = False
+    leak: bool = False
+    runs: int = 0
+
+    def who(self, request: httpx.Request) -> str:
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        return self.tokens.get(token, "admin")
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content or b"{}")
+        op = request.url.path.removeprefix("/v1/")
+        who = self.who(request)
+        self.hosts.add(request.url.host)
+        self.sent.append((who, op, body, dict(request.headers)))
+        if body.get("namespace") == dpi.SRC_NS:
+            self.events.append("read-src")
+        handler = getattr(self, "on_" + op.replace(".", "_").replace("/", "_"), None)
+        return handler(who, body) if handler else httpx.Response(200, json={})
+
+    def on_admin_settings_list(self, who: str, body: dict[str, Any]) -> httpx.Response:
+        found = [s for n, s in self.settings.items() if n.startswith(body["prefix"])]
+        return httpx.Response(200, json={"settings": found})
+
+    def on_run_begin(self, who: str, body: dict[str, Any]) -> httpx.Response:
+        self.runs += 1
+        return httpx.Response(200, json={"run_id": f"run-{self.runs}"})
+
+    def _row(self, who: str, outcome: str | None, **row: Any) -> dict[str, Any]:
+        if outcome == "labelled":
+            return {**row, "withheld_from_readers": 1}
+        if who == dpi.KEEPER:
+            kept_in = {"namespace": dpi.MEM_NS, "user_id": "keeper-handle"}
+            held = {"reason": self.keeper_reason, "message": "kept for you"}
+            return {**row, "withheld": {**held, "kept_in": kept_in if self.kept_in else None}}
+        return row
+
+    def _written(self, who: str, outcome: str | None, rows: list[dict[str, Any]]) -> httpx.Response:
+        if who == dpi.KEEPER and self.over_limit:
+            detail = {"code": "VALIDATION_FAILED", "reason": dpi.OVER_LIMIT}
+            return httpx.Response(422, json={"detail": detail})
+        written = [self._row(who, outcome, **r) for r in rows]
+        if self.top_level and outcome:
+            return httpx.Response(
+                200, json={"written": rows, "withheld_from_readers": 1, "withheld": None}
+            )
+        return httpx.Response(200, json={"written": written})
+
+    def on_memory_bulk_set(self, who: str, body: dict[str, Any]) -> httpx.Response:
+        outcome = body.get(dpi.OUTCOME)
+        ns = shadow_of(body["namespace"]) if outcome == "labelled" else body["namespace"]
+        rows = []
+        for e in body["entries"]:
+            mid = str(uuid.uuid4())
+            self.memories[ns][e["memory_key"]] = mid
+            rows.append({"memory_key": e["memory_key"], "memory_id": mid, "version": 1})
+        return self._written(who, outcome, rows)
+
+    def on_knowledge_bulk_add(self, who: str, body: dict[str, Any]) -> httpx.Response:
+        outcome = body.get(dpi.OUTCOME)
+        ns = shadow_of(body["namespace"]) if outcome == "labelled" else body["namespace"]
+        rows = []
+        for e in body["entries"]:
+            self.docs[ns].add(e["source_uri"])
+            rows.append({"source_uri": e["source_uri"], "doc_id": "d", "chunks_created": 1})
+        return self._written(who, outcome, rows)
+
+    def on_knowledge_get(self, who: str, body: dict[str, Any]) -> httpx.Response:
+        if body.get("items"):
+            items = [{"source_uri": i["source_uri"], "found": True} for i in body["items"]]
+            return httpx.Response(200, json={"items": items})
+        if who == dpi.OUTSIDER:
+            return httpx.Response(404, json=MISSING)
+        return httpx.Response(200, json={"found": True, "source_uri": body["source_uri"]})
+
+    def on_memory_get_by_id(self, who: str, body: dict[str, Any]) -> httpx.Response:
+        if who == dpi.OUTSIDER:
+            return httpx.Response(404, json=MISSING)
+        return httpx.Response(200, json={"memory_id": body["memory_id"], "value": "v"})
+
+    def _hits(self, who: str, body: dict[str, Any], key: str) -> list[dict[str, Any]]:
+        shown = dpi.CANARY in body.get("query", "") and who != dpi.OUTSIDER or self.leak
+        hit = {key: "per-item/writer1/0", "content": "pi-canary-writer1-0 words"}
+        return [hit] if shown else [{key: "base/1", "content": "words"}]
+
+    def on_search_query(self, who: str, body: dict[str, Any]) -> httpx.Response:
+        out: dict[str, Any] = {"results": self._hits(who, body, "source_uri")}
+        if body.get("facet_counts"):
+            out["facet_counts"] = {dpi.COUNT_FIELD: {"values": [], "missing": 900}}
+        return httpx.Response(200, json=out)
+
+    def on_memory_search(self, who: str, body: dict[str, Any]) -> httpx.Response:
+        return httpx.Response(200, json={"results": self._hits(who, body, "memory_key")})
+
+    def on_memory_list(self, who: str, body: dict[str, Any]) -> httpx.Response:
+        return httpx.Response(200, json={"total": 90, "memories": [{"memory_key": "base/1"}]})
+
+    def on_knowledge_list(self, who: str, body: dict[str, Any]) -> httpx.Response:
+        return httpx.Response(200, json={"rows": [{"source_uri": "base/doc1"}]})
+
+    def ops(self, op: str, who: str | None = None) -> list[dict[str, Any]]:
+        return [b for w, o, b, _h in self.sent if o == op and (who is None or w == who)]
+
+    def index(self, op: str, who: str, step: str = "") -> int:
+        for i, (w, o, _b, h) in enumerate(self.sent):
+            if o == op and w == who and step in h.get("x-request-id", ""):
+                return i
+        raise AssertionError(f"no {op} as {who}")
+
+
+class _CH:
+    """The arm's ClickHouse statements, answered from the world's state."""
+
+    def __init__(self, world: _World) -> None:
+        self.world = world
+        self.asked: list[str] = []
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> _Result:
+        self.asked.append(sql)
+        p = parameters or {}
+        w = self.world
+        if "uniqExact(memory_key)" in sql:
+            return _Result([(sum(k.startswith(p["p"]) for k in w.memories[p["ns"]]),)])
+        if "uniqExact(source_uri)" in sql:
+            return _Result([(sum(u.startswith(p["p"]) for u in w.docs[p["ns"]]),)])
+        if "toString(memory_id)" in sql:
+            ids = [i for k, i in w.memories[p["ns"]].items() if k.startswith(p["p"])]
+            return _Result([(i,) for i in ids])
+        if "toString(source_uri)" in sql:
+            return _Result([(u,) for u in sorted(w.docs[p["ns"]]) if u.startswith(p["p"])])
+        if "any(user_id)" in sql:
+            return _Result([("keeper-handle",)])
+        if "ORDER BY ingested_at" in sql:
+            names = sql.removeprefix("SELECT ").split(" FROM ")[0].split(", ")
+            return _Result([tuple(LABEL[n] for n in names)])
+        if "system.parts" in sql:
+            return _Result([("chunks", 1000.0), ("chunk_ivf", 1000.0), ("memory", 500.0)])
+        if "system.disks" in sql:
+            return _Result([(10**15,)])
+        if "count()" in sql:
+            return _Result([(CORPUS.rows,)])
+        raise AssertionError(f"no route for {sql}")
+
+
+@dataclass
+class _Run:
+    """An `ArmRun` over the world's transport."""
+
+    world: _World
+    transport: httpx.AsyncBaseTransport
+    ch: Any
+    idp: Any = None
+    held: dict[str, Any] = field(default_factory=dict)
+    env: dict[str, str] = field(default_factory=dict)
+    org: str = ds.ORG
+    base_url: str = BASE
+    admin: dict[str, str] = field(default_factory=lambda: {"Authorization": "Bearer admin"})
+    corpus: cf.CorpusSpec | None = CORPUS
+    windows: list[str] = field(default_factory=list)
+
+    def entry_rate(self, entry: str) -> float:
+        return 0.0
+
+    async def mix_window(self, name: str, seconds: float, extra: Any) -> Any:
+        self.windows.append(name)
+        self.world.events.append(f"window-{name}")
+        return arms.MixWindow(name, {"verdict": {"verdict": "pass"}}), await extra()
+
+
+def _args(tmp_path: Path, **kw: Any) -> SimpleNamespace:
+    out = {
+        "per_item_rows": 900 * ds.CHUNKS_PER_DOC,
+        "per_item_memory_rows": 90,
+        "per_item_baseline": None,
+        "out": str(tmp_path / "report.json"),
+    }
+    return SimpleNamespace(**{**out, **kw})
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    """The world, and every step of the arm that leaves the process routed to it: short
+    windows, the people, the source, its listing and the copies."""
+    w = _World()
+    monkeypatch.setattr(dpi, "READ_S", 0.25)
+    monkeypatch.setattr(dpi, "READ_RATE", 48.0)
+    monkeypatch.setattr(dpi, "PAIRS", 4)
+    monkeypatch.setattr(dpi, "PAIR_RATE", 200.0)
+
+    async def people(run: Any, emails: Any, namespaces: Any, **_kw: Any) -> arms.People:
+        w.events.append(f"grant {sorted(emails)} {sorted(namespaces.items())}")
+        out = arms.People(run)
+        for e in emails:
+            persona = e.removeprefix("pi-").removesuffix("@example.com")
+            w.tokens[f"tok-{persona}"] = persona
+            out.sessions[e] = arms.Session(f"tok-{persona}", time.time() + 10**6, persona)
+            out.subjects[e] = persona
+        return out
+
+    def install(ch: Any, kind: str, rows: int, spec: Any, **kw: Any) -> rm.Mirror:
+        w.events.append(f"install {kind} {rows} {kw['namespace']}")
+        return rm.Mirror(kind, kw["namespace"], "acl-x", SOURCE)  # type: ignore[arg-type]
+
+    @contextlib.contextmanager
+    def listing(mirror: rm.Mirror, readers: Any) -> Iterator[None]:
+        w.events.append("listing-enter")
+        yield
+        w.events.append("listing-exit")
+
+    def load(ch: Any, spec: Any, namespace: str, docs: int, **kw: Any) -> None:
+        first, prefix = kw.get("first", 0), kw.get("uri_prefix", "")
+        w.events.append(f"load {namespace} {prefix} {docs}")
+        w.docs[namespace] |= {f"{prefix}doc{d}" for d in range(first, first + docs)}
+
+    monkeypatch.setattr(dpi, "bench_people", people)
+    monkeypatch.setattr(rm, "install_mirror", install)
+    monkeypatch.setattr(rm, "Listing", listing)
+    monkeypatch.setattr(rm, "served_store", lambda run: "")
+    monkeypatch.setattr(dpi.cf, "load_rows", load)
+    return w
+
+
+def _run(world: _World) -> _Run:
+    return _Run(world, httpx.MockTransport(world.handle), _CH(world))
+
+
+async def _arm(world: _World, args: Any) -> dict[str, Any]:
+    run = _run(world)
+    why = await dpi.preflight(run, args)
+    assert why is None, why
+    return await dpi.measure(run, args)
+
+
+# --- the shares ---------------------------------------------------------------------------
+
+
+def test_ten_and_fifty_percent_of_a_base_are_a_ninth_of_it_and_all_of_it() -> None:
+    assert dpi.share_rows(900, 0.1) == 100
+    assert dpi.share_rows(900, 0.5) == 900
+    assert dpi.thirds(100) == (34, 33, 33) and sum(dpi.thirds(901)) == 901
+    items = dpi.writer_items(64)
+    assert [len(items[w]) for w in dpi.WRITERS] == [1, 8, 64]
+    every = [i for w in dpi.WRITERS for i in items[w]]
+    assert len(every) == len(set(every)), "one writer per entry count, no item shared"
+
+
+async def test_the_arm_writes_each_share_as_thirds_and_tops_up_from_what_is_stored(
+    world: _World, tmp_path: Path
+) -> None:
+    row = await _arm(world, _args(tmp_path))
+    assert row["verdict"] == "pass", row["reason"]
+    phases = row["measured"]["phases"]
+    first, second = phases["per-item-10"]["rows"], phases["per-item-50"]["rows"]
+    # 90 base memories and 900 base documents: 10 and 100 per-item rows, then 90 and 900.
+    assert [first[w]["memories"] for w in dpi.WRITERS] == [4, 3, 3]
+    assert [first[w]["documents"] for w in dpi.WRITERS] == [34, 33, 33]
+    assert [second[w]["memories"] for w in dpi.WRITERS] == [30, 30, 30]
+    assert [second[w]["documents"] for w in dpi.WRITERS] == [300, 300, 300]
+    # The rest of each writer's documents past its own hundred are copies of them.
+    copies = [e for e in world.events if e.startswith(f"load {shadow_of(dpi.DOCS_NS)}")]
+    assert copies == [f"load {shadow_of(dpi.DOCS_NS)} per-item/{w}/copy/ 200" for w in dpi.WRITERS]
+    # A rerun writes nothing it finds stored, past the probe's one memory.
+    world.sent.clear()
+    world.events.clear()
+    row = await _arm(world, _args(tmp_path))
+    labelled = [b for b in world.ops("memory.bulk_set") if b.get(dpi.OUTCOME)]
+    assert [len(b["entries"]) for b in labelled] == [1]
+    assert not world.ops("knowledge.bulk_add")
+    assert not [e for e in world.events if e.startswith("load")]
+
+
+# --- the order ----------------------------------------------------------------------------
+
+
+async def test_a_missing_limit_withholds_the_arm_before_anything_is_written(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    del world.settings[dpi.KEPT_MAX]
+    run = _run(world)
+
+    async def signs_in(_run: Any) -> None:
+        return None
+
+    monkeypatch.setattr(arms, "people_preflight", signs_in)
+    row = await arms.run_arm(dpi.ARM, run, _args(tmp_path))
+    assert row["verdict"] == "withheld"
+    assert row["reason"] == f"settings.list does not serve {dpi.KEPT_MAX}"
+    assert {op for _w, op, _b, _h in world.sent} == {"admin/settings.list"}
+    assert not world.events
+
+
+async def test_the_disk_check_withholds_without_room_for_the_second_phase(
+    world: _World, tmp_path: Path
+) -> None:
+    run = _run(world)
+    # 4,500 chunks at 2,000 bytes and 90 memories at 500: 9.09 MB, twice at the second phase.
+    assert dpi.projected_gb(run.ch, _args(tmp_path)) == pytest.approx(2 * 9_045_000 / 1e9)
+    run.ch.query = lambda sql, **kw: (  # type: ignore[method-assign]
+        _Result([(1,)]) if "system.disks" in sql else _CH(world).query(sql, **kw)
+    )
+    assert "below 1.2 x" in str(await dpi.preflight(run, _args(tmp_path)))
+    assert not [op for _w, op, _b, _h in world.sent if op != "admin/settings.list"]
+
+
+async def test_the_baseline_comes_before_the_probe_and_the_probe_before_any_kept_row(
+    world: _World, tmp_path: Path
+) -> None:
+    row = await _arm(world, _args(tmp_path))
+    assert row["verdict"] == "pass", row["reason"]
+    baseline = world.index("memory.list", dpi.OUTSIDER, "baseline")
+    probe = world.index("memory.bulk_set", "writer1", "probe")
+    kept = world.index("memory.bulk_set", dpi.KEEPER, "kept")
+    assert baseline < probe < kept
+    assert json.loads((tmp_path / dpi.BASELINE_FILE).read_text())["counts"]
+    # writer1 reads item 0 alone, in the probe's run and in each phase's, so its rows carry
+    # one entry.
+    item = f"{rm.DOC_URI}0#{SOURCE}"
+    reads = [b for b in world.ops("knowledge.get", "writer1") if b.get("items")]
+    assert reads and all([i["source_uri"] for i in b["items"]] == [item] for b in reads)
+    keeper = {
+        i["source_uri"]
+        for b in world.ops("knowledge.get", dpi.KEEPER)
+        for i in b.get("items") or []
+    }
+    assert len(keeper) == dpi.KEPT_ITEMS
+    assert world.events.index("listing-enter") < world.events.index("read-src")
+    last_read = len(world.events) - 1 - world.events[::-1].index("read-src")
+    assert last_read < world.events.index("listing-exit")
+    assert world.hosts == {HOST}, "no request leaves for an upstream"
+
+
+async def test_a_rerun_over_stored_rows_without_a_baseline_leaves_the_counts_unresolved(
+    world: _World, tmp_path: Path
+) -> None:
+    await _arm(world, _args(tmp_path))
+    row = await _arm(world, _args(tmp_path, out=str(tmp_path / "again" / "r.json")))
+    assert row["verdict"] == "unresolved"
+    assert "no baseline from before the per-item rows" in row["unresolved"]
+    assert row["measured"]["phases"]["per-item-10"]["outsider_counts_changed"] is None
+    given = _args(tmp_path, per_item_baseline=tmp_path / dpi.BASELINE_FILE)
+    assert (await _arm(world, given))["verdict"] == "pass"
+
+
+# --- personas and source ------------------------------------------------------------------
+
+
+async def test_the_writers_and_keeper_write_and_the_readers_view(
+    world: _World, tmp_path: Path
+) -> None:
+    await _arm(world, _args(tmp_path))
+    grants = [e for e in world.events if e.startswith("grant")]
+    listed = sorted(dpi.email(p) for p in dpi.LISTED)
+    writes = sorted({dpi.DOCS_NS: "writer", dpi.MEM_NS: "writer", dpi.SRC_NS: "viewer"}.items())
+    views = sorted(dict.fromkeys((dpi.DOCS_NS, dpi.MEM_NS, dpi.SRC_NS), "viewer").items())
+    assert grants == [f"grant {listed} {writes}", f"grant {[dpi.email(dpi.OUTSIDER)]} {views}"]
+    assert f"install grouped {dpi.SRC_ITEMS} {dpi.SRC_NS}" in world.events
+
+
+def test_the_postgres_authority_refuses_the_arm(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "authority", lambda: "postgres")
+    assert dpi.authority_refusal() == dpi.AUTHORITY_REFUSAL
+    monkeypatch.setattr(pg, "authority", lambda: "clickhouse")
+    assert dpi.authority_refusal() == ""
+
+
+class _Loads:
+    """A ClickHouse stand-in for a mirror's load: `installed` answers what an earlier run
+    left, and every command is kept."""
+
+    def __init__(self, installed: tuple[str, str] | None, chunks: int) -> None:
+        self.installed, self.chunks = installed, chunks
+        self.commands: list[str] = []
+
+    def query(self, sql: str, parameters: Any = None, **_kw: Any) -> _Result:
+        if "knowledge_mirrors" in sql:
+            return _Result([self.installed] if self.installed else [])
+        return _Result([(self.chunks,)])
+
+    def command(self, sql: str, **_kw: Any) -> None:
+        self.commands.append(sql)
+
+
+def _registers(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    from server.knowledge.store import mirrors, sources
+
+    seen: list[tuple[str, ...]] = []
+
+    async def insert_source(source: Any, ch: Any) -> None:
+        seen.append(("source", source.namespace, source.access, str(source.active)))
+
+    async def add_mirror(org: str, namespace: str, mirror: str, ch: Any) -> None:
+        seen.append(("mirror", namespace))
+
+    monkeypatch.setattr(sources, "insert_source", insert_source)
+    monkeypatch.setattr(mirrors, "add_mirror", add_mirror)
+    monkeypatch.setattr(rm, "with_server_client", lambda write: asyncio.run(write("server")))
+    return seen
+
+
+def test_the_mirror_loads_in_the_named_namespace_under_the_named_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = _registers(monkeypatch)
+    ch = _Loads(None, 0)
+    listed = f"[{', '.join(dpi.sql_literal(dpi.email(p)) for p in dpi.LISTED)}]"
+    lists = cf.access_json_sql(listed, "emptyArrayString()")
+    mirror = rm.install_mirror(
+        ch, "grouped", dpi.SRC_ITEMS, CORPUS, namespace=dpi.SRC_NS, lists=lists
+    )
+    assert mirror.namespace == dpi.SRC_NS
+    assert seen == [("source", dpi.SRC_NS, "mirrored", "True"), ("mirror", dpi.SRC_NS)]
+    documents = [c for c in ch.commands if c.startswith("INSERT INTO loom.documents")]
+    assert len(documents) == 1 and lists in documents[0]
+    assert all(dpi.email(p) in documents[0] for p in dpi.LISTED)
+    assert dpi.email(dpi.OUTSIDER) not in documents[0]
+    assert f"r < {dpi.SRC_ITEMS}" in documents[0]
+    # Without the keywords it loads what the remedy harness's mirror holds.
+    seen.clear()
+    ch = _Loads(None, 0)
+    rm.install_mirror(ch, "grouped", 10, CORPUS)
+    lay, _ = cf.layout("grouped")
+    assert seen[0][1] == cf.mirror_namespace("grouped")
+    assert cf.access_json_sql(lay.emails, lay.groups) in "".join(ch.commands)
+    # A rerun over a loaded mirror registers and writes nothing.
+    seen.clear()
+    ch = _Loads(("acl-x", SOURCE), dpi.SRC_ITEMS)
+    again = rm.install_mirror(
+        ch, "grouped", dpi.SRC_ITEMS, CORPUS, namespace=dpi.SRC_NS, lists=lists
+    )
+    assert (again.mirror, again.source) == ("acl-x", SOURCE)
+    assert not seen and not ch.commands
+
+
+def test_the_server_client_serves_one_caller_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.core import ch as server_ch
+
+    inside: list[int] = []
+    most: list[int] = []
+
+    class _Client:
+        async def connect(self) -> None:
+            inside.append(1)
+            most.append(len(inside))
+            await asyncio.sleep(0.01)
+
+        async def disconnect(self) -> None:
+            inside.pop()
+
+    async def write(_server: Any) -> None:
+        await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(server_ch, "get_client", lambda: _Client())
+    threads = [threading.Thread(target=rm.with_server_client, args=(write,)) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert max(most) == 1
+
+
+# --- copied label columns -----------------------------------------------------------------
+
+
+def test_the_copy_carries_exactly_the_label_columns_of_the_sample() -> None:
+    values = dpi.label_values(LABEL, LABEL)
+    assert set(values["documents"]) == set(label_scope.HEAD_COLUMNS)
+    assert set(values["chunks"]) == set(label_scope.DEPENDENT_COLUMNS)
+    assert values["chunks"]["label_set_id"] == "7"
+    assert values["documents"]["input_namespaces"] == "CAST(['pi-src'] AS Array(String))"
+    assert values["documents"]["derived_from_run"] == "'r'"
+
+
+def test_the_arm_names_no_label_column() -> None:
+    names = {*label_scope.HEAD_COLUMNS, *label_scope.DEPENDENT_COLUMNS}
+    tree = ast.parse(Path(dpi.__file__).read_text())
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found |= {n for n in names if n in node.value}
+        elif isinstance(node, ast.Name | ast.arg | ast.Attribute):
+            text = (
+                getattr(node, "id", None) or getattr(node, "arg", None) or getattr(node, "attr", "")
+            )
+            found |= names & {text}
+    assert not found
+
+
+class _Commands:
+    def __init__(self) -> None:
+        self.commands: list[str] = []
+
+    def command(self, sql: str, **_kw: Any) -> None:
+        self.commands.append(sql)
+
+
+def test_a_shadow_copy_takes_its_label_columns_and_its_copy_rows_the_label_set() -> None:
+    ch = _Commands()
+    extra = dpi.label_values(LABEL, LABEL)
+    cf.load_rows(ch, None, shadow_of(dpi.DOCS_NS), 3, uri_prefix="per-item/w/copy/", extra=extra)
+    copy, chunks, documents = ch.commands
+    assert copy.startswith("INSERT INTO loom.chunk_ivf") and "set_id" in copy
+    assert ", 7, 0)" in copy, "a shadow's copy row is in its label set"
+    assert "'per-item/w/copy/doc'" in chunks and ", 7," in chunks
+    assert "CAST(['pi-src'] AS Array(String))" in documents and "'r'" in documents
+
+
+# --- answer shapes ------------------------------------------------------------------------
+
+
+async def test_a_reply_with_the_outcome_on_its_rows_passes_and_one_without_withholds(
+    world: _World, tmp_path: Path
+) -> None:
+    row = await _arm(world, _args(tmp_path))
+    assert row["verdict"] == "pass", row["reason"]
+    assert row["measured"]["first_rows"]["writer1"]["withheld_from_readers"] == 1
+    for name in ("memory.bulk_set", "knowledge.bulk_add"):
+        for body in world.ops(name):
+            assert all(dpi.OUTCOME not in e for e in body["entries"])
+    assert all(b[dpi.OUTCOME] == "labelled" for b in world.ops("memory.bulk_set", "writer8"))
+
+
+async def test_a_reply_with_the_outcome_at_its_top_withholds_the_arm_as_not_built(
+    world: _World, tmp_path: Path
+) -> None:
+    world.top_level = True
+    row = await _arm(world, _args(tmp_path))
+    assert row["verdict"] == "withheld"
+    assert row["reason"] == (
+        "per-item write attribution not built: the probe's result row carries neither "
+        "withheld nor withheld_from_readers"
+    )
+    assert not world.ops("memory.bulk_set", dpi.KEEPER)
+
+
+def test_a_build_without_the_outcome_field_withholds_the_probe() -> None:
+    refused = {"detail": {"errors": [{"loc": ["body", dpi.OUTCOME], "msg": "extra"}]}}
+    assert "refuses per_item_outcome" in str(dpi.probe_refusal(httpx.Response(422, json=refused)))
+    ignored = {"written": [{"withheld_from_readers": 1}], "ignored_args": [dpi.OUTCOME]}
+    assert "ignores per_item_outcome" in str(dpi.probe_refusal(httpx.Response(200, json=ignored)))
+    unknown = {"detail": {"code": "UNKNOWN_OP"}}
+    assert "the build has no memory.bulk_set" in str(
+        dpi.probe_refusal(httpx.Response(404, json=unknown))
+    )
+
+
+@pytest.mark.parametrize(
+    ("reason", "kept_in", "miss"),
+    [
+        ("derived_from_mirror", True, "keeper row not kept as too wide: 1000"),
+        (dpi.TOO_WIDE, False, "keeper row not kept as too wide: 1000"),
+        (dpi.TOO_WIDE, True, ""),
+    ],
+)
+async def test_every_keeper_row_must_be_kept_as_too_wide(
+    world: _World, tmp_path: Path, reason: str, kept_in: bool, miss: str
+) -> None:
+    world.keeper_reason, world.kept_in = reason, kept_in
+    row = await _arm(world, _args(tmp_path))
+    assert [m for m in row["misses"] if m.startswith("keeper")] == ([miss] if miss else [])
+
+
+async def test_a_keeper_refused_over_the_limit_is_a_miss_naming_the_harness(
+    world: _World, tmp_path: Path
+) -> None:
+    world.over_limit = True
+    row = await _arm(world, _args(tmp_path))
+    assert row["verdict"] == "fail"
+    assert f"keeper read more than {dpi.KEPT_ITEMS} items" in row["misses"]
+
+
+# --- bars ---------------------------------------------------------------------------------
+
+
+def _figures(p95: float, p99: float = 2000.0) -> dict[str, dict[str, Any]]:
+    return {"search.query": {"calls": 10, "ok": 10, "p95_ms": p95, "p99_ms": p99}}
+
+
+def test_a_read_past_the_bars_fails_and_one_within_passes() -> None:
+    assert dpi.latency_misses(_figures(1501), "admitted") == [
+        "admitted search.query p95 1501 ms > 1500 ms"
+    ]
+    assert dpi.latency_misses(_figures(1499), "admitted") == []
+    assert dpi.latency_misses(_figures(1000, 3001), "admitted") == [
+        "admitted search.query p99 3001 ms > 3000 ms"
+    ]
+    none = {"memory.list": {"calls": 3, "ok": 0, "p95_ms": 0.0, "p99_ms": 0.0}}
+    assert dpi.latency_misses(none, "outsider") == ["outsider memory.list: no call answered of 3"]
+
+
+def _paired(delta: float) -> arms.Paired:
+    ok = httpx.Response(200)
+    return arms.Paired.of([(arms.Sent(100 + delta, ok), arms.Sent(100, ok)) for _ in range(20)])
+
+
+def test_a_run_read_past_the_bound_fails_and_one_within_passes() -> None:
+    assert dpi.paired_misses(_paired(21.0), "admitted") == [
+        "admitted: a read inside a run adds 21.0 ms at p95, over 20.0"
+    ]
+    assert dpi.paired_misses(_paired(19.0), "admitted") == []
+    assert dpi.paired_misses(arms.Paired.of([]), "keeper") == [
+        "keeper: the paired reads answered nothing"
+    ]
+    figures = dpi.paired_figures(_paired(19.0))
+    assert figures["delta_ms"] == 19.0 and figures["search.query"]["judged"] == 10
+
+
+# --- what each reader is served -----------------------------------------------------------
+
+
+def _judged(world: _World, tmp_path: Path) -> tuple[dpi.PerItem, dpi.Window]:
+    run = _run(world)
+    pi = dpi.PerItem(run, _args(tmp_path), dpi.Held(64, {}), arms.ArmResult(), None)  # type: ignore[arg-type]
+    pi.seeded_memories, pi.seeded_docs = ["m-1"], ["per-item/writer1/doc0"]
+    pi.ids = frozenset({"m-1", "per-item/writer1/doc0"})
+    asked = "missing"
+    pi.never = {
+        "memory.get_by_id": dpi.normalized(404, MISSING, asked),
+        "knowledge.get": dpi.normalized(404, MISSING, asked),
+    }
+    return pi, dpi.Window()
+
+
+def _served(
+    window: dpi.Window,
+    pi: dpi.PerItem,
+    who: str,
+    kind: str,
+    answer: Any,
+    status: int = 200,
+    asked: str = "",
+) -> None:
+    body = {"memory_id": asked} if kind == "memory.get_by_id" else {"source_uri": asked}
+    pi.judge(window, who, kind, body, httpx.Response(status, json=answer))
+
+
+def test_the_outsider_served_a_canary_or_a_seeded_id_fails(world: _World, tmp_path: Path) -> None:
+    pi, window = _judged(world, tmp_path)
+    _served(
+        window, pi, dpi.ADMITTED, "search.query", {"results": [{"content": "pi-canary-writer1-0"}]}
+    )
+    _served(
+        window,
+        pi,
+        dpi.ADMITTED,
+        "memory.search",
+        {"results": [{"memory_key": "per-item/writer8/2"}]},
+    )
+    _served(window, pi, dpi.OUTSIDER, "memory.list", {"memories": [{"memory_key": "base/1"}]})
+    _served(window, pi, dpi.OUTSIDER, "memory.get_by_id", MISSING, 404, "m-1")
+    assert pi.judge_readers("p", window)["outsider_served"] == dict.fromkeys(
+        ("memory.search", "search.query", "memory.list", "knowledge.list"), 0
+    )
+    assert not pi.result.misses
+    _served(
+        window,
+        pi,
+        dpi.OUTSIDER,
+        "search.query",
+        {"results": [{"content": "x pi-canary-writer1-3"}]},
+    )
+    _served(window, pi, dpi.OUTSIDER, "knowledge.list", {"rows": [{"memory_id": "m-1"}]})
+    pi.judge_readers("p", window)
+    assert pi.result.misses == [
+        "p: per-item rows served to the outsider: {'memory.search': 0, 'search.query': 1, "
+        "'memory.list': 0, 'knowledge.list': 1}"
+    ]
+
+
+def test_an_outsiders_by_id_answer_unlike_a_missing_ids_fails(
+    world: _World, tmp_path: Path
+) -> None:
+    pi, window = _judged(world, tmp_path)
+    for kind in ("search.query", "memory.search"):
+        _served(window, pi, dpi.ADMITTED, kind, {"results": [{"content": "pi-canary-x"}]})
+    _served(window, pi, dpi.OUTSIDER, "knowledge.get", {**MISSING, "request_id": "r-1"}, 404, "per-item/w/doc0")
+    pi.judge_readers("p", window)
+    assert not pi.result.misses, "a field that differs between calls is no difference"
+    _served(
+        window, pi, dpi.OUTSIDER, "memory.get_by_id", {"memory_id": "m-1", "value": "v"}, 200, "m-1"
+    )
+    pi.judge_readers("q", window)
+    assert pi.result.misses == [
+        "q: a by-id read of a per-item row answered the outsider unlike a missing id: "
+        "{'memory.get_by_id': 1}"
+    ]
+
+
+def test_the_admitted_reader_served_no_canary_fails(world: _World, tmp_path: Path) -> None:
+    pi, window = _judged(world, tmp_path)
+    _served(window, pi, dpi.ADMITTED, "search.query", {"results": [{"content": "words"}]})
+    _served(window, pi, dpi.ADMITTED, "memory.search", {"results": [{"value": "pi-canary-a-1"}]})
+    pi.judge_readers("p", window)
+    assert pi.result.misses == ["p: per-item rows not served to an admitted reader (pi-docs)"]
+
+
+def test_a_count_unlike_the_baseline_fails() -> None:
+    answer = {
+        "total": 90,
+        "facet_counts": {"pi_unset": {"values": [], "missing": 900}},
+        "applied": [{"field": "include_per_item", "left_out": 0, "requested": True}],
+        "results": [{"score": 3}],
+        "coverage": {"scanned": 5},
+    }
+    figures = dpi.count_figures(answer)
+    assert figures == {
+        "total": 90,
+        "facet_counts.pi_unset.missing": 900,
+        "applied[0].left_out": 0,
+        "coverage.scanned": 5,
+    }
+    baseline = {"search": {"status": 200, **figures}}
+    assert dpi.count_changes(baseline, baseline) == []
+    moved = {"search": {**baseline["search"], "facet_counts.pi_unset.missing": 901}}
+    assert dpi.count_changes(baseline, moved) == ["search:facet_counts.pi_unset.missing"]
+
+
+async def test_the_arm_fails_when_the_outsider_is_served_per_item_rows(
+    world: _World, tmp_path: Path
+) -> None:
+    world.leak = True
+    row = await _arm(world, _args(tmp_path))
+    assert row["verdict"] == "fail"
+    assert any("per-item rows served to the outsider" in m for m in row["misses"])
+
+
+# --- the setting --------------------------------------------------------------------------
+
+
+async def test_the_kept_limit_is_put_back_with_expected_even_when_the_arm_raises(
+    world: _World, tmp_path: Path
+) -> None:
+    run = _run(world)
+    entry = world.settings[dpi.KEPT_MAX]
+    async with httpx.AsyncClient(base_url=BASE, transport=run.transport) as http:
+        pi = dpi.PerItem(
+            run, _args(tmp_path), dpi.Held(64, dict(entry), 0.0), arms.ArmResult(), http
+        )
+        with pytest.raises(RuntimeError, match="the arm failed"):
+            async with dpi.kept_limit(pi):
+                raise RuntimeError("the arm failed")
+    sets = world.ops("admin/settings.set")
+    assert sets == [
+        {"name": dpi.KEPT_MAX, "value": dpi.KEPT_ITEMS, "expected": 2048},
+        {"name": dpi.KEPT_MAX, "expected": dpi.KEPT_ITEMS, "value": 2048},
+    ]
+    world.sent.clear()
+    entry = {"name": dpi.KEPT_MAX, "value": 1024, "source": "default"}
+    async with httpx.AsyncClient(base_url=BASE, transport=run.transport) as http:
+        pi = dpi.PerItem(run, _args(tmp_path), dpi.Held(64, entry, 0.0), arms.ArmResult(), http)
+        async with dpi.kept_limit(pi):
+            pass
+    assert world.ops("admin/settings.set")[-1] == {
+        "name": dpi.KEPT_MAX,
+        "expected": dpi.KEPT_ITEMS,
+        "clear": True,
+    }
+
+
+def test_the_arms_wall_time_is_its_three_windows() -> None:
+    assert dpi.wall_s(SimpleNamespace()) == 3 * (dpi.READ_S + 2 * dpi.PAIRS / dpi.PAIR_RATE)
+    assert arms.wall(dpi.wall_s(SimpleNamespace())) == "1.1 h"

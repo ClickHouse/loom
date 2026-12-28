@@ -307,8 +307,8 @@ CHUNK_COLUMNS = {
     "reach_removed": "CAST([] AS Array(String))",
 }
 # Each loom.chunk_ivf column the loader writes, as the chunk's own column: a search reads
-# a namespace's vectors from its copy rows, which a write stores first. `set_id`, `cid`
-# and `band` take their defaults, the fresh tier.
+# a namespace's vectors from its copy rows, which a write stores first. `cid` and `band`
+# take their defaults, the fresh tier; `insert_rows` adds `set_id`.
 COPY_COLUMNS = (
     "org",
     "namespace",
@@ -421,10 +421,12 @@ def insert_rows(
     """The chunk of each row `rows` selects (the columns of `_rows_sql`), its copy row
     first, and the document of each live first chunk, into `namespace`, as a write
     stores them: a chunk of a namespace whose vector is in its copy row
-    (`vector_copy.drops_vector`) stores none of its own. `chunk_columns` and
+    (`vector_copy.drops_vector`) stores none of its own, and a copy row of a derived
+    shadow takes its chunk's label set as its set (`copy_set_id`). `chunk_columns` and
     `document_columns` replace or add columns of `CHUNK_COLUMNS` and `DOCUMENT_COLUMNS`.
     A drawn vector is drawn again for each statement, so an access mirror's chunk and
     copy row hold the same vector only when it is a corpus's."""
+    from server.core.vectors.index.domain import copy_set_id_sql
     from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
     from server.knowledge.domain.vector_copy import drops_vector
 
@@ -432,6 +434,7 @@ def insert_rows(
     settings = {"max_insert_threads": 2, "max_threads": 4}
     chunk = {**CHUNK_COLUMNS, **(chunk_columns or {})}
     copy = {c: chunk[c] for c in COPY_COLUMNS}
+    copy["set_id"] = copy_set_id_sql("{ns:String}", label=chunk["label_set_id"], other="0")
     if drops_vector(namespace):
         chunk["embedding"] = EMPTY_VECTOR_SQL
     for table, columns, where in (
