@@ -241,7 +241,10 @@ async def test_the_wait_for_the_sagas_asks_again_after_a_refused_list() -> None:
     async def listed(e: Erasure) -> dict[str, Any] | None:
         return answers.pop(0)
 
-    workload = SimpleNamespace(ledger=SimpleNamespace(erasures=[erasure]), listed=listed)
+    # One no server took has no row to wait for.
+    refused = Erasure(2, "namespace", "fg-a", "n", 1.0, state="refused")
+    ledger = SimpleNamespace(erasures=[erasure, refused])
+    workload = SimpleNamespace(ledger=ledger, listed=listed)
     runner = Runner(_Replicas({}), cast(Workload, workload), 0)
     runner.phase = "F5"
     await runner.until_sagas_registered()

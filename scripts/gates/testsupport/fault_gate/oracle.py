@@ -201,8 +201,8 @@ class Erasure:
     # The saga's id once known, and its last census (erasure.status `census`).
     ref: str = ""
     census: dict[str, int] = field(default_factory=dict)
-    # When the request was first sent, and when a server took it. A request no server took
-    # leaves the state `refused`, and what it met in `failure_reason`.
+    # When the request was first sent, and when a server registered its saga. A request
+    # no server took leaves the state `refused`, and what it met in `failure_reason`.
     asked: float | None = None
     accepted: float | None = None
 
@@ -278,13 +278,16 @@ class Erasure:
         return False
 
     def covers(self, w: Write) -> bool:
-        """Covered: a write of the scope acknowledged before the request was sent."""
+        """Covered: a write of the scope acknowledged before the request was sent. A request
+        no server took erases nothing."""
+        if self.state == "refused":
+            return False
         return self.holds(w) and w.acknowledged() and w.answered < self.t_send
 
     def overlaps(self, w: Write) -> bool:
         """A write whose span meets [t_send, t_done]: present or absent, each wholly. A
         contended scope's writes sent before t_stop count too."""
-        if not self.holds(w):
+        if self.state == "refused" or not self.holds(w):
             return False
         done = self.t_done if self.t_done is not None else float("inf")
         if self.contended and self.t_stop is not None and w.sent < self.t_stop:

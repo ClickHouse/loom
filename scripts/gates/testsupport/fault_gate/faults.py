@@ -151,12 +151,14 @@ class Runner:
 
     async def until_sagas_registered(self) -> None:
         """Each erasure this phase sent has its saga row, so a kill now cuts a saga, not a
-        request the client never sends again; their states at the kill go in the report."""
+        request the client never sends again; the oracle reports one refused. Their
+        states at the kill go in the report."""
         end = time.monotonic() + 180
         while True:
-            sent = self.wl.ledger.erasures[self.erasures_from :]
+            erasures = self.wl.ledger.erasures[self.erasures_from :]
+            sent = [e for e in erasures if e.state != "refused"]
             states = [str((await self.wl.listed(e) or {}).get("status") or "") for e in sent]
-            if sent and all(states):
+            if erasures and all(states):
                 break
             if time.monotonic() > end:
                 missing = f"{states.count('')} of {len(sent)}"
@@ -205,12 +207,7 @@ class Runner:
         meetings = tuple(self.wl.meetings.get(org, ())) if scope_type == "speaker" else ()
         task = asyncio.create_task(
             self.wl.erase(
-                scope_type,
-                org,
-                value,
-                contended=contended,
-                server=server,
-                meetings=meetings,
+                scope_type, org, value, contended=contended, server=server, meetings=meetings
             )
         )
         self.background.append(task)
@@ -385,16 +382,18 @@ class Runner:
         """SIGKILL `name`'s process group, which ends the sagas it runs: a contended scope's
         writers stop now."""
         self.killed = name
-        for e in self.wl.ledger.erasures:
-            if e.contended and e.t_stop is None:
-                e.t_stop = time.time()
-                met = sum(
-                    e.holds(w) and (not w.answered or w.answered >= e.t_send)
-                    for w in self.wl.ledger.writes
-                )
-                self.fact(f"contended_{e.scope_type}_writes", met)
+        self.stop_contended()
         await self.blocking(self.d.kill_server, name)
         self.fact("killed", name)
+
+    def stop_contended(self) -> None:
+        """The writers of each contended scope stop now; the report counts what its erasure
+        met until then."""
+        for e in self.wl.ledger.erasures:
+            if e.contended:
+                # One that ended before the kill stopped its writers then.
+                e.t_stop = e.t_stop or time.time()
+                self.fact(f"contended_{e.scope_type}_writes", self.wl.met(e))
 
     async def restart_killed(self) -> None:
         await self.blocking(self.d.restart_server, self.killed)
@@ -733,7 +732,7 @@ class Runner:
             "orgs": list(schedule.ORGS),
             "deleted": sorted(self.deleted),
             "watched": sorted(covered),
-            "erasures": [e.scope() for e in wl.ledger.erasures],
+            "erasures": [e.scope() for e in wl.ledger.erasures if e.state != "refused"],
             "ch_ports": list(self.d.ch_ports),
             "rewritten": oracle.rewritten(wl.ledger.writes, readback),
         }
