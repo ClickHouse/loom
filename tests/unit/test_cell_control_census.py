@@ -314,15 +314,19 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_scope_reset_sql", "INSERT INTO", "{t}"): 1,
     },
     # A vector index build's fill of a graph table or its staging table (the documents'
-    # through `_from_copy`, the insert a revision's copy shares; the memory and memory chunk
-    # indexes', loom.memory_vectors, loom.memory_chunk_vectors or their staging tables, each
-    # through its own `_fill`; a vector class's through `fill_sql`), the graph mutation of a
-    # staging partition and the swap of its parts into a graph table.
+    # through `_from_copy`, the insert a revision's copy shares, and a revision's copy
+    # out of a derived shadow through `_from_shadow`; the memory and memory chunk
+    # indexes', loom.memory_vectors, loom.memory_chunk_vectors or their staging tables,
+    # each through its own `_fill`; a vector class's through `fill_sql`), the graph
+    # mutation of a staging partition and the swap of its parts into a graph table.
     "server/core/vectors/index/staging.py": {
         ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
         ("replace_sql", "ALTER TABLE", "{spec.checked_table(table)}"): 1,
     },
-    "server/knowledge/store/vector_index.py": {("_from_copy", "INSERT INTO", "{table}"): 1},
+    "server/knowledge/store/vector_index.py": {
+        ("_from_copy", "INSERT INTO", "{table}"): 1,
+        ("_from_shadow", "INSERT INTO", "{table}"): 1,
+    },
     "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     "server/memory/store/chunk_vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     "server/core/vectors/index/class_store.py": {("fill_sql", "INSERT INTO", "{target}"): 1},

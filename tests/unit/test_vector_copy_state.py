@@ -98,6 +98,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(
         copy_state.pass_context, "note_failure", lambda e, what="": w.failures.append(what)
     )
+
     async def fill(
         model: str, counted: Any, refused: Any, *, deadline: float
     ) -> shadow_copy.Filled:

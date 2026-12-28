@@ -36,6 +36,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.app import chunk_writes, ivf_routers, mirror_access_sets, writes
 from server.knowledge.domain import access_list, vector_copy
 from server.knowledge.domain.chunking import Chunk
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import vector_copy as vector_copy_repo
@@ -50,6 +51,8 @@ _REAL_SHADOW_COPIED = chunk_writes.shadow_copied
 
 MODEL, WIDTH = "fake-ngram-4", 4
 COPY = "loom.chunk_ivf"
+# The statements that copy chunk rows into the document graph table.
+INDEX = vector_index_repo.COPIES[DOCUMENT_INDEX.index_table]
 MOVE = dict(revision=3, upto_version=9, to_namespace="dst", to_version=11, to_revision=4)
 
 
@@ -291,7 +294,7 @@ async def test_a_copy_out_of_a_shadow_takes_each_vector_from_its_chunk(
     rows and index rows from them, as do a re-flag and a tag rewrite in the shadow. A copy
     out of any other namespace reads its copy."""
     shadows_copied(True)
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_built("docs")))
     shadow = "docs~derived"
     target = {**MOVE, "to_namespace": "docs"}
     assert await chunk_writes.copy_revision("o", shadow, "doc://a", **target, labels=(0, []))  # type: ignore[arg-type]
@@ -299,7 +302,7 @@ async def test_a_copy_out_of_a_shadow_takes_each_vector_from_its_chunk(
     assert sql == vector_copy_repo.COPY_REVISION_RELABELLED_FROM_SHADOW
     assert (params["ns"], params["to_ns"], params["l_set"]) == (shadow, "docs", 0)
     [(index_sql, index_params, _)] = ch.statements("loom.chunk_vectors")
-    assert index_sql == vector_index_repo.COPY_REVISION_FROM_SHADOW
+    assert index_sql == INDEX.revision_from_shadow
     assert (index_params["ns"], index_params["to_ns"]) == (shadow, "docs")
 
     flags = chunks_repo.ChunkFlags(idx=(0,), reason=("",), passage=("",), hidden=(0,))
@@ -315,11 +318,11 @@ async def test_a_copy_out_of_a_shadow_takes_each_vector_from_its_chunk(
         vector_copy_repo.COPY_REVISIONS_FROM_SHADOW,
     ]
 
-    ch = install(_CH([_method("docs")]))
+    ch = install(_CH(_built("docs")))
     assert await chunk_writes.copy_revision("o", "src", "doc://a", **target, labels=(0, []))  # type: ignore[arg-type]
     assert [sql for sql, _, _ in ch.statements(COPY)] == [vector_copy_repo.COPY_REVISION_RELABELLED]
     [(index_sql, _, _)] = ch.statements("loom.chunk_vectors")
-    assert index_sql == vector_index_repo.COPY_REVISION
+    assert index_sql == INDEX.revision
 
 
 async def test_a_shadows_chunks_take_no_copy_row_while_an_older_replica_serves(
