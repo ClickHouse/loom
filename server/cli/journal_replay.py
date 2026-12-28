@@ -1090,9 +1090,7 @@ def checklist_steps(points: Sequence[GroupPoint], *, uncovered: bool) -> list[st
     )
     return [
         f"Re-issue checklist ({CHECKLIST_DOC}):",
-        "  1. Keep every server and worker stopped, but one server for step 2, with its "
-        "workers off (LOOM_BACKGROUND_WORKERS=off) and on an address no client uses; stop it "
-        "after.",
+        "  1. Keep every server and worker stopped.",
         redo,
         f"  3. If an audit-key rotation is recorded after {at} (the last exported evidence "
         "pack or the operator's record), run `loom secrets rotate --audit-key` before "

@@ -23,7 +23,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times
 from scripts.gates.testsupport.fault_gate.oracle import Write
 from scripts.gates.testsupport.fault_gate.workload import Workload
-from server.cli.journal_replay import NO_STORE, PG_JOURNAL_RESTORED
+from server.cli.journal_replay import PG_JOURNAL_RESTORED, REISSUE
 from server.cli.restore_report import text_path
 
 
@@ -115,14 +115,14 @@ async def test_the_reconcile_may_miss_its_target_for_the_journal_in_postgres(
 @pytest.mark.parametrize(
     ("dry_run", "apply", "missed", "applied"),
     [
-        ([NO_STORE], [], "dry-run", [False]),
-        ([PG_JOURNAL_RESTORED], [NO_STORE], "apply", [False, True]),
+        ([REISSUE], [], "dry-run", [False]),
+        ([PG_JOURNAL_RESTORED], [REISSUE], "apply", [False, True]),
     ],
 )
 async def test_a_reconcile_that_missed_its_target_for_another_reason_fails(
     dry_run: list[str], apply: list[str], missed: str, applied: list[bool], tmp_path: Path
 ) -> None:
-    """It exits 3 for a deployment with no journal too. Nothing is applied after a dry run
+    """It exits 3 for a change left to the operator too. Nothing is applied after a dry run
     that failed."""
     ran: list[tuple[str, ...]] = []
     with pytest.raises(GateError, match=f"{missed} missed the recovery target"):
