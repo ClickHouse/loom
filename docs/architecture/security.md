@@ -1613,7 +1613,8 @@ credential (`person_behind`), else the token's own actor (`process:sa:...`). A d
 extraction stores the owner when it is queued and stamps it on replay. A row with no writer
 (`''`, written before writers were recorded or by the previous build) is nobody's.
 
-`conversation.search`, `conversation.search_saved_messages` (both legs), `conversation.get`,
+`conversation.search`, `conversation.search_saved_messages` (both legs),
+`conversation.list_saved_messages`, `conversation.saved_status`, `conversation.get`,
 `conversation.list`, `conversation.threads` and `memory.recall` read inside the caller's
 session reach (`server/knowledge/app/session_reach.py`):
 
@@ -1626,10 +1627,12 @@ session reach (`server/knowledge/app/session_reach.py`):
   Record conversations switch is on, where every reader of the namespace reads every session,
   and there only the turns of no one user (`user_id` `-`), which its read scope holds. Whose
   sessions an audience's members read is not looked up, so elsewhere `memory.recall`,
-  `conversation.search_saved_messages` and the reads `memory.ask` makes inside the session reach
-  (its dated turns, the turns that state a counted value, a waiting batch's turns) serve such a
-  read no turn, the caller's own included. That is the rule and no failed read: the read is not
-  refused, and no answer's `degraded` names the turns left out.
+  `conversation.search_saved_messages`, `conversation.list_saved_messages` and the reads
+  `memory.ask` makes inside the session reach (its dated turns, the turns that state a counted
+  value, a waiting batch's turns) serve such a read no turn, the caller's own included. That is
+  the rule and no failed read: the read is not refused, and no answer's `degraded` names the
+  turns left out. `conversation.saved_status` answers message ids and no content, so no
+  audience narrows it: it reads inside the caller's own session reach.
 - A namespace's derived shadow is reached with it: it holds the namespace's turns drawn from
   per-item reads, which the label condition every such read takes admits to their readers
   alone ([labels](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
