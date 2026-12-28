@@ -5650,7 +5650,7 @@ async def test_a_linking_failure_still_rechecks_every_repository(monkeypatch) ->
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("write_timeout_s", "ttl_s"), [(60.0, 180), (120.0, 360)])
-async def test_an_erasure_takes_the_queue_lease_of_a_killed_process_once_its_writes_landed(
+async def test_an_erasure_takes_the_queue_lease_of_a_killed_process_once_its_ttl_ended(
     monkeypatch, write_timeout_s: float, ttl_s: int
 ) -> None:
     table = FakeLockTable(clock=lambda: 0.0)
@@ -5666,6 +5666,31 @@ async def test_an_erasure_takes_the_queue_lease_of_a_killed_process_once_its_wri
     table.advance(2)
     async with code_links.queue_lease(wait_s=0) as erasure:
         assert table.holder("code_links/queue") == erasure.holder != killed.holder
+
+
+@pytest.mark.asyncio
+async def test_a_linking_pass_writes_no_cursor_once_it_lost_the_queue_lease(monkeypatch) -> None:
+    from server.code.app.index.entry_lock import EntryLockLost
+    from server.code.store.index import base
+
+    inserted: list[Any] = []
+
+    class Store:
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            inserted.append(rows)
+
+    async def version(*_: Any) -> int:
+        return 1
+
+    monkeypatch.setattr(leases, "_client", lambda ch: FakeLockTable())
+    monkeypatch.setattr(base, "_default_client", Store)
+    monkeypatch.setattr(base, "next_version", version)
+    async with code_links.queue_lease() as lease:
+        await code_links.code.set_link_cursor("backfill", "{}", namespace="n")
+        lease.lost = True  # as a holder paused past half its TTL finds it
+        with pytest.raises(EntryLockLost):
+            await code_links.code.set_link_cursor("backfill", "{}", namespace="n")
+    assert len(inserted) == 1
 
 
 @pytest.mark.asyncio

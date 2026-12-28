@@ -18,13 +18,13 @@ import asyncio
 import time
 from collections import defaultdict
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.code.app import memory_links as code
 from server.code.app.anchor_reads import RepoReads
-from server.code.app.index.entry_lock import entry_lease_ttl_s
+from server.code.app.index.entry_lock import entry_lease_ttl_s, fenced
 from server.code.domain.anchor import (
     Definition,
     Mention,
@@ -848,11 +848,12 @@ async def sweep_unlinkable(
     return ({"after": list(nxt)} if nxt else {"done_at": time.time()}), dropped
 
 
-def queue_lease(*, wait_s: float | None = None) -> AbstractAsyncContextManager[Lease]:
-    """The lease on reading the memory queue, renewed for the block; LeaseBusy while another
-    host holds it past `wait_s` (1 second by default). An erasure waits for it, so one that a
-    killed process held expires as an entry's does (`entry_lease_ttl_s`): soon, yet not
-    before a cursor write its holder sent last has landed."""
-    return cluster_lease(
-        "code_links/queue", ttl_s=entry_lease_ttl_s(), wait_s=1.0 if wait_s is None else wait_s
-    )
+@asynccontextmanager
+async def queue_lease(*, wait_s: float = 1.0) -> AsyncIterator[Lease]:
+    """The lease on reading the memory queue, renewed for the block, which writes no cursor
+    once it is lost; LeaseBusy while another host holds it past `wait_s`. A killed holder's
+    lease expires after `entry_lease_ttl_s()`, which outlasts the last cursor write it sent."""
+    ttl_s = entry_lease_ttl_s()
+    async with cluster_lease("code_links/queue", ttl_s=ttl_s, wait_s=wait_s) as lease:
+        with fenced(lease):
+            yield lease
