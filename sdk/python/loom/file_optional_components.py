@@ -114,7 +114,9 @@ def _stored(fn: ast.FunctionDef, parser: str) -> str:
         or names[args[1]] != 1
         or _barriers(body[:-1]).intersection(body[:-1])
         or any(
-            isinstance(node, ast.AnnAssign) and _name(node.target) == parser
+            isinstance(node, ast.Return)
+            or isinstance(node, ast.AnnAssign)
+            and _name(node.target) == parser
             for node in ast.walk(fn)
         )
     ):
@@ -194,7 +196,7 @@ def _write(fn: ast.FunctionDef, receiver: str) -> str:
 def _input(
     fn: ast.FunctionDef, field: str, before: list[ast.stmt], names: Mapping[str, int]
 ) -> bool:
-    if any(arg.arg == field for arg in fn.args.args):
+    if fn.args.args[0].arg == field:
         return True
     if not fn.args.kwarg or names[fn.args.kwarg.arg] != 1:
         return False
@@ -289,10 +291,19 @@ def _preserved(fn: ast.FunctionDef, field: str, tree: ast.Module) -> bool:
     result = body[-1].value
     if (
         not isinstance(result, ast.Call)
+        or fn.args.posonlyargs
+        or len(fn.args.args) != 1
+        or fn.args.kwonlyargs
+        or fn.args.vararg
         or not (constructor := _name(result.func))
         or _bindings(tree, namespace_only=True)[constructor] != 1
         or constructor in _scope(tree).redirected
-        or any(isinstance(n, (ast.Yield, ast.YieldFrom)) for n in ast.walk(fn))
+        or any(
+            isinstance(n, (ast.Yield, ast.YieldFrom))
+            or isinstance(n, ast.Return)
+            and n is not body[-1]
+            for n in ast.walk(fn)
+        )
         or _barriers(body[:-1]).intersection(body[:-1])
     ):
         return False

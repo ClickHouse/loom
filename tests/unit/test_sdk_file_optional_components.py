@@ -165,7 +165,9 @@ def test_stale_bounds_do_not_confirm_the_transfer(path: str) -> None:
 def test_a_conditional_constructor_can_pass_only_the_original_arguments() -> None:
     read = _VALUES.replace(
         "def parse_address(fragment):",
-        "def parse_address(source, **opts):\n    fragment = opts.get('fragment', source['fragment'])",
+        "def parse_address(text, **opts):\n"
+        "    source = {'fragment': text.partition('#')[2] if '#' in text else None}\n"
+        "    fragment = opts.get('fragment', source['fragment'])",
     )
     write = _RENDER.replace("self, name", "self, name, **options").replace(
         "self.parts = parse_address(name)",
@@ -266,3 +268,24 @@ def test_a_parenthesized_annotation_declares_no_field() -> None:
 def test_a_required_slot_cannot_be_left_unfilled() -> None:
     source = _VALUES.replace('Fields("/", end)', "Fields(fragment=end)")
     _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize("guard", ["if not fragment", "if fragment is None"])
+def test_an_early_parser_return_can_collapse_empty_and_missing(guard: str) -> None:
+    source = _VALUES.replace("    end =", f'    {guard}: return Fields("/", None)\n    end =')
+    _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "args", ["path, fragment=None", "path, *, fragment=None", "path, /, fragment=None"]
+)
+def test_the_single_constructor_argument_must_reach_the_component(args: str) -> None:
+    source = _VALUES.replace("parse_address(fragment)", f"parse_address({args})")
+    _check({**_FILES, _LOADER: source}, _QUERY, (), links=_LINKS)
+
+
+def test_an_early_constructor_return_can_skip_the_parser() -> None:
+    source = _RENDER.replace(
+        "        self.parts =", "        if not name: return\n        self.parts ="
+    )
+    _check({**_FILES, _WRITER: source}, _QUERY, (), links=_LINKS)
