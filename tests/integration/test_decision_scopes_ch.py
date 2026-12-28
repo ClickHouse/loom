@@ -33,8 +33,8 @@ pytestmark = pytest.mark.asyncio
 @pytest.fixture
 async def scopes(ch_client: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str, str]:
     """A fresh org and two namespaces, each in the other's default answer set and the first
-    granted to everyone, with this process's client connected, the fake model chosen on purpose, and every live server
-    past the lineage marks and running the link writers."""
+    granted to everyone, with this process's client connected, the fake model chosen on
+    purpose, and every live server past the lineage marks and running the link writers."""
     from server.core.ch import get_client
     from server.identity.app import answer_defaults
     from server.knowledge.app import item_links_write

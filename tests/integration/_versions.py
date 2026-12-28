@@ -15,16 +15,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from collections import OrderedDict
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration import _lineage as lineage
+from tests.integration._resources import grant_row
 
 NS = "decisions"
 SECTION = "Storage > Retries"  # the section the fake model names the decision by
@@ -76,27 +76,7 @@ async def granted_to_everyone(org: str, *names: str) -> None:
     for n in names:
         await collections_repo.write(collections_repo.collection_row(org, n))
     await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
-    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    await grants_repo.insert_rows(
-        [
-            {
-                "org": org,
-                "namespace": n,
-                "subject": "everyone",
-                "role": "viewer",
-                "status": "active",
-                "pending_role": None,
-                "pending_since": None,
-                "granted_at": now,
-                "granted_by": "user:admin@example.com",
-                "revoked_at": None,
-                "expires_at": None,
-                "reason": "",
-                "version": time.time_ns(),
-            }
-            for n in names
-        ]
-    )
+    await grants_repo.insert_rows([grant_row(org, n, "everyone", "viewer") for n in names])
     await grant_cache.changed(org, ["everyone"])
 
 
