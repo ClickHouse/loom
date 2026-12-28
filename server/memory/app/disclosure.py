@@ -239,9 +239,12 @@ async def _declassifies(org: str, collection: str) -> bool:
     return memo[(org, collection)]
 
 
-async def writes_target(org: str, target: str) -> bool:
-    """Whether the caller holds writer on `target`."""
-    return await authz.row_reach(org, target, Role.WRITER) is True
+async def writes_target(org: str, target: str, *, hides_answer: bool = True) -> bool:
+    """Whether the caller holds writer on `target`. A check that cannot be verified answers
+    False and marks the request the server's (`authz.row_in_scope`), so a disclosure it
+    refuses is the server's refusal; `hides_answer=False` for a row's facts, which are
+    served whole either way."""
+    return await authz.row_in_scope(org, target, Role.WRITER, hides_answer=hides_answer)
 
 
 async def _allowed(subject: Subject) -> None:
@@ -468,7 +471,7 @@ async def row_facts(
         return NO_FACTS
     try:
         item_set, items = await labels.items_of_set(org, namespace, label_set_id)
-        if not item_set or not await writes_target(org, target):
+        if not item_set or not await writes_target(org, target, hides_answer=False):
             return NO_FACTS
     except Exception as e:  # noqa: BLE001 — a row whose facts cannot be read offers no action
         log.info("disclosure facts unread: %s", type(e).__name__)
