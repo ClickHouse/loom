@@ -349,18 +349,27 @@ _ZONE_NAME = (
     r"(?:/[\w+-]+){1,2})"
 )
 _SERVICE_ZONE = (
-    _ZONE_NAME + r"(?=$|[!?,;)]|\.(?![\w+-])|"
-    r"\s+(?:at|in|on|for|is|are|was|were|changed|changes|went|moved|rose|fell)\b)"
+    r"(?:(?:utc|gmt|z)(?=\s)|" + _ZONE_NAME + r"(?=$|[!?,;)]|\.(?![\w+-])|"
+    r"\s+(?:at|in|on|for|is|are|was|were|changed|changes|went|moved|rose|fell)\b))"
 )
 _SERVICE_TIME = re.compile(
     rf"\s+at\s+(?P<hour>\d{{1,2}})(?::(?P<minute>\d\d)(?::(?P<second>\d\d))?(?:\s*"
     rf"(?P<period>{_MERIDIEM}))?|\s*(?P<whole>{_MERIDIEM}))"
-    rf"(?:\.?\s*(?:(?:(?:utc|gmt)\s*)?(?P<sign>[+\-−])\s*"
+    r"(?:(?:(?<=m)\.(?!\s+\w+\s+(?:is|are|was|were)\b))?\s*"
+    r"(?:(?:(?:utc|gmt)\s*)?(?P<sign>[+\-−])\s*"
     rf"(?P<offset>\d{{1,2}})(?::?(?P<offset_minutes>\d\d))?|(?P<zone>{_SERVICE_ZONE})))?"
     # In “8 a.m. east 1” the last dot belongs to the time. Keep a full
-    # stop before another statement such as “Deployment cancelled.”
+    # stop before another statement such as “East deployment cancelled.”
     r"\b(?:\.(?=\s+(?:at|in|on|for)\b)"
-    rf"|(?<=\.m)\.(?=\s+{_ZONE_NAME}\b))?",
+    rf"|(?<=m)\.(?=\s+(?:{_ZONE_NAME}[\w/-]*\b|"
+    r"(?:[\w/-]+\s+)?[\w/-]*\d[\w/-]*)(?:[,;!?]|\.(?:\s|$)|$)))?",
+    re.I,
+)
+# A space in “a. m.” can look like a sentence boundary at either stop.
+_IN_CLOCK = re.compile(rf"\bat\s+\d\d?(?::\d\d(?::\d\d)?)?\s*(?:[ap]|{_MERIDIEM})\.$", re.I)
+_CLOCK_SITE = re.compile(
+    rf"(?<=m)\.\s+(?P<site>{_ZONE_NAME})(?:\s+|\.)(?P<name>[\w/-]+)"
+    r"(?=[,;.!?]|$|\s+(?:\d+|is|are|was|were)\b)",
     re.I,
 )
 _CHANGE_PREFIX = (
@@ -1587,6 +1596,21 @@ def _service_claims(text: str) -> Iterator[str]:
 
 def _service_differences(left: str, right: str) -> Iterator[tuple[str, str]]:
     """Compare the clauses that differ, including ones after a shared assertion."""
+    if _SERVICE_TIME.search(left) and _SERVICE_TIME.search(right):
+        # “At 8 a.m. north wing” and “at 08:00 north wing” can agree.
+        # Keep the stop before a different statement such as “East failed.”
+        a, b = _review_times(left), _review_times(right)
+        _, old = _split_target(a)
+        _, new = _split_target(b)
+        if old and old == new:
+            left, right = a, b
+        elif (one := _CLOCK_SITE.search(left)) and (two := _CLOCK_SITE.search(right)):
+            # “East office” and “west office” name different sites.
+            if (
+                one["site"].casefold() != two["site"].casefold()
+                and one["name"].casefold() == two["name"].casefold()
+            ):
+                left, right = a, b
     x, y = _after_intro(_service_text(left), _service_text(right), for_review=True)
     for first, other in zip(_service_claims(x), _service_claims(y), strict=False):
         if first != other:
@@ -1596,15 +1620,19 @@ def _service_differences(left: str, right: str) -> Iterator[tuple[str, str]]:
 def _separate_readings(left: str, right: str) -> bool:
     """A shared reading does not account for a second, independent claim."""
     if _names_service(left) and _names_service(right):
-        distinct = disputed = False
+        distinct = False
+        disputed = 0
         for first, other in _service_differences(left, right):
             if _different_services(first, other):
                 distinct = True
             else:
-                disputed = True
+                disputed += 1
         # Separate services explain only their own differences.
         if distinct:
-            return disputed
+            return bool(disputed)
+        # A schedule can name the service without giving a measurement.
+        if disputed > 1 and _SERVICE_TIME.search(left) and _SERVICE_TIME.search(right):
+            return True
     a, b = _joined_readings(left), _joined_readings(right)
     if a is None or b is None:
         return True
@@ -1828,7 +1856,7 @@ def _shared_intro(a: str, b: str, *, for_review: bool = False) -> tuple[int, int
         # In "for billing at 8 a.m. west 1", keep the whole qualifier.
         if (
             not for_review
-            and a.endswith((".m.", ".M."), i, x.start())
+            and _IN_CLOCK.search(a, i, x.start())
             and _FOR_WORD.search(a, i, x.start())
             and not _MEASURE_START.search(a, i, x.start())
         ):
@@ -1876,9 +1904,14 @@ def _review_clock(match: re.Match[str]) -> str:
     return f" at {hour:02}:{minute:02}:{second:02} {zone}".rstrip()
 
 
+# Try reading the final stop as part of the meridiem when comparing
+# two spellings of a service. Keep sentence boundaries for other claims.
+_REVIEW_TIME = re.compile(_SERVICE_TIME.pattern + r"(?:(?<=m)\.)?", re.I)
+
+
 def _review_times(text: str) -> str:
     # Only protect a dispute. A clock spelling cannot authorize a replacement.
-    return _SERVICE_TIME.sub(_review_clock, text) if _names_service(text) else text
+    return _REVIEW_TIME.sub(_review_clock, text) if _names_service(text) else text
 
 
 def _service_text(text: str) -> str:

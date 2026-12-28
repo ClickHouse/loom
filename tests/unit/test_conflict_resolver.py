@@ -866,6 +866,7 @@ async def test_an_allow_during_judgement_keeps_both_sessions_of_one_key(
     counts = await _resolve()
     assert counts.judged == counts.skipped_changed == 1
     assert not row_env.acted
+    assert row_env.stamped == ["office_city"]
 
 
 @pytest.mark.parametrize("mid", ["m1", "m2"])
@@ -897,6 +898,52 @@ async def test_a_revised_version_of_either_key_invalidates_the_comparison(
     counts = await _resolve("newest_wins")
     assert counts.judged == counts.skipped_changed == 1
     assert not row_env.acted
+    assert not row_env.stamped
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"tags": ["scope:session"]}, {"tags": ["decision:proposed"]}, {"memory_type": "episodic"}],
+)
+async def test_a_new_scope_needs_a_new_selection_of_peers(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    _pair_values(
+        row_env,
+        "The retry delay changed from 2ms to 1ms for billing.",
+        "The retry delay is 2ms for billing.",
+    )
+    row_env.mem.memory_key = "current"
+    row_env.peers[0]["memory_key"] = row_env.heads["m2"].memory_key = "previous"
+    cluster = queue.cluster_peers
+
+    async def edit(*args: Any, **kwargs: Any) -> Any:
+        matches = await cluster(*args, **kwargs)
+        row_env.heads["m1"] = NS(**(vars(row_env.mem) | change | {"version": 2}))
+        return matches
+
+    monkeypatch.setattr(queue, "cluster_peers", edit)
+    counts = await _resolve()
+    assert not row_env.acted
+    assert row_env.llm_calls == 0 and counts.skipped_changed == 1
+    assert not row_env.stamped
+
+
+async def test_flags_cleared_before_selecting_peers_do_not_invalidate_the_selection(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m9"]
+    row_env.dead = {"m9"}
+
+    async def unlink(*args: Any) -> bool:
+        head = NS(**(vars(row_env.mem) | dict(version=2, status="active", conflict_with=[])))
+        row_env.heads["m1"] = row_env.mem = head
+        return True
+
+    monkeypatch.setattr(resolver, "_unlink", unlink)
+    counts = await _resolve()
+    assert counts.judged == counts.cleared == counts.retired == 1
+    assert not row_env.cluster_kw["prefer"]
 
 
 async def test_a_confident_update_under_newest_wins_retires_and_stamps(row_env: NS) -> None:
@@ -1133,7 +1180,9 @@ async def test_a_comparison_only_follows_its_own_changes_to_the_target(
         return result
 
     monkeypatch.setattr(resolver, "_settle_pair", compare)
-    counts = await _resolve()
+    counts = resolver.Counts()
+    judged = await resolver.resolve_row(_q(), policy="newest_wins", counts=counts)
+    assert judged == ({"m2"} if another_review else None)
     assert counts.skipped_changed == int(another_review)
     assert ((cr.FLAG, "m1", "m3") in row_env.acted) == (not another_review)
     assert [p["peer_id"] for p in row_env.audits[0]] == (["m2"] if another_review else ["m2", "m3"])
@@ -3494,7 +3543,7 @@ async def test_different_services_block_retirement_when_the_subject_changes(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("clock", ["8 a.m.", "8 A.M.", "8 p.m.", "08:00"])
+@pytest.mark.parametrize("clock", ["8 a.m.", "8 A.M.", "8 a. m.", "8:30 a. m.", "8 p.m.", "08:00"])
 async def test_the_resolver_keeps_the_service_after_a_leading_time(
     row_env: NS, clock: str, reverse: bool
 ) -> None:
@@ -3515,6 +3564,13 @@ async def test_the_resolver_keeps_the_service_after_a_leading_time(
     [
         ("The retry limit is 15 attempts.", "The retry limit is 5 attempts."),
         ("Deployment accepted.", "Deployment cancelled."),
+        ("East deployment accepted.", "East deployment cancelled."),
+        ("East is enabled.", "East is disabled."),
+        ("East passed.", "East failed."),
+        ("The retry limit is 20.", "The retry limit is 30."),
+        ("Limit is 20.", "Limit is 30."),
+        ("West deployment failed.", "West deployment succeeded."),
+        ("EST is enabled.", "EST is disabled."),
     ],
 )
 async def test_a_clock_can_end_the_sentence_before_a_separate_dispute(
@@ -3689,6 +3745,12 @@ async def test_a_clock_on_a_service_does_not_change_its_name(
         ("billing at 8am UTC at station 1", "billing at 08:00Z at station 2", False),
         ("billing at 8 a.m. east 1", "billing at 8 a.m. west 1", False),
         ("billing at 8:30 p.m. east 1", "billing at 20:30 east 1", True),
+        ("billing at 8 am UTC east 1", "billing at 08:00Z east 1", True),
+        ("billing at 8 a.m. north 1", "billing at 08:00 north 1", True),
+        ("billing at 8 a.m. north wing", "billing at 08:00 north wing", True),
+        ("billing at 8 a.m. PST north wing", "billing at 08:00 PST north wing", True),
+        ("billing at 8 a. m. east 1", "billing at 08:00 west 1", False),
+        ("billing at 8 am UTC east 1", "billing at 08:00Z east 2", False),
         ("billing at 8 am UTC", "shipping at 08:00Z", False),
         ("billing at 8 pm UTC", "billing at 08:00Z", False),
         ("billing at 8 am UTC", "billing at 08:00-07:00", False),
@@ -5616,11 +5678,26 @@ async def test_a_row_flagged_against_more_peers_than_places_stays_owed(
     row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2", "m3", "m4", "m9"]
     row_env.flags_left = {"m4"}  # joinable, past the places (m9 never joins: no wait for it)
     row_env.answer = _answer(_entry("p1", "related", 0.95), _entry("p2", "related", 0.95))
+
+    async def clear(org: str, row: Any, peer: Any) -> bool:
+        # The next comparison sees the version written by this clear.
+        rest = [mid for mid in row.conflict_with if mid != peer.memory_id]
+        row_env.mem = row_env.heads["m1"] = NS(
+            **(vars(row) | {"conflict_with": rest, "version": row.version + 1})
+        )
+        return True
+
+    monkeypatch.setattr(resolver, "_clear", clear)
     judged = await resolver.resolve_row(_q(), policy="newest_wins", counts=resolver.Counts())
     assert judged == {"m2", "m3"} and row_env.stamped == []
+    assert row_env.mem.conflict_with == ["m4", "m9"]
     row_env.flags_left = set()
+    row_env.peers = [_peer_row("m4", "s4", "office_city", '"v4"') | {"similarity": 0.8}]
+    row_env.heads["m4"] = _mem("m4", session_id="s4", content_sha256="sha-m4")
+    row_env.answer = _answer(_entry("p1", "related", 0.95))
     judged = await resolver.resolve_row(_q(), policy="newest_wins", counts=resolver.Counts())
     assert judged is None and row_env.stamped == ["office_city"], "only m9 left: stamped"
+    assert row_env.mem.conflict_with == ["m9"]
 
 
 async def test_flagged_peers_not_judged_before_take_the_places_first() -> None:

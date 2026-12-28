@@ -1404,12 +1404,13 @@ async def mark_peers_conflicted(
     peer_ids: list[str],
     expected_sha256: str = "",
     peer_sha256: dict[str, str] | None = None,
+    guard_versions: Mapping[str, int] | None = None,
     namespace: str,
 ) -> str:
     """Cross-link the new row with its live peers in `namespace` and flag both
-    `conflicted` (a proposal keeps its status). A row given a hash judged, the new row
-    by `expected_sha256` or a peer by `peer_sha256`, is flagged only while it holds it,
-    at its read version + 1. Returns
+    `conflicted` (a proposal keeps its status). When the resolver judges both
+    sides, commit their flags together over the versions compared. An inline
+    verdict that supplies only the new hash checks that write alone. Returns
     `conflict` when flagged; `moved` when the new row was not (replaced, retired, or
     under `expected_sha256` no longer the judged write), and no peer is touched;
     `clear` when no peer was live, and for a derived shadow's rows, which are never
@@ -1432,6 +1433,38 @@ async def mark_peers_conflicted(
                 out.append(val)
         return out
 
+    if peer_sha256 is not None:
+        # The resolver judged both sides. A later metadata edit can keep
+        # the hashes but change who can see or replace either memory.
+        def flag(row: Any) -> dict[str, Any]:
+            other = peer_ids if str(row.memory_id) == new_memory_id else [new_memory_id]
+            return {
+                "status": "conflicted",
+                "conflict_with": _merged(row.conflict_with, other),
+                "version": int(row.version) + 1,
+            }
+
+        count = await protection_gate.rejudged_apart(
+            lambda held: memory_repo.write_versions_by_ids(
+                org,
+                [new_memory_id, *peer_ids],
+                flag,
+                namespace=namespace,
+                skip=lambda row: (
+                    row.status not in LIVE_STATUSES
+                    or row.pinned
+                    or row.redacted_at is not None
+                    or held(row)
+                ),
+                guard_sha256={new_memory_id: expected_sha256, **peer_sha256},
+                guard_versions=guard_versions,
+                whole=True,
+                strong=True,
+                judged=True,
+            )
+        )
+        return "conflict" if count else "moved"
+
     # A strong read, so a retirement this write just made is seen: a peer retired
     # since the verdict stays retired. One retiring between this read and the new
     # row's write is still listed in the new row's `conflict_with` (the peer write
@@ -1439,16 +1472,7 @@ async def mark_peers_conflicted(
     # a mark is best effort.
     heads = await memory_repo.heads_by_ids(org, namespace, peer_ids, strong=True)
 
-    def _peer_moved(row: Any) -> bool:
-        """A peer the judgement no longer covers: retired, or revised or pinned since."""
-        if row.status not in _MARKABLE:
-            return True
-        if peer_sha256 is None:
-            return False
-        judged = peer_sha256.get(str(row.memory_id), "")
-        return bool(row.pinned) or str(row.content_sha256 or "") != judged
-
-    live = [p for p in peer_ids if (row := heads.get(p)) is not None and not _peer_moved(row)]
+    live = [p for p in peer_ids if (row := heads.get(p)) is not None and row.status in _MARKABLE]
     # Strong: the row was just written (or revised under its own id), and a stale
     # read would rebuild the version before it at a higher one. A row retired since
     # (by a verdict reached since, or the resolver's) is left retired, and so are its
@@ -1514,15 +1538,11 @@ async def mark_peers_conflicted(
             lambda row: {
                 "status": "proposed" if row.status == "proposed" else "conflicted",
                 "conflict_with": _merged(row.conflict_with, [new_memory_id]),
-                # A judged peer lands above the row read, never above a later revision.
-                **({"version": int(row.version) + 1} if peer_sha256 is not None else {}),
             },
-            # Retired (or, judged, revised or pinned) between the read above and this
-            # write: left as it is.
+            # A peer retired since the new row's write stays retired.
             namespace=namespace,
-            skip=lambda row: _peer_moved(row) or (holds_fact(row) and held(row)),
+            skip=lambda row: row.status not in _MARKABLE or (holds_fact(row) and held(row)),
             strong=True,
-            judged=peer_sha256 is not None,
         )
     )
     return "conflict"

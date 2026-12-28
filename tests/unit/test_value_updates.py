@@ -955,7 +955,7 @@ def test_different_services_block_imports_when_the_subject_changes(
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("clock", ["8 a.m.", "8 A.M.", "8 p.m.", "08:00"])
+@pytest.mark.parametrize("clock", ["8 a.m.", "8 A.M.", "8 a. m.", "8:30 a. m.", "8 p.m.", "08:00"])
 def test_an_import_keeps_the_service_after_a_leading_time(clock: str, reverse: bool) -> None:
     a = f"For billing at {clock} east 1, the retry window is 12 seconds."
     b = f"For billing at {clock} west 1, our retry window is 40 seconds."

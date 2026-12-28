@@ -384,6 +384,41 @@ async def test_a_protected_head_prevents_the_whole_settlement_write(
     )
 
 
+@pytest.mark.parametrize("edited", [0, 1], ids=["target", "peer"])
+@pytest.mark.parametrize("linked", [True, False], ids=["clear", "flag"])
+async def test_a_resolver_link_write_requires_both_compared_versions(
+    monkeypatch: pytest.MonkeyPatch, edited: int, linked: bool
+) -> None:
+    from server.memory.app import conflict_resolver as resolver
+
+    ids = _ids(2)
+    original = [
+        _row(
+            mid,
+            f"k{i}",
+            1,
+            content_sha256="same text",
+            status="conflicted" if linked else "active",
+            conflict_with=[ids[1 - i]] if linked else [],
+        )
+        for i, mid in enumerate(ids)
+    ]
+    ch = _Memory(original)
+    pair = await reads.heads_by_ids("o", "n", ids, ch=ch, strong=True)
+    left, right = (pair[mid] for mid in ids)
+    # The scope changed after the row locks were checked. The text stayed the same.
+    ch.rows.append(original[edited] | {"version": 2, "tags": ["scope:session"]})
+
+    async def unexpected_write(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("a stale verdict must change neither side")
+
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(lifecycle, "_default_client", lambda: ch)
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", unexpected_write)
+    change = resolver._clear if linked else resolver._flag
+    assert not await change("o", left, right)
+
+
 async def test_marking_ten_peers_conflicted_reads_heads_in_six_statements(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

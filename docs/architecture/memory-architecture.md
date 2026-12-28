@@ -746,6 +746,12 @@ actions, verdicts and confidences, never the text.
 
 **Invariants.**
 
+- The resolver selects peers after it clears obsolete links. If the target
+  changes between selection and the prompt, the resolver leaves it for another pass.
+  A flag or clear checks the versions of both records in one write. A change to
+  the scope or the type can leave the text unchanged. A new version during the
+  comparison gets a fresh turn within the attempt limit. A review that settled
+  the pair leaves it settled.
 - Both rows are re-read read-your-writes before any action, and acted on only while both
   are live, unexpired, with `valid_to` open, and still hold the content judged; the queued
   row is held to the same rule before its call. A row revised meanwhile is left to its new

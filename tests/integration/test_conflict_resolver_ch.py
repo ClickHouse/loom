@@ -2796,8 +2796,8 @@ async def test_a_supersede_whose_response_was_lost_is_still_followed(
 
 
 async def test_a_date_corrected_during_the_call_decides_the_order(ch, wired, monkeypatch) -> None:
-    """Paris (2024) is older than Rome (2025) when the call starts; its date is corrected to
-    2026 during the call, with the same bytes: Paris is now newer and is not retired."""
+    """A correction makes the peer newer during the comparison. Compare the
+    new versions before flagging the pair. Neither pass may retire the peer."""
     from datetime import datetime
 
     import server.memory.store as M
@@ -2821,10 +2821,17 @@ async def test_a_date_corrected_during_the_call_decides_the_order(ch, wired, mon
         await dated("office_city", datetime(2026, 1, 1))
         return await real(system, user, **kw)
 
-    monkeypatch.setattr(llm, "complete", complete)
-    out = await run_pass()
-    assert out["retired"] == 0 and out["flagged"] == 1, out
-    assert (await _rows(ch, org))["office_city"]["status"] == "conflicted"
+    with monkeypatch.context() as m:
+        m.setattr(llm, "complete", complete)
+        out = await run_pass()
+    assert out["judged"] == out["skipped_changed"] == 1, out
+    assert out["retired"] == out["flagged"] == 0, out
+    assert {r["status"] for r in (await _rows(ch, org)).values()} == {"active"}
+    assert (await _marks(ch, org))["office_location"] == 1
+
+    again = await run_pass()
+    assert again["judged"] == again["flagged"] == 1 and again["retired"] == 0, again
+    assert {r["status"] for r in (await _rows(ch, org)).values()} == {"conflicted"}
 
 
 async def test_a_row_flagged_against_thousands_of_rows_is_still_judged(ch, wired) -> None:
