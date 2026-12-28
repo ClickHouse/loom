@@ -151,8 +151,8 @@ class CatchUp:
             queued[table].append(tuple(entry))
         listed = {row[0] for row in positions}
         out = [f"{table} (not listed)" for table in sorted(passed.keys() - listed)]
-        if not listed:
-            out.append("it lists no table")
+        if not listed and not passed:
+            out.append("neither replica lists a table")
         for table, unread, pointer, newest in positions:
             if unread:
                 out.append(f"{table} (its log cannot be read)")

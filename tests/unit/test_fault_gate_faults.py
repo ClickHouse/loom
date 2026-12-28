@@ -166,7 +166,9 @@ def test_a_catch_up_marks_a_table_once_its_log_can_be_read() -> None:
 
 def test_a_catch_up_waits_for_the_tables_a_starting_replica_does_not_list() -> None:
     waiting = CatchUp()
-    assert waiting.left(lambda sql: [(1,)] if "now()" in sql else [], {}) == ["it lists no table"]
+    assert waiting.left(lambda sql: [(1,)] if "now()" in sql else [], {}) == [
+        "neither replica lists a table"
+    ]
     assert waiting.left(_waiting(8, 7, 100), {"memory": 8, "tasks": 3}) == ["tasks (not listed)"]
     # Its pointers show the only entry of a log, so the other replica must list the table too.
     unlisted = ["memory (the other replica does not list it)"]
