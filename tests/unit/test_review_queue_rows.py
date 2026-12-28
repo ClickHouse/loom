@@ -686,6 +686,7 @@ async def test_a_quote_of_a_text_that_spells_a_hidden_value_is_served_without_it
     assert first is not None and second is not None
     assert (first.text, first.turn_before, first.turn_after) == (stored, "", "")
     assert first.low_confidence_spans == []
+    assert classed.counted == [("customer_id", "search", 1)]  # the text left out, once
     assert (second.turn_before, second.turn_after) == ("", ANA_LINE)
 
     classed.held[NS] = EVERY

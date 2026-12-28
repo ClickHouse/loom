@@ -697,9 +697,10 @@ live leg whose rows cannot be masked reads `unavailable: reach_unverified`. A st
 knowledge entries cannot be masked serves none of them, and `degraded` names
 `memory.stack: knowledge_dropped`; a search whose linked items cannot be masked expands no
 hit, its `links_expand` leg reads `unavailable` and `degraded` names
-`search: links_expand_dropped`; a decision's answers whose documents cannot be masked name
-none of them, and `degraded` names the read left out (`resting_documents_unread`,
-`decision_trust: item_facts_unread` or `decision_trust: turn_context_unread`). Off a
+`search: links_expand_dropped`; a decision's answers whose documents cannot be masked
+serve no title, topic or turn of them, and `degraded` names the read left out
+(`resting_documents_unread`, `decision_trust: item_facts_unread`,
+`decision_trust: quoted_facts_unread` or `decision_trust: turn_context_unread`). Off a
 collection a role that cannot be read is no admin's: a caller whose check as an admin of
 the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
 role by its grants cannot be read, read the classes the grant maps list and never every
