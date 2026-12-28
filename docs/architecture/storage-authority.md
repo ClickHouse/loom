@@ -110,7 +110,8 @@ again and leaves the deleted one; a write of one memory answers the 503. A
 deletion, unless the deletion refuses that text: a `memory.delete` of it, or a blacklist
 sweep, whose patterns the rollback then checks again.
 Under Postgres the copy commits only over the head it read (`heads_unchanged`): a head
-written since refuses it, and one deleted since (`Admission.copies`) is a deleted row to a batch, as above.
+written since refuses it, and one deleted since (`Admission.copies`) is a deleted row to a
+batch, as above.
 
 The ClickHouse fences use `server/core/lease_writes.py`: uncertain inserts retain their
 holders until every admitted send has finished or expired. Batches admit keys in bounded
@@ -1140,10 +1141,10 @@ sequenceDiagram
      not its value is refused, as `checked_write` orders the two under the ClickHouse
      authority. A copy whose memory was deleted since its read is told that first, before
      the review rule and the held answer (`SourceDeletedError`): the rule would judge it as
-     a new row, and the deletion may refuse the copied value too. So a batch reads its heads again and leaves that row out. An erasure's Postgres step
-     and a forget take the refusal locks exclusively before they write what these reads
-     see, so those locks order the reads
-     and need no generation row;
+     a new row, and the deletion may refuse the copied value too. So a batch reads its
+     heads again and leaves that row out. An erasure's Postgres step and a forget take the
+     refusal locks exclusively before they write what these reads see, so those locks
+     order the reads and need no generation row;
    - the commit judges in one statement (`pg_memory._JUDGE`): it reads the generation of
      each namespace it judges at the statement's snapshot, with no row lock, and locks the
      head of each checked key in key order: each written key, and each guard key, whose
