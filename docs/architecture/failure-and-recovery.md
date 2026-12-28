@@ -1786,9 +1786,11 @@ The gate passes on zero violations of these checks:
 
 - **No lost acknowledged write.** A write answered 2xx, or 503 `PUBLICATION_PENDING` with
   `committed: true`, reads back after the writers stop, unless a later acknowledged write, a
-  covering erasure or the org's deletion removed it. A write of unknown outcome is wholly
-  present or wholly absent. During a fault a read of a key returns the version acknowledged
-  before it began or a later one, or reports the shortfall in its `coverage` or `degraded`.
+  covering erasure or the org's deletion removed it. A later version of the same text that
+  the entity extractor wrote over it counts as that write, as its version history shows. A
+  write of unknown outcome is wholly present or wholly absent. During a fault a read of a
+  key returns the version acknowledged before it began or a later one, or reports the
+  shortfall in its `coverage` or `degraded`.
   After the writers stop a keyed `memory.search` finds each of a sample of the keys, and of
   the writes answered within 60 s of a fault, within 60 s. A write answered `pending` has
   120 s more: a fault can lose the step that stores its search document
@@ -1925,7 +1927,8 @@ it by hand.
 At a rung's volume the oracle cannot read every row, so each check narrows. I1 reads back
 the keys the gate seeded and the writes acknowledged within 60 s of a fault's start or heal,
 and reads by key the Postgres head of each one it does not find, which tells a tombstone
-from a lost write. The ledger keeps only the reads a read check could fault and counts the
+from a lost write, and the version history of each one it finds above its acknowledged
+version. The ledger keeps only the reads a read check could fault and counts the
 rest. I2 scans only the scopes the erasures covered. For R both stores sum, per org and
 namespace, the first 64 bits of the MD5 of each head's canonical text (Postgres has no
 `cityHash64`), of each live head's key and version against its newest search document with a

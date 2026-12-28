@@ -324,9 +324,7 @@ class Snapshot:
     # Per replica: key -> (version, embedding_dim).
     ch_embeddings: list[dict[Ident, tuple[int, int]]] = field(default_factory=list)
     # Key -> the version of the entity extractor's rewrite of its head -> the version of the
-    # same text it rewrote. Only a rewrite that stores a mark, for a text with no entities or
-    # an answer that did not parse: the local deployments' fake provider finds none, so a
-    # model that does would read as an unexplained version.
+    # same text it rewrote.
     extracted: dict[Ident, dict[int, int]] = field(default_factory=dict)
     pg_docs: dict[tuple[str, str, str], int] = field(default_factory=dict)
     ch_docs: list[dict[tuple[str, str, str], int]] = field(default_factory=list)
@@ -970,7 +968,7 @@ def rewritten(writes: Sequence[Write], readback: Mapping[Ident, ReadBack]) -> li
     nothing explains."""
     newest: dict[Ident, int] = {}
     for w in writes:
-        if w.op in MEMORY_WRITES and w.acknowledged() and w.version:
+        if w.op in MEMORY_WRITES and w.acknowledged() and w.stored_at_key() and w.version:
             newest[w.ident()] = max(w.version, newest.get(w.ident(), 0))
     return sorted(k for k, v in newest.items() if k in readback and readback[k].version > v)
 

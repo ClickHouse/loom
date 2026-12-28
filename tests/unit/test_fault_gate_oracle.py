@@ -248,17 +248,20 @@ def test_only_a_key_read_back_above_its_acknowledged_versions_has_its_history_re
     world.writes += [_set(4, "k-3", version=200), last]
     world.stored(last, version=500)
     assert rewritten(world.writes, world.readback) == [_ident("k-3")]
+    # One merged into another key answers a version, and stored none here.
+    world.writes.append(replace(_set(5, "k-3", version=900), merged_into="k-1"))
+    assert rewritten(world.writes, world.readback) == [_ident("k-3")]
 
 
-def test_the_extractors_rewrites_are_the_first_marked_versions_of_a_text(
+def test_the_extractors_rewrites_are_the_first_versions_of_a_text_with_entities(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A write of the same text over a marked version keeps the mark, and one of another
-    text may carry it over: neither is a rewrite."""
+    """A write of the same text over a version with entities keeps them, and one of another
+    text may carry them over: neither is a rewrite."""
     history = [(1, "x", 0), (2, "x", 1), (3, "x", 1), (4, "y", 1), (5, "z", 0), (6, "z", 1)]
     asked: list[bytes] = []
 
-    def query(sql: str, parameters: Any, external_data: Any) -> Any:
+    def query(sql: str, external_data: Any) -> Any:
         asked.extend(f[1] for f in external_data.form_data.values())
         return SimpleNamespace(result_rows=[(*_ident("k-1"), history)])
 
