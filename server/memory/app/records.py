@@ -1694,6 +1694,12 @@ def restamped_record(record_json: Any, set_keys: Mapping[str, Any]) -> dict[str,
     return {**parse_record_json(record_json), **set_keys}
 
 
+def stored_record_json(record: Mapping[str, Any]) -> str:
+    """A record JSON as a copy stores it: keys sorted, any value JSON cannot hold as its
+    text."""
+    return json.dumps(record, sort_keys=True, default=str)
+
+
 async def copy_records(
     org: str,
     memory_key: str,
@@ -1706,14 +1712,17 @@ async def copy_records(
     into `to_namespace`, each with its record id, status, validity and label, and its
     field rows, at one version drawn now, the record JSON restamped with `set_keys`
     (`restamped_record`: a decision's `scope` and `origin_item` when it moves between the
-    two stores of its collection). A record the target already holds is left as it is, so
-    a repeat copies only what an earlier call did not. Under the Postgres authority the
-    key's record lock is taken in both namespaces and the source's head copied as the
-    target's in that transaction, and the copies go to ClickHouse through a held
-    `record.publish` job (`pg_records.copy_heads`). OverloadedError while a job still owes
-    ClickHouse a row of the source's key or its head moved since the read; CopyRefused
-    when the target holds another active record at the key. The target's schema must be
-    active. Answers the records copied."""
+    two stores of its collection). A record the target holds at a version above the
+    source's, a copy drawn after the source's last write of it, is left as it is, so a
+    repeat copies only what an earlier call did not and what the source wrote since.
+    Under the Postgres authority the key's record lock is taken in both namespaces and the
+    source's head copied as the target's in that transaction, and the copies go to
+    ClickHouse through a held `record.publish` job (`pg_records.copy_heads`).
+    OverloadedError while ClickHouse lacks a record of the source's key the authority
+    holds (a job still owes it a row, or the authority's head is a record it does not
+    hold) or the head moved since the read; CopyRefused when the target holds another
+    active record at the key. The target's schema must be active. Answers the records
+    copied."""
     schema = decision_schema.SCHEMA_NAME
     # Decision reads on this replica's writes: what they find is what moves, and a schema
     # the caller just registered is found.
@@ -1721,30 +1730,32 @@ async def copy_records(
         ids = await record_store.writer_record_ids(
             org, from_namespace, schema, memory_key, EXTRACTOR_WRITER
         )
+        if pg.enabled():
+            await _all_delivered(org, from_namespace, schema, memory_key, ids)
         if not ids:
             return 0
         schema_id, _defs, field_map, _link = await _active_schema(org, to_namespace, schema)
-    there, active_there, _ = await record_rewrites.stored(
-        org, to_namespace, schema, memory_key, ids, ()
-    )
-    if active_there - set(ids):
-        raise CopyRefused(f"another active record holds the key in {to_namespace}")
-    todo = [rid for rid in ids if rid not in there]
+        there, active_there = await record_rewrites.versions(
+            org, to_namespace, schema, memory_key, ids
+        )
+        if active_there - set(ids):
+            raise CopyRefused(f"another active record holds the key in {to_namespace}")
+        stored, _active, fields = await record_rewrites.stored(
+            org, from_namespace, schema, memory_key, ids, field_map
+        )
+    todo = {rid: held for rid, held in stored.items() if there.get(rid, 0) < held.version}
     if not todo:
         return 0
-    stored, _active, fields = await record_rewrites.stored(
-        org, from_namespace, schema, memory_key, todo, field_map
-    )
     version, now = next_version(), naive_utc_now()
     rows: dict[str, dict[str, Any]] = {}
     field_rows: dict[str, list[dict[str, Any]]] = {}
-    for rid, held in sorted(stored.items()):
+    for rid, held in sorted(todo.items()):
         record_json = restamped_record(held.row["record_json"], set_keys)
         rows[rid] = {
             **held.row,
             "namespace": to_namespace,
             "schema_id": schema_id,
-            "record_json": json.dumps(record_json, sort_keys=True, default=str),
+            "record_json": stored_record_json(record_json),
             "version": version,
             "updated_at": now,
         }
@@ -1778,6 +1789,20 @@ async def copy_records(
             list(rows.values()), [f for rid in sorted(field_rows) for f in field_rows[rid]]
         )
     return len(rows)
+
+
+async def _all_delivered(
+    org: str, namespace: str, schema: str, memory_key: str, ids: Collection[str]
+) -> None:
+    """OverloadedError while ClickHouse, which `ids` were read from, lacks a record of the
+    extractor's key the Postgres authority holds: a `record.publish` job still owes it a
+    row, or the authority's head is a record it does not hold."""
+    owed = await pg_records.pending_records(
+        org, namespace, [memory_key], [schema], EXTRACTOR_WRITER
+    )
+    heads = await pg_records.writer_heads(org, namespace, [memory_key], [schema], EXTRACTOR_WRITER)
+    if owed or any(h.record_id not in ids for h in heads):
+        raise OverloadedError("a record of the decision is not in ClickHouse yet")
 
 
 def _named_fields(field_map: Mapping[str, Any], held: Iterable[str]) -> list[str]:

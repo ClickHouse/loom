@@ -4234,23 +4234,25 @@ def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
 
 def _decision_lines(decisions: Mapping[str, Any] | None, namespace: str) -> list[str]:
     """What a widening does with the decisions mined from the copies, as of the preview:
-    those people confirmed move with their ids, the unreviewed ones are mined again. None
-    for an answer with no decisions to move or retire."""
+    those people confirmed move with their ids, the unreviewed ones are mined again; a
+    count of 0 is left out. None for an answer with no decisions to move or retire."""
     move = int((decisions or {}).get("move") or 0)
     retire = int((decisions or {}).get("retire") or 0)
-    if not move and not retire:
-        return []
-    moving = (
-        f"1 decision a person confirmed moves into {namespace} with its id"
-        if move == 1
-        else f"{move} decisions people confirmed move into {namespace} with their ids"
-    )
-    removed = (
-        "1 unreviewed decision is removed"
-        if retire == 1
-        else f"{retire} unreviewed decisions are removed"
-    )
-    return [f"{moving}; {removed} and mined again from the copies in {namespace}."]
+    parts: list[str] = []
+    if move:
+        parts.append(
+            f"1 decision a person confirmed moves into {namespace} with its id"
+            if move == 1
+            else f"{move} decisions people confirmed move into {namespace} with their ids"
+        )
+    if retire:
+        removed = (
+            "1 unreviewed decision is removed"
+            if retire == 1
+            else f"{retire} unreviewed decisions are removed"
+        )
+        parts.append(f"{removed} and mined again from the copies in {namespace}")
+    return [f"{'; '.join(parts)}."] if parts else []
 
 
 def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:

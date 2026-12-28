@@ -465,6 +465,21 @@ async def test_a_purged_key_taken_again_since_its_rows_were_read_is_left_for_the
     assert lineage.sent == [] and lineage.leases == ["m-old"]
 
 
+async def test_a_purge_under_the_callers_lease_erases_without_taking_it_again(
+    lineage: _Lineage,
+) -> None:
+    """Fails when a purge whose caller holds the purged decision's review lease (a move)
+    takes that lease again, which would wait for the caller itself, or erases the links of
+    a key taken again since its rows were read."""
+    gone = "decision:" + "c" * 32
+    assert await app.erase_purged("acme", "team", [gone], {gone: "m-gone"}, leased=True) == [gone]
+    assert lineage.leases == [] and [s for _o, s, _w, _e in lineage.sent] == [[]]
+    lineage.sent.clear()
+    lineage.heads[("team", gone)] = _row(memory_key=gone, memory_id="m-new")
+    assert await app.erase_purged("acme", "team", [gone], {gone: "m-old"}, leased=True) == []
+    assert lineage.sent == [] and lineage.leases == []
+
+
 async def test_a_holders_set_not_sent_is_logged_and_the_purge_goes_on(
     lineage: _Lineage, caplog: pytest.LogCaptureFixture
 ) -> None:

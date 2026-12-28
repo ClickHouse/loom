@@ -130,6 +130,16 @@ Uncertain = Callable[[bool], None]
 MUTATION_TABLES: Final = tuple(f"loom.{t}" for t in store.MUTATION_TABLES)
 
 
+class HeadsMoved(Exception):
+    """A group of a purge whose caller holds its keys' review leases (`purge_keys`'s
+    `held_at`) deleted nothing: the heads of `keys` stand at another version than the caller
+    read under its leases, so a write it did not see would go with them."""
+
+    def __init__(self, keys: Sequence[str]) -> None:
+        super().__init__(f"decisions written since their read: {', '.join(keys)}")
+        self.keys = tuple(keys)
+
+
 class DerivedPurge(NamedTuple):
     """What a derived purge call did (`purge_derived`): the rows whose every delete ran,
     the head's last, and of those the rows with nothing left."""
@@ -234,6 +244,7 @@ async def purge_keys(
     due_by: datetime | None = None,
     saga: str = "",
     tag: str = "",
+    held_at: Mapping[str, int] | None = None,
 ) -> list[MemoryKey]:
     """`purge_decisions` for the keys of `identity`: a key of another identity raises
     ValueError. `lineage` (the extractor's decisions, which alone have lineage edges and
@@ -241,7 +252,12 @@ async def purge_keys(
     pages resting on it; without it a key is confirmed once its residue check finds
     nothing left, as the shared records a user erasure removes by their writer are.
     `tag`: what every mutation the purge sends carries, for its caller to find them by
-    ('' for none). Answers the keys confirmed."""
+    ('' for none). `held_at`: the keys whose review lease the caller holds (a decision
+    move), each with the version of its head it read under the lease; a group's deletes
+    then run only while each head of the group still stands at that version or is gone,
+    read inside the fence that holds the keys' writes back, else HeadsMoved names the keys
+    that moved and the group deletes nothing, and the links are erased under the caller's
+    leases. Answers the keys confirmed."""
     if vectors not in ("now", "window"):
         raise ValueError(f"vectors is 'now' or 'window', not {vectors!r}")
     confirmed: list[MemoryKey] = []
@@ -260,9 +276,12 @@ async def purge_keys(
                     saga=saga,
                     tag=tag,
                     head_ids=head_ids,
+                    held_at=held_at,
                 )
                 if done and lineage:
-                    done = await decision_lineage_links.erase_purged(org, namespace, done, head_ids)
+                    done = await decision_lineage_links.erase_purged(
+                        org, namespace, done, head_ids, leased=held_at is not None
+                    )
                     if done:
                         clean = [(namespace, *identity, k) for k in done]
                         done = await _confirm(org, clean, cause=cause, pass_id=pass_id)
@@ -590,6 +609,7 @@ async def _purge_group(
     saga: str = "",
     tag: str = "",
     head_ids: dict[str, str] | None = None,
+    held_at: Mapping[str, int] | None = None,
 ) -> list[str]:
     """The group's deletes, then its residue check: the keys with nothing left. The
     extractor's decision records, or with `derived` the identity's records of any schema
@@ -599,7 +619,8 @@ async def _purge_group(
     it the group sends its own inside its fence, each carrying `tag`. `saga`: the erasure
     whose receipt counts the content keys the deletes take ('' for none). `head_ids`:
     filled with the id of each key's newest row as read before any delete, which names its
-    review lease."""
+    review lease. `held_at`: the head version of each key its caller read under the key's
+    review lease, which the deletes check inside the fence first (`_unmoved`)."""
     identities = [(org, namespace, *identity, k) for k in group]
     schemas = None if derived else (SCHEMA_NAME,)
     # 1: every id each key ever held, read before any delete, on every call
@@ -634,6 +655,8 @@ async def _purge_group(
 
     async def deletes(uncertain: Uncertain) -> None:
         nonlocal parts, sends
+        if held_at is not None:
+            await _unmoved(identities, held_at)
         # A write since the prune, which the fence now holds back, may add a name.
         names.update(await _names_held(org, namespace, identity, parts, ids))
         if pg.enabled():  # 3: the authority first; nothing is sent to ClickHouse yet
@@ -691,6 +714,24 @@ async def _purge_group(
         )
         return []
     return await _clean(org, namespace, identity, parts, ids, identities, schemas=schemas)
+
+
+async def _unmoved(identities: Sequence[IdentityKey], held_at: Mapping[str, int]) -> None:
+    """HeadsMoved naming the keys of `identities` whose head stands at another version
+    than `held_at` names; a key with no head left passes, its rows going already. Read
+    inside the fence, which holds the keys' writes back, so no write lands between this
+    read and the deletes."""
+    with decision_reads():
+        heads = await memory_rows_by_identity_keys(
+            identities, sequential=True, include_tombstoned=True
+        )
+    moved = [
+        store.key_of(ident)
+        for ident, row in heads.items()
+        if int(row.version) != held_at.get(store.key_of(ident))
+    ]
+    if moved:
+        raise HeadsMoved(sorted(moved))
 
 
 async def _downgrade_and_announce(

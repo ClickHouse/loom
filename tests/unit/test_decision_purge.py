@@ -442,6 +442,46 @@ async def test_keys_of_another_identity_are_purged_without_lineage(world: _World
     assert {step[1] for step in world.identities if step[0] == "incarnations"} == {shared}
 
 
+async def test_a_purge_under_the_callers_leases_deletes_only_the_heads_it_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge whose caller holds the keys' review leases (a decision move)
+    deletes a key whose head moved past the version the caller read, which would lose a
+    write the caller never copied; reads that head outside the fence that holds the key's
+    writes back; erases the links under a lease it takes again, which the caller holds; or
+    refuses a key whose head is gone already, as a call after its deletes finds it."""
+    erased: list[bool] = []
+
+    async def erase_purged(
+        org: str, ns: str, keys: list[str], ids: dict[str, str], *, leased: bool
+    ) -> list[str]:
+        erased.append(leased)
+        return list(keys)
+
+    monkeypatch.setattr(app.decision_lineage_links, "erase_purged", erase_purged)
+    ident = (ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a")
+    world.heads = {ident: _head("m-a")}
+    args: dict[str, Any] = {
+        "identity": store.EXTRACTOR,
+        "lineage": True,
+        "cause": "moved",
+        "pass_id": "p",
+        "vectors": "now",
+    }
+    keys = [_key("team", "decision:a")]
+    with pytest.raises(app.HeadsMoved) as moved:
+        await app.purge_keys(ORG, keys, **args, held_at={"decision:a": 6})
+    assert moved.value.keys == ("decision:a",)
+    assert "heads@fence" in world.log
+    assert not [step for step in world.log if step.startswith(("pg@", "rows@", "heads_delete"))]
+    assert erased == []
+    world.log.clear()
+    assert await app.purge_keys(ORG, keys, **args, held_at={"decision:a": 7}) == keys
+    assert "pg@fence" in world.log and erased == [True]
+    world.heads = {}
+    assert await app.purge_keys(ORG, keys, **args, held_at={"decision:a": 7}) == keys
+
+
 async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _World) -> None:
     world.heads = {(ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a"): _head("m2")}
     world.incarnations = {"decision:a": {"m1"}}
@@ -1022,7 +1062,10 @@ async def test_a_key_whose_lineage_links_are_not_erased_stays_unconfirmed(
     row each key held before its deletes, which names the lease they are erased under."""
     asked: list[tuple[list[str], dict[str, str]]] = []
 
-    async def erase_purged(org: str, ns: str, keys: list[str], ids: dict[str, str]) -> list[str]:
+    async def erase_purged(
+        org: str, ns: str, keys: list[str], ids: dict[str, str], *, leased: bool
+    ) -> list[str]:
+        assert not leased
         asked.append((list(keys), dict(ids)))
         return [k for k in keys if k != "decision:b"]
 

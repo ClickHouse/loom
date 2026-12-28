@@ -1116,8 +1116,10 @@ async def _move_decisions(row: KnowledgeSource) -> None:
     mined from its copies in the namespace's mirror, while it was per item, retire, or,
     when a person stood behind them, move into the namespace with their ids and keys
     (`decision_moves.widen`), so a widening moves them and a later assignment moves what
-    an earlier one left. One that could not is logged and named `decisions_left` in
-    `degraded`: the assignment stands, and the next one tries it again."""
+    an earlier one left. The widening starts its retires and moves within a budget
+    (`decision_moves.WIDEN_BUDGET_S`) and leaves the rest `later`. One left, for that or
+    any other reason, is logged and named `decisions_left` in `degraded`: the assignment
+    stands, and the next one tries it again."""
     mirror = await mirrors.live_mirror(row.org, row.namespace)
     # The moves read and write the mirror's rows: only on a request marked as one that does.
     if not mirror or not request_work.mark_mirrored():

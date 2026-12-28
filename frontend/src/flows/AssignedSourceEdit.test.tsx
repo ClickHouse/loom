@@ -889,7 +889,7 @@ describe("AssignedSourceEditDialog", () => {
     });
 
     // Fails when a widening's review leaves out what happens to the decisions mined from
-    // the copies, or says it for a widening that moves and retires none.
+    // the copies, says a count of 0, or says it for a widening that moves and retires none.
     it.each([
       [
         { move: 2, retire: 5 },
@@ -899,6 +899,8 @@ describe("AssignedSourceEditDialog", () => {
         { move: 1, retire: 1 },
         "1 decision a person confirmed moves into the collection with its id; 1 unreviewed decision is removed and mined again from the collection's copies.",
       ],
+      [{ move: 0, retire: 3 }, "3 unreviewed decisions are removed and mined again from the collection's copies."],
+      [{ move: 2, retire: 0 }, "2 decisions people confirmed move into the collection with their ids."],
       [{ move: 0, retire: 0 }, ""],
     ])("a widening's review says which decisions move and which are mined again (%o)", async (decisions, line) => {
       serve({ inspect: () => MIRRORED_DETAIL, preview: () => widened({ decisions }) });
@@ -909,7 +911,7 @@ describe("AssignedSourceEditDialog", () => {
       fireEvent.click(button("Review"));
       expect(await screen.findByText(/12 copies become readable/)).toBeInTheDocument();
       if (line) expect(screen.getByText(line)).toBeInTheDocument();
-      else expect(screen.queryByText(/mined again/)).toBeNull();
+      else expect(screen.queryByText(/decisions? (people|a person) confirmed|mined again/)).toBeNull();
     });
 
     // Fails when a widening of a source whose provider restricts items saves without the

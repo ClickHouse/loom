@@ -2483,21 +2483,41 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
 
 async def _decision_move_reads(client: _SettingsRecorder) -> None:
     """What decides which decisions a source's switch moves or retires and what a move
-    copies: the keys a source's documents hold edges to, their heads and edges, a key with
-    no row at the source and no copy at the target, the keys whose copy landed, the key's
-    memory versions, every keyed copy's count and the record ids a copy writes."""
+    copies or removes: the keys a source's documents hold edges to, their heads and edges,
+    a key with no row at the source and no copy at the target, the keys whose copy landed,
+    the copies a stopped move left, the key's memory versions, every keyed copy's count,
+    and the records a copy reads at both ends."""
     m = decision_moves
     stores = {"from_store": "team-items", "to_store": "team"}
-    assert await m._judged("acme", "team-items", "notes") == {}
+    record_id = "00000000-0000-4000-8000-00000000000b"
+    assert await m.dry_run("acme", "team-items", "notes") == m.MoveCounts()
     assert await m._judge("acme", "team-items", "notes", ["k"]) == {}
-    assert await m._copy("acme", "k", **stores, set_keys=m.WIDENED) == ("gone", [])
-    assert await m._residue("acme", ["k"], **stores) == set()
-    assert await m._copy_versions("acme", "k", **stores) == set()
-    await m._copy_keyed("acme", "k", ["00000000-0000-4000-8000-00000000000a"], **stores, scope="")
-    copied = await records.copy_records(
-        "acme", "k", from_namespace="team-items", to_namespace="team", set_keys=m.WIDENED
-    )
+    assert await m._finish_gone("acme", ["k"], **stores, until=0.0) == {"k": "gone"}
+    assert await m._strays("acme", ["k"], **stores) == set()
+    head: Any = SimpleNamespace(memory_key="k", memory_id="00000000-0000-4000-8000-00000000000a")
+    assert await m._copy_versions("acme", head, **stores) == (0, {str(head.memory_id)})
+    await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, scope="")
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return [{"rid": record_id}] if "SELECT DISTINCT toString(record_id)" in sql else []
+
+    async def schema(org: str, namespace: str, name: str) -> tuple[str, list, dict, str]:
+        return "schema-1", [], {}, ""
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr(records, "_active_schema", schema)
+        copied = await records.copy_records(
+            "acme", "k", from_namespace="team-items", to_namespace="team", set_keys=m.WIDENED
+        )
     assert copied == 0
+    # The target's records and the source's were both read: the copy passed its first read.
+    sent = [sql for sql, _ in client.sent]
+    assert any("AS rid, version FROM loom.memory_records" in sql for sql in sent), sent
+    assert any("toString(status) AS state FROM loom.memory_records" in sql for sql in sent), sent
 
 
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:

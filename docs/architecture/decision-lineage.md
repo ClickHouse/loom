@@ -1714,27 +1714,51 @@ what an earlier one left.
   to the namespace, whose mining states the decision again under the namespace's key.
 - **Move.** A move is refused (`refused`) while the namespace holds another decision at
   the key, or the namespace's blacklist refuses the decision's active record
-  (`check_version_blacklist`). Otherwise, target first, under the decision's review lease:
-  every extractor record of the key with its record id, status, validity and field rows,
-  the record's `scope` and `origin_item` emptied (`records.copy_records`; under the
-  Postgres authority the key's record lock is taken in both namespaces, the head copied as
-  the target's head and the copies sent through a held `record.publish` job, and a key a
-  job still owes ClickHouse a row of waits, a history version the authority has not
-  published yet included); every memory version with
-  its memory id, key and version through `inserts.insert_memory_versions`, one at a time;
-  the search documents and a long value's chunks through the paths that write their index
-  copies; the proposals, their record JSON restamped as the records'; the review records,
-  lexical statistics, reinforcement row, pending re-derivations and reference rows; and
-  last the edges, with `scope` emptied and `doc_namespace` kept. Each of those last copies
-  is an `INSERT ... SELECT` that reads its rows in an inner query and is counted first: one
-  that writes fewer rows than the count stops the move (`failed`) before the edges. A move
-  leaves one hash-only `decision.version` audit row in the namespace (action `moved`).
-  Then the lineage link set is sent under the decision's owner in the namespace, with the
-  scope links it held, and only for a key whose set was sent (else `busy`) the decision
-  purge removes every row of the key from the mirror with cause `moved`, which also erases
-  the links the mirror's owner held. The purge is called again for up to 30 seconds while
-  its mutations run (else `purging`). A key left is named `decisions_left` in the
-  assignment's `degraded`.
+  (`check_version_blacklist`). Otherwise it holds the decision's review lease from its
+  first copy through the purge of the mirror (a widening takes the leases of up to 32
+  keys together, `MOVES_A_PURGE`, in memory id order, and a key whose lease another call
+  holds is `busy`), reads the decision again there and writes the target first: every
+  extractor record of the key with its record id, status, validity and field rows, the
+  record's `scope` and `origin_item` emptied (`records.copy_records`; under the Postgres
+  authority the key's record lock is taken in both namespaces, the head copied as the
+  target's head and the copies sent through a held `record.publish` job, and a key a job
+  still owes ClickHouse a row of waits, a history version the authority has not published
+  yet included); every memory version as stored, with its memory id, key, version, trace
+  and expiry reason, through `inserts.insert_memory_versions`, one at a time; the search
+  documents and a long value's chunks through the paths that write their index copies;
+  the proposals, their record JSON restamped as the records'; the review records, lexical
+  statistics, reinforcement row, pending re-derivations and reference rows; and last the
+  edges, with `scope` emptied and `doc_namespace` kept. Each of those last copies is an
+  `INSERT ... SELECT` that reads its rows in an inner query and is counted first: one that
+  writes fewer rows than the count stops the move (`failed`) before the edges. Then the
+  lineage link set is sent under the decision's owner in the namespace, with the scope
+  links it held, and only for a key whose set was sent (else `busy`) the decision purge
+  removes every row of the key from the mirror with cause `moved`, which also erases the
+  links the mirror's owner held. Its deletes run only while the mirror's head stands at
+  the newest version the copy read, checked inside the fence that holds the key's writes
+  back: a pin or an outcome, which take no review lease, written since the copy leaves
+  the key `busy`. The purge is called again while its mutations run, for up to 30 seconds
+  or the rest of the widening's budget (else `purging`). A confirmed move leaves one
+  hash-only `decision.version` audit row in the namespace (action `moved`). A key left is
+  named `decisions_left` in the assignment's `degraded`.
+- **Copies left behind.** A move that stops after its copy began and before the mirror's
+  deletes ran removes, under the same leases, what it copied: the decision purge of the
+  namespace's rows of the key that carry a memory id or record id the mirror's rows of
+  the key hold, which no other decision's rows do. A head in the namespace past the
+  mirror's version, a write made there since the copy, keeps its rows. A widening also
+  looks for such a copy of a decision that stays in the mirror (one about to retire, one a
+  person deleted, one another source also supports) and removes it under the decision's
+  review lease, so no copy a move is still writing is taken for one.
+- **Budget.** A widening starts retires and moves for 20 seconds (`WIDEN_BUDGET_S`) and
+  names the rest `later` in its `left`, so an assignment's call does not wait for every
+  decision of a large source; the next assignment moves them.
+- **Repeats.** The edges are copied last, in one statement: a target that holds a live or
+  kept edge of the key under a memory id the mirror's edges of the key name holds every
+  other copy, so a repeat skips the copies and runs the link set and the purge. A key
+  whose purge removed its mirror row but was not confirmed is found the same way and
+  purged again. A memory version the target holds is not copied again, a record only
+  when the mirror wrote it since its copy, and a review record only where the target
+  holds none of its id.
 - **What each table becomes.** `decision_moves.MOVE_TABLES` classes every table the
   decision purge deletes from as `copied`, `rederived` (the vector and chunk index copies,
   written with the copied rows) or `dropped` (caches, conflict rows, the Postgres follower
@@ -1742,12 +1766,6 @@ what an earlier one left.
   the decision's next write builds again; the moved rows keep their entity names);
   `tests/unit/test_decision_move_tables.py` fails for a table the purge gains until it is
   classed.
-- **Repeats.** The edges are copied last, in one statement: a target that holds a live or
-  kept edge of the key under a memory id the mirror's edges of the key name holds every
-  other copy, so a repeat skips the copies and runs the link set and the purge. A key
-  whose purge removed its mirror row but was not confirmed is found the same way and
-  purged again. A record or memory version the target holds is not copied again, and a
-  review record is copied only where the target holds none of its id.
 - **Preview.** `knowledge.source.worker_assign_preview` answers
   `decisions: {move, retire}` on either switch (`decision_moves.dry_run`), judged by the
   same rule from the live and kept edges from the source's documents where they live now,

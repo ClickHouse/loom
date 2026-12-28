@@ -3869,17 +3869,19 @@ _ACTIVE_DECISION_ROWS = rows_by_substring(
 
 async def _record_rewrites(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of a record rewritten in place (`server.memory.store.record_rewrites`):
-    the read of a key's records, its active records and their field rows; the insert of
-    each record again at a higher version and the read of the ones that landed; and the
-    erasure form's deletes of their lower rows and of the conflict rows naming them, every
-    one or (a person's keys cleared) those of an owner or decision maker ref holding one of
-    the keys. `whole` is a bound parameter, so one insert shape serves both forms."""
+    the read of a key's records, its active records and their field rows, and of the
+    versions a copy's target holds of them; the insert of each record again at a higher
+    version and the read of the ones that landed; and the erasure form's deletes of their
+    lower rows and of the conflict rows naming them, every one or (a person's keys
+    cleared) those of an owner or decision maker ref holding one of the keys. `whole` is a
+    bound parameter, so one insert shape serves both forms."""
     from server.memory.domain.decision_schema import SCHEMA_NAME
     from server.memory.store import record_rewrites as store
 
     key = (ORG, NS, SCHEMA_NAME, "k1")
     ids, names = [_UUID], ["outcome", "owner"]
     await store.stored(*key, ids, names, ch=ch)
+    await store.versions(*key, ids, ch=ch)
     change = store.Restamp(
         record_json='{"outcome": "x"}',
         status="superseded",

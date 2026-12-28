@@ -2,14 +2,15 @@
 retires in its store, the one a person pinned moves into the collection with its memory
 id, key, versions and records, its record's scope fields emptied, and leaves the store;
 a decision of another source stays. A moved decision reads its review records, History
-and search as it did, and two decisions moved into the collection stay two rows. A repeat
-after the copies and before the purge copies nothing twice and finishes the move.
+and search as it did, and two decisions moved into the collection stay two rows beside
+the collection's own decision of the same category and scenario. A repeat after the
+copies and before the purge copies nothing twice and finishes the move.
 
 A defect these fail on: a moved decision under a new id or key, a version, record or
-review record left behind or written twice, a record that keeps its scope, an id that no
-longer answers, a moved decision that search no longer finds, two moved decisions folded
-into one, a retired decision still served, or a decision of another source moved or
-retired. Documents, mining and reads run in-process with the fleet gates open. Skips
+review record left behind or written twice, a version that loses its stored trace, a
+record that keeps its scope, an id that no longer answers, a moved decision that search
+no longer finds, two moved decisions folded into one or into the collection's own, a
+retired decision still served, or a decision of another source moved or retired. Documents, mining and reads run in-process with the fleet gates open. Skips
 without LOOM_CH_HOST.
 """
 
@@ -126,8 +127,8 @@ async def test_a_repeat_after_the_copies_finishes_the_move_and_copies_nothing_tw
     versions = await dm.versions(org, dm.STORE, w.kept)
     purge = decision_moves._purge
 
-    async def unconfirmed(*_args: Any) -> set[str]:
-        return set()
+    async def unconfirmed(*_args: Any, **_kw: Any) -> tuple[set[str], set[str]]:
+        return set(), set()
 
     monkeypatch.setattr(decision_moves, "_purge", unconfirmed)
     out = await _widen(org)
@@ -199,7 +200,9 @@ async def test_a_moved_decision_reads_its_reviews_history_and_search_as_before(
     assert [r.model_dump() for r in moved.reviews] == [r.model_dump() for r in withdrawn.reviews]
     assert moved.confirmation == withdrawn.confirmation
     after = await _history(org, dm.COLLECTION, w.kept)
-    assert [r.version for r in after.rows] == [r.version for r in history.rows]
+    assert [(r.version, r.source_trace) for r in after.rows] == [
+        (r.version, r.source_trace) for r in history.rows
+    ]
     assert [x.version_id for x in after.decision_versions] == [
         x.version_id for x in history.decision_versions
     ]
@@ -213,12 +216,35 @@ async def test_a_moved_decision_reads_its_reviews_history_and_search_as_before(
     assert await eventually(found, max_wait=30, description="search to find the moved decision")
 
 
-async def test_two_decisions_moved_into_the_collection_stay_two_rows(org: str) -> None:
+async def test_two_decisions_moved_into_the_collection_stay_two_rows(
+    org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import mirrors
+
     w = await dm.world(org)
     await lineage.pin(org, dm.STORE, w.unreviewed)
+    # A decision of the collection itself with the category and scenario of `kept`,
+    # recorded while the store is the collection's live mirror, takes a key of its own.
+    live_mirror = mirrors.live_mirror
+
+    async def mirror_of(org_: str, namespace: str) -> str:
+        return dm.STORE if namespace == dm.COLLECTION else await live_mirror(org_, namespace)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(mirrors, "live_mirror", mirror_of)
+        own = await lineage.record_as_extractor(
+            org,
+            dm.COLLECTION,
+            f"knowledge:{dm.COLLECTION}/plans.md#retries",
+            "retries",
+            "We settle the retries plan.",
+        )
+    assert own != w.kept
 
     out = await _widen(org)
     assert (out.retired, sorted(out.moved), out.left) == ([], sorted([w.kept, w.unreviewed]), {})
     held = await lineage.rows(org, dm.COLLECTION)
-    assert set(held) == {w.kept, w.unreviewed}
-    assert {k: held[k]["memory_id"] for k in held} == {k: w.ids[k] for k in (w.kept, w.unreviewed)}
+    assert set(held) == {w.kept, w.unreviewed, own}
+    moved = (w.kept, w.unreviewed)
+    assert {k: held[k]["memory_id"] for k in moved} == {k: w.ids[k] for k in moved}
+    assert held[own]["memory_id"] not in w.ids.values()

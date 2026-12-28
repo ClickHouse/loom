@@ -4,7 +4,8 @@ namespace's copies once the call returns and starts the next turn, a full one of
 mirrored source, only once their retirement cleared, and no retired copy is restored to
 the namespace's readers, nor are they served once the source is removed before they
 retire; a widening is written only with the
-`preview_sha256` of a preview that showed the namespace's grants as they are; a second
+`preview_sha256` of a preview that showed the namespace's grants as they are, which a
+decision mined from a copy after the preview leaves as it was; a second
 switch waits for the first one's copies; and a namespace administrator is shown the
 source's access counts, which no viewer is."""
 
@@ -19,7 +20,7 @@ import httpx
 import pytest
 
 from tests.integration import _in_process
-from tests.integration._eventually import within_cache_life
+from tests.integration._eventually import wait_until, within_cache_life
 from tests.integration._resources import grant_rows
 from tests.integration.test_assigned_mirror_source import READER, _access, _mirrored, _put, _rows
 from tests.integration.test_assigned_source_ch import _aged, _scan_from
@@ -299,13 +300,42 @@ def test_a_removal_for_good_of_a_narrowed_source_purges_its_namespace_copies(
     )
 
 
+def _mined_from_the_copy(org: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decision the extractor mines, in this process, from the copy of page-1 in the
+    home's mirror, which no person reviews."""
+    from server.knowledge.app import mirrors
+    from server.settings import Settings, settings
+    from tests.integration import _lineage as lineage
+    from tests.integration import _versions
+
+    monkeypatch.setattr(settings, "llm_provider", "fake")
+    monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
+    _versions.open_gates(monkeypatch)
+    said, uri = "The ferry bell rings twice.", "pages/page-1"
+
+    async def mined() -> None:
+        mirror = await mirrors.live_mirror(org, HOME)
+        citation = f"knowledge:{mirror}/{uri}#bell"
+        key = await lineage.record_as_extractor(org, mirror, citation, "ferry bell", said)
+        tags = {"_tags": ["source:notes"]}
+        await lineage.record_mined(org, mirror, key, mirror, uri, "bell", said, tags)
+        await lineage.projected(org, mirror)
+
+    _in_process.run(mined)
+
+
 def test_a_widening_is_written_only_with_the_hash_of_a_current_preview(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any, worker_source_org: Any
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a switch to `namespace` is written without a `preview_sha256`, or with
     the one a preview answered before a grant was added to the namespace, when the
-    preview does not count that grant, or when a turn or another switch is taken while
-    the mirror's copies wait for their retirement."""
+    preview does not count that grant, when it does not count a decision mined from a
+    copy after it or counts one into its hash, or when a turn or another switch is taken
+    while the mirror's copies wait for their retirement."""
     from server.core.ch import get_client
 
     org, worker, turn = _mirrored(
@@ -355,6 +385,19 @@ def test_a_widening_is_written_only_with_the_hash_of_a_current_preview(
     second = preview()
     assert second["readers"] == first["readers"] + 1
     assert second["preview_sha256"] != first["preview_sha256"]
+    assert second["decisions"] == {"move": 0, "retire": 0}
+
+    # A decision mined from the copy after the preview is counted by the next one and
+    # leaves the hash, so the confirm with the earlier one stands.
+    _mined_from_the_copy(org, monkeypatch)
+
+    def counted() -> dict[str, Any] | None:
+        shown = preview()
+        return shown if shown["decisions"]["retire"] else None
+
+    third = wait_until(counted, description="the preview to count the mined decision")
+    assert third["decisions"] == {"move": 0, "retire": 1}
+    assert third["preview_sha256"] == second["preview_sha256"]
 
     confirmed = _post(
         control_plane_url, host, ASSIGN, {**widen, "preview_sha256": second["preview_sha256"]}
