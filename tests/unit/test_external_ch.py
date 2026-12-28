@@ -1,5 +1,6 @@
 """Record writers retain their explicit target across reconnects."""
 
+import inspect
 import time
 from datetime import UTC
 from types import SimpleNamespace
@@ -65,6 +66,7 @@ async def test_leased_insert_measures_its_own_target_clock(monkeypatch, deployme
     client = ch.CHClient()
     client.query_one = AsyncMock(return_value={"ms": int(external * 1000)})
     client._column_type_names = AsyncMock(return_value=None)
+    insert = inspect.signature(client._fenced_insert)
     client._fenced_insert = AsyncMock()
 
     async def run(name, call, **kwargs):
@@ -74,7 +76,8 @@ async def test_leased_insert_measures_its_own_target_clock(monkeypatch, deployme
     with rmt_carry.under_lease(time.monotonic() + 60):
         await client._insert_rows("feed_issues", [{"number": 1}], None)
     client.query_one.assert_awaited_once()
-    deadline = client._fenced_insert.call_args.args[-1]
+    call = client._fenced_insert.await_args
+    deadline = insert.bind(*call.args, **call.kwargs).arguments["deadline"]
     assert external + 14 <= deadline <= external + 16
     assert rmt_carry._server_anchor[0] == deployment
 
