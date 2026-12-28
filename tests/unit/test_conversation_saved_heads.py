@@ -539,7 +539,8 @@ async def test_list_thread_shows_each_messages_saver(monkeypatch) -> None:
 
 # --- the Postgres-mode mutation inventory --------------------------------------------------
 
-# A ClickHouse UPDATE whose table is a conversation table or a variable.
+# A ClickHouse UPDATE whose table is a conversation table or a variable. `_sends` adds the
+# `mutation=` that names a constant.
 _UPDATE = re.compile(
     r"ALTER\s+TABLE\s+(?:loom\.conversation(?:s|_embeddings)\b|\{+table\}+)\s+UPDATE\b"
     r"|\bUPDATE\s+(?:loom\.conversation(?:s|_embeddings)\b|\{+table\}+)\s+SET\b"
@@ -570,6 +571,23 @@ UPDATES = {
     "server/erasure/store/mutations.py:tombstone_scoped": "loom.memory",
     "server/erasure/store/steps_ledgers.py:scrub_kept_lines": "the task and run line tables",
     "server/erasure/store/steps_ledgers.py:blank_kept_answers": "loom.tasks",
+    "server/erasure/store/steps_ledgers.py:scrub_usage_labels_by_user": (
+        "loom.memory_usage_events"
+    ),
+    "server/erasure/store/steps_ledgers.py:delete_knowledge_reports_by_user": (
+        "loom.knowledge_reports"
+    ),
+    "server/erasure/store/steps_ledgers.py:delete_corrections_by_user": "loom.corrections",
+    "server/erasure/store/steps_ledgers.py:scrub_stewardship_by_user": "loom.stewardship_events",
+    "server/erasure/store/steps_ledgers.py:scrub_decision_reviews_by_user": (
+        "loom.decision_reviews"
+    ),
+    "server/erasure/store/steps_ledgers.py:scrub_schema_checks_by_user": (
+        "loom.knowledge_schema_checks"
+    ),
+    "server/erasure/store/steps_ledgers.py:scrub_entity_decisions_by_user": (
+        "loom.entity_decisions"
+    ),
     "server/erasure/store/steps_living_documents.py:scrub_document_people": "loom.documents",
     "server/erasure/store/steps_memory.py:supersede_replaced_by_user": "loom.documents",
     "server/erasure/store/steps_memory.py:erase_blobs_by_user": "loom.documents",
@@ -578,6 +596,8 @@ UPDATES = {
         "loom.memory_change_requests"
     ),
     "server/erasure/store/steps_memory.py:scrub_principals_by_user": "the memory tables",
+    "server/erasure/store/steps_memory.py:scrub_events_by_user": "the agent event tables",
+    "server/erasure/store/steps_memory.py:scrub_speaker_events": "the agent event tables",
     "server/memory/store/lifecycle.py:_tombstone_where": "the memory tables",
     "server/cli/secrets.py:_reseal_pg_table": "Postgres tables",
     "server/knowledge/store/pg_heads.py:<module>": "Postgres tables: the report and correction heads",
@@ -585,22 +605,51 @@ UPDATES = {
 }
 
 
+def _holds_update(value: ast.expr) -> bool:
+    """Whether a constant's value is an UPDATE's text: a string that starts with the word,
+    or an f-string whose first piece does."""
+    if isinstance(value, ast.JoinedStr) and value.values:
+        value = value.values[0]
+    return (
+        isinstance(value, ast.Constant)
+        and isinstance(value.value, str)
+        and re.match(r"UPDATE\b", value.value) is not None
+    )
+
+
+def _sends(tree: ast.Module) -> re.Pattern[str]:
+    """`_UPDATE`, or `mutation=` given by name a module-level constant of the file that
+    holds an UPDATE's text."""
+    named = [
+        target.id
+        for node in tree.body
+        if isinstance(node, ast.Assign) and _holds_update(node.value)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    ]
+    if not named:
+        return _UPDATE
+    return re.compile(rf"{_UPDATE.pattern}|mutation=(?:{'|'.join(named)})\b")
+
+
 def _update_senders() -> set[str]:
     found = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
         text = path.read_text()
-        if not _UPDATE.search(text):
+        if not _UPDATE.search(text) and "mutation=" not in text:
             continue
+        tree = ast.parse(text)
+        sends = _sends(tree)
         name = str(path.relative_to(ROOT))
         lines = text.splitlines(keepends=True)
         rest = set(range(len(lines)))
-        for node in ast.parse(text).body:
+        for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 body = range(node.lineno - 1, node.end_lineno or node.lineno)
                 rest -= set(body)
-                if _UPDATE.search("".join(lines[i] for i in body)):
+                if sends.search("".join(lines[i] for i in body)):
                     found.add(f"{name}:{node.name}")
-        if _UPDATE.search("".join(lines[i] for i in sorted(rest))):
+        if sends.search("".join(lines[i] for i in sorted(rest))):
             found.add(f"{name}:<module>")
     return found
 
