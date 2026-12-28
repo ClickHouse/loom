@@ -242,6 +242,28 @@ def test_a_span_ends_where_a_markdown_renderer_ends_it(first: str, between: str)
     assert _raws(text) == shown
 
 
+@pytest.mark.parametrize(("left", "right"), [("`", "`"), ("<!--", "-->")])
+@pytest.mark.parametrize("title", ['"{}"', "'{}'", "({})"])
+def test_link_titles_do_not_open_spans(left: str, right: str, title: str) -> None:
+    text = f"[a](a.md {title.format(left)})\n[b](b.md {title.format(right)})"
+    tokens = MarkdownIt("commonmark").parse(text)
+    shown = [
+        t.attrs["href"] for token in tokens for t in token.children or [] if t.type == "link_open"
+    ]
+    assert _raws(text) == shown == ["a.md", "b.md"]
+
+
+def test_a_span_opened_before_an_apparent_link_can_end_in_its_title() -> None:
+    assert _raws('a ` [x](x.md "end `") [y](y.md)') == ["y.md"]
+
+
+def test_blank_lines_after_a_deep_list_cost_linear_time() -> None:
+    def run(n: int) -> None:
+        links("- " * n + "item" + "\n" * n, [], source_uri="guide/intro.md", owner="loom")
+
+    grows_linearly(run, 2000, 8000)
+
+
 def test_an_escaped_opener_hides_nothing() -> None:
     text = "a \\` tick\n[a](a.md) ` and \\<!-- [b](b.md) -->\n\n\\``[c](span.md)` [d](d.md)\n"
     assert _raws(text) == ["a.md", "b.md", "d.md"]

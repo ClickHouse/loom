@@ -102,25 +102,41 @@ def _is_table_rule(line: str, header: str) -> bool:
     return _cells(line) == _cells(header)
 
 
-def _held(body: str, blocks: list[int]) -> tuple[int, int]:
-    """How many of the open `blocks` the line `body` goes on with, outermost first, and the
-    column after their marks. A block is a list item, given as the columns its content is
-    indented by, or a quote, given as 0."""
-    at = 0
-    for n, width in enumerate(blocks):
-        if width:
-            if body[at : at + width].strip():
+class _Blocks:
+    """Open list items by indentation width and quotes by a zero width."""
+
+    def __init__(self) -> None:
+        self.widths: list[int] = []
+        self.quotes: list[int] = []
+
+    def replace(self, held: int, new: list[int]) -> None:
+        """Keep the shared prefix and index the quotes in the new suffix."""
+        self.widths[held:] = new
+        del self.quotes[bisect_left(self.quotes, held) :]
+        self.quotes.extend(i for i, width in enumerate(new, held) if not width)
+
+    def held(self, body: str) -> tuple[int, int]:
+        """The number of blocks this line continues and the column after their marks."""
+        at = 0
+        for n, width in enumerate(self.widths):
+            if at >= len(body):
+                # A blank keeps every nested list up to the first missing quote. Jump
+                # there instead of walking the same stack on every blank line.
+                i = bisect_left(self.quotes, n)
+                return (self.quotes[i] if i < len(self.quotes) else len(self.widths)), at
+            if width:
+                if body[at : at + width].strip():
+                    return n, at
+                at += width
+            elif mark := _QUOTE_MARK.match(body, at):
+                at = mark.end()
+            else:
                 return n, at
-            at += width
-        elif mark := _QUOTE_MARK.match(body, at):
-            at = mark.end()
-        else:
-            return n, at
-    return len(blocks), at
+        return len(self.widths), at
 
 
 def _opened(body: str, at: int) -> tuple[list[int], int]:
-    """The quotes and list items `body` opens from column `at` on, as `_held` takes them,
+    """The quotes and list items `body` opens from column `at` on, as `_Blocks` records them,
     and the column after their marks. Four columns in, a line opens none."""
     blocks: list[int] = []
     rule = _rule_start(body)
@@ -163,14 +179,14 @@ def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
     a span cut short reports a link that is none, one that runs on hides a broken link."""
     run: list[Line] = []
     last = 0  # the number of the line above
-    blocks: list[int] = []  # the quotes and list items the run is in, as `_held` takes them
+    blocks = _Blocks()
     header = ""  # the line above, when it can be a table's header
     table = False
     lazy = False  # the run is a paragraph, which may go on outside its quote or item
     for number, offset, line in lines:
         # Tabs first: one reaches a column of the line as written.
         body = line.expandtabs(4).rstrip()
-        held, at = _held(body, blocks)
+        held, at = blocks.held(body)
         text = _text_start(body, at)
         blank = text >= len(body)
         if run and (blank or number != last + 1):
@@ -179,9 +195,9 @@ def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
         table = table and not blank and number == last + 1
         last = number
         if blank:
-            del blocks[held:]
+            blocks.replace(held, [])
             continue
-        inside = held == len(blocks)
+        inside = held == len(blocks.widths)
         new: list[int] = []
         item = _LIST_ITEM.match(body, text) if run and inside else None
         if not item or (int(item[1] or 1) == 1 and item.end() < len(body)):
@@ -203,7 +219,7 @@ def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
             run = []
         header = body[text:] if flush and (inside or not run) else ""
         if not run:
-            blocks[held:] = new
+            blocks.replace(held, new)
             lazy = _NO_PARAGRAPH.match(body, text) is None
         if text < len(body):
             run.append((number, offset, line))
@@ -214,12 +230,30 @@ def _paragraphs(lines: Iterable[Line]) -> Iterator[list[Line]]:
         yield run
 
 
-def _hidden_spans(text: str) -> Iterator[tuple[int, int]]:
+def _destinations(run: Sequence[Line]) -> Iterator[tuple[int, int]]:
+    """Offsets of destinations and titles within a paragraph, including those of images."""
+    for _, offset, line in run:
+        if "[" not in line:
+            continue
+        base = offset - run[0][1]
+        if ref := _REFERENCE.match(line):
+            yield base + ref.start(2), base + len(line)
+        else:
+            for link in _INLINE.finditer(line):
+                yield base + link.start(2), base + link.end()
+
+
+def _hidden_spans(run: Sequence[Line]) -> Iterator[tuple[int, int]]:
     """The code spans and HTML comments of one paragraph, in order, read in one pass where
     whichever opens first wins. A backtick run opens a code span and the next run of the
     same length closes it, so ``a`b`` is one span; a run no later run matches, a comment
     nothing ends and an escaped opener are text. Closing runs are looked up by length and
     the search for a comment's end stops at the first with none, so the pass stays linear."""
+    text = "\n".join(line for _, _, line in run)
+    if "`" not in text and OPEN not in text:
+        return
+    destinations = _destinations(run)
+    dest = next(destinations, None)
     runs: defaultdict[int, list[int]] = defaultdict(list)  # length -> starts, in order
     for m in _TICKS.finditer(text):
         runs[m.end() - m.start()].append(m.start())
@@ -227,6 +261,13 @@ def _hidden_spans(text: str) -> Iterator[tuple[int, int]]:
     comments = True
     while mark := _MARK.search(text, pos):
         start, pos = mark.span()
+        # A marker inside a link title cannot open a span, but it can close one
+        # opened before the apparent link. Keep the closing runs in the index.
+        while dest and dest[1] <= start:
+            dest = next(destinations, None)
+        if dest and dest[0] <= start:
+            pos = dest[1]
+            continue
         if mark[0] == OPEN:
             close = comment_close(text, start) if comments else None
             comments = close is not None
@@ -270,7 +311,7 @@ def links(
         [
             (run[0][1] + start, run[0][1] + end)
             for run in _paragraphs(prose)
-            for start, end in _hidden_spans("\n".join(line for _, _, line in run))
+            for start, end in _hidden_spans(run)
         ],
     )
     for line_no, offset, line in prose:
