@@ -21,7 +21,7 @@ const CHANNELS = { one: "Channel", many: "Channels" };
 const BOARD_ID = "board:";
 
 /**
- * A Slack, Linear or GitHub source's channels, projects, or repositories and boards, each
+ * A Slack, Linear or GitHub source's channels, projects or repositories and boards, each
  * with its own health, the time every change in it before is in Loom, the code of why it
  * is not ok and its documents given up. The server lists failing and behind ones first and
  * at most 50; a line says how many it left out. Nothing renders for a source without
@@ -31,8 +31,8 @@ export function Containers({ detail }: { detail: KnowledgeSourceDetail }) {
   const containers = detail.sync.containers ?? [];
   if (containers.length === 0) return null;
   const total = Math.max(detail.sync.containers_total ?? 0, containers.length);
-  const boards = detail.kind === "github" && containers.some((c) => c.id.startsWith(BOARD_ID));
-  const noun = boards ? BOARDS : (NOUNS[detail.kind] ?? CHANNELS);
+  const hasBoards = detail.kind === "github" && containers.some((c) => c.id.startsWith(BOARD_ID));
+  const noun = hasBoards ? BOARDS : (NOUNS[detail.kind] ?? CHANNELS);
   const more = containersShownLine(containers.length, total);
   return (
     <section className="space-y-2">

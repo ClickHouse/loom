@@ -2815,7 +2815,20 @@ Causes and remedies:
   it. `rate_limited`: the installation's GraphQL budget ran out, which board listings
   share with comment and pull request reads, and the turn ends `rate_limited`
   ([LoomUpstreamThrottled](#loomupstreamthrottled)); if it recurs, select fewer boards
-  across the installation's sources.
+  across the installation's sources, or raise `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS`,
+  the time between a board's listings up to 900 seconds.
+- Behind through a GitHub board with no code (health `ok`): no turn recorded the board
+  since its last `ok` listing, or since it was selected. `knowledge.source.inspect`
+  answers it `pending` in `boards` while the link writers' gate stays closed: a live
+  replica does not run migration 324 yet, or the replicas' heartbeats cannot be read,
+  which reads closed ([links](../architecture/links.md#rolling-upgrade)). Each process
+  logs `github boards: links are not written until every replica runs their writers` once.
+  The listing then writes no link and records no container; finish the rolling upgrade,
+  and the next listing due writes the board. A board step that raises on every turn
+  records none of the boards it did not reach before it raised: the turn's status stays
+  `ok`, its `sync.error` names `boards: <error type>`, and the server logs
+  `github source <namespace>/<name>: board step failed: <error type>`. Fix what the error
+  names, such as a ClickHouse error; the next turn lists each board due.
 - `upstream_disabled`: the upstream's admin turned its API off. No turn runs until a
   namespace admin updates the source or asks for a sync, or a check of the source that
   reads the upstream API passes (`loom knowledge source check`). Ask an admin of the

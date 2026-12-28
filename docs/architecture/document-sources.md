@@ -710,23 +710,26 @@ sync-state `detail`, so one that fails holds only itself:
   request. `cut_reason` does not count a failing container: the turn was not cut, one of
   its readers failed.
 - **A GitHub board.** Each board the source's repository items select is a container
-  `board:<owner>/<number>`, named `<owner>/projects/<number>` (by its id until its first
-  listing), recorded by the turn's board step from how its listing ended, with its status
-  as the code: a listing that ended `ok` is `ok`, one that ended `failed` (the listing
-  failed, or the link writer refused its links) or `too_large` is `failing`, and one of a
-  board the installation cannot see (`no_access`) is `no_access`; one a rate limit stopped
-  is `rate_limited`, with that code. Without the projects permission no board is listed:
-  each is recorded `no_access` with code `no_permission`. A failed listing holds only the
-  board's entry: the turn stays complete, its `sync.error` says nothing of it, and the
-  stamp, the retirements and the listing of the source's documents move on, as a board's
-  listing writes links and never a document. Two endings reach the turn: the missing
-  permission adds `boards: organization projects read missing` to `sync.error`, and a rate
-  limit ends the turn `rate_limited`, as a repository's does. A board is listed at the
-  first turn at least its refresh time after its last listing started: the sync interval
-  clamped to 300–900 seconds. A board a turn did not list (not due yet, `pending` behind a
-  closed link write gate, a pass out of time, a turn a rate limit or a refused credential
-  ended before its board step) keeps its entry, and one no item selects any more is
-  dropped at the next turn.
+  `board:<owner>/<number>`, named `<owner>/projects/<number>` (by its id until a turn
+  first records it), recorded by the turn's board step from how its listing ended, with
+  its status as the code: a listing that ended `ok` is `ok`, one that ended `failed` (the
+  listing failed, or the link writer refused its links) or `too_large` is `failing`, and
+  one of a board the installation cannot see (`no_access`) is `no_access`; one a rate
+  limit stopped is `rate_limited`, with that code. Without the projects permission no
+  board is listed: each is recorded `no_access` with code `no_permission`. A failed
+  listing holds only the board's entry: the turn stays complete, its `sync.error` says
+  nothing of it, and the stamp, the retirements and the listing of the source's documents
+  move on, as a board's listing writes links and never a document. Two endings reach the
+  turn: the missing permission adds `boards: organization projects read missing` to
+  `sync.error`, and a rate limit ends the turn `rate_limited`, as a repository's does. A
+  board is listed at the first turn at least its refresh time after its last listing
+  started: the sync interval, at most 900 seconds, so a board whose listings end `ok`
+  stays within the source's freshness bound. A listing past the installation's GraphQL
+  budget is not sent: the turn ends `rate_limited`, and the source's turns wait until the
+  budget's pause ends ([upstream budgets](upstream-budgets.md)). A board a turn did not
+  list (not due yet, `pending` behind a closed link write gate, a pass out of time, a turn
+  a rate limit or a refused credential ended before its board step) keeps its entry, and
+  one no item selects any more is dropped at the next turn.
 - **Synced through.** A Slack channel's time is the start of the leg that reached the
   present, less the clock skew the leg allows. A leg cut short hands the days below its
   own to the walk; when the channel's `since` was older than those days (a channel that
@@ -776,11 +779,11 @@ sync-state `detail`, so one that fails holds only itself:
   `lagging_container`, by the same rule and bound. A Linear project is named by its id,
   because the turn reads no project name, a GitHub repository by its `owner/name`, and a
   GitHub board by `<owner>/projects/<number>`, its address after the scheme, or by its id
-  until its first listing. The health line of `loom knowledge source list` ends with the
-  container behind longest. The dashboard shows a table of the containers in the source's
-  details and a `Behind:` line on its Library → Sources row and in the State cell of its
-  Health → Sources row. A mirrored source shows none of them, as it shows none of its
-  counts.
+  until a turn first records it. The health line of `loom knowledge source list` ends with
+  the container behind longest. The dashboard shows a table of the containers in the
+  source's details and a `Behind:` line on its Library → Sources row and in the State cell
+  of its Health → Sources row. A mirrored source shows none of them, as it shows none of
+  its counts.
 - **Failing items.** Each turn records each document's container (the project that
   listed it, or the channel or repository its file id names), and the record counts the
   `file_waits` entries given up on under their container; the map keeps its one entry

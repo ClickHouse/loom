@@ -4432,7 +4432,7 @@ class KnowledgeSettings(BaseModel):
     # Seconds between sync passes while there are sources. Also the hold: a turn a sync
     # request started that wrote and retired nothing keeps a change notification from
     # starting the source's next turn for this long. A github source lists each selected
-    # board at this interval clamped to 300–900 seconds; board listings share the
+    # board at this interval, at most 900 seconds apart; board listings share the
     # installation's GraphQL budget with its comment and pull request reads.
     knowledge_source_sync_interval_seconds: int = Field(default=900, ge=60)
     # A source is behind once its last sync is older than its sync interval times this

@@ -1793,8 +1793,8 @@ class KnowledgeSourceContainer(BaseModel):
         default="",
         max_length=CONTAINER_NAME_MAX,
         description="The channel's name, the repository's owner/name or the board's "
-        "<owner>/projects/<number> (its id until its first listing); a Linear project's id, "
-        "since its turn reads no name.",
+        "<owner>/projects/<number> (its id until a turn first records it); a Linear "
+        "project's id, since its turn reads no name.",
     )
     health: ContainerHealth = Field(
         ...,
@@ -2578,7 +2578,7 @@ class KnowledgeSourceSync(BaseModel):
     containers: list[KnowledgeSourceContainer] = Field(
         default_factory=list,
         max_length=CONTAINERS_SHOWN_MAX,
-        description="Slack, Linear projects and GitHub only: the source's channels, projects, "
+        description="Slack, Linear projects and GitHub only: the source's channels, projects "
         "or repositories and boards, each with its own health, failing and behind first, at "
         "most 50; none for a mirrored source or a Linear source of team or workspace items.",
     )
@@ -2592,7 +2592,7 @@ class KnowledgeSourceSync(BaseModel):
         max_length=CONTAINER_NAME_MAX,
         description="The channel, project, repository or board past the source's freshness "
         "bound longest, a Linear project by its id and a board by <owner>/projects/<number> "
-        "(by its id until its first listing); empty when none is.",
+        "(by its id until a turn first records it); empty when none is.",
     )
     revalidated: KnowledgeSourceRevalidation | None = Field(
         default=None,

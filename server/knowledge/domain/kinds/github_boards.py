@@ -14,11 +14,11 @@ field keeps its key. An item the installation cannot read, or one in a repositor
 it, is counted, never fetched another way.
 
 A board's status reaches Loom only through its listing, so a board is listed at the first
-turn at least its refresh time after its last listing started: the sync interval clamped
-to BOARD_REFRESH_MIN_S to BOARD_REFRESH_MAX_S (`refresh_s`). Each selected board is a
-container of its source (`source_containers`), `board:<owner>/<number>`, kept apart from
-every repository's `owner/name`, named `<owner>/projects/<number>` (by its id until its
-first listing), with the health its status maps to (`CONTAINER_HEALTH`).
+turn at least its refresh time after its last listing started: the sync interval, at most
+BOARD_REFRESH_MAX_S (`refresh_s`). Each selected board is a container of its source
+(`source_containers`), `board:<owner>/<number>`, kept apart from every repository's
+`owner/name`, named `<owner>/projects/<number>` (by its id until a turn first records
+it), with the health its status maps to (`CONTAINER_HEALTH`).
 """
 
 from __future__ import annotations
@@ -35,14 +35,12 @@ from server.knowledge.domain.kinds.github import ADDRESS_ROOT, address, pull_add
 from server.knowledge.domain.source_containers import ContainerHealth
 
 # When a board is due again under a longer sync interval, so a turn between passes (a sync
-# request's) lists it too.
+# request's) lists it too. Under a shorter one it is due at the interval, which keeps an
+# `ok` board within its source's freshness bound. The installation's GraphQL budget needs
+# no longer wait: its upstream budget refuses a draw past 5,000 queries an hour, and a
+# refused draw or a rate limit ends the turn `rate_limited` and pauses the source's turns
+# until the budget lets the next query out.
 BOARD_REFRESH_MAX_S: Final = 900  # not a setting: half the kind's freshness target
-# When a board is due again under a shorter sync interval. Board listings draw on the
-# installation's GraphQL budget (5,000 queries an hour) with comment pages, issue events,
-# pull request reads and the existence sweep: at the 60 s least interval, 50 boards of 5
-# pages would need about 15,000 queries an hour. 300 s keeps a board within a 10-minute
-# freshness target.
-BOARD_REFRESH_MIN_S: Final = 300  # not a setting: bounded by the installation's budget
 PROPOSAL_REFRESH_S: Final = 3600  # not a setting: proposals are titles, an admin acts on them
 OWNER_LIST_PAGES: Final = 10  # not a setting: 1,000 boards an owner; none past it proposed
 BOARD_ITEM_PAGES: Final = 100  # not a setting: 10,000 items a board listing in one turn
@@ -93,9 +91,9 @@ def board_of(text: str) -> BoardId | None:
 
 def refresh_s(interval_s: int) -> int:
     """How long after a board's listing started it is due again, under a sync interval of
-    `interval_s`: the interval clamped to BOARD_REFRESH_MIN_S to BOARD_REFRESH_MAX_S. The
-    first turn after that lists it."""
-    return max(BOARD_REFRESH_MIN_S, min(BOARD_REFRESH_MAX_S, interval_s))
+    `interval_s`: the interval, at most BOARD_REFRESH_MAX_S. The first turn after that
+    lists it."""
+    return min(BOARD_REFRESH_MAX_S, interval_s)
 
 
 def container_id(b: BoardId) -> str:
@@ -300,7 +298,6 @@ __all__ = [
     "AUTHORITY_RULE",
     "BOARD_ITEM_PAGES",
     "BOARD_REFRESH_MAX_S",
-    "BOARD_REFRESH_MIN_S",
     "CARRIED_TYPES",
     "CONTAINER_HEALTH",
     "COUNTS",

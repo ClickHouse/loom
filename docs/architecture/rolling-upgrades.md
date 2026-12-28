@@ -26007,7 +26007,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       side, and the mixed-version gate does not check this rule.
 
 1043. **A GitHub source records each selected board as a container, and lists a board at
-      the sync interval clamped to 300–900 seconds** (no migration; no wire field added or
+      the sync interval, at most 900 seconds apart** (no migration; no wire field added or
       removed; a stored container entry keeps its shape). N records each selected board as
       `board:<owner>/<number>` in the source's containers and names it among the source's
       containers at the start of every turn; N-1 names only repositories, so a turn N-1
@@ -26017,13 +26017,13 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       behind than it is, and `sync.lagging_container`, the behind gauge and
       `LoomSourceSyncBehind` name it only once N has run the source's turns for the behind
       bound. N lists a board when its last listing is
-      `max(300, min(900, knowledge_source_sync_interval_seconds))` seconds old and N-1
-      when it is 900 seconds old; both read the same `tried_at`, so a board is listed at
-      most once a turn on either build. A failing board marks no turn incomplete on N; N-1
-      records no board container at all. A rollback to N-1 leaves the board entries until
-      its first turn of each source drops them. `tests/unit/test_github_boards_turn.py`
-      checks that a turn ended early keeps a board's entry and a deselected board's entry
-      is dropped; the mixed-version gate does not check this rule.
+      `min(900, knowledge_source_sync_interval_seconds)` seconds old and N-1 when it is
+      900 seconds old; both read the same `tried_at`, so a board is listed at most once a
+      turn on either build. A failing board marks no turn incomplete on N; N-1 records no board
+      container at all. A rollback to N-1 leaves the board entries until its first turn of
+      each source drops them. `tests/unit/test_github_boards_turn.py` checks that a turn
+      ended early keeps a board's entry and a deselected board's entry is dropped; the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 
