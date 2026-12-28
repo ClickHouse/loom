@@ -2551,6 +2551,10 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.chunk_vectors_3": _INDEX_COPY,
         "loom.chunk_vectors_4": _INDEX_COPY,
         "loom.memory_vectors": _INDEX_COPY,
+        "loom.content_batch_logs": (
+            "a content writer's batches, which only the writers and a content shard's restore "
+            "read, each head in a batch with its own label set"
+        ),
         # A build's copies before it moves them into the index table; no search reads them.
         "loom.chunk_vectors_staging": _INDEX_COPY,
         "loom.memory_vectors_staging": _INDEX_COPY,
