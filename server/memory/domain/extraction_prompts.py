@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Literal
 
 ExtractProfile = Literal["balanced", "quality", "compact"]
-EXTRACT_PROFILES: tuple[ExtractProfile, ...] = ("balanced", "quality", "compact")
 
 # Prepended to every example-heavy system prompt. Tells the model the
 # examples are canonical templates, not illustrations. Applied
