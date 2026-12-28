@@ -423,6 +423,7 @@ def test_each_kill_of_a_store_finds_writes_in_flight(profile: str) -> None:
     for phase in schedule.timeline(7, profile):
         for before, step in itertools.pairwise(phase.steps):
             if step.name in ("kill_primary", "kill_replica", "kill_both_replicas"):
-                assert (before.name, before.at_s) == ("bulk_burst", step.at_s), step
+                assert before.name == "bulk_burst", step
+                assert before.at_s + before.args["spread_s"] == step.at_s, step
     if profile == "postgres":  # server B alone reaches the replica F8a kills
         assert _phase("postgres", "F8").steps[0].args["server"] == "B"

@@ -346,19 +346,20 @@ class Runner:
 
     # -- F5: process loss -------------------------------------------------------------------
 
-    async def bulk_burst(self, calls: int = 20, entries: int = 50, server: str = "A") -> None:
+    async def bulk_burst(
+        self, calls: int = 20, entries: int = 50, server: str = "A", spread_s: float = 0.0
+    ) -> None:
         """`calls` memory.bulk_set calls of `entries` keys in each of three orgs to `server`,
-        in flight when the next step runs, over the namespaces in turn: calls to one wait for
-        each other under the Postgres authority."""
+        over the namespaces in turn: calls to one wait for each other under the Postgres
+        authority. The step ends once it sent the last, `spread_s` after the first, so
+        they are in flight when the next step runs, also after a late one."""
         self.bursts += 1
-        for org in self.wl.orgs[:3]:
-            for n in range(calls):
-                keys = [f"burst-{self.bursts}-{n}-{i}" for i in range(entries)]
-                self.background.append(
-                    asyncio.create_task(
-                        self.wl.bulk_set(org, schedule.NAMESPACES[n % 4], keys, server=server)
-                    )
-                )
+        burst = [(org, n) for n in range(calls) for org in self.wl.orgs[:3]]
+        for org, n in burst:
+            keys = [f"burst-{self.bursts}-{n}-{i}" for i in range(entries)]
+            call = self.wl.bulk_set(org, schedule.NAMESPACES[n % 4], keys, server=server)
+            self.background.append(asyncio.create_task(call))
+            await asyncio.sleep(spread_s / len(burst))
 
     async def kill_web_worker(self, worker: int) -> None:
         a = self.d.servers["A"]
@@ -613,20 +614,22 @@ class Runner:
         for scope_type, org, value, contended in schedule.F4_SCOPES:
             self._erase(scope_type, org, value, contended=contended, server=holder)
             if contended:
-                self._contend(scope_type, org, value)
+                contend = self._contend(scope_type, org, value)
+                self.background.append(asyncio.create_task(contend))
         self.killed_target = holder
 
-    def _contend(self, scope_type: str, org: str, value: str) -> None:
+    async def _contend(self, scope_type: str, org: str, value: str) -> None:
         """Bulk writes in a contended scope beside its erasure: the writers' own rate leaves
-        about none there before the kill stops them."""
+        about none there before the kill stops them. One after another, since calls to one
+        namespace wait for each other under the Postgres authority."""
         for n in range(4):
             user, namespace = (
                 (value, schedule.NAMESPACES[n]) if scope_type == "user_id" else ("-", value)
             )
+            if self.wl.blocked(schedule.Op("memory.bulk_set", org, namespace, user, "-", "")):
+                break  # its writers stopped at the kill
             keys = [f"contend-{scope_type}-{n}-{i}" for i in range(10)]
-            self.background.append(
-                asyncio.create_task(self.wl.bulk_set(org, namespace, keys, user, server="A"))
-            )
+            await self.wl.bulk_set(org, namespace, keys, user, server="A")
 
     async def cut_erasure_statement(self) -> None:
         proxy = self.d.servers[self.killed_target].ch
