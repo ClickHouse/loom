@@ -48,6 +48,10 @@ COMPLETE: Final = 2
 # one list.
 UNTRAINED: Final = 0
 UNTRAINED_LIST: Final = 0
+# Rows and centres `assign` scores at a time: a block's float64 rows, centres and scores
+# take 8 MiB each at 1,024 dimensions, whatever the batch and the lists' number.
+# not a setting: it bounds a step's memory and never changes a vector's list.
+_BLOCK: Final = 1024
 
 
 def list_id(generation: int, index: int) -> int:
@@ -180,16 +184,30 @@ def assign(centres: Centres | None, values: np.ndarray) -> list[int]:
     that two of them code against one generation gets one key: the int8 dot products are
     whole numbers far below 2^53, exact in float64 whatever the rows' count or the summing
     order, and each is scaled by one multiplication, so a vector's list never depends on
-    its batch."""
-    rows = np.asarray(values, dtype=np.float64).reshape(len(values), -1)
+    its batch. Scored `_BLOCK` rows by `_BLOCK` centres at a time, a tie going to the
+    lower centre as in one `argmax`, so its memory does not grow with the lists' number."""
+    rows = np.asarray(values).reshape(len(values), -1)
     if centres is None or not len(centres.lists):
         return [UNTRAINED_LIST] * len(rows)
     filled = centres.values.any(axis=1) & (centres.scales != 0)
     if not filled.any():
         return [int(centres.lists.min())] * len(rows)
-    scores = (rows @ centres.values.astype(np.float64).T) * centres.scales.astype(np.float64)
-    scores[:, ~filled] = -np.inf
-    return [int(centres.lists[i]) for i in scores.argmax(axis=1)]
+    scales = centres.scales.astype(np.float64)
+    best = np.full(len(rows), -np.inf)
+    at = np.zeros(len(rows), dtype=np.int64)
+    for r in range(0, len(rows), _BLOCK):
+        block = rows[r : r + _BLOCK].astype(np.float64)
+        best_here, at_here = best[r : r + _BLOCK], at[r : r + _BLOCK]
+        for c in range(0, len(scales), _BLOCK):
+            scores = block @ centres.values[c : c + _BLOCK].astype(np.float64).T
+            scores *= scales[c : c + _BLOCK]
+            scores[:, ~filled[c : c + _BLOCK]] = -np.inf
+            top = scores.argmax(axis=1)
+            score = scores[np.arange(len(block)), top]
+            better = score > best_here
+            best_here[better] = score[better]
+            at_here[better] = top[better] + c
+    return [int(centres.lists[i]) for i in at]
 
 
 # -- training -------------------------------------------------------------------------------
@@ -217,10 +235,6 @@ class Trained:
     parents: np.ndarray  # int64, each fine centre's coarse index
 
 
-def _going_on() -> None:
-    """The `stop` of a training no caller stops."""
-
-
 def _labels(rows: np.ndarray, centres: np.ndarray) -> np.ndarray:
     """Each of `rows`' nearest centre's index by cosine."""
     return ivf.assign(rows, centres, np.arange(len(centres), dtype=np.uint32)).astype(np.int64)
@@ -232,7 +246,7 @@ def train(
     *,
     min_rows: int,
     seed: int,
-    stop: Callable[[], None] = _going_on,
+    stop: Callable[[], None] = ivf.going_on,
 ) -> Trained:
     """Centres for a slice from `sample`, rows of its int8 vectors: spherical k-means into
     `lists` lists (`ivf.train`), then each list with fewer than `min_rows` sample rows

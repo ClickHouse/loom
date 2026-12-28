@@ -3603,7 +3603,7 @@ async def test_while_a_generation_trains_a_code_row_joins_both_generations(
 async def test_the_lowest_bucket_on_a_shard_starts_a_training_check_at_most_every_interval(
     fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(settings, "content_training_check_seconds", 600.0)
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.3)
     fakes.heads = [_head(100, cb.head_version(1, 1))]
     b = _bucket(VECTORS)
     assert await cw._batch(b, [], [_vector(100)]) == ([], [True])
@@ -3612,17 +3612,95 @@ async def test_the_lowest_bucket_on_a_shard_starts_a_training_check_at_most_ever
     [trainer] = fakes.trainings
     assert (trainer.entry, trainer.shard_id, trainer.nonce) == (VECTORS, 1, b.lease.nonce)
     assert trainer.held()
-    # Within the interval a batch starts none; past it, the next batch does.
+    # A batch within the interval leaves one check for its end, which the batches after it
+    # share: the rows they land are checked though no batch follows.
     await cw._batch(b, [], [_vector(100)])
-    assert len(fakes.trainings) == 1
-    b.training_checked -= 600
+    pending = b.training
+    assert pending is not None and not pending.done() and len(fakes.trainings) == 1
     await cw._batch(b, [], [_vector(100)])
-    assert b.training is not None
-    await b.training
-    assert len(fakes.trainings) == 2
+    assert b.training is pending
+    started = time.monotonic()
+    await pending
+    assert len(fakes.trainings) == 2 and b.training_checked >= started
     # A stopping bucket's training stops with it.
     b.stopping = True
     assert not trainer.held()
+
+
+async def test_a_batch_that_lands_while_a_check_runs_is_checked_after_it(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
+    go = asyncio.Event()
+
+    async def training_check(trainer: Any) -> None:
+        fakes.trainings.append(trainer)
+        if len(fakes.trainings) == 1:
+            await go.wait()
+
+    monkeypatch.setattr(cw.vector_training, "run", training_check)
+    fakes.heads = [_head(100, cb.head_version(1, 1))]
+    b = _bucket(VECTORS)
+    await cw._batch(b, [], [_vector(100)])
+    running = b.training
+    await asyncio.sleep(0.05)
+    assert running is not None and len(fakes.trainings) == 1
+    # The running check read the slice before this batch landed: one more follows it, at
+    # the interval's end, in the same task.
+    await cw._batch(b, [], [_vector(100)])
+    assert b.training is running
+    go.set()
+    await running
+    assert len(fakes.trainings) == 2
+
+
+async def test_a_processs_training_checks_run_one_at_a_time(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A training holds its sample and k-means' temporaries: two at once could take more
+    # memory than a writer process can spare.
+    running: list[int] = []
+    most: list[int] = []
+    go = asyncio.Event()
+
+    async def training_check(trainer: Any) -> None:
+        running.append(trainer.shard_id)
+        most.append(len(running))
+        await go.wait()
+        running.remove(trainer.shard_id)
+
+    monkeypatch.setattr(cw.vector_training, "run", training_check)
+    spread = Directory(
+        **{**DIRECTORY.__dict__, "shards": (ShardRange(0, 0, 1), ShardRange(1, 1, 2))}
+        | {"writer_buckets": 2}
+    )
+    first, second = _bucket(spread, 0), _bucket(spread, 1)
+    cw._check_training(first, "shard")  # type: ignore[arg-type]
+    cw._check_training(second, "shard")  # type: ignore[arg-type]
+    await asyncio.sleep(0.05)
+    assert running == [1] and second.training is not None and not second.training.done()
+    go.set()
+    await asyncio.gather(first.training, second.training)  # type: ignore[arg-type]
+    assert most == [1, 1]
+
+
+async def test_a_training_check_runs_in_no_requests_context(
+    fakes: _Fakes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A sync write runs its batch in the caller's task: a training it starts must not carry
+    # the request's deadline, statement timeout or other state.
+    seen: list[float] = []
+
+    async def training_check(_trainer: Any) -> None:
+        seen.append(ch.statement_timeout_var.get())
+
+    monkeypatch.setattr(cw.vector_training, "run", training_check)
+    b = _bucket()
+    with ch.statement_timeout(7.0):
+        cw._check_training(b, "shard")  # type: ignore[arg-type]
+    assert b.training is not None
+    await b.training
+    assert seen == [0.0]
 
 
 async def test_only_the_lowest_bucket_on_its_shard_checks_its_slice(fakes: _Fakes) -> None:

@@ -3332,13 +3332,13 @@
           "default": 600.0,
           "exclusiveMinimum": 0,
           "type": "number",
-          "description": "Seconds between a slice's training checks, each after a batch of its namespace's lowest writer bucket on the shard: a check counts the slice's code rows."
+          "description": "Seconds between a slice's training checks, each started by a batch of its namespace's lowest writer bucket on the shard, or at the end of this window for a batch inside it: a check counts the slice's code rows."
         },
         "content_training_sample_rows": {
           "default": 1048576,
           "minimum": 1,
           "type": "integer",
-          "description": "Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024 dimensions. A training gives a slice at most one list per 76 of them."
+          "description": "Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024 dimensions. A training gives a slice at most one list per 76 of them. A process runs one training at a time, which holds its sample and about half as much again in k-means' temporaries: keep that within the memory a writer process can spare."
         },
         "content_writer_batch_seconds": {
           "default": 10.0,

@@ -5,7 +5,8 @@ reads of the centres keep the defaults; a code row carries its vector's sign cod
 rebuild recomputes each row it deletes from the groups the namespace keeps, as a batch
 writes them, and binds no list longer than one form field carries. A training's scans (its
 sample, its re-list's pages, the uncoded vectors, the centre layout) keep the defaults and
-its mark read is keyed; a re-listed row keeps its group index and `ins_time`; a complete
+its mark read is keyed; the uncoded vectors come a page at a time off one anti-join; a
+re-listed row keeps its group index and `ins_time`; a complete
 row records its lists and rows; a training's deletes keep one generation, and a recompute
 inserts its centres before it deletes the rows they replace.
 tests/integration/test_content_writers_pg.py runs them on ClickHouse."""
@@ -308,11 +309,13 @@ async def test_a_code_page_reads_its_rows_and_their_vectors_off_one_stream() -> 
     # The whole generation's lists; `vectors` read by the page's content versions.
     assert (params["first"], params["last"]) == store.generation_range(1)
     assert "content_version IN (SELECT content_version FROM page)" in sql
-    assert "(1)" in sql and "at_list" not in params
-    # The next page starts past the last key, a background scan with the defaults.
+    assert params["from_start"] is True
+    # The next page starts past the last key, in the same statement, a background scan
+    # with the defaults.
     await store.code_page(client, 7, 9, "m", 1, dim=2, rows=100, after=page.last())  # type: ignore[arg-type]
-    sql, params, settings = client.sent[-1]
-    assert store._AFTER_CODE in sql
+    after, params, settings = client.sent[-1]
+    assert after == sql and "(" + store._AFTER_CODE + ")" in sql
+    assert params["from_start"] is False
     assert (params["at_list"], params["at_doc"], params["at_version"], params["at_chunk"]) == (
         page.last()
     )
@@ -329,14 +332,16 @@ async def test_the_training_scans_keep_the_default_settings_and_the_mark_read_is
     assert await store.slice_rows(client, 7, 9) == {("m", 0): 12}  # type: ignore[arg-type]
     drawn = await store.sample(client, 7, 9, "m", dim=2, rows=1, of=12, seed=4)  # type: ignore[arg-type]
     assert drawn.dtype == np.int8 and drawn.tolist() == [[3, -4]]
-    await store.uncoded(client, 7, 9, "m", 0, dim=2, rows=10, after=None)  # type: ignore[arg-type]
+    assert [p async for p in store.uncoded(client, 7, 9, "m", 0, dim=2, rows=10)] == []  # type: ignore[arg-type]
     await store.layout(client, 7, 9, "m", 1)  # type: ignore[arg-type]
     await store.marks(client, 7, 9, [store.TRAINING])  # type: ignore[arg-type]
     by_marker = {sql.split("*/")[0].split("content:")[1]: s for sql, _, s in client.sent}
+    # The uncoded vectors' anti-join, streamed for as long as its caller codes them, has
+    # no time limit.
     assert by_marker == {
         "slice_rows ": None,
         "training_sample ": None,
-        "uncoded_vectors ": None,
+        "uncoded_vectors ": {"max_execution_time": 0},
         "centre_layout ": None,
         "slice_marks ": ch.SHARD_KEYED_READ,
     }
@@ -431,7 +436,7 @@ def test_a_mark_rows_times_are_utc_and_a_clear_sends_the_marks_ins_time() -> Non
     assert cleared["cleared"] == 1 and cleared["pass"] == store.TRAINING
 
 
-async def test_a_training_deletes_every_generation_but_one_without_a_journal_row() -> None:
+async def test_a_training_deletes_the_rows_of_every_generation_but_one() -> None:
     client = _Shard()
     await store.delete_centres_but(client, 7, 9, "m", 2)  # type: ignore[arg-type]
     await store.delete_codes_but(client, 7, 9, "m", 2)  # type: ignore[arg-type]
@@ -443,10 +448,37 @@ async def test_a_training_deletes_every_generation_but_one_without_a_journal_row
 
 
 async def test_a_recompute_inserts_its_centres_then_deletes_the_rows_they_replace() -> None:
-    client = _Shard(answers={"centre_layout": [{"ins_ms": 1234}]})
+    client = _Shard(answers={"centre_newest": [{"ins_ms": 1234}]})
     rows = [store.centre_row(7, 9, "m", 1, store.FINE, 1 << 24, [1, 2], 0.5, 3, parent=1 << 24)]
     await store.replace_centres(client, 7, 9, "m", 1, rows)  # type: ignore[arg-type]
     [(kind, (table, inserted)), (then, (sql, params))] = client.done
     assert (kind, table, inserted) == ("insert", "vector_centres", rows)
     assert then == "execute" and sql.startswith("/* content:centre_recompute */ DELETE")
     assert params["before"] == 1234 and params["generation"] == 1
+
+
+def _uncoded_rows(count: int) -> list[dict[str, Any]]:
+    return [
+        {
+            "doc_key": bytes([i]) * 16,
+            "content_version": 5,
+            "chunk": i,
+            "access_group": b"\x01" * 16,
+            "vec": [i, -i],
+        }
+        for i in range(count)
+    ]
+
+
+async def test_the_uncoded_vectors_come_a_page_at_a_time_off_one_anti_join() -> None:
+    body = _rowbinary(store._UNCODED_ROW, 2, _uncoded_rows(5))
+    # Chunks that end inside a row and pages that end inside a chunk.
+    client = _Shard(streams={"uncoded_vectors": [body[:30], body[30:200], body[200:]]})
+    pages = [p async for p in store.uncoded(client, 7, 9, "m", 1, dim=2, rows=2)]  # type: ignore[arg-type]
+    assert [p.chunks.tolist() for p in pages] == [[0, 1], [2, 3], [4]]
+    assert pages[1].doc_keys == [b"\x02" * 16, b"\x03" * 16]
+    assert pages[2].values.dtype == np.int8 and pages[2].values.tolist() == [[4, -4]]
+    assert pages[0].groups == [b"\x01" * 16] * 2
+    [(sql, params, _)] = client.sent
+    assert sql.startswith("/* content:uncoded_vectors */") and "LIMIT {rows" not in sql
+    assert (params["first"], params["last"]) == store.generation_range(1)

@@ -2,8 +2,9 @@
 writer of the namespace's lowest bucket on a shard trains that shard's slice; a space
 trains once it is due, the serving one also once its probes were raised; a mark is live
 only while the lease that wrote it holds the same nonce; a namespace that is not `active`
-trains nothing and clears its mark; a stopped training's generation is deleted, centres
-first and code rows after the send bound; the re-list codes each chunk with no row at
+trains nothing and clears its mark; a mark whose second write fails is cleared; a check
+deletes what a training left of a space that is not due; an old generation is deleted,
+centres first and code rows after the send bound; the re-list codes each chunk with no row at
 the same or a later `ins_time` in the new generation, with the writers' assignment; and
 a recompute leaves a slice with a live mark as it is.
 tests/integration/test_vector_training_pg.py runs them on ClickHouse and Postgres."""
@@ -193,7 +194,7 @@ async def test_a_namespace_that_is_not_active_trains_nothing_and_clears_its_mark
         return Entry(**{**ENTRY.__dict__, "state": "moving"})
 
     monkeypatch.setattr(content_directory, "read_for_write", moving)
-    assert not await vt.train(_trainer(shard), "m", [], {("m", 0): 5000})
+    await vt.train(_trainer(shard), "m", [], {("m", 0): 5000})
     # The mark, then again with the masking watermark, then its clear: nothing else.
     assert [table for table, _ in shard.done] == ["pass_marks"] * 3
     written = [rows[0] for _, rows in shard.done]
@@ -210,11 +211,11 @@ async def test_a_dropping_namespace_trains_nothing_either(monkeypatch: pytest.Mo
         raise content_directory.ErasureRunningError("an erasure of this namespace is running")
 
     monkeypatch.setattr(content_directory, "read_for_write", dropping)
-    assert not await vt.train(_trainer(shard), "m", [], {("m", 0): 5000})
+    await vt.train(_trainer(shard), "m", [], {("m", 0): 5000})
     assert [rows[0]["cleared"] for _, rows in shard.done] == [0, 0, 1]
 
 
-async def test_a_stopped_trainings_generation_goes_centres_first_then_its_code_rows(
+async def test_an_old_generation_goes_centres_first_then_its_code_rows_after_the_send_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     steps: list[Any] = []
@@ -234,14 +235,97 @@ async def test_a_stopped_trainings_generation_goes_centres_first_then_its_code_r
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 12.5)
     await vt._keep_only(_trainer(), "m", 4, centres=True, codes=True)
     assert steps == [("centres", "m", 4), ("wait", 12.5), ("codes", "m", 4)]
+    # With no centres to delete, as after a first training's complete row, a batch that
+    # read the generations before that row still lands within the bound.
     steps.clear()
-    await vt._keep_only(_trainer(), "m", 0, centres=False, codes=True)
-    assert steps == [("codes", "m", 0)]
+    await vt._keep_only(_trainer(), "m", 1, centres=False, codes=True)
+    assert steps == [("wait", 12.5), ("codes", "m", 1)]
     # A bucket that lost its lease deletes nothing.
     steps.clear()
     with pytest.raises(vt.Stopped):
         await vt._keep_only(_trainer(held=False), "m", 4, centres=True, codes=True)
     assert steps == []
+
+
+async def test_a_check_cleans_up_what_a_training_left_of_a_space_that_is_not_due(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Generation 1 is complete; a training that stopped after its complete row left
+    # generation 0's code rows, and one that failed left generation 2's centres and rows.
+    shard = _Shard()
+    _fake_marks(monkeypatch, shard)
+    steps: list[Any] = []
+
+    async def generations(*_a: Any) -> list[vector_lists.Generation]:
+        return [_gen("m", 1, rows=1000), vector_lists.Generation("m", 2, False, AT)]
+
+    async def slice_rows(*_a: Any) -> dict[tuple[str, int], int]:
+        return {("m", 0): 40, ("m", 1): 1000, ("m", 2): 12}
+
+    async def active(_org: str, _namespace: str) -> Entry:
+        steps.append("active")
+        return ENTRY
+
+    async def centres_but(_c: Any, _o: int, _n: int, model: str, generation: int) -> None:
+        steps.append(("centres", model, generation))
+
+    async def codes_but(_c: Any, _o: int, _n: int, model: str, generation: int) -> None:
+        steps.append(("codes", model, generation))
+
+    async def sleep(_seconds: float) -> None:
+        steps.append("wait")
+
+    monkeypatch.setattr(store, "generations", generations)
+    monkeypatch.setattr(store, "slice_rows", slice_rows)
+    monkeypatch.setattr(content_directory, "read_for_write", active)
+    monkeypatch.setattr(store, "delete_centres_but", centres_but)
+    monkeypatch.setattr(store, "delete_codes_but", codes_but)
+    monkeypatch.setattr(vt.asyncio, "sleep", sleep)
+    monkeypatch.setattr(settings, "content_retrain_growth", 2.0)
+    await vt.check(_trainer(shard))
+    # Under the training mark, read active first; the other model's space holds nothing.
+    assert steps == ["active", ("centres", "m", 1), "wait", ("codes", "m", 1)]
+    assert [rows[0]["cleared"] for _, rows in shard.done] == [0, 0, 1]
+    # A slice that holds only its newest complete generation is left as it is.
+    steps.clear()
+    shard.done.clear()
+
+    async def kept(*_a: Any) -> dict[tuple[str, int], int]:
+        return {("m", 1): 1000}
+
+    async def newest(*_a: Any) -> list[vector_lists.Generation]:
+        return [_gen("m", 1, rows=1000)]
+
+    monkeypatch.setattr(store, "generations", newest)
+    monkeypatch.setattr(store, "slice_rows", kept)
+    await vt.check(_trainer(shard))
+    assert steps == [] and shard.done == []
+
+
+class _FailingShard(_Shard):
+    """A shard whose `fail_at`-th insert fails."""
+
+    def __init__(self, fail_at: int) -> None:
+        super().__init__()
+        self.fail_at = fail_at
+        self.inserts = 0
+
+    async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+        self.inserts += 1
+        if self.inserts == self.fail_at:
+            raise RuntimeError("insert failed")
+        await super().insert(table, rows)
+
+
+async def test_a_mark_whose_watermark_write_fails_is_cleared(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The lease still holds the mark's nonce: left live, it would hold the masking pass.
+    shard = _FailingShard(fail_at=2)
+    _fake_marks(monkeypatch, shard)
+    with pytest.raises(RuntimeError, match="insert failed"):
+        await vt.train(_trainer(shard), "m", [], {("m", 0): 5000})
+    assert [rows[0]["cleared"] for _, rows in shard.done] == [0, 1]
 
 
 def _page(rows: list[tuple[int, bytes, int, int, bool, list[int]]]) -> store.CodePage:
@@ -296,7 +380,7 @@ async def test_the_relist_codes_each_chunk_the_new_generation_holds_no_newer_row
     monkeypatch.setattr(store, "code_page", code_page)
     monkeypatch.setattr(store, "held_codes", held_codes)
     shard = _Shard()
-    assert await vt.relist(_trainer(shard), "m", 1, target, 2) == 2
+    await vt.relist(_trainer(shard), "m", 1, target, 2)
     # The first page from the start, the next past its last key; the found rows' keys.
     assert asked[0] is None and asked[2] == page.last()
     assert [k[1] for k in asked[1]] == [a, b, c]
@@ -353,7 +437,7 @@ async def test_a_failed_check_is_logged_and_a_stop_ends_it_quietly(
     caplog.set_level(logging.INFO, logger=vt.__name__)
     monkeypatch.setattr(vt, "check", failing)
     await vt.run(_trainer())
-    assert "content training of team failed: RuntimeError" in caplog.text
+    assert "content training of team failed: RuntimeError: shard down" in caplog.text
     monkeypatch.setattr(vt, "check", stopped)
     await vt.run(_trainer())
     assert "stopped with its lease" in caplog.text

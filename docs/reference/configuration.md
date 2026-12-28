@@ -1319,8 +1319,8 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_CONTENT_LIST_ROWS` | `int` | `355` | live | Code rows a slice's IVF list holds at its training: a training gives the slice its rows over this many lists, fewer when its sample cannot hold them. |
 | `LOOM_CONTENT_LIST_MIN_ROWS` | `int` | `32` | live | Fewest sample vectors a trained list keeps: a training merges a smaller list into its nearest, so no centre is one chunk's vector. |
 | `LOOM_CONTENT_RETRAIN_GROWTH` | `float` | `2.0` | live | How many times its rows at training a trained slice holds before it is trained again, which bounds the rows a search scans to that many times the trained size. |
-| `LOOM_CONTENT_TRAINING_CHECK_SECONDS` | `float` | `600.0` | live | Seconds between a slice's training checks, each after a batch of its namespace's lowest writer bucket on the shard: a check counts the slice's code rows. |
-| `LOOM_CONTENT_TRAINING_SAMPLE_ROWS` | `int` | `1048576` | live | Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024 dimensions. A training gives a slice at most one list per 76 of them. |
+| `LOOM_CONTENT_TRAINING_CHECK_SECONDS` | `float` | `600.0` | live | Seconds between a slice's training checks, each started by a batch of its namespace's lowest writer bucket on the shard, or at the end of this window for a batch inside it: a check counts the slice's code rows. |
+| `LOOM_CONTENT_TRAINING_SAMPLE_ROWS` | `int` | `1048576` | live | Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024 dimensions. A training gives a slice at most one list per 76 of them. A process runs one training at a time, which holds its sample and about half as much again in k-means' temporaries: keep that within the memory a writer process can spare. |
 | `LOOM_CONTENT_RELIST_PAGE_ROWS` | `int` | `10000` | live | Code rows a training's re-list, a centre recompute and a coverage check read at a time, with their int8 vectors. |
 
 ### Outbound screen (answers bound for an audience wider than the asker)

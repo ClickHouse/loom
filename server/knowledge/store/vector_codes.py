@@ -11,7 +11,7 @@ keep the defaults.
 from __future__ import annotations
 
 import json
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -121,9 +121,10 @@ _SAMPLE = (
     "LIMIT {take:UInt64}"
 )
 # Past a page's last key, in `vector_codes`' key order, as conditions on its key columns
-# that the primary index reads.
+# that the primary index reads; `from_start` passes every key, for a scan's first page.
 _AFTER_CODE = (
-    "list > {at_list:UInt32} OR (list = {at_list:UInt32} AND doc_key > {at_doc:FixedString(16)}) "
+    "{from_start:Bool} OR list > {at_list:UInt32} "
+    "OR (list = {at_list:UInt32} AND doc_key > {at_doc:FixedString(16)}) "
     "OR (list = {at_list:UInt32} AND doc_key = {at_doc:FixedString(16)} "
     "AND (content_version, chunk) > ({at_version:UInt64}, {at_chunk:UInt32}))"
 )
@@ -137,7 +138,7 @@ _CODE_PAGE = (
     "/* content:code_page */ WITH page AS (SELECT list, doc_key, content_version, chunk, "
     "group_index, ins_time FROM vector_codes WHERE org_id = {org_id:UInt64} "
     "AND ns_id = {ns_id:UInt64} AND model = {model:String} AND list >= {first:UInt32} "
-    "AND list <= {last:UInt32} AND (AFTER) "
+    "AND list <= {last:UInt32} AND (" + _AFTER_CODE + ") "
     "ORDER BY list, doc_key, content_version, chunk, ins_time DESC "
     "LIMIT 1 BY list, doc_key, content_version, chunk LIMIT {rows:UInt64}) "
     "SELECT c.list, c.doc_key, c.content_version, c.chunk, c.group_index, "
@@ -186,7 +187,7 @@ _LAYOUT = (
     "ORDER BY level, list, ins_time DESC LIMIT 1 BY level, list"
 )
 _NEWEST_CENTRE = (
-    "/* content:centre_layout */ SELECT toUnixTimestamp64Milli(max(ins_time)) AS ins_ms "
+    "/* content:centre_newest */ SELECT toUnixTimestamp64Milli(max(ins_time)) AS ins_ms "
     "FROM vector_centres WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} "
     "AND model = {model:String} AND generation = {generation:UInt8} AND complete = 0"
 )
@@ -206,16 +207,11 @@ _DELETE_OTHER_CODES = (
     "AND ns_id = {ns_id:UInt64} AND model = {model:String} "
     "AND (list < {first:UInt32} OR list > {last:UInt32})"
 )
-# Past a page's last key, in `vectors`' key order.
-_AFTER_VECTOR = (
-    "x.content_version > {at_version:UInt64} OR (x.content_version = {at_version:UInt64} "
-    "AND (x.doc_key, x.chunk) > ({at_doc:FixedString(16)}, {at_chunk:UInt32}))"
-)
-# A page of the vectors under a model of the namespace's live versions that have no code
-# row in one generation, an anti-join of `vectors` on the code rows, in `vectors`' key
-# order, each with its version's access group: what a restore's re-list and a move's
-# coverage check code. A scan with the default read settings, which reads the namespace's
-# partition of `vectors`.
+# The vectors under a model of the namespace's live versions that have no code row in one
+# generation, an anti-join of `vectors` on the code rows, each with its version's access
+# group: what a restore's re-list and a move's coverage check code. One scan with the
+# default read settings, which reads the namespace's partition of `vectors` once and
+# streams its rows; a key a retried insert stored twice comes once.
 _UNCODED = (
     "/* content:uncoded_vectors */ SELECT x.doc_key, x.content_version, x.chunk, "
     "l.access_group, CAST(x.vector AS Array(Float32)) AS vec FROM vectors AS x "
@@ -229,10 +225,10 @@ _UNCODED = (
     "AND list >= {first:UInt32} AND list <= {last:UInt32}) AS c "
     "ON x.doc_key = c.doc_key AND x.content_version = c.content_version AND x.chunk = c.chunk "
     "WHERE x.org_id = {org_id:UInt64} AND x.ns_id = {ns_id:UInt64} AND x.model = {model:String} "
-    "AND length(x.vector) = {dim:UInt32} AND (AFTER) "
-    "ORDER BY x.content_version, x.doc_key, x.chunk "
-    "LIMIT 1 BY x.content_version, x.doc_key, x.chunk LIMIT {rows:UInt64}"
+    "AND length(x.vector) = {dim:UInt32} LIMIT 1 BY x.content_version, x.doc_key, x.chunk"
 )
+# The anti-join runs as long as its caller takes to code the rows it streams.
+_UNCODED_SETTINGS: Final = {"max_execution_time": 0}
 _UNCODED_ROW: Final = (
     ("doc_key", "V16"),
     ("content_version", "<u8"),
@@ -291,8 +287,8 @@ async def generations(client: ch.ContentShardClient, org_id: int, ns_id: int) ->
             int(r["generation"]),
             bool(r["complete"]),
             r["newest"],
-            int(r.get("rows") or 0),
-            int(r.get("lists") or 0),
+            int(r["rows"]),
+            int(r["lists"]),
         )
         for r in rows
     ]
@@ -573,11 +569,16 @@ async def code_page(
         "dim": dim,
         "rows": rows,
     }
-    sql = _CODE_PAGE.replace("AFTER", "1" if after is None else _AFTER_CODE)
-    if after is not None:
-        params.update(at_list=after[0], at_doc=after[1], at_version=after[2], at_chunk=after[3])
+    at_list, at_doc, at_version, at_chunk = after or (0, bytes(16), 0, 0)
+    params.update(
+        from_start=after is None,
+        at_list=at_list,
+        at_doc=at_doc,
+        at_version=at_version,
+        at_chunk=at_chunk,
+    )
     layout = ch_stream.vector_layout(_CODE_PAGE_ROW, dim)
-    parts = [got async for got in ch_stream.fixed_rows(client, sql, params, layout)]
+    parts = [got async for got in ch_stream.fixed_rows(client, _CODE_PAGE, params, layout)]
     if not parts or not sum(len(p) for p in parts):
         return None
     got = np.concatenate(parts)
@@ -767,8 +768,15 @@ class Uncoded:
     groups: list[bytes]
     values: np.ndarray  # int8
 
-    def last(self) -> tuple[int, bytes, int]:
-        return int(self.versions[-1]), self.doc_keys[-1], int(self.chunks[-1])
+
+def _uncoded_page(got: np.ndarray) -> Uncoded:
+    return Uncoded(
+        [bytes(k) for k in got["doc_key"]],
+        got["content_version"].astype(np.uint64),
+        got["chunk"].astype(np.uint32),
+        [bytes(g) for g in got["access_group"]],
+        got["vec"].astype(np.int8),
+    )
 
 
 async def uncoded(
@@ -780,32 +788,32 @@ async def uncoded(
     *,
     dim: int,
     rows: int,
-    after: tuple[int, bytes, int] | None,
-) -> Uncoded | None:
-    """Up to `rows` of the vectors under `model` of the namespace's live versions with no
-    code row in `generation`, past the key `after` in `vectors`' order; None past the
-    last."""
+) -> AsyncGenerator[Uncoded, None]:
+    """The vectors under `model` of the namespace's live versions with no code row in
+    `generation`, `rows` at a time, off one streamed anti-join, so each is read once
+    however many pages they fill. The server sends on as the caller takes pages."""
     first, last = generation_range(generation)
-    params: dict[str, Any] = {
+    params = {
         **_key(org_id, ns_id),
         "model": model,
         "first": first,
         "last": last,
         "dim": dim,
-        "rows": rows,
     }
-    sql = _UNCODED.replace("AFTER", "1" if after is None else _AFTER_VECTOR)
-    if after is not None:
-        params.update(at_version=after[0], at_doc=after[1], at_chunk=after[2])
     layout = ch_stream.vector_layout(_UNCODED_ROW, dim)
-    parts = [got async for got in ch_stream.fixed_rows(client, sql, params, layout)]
-    if not parts or not sum(len(p) for p in parts):
-        return None
-    got = np.concatenate(parts)
-    return Uncoded(
-        [bytes(k) for k in got["doc_key"]],
-        got["content_version"].astype(np.uint64),
-        got["chunk"].astype(np.uint32),
-        [bytes(g) for g in got["access_group"]],
-        got["vec"].astype(np.int8),
-    )
+    parts: list[np.ndarray] = []
+    count = 0
+    async for got in ch_stream.fixed_rows(
+        client, _UNCODED, params, layout, settings=_UNCODED_SETTINGS
+    ):
+        parts.append(got)
+        count += len(got)
+        if count < rows:
+            continue
+        held = np.concatenate(parts)
+        while len(held) >= rows:
+            yield _uncoded_page(held[:rows])
+            held = held[rows:]
+        parts, count = [held], len(held)
+    if count:
+        yield _uncoded_page(np.concatenate(parts))

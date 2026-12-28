@@ -3,12 +3,14 @@
 Loom Lite run no content writer, so nothing here runs there.
 
 A slice is a namespace's rows on one shard, with a space of its own under each model. The
-writer of the namespace's lowest writer bucket on the shard checks, after a batch and at
-most every `content_training_check_seconds`, whether a space trains (`check`): one with no
-complete generation once its code rows pass `content_exhaustive_rows`, a trained one once
+writer of the namespace's lowest writer bucket on the shard checks the slice after a batch,
+once `content_training_check_seconds` have passed since its last check, one check at a time
+in the process (`content_writer`). A check (`check`) trains each space that is due: one with
+no complete generation once its code rows pass `content_exhaustive_rows`, a trained one once
 they reach `content_retrain_growth` times the rows its generation was trained on, and the
-serving model's once the recall check raised the slice's probes. It trains generation g+1
-under that bucket's lease (`train`):
+serving model's once the recall check raised the slice's probes. It deletes what a training
+that stopped or failed left of a space that is not due. It trains generation g+1 under that
+bucket's lease (`train`):
 
 1. It writes the slice's `training` mark with the lease's nonce, records the masking pass's
    watermark in it, and stops if the namespace's directory row, read from Postgres, is not
@@ -19,23 +21,25 @@ under that bucket's lease (`train`):
 3. The re-list: each chunk whose newest generation-g row has no g+1 row at the same or a
    later `ins_time` is read with its int8 vector, assigned its g+1 list with the writers'
    own `vector_lists.assign`, and coded into g+1 with the g row's group index and
-   `ins_time`, so a narrowing or a widening written since wins over it.
+   `ins_time`, so a narrowing or a widening written since, coded against the same
+   centres, wins over it.
 4. The re-list once more, which finds only rows that landed during the first; the centre
    recompute of g+1; its complete row; the slice's raised probes cleared; then generation
-   g's centres and, after the send bound, its code rows deleted. The mark is cleared once
-   those deletes have applied.
+   g's centres deleted and, once the send bound has passed, its code rows. The mark is
+   cleared once those deletes have applied.
 
 A mark is live while the lease that wrote it is held under the same nonce
 (`live_training`): one whose lease expired, was released, taken over or handed over is a
-stopped training, which the next one cleans up.
+stopped training, which the next check cleans up.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 
@@ -74,7 +78,8 @@ class Trainer:
     # Whether the bucket still holds its lease and is not stopping.
     held: Callable[[], bool]
 
-    def stop(self) -> None:
+    def raise_if_stopped(self) -> None:
+        """Raise `Stopped` once the bucket lost its lease or is stopping."""
         if not self.held():
             raise Stopped()
 
@@ -101,11 +106,14 @@ async def run(t: Trainer) -> None:
     except Stopped:
         log.info("content training of %s stopped with its lease", t.entry.namespace)
     except Exception as e:  # noqa: BLE001 — a failed training must not fail the writer
-        log.warning("content training of %s failed: %s", t.entry.namespace, type(e).__name__)
+        log.warning("content training of %s failed: %s: %s", t.entry.namespace, type(e).__name__, e)
 
 
 async def check(t: Trainer) -> None:
-    """Train each space of the slice that is due (`vector_lists.due`), one at a time."""
+    """Train each space of the slice that is due (`vector_lists.due`), one at a time, and
+    clean up a space that is not: what a training that stopped or failed left, every
+    generation but the newest complete one. Only the slice's trainer checks it, one check
+    at a time, so no training of the slice runs meanwhile."""
     org_id, ns_id = t.entry.org_id, t.entry.ns_id
     found = await store.generations(t.client, org_id, ns_id)
     coded = await store.slice_rows(t.client, org_id, ns_id)
@@ -113,16 +121,35 @@ async def check(t: Trainer) -> None:
     raised = probes is not None and not probes.cleared
     for model in _models(t.entry):
         done = vector_lists.newest_complete(found, model)
-        rows = coded.get((model, UNTRAINED if done is None else done.generation), 0)
+        current = UNTRAINED if done is None else done.generation
         serving = model == t.entry.models[0]
         if vector_lists.due(
-            rows,
+            coded.get((model, current), 0),
             done,
             exhaustive_rows=settings.content_exhaustive_rows,
             growth=settings.content_retrain_growth,
             probes_raised=raised and serving,
         ):
             await train(t, model, found, coded, probes=probes if serving else None)
+            continue
+        left_centres, left_codes = _left(model, current, found, coded)
+        if left_centres or left_codes:
+            async with _marked(t) as active:
+                if active:
+                    await _keep_only(t, model, current, centres=left_centres, codes=left_codes)
+
+
+def _left(
+    model: str,
+    keep: int,
+    found: Sequence[vector_lists.Generation],
+    coded: dict[tuple[str, int], int],
+) -> tuple[bool, bool]:
+    """Whether `model`'s space holds centres, and code rows, of a generation but `keep`."""
+    return (
+        any(g.model == model and g.generation != keep for g in found),
+        any(m == model and g != keep for m, g in coded),
+    )
 
 
 async def train(
@@ -132,90 +159,82 @@ async def train(
     coded: dict[tuple[str, int], int],
     *,
     probes: store.Mark | None = None,
-) -> bool:
+) -> None:
     """Train the generation after `model`'s newest complete one on `t`'s slice, from the
-    generations (`found`) and code rows (`coded`) a check read: whether it completed. The
-    mark is cleared once generation g's deletes applied, or when the training fails;
-    a training stopped with its lease leaves it, and its nonce no longer holds the lease."""
+    generations (`found`) and code rows (`coded`) a check read, under the slice's training
+    mark (`_marked`), which is cleared once generation g's deletes applied."""
+    async with _marked(t) as active:
+        if active:
+            await _build(t, model, found, coded, probes)
+
+
+async def _build(
+    t: Trainer,
+    model: str,
+    found: Sequence[vector_lists.Generation],
+    coded: dict[tuple[str, int], int],
+    probes: store.Mark | None,
+) -> None:
+    """A training's steps under its mark (the module docstring)."""
     org_id, ns_id = t.entry.org_id, t.entry.ns_id
     done = vector_lists.newest_complete(found, model)
     current = UNTRAINED if done is None else done.generation
     target = vector_lists.next_generation(done)
-    await _write_mark(t)
-    try:
-        if not await _active(t):
-            await _clear_mark(t)
-            return False
-        # A stopped training's generation, or one whose delete did not apply.
-        await _keep_only(
-            t,
-            model,
-            current,
-            centres=any(g.model == model and g.generation != current for g in found),
-            codes=any(m == model and g != current for m, g in coded),
+    # A stopped training's generation, or one whose delete did not apply.
+    left_centres, left_codes = _left(model, current, found, coded)
+    await _keep_only(t, model, current, centres=left_centres, codes=left_codes)
+    rows = coded.get((model, current), 0)
+    dim = await store.width(t.client, org_id, ns_id, model)
+    if dim is None or not rows:
+        return
+    lists = vector_lists.lists_for(
+        rows,
+        list_rows=settings.content_list_rows,
+        sample_rows=settings.content_training_sample_rows,
+    )
+    drawn = await store.sample(
+        t.client,
+        org_id,
+        ns_id,
+        model,
+        dim=dim,
+        # `lists_for` gives one list to a sample below 76 rows.
+        rows=min(settings.content_training_sample_rows, lists * ivf.SAMPLE_PER_CLUSTER),
+        of=rows,
+        seed=target,
+    )
+    if not len(drawn):
+        return
+    t.raise_if_stopped()
+    trained = await asyncio.to_thread(
+        vector_lists.train,
+        drawn,
+        lists,
+        min_rows=settings.content_list_min_rows,
+        seed=target,
+        stop=t.raise_if_stopped,
+    )
+    del drawn
+    with t.sending():
+        await t.client.insert("vector_centres", _centre_rows(t, model, target, trained))
+    # Every batch that read the generations before these centres were visible lands
+    # within the send bound; every later one codes into both generations.
+    await asyncio.sleep(rmt_carry.send_bound_s())
+    centres = await store.centres(t.client, org_id, ns_id, model, target)
+    await relist(t, model, current, centres, dim)
+    await relist(t, model, current, centres, dim)
+    await recompute(
+        t.client, org_id, ns_id, model, target, sending=t.sending, stop=t.raise_if_stopped
+    )
+    t.raise_if_stopped()
+    with t.sending():
+        await t.client.insert(
+            "vector_centres",
+            [store.complete_row(org_id, ns_id, model, target, len(trained.fine), rows)],
         )
-        rows = coded.get((model, current), 0)
-        dim = await store.width(t.client, org_id, ns_id, model)
-        if dim is None or not rows:
-            await _clear_mark(t)
-            return False
-        lists = vector_lists.lists_for(
-            rows,
-            list_rows=settings.content_list_rows,
-            sample_rows=settings.content_training_sample_rows,
-        )
-        drawn = await store.sample(
-            t.client,
-            org_id,
-            ns_id,
-            model,
-            dim=dim,
-            rows=min(settings.content_training_sample_rows, lists * ivf.SAMPLE_PER_CLUSTER),
-            of=rows,
-            seed=target,
-        )
-        if not len(drawn):
-            await _clear_mark(t)
-            return False
-        t.stop()
-        trained = await asyncio.to_thread(
-            vector_lists.train,
-            drawn,
-            lists,
-            min_rows=settings.content_list_min_rows,
-            seed=target,
-            stop=t.stop,
-        )
-        del drawn
-        with t.sending():
-            await t.client.insert("vector_centres", _centre_rows(t, model, target, trained))
-        # Every batch that read the generations before these centres were visible lands
-        # within the send bound; every later one codes into both generations.
-        await asyncio.sleep(rmt_carry.send_bound_s())
-        centres = await store.centres(t.client, org_id, ns_id, model, target)
-        await relist(t, model, current, centres, dim)
-        await relist(t, model, current, centres, dim)
-        await recompute(t.client, org_id, ns_id, model, target, sending=t.sending, stop=t.stop)
-        t.stop()
-        with t.sending():
-            await t.client.insert(
-                "vector_centres",
-                [store.complete_row(org_id, ns_id, model, target, len(trained.fine), rows)],
-            )
-        if probes is not None and not probes.cleared:
-            await _clear(t, probes)
-        await _keep_only(t, model, target, centres=done is not None, codes=True)
-        await _clear_mark(t)
-        return True
-    except Stopped:
-        raise
-    except Exception:
-        # Not a stop: the lease is still held, and a live mark would hold the masking pass.
-        try:
-            await _clear_mark(t)
-        except Exception as e:  # noqa: BLE001 — the training's own error is the one raised
-            log.warning("content training mark not cleared: %s", type(e).__name__)
-        raise
+    if probes is not None and not probes.cleared:
+        await _clear(t, probes)
+    await _keep_only(t, model, target, centres=done is not None, codes=True)
 
 
 def _centre_rows(
@@ -259,16 +278,15 @@ def _centre_rows(
     return rows
 
 
-async def relist(t: Trainer, model: str, source: int, target: Centres, dim: int) -> int:
+async def relist(t: Trainer, model: str, source: int, target: Centres, dim: int) -> None:
     """Code into `target`'s generation each chunk whose newest row of generation `source`
     has no row there at the same or a later `ins_time`, a page at a time: each row with its
     vector gets its list from `vector_lists.assign`, the writers' own, and keeps its group
-    index and `ins_time`. The rows inserted."""
+    index and `ins_time`."""
     org_id, ns_id = t.entry.org_id, t.entry.ns_id
     after = None
-    inserted = 0
     while True:
-        t.stop()
+        t.raise_if_stopped()
         page = await store.code_page(
             t.client,
             org_id,
@@ -280,7 +298,7 @@ async def relist(t: Trainer, model: str, source: int, target: Centres, dim: int)
             after=after,
         )
         if page is None:
-            return inserted
+            return
         after = page.last()
         at = np.flatnonzero(page.found)
         if not len(at):
@@ -300,7 +318,6 @@ async def relist(t: Trainer, model: str, source: int, target: Centres, dim: int)
         if rows:
             with t.sending():
                 await t.client.insert("vector_codes", rows)
-            inserted += len(rows)
 
 
 def _relisted(
@@ -341,10 +358,6 @@ def _covering(
     ]
 
 
-def _no_stop() -> None:
-    """The `stop` of a recompute no lease bounds."""
-
-
 async def recompute(
     client: ch.ContentShardClient,
     org_id: int,
@@ -352,8 +365,8 @@ async def recompute(
     model: str,
     generation: int,
     *,
-    sending: Callable[[], AbstractContextManager[object]] | None = None,
-    stop: Callable[[], None] = _no_stop,
+    sending: Callable[[], AbstractContextManager[object]] = contextlib.nullcontext,
+    stop: Callable[[], None] = ivf.going_on,
 ) -> None:
     """Set each centre of `generation` of `model`'s space to what its list keeps: each fine
     centre to the unit mean of its code rows' int8 vectors, read a page at a time, zero for
@@ -420,11 +433,8 @@ async def recompute(
         for j, (values, scale) in enumerate(vector_lists.quantized(coarse))
     ]
     stop()
-    if sending is None:
+    with sending():
         await store.replace_centres(client, org_id, ns_id, model, generation, rows)
-    else:
-        with sending():
-            await store.replace_centres(client, org_id, ns_id, model, generation, rows)
 
 
 async def recompute_slice(
@@ -462,6 +472,27 @@ async def live_training(
     if row is None or row.stale or row.nonce != mark.nonce:
         return None
     return mark
+
+
+@contextlib.asynccontextmanager
+async def _marked(t: Trainer) -> AsyncIterator[bool]:
+    """The slice's training mark around a training or a clean-up: written first
+    (`_write_mark`), then whether the namespace is `active` (`_active`). The mark is cleared
+    at the end, and when anything in between fails, since the lease is still held and a
+    live mark would hold the masking pass; a stop leaves it, as its nonce no longer holds
+    the lease."""
+    try:
+        await _write_mark(t)
+        yield await _active(t)
+    except Stopped:
+        raise
+    except Exception:
+        try:
+            await _clear_mark(t)
+        except Exception as e:  # noqa: BLE001 — the training's own error is the one raised
+            log.warning("content training mark not cleared: %s: %s", type(e).__name__, e)
+        raise
+    await _clear_mark(t)
 
 
 async def _write_mark(t: Trainer) -> None:
@@ -524,16 +555,18 @@ async def _active(t: Trainer) -> bool:
 async def _keep_only(
     t: Trainer, model: str, generation: int, *, centres: bool, codes: bool
 ) -> None:
-    """Delete every generation of `model`'s space on the slice but `generation`: the
-    centres first, then, once every batch that read them has landed, the code rows, so no
-    batch codes into a deleted generation after its rows' delete."""
+    """Delete every generation of `model`'s space on the slice but `generation`: their
+    centres if `centres`, then, if `codes`, their code rows once the send bound has passed.
+    A batch that read the generations before the centres' delete, or before the complete
+    row a training just wrote, may still code into a deleted generation, and lands within
+    the bound, so none lands after the code rows' delete."""
     org_id, ns_id = t.entry.org_id, t.entry.ns_id
-    t.stop()
+    t.raise_if_stopped()
     if centres:
         await store.delete_centres_but(t.client, org_id, ns_id, model, generation)
-        await asyncio.sleep(rmt_carry.send_bound_s())
     if codes:
-        t.stop()
+        await asyncio.sleep(rmt_carry.send_bound_s())
+        t.raise_if_stopped()
         await store.delete_codes_but(t.client, org_id, ns_id, model, generation)
 
 
@@ -545,8 +578,10 @@ async def cover(client: ch.ContentShardClient, entry: content_directory.Entry) -
     in its space's newest complete generation (generation 0's one list for a space with
     none), as the writers do: its list from `vector_lists.assign`, its version's group
     index in its writer bucket. A version whose group the bucket does not hold admits
-    nobody and gets none. A restore's re-list and a move's coverage check before its flip,
-    each run while its operation holds the namespace's writer leases. The rows inserted."""
+    nobody and gets none. The vectors come off one anti-join, read once and coded a page at
+    a time (`store.uncoded`). A restore's re-list and a move's coverage check before its
+    flip, each run while its operation holds the namespace's writer leases. The rows
+    inserted."""
     org_id, ns_id = entry.org_id, entry.ns_id
     found = await store.generations(client, org_id, ns_id)
     inserted = 0
@@ -557,26 +592,24 @@ async def cover(client: ch.ContentShardClient, entry: content_directory.Entry) -
             None if done is None else await store.centres(client, org_id, ns_id, model, generation)
         )
         dim = await store.width(client, org_id, ns_id, model)
-        after = None
-        while dim is not None:
-            page = await store.uncoded(
-                client,
-                org_id,
-                ns_id,
-                model,
-                generation,
-                dim=dim,
-                rows=settings.content_relist_page_rows,
-                after=after,
-            )
-            if page is None:
-                break
-            after = page.last()
-            indexes = await _indexes(client, entry, page)
-            rows = await asyncio.to_thread(_covering, entry, model, centres, page, indexes)
-            if rows:
-                await client.insert("vector_codes", rows)
-                inserted += len(rows)
+        if dim is None:
+            continue
+        pages = store.uncoded(
+            client,
+            org_id,
+            ns_id,
+            model,
+            generation,
+            dim=dim,
+            rows=settings.content_relist_page_rows,
+        )
+        async with contextlib.aclosing(pages):
+            async for page in pages:
+                indexes = await _indexes(client, entry, page)
+                rows = await asyncio.to_thread(_covering, entry, model, centres, page, indexes)
+                if rows:
+                    await client.insert("vector_codes", rows)
+                    inserted += len(rows)
     return inserted
 
 

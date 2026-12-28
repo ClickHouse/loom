@@ -19,6 +19,7 @@ heads do not name.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
@@ -188,7 +189,8 @@ async def code_rows(
     """The code rows of `chunks`: each one's sign code, in its nearest list of its model's
     newest complete generation on the shard as `lists` reads it now, or the one list of a
     space with no complete generation, and while a training builds the next generation in
-    its nearest list of that one too."""
+    its nearest list of that one too. The assignment runs off the event loop: a batch of a
+    few thousand chunks against a trained slice's lists takes seconds of CPU."""
     if not chunks:
         return []
     models = sorted({c.vector.model for c in chunks})
@@ -198,7 +200,7 @@ async def code_rows(
         mine = [c for c in chunks if c.vector.model == model]
         values = np.stack([c.vector.values for c in mine])
         for into in centres[model]:
-            listed = vector_lists.assign(into, values)
+            listed = await asyncio.to_thread(vector_lists.assign, into, values)
             out += [
                 code_store.code_row(org_id, ns_id, c.vector, list_=list_, group_index=c.group_index)
                 for c, list_ in zip(mine, listed, strict=True)

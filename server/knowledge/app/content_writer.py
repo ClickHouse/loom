@@ -34,9 +34,9 @@ batch and for each stored vector of a version it narrows, widens or restores, wh
 assigned against the slice's centres read just before it is sent, and a bitmap row for
 each principal and source its groups name (`content_vectors`); the close of a batch that
 did not land codes such a version again under its head's group. The writer of a
-namespace's lowest bucket on a shard trains the slice's IVF centres under its lease, as a
-task of its own that a batch starts at most every `content_training_check_seconds` and a
-release stops (`vector_training`). A change of a namespace's bucket count
+namespace's lowest bucket on a shard trains the slice's IVF centres under its lease, in a
+check a batch starts, at most one every `content_training_check_seconds` and one at a time
+in a process, which a release stops (`vector_training`). A change of a namespace's bucket count
 (`change_buckets`) stops every writer of the namespace first.
 """
 
@@ -61,7 +61,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple, NoReturn
 
-from server.core import ch, content_directory, content_placement, leases, pg, rmt_carry
+from server.core import (
+    background,
+    ch,
+    content_directory,
+    content_placement,
+    leases,
+    pg,
+    rmt_carry,
+)
 from server.core.ch_errors import is_throw_if_refusal, retry_may_pass
 from server.core.content_directory import WRITER_LEASE
 from server.core.errors import LoomServerError
@@ -192,10 +200,12 @@ class Bucket:
     vectors: list[tuple[Embedded, asyncio.Future[bool]]] = field(default_factory=list)
     # Its slice's centres, which its batches assign their code rows' lists against.
     lists: content_vectors.SliceLists = field(default_factory=content_vectors.SliceLists)
-    # Its slice's training check and the training it runs, when it is its namespace's
-    # lowest bucket on the shard, and when that check last started (monotonic).
+    # Its slice's training check, waiting for its time or running with the training it
+    # starts, when it is its namespace's lowest bucket on the shard; when the last check
+    # started (monotonic); and whether a batch landed while one ran, which another follows.
     training: asyncio.Task[None] | None = None
     training_checked: float = float("-inf")
+    training_again: bool = False
     flusher: asyncio.Task[None] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -238,6 +248,9 @@ class _Writers:
     renewer: asyncio.Task[None] | None = None
     # The idle releases running.
     releasing: set[asyncio.Task[None]] = field(default_factory=set)
+    # Held by the training check that runs: one at a time in a process, since a training
+    # holds its sample and k-means' temporaries, about 1.5 GiB at the default sample.
+    training: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 _writers = _Writers()
@@ -453,9 +466,8 @@ async def release(b: Bucket, *, to: tuple[str, uuid.UUID, str] | None = None) ->
     None) or handed to `to`. One that raises first stops renewing the row all the same, so
     it expires and its next take waits the TTL plus the send bound (`take_wait_s`)."""
     b.stopping = True
-    if not _idle(b):
+    if b.training is not None and not b.training.done():
         # Stopped before the closing record: its unanswered inserts end with the batches'.
-        assert b.training is not None
         b.training.cancel()
         await asyncio.gather(b.training, return_exceptions=True)
     async with b.lock:
@@ -1055,29 +1067,46 @@ async def _plan(
 
 
 def _check_training(b: Bucket, shard: ch.ContentShardClient) -> None:
-    """Start a training check of `b`'s slice (`vector_training.run`) when `b` is its
-    namespace's lowest bucket on the shard, no check runs, and the last one started
-    `content_training_check_seconds` ago or more."""
+    """Start a training check of `b`'s slice (`_training_check`) when `b` is its namespace's
+    lowest bucket on the shard; a check that waits for its time reads this batch's rows,
+    and one that runs is followed by another."""
     shard_id = b.entry.shard_of_bucket(b.bucket)
-    now = time.monotonic()
-    if (
-        not _idle(b)
-        or now - b.training_checked < float(settings.content_training_check_seconds)
-        or b.bucket != vector_training.lowest_bucket(b.entry, shard_id)
-    ):
+    if b.bucket != vector_training.lowest_bucket(b.entry, shard_id):
         return
-    b.training_checked = now
-    trainer = vector_training.Trainer(
-        b.entry,
-        shard_id,
-        shard,
-        b.lease.nonce,
-        lambda: _sending(b),
-        lambda: b.lease.held and not b.stopping,
+    if not _idle(b):
+        b.training_again = True
+        return
+    # A task of the process's own: a training belongs to no request.
+    b.training = background.detached_task(
+        _training_check(b, shard, shard_id), name=f"content-writer-training:{b.name}"
     )
-    b.training = asyncio.create_task(
-        vector_training.run(trainer), name=f"content-writer-training:{b.name}"
-    )
+
+
+async def _training_check(b: Bucket, shard: ch.ContentShardClient, shard_id: int) -> None:
+    """`b`'s training check (`vector_training.run`), once `content_training_check_seconds`
+    have passed since the last one started and no other check of the process runs, and
+    once more after a check during which a batch landed. A batch inside that window leaves
+    its check for the window's end, so the rows that landed then are looked at though no
+    batch follows."""
+    while True:
+        interval = float(settings.content_training_check_seconds)
+        wait = b.training_checked + interval - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        async with _writers.training:
+            b.training_again = False
+            b.training_checked = time.monotonic()
+            trainer = vector_training.Trainer(
+                b.entry,
+                shard_id,
+                shard,
+                b.lease.nonce,
+                lambda: _sending(b),
+                lambda: b.lease.held and not b.stopping,
+            )
+            await vector_training.run(trainer)
+        if not b.training_again:
+            return
 
 
 def _vector_row(b: Bucket, v: Embedded) -> dict[str, Any]:

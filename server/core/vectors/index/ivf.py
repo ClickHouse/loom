@@ -142,7 +142,7 @@ def unit_rows(vectors: np.ndarray) -> np.ndarray:
     return out / np.where(norms > 0, norms, 1.0)
 
 
-def _going_on() -> None:
+def going_on() -> None:
     """The `stop` of a training no caller can stop."""
 
 
@@ -217,7 +217,7 @@ def train(
     deadline: float,
     batch: int = BATCH,
     iters: int = ITERATIONS,
-    stop: Callable[[], None] = _going_on,
+    stop: Callable[[], None] = going_on,
 ) -> Trained:
     """Unit centroids of `sample` (float16 or float32 rows), by k-means++ seeds picked
     within half the time left before `deadline` (`time.monotonic()`), then mini-batch

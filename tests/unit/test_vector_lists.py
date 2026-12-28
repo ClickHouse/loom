@@ -1,7 +1,7 @@
 """A content slice's IVF lists (server/knowledge/domain/vector_lists.py): list ids carry
 their generation, only the newest complete generation is read, each vector joins its
 nearest centre's list and never a zero centre's unless every centre is zero, whatever its
-batch, a batch codes again exactly the versions it restores, narrows or widens, and the
+batch and at a near tie too, scored a block at a time, a batch codes again exactly the versions it restores, narrows or widens, and the
 close of one that did not land codes again those it moved while they stay live. A training
 builds the generation after the newest complete one, never generation 0, once its slice is
 due; it merges every list below the minimum and puts about the square root of the lists
@@ -9,7 +9,9 @@ above them; a recompute sets each list to its rows' unit mean, an empty one to z
 
 from __future__ import annotations
 
+import tracemalloc
 from datetime import datetime
+from fractions import Fraction
 from typing import Any
 
 import numpy as np
@@ -124,6 +126,58 @@ def test_assignment_never_depends_on_the_batch() -> None:
     exact = values.astype(np.int64) @ centres.values.astype(np.int64).T
     best = (exact.astype(np.float64) * centres.scales.astype(np.float64)).argmax(axis=1)
     assert whole == [int(centres.lists[i]) for i in best]
+
+
+def _near_tie(rng: np.random.Generator) -> tuple[np.ndarray, vl.Centres, int]:
+    """A vector x and two centres whose scores for it are equal but for their float32
+    scales' rounding: a, and b, which is a with one value moved a unit toward x's, scaled
+    by a's scale times (a·x)/(b·x). With the list the exact rational scores rank first."""
+    x = rng.integers(-127, 128, 96).astype(np.int8)
+    a = rng.integers(-127, 128, 96)
+    while int(a @ x.astype(np.int64)) <= 0:
+        a = rng.integers(-127, 128, 96)
+    j = int(np.flatnonzero((x != 0) & (np.abs(a) < 127))[0])
+    b = a.copy()
+    b[j] += int(np.sign(x[j]))
+    ax, bx = int(a @ x.astype(np.int64)), int(b @ x.astype(np.int64))
+    scale_a = np.float32(rng.uniform(0.001, 0.01))
+    scale_b = np.float32(scale_a * ax / bx)
+    lists = [vl.list_id(1, 0), vl.list_id(1, 1)]
+    centres = vl.centres_of(
+        1, [(lists[0], list(a), float(scale_a)), (lists[1], list(b), float(scale_b))]
+    )
+    first = Fraction(bx) * Fraction(float(scale_b)) > Fraction(ax) * Fraction(float(scale_a))
+    return x, centres, lists[int(first)]
+
+
+def test_a_near_tie_takes_the_exact_answer_alone_and_inside_a_batch() -> None:
+    # Float32 products of the centres' values and scales rank such a pair by rounding,
+    # which differs between one row and a batch of them.
+    rng = np.random.default_rng(7)
+    for _ in range(200):
+        x, centres, exact = _near_tie(rng)
+        batch = rng.integers(-127, 128, (64, 96)).astype(np.int8)
+        at = int(rng.integers(64))
+        batch[at] = x
+        assert vl.assign(centres, x[None]) == [exact]
+        assert vl.assign(centres, batch)[at] == exact
+
+
+def test_assignment_holds_a_block_of_scores_whatever_the_lists() -> None:
+    # 2,048 rows against 4,096 lists: their whole float64 score matrix would take 64 MiB.
+    rng = np.random.default_rng(12)
+    centres = vl.centres_of(
+        2,
+        [(vl.list_id(2, i), list(rng.integers(-127, 128, 8)), 0.01) for i in range(4096)],
+    )
+    values = rng.integers(-127, 128, (2048, 8)).astype(np.int8)
+    tracemalloc.start()
+    try:
+        vl.assign(centres, values)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 3 * vl._BLOCK * vl._BLOCK * 8
 
 
 def test_a_training_builds_the_newest_incomplete_generation_after_the_newest_complete() -> None:

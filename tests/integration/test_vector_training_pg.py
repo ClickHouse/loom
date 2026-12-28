@@ -4,14 +4,16 @@ content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*)
 trains under its lease, re-lists every code row into the new generation with its group
 index and `ins_time`, sets each centre to the unit mean of its list, writes the complete
 row, deletes the old generation and clears its mark, and retrains once the rows double; a
-stopped training's generation and mark are cleaned up by the next one; a namespace that
-moves trains nothing; a narrowing written after the new centres wins over the re-list, and
-the second pass codes a row that landed during the first; a recompute waits for a live
-mark and sets each centre to what its list keeps; and the coverage check codes exactly the
-vectors that have no code row."""
+batch inside the check interval leaves its check for the interval's end; a stopped
+training's generation and mark are cleaned up by the next check, whether or not its space
+is due; a namespace that moves trains nothing; a narrowing written after the new centres
+wins over the re-list, and the second pass codes a row that landed during the first; a
+recompute skips a slice with a live mark and sets each centre to what its list keeps; and
+the coverage check codes exactly the vectors that have no code row, off one anti-join."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -19,7 +21,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.core import content_directory, rmt_carry
+from server.core import ch_stream, content_directory, rmt_carry
 from server.core.content_directory import ShardRange
 from server.core.vectors.prefix import parse_prefix_label
 from server.knowledge.app import content_writer as cw
@@ -43,6 +45,10 @@ from tests.integration.test_content_writers_pg import (
 
 pytestmark = pytest.mark.asyncio
 
+# The check a batch starts: no batch starts one in these tests unless one says so, so a
+# test that stores a generation by hand keeps it until it calls the check (`_train`).
+_CHECK = cw._check_training
+
 
 @pytest.fixture
 async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
@@ -53,8 +59,7 @@ async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
 @pytest.fixture(autouse=True)
 def _small_slices(monkeypatch: pytest.MonkeyPatch) -> None:
     """Lists of 8 rows, merged below 2, and the send bound a training waits out kept
-    short. No slice is due until a test says so (`_due`): the check a bucket's first batch
-    starts trains nothing."""
+    short. No slice is due until a test says so (`_due`), and no batch starts a check."""
     monkeypatch.setattr(settings, "content_writer_batch_seconds", 0.05)
     monkeypatch.setattr(settings, "content_exhaustive_rows", 10**9)
     monkeypatch.setattr(settings, "content_retrain_growth", 1e9)
@@ -62,6 +67,7 @@ def _small_slices(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "content_list_min_rows", 2)
     monkeypatch.setattr(settings, "content_training_check_seconds", 3600.0)
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 0.05)
+    monkeypatch.setattr(cw, "_check_training", lambda _b, _shard: None)
 
 
 def _due(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -119,10 +125,8 @@ async def _docs(entry: content_directory.Entry, first: int, count: int) -> dict[
 async def _train(entry: content_directory.Entry) -> None:
     """One training check of the slice by its lowest bucket's writer, as a batch starts it."""
     b = _bucket(entry)
-    if b.training is not None:
-        await b.training
     b.training_checked = float("-inf")
-    cw._check_training(b, await _shard(entry))
+    _CHECK(b, await _shard(entry))
     assert b.training is not None
     await b.training
 
@@ -210,7 +214,24 @@ async def test_a_slice_trains_under_its_lowest_buckets_lease_and_retrains_once_i
     await _check_generation(entry, 2, docs)
 
 
-async def test_a_stopped_trainings_generation_and_mark_are_cleaned_up_by_the_next(
+async def test_a_batch_inside_the_check_interval_leaves_its_check_for_the_intervals_end(
+    shards: Shards,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cw, "_check_training", _CHECK)
+    monkeypatch.setattr(settings, "content_training_check_seconds", 1.0)
+    _due(monkeypatch)
+    entry = await _namespace(shards, "vt-window")
+    # The documents' batch starts a check, which finds no code row; their vectors' batch
+    # lands inside the interval, and no batch follows it.
+    docs = await _docs(entry, 0, 16)
+    b = _bucket(entry)
+    assert b.training is not None
+    await asyncio.wait_for(b.training, 30)
+    await _check_generation(entry, 1, docs)
+
+
+async def test_a_stopped_trainings_generation_and_mark_are_cleaned_up_by_the_next_check(
     shards: Shards,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -241,6 +262,15 @@ async def test_a_stopped_trainings_generation_and_mark_are_cleaned_up_by_the_nex
     assert 99 not in {r["rows"] for r in await _centre_rows(entry)}
     mark = await _mark(entry)
     assert mark is not None and mark.cleared and mark.nonce == _bucket(entry).lease.nonce
+    # One that failed after it left generation 2's centres and a row: the next check
+    # deletes them, though no space is due.
+    stale = store.centre_row(
+        org_id, ns_id, model, 2, vector_lists.FINE, 2 << 24, [1] * width, 0.5, 99
+    )
+    await shard_writes.insert(shard, "vector_centres", [stale])
+    await shard_writes.insert(shard, "vector_codes", [left | {"list": 2 << 24 | 7}])
+    await _train(entry)
+    await _check_generation(entry, 1, docs)
 
 
 async def test_a_namespace_that_moves_trains_nothing_and_clears_its_mark(
@@ -304,8 +334,9 @@ async def test_the_relist_keeps_a_later_narrowing_and_its_second_pass_codes_late
     before = {k: c for k, c in later.items() if k[1] == 0}
     centres = await store.centres(shard, org_id, ns_id, model, 1)
     t = _trainer(entry, shard, shards.pooled[0])
-    assert await vt.relist(t, model, 0, centres, width) == 2
+    await vt.relist(t, model, 0, centres, width)
     after = {(c["doc_key"], c["list"] >> 24): c for c in await _codes(entry)}
+    assert len([k for k in after if k[1] == 1]) == len(docs)
     # The narrowing's row stays as it was; the others carry their untrained rows' group
     # index and `ins_time`, in their nearest list.
     assert after[(key0, 1)] == later[(key0, 1)]
@@ -324,8 +355,27 @@ async def test_the_relist_keeps_a_later_narrowing_and_its_second_pass_codes_late
         "AND doc_key = {key:FixedString(16)} AND list >= {first:UInt32}",
         {"org_id": org_id, "ns_id": ns_id, "key": late, "first": 1 << 24},
     )
-    assert await vt.relist(t, model, 0, centres, width) == 1
-    assert await vt.relist(t, model, 0, centres, width) == 0
+    await vt.relist(t, model, 0, centres, width)
+    assert sorted(c["list"] >> 24 for c in await _codes(entry) if c["doc_key"] == late) == [0, 1]
+    # A pass with nothing left to re-list inserts nothing.
+    counting = _Inserts(shard)
+    await vt.relist(_trainer(entry, counting, shards.pooled[0]), model, 0, centres, width)
+    assert counting.tables == []
+
+
+class _Inserts:
+    """A shard client that records the tables it inserts into."""
+
+    def __init__(self, client: Any) -> None:
+        self.client = client
+        self.tables: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.client, name)
+
+    async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+        self.tables.append(table)
+        await self.client.insert(table, rows)
 
 
 async def _complete_generation(entry: content_directory.Entry) -> None:
@@ -375,7 +425,7 @@ async def _complete_generation(entry: content_directory.Entry) -> None:
     await shard_writes.insert(shard, "vector_centres", rows)
 
 
-async def test_a_recompute_waits_for_a_live_mark_then_sets_each_centre_to_its_list(
+async def test_a_recompute_skips_a_slice_with_a_live_mark_then_sets_each_centre_to_its_list(
     shards: Shards,
 ) -> None:
     entry = await _namespace(shards, "vt-recompute")
@@ -424,8 +474,18 @@ async def test_a_recompute_waits_for_a_live_mark_then_sets_each_centre_to_its_li
 
 
 async def test_the_coverage_check_codes_exactly_the_vectors_with_no_code_row(
-    shards: Shards,
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # A page a row: the vectors still come off one anti-join.
+    monkeypatch.setattr(settings, "content_relist_page_rows", 1)
+    statements: list[str] = []
+    fixed_rows = ch_stream.fixed_rows
+
+    def spy(client: Any, sql: str, *args: Any, **kwargs: Any) -> Any:
+        statements.append(sql.split("*/")[0])
+        return fixed_rows(client, sql, *args, **kwargs)
+
+    monkeypatch.setattr(ch_stream, "fixed_rows", spy)
     entry = await _namespace(shards, "vt-cover")
     await _complete_generation(entry)
     await _docs(entry, 0, 4)
@@ -439,7 +499,9 @@ async def test_the_coverage_check_codes_exactly_the_vectors_with_no_code_row(
         "AND doc_key IN {keys:Array(FixedString(16))}",
         {"org_id": entry.org_id, "ns_id": entry.ns_id, "keys": gone},
     )
+    statements.clear()
     assert await vt.cover(shard, entry) == 2
+    assert statements == ["/* content:uncoded_vectors "]
     after = await _codes(entry)
 
     def sent(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
