@@ -167893,6 +167893,10 @@ pub struct DerivedTable {
     pub family: DerivedTableFamily,
     #[serde(default = "default_derived_table_explode")]
     pub explode: Option<String>,
+    #[serde(default = "default_derived_table_explode_links")]
+    pub explode_links: Option<String>,
+    #[serde(default = "default_derived_table_targets")]
+    pub targets: std::collections::HashMap<String, String>,
     #[serde(default = "default_derived_table_columns")]
     pub columns: std::collections::HashMap<String, String>,
 }
@@ -167985,6 +167989,18 @@ pub struct TrackerSourceAddInputDerivedTable {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub explode_links: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub targets: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub columns: Option<std::collections::HashMap<String, String>>,
@@ -167994,6 +168010,8 @@ impl TrackerSourceAddInputDerivedTable {
         Self {
             family,
             explode: None,
+            explode_links: None,
+            targets: None,
             columns: None,
         }
     }
@@ -168003,6 +168021,18 @@ impl TrackerSourceAddInputDerivedTable {
     }
     pub fn explode_null(mut self) -> Self {
         self.explode = Some(None);
+        self
+    }
+    pub fn explode_links(mut self, explode_links: impl Into<String>) -> Self {
+        self.explode_links = Some(Some(explode_links.into()));
+        self
+    }
+    pub fn explode_links_null(mut self) -> Self {
+        self.explode_links = Some(None);
+        self
+    }
+    pub fn targets(mut self, targets: std::collections::HashMap<String, String>) -> Self {
+        self.targets = Some(targets);
         self
     }
     pub fn columns(mut self, columns: std::collections::HashMap<String, String>) -> Self {
@@ -169040,6 +169070,18 @@ pub struct TrackerSourceSetMappingInputDerivedTable {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub explode_links: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub targets: Option<std::collections::HashMap<String, String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub columns: Option<std::collections::HashMap<String, String>>,
@@ -169049,6 +169091,8 @@ impl TrackerSourceSetMappingInputDerivedTable {
         Self {
             family,
             explode: None,
+            explode_links: None,
+            targets: None,
             columns: None,
         }
     }
@@ -169058,6 +169102,18 @@ impl TrackerSourceSetMappingInputDerivedTable {
     }
     pub fn explode_null(mut self) -> Self {
         self.explode = Some(None);
+        self
+    }
+    pub fn explode_links(mut self, explode_links: impl Into<String>) -> Self {
+        self.explode_links = Some(Some(explode_links.into()));
+        self
+    }
+    pub fn explode_links_null(mut self) -> Self {
+        self.explode_links = Some(None);
+        self
+    }
+    pub fn targets(mut self, targets: std::collections::HashMap<String, String>) -> Self {
+        self.targets = Some(targets);
         self
     }
     pub fn columns(mut self, columns: std::collections::HashMap<String, String>) -> Self {
@@ -197489,6 +197545,12 @@ fn default_store_spec_relations() -> Option<std::collections::HashMap<String, St
 }
 fn default_derived_table_explode() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_derived_table_explode_links() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_derived_table_targets() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
 }
 fn default_derived_table_columns() -> std::collections::HashMap<String, String> {
     serde_json::from_str("{}").expect("schema default")

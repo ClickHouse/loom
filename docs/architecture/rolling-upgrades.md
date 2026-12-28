@@ -25111,6 +25111,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N wrote; no step is needed. `tests/unit/test_pin_keeps_source.py` checks N's side;
       the mixed-version gate does not check this rule.
 
+1009. **A tracker binding on Loom's store reads link tables**
+      (`500_tracker_link_tables_gate.sql`, no statement;
+      `store_loom.LINK_TABLES_MIGRATION`; wire change: `explode_links` and `targets` on a
+      table of a `store_spec`, and the `target` and `link:<attribute>` column sources, on
+      `tracker.source.add` and `tracker.source.set_mapping`). N-1's spec takes no unknown
+      key, so it reads a stored spec that holds a link table as one that does not parse,
+      and serves nothing of the binding: its tracker reads answer `tracker_unavailable`.
+      So N stores such a spec, by an add, a switch to Loom's store or a spec change, only
+      once `machines.require_fleet` says every live process runs migration 500 (503
+      `OVERLOADED`, reason `rollout_incomplete`, `retry_after_s` 30 until then), and no
+      N-1 process is live when the first one exists. N leaves both fields out of the
+      stored text of a table that does not set them, so a spec with no link table is
+      stored as N-1 stores it, with the same digest, and N-1 reads it. N-1 refuses a
+      request that sends either field or either source with 422 `VALIDATION_FAILED`.
+      Rollback: a binding whose spec holds a link table serves nothing on N-1, so set a
+      spec without one with `tracker.source.set_mapping` on N before rolling back
+      ([upgrades](../operations/upgrades.md#tracker-bindings-on-looms-store)).
+      `tests/unit/test_tracker_source_add.py` checks N's gate and
+      `tests/unit/test_tracker_store_loom.py` the stored text; the mixed-version gate does
+      not check this rule.
+
 1009. **A derived shadow takes its own scan method as the scope `derived`** (no migration,
       no setting, no wire field added or removed). N reads a shadow's method from the
       `method/<class>/derived` row under its target, which only a set of N writes, for

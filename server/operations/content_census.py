@@ -2333,6 +2333,8 @@ NOT_CONTENT: dict[str, str] = {
     "server.tracker.domain.scope:Audience.values": "config",
     "server.tracker.domain.store_loom:DerivedTable.columns": "config",
     "server.tracker.domain.store_loom:DerivedTable.explode": "config",
+    "server.tracker.domain.store_loom:DerivedTable.explode_links": "config",
+    "server.tracker.domain.store_loom:DerivedTable.targets": "config",
     "server.tracker.domain.store_loom:FamilySpec.address": "config",
     "server.tracker.domain.store_loom:StoreSpec.columns": "config",
     "server.tracker.domain.store_loom:StoreSpec.relations": "config",

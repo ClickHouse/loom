@@ -52833,10 +52833,12 @@ class FamilySpec(TypedDict, total=False):
 
 
 class DerivedTable(TypedDict, total=False):
-    "A contract table built from one family's items, one row per item or per facet value."
+    "A contract table built from one family's items, a row per item, facet value or link."
 
     family: Required[Literal["issue", "change"]]
     explode: NotRequired[Optional[str]]
+    explode_links: NotRequired[Optional[str]]
+    targets: NotRequired[dict[str, str]]
     columns: NotRequired[dict[str, str]]
 
 

@@ -3010,18 +3010,20 @@ def _loom_gates(
     monkeypatch: pytest.MonkeyPatch,
     *,
     fleet: bool = True,
+    runs: int | None = None,
     admin: bool | None = True,
     rules: tuple[str, ...] = (),
 ) -> None:
-    """Every replica reads the binding (or not), the caller administers each read
-    namespace (False: does not; None: the grant could not be read), and each read
-    namespace registers `rules` as derived rules."""
+    """Every replica reads the binding (or not), and runs migrations up to `runs` (None:
+    every one), the caller administers each read namespace (False: does not; None: the
+    grant could not be read), and each read namespace registers `rules` as derived
+    rules."""
     from server.auth import authz, machines
     from server.identity.app import namespace_ontology
     from server.identity.domain import relations
 
     async def require_fleet(ch: Any, migration: int) -> None:
-        if not fleet:
+        if not fleet or (runs is not None and migration > runs):
             raise machines.rollout_refusal()
 
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool | None:
@@ -3034,6 +3036,23 @@ def _loom_gates(
     monkeypatch.setattr(machines, "require_fleet", require_fleet)
     monkeypatch.setattr(authz, "row_reach", row_reach)
     monkeypatch.setattr(namespace_ontology, "load_relations_of", load_relations_of)
+
+
+def _link_spec(**over: Any) -> dict[str, Any]:
+    """A spec whose `release_items` reads the `member_of` links of issues to a release
+    board, their status and fix version, with `over` on the table."""
+    table = {
+        "family": "issue",
+        "explode_links": "member_of",
+        "targets": {"github://acme/projects/7": "26.3"},
+        "columns": {
+            "release_version": "target",
+            "issue_number": "item:number",
+            "status": "link:status",
+            "fix_version": "link:field.F_fix",
+        },
+    }
+    return {"read_namespaces": [READ_NS], "tables": {"release_items": {**table, **over}}}
 
 
 @pytest.mark.asyncio
@@ -3142,6 +3161,27 @@ _RESERVED = ("acl-0123456789abcdef01234567", "crs-0123456789abcdef01234567", "te
             "BAD_STORE_SPEC",
             "'closes' is not registered",
         ),
+        # a link table's relation and the attributes it reads, as the registry holds them
+        ({"store_spec": _link_spec(explode_links="closes")}, "BAD_STORE_SPEC", "'closes' is not"),
+        (
+            {"store_spec": _link_spec(explode_links="supersedes")},
+            "BAD_STORE_SPEC",
+            "'supersedes' is a decision relation",
+        ),
+        (
+            {
+                "store_spec": _link_spec(
+                    columns={"release_version": "target", "status": "link:owner"}
+                )
+            },
+            "BAD_STORE_SPEC",
+            "relation 'member_of' declares no attribute 'owner'",
+        ),
+        (
+            {"store_spec": _link_spec(explode_links="fixes")},
+            "BAD_STORE_SPEC",
+            "relation 'fixes' declares no attribute 'field.F_fix'",
+        ),
         # registered in every namespace by the seed, but written by decision lineage alone
         (
             {
@@ -3180,14 +3220,63 @@ async def test_a_reserved_read_namespace_is_refused_by_its_form_before_the_grant
 
 
 @pytest.mark.asyncio
-async def test_add_on_loom_refuses_a_relation_a_read_namespace_derives(_cfg, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"read_namespaces": [READ_NS], "relations": {"fixes": "closes"}},
+        _link_spec(explode_links="closes", columns={"release_version": "target"}),
+    ],
+    ids=["edge", "link-table"],
+)
+async def test_add_on_loom_refuses_a_relation_a_read_namespace_derives(
+    _cfg, monkeypatch, spec: dict[str, Any]
+) -> None:
     """A derived rule's links are computed at read: no read of the binding finds one."""
     _loom_gates(monkeypatch, rules=("closes",))
-    spec = {"read_namespaces": [READ_NS], "relations": {"fixes": "closes"}}
     with pytest.raises(ValidationError, match="'closes' is a derived rule") as refused:
         await handle_tracker_source_add(_loom_input(store_spec=spec))
     assert refused.value.to_detail()["code"] == "BAD_STORE_SPEC"
     assert "loom.qa_sources" not in _cfg.inserted
+
+
+@pytest.mark.asyncio
+async def test_add_on_loom_binds_a_link_table_of_attributes_the_registry_declares(
+    _cfg, monkeypatch
+) -> None:
+    """The seed's `member_of` declares `status` and the `field.*` family, which a board
+    listing writes, so a link table of them binds and is stored as sent."""
+    from server.tracker.domain import store_loom
+
+    _loom_gates(monkeypatch)
+    out = await handle_tracker_source_add(_loom_input(store_spec=_link_spec()))
+    assert out.store_spec is not None
+    table = out.store_spec.tables["release_items"]
+    assert (table.explode_links, table.targets) == (
+        "member_of",
+        {"github://acme/projects/7": "26.3"},
+    )
+    (row,) = _cfg.inserted["loom.qa_sources"]
+    assert store_loom.parse_spec(row["store_spec"]) == out.store_spec
+
+
+@pytest.mark.asyncio
+async def test_a_spec_with_a_link_table_waits_for_every_replica_to_read_one(
+    _cfg, monkeypatch
+) -> None:
+    """An earlier build reads a spec with a link table as one that does not parse, so such a
+    spec is stored, by an add or a switch, only once every replica runs the link tables'
+    migration; a spec without one waits for the store's own migration alone."""
+    from server.tracker.domain import store_loom
+
+    _loom_gates(monkeypatch, runs=store_loom.LINK_TABLES_MIGRATION - 1)
+    with pytest.raises(OverloadedError, match="not every Loom server runs this version"):
+        await handle_tracker_source_add(_loom_input(store_spec=_link_spec()))
+    assert "loom.qa_sources" not in _cfg.inserted
+    await handle_tracker_source_add(_loom_input())
+    with pytest.raises(OverloadedError, match="not every Loom server runs this version"):
+        await handle_tracker_source_set_mapping(_switch(store_spec=_link_spec()))
+    (row,) = _cfg.inserted["loom.qa_sources"]
+    assert store_loom.parse_spec(row["store_spec"]) == store_loom.default_spec([READ_NS])
 
 
 @pytest.mark.asyncio

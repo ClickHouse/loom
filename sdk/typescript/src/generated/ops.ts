@@ -31837,7 +31837,11 @@ export interface DerivedTable {
   family: "issue" | "change";
   /** A facet field: one row per value of it. */
   explode?: string | null;
-  /** Contract column -> facet:<field>, item:<column> or explode, each optionally followed by |upper or |lower. */
+  /** A link relation: one row per strong link of it from an item to one of targets. */
+  explode_links?: string | null;
+  /** With explode_links, link target -> the value the target source reads for it, e.g. a board's address github://<owner>/projects/<n> -> its release version. */
+  targets?: Record<string, string>;
+  /** Contract column -> facet:<field>, item:<column>, explode, target or link:<attribute>, each optionally followed by |upper or |lower. */
   columns?: Record<string, string>;
 }
 
