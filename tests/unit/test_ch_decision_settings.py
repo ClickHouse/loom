@@ -95,6 +95,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import AuthInsufficientError
 from server.core.label_scope import LABEL_READER_MIGRATION, LabelScope
 from server.core.label_scope import ItemRef as LabelItem
+from server.core.naming import shadow_of
 from server.core.store import governance_outbox
 from server.core.vectors.index import access_sets as mirror_ranges
 from server.core.vectors.index import domain as vi
@@ -716,9 +717,9 @@ async def _users_spellings(client: _SettingsRecorder) -> None:
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded, of one it kept with
-    an earlier version scrubbed, a proposal deleted and the person's keys cleared, and of
-    the code rows of a person matched by an upstream id: the logins a step read before are
-    read again."""
+    an earlier version scrubbed, a proposal deleted and the person's keys cleared, of the
+    turns stored beside an erased shadow row, and of the code rows of a person matched by
+    an upstream id: the logins a step read before are read again."""
     kept = ("docs", "notes", "-", "-", "decision-2")
     change = {"scrub": {"00000000-0000-0000-0000-0000000000a1": [3]}, "proposals": ["p1"]}
 
@@ -728,6 +729,9 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
         if kind == speaker_items.DECISION_KEPT:
             value = speaker_items.dumps({**change, "clear": True})
             yield [(kind, "docs", speaker_items.key_text(kept), value)]
+        if kind == speaker_derived.ITEM:
+            # An erased shadow row, whose capture's turns are counted again.
+            yield [(kind, _SHADOW_ROW[0], *_shadow_erase(through=2))]
 
     async def values(kind: str, namespace: str, keys: Any) -> dict[str, str]:
         return {}
@@ -748,11 +752,15 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
     )
     run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
     run.person_keys = lambda: speaker_saga.SpeakerRun.person_keys(run)  # type: ignore[arg-type]
-    await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, _SHADOW_TURNS, []))
+        await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
     assert any("lowerUTF8(author) AS login" in sql for sql, _ in client.sent)
-    # The kept decision's reads are among those checked.
+    # The kept decision's reads and the shadow row's turns' counts are among those checked.
     for table in ("loom.decision_proposals", "loom.memory_record_fields", "loom.memory FINAL"):
         assert any(f"count() AS n FROM {table}" in sql for sql, _ in client.sent), table
+    for table in ("loom.memory_chunks", "loom.memory_evidence"):
+        assert any(f"count() AS n FROM {table} " in sql for sql, _ in client.sent), table
 
 
 Rows = list[dict[str, Any]]
@@ -1175,6 +1183,63 @@ async def _speaker_derived_step(client: _SettingsRecorder) -> None:
         assert await speaker_derived.step(_speaker_run()) == 1
     assert sum("max(version) AS top" in r for r in read) == 2, read
     assert any("HAVING max(redacted_at IS NOT NULL) = 0" in r for r in read), read
+
+
+# A shadow row a capture drawn from per-item reads stored, and the turn it stored beside it
+# under the row's user, which its links name and one chunk copies (`apart_turns`).
+_SHADOW_ROW = (shadow_of(sw.NS), "bot", "p1", "s1", "notes/ship")
+_SHADOW_TURN = "00000000-0000-0000-0000-0000000000e1"
+_SHADOW_TURNS: dict[str, Rows] = {
+    "FROM loom.memory_belief_sources": [
+        {"namespace": _SHADOW_ROW[0], "user_id": "p1", "eid": _SHADOW_TURN}
+    ],
+    "FROM loom.memory_chunk_sources": [
+        {
+            "session_id": "s1",
+            "chunk_index": 0,
+            "sha": "a" * 64,
+            "eid": _SHADOW_TURN,
+            "user_id": "p1",
+        }
+    ],
+}
+
+
+def _shadow_erase(**value: Any) -> tuple[str, str]:
+    """The saga's item key and value of an erase of `_SHADOW_ROW` judged at its head 1."""
+    key = derived_rows.memory_key_text("memory", _SHADOW_ROW)
+    return key, dumps({"kind": "memory", "action": "erase", "head": 1, **value})
+
+
+async def _speaker_derived_shadow_step(client: _SettingsRecorder) -> None:
+    """`speaker.derived` over one recorded erase of a shadow row whose head is ended at the
+    judged version: its versions, then the turns its capture stored beside it, the links
+    that name them and the chunks that copy them, each table's count and its delete. The
+    step deletes by what the counts answer."""
+    key, value = _shadow_erase()
+
+    def items(p: dict[str, Any]) -> Rows:
+        if p["kind"] != speaker_derived.ITEM or "keys" in p:
+            return []
+        return [{"namespace": _SHADOW_ROW[0], "key": key, "value": value}]
+
+    one = client.query_one
+
+    async def counted(sql: str, *args: Any, **kw: Any) -> dict[str, Any]:
+        row = await one(sql, *args, **kw)
+        # Each table holds a row of the turns, so each is deleted.
+        held = ("count() AS n FROM loom.memory_chunks ", "count() AS n FROM loom.memory_evidence ")
+        return {"n": 1} if any(table in sql for table in held) else row
+
+    answers = {"FROM loom.speaker_erasure_items": items, **_SHADOW_TURNS}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", _answering(client, answers, []))
+        patch.setattr(client, "query_one", counted)
+        # The head read is the step funnel's above: here it is already ended at version 1.
+        patch.setattr(derived_erasure, "tombstone", AsyncMock(return_value=1))
+        assert await speaker_derived.step(_speaker_run()) == 1
+    for table in ("loom.memory_chunks", "loom.memory_evidence"):
+        assert any(sql.startswith(f"DELETE FROM {table} ") for sql, _ in client.sent), table
 
 
 async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
@@ -2829,6 +2894,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "speaker derived step": _speaker_derived_step,
+    "speaker derived shadow step": _speaker_derived_shadow_step,
     "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
     "speaker per-item gate": _speaker_per_item_gate,

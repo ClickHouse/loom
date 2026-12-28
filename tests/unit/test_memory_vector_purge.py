@@ -69,7 +69,7 @@ def _scrubs() -> list[redaction.Scrub]:
     params = {"org": "o", "ns": "n"}
     return [
         redaction.Scrub("loom.memory_embeddings", redaction._EMBEDDINGS_PURGE, where, params),
-        redaction.Scrub("loom.memory_chunks", redaction._CHUNKS_PURGE, where, params),
+        redaction.Scrub("loom.memory_chunks", redaction.CHUNKS_PURGE, where, params),
     ]
 
 

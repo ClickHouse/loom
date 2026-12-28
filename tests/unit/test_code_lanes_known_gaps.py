@@ -1,8 +1,9 @@
 """Two Python import forms around an optional dependency, each isolated:
 an import in an except clause is an include, and a call through
 `from m import f as g` binds the member `f` of `m`, whose text the ingest hands
-the resolver. python/imports/app/forms.py binds `fast_helper` to another definition in
-each branch, so its call there has no edge."""
+the resolver. python/imports/app/forms.py has a star import, which leaves every renamed
+import of a file unbound, and binds `fast_helper` to another definition in each branch,
+so its call there has no edge."""
 
 from __future__ import annotations
 

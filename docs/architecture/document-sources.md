@@ -834,7 +834,8 @@ revalidator (`server/knowledge/app/revalidation.py`), as `github` does for its
 [open pull requests](#a-github-source), and each turn of one of its sources
 ends with a revalidation pass: the turn's last phase that reads the source's items upstream,
 inside the turn's sync gate and on the turn's [upstream budget](upstream-budgets.md).
-After it run the [links catch-up](links.md#writing-links), which fetches nothing, and the
+After it run the [links catch-up](links.md#writing-links), which fetches nothing, and,
+for a kind that reports a tenant, the
 [tenant question and overlap count](#covered-items-and-duplicate-registrations). The pass
 runs only after a turn that ended `ok`, while neither the turn's document bound nor the
 pass's time bound is reached, and only for a source whose items ask for a re-read

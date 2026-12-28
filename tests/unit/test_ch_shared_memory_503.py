@@ -207,8 +207,8 @@ async def test_a_stream_open_that_finds_clickhouse_short_of_memory_is_a_503(
     c = _client()
     c._client = driver = _StreamDriver()
     c._ensure_state()
-    free = c._stream_slots._value
+    held = c._stream_slots.in_use
     with pytest.raises(OverloadedError):
         async with c.raw_stream("SELECT 1"):
             pass
-    assert driver.opens == 1 and c._stream_slots._value == free  # its slot is released
+    assert driver.opens == 1 and c._stream_slots.in_use == held  # its slot is released

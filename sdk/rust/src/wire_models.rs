@@ -3825,6 +3825,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("derived_from_run", "label_checked"),
             ("labels", "label_checked"),
             ("if_record_version", ""),
+            ("ttl_seconds", ""),
             ("audience", "audience"),
         ],
     ),
@@ -121985,6 +121986,12 @@ pub struct MemoryRecordWriteInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub ttl_seconds: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub if_record_version: Option<Option<String>>,
     #[serde(
         default,
@@ -122020,6 +122027,7 @@ impl MemoryRecordWriteInput {
             fields,
             valid_at: None,
             valid_to: None,
+            ttl_seconds: None,
             if_record_version: None,
             source_class: None,
             include_per_item: None,
@@ -122095,6 +122103,14 @@ impl MemoryRecordWriteInput {
     }
     pub fn valid_to_null(mut self) -> Self {
         self.valid_to = Some(None);
+        self
+    }
+    pub fn ttl_seconds(mut self, ttl_seconds: impl Into<Integer>) -> Self {
+        self.ttl_seconds = Some(Some(ttl_seconds.into()));
+        self
+    }
+    pub fn ttl_seconds_null(mut self) -> Self {
+        self.ttl_seconds = Some(None);
         self
     }
     pub fn if_record_version(mut self, if_record_version: impl Into<String>) -> Self {

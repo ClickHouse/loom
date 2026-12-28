@@ -143,6 +143,12 @@ _VALID = {
     "field_classes_custom": "probe_class",
     # A time zone name.
     "deployment_time_zone": "Europe/Berlin",
+    # Decision mining accepts a comma-separated list of known origins.
+    "knowledge_mine_decisions_default_origins": "meeting,chat",
+    # The three thresholds must satisfy clear < report <= check.
+    "vector_method_clear_share": 0.25,
+    "vector_method_report_share": 0.75,
+    "vector_method_check_share": 1.25,
     # Revisions this build speaks, comma-separated, each once.
     "mcp_protocol_versions": ",".join(BUILT_PROTOCOL_VERSIONS[:2]),
 }

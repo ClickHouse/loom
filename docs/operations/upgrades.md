@@ -4537,15 +4537,16 @@ and run lines with their per-item entries (migration 466), the release that stor
 question's line and readers (migration 468), the release whose link target checks carry
 removals (migration 475), the release that leaves a person's kept version beside the
 shared version of its key (migration 477), the release that reads a source's disclosure
-option (migration 483) and the release that stores a conversation turn drawn from
-per-item reads in its thread's derived shadow (migration 499). A build below migration
-427 serves a row whose label carries items to every reader its other entries admit; a
-build below the derived release serves a thread title, a link, a facet or a derivation
-record that carries removals to every reader of its namespace; a build below the block
-release reads a block under its namespace alone; a build below the writing release
-stores a bot's write without the label its reads call for; a build below the reading
-release serves labelled rows to every reader of the namespace. The lines below say what
-a build below each later release does. A target at or above migration 499 gets the
+option (migration 483), the release that stores a conversation turn drawn from per-item
+reads in its thread's derived shadow (migration 499) and the release that erases the turns
+a capture stores with its facts in a derived shadow (migration 507). A build below
+migration 427 serves a row whose label carries items to every reader its other entries
+admit; a build below the derived release serves a thread title, a link, a facet or a
+derivation record that carries removals to every reader of its namespace; a build below
+the block release reads a block under its namespace alone; a build below the writing
+release stores a bot's write without the label its reads call for; a build below the
+reading release serves labelled rows to every reader of the namespace. The lines below say
+what a build below each later release does. A target at or above migration 507 gets the
 target line alone. Before any rollback, run the check on the build you roll back from,
 with the target build's schema version: the number of its last migration, the
 highest-numbered file in that release's `schemas/migrations/`, which its processes write
@@ -4670,6 +4671,14 @@ Follow its lines:
   the readers its items admit, into a compaction summary every reader of the thread
   reads, and leaves it behind when its session is deleted. Delete those sessions first, or
   roll forward instead.
+- `rollback_capture_turns`, below the release that erases the turns a capture drawn from
+  per-item reads stores with its facts in a derived shadow (migration 507), fails while
+  `loom.memory_evidence` holds a row in a derived shadow, or `loom.memory_chunks` a
+  capture's raw-turn chunk there: the older build's session erasure reads a session's
+  evidence rows in its target alone and deletes none of its chunks, and its person erasure
+  leaves the turns stored beside a fact it erases, so either leaves those turns behind and
+  passes its census. Its read waits up to `LOOM_DOCTOR_ROLLBACK_SCAN_TIMEOUT_S` too. Erase
+  those sessions first, which deletes both, or roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and
