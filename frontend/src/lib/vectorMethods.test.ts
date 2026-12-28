@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { VectorScopeStatus, VectorScopeThreshold, VectorSearchStatus } from "../api";
+import type { VectorClass, VectorScopeStatus, VectorScopeThreshold, VectorSearchStatus } from "../api";
 import fixture from "./vectorBindingText.fixture.json";
 import progress from "./vectorStatusProgress.fixture.json";
 import { loadHref } from "./state";
@@ -10,6 +10,7 @@ import {
   METHOD_SHORT,
   NO_RECOMMENDATION,
   PHASE_TEXT,
+  READ_ONLY,
   bindingText,
   budgetText,
   classLabel,
@@ -21,6 +22,7 @@ import {
   methodAlert,
   methodLabel,
   methodWord,
+  noBuildComing,
   noRecommendationText,
   percent,
   progressText,
@@ -115,14 +117,18 @@ describe("vector method words", () => {
     expect(scopeLabel({ scope: "", label: "repo@main" })).toBe("repo@main");
   });
 
-  // Fails when a row whose method follows other rows or is fixed offers a change.
-  it("set every scope from its row but the memory chunks, memory's shadow and mirrored sources", () => {
+  // Fails when a row whose method follows other rows or is fixed offers a change, or the
+  // dashboard's read-only scopes drift from the server's: test_vector_binding_text.py
+  // asserts the same list against the server's.
+  it("set every scope from its row but the server's read-only ones", () => {
+    expect([...READ_ONLY].sort()).toEqual(fixture.read_only);
+    for (const key of fixture.read_only) {
+      const [cls, scope] = key.split("/");
+      expect(settable(cls as VectorClass, scope), key).toBe(false);
+    }
     expect(settable("memory", "private") && settable("memory", "shared")).toBe(true);
     expect(["", "derived"].every((s) => settable("documents", s))).toBe(true);
     expect(["agent:a", "derived"].every((s) => settable("conversations", s))).toBe(true);
-    expect(settable("memory", "chunks")).toBe(false);
-    expect(settable("memory", "derived")).toBe(false);
-    expect(settable("documents", "mirror")).toBe(false);
   });
 
   it("word a duration in one unit, as the command line does", () => {
@@ -182,16 +188,17 @@ describe("a scope's phase, progress and serving line", () => {
     expect(moving).toEqual(["queued", "building", "verifying", "backfilling", "clustering", "warming"]);
   });
 
-  // Fails when a scope on a default no build reads is taken to wait for a build, or read
-  // again for ever, when a default whose build is coming is taken for one no build reads
-  // (left unpolled, its phase hidden), or when the command line takes either apart:
-  // test_cli_vector_search_progress.py reads the same scopes.
-  it("take a scope on its class default for one that waits for no build by the server's reason", () => {
-    for (const { follows, scope } of progress.follows_unbuilt) {
+  // Fails when a scope on a default no build reads, or a graph set while every index is
+  // switched off, is taken to wait for a build, or read again for ever, when a default
+  // whose build is coming is taken for one no build reads (left unpolled, its phase
+  // hidden), when an override is taken to follow its default, or when the command line
+  // takes any apart: test_cli_vector_search_progress.py reads the same scopes.
+  it("take a scope for one that waits for no build by the server's reason", () => {
+    for (const { follows, no_build, scope } of progress.follows_unbuilt) {
       const s = scope as unknown as VectorScopeStatus;
       expect(followsUnbuilt(s), JSON.stringify(scope)).toBe(follows);
-      if (follows) expect(transient(s)).toBe(false);
-      else if (s.phase === "queued") expect(transient(s)).toBe(true);
+      expect(noBuildComing(s), JSON.stringify(scope)).toBe(no_build);
+      if (s.phase === "queued") expect(transient(s), JSON.stringify(scope)).toBe(!no_build);
     }
   });
 

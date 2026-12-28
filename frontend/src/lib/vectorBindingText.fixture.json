@@ -28,5 +28,6 @@
     "codes_first": "compressed scan",
     "hnsw": "HNSW",
     "ivf": "IVF"
-  }
+  },
+  "read_only": ["documents/mirror", "memory/chunks", "memory/derived"]
 }

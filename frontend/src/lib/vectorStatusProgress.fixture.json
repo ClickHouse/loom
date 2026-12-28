@@ -132,6 +132,7 @@
   "follows_unbuilt": [
     {
       "follows": true,
+      "no_build": true,
       "scope": {
         "scope": "",
         "label": "",
@@ -146,6 +147,7 @@
     },
     {
       "follows": true,
+      "no_build": true,
       "scope": {
         "scope": "shared",
         "label": "",
@@ -160,6 +162,7 @@
     },
     {
       "follows": true,
+      "no_build": true,
       "scope": {
         "scope": "",
         "label": "",
@@ -174,6 +177,22 @@
     },
     {
       "follows": false,
+      "no_build": true,
+      "scope": {
+        "scope": "",
+        "label": "",
+        "configured": "hnsw",
+        "serving": "codes_first",
+        "phase": "queued",
+        "source": "override",
+        "reason": "disabled",
+        "progress": null,
+        "clusters": null
+      }
+    },
+    {
+      "follows": false,
+      "no_build": false,
       "scope": {
         "scope": "",
         "label": "",
@@ -188,6 +207,7 @@
     },
     {
       "follows": false,
+      "no_build": false,
       "scope": {
         "scope": "",
         "label": "",
@@ -202,6 +222,7 @@
     },
     {
       "follows": false,
+      "no_build": false,
       "scope": {
         "scope": "private",
         "label": "",
@@ -216,6 +237,7 @@
     },
     {
       "follows": false,
+      "no_build": false,
       "scope": {
         "scope": "",
         "label": "",
@@ -230,6 +252,7 @@
     },
     {
       "follows": false,
+      "no_build": false,
       "scope": {
         "scope": "",
         "label": "",

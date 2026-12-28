@@ -521,6 +521,28 @@ describe("NamespaceVectorSearchControl", () => {
     expect(within(dialog()).queryByRole("radio", { name: /^Class default/ })).toBeNull();
   });
 
+  // Fails when a derived shadow's default is named by the class default, a graph no shadow
+  // takes, in its row or its dialog, or its return to the default is sent otherwise.
+  it("names a derived shadow's default as its scan, whatever the class default", async () => {
+    const graphless = { hnsw: "No graph.", ivf: "No clusters." };
+    const status = answer({
+      documents: [
+        scope({ scope: "derived", configured: "exact", serving: "exact", source: "override", refused: graphless }),
+      ],
+      conversations: [scope({ scope: "derived", refused: graphless })],
+    });
+    for (const c of status.classes) c.default = "hnsw";
+    await show(status);
+    expect(within(row("Conversations", "Derived shadow")).getByText("Default (the shadow's scan)")).toBeInTheDocument();
+    expect(within(table("Conversations")).queryByText("Class default")).toBeNull();
+    await change("Change method: Documents, Derived shadow");
+    expect(within(dialog()).getByRole("radio", { name: "Default (the shadow's scan)" })).toBeInTheDocument();
+    expect(within(dialog()).queryByRole("radio", { name: /^Class default/ })).toBeNull();
+    expect(within(dialog()).getAllByText(/Graph index \(HNSW\)/)).toHaveLength(1);
+    await pick("Default (the shadow's scan)");
+    expect(sets()).toEqual([{ org: "dev", namespace: "docs", method: "default", scope: "derived", dry_run: true }]);
+  });
+
   // Fails when Confirm stays usable while the dry run is out, or a late answer for an
   // earlier pick shows under a later one.
   it("keeps Confirm busy while a dry run is out, and shows only the latest pick's answer", async () => {
@@ -756,6 +778,30 @@ describe("NamespaceVectorSearchControl", () => {
       expect(await axeViolations(dialog())).toEqual([]);
     },
   );
+
+  // Fails when a graph set for a scope while every index is switched off says it waits for
+  // a build slot, or is read again for ever, though no build begins until the budget is
+  // raised; or when its dialog takes the graph it holds for a change.
+  it("reads a graph override at budget 0 once, with no phase", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const off =
+      "Graph and cluster indexes are switched off on this deployment (vector_index_memory_budget_bytes is 0); compressed scan serves.";
+    await show(
+      answer({
+        documents: [
+          scope({ configured: "hnsw", phase: "queued", source: "override", reason: "disabled", detail: off }),
+        ],
+      }),
+    );
+    expect(within(row("Documents", "Whole namespace")).getByText(off)).toBeInTheDocument();
+    expect(within(row("Documents", "Whole namespace")).queryByText("Waiting for a build slot")).toBeNull();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+    expect(sent("knowledge.vector_search_status")).toHaveLength(1);
+    await change(WHOLE);
+    expect(within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" })).toBeChecked();
+    expect(within(dialog()).queryByText(/Waiting for a build slot/)).toBeNull();
+    expect(sets()).toEqual([]);
+  });
 
   // Fails when a scope on a default whose build is coming is taken for one no build reads:
   // its phase hidden, its status read once, and a set of the method it holds weighed and

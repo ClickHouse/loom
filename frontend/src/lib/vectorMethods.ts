@@ -233,9 +233,16 @@ const UNBUILT_DEFAULT: ReadonlySet<string> = new Set(["default_not_built", "disa
 export const followsUnbuilt = (s: Pick<VectorScopeStatus, "source" | "reason">): boolean =>
   s.source === "default" && UNBUILT_DEFAULT.has(s.reason ?? "");
 
+/** Whether no build moves the scope on: it follows a default no build reads, or every
+ *  index is switched off (the reason `disabled`), which leaves a graph or clusters set for
+ *  the scope `queued` too. Its phase is left unsaid, as the command line's
+ *  `no_build_coming` leaves it, tested against the same scopes. */
+export const noBuildComing = (s: Pick<VectorScopeStatus, "source" | "reason">): boolean =>
+  followsUnbuilt(s) || s.reason === "disabled";
+
 /** Whether the scope's phase moves on by itself. */
 export const transient = (s: Pick<VectorScopeStatus, "source" | "reason" | "phase">): boolean =>
-  TRANSIENT.has(s.phase) && !followsUnbuilt(s);
+  TRANSIENT.has(s.phase) && !noBuildComing(s);
 
 /** The phase with the server's whole percent where it sends one, never rounded or
  *  defaulted here: "Clustering 42%", "Ready". */
@@ -287,10 +294,19 @@ export function scopeLabel(s: { scope: string; label?: string }): string {
   return s.scope;
 }
 
-/** The scopes no set writes, as `class/scope`, the server's read-only list: the memory
- *  chunks follow the memory scopes, memory's derived shadow is ranked by the memory scan,
- *  and mirrored sources keep the method their access rule fixes. */
-const READ_ONLY: ReadonlySet<string> = new Set(["memory/chunks", "memory/derived", "documents/mirror"]);
+/** What a derived shadow's scope with no method of its own takes, as its row and the
+ *  change dialog name it: the scan that ranks the shadow's rows, whatever the class
+ *  default, which can be a graph no shadow takes (the server's `scope_default`). */
+export const SHADOW_DEFAULT = "Default (the shadow's scan)";
+
+/** The default a scope with no method of its own follows, as its row names it. */
+export const defaultNote = (scope: string): string => (scope === "derived" ? SHADOW_DEFAULT : "Class default");
+
+/** The scopes no set writes, as `class/scope`, the server's read-only list
+ *  (vectorBindingText.fixture.json holds it for both sides' tests): the memory chunks
+ *  follow the memory scopes, memory's derived shadow is ranked by the memory scan, and
+ *  mirrored sources keep the method their access rule fixes. */
+export const READ_ONLY: ReadonlySet<string> = new Set(["documents/mirror", "memory/chunks", "memory/derived"]);
 
 /** Whether a scope's method is set from its row. */
 export const settable = (vectorClass: VectorClass, scope: string): boolean => !READ_ONLY.has(`${vectorClass}/${scope}`);

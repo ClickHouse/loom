@@ -71,12 +71,13 @@ a move off its graph keeps that graph serving, the org's active parts in that in
 (`chunk_vectors` for an index with no graph slot row) over its share of the part budget
 (`parts_share`). The index table's own parts are printed to a platform admin alone.
 
-A scope on a class default that no build reads, as its reason says (`default_not_built`,
-or `disabled` while every index is switched off), prints no phase, as the dashboard shows
-none: its status says `queued`, yet nothing begins until the method is set for it, and its
-sentence, on the next line, says why it is scanned. A default whose build is coming, such
-as a graph the build's discovery queued or one that waits for its back-fill or for room in
-the memory budget, prints its phase.
+A scope no build moves on prints no phase, as the dashboard shows none: its status says
+`queued`, yet nothing begins until the method is set for it or the budget is raised, and
+its sentence, on the next line, says why it is scanned. That is a scope on a class default
+that no build reads, as its reason says (`default_not_built`), and any scope while every
+index is switched off (`disabled`), a graph or clusters set for it among them. A default
+whose build is coming, such as a graph the build's discovery queued or one that waits for
+its back-fill or for room in the memory budget, prints its phase.
 
 The documents whole-namespace scope answers:
 
@@ -293,40 +294,43 @@ namespaces are ranked by the new default.
 The **Vector search** tab of a namespace's **Settings**, and of a shared collection's
 **Settings…** in the Library, shows a table for each vector class the namespace holds, a
 row for each scope: the method set, with **Class default** under it while the scope
-follows the class default and, under `hnsw`, what its searches fall back to; the method
-searches read now, with the clusters of a clustered read; and the state. The state is the
-phase with its progress, as in **Waiting for a build slot**, **Clustering 42%** or
-**Loading on replicas**, then the server's sentence, each warning, the clusters line the
-command prints, and for a ready graph its checked recall, its sizes and one line per
-replica. A scope on a class default that no build reads (reason `default_not_built`, or
-`disabled` while every index is switched off) shows no phase, as the command prints none,
-and is not read again for it: its sentence says why it is scanned. A default whose build is
-coming shows its phase, as **Waiting for a build slot**. Under each
-class's name the coded copy reads as the command prints it,
-`Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)`. Above the tables are the
-org's share of the vector index budget and each class's default, read-only; a platform
-admin gets a link to the default on **Deployment settings**. The status is read again
-every ten seconds while a copy fills or a scope waits for a build slot, builds, verifies,
-backfills, clusters or loads, and a screen reader hears each scope whose phase changed.
+follows the class default (on a derived shadow **Default (the shadow's scan)**, since a
+shadow takes the scan that ranks its rows whatever the class default) and, under `hnsw`,
+what its searches fall back to; the method searches read now, with the clusters of a
+clustered read; and the state. The state is the phase with its progress, as in **Waiting
+for a build slot**, **Clustering 42%** or **Loading on replicas**, then the server's
+sentence, each warning, the clusters line the command prints, and for a ready graph its
+checked recall, its sizes and one line per replica. A scope no build moves on shows no
+phase, as the command prints none, and is not read again for it: its sentence says why it
+is scanned. That is a scope on a class default that no build reads (reason
+`default_not_built`), and any scope while every index is switched off (reason `disabled`),
+which leaves a graph or clusters set for it queued. A default whose build is coming shows
+its phase, as **Waiting for a build slot**. Under each class's name the coded copy reads
+as the command prints it, `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)`.
+Above the tables are the org's share of the vector index budget and each class's default,
+read-only; a platform admin gets a link to the default on **Deployment settings**. The
+status is read again every ten seconds while a copy fills or a scope waits for a build
+slot, builds, verifies, backfills, clusters or loads, and a screen reader hears each scope
+whose phase changed.
 
 An admin of the namespace, or of the collection, gets **Change** on each row a set reaches
 (not on the `chunks` memory scope, the memory derived shadow or mirrored sources). The
-dialog lists the four methods with what each does, and **Class default** while the scope
-has a method of its own. It
-opens on the first method the [threshold report](#threshold-reports) recommends that the
-server does not refuse now, else on the one the scope holds. Picking another method sends
-the dry run `loom knowledge vector-search set` sends without `--apply` and shows its
-figures and warnings; a newer pick drops the answer of the one before. Beside `hnsw` on a
-documents scope it offers **When the graph cannot serve**
-([below](#warm-up-and-fallback)): a pick of it is weighed with the method, or alone, with
-its cost line, while the method stays. **Confirm** sends the change once the dry run has
-answered, and **Cancel** sends nothing. A method the class does not serve, as
-**Clusters (IVF)** for code, or one the server refuses now is unavailable with its
-sentence and sends no dry run; a failed build offers **Retry build**, and Confirm stays
-disabled when the server did not take the class or the scope sent. A scope that follows a
-default no build reads takes the default's own method like any other, and opens on it with
-no dry run while the server refuses it. Anyone else reads the same tables with no
-**Change**.
+dialog lists the four methods with what each does and, while the scope has a method of its
+own, the default that clears it: **Class default** with the class default's method, or on
+a derived shadow **Default (the shadow's scan)**, which names no method. It opens on the
+first method the [threshold report](#threshold-reports) recommends that the server does
+not refuse now, else on the one the scope holds. Picking another method sends the dry run
+`loom knowledge vector-search set` sends without `--apply` and shows its figures and
+warnings; a newer pick drops the answer of the one before. Beside `hnsw` on a documents
+scope it offers **When the graph cannot serve** ([below](#warm-up-and-fallback)): a pick
+of it is weighed with the method, or alone, with its cost line, while the method stays.
+**Confirm** sends the change once the dry run has answered, and **Cancel** sends nothing.
+A method the class does not serve, as **Clusters (IVF)** for code, or one the server
+refuses now is unavailable with its sentence and sends no dry run; a failed build offers
+**Retry build**, and Confirm stays disabled when the server did not take the class or the
+scope sent. A scope that follows a default no build reads takes the default's own method
+like any other, and opens on it with no dry run while the server refuses it. Anyone else
+reads the same tables with no **Change**.
 
 Health links here: each row of the current org on the **Index methods** tab opens the
 Vector search tab of the namespace that sets it, and for an admin of the namespace, the

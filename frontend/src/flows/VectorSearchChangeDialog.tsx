@@ -23,11 +23,13 @@ import {
   FALLBACKS,
   FALLBACK_LABEL,
   METHODS,
+  SHADOW_DEFAULT,
   classLabel,
   durationText,
   fallbackCostLine,
   followsUnbuilt,
   methodLabel,
+  noBuildComing,
   percent,
   progressText,
   scopeLabel,
@@ -35,7 +37,7 @@ import {
   size,
 } from "../lib/vectorMethods";
 
-/** What the dialog offers: a method, or the class default, which clears the override. */
+/** What the dialog offers: a method, or the scope's default, which clears the override. */
 type Choice = VectorSearchMethod | "default";
 
 // What each method does, in view before a pick.
@@ -117,6 +119,24 @@ function DryRunFigures({
   );
 }
 
+/** The choice that clears a scope's method. A derived shadow's default is the scan that
+ *  ranks its rows, whatever the class default, which can be a graph no shadow takes; no
+ *  status field names that scan while the scope holds a method of its own, so the choice
+ *  names none. */
+function defaultChoice(cls: VectorClassStatus, scope: string) {
+  return scope === "derived"
+    ? {
+        value: "default" as const,
+        label: SHADOW_DEFAULT,
+        hint: "Clears this scope's method, so it takes the scan that ranks the shadow's rows.",
+      }
+    : {
+        value: "default" as const,
+        label: `Class default (${methodLabel(cls.default)})`,
+        hint: "Clears this scope's method, so it follows the class default.",
+      };
+}
+
 /** A failed call in the server's words, with its request id. */
 function Failure({ error }: { error: unknown }) {
   const rid = errorRequestId(error);
@@ -141,7 +161,8 @@ type Dry = { key: string; answer?: VectorSearchSetAnswer; error?: unknown };
 /**
  * The change of one scope's method. It opens on the first method the threshold watch
  * recommends that the server does not refuse now, else the one the scope holds, and offers
- * the class default (which clears the scope's override) while the scope has one. A documents
+ * the scope's default (which clears its override) while the scope has one: the class
+ * default, or for a derived shadow the scan that ranks its rows. A documents
  * scope picked for the graph index also chooses what its searches read while the graph
  * cannot serve (`fallback`). It sends a dry run only once the pick differs from what the
  * scope holds and is not refused, or at once for a failed build, which Retry build starts
@@ -249,22 +270,14 @@ export function VectorSearchChangeDialog({
       <div className="space-y-3">
         <p className="m-0 text-sm text-text-muted">
           {`Now: ${methodLabel(scope.configured)}; ${servingText(scope)}`}
-          {followsUnbuilt(scope) ? "." : `; ${progressText(scope)}.`}
+          {noBuildComing(scope) ? "." : `; ${progressText(scope)}.`}
         </p>
         <ChoiceGroup<Choice>
           label="Method"
           value={pick}
           onChange={setPick}
           options={[
-            ...(scope.source !== "default"
-              ? [
-                  {
-                    value: "default" as const,
-                    label: `Class default (${methodLabel(cls.default)})`,
-                    hint: "Clears this scope's method, so it follows the class default.",
-                  },
-                ]
-              : []),
+            ...(scope.source !== "default" ? [defaultChoice(cls, scope.scope)] : []),
             ...METHODS.map((m) => ({
               value: m,
               label: methodLabel(m),

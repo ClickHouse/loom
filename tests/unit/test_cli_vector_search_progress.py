@@ -5,8 +5,9 @@ and vectorMethods.test.ts asserts the dashboard's lines from the same answers.
 A defect these fail on: a phase the command line words otherwise than the dashboard, a
 phase either side has no word for, a copy line that differs from the dashboard's, a
 percentage or a cluster count one side prints and the other does not, a phase one side
-shows for a scope that waits for no build or hides for one whose build is coming, a half
-one side rounds up and the other to even, a budget figure one side leaves out.
+shows for a scope that waits for no build (on a default no build reads, or with every
+index switched off) or hides for one whose build is coming, a half one side rounds up and
+the other to even, a budget figure one side leaves out.
 """
 
 from __future__ import annotations
@@ -46,15 +47,19 @@ def test_each_answer_prints_the_dashboards_copy_line_phase_percentage_and_cluste
     assert printed[2][2] == "  whole namespace: configured ivf; serving ivf, 812 clusters; ready"
 
 
-def test_a_scope_on_a_default_no_build_reads_prints_no_phase_as_the_dashboard_shows_none() -> None:
+def test_a_scope_no_build_moves_on_prints_no_phase_as_the_dashboard_shows_none() -> None:
     cases = _fixture()["follows_unbuilt"]
     for case in cases:
         scope = case["scope"]
         assert cli.follows_unbuilt(scope) is case["follows"], scope
+        assert cli.no_build_coming(scope) is case["no_build"], scope
         line = cli.scope_line(scope)
-        assert line.endswith("; serving codes_first") is case["follows"], line
-    unbuilt, coming = cases[0]["scope"], cases[3]["scope"]
+        assert line.endswith("; serving codes_first") is case["no_build"], line
+    unbuilt, switched_off, coming = (cases[i]["scope"] for i in (0, 3, 4))
     assert cli.scope_line(unbuilt) == "whole namespace: configured ivf; serving codes_first"
+    # A graph set while every index is switched off stays queued, yet no slot frees for it.
+    assert (switched_off["source"], switched_off["reason"]) == ("override", "disabled")
+    assert cli.scope_line(switched_off) == "whole namespace: configured hnsw; serving codes_first"
     # The graph default the discovery queued waits for a slot, as the dashboard says.
     assert coming["reason"] == "queued"
     assert cli.scope_line(coming) == (

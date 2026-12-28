@@ -213,17 +213,25 @@ def follows_unbuilt(scope: dict[str, Any]) -> bool:
     return scope.get("source") == "default" and scope.get("reason") in _UNBUILT_DEFAULT
 
 
+def no_build_coming(scope: dict[str, Any]) -> bool:
+    """Whether no build moves the scope on: it follows a default no build reads
+    (`follows_unbuilt`), or every index is switched off (the reason `disabled`), which
+    leaves a graph or clusters set for the scope `queued` too. The dashboard's
+    `noBuildComing` is tested against the same scopes."""
+    return follows_unbuilt(scope) or scope.get("reason") == REASON_DISABLED
+
+
 def scope_line(scope: dict[str, Any]) -> str:
     """`<scope>: configured <m>; serving <m>[, <n> clusters][; <phase>[ <p>%]][; fallback
     <f>]`, the fallback on a documents scope whose method is `hnsw`, set or the class
-    default, the one method it applies to. A scope that follows a default no build reads
-    (`follows_unbuilt`) names no phase: its sentence under the line says why it is
-    scanned, as the dashboard's state does."""
+    default, the one method it applies to. A scope no build moves on (`no_build_coming`)
+    names no phase: its sentence under the line says why it is scanned, as the
+    dashboard's state does."""
     serving = scope["serving"]
     if scope.get("clusters"):
         serving += f", {scope['clusters']:,} clusters"
     line = f"{scope_name(scope)}: configured {scope['configured']}; serving {serving}"
-    if not follows_unbuilt(scope):
+    if not no_build_coming(scope):
         word = PHASE_TEXT.get(scope["phase"], scope["phase"])
         line += f"; {word[:1].lower()}{word[1:]}"
         if scope.get("progress") is not None:

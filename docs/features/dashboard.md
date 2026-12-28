@@ -836,16 +836,16 @@ decision categories and the labels; and **Vector search**, which holds the vecto
 methods of every class and scope the namespace holds (a repository's namespace has the
 same tabs, with nothing to set under Governance). Anyone else reads one pane with no tab
 bar, from the row menu's **Settings** or the address: General with every field locked and
-the reason, then the vector search methods and their states. A
-field the server does not return, as from a server a release behind, is read-only with
-"This server does not serve this setting yet." A shared collection's menu offers
-**Settings…** before **Budget…**, to its admins and to platform admins (anyone else sees
-it unavailable with the role it needs), on the same four tabs: General and Governance hold
-the same archive, person grouping, opt-out, label and decision category fields as a
-namespace's, saved through `collection.settings_set`, Governance also holds the
-collection's two per-item limits, Answers holds the same default answer set, and Vector
-search the methods of the collection's own address. A server without
-`collection.settings_set` is said: "This server does not serve collection settings yet."
+the reason, then the vector search methods and their states. A field the server does not
+return, as from a server a release behind, is read-only with "This server does not serve
+this setting yet." A shared collection's menu offers **Settings…** before **Budget…**, to
+its admins and to platform admins (anyone else sees it unavailable with the role it
+needs), on the same four tabs: General and Governance hold the same archive, person
+grouping, opt-out, label and decision category fields as a namespace's, saved through
+`collection.settings_set`, Governance also holds the collection's two per-item limits,
+Answers holds the same default answer set, and Vector search the methods of the
+collection's own address. A server without `collection.settings_set` is said: "This server
+does not serve collection settings yet."
 
 On both, Answers' **Default answer set** is the namespaces an answer there reads when its
 question names none, each reader seeing only the ones they can read. It lists, as tick
@@ -1024,29 +1024,30 @@ rules to sees no block.
 The **Vector search** tab shows a table for each
 [vector class](document-vector-search.md#vector-classes-and-their-default-method) the
 namespace holds, a row for each scope: the method set (**Exact scan**, **Compressed
-scan**, **Graph index (HNSW)** or **Clusters (IVF)**, with **Class default** under it while
-the scope follows the class default and, under a graph, what its searches
+scan**, **Graph index (HNSW)** or **Clusters (IVF)**, with **Class default** under it
+while the scope follows the class default, or **Default (the shadow's scan)** on a derived
+shadow, and, under a graph, what its searches
 [fall back to](document-vector-search.md#warm-up-and-fallback)), the method searches read
-now and the state: the phase with its progress, the server's sentence, each warning, the clusters line
-`loom knowledge vector-search status` prints, and for a ready graph its checked recall,
-its sizes, the embedding model, when it was built and last verified, its parts, the share
-of its rows that are dead and one row for each ClickHouse replica
+now and the state: the phase with its progress, the server's sentence, each warning, the
+clusters line `loom knowledge vector-search status` prints, and for a ready graph its
+checked recall, its sizes, the embedding model, when it was built and last verified, its
+parts, the share of its rows that are dead and one row for each ClickHouse replica
 ([warm-up](document-vector-search.md#warm-up-and-fallback)). Under each class's name a
 line gives its coded copy's progress, and above the tables are the org's share of the
-vector index budget and every class's default, read-only; a platform admin gets a link
-to the default on **Deployment settings**. The status is read again every ten seconds
-while a copy fills or a scope's build moves on, and a screen reader hears each scope whose
-phase changed. An admin gets **Change** on each row a set reaches, which opens on the
-first method the threshold report recommends that the server does not refuse now, else on
-the one the scope holds: picking another method sends a dry run and shows what the change
+vector index budget and every class's default, read-only; a platform admin gets a link to
+the default on **Deployment settings**. The status is read again every ten seconds while a
+copy fills or a scope's build moves on, and a screen reader hears each scope whose phase
+changed. An admin gets **Change** on each row a set reaches, which opens on the first
+method the threshold report recommends that the server does not refuse now, else on the
+one the scope holds: picking another method sends a dry run and shows what the change
 would cost, one figure a line, with each warning and its setting, and beside a documents
 graph a choice of what its searches fall back to, with that choice's cost; **Confirm**
-applies it, **Cancel** changes nothing, a method the class does not serve or the server refuses now is
-unavailable with its sentence, and a failed build offers **Retry build**
+applies it, **Cancel** changes nothing, a method the class does not serve or the server
+refuses now is unavailable with its sentence, and a failed build offers **Retry build**
 ([in the dashboard](document-vector-search.md#in-the-dashboard)). The address
 `?settings=open&settings_tab=vector_search` on Namespaces in your org opens this tab, and
-`settings_tab=vector_search` beside a Library address's `collection=` opens a collection's;
-Health's links use them.
+`settings_tab=vector_search` beside a Library address's `collection=` opens a
+collection's; Health's links use them.
 
 For every kind of namespace, the dialog's **SQL read access** line says who reads the
 namespace through the [SQL views](../reference/sql-surface.md#who-can-see-a-grant):
@@ -3699,11 +3700,13 @@ agents' calls, for an org admin; the calls the dashboard and Ask AI make for a p
 not counted, and the section says so), **This namespace's memory** and, once the namespace
 has a consolidation run, **Merged memories**. For an admin of the namespace, **This
 namespace's memory** lists each vector scope of the namespace past its search method's
-threshold, or whose graph is not helping, with **Review in Vector search**, which opens the namespace's Vector search settings. The operation mix's **Whole org** choice counts the org only for an
-admin that reads all of it: for one a restricted namespace or a repository is hidden from,
-the org is counted per namespace, so the namespace's mix stays and a note takes the
-choice's place, or, with no namespace picked, the section asks for one. Each section says in a sentence or two what it shows and what to do
-about it. On **Is it working**, a healthy part stays short: with every worker healthy the
+threshold, or whose graph is not helping, with **Review in Vector search**, which opens
+the namespace's Vector search settings. The operation mix's **Whole org** choice counts
+the org only for an admin that reads all of it: for one a restricted namespace or a
+repository is hidden from, the org is counted per namespace, so the namespace's mix stays
+and a note takes the choice's place, or, with no namespace picked, the section asks for
+one. Each section says in a sentence or two what it shows and what to do about it. On **Is
+it working**, a healthy part stays short: with every worker healthy the
 workers' toolbar reads **All systems running** and their table opens from **Workers (n)**,
 with no projection failure open that section is one line saying no write is waiting on a
 projection, and **Repairs** stays folded until it is opened. Above the workers' toolbar a

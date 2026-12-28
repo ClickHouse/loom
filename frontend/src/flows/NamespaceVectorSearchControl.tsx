@@ -21,8 +21,9 @@ import {
   budgetText,
   classLabel,
   copyText,
-  followsUnbuilt,
+  defaultNote,
   methodLabel,
+  noBuildComing,
   phaseWord,
   progressText,
   scopeLabel,
@@ -155,13 +156,14 @@ function ReplicaLines({ scope }: { scope: VectorScopeStatus }) {
 }
 
 /** A scope's state: its phase with the server's progress, the server's sentence on it, each
- *  warning, and what its clusters or its graph hold. A scope that follows a default no build
- *  reads waits for no build: the server's sentence says so without the phase. */
+ *  warning, and what its clusters or its graph hold. A scope no build moves on (one on a
+ *  default no build reads, or any while every index is switched off) waits for none: the
+ *  server's sentence says so without the phase. */
 function StateCell({ cls, scope }: { cls: VectorClassStatus; scope: VectorScopeStatus }) {
   const notes = [scope.detail ?? "", ...(scope.warnings ?? []).map((w) => w.text)].filter(Boolean);
   return (
     <div className="min-w-0 space-y-0.5 whitespace-normal">
-      {!followsUnbuilt(scope) && <p className="m-0">{progressText(scope)}</p>}
+      {!noBuildComing(scope) && <p className="m-0">{progressText(scope)}</p>}
       {notes.map((note) => (
         <p key={note} className="m-0 text-xs text-text-muted">
           {note}
@@ -219,7 +221,9 @@ function ClassTable({
               label: (
                 <span className="whitespace-normal">
                   {methodLabel(scope.configured)}
-                  {scope.source === "default" && <span className="block text-xs text-text-muted">Class default</span>}
+                  {scope.source === "default" && (
+                    <span className="block text-xs text-text-muted">{defaultNote(scope.scope)}</span>
+                  )}
                   {/* What a graph's searches read while it cannot serve; no other method reads it. */}
                   {scope.fallback && scope.configured === "hnsw" && (
                     <span className="block text-xs text-text-muted">
