@@ -106,7 +106,7 @@ describe("ApplyFileDialog", () => {
       { document: DOCUMENT, format: "yaml", base: undefined, mode: "create_update", prune: false, retarget: false },
       { signal: expect.any(AbortSignal) },
     ]);
-    expect(screen.getByRole("status", { name: "" })).toHaveTextContent("Add 1 · Change 1 · Refused 0 · 1 same.");
+    expect(screen.getByRole("status", { name: "" }).textContent).toBe("Add 1 · Change 1 · Refused 0 · 1 same.");
     const rows = screen.getAllByRole("row").slice(1);
     expect(rows.map((r) => r.getAttribute("data-row"))).toEqual(["entity_type/invoice", "entity_type/customer"]);
     expect(within(rows[1]).getByText(/Loom: none/)).toBeInTheDocument();
@@ -499,7 +499,7 @@ describe("ApplyFileDialog", () => {
     await screen.findByRole("button", { name: "Retry" });
     // The table holds the refused plan, with the moved term as a conflict.
     const refused = planSummary(plan([moved]));
-    expect(screen.getByRole("status", { name: "" })).toHaveTextContent(
+    expect(screen.getByRole("status", { name: "" }).textContent).toBe(
       `${refused}. The options are back to those of this preview. 1 term changed in Loom after this preview.`,
     );
   });
@@ -740,7 +740,7 @@ describe("ApplyFileDialog", () => {
     await userEvent.click(prune);
     expect(await screen.findByText("Could not check the file.")).toBeInTheDocument();
     expect(prune).toBeChecked();
-    expect(screen.getByRole("status", { name: "" })).toHaveTextContent(
+    expect(screen.getByRole("status", { name: "" }).textContent).toBe(
       `${planSummary(pruned)}. The options are back to those of this preview.`,
     );
     await userEvent.click(screen.getByRole("button", { name: "Apply 2 changes" }));
@@ -911,8 +911,8 @@ describe("ApplyFileDialog", () => {
   });
 
   // Fails when a plan that a later change replaces, or that is running as the dialog closes,
-  // keeps its request running: the server parses and plans a document of up to 2 MiB for an
-  // answer the dialog drops, under a rate limit on file checks.
+  // keeps its request open: the browser keeps sending a document of up to 2 MiB and waits for
+  // an answer the dialog drops.
   it("cancels the request of a plan a later change replaces, and of the latest one as the dialog goes", async () => {
     // A plan ends as a fetch does when its signal aborts.
     const running: typeof planOntology = (_at, _r, opts) =>

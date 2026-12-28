@@ -807,13 +807,15 @@ async def test_the_org_layers_stop_using_of_an_unused_relation_names_what_the_or
 ) -> None:
     """Fails when the org layer's Stop using of a seed relation it does not use says
     inherit_memory_facts gives the choice back, an action org.set_inherited_ontology
-    refuses: the org then holds the seed's default, which only its Use changes."""
+    refuses: the org then holds the seed's default, which only its Use changes. Fails too
+    when it counts stored facts, which the org layer holds none of."""
     stays = await _inherited("stop_using_for_memory_facts", name="blocks", namespace=ORG_LAYER)
     assert stays.written and stays.folds == []
     assert stays.consequence == (
         "blocks stays not used for memory facts in org acme, the seed's default; "
         "use_for_memory_facts uses it where a namespace chose none."
     )
+    assert counted == []
 
 
 def _org_row(kind: str, name: str, **fields: Any) -> dict[str, Any]:
