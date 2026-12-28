@@ -1,5 +1,7 @@
-"""`loom.decision_mining_spend`: what decision mining spent per source, UTC day and kind
-(`server.knowledge.app.mining_budget` writes and reads it;
+"""`loom.decision_mining_spend`: what decision mining spent per source, UTC day and kind,
+and what re-deriving decisions after a removal spent per source and removal
+(`server.knowledge.app.mining_budget` and `server.memory.app.decision_rederive` write it;
+`mining_budget` reads it;
 docs/features/knowledge.md#mining-decisions).
 
 A SummingMergeTree over `(spent_usd, calls)`: each write adds one document's spend as a row
@@ -16,10 +18,12 @@ from typing import Final
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 
 TABLE: Final = "loom.decision_mining_spend"
-# What a row's spend paid for: the extraction's model calls, and the calls that place a
-# mined decision among the stored ones.
+# What a row's spend paid for: the extraction's model calls, the calls that place a
+# mined decision among the stored ones, and the calls that state a decision version again
+# from its remaining sources after a privacy removal (`removal_id` names the removal).
 MINING: Final = "mining"
 LINEAGE: Final = "lineage"
+REDERIVE: Final = "rederive"
 # The kinds a source's daily mining budget counts.
 BUDGETED: Final = (MINING, LINEAGE)
 
@@ -31,10 +35,12 @@ async def add(
     day: date,
     spends: Mapping[str, tuple[float, int]],
     *,
+    removal_id: str = "",
     ch: _CHClient | None = None,
 ) -> None:
     """Add each kind's USD and model calls of `spends` to the source's spend of `day`
-    (UTC): a row a kind, in one insert. No kind, no write."""
+    (UTC), for the removal `removal_id` ('' for none): a row a kind, in one insert. No
+    kind, no write."""
     await (ch or _default_client()).insert(
         TABLE,
         [
@@ -44,6 +50,7 @@ async def add(
                 "source_id": source_id,
                 "day": day,
                 "kind": kind,
+                "removal_id": removal_id,
                 "spent_usd": float(usd),
                 "calls": int(calls),
             }
@@ -71,4 +78,4 @@ async def today(
     return {str(r["sid"]): float(r["spent"]) for r in rows}
 
 
-__all__ = ["BUDGETED", "LINEAGE", "MINING", "TABLE", "add", "today"]
+__all__ = ["BUDGETED", "LINEAGE", "MINING", "REDERIVE", "TABLE", "add", "today"]

@@ -35,6 +35,7 @@ from server.memory.app import (
     decision_lineage,
     decision_lineage_links,
     decision_purge,
+    decision_rederive,
     decision_versions_read,
     promote,
     webhooks,
@@ -106,7 +107,9 @@ class Batch:
     live where its last write is; `causes`: (cause, record time) of each gone edge;
     `purge_waits`: the keys whose version purge `act_versions` left for the mutation
     tables; `leased`: the keys whose review lease the cascade holds through their act
-    (`decision_cascade._act_privately`)."""
+    (`decision_cascade._act_privately`); `gone_whole`: the re-derivation plan of each key
+    `act_versions` judged deleted whole, noted once the delete took it out of every read
+    (`note_gone_whole`)."""
 
     org: str
     namespace: str
@@ -119,6 +122,7 @@ class Batch:
     subjects: list[dict[str, Any]] = field(default_factory=list)
     purge_waits: set[str] = field(default_factory=set)
     leased: set[str] = field(default_factory=set)
+    gone_whole: dict[str, decision_rederive.Queueing] = field(default_factory=dict)
 
     def key(self, memory_key: str) -> MemoryKey:
         return (self.namespace, EXTRACTOR_AGENT, "-", "-", memory_key)
@@ -488,13 +492,15 @@ async def act_versions(
     (`decision_purge.mutations_behind`), so the purge of a plan that purges a version
     waits for a later pass, and only the steps before it run. Answers the verdict left to
     run: `verdict` when no version is read, a delete (a retire with no privacy cause) when
-    no version stays or the row cannot state the one left (`_after_refusal`), `none` once
-    applied or while a lock holds the row against a removal with no privacy cause (the
-    row's live edge at the gone document brings the key back at the namespace's next
-    sweep); None leaves the key for the next pass (a busy lease, a head or edge moved
-    since the read, an own edge that names no version pinned before a settle that makes
-    another version active (`_pinned`), an erase not sent, a purge left for a later pass,
-    which `batch.purge_waits` names, a write contended or failed)."""
+    no version stays or the row cannot state the one left (`_after_refusal`), the versions
+    its remaining sources could have stated again kept for the delete to note
+    (`_gone_whole`), `none` once applied or while a lock holds the row against a removal
+    with no privacy cause (the row's live edge at the gone document brings the key back
+    at the namespace's next sweep); None leaves the key for the next pass (a busy lease,
+    a head or edge moved since the read, an own edge that names no version pinned before
+    a settle that makes another version active (`_pinned`), an erase not sent, a purge
+    left for a later pass, which `batch.purge_waits` names, a write contended or
+    failed)."""
     head = batch.heads[memory_key]
     try:
         async with decision_lineage_links.holding(
@@ -503,14 +509,19 @@ async def act_versions(
             stored = await _unmoved(batch, memory_key)
             if stored is None:
                 return None
-            plan = await _plan(batch, memory_key, stored, _active_frozen(batch, memory_key, frozen))
-            if plan is None:
+            planned = await _plan(
+                batch, memory_key, stored, _active_frozen(batch, memory_key, frozen)
+            )
+            if planned is None:
                 return verdict
+            plan, queueing = planned
             if plan.current is None:
-                return _whole(plan)
+                return _gone_whole(batch, memory_key, plan, queueing)
             if plan.moves and lock.refuses(stored, "value"):
                 # Read before any write, so a lock leaves the records as they are.
-                return _whole(plan) if plan.cause in PRIVACY_CAUSES else Verdict("none")
+                if plan.cause in PRIVACY_CAUSES:
+                    return _gone_whole(batch, memory_key, plan, queueing)
+                return Verdict("none")
             if plan.idle and not _to_keep(plan, int(head.version)):
                 return Verdict("none")
             if plan.current != plan.active and await _pinned(batch, memory_key, plan.active):
@@ -521,9 +532,11 @@ async def act_versions(
                 with pipeline_actor(CASCADE_ACTOR):
                     await links.send(without=removed, erase=True)
             try:
-                applied = await _apply(batch, memory_key, plan, now, behind=behind)
+                applied = await _apply(batch, memory_key, plan, now, behind=behind, q=queueing)
             except HTTPException as e:
-                return _after_refusal(e, plan)
+                if (left := _after_refusal(e, plan)).action == "none":
+                    return left
+                return _gone_whole(batch, memory_key, plan, queueing)
             if not applied:
                 return None
             if links is not None:
@@ -565,19 +578,29 @@ def _whole(plan: VersionPlan) -> Verdict:
     return Verdict("delete" if plan.cause in PRIVACY_CAUSES else "retire", plan.cause)
 
 
-# The refusals of the row's move to the version left that every pass would meet again.
-_ROW_REFUSALS: Final = ("BLACKLISTED", "LOCKED")
+def _gone_whole(
+    batch: Batch, memory_key: str, plan: VersionPlan, q: decision_rederive.Queueing | None
+) -> Verdict:
+    """The whole decision's verdict (`_whole`). Only a privacy removal strips a version,
+    and its verdict deletes the decision: the versions its remaining sources could have
+    stated again (`q`) are kept for the delete, which notes them purged once it took the
+    decision out of every read (`note_gone_whole`), so a stripped version is never served
+    as settled before then."""
+    verdict = _whole(plan)
+    if q is not None and verdict.action == "delete":
+        batch.gone_whole[memory_key] = q
+    return verdict
 
 
 def _after_refusal(e: HTTPException, plan: VersionPlan) -> Verdict:
-    """The verdict left once the move of the row to the version left was refused: the
-    blacklist refuses its text, so the decision goes whole as with no version left; a lock
-    set since the plan's read refuses the change of value, which leaves a privacy removal
-    to the whole delete (past any lock, as an erasure step) and otherwise holds the
-    decision until the lock lapses (`none`, as a lock read before any write does). Any
-    other refusal is raised again."""
-    code = e.detail.get("code") if isinstance(e.detail, dict) else None
-    if code not in _ROW_REFUSALS:
+    """The verdict left once the move of the row to the version left was refused
+    (`decision_current.ROW_REFUSALS`): the blacklist refuses its text, so the decision
+    goes whole as with no version left; a lock set since the plan's read refuses the
+    change of value, which leaves a privacy removal to the whole delete (past any lock, as
+    an erasure step) and otherwise holds the decision until the lock lapses (`none`, as a
+    lock read before any write does). Any other refusal is raised again."""
+    code = decision_current.row_refusal(e)
+    if code is None:
         raise e
     if code == "LOCKED" and plan.cause not in PRIVACY_CAUSES:
         return Verdict("none")
@@ -620,13 +643,20 @@ async def _unmoved(batch: Batch, memory_key: str) -> MemoryRow | None:
     return head if unmoved else None
 
 
-async def _plan(batch: Batch, memory_key: str, head: MemoryRow, frozen: str) -> VersionPlan | None:
+async def _plan(
+    batch: Batch, memory_key: str, head: MemoryRow, frozen: str
+) -> tuple[VersionPlan, decision_rederive.Queueing | None] | None:
     """The plan over the decision's versions, its proposals included, as stored now, for
     its `head` as read again: a person or a process stands behind the active version by
     its row's reason (`frozen`), and behind any other version a standing review names
-    (`_reviewed`) or whose record holds a recorded outcome. None when the decision holds
-    no active record, or more review records than one read folds: the caller judges it
-    whole."""
+    (`_reviewed`) or whose record holds a recorded outcome. A version a removed author's
+    source gave its words while another source supports it is stripped for its remaining
+    sources to state again when `decision_rederive.rederivable` queues it, which the plan
+    is made again for, kept as it is when they stated it again for this removal already
+    (a replay), and purged otherwise; a replay also scrubs the memory versions an earlier
+    pass read as holding the removed words before its strip hid them from this read
+    (`Queueing.scrub`). None when the decision holds no active record, or more review
+    records than one read folds: the caller judges it whole."""
     key = batch.key(memory_key)
     with own_write_reads():
         read = await decision_versions_read.versions(
@@ -643,13 +673,26 @@ async def _plan(batch: Batch, memory_key: str, head: MemoryRow, frozen: str) -> 
     active = next((v.version_id for v in versions if v.status == "active"), None)
     if active is not None and frozen:
         reasons[active] = frozen
-    return decide_versions(
-        versions,
-        batch.own(memory_key),
-        _removals(batch, memory_key),
-        frozen=reasons,
-        row_tags=head.tags or (),
-    )
+    own, out = batch.own(memory_key), _removals(batch, memory_key)
+    plan = decide_versions(versions, own, out, frozen=reasons, row_tags=head.tags or ())
+    removed = {
+        at: batch.causes.get((memory_key, *at), ("", None))[1]
+        for at, cause in out.items()
+        if cause in PRIVACY_CAUSES
+    }
+    q = await decision_rederive.rederivable(batch.org, key, plan, own, removed)
+    if q is not None and (q.sources or q.restated or q.scrub):
+        plan = decide_versions(
+            versions,
+            own,
+            out,
+            frozen=reasons,
+            row_tags=head.tags or (),
+            queued_ids=q.sources,
+            restated_ids=q.restated,
+            prior_scrub=q.scrub,
+        )
+    return plan, q
 
 
 async def _reviewed(
@@ -680,22 +723,35 @@ def _to_keep(plan: VersionPlan, version: int) -> list[LineageEdge]:
 
 
 async def _apply(
-    batch: Batch, memory_key: str, plan: VersionPlan, now: datetime, *, behind: bool
+    batch: Batch,
+    memory_key: str,
+    plan: VersionPlan,
+    now: datetime,
+    *,
+    behind: bool,
+    q: decision_rederive.Queueing | None = None,
 ) -> bool:
-    """Apply `plan` under the decision's lease. The versions settle first
-    (`decision_purge.settle_versions`), so the row states none that goes. Then the purge,
-    unless the mutation tables are behind (`behind`) and the plan purges a version: for a
+    """Apply `plan` under the decision's lease. The versions it strips are queued for
+    their remaining sources first (`decision_rederive.queue`, with `q`), so no stripped
+    version is left unqueued; one an earlier attempt queued keeps its row, its tries and
+    its spend. The versions settle next (`decision_purge.settle_versions`), so the row
+    states none that goes or is stripped. Then the purge, unless the mutation tables are
+    behind (`behind`) and the plan purges a version or a stripped version's text: for a
     provider's terms the rows derived from the decision first ("Terms causes"), then the
-    versions (`decision_purge.purge_versions`). Then the edges, at the head version the
-    settle left: those a kept version keeps written `kept` (their quotes emptied under a
-    privacy cause), the `kept` or `retired` ones at a document left released, and the
-    others at a removed or gone document dropped, or while the purge waits emptied of a
-    removed document's words and left for it, counted `purge_deferred`, the key named in
-    `batch.purge_waits`. False leaves the key: a purge left for a later pass, a derived
-    row left, an edge rewritten since the read."""
+    versions (`decision_purge.purge_versions`), then the versions the remaining sources
+    could have stated again noted purged and the queued ones released to the worker,
+    which leaves them until then (`decision_rederive.after_purge`). Then the edges, at the
+    head version the settle left: those a kept version keeps written `kept` (their quotes
+    emptied under a privacy cause), the `kept` or `retired` ones at a document left
+    released, and the others at a removed or gone document dropped, or while the purge
+    waits emptied of a removed document's words and left for it, counted
+    `purge_deferred`, the key named in `batch.purge_waits`. False leaves the key: a purge
+    left for a later pass, a derived row left, an edge rewritten since the read."""
     key = batch.key(memory_key)
+    if q is not None and plan.rederived:
+        await decision_rederive.queue(batch.org, key, plan, q, plan.cause)
     await decision_purge.settle_versions(batch.org, key, plan)
-    deferred = behind and bool(plan.purged)
+    deferred = behind and bool(plan.purged or plan.scrub)
     if deferred:
         batch.purge_waits.add(memory_key)
     else:
@@ -707,6 +763,8 @@ async def _apply(
             if memory_key not in done:
                 return False
         await decision_purge.purge_versions(batch.org, key, plan)
+        if q is not None:
+            await decision_rederive.after_purge(batch.org, key, q, plan.cause, now)
     head = await _head_now(batch, memory_key)
     if head is None:
         return False
@@ -737,6 +795,7 @@ async def _apply(
         await store.drop_edges(batch.org, plan.dropped, wait=True, any_state=True)
     batch.counts["versions_purged"] += len(plan.purged)
     batch.counts["versions_retired"] += len(plan.retired)
+    batch.counts["versions_rederiving"] += len(plan.rederived)
     batch.counts["kept"] += bool(kept)
     ref = next(at for at, c in _removals(batch, memory_key).items() if c == plan.cause)
     batch.audit(
@@ -747,6 +806,7 @@ async def _apply(
         ref,
         versions_purged=len(plan.purged),
         versions_retired=len(plan.retired),
+        versions_rederiving=len(plan.rederived),
     )
     return True
 
@@ -798,6 +858,23 @@ async def retire_for_privacy(batch: Batch, deletes: Sequence[tuple[str, Verdict]
             log.warning("decision_cascade: privacy retire of %s failed: %s", memory_key, e)
             pass_context.note_failure(e, "privacy_retire")
     return done
+
+
+async def note_gone_whole(batch: Batch, deleted: Sequence[tuple[str, Verdict]]) -> None:
+    """For each key of `deleted`, whose delete's phase 1 took it out of every read, the
+    versions its remaining sources could have stated again noted purged
+    (`decision_rederive.purged_whole`), so the removal's receipt counts them. A key whose
+    rows are not written keeps them pending: the worker ends them gone once it finds the
+    decision gone."""
+    for memory_key, verdict in deleted:
+        q = batch.gone_whole.get(memory_key)
+        if q is None:
+            continue
+        try:
+            await decision_rederive.purged_whole(batch.org, batch.key(memory_key), q, verdict.cause)
+        except Exception as e:  # noqa: BLE001 — one key's rows must not stop the batch's purge
+            log.warning("decision_cascade: re-derivation rows of %s not ended: %s", memory_key, e)
+            pass_context.note_failure(e, "rederive_gone")
 
 
 async def _mark(batch: Batch, memory_key: str, cause: str) -> int | None:
@@ -1179,6 +1256,7 @@ __all__ = [
     "act_versions",
     "by_version",
     "due_by",
+    "note_gone_whole",
     "purge_derived_of",
     "retire_for_privacy",
     "verdict_of",

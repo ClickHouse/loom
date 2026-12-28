@@ -18,6 +18,10 @@ and actions are judged on, so a failed read of either fails the request; a faile
 the items' facts, of the caller's roles or of the turns around a quote serves the rows
 without what it decides, named in `degraded`.
 
+A decision whose remaining sources are stating a version again after a privacy removal
+leaves every view and count but its `memory_key` filter, which lists it with every review
+action refused (`rederiving`) until that ends.
+
 A document in another namespace than the decision's serves its facts, links and turns only
 to a caller who may read that namespace; its recorded participant emails and person keys
 decide only whether the caller took part, and are never served.
@@ -82,6 +86,7 @@ from server.memory.app.decision_trust import (
     owners_left,
     quote_out,
     recording_files,
+    rederiving_of,
     review_choice,
     revision_docs,
     revision_out,
@@ -232,6 +237,10 @@ class _Context(NamedTuple):
     guidance: Mapping[str, UseGuidance]  # memory_id -> its use guidance, where decided
     addresses: Mapping[str, PeopleAddresses]  # memory_id -> its persons' addresses
     revisions: Mapping[tuple[str, str], RevisionDoc]  # a proposal's document, by address
+    # The memory ids whose remaining sources are stating a version again, every action
+    # refused, read under the `memory_key` filter alone: every other view leaves them
+    # out. None when that read failed, which leaves the rows it lists without actions.
+    rederiving: frozenset[str] | None
 
 
 class _Position(NamedTuple):
@@ -721,9 +730,11 @@ async def _served(
 ) -> list[QueueRow]:
     """The rows `kept` as served, after one round of reads side by side: the turns around
     their quotes in the namespaces the caller reads, the addresses of the persons of the
-    rows that serve them, within what the request's budget leaves, and their use
-    guidance's inputs, within that and at most GUIDANCE_TIMEOUT_S. `docs` holds the
-    documents the rows cite and those their edges quote."""
+    rows that serve them, within what the request's budget leaves, under the `memory_key`
+    filter the decisions whose remaining sources are stating a version again
+    (`rederiving_of`; every other view leaves them out in its statement), and their use
+    guidance's inputs, within that budget and at most GUIDANCE_TIMEOUT_S. `docs` holds
+    the documents the rows cite and those their edges quote."""
     wanted: dict[str, set[tuple[str, int]]] = {}
     for r in kept:
         e = r.edge
@@ -742,12 +753,15 @@ async def _served(
             people[mid] = part.people
     left = request_time_left_s(_OP)
     guided = min(GUIDANCE_TIMEOUT_S, left)
-    (maps, texts), guidance, addresses = await asyncio.gather(
+    (maps, texts), guidance, addresses, rederiving = await asyncio.gather(
         _turn_context(input.org, wanted) if wanted else skipped(({}, {})),
         decision_guidance(input.org, [r.head for r in kept], trusted, timeout_s=guided, op=_OP),
         served_addresses(
             input.org, list(people.values()), timeout_s=None if math.isinf(left) else left
         ),
+        rederiving_of(input.org, [r.head for r in kept])
+        if input.memory_key
+        else skipped(frozenset[str]()),
     )
     ctx = _Context(
         caller,
@@ -763,6 +777,7 @@ async def _served(
         guidance,
         dict(zip(people, addresses, strict=True)),
         revisions,
+        rederiving,
     )
     return [_queue_row(r, ctx, include_quotes=input.include_quotes) for r in kept]
 
@@ -844,7 +859,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         row.proposed_revision = masked_revision(revision) if high else revision
     doc_ns = edge.doc_namespace if edge is not None else r.cite[0] if r.cite else ""
     unread = r.origin in MINED_ORIGINS and doc_ns in ctx.docs.unread
-    if ctx.ids is None or ctx.grants is None or unread:
+    if ctx.ids is None or ctx.grants is None or ctx.rederiving is None or unread:
         return row  # a read that could not decide the actions offers none
     choice = review_choice(
         caller=ctx.caller,
@@ -853,7 +868,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         is_admin=ctx.grants.admin,
         origin=r.origin,
         facts=facts,
-        row=r.facts,
+        row=replace(r.facts, rederiving=True) if mid in ctx.rederiving else r.facts,
         records=r.records,
         revision=row.proposed_revision,
         source=ctx.facts[mid].source,

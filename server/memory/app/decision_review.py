@@ -144,6 +144,7 @@ from server.memory.domain.review_state import (
     PROPOSAL_ACTIONS,
     PROPOSED_REVISION_STALE,
     REASON,
+    REDERIVING,
     REVIEW_HISTORY_FULL,
     REVISION_ID,
     TEXT_FIELDS,
@@ -171,7 +172,12 @@ from server.memory.domain.review_state import (
     stands_at,
 )
 from server.memory.domain.sensitivity import ATTRIBUTE_TAG_PREFIX, SENSITIVITY_TAG_PREFIX
-from server.memory.store import decision_proposals, decision_sources, protection_gate
+from server.memory.store import (
+    decision_proposals,
+    decision_rederivations,
+    decision_sources,
+    protection_gate,
+)
 from server.memory.store import decision_reviews as store
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.lifecycle import reject_by_identity, reopen_by_id
@@ -737,7 +743,9 @@ async def handle_decision_review(input: DecisionReviewInput) -> DecisionReviewOu
     path. The action runs under the decision's review lease, so two reviews of one
     decision are ordered, and decides on the head read under it. Accept and decline wait
     for every live server to keep one record per mined decision (503
-    `rollout_incomplete`)."""
+    `rollout_incomplete`). While a mined decision's remaining sources state its version
+    again after a privacy removal stripped it, every action answers 409 with `reason:
+    "rederiving"`: there is no text to review until that ends."""
     if not await review_fleet_ready():
         raise OverloadedError(_ROLLOUT, retry_after_s=30)
     row = await _reviewed_row(input.org, input.memory_id)
@@ -867,6 +875,7 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
         _check_lock(head, action)
     else:
         sha = served_content_sha256(head.value)
+    await _unless_rederiving(input.org, head)
     facts = row_facts(head, current_sha256=sha)
     stored = _decision_records(reads.records, str(head.memory_id))
     stored = await _store_adopted(head, facts, stored)
@@ -939,6 +948,14 @@ async def _review(input: DecisionReviewInput, row: MemoryRow, actor: str) -> Dec
     if before.state not in _CHECKED and out.confirmation.state in _CHECKED:
         out.check_flags_reviewed = flags
     return out
+
+
+async def _unless_rederiving(org: str, head: MemoryRow) -> None:
+    """409 while a mined decision's remaining sources state a version of it again: there
+    is no text to review until that ends. Raised before any write, the record of an
+    attestation no record explains included."""
+    if is_mined(head) and await decision_rederivations.pending_of(org, [_key_of(head)]):
+        raise PreconditionFailedError(ERROR_COPY[REDERIVING], reason=REDERIVING)
 
 
 async def _review_reads(row: MemoryRow) -> _ReviewReads:

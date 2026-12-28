@@ -639,6 +639,23 @@ async def test_a_decision_marked_wrong_takes_no_review(op: _Op) -> None:
     assert len(op.world.records) == 1
 
 
+@pytest.mark.parametrize("attested", [False, True])
+async def test_a_decision_its_sources_are_stating_again_takes_no_review(
+    op: _Op, attested: bool
+) -> None:
+    """Fails when a review of a decision whose remaining sources state a version again
+    writes anything before its 409, the record of an attestation no record explains
+    included."""
+    if attested:
+        op.world.heads[MID] = _attested_before_records()
+    op.world.rederiving.add(("ns", op.head.agent, "-", "-", op.head.memory_key))
+    with pytest.raises(PreconditionFailedError) as e:
+        await _review(BEN)
+    assert e.value.to_detail()["reason"] == "rederiving"
+    assert str(e.value) == ERROR_COPY["rederiving"]
+    assert op.world.records == [] and op.writes == []
+
+
 async def test_nothing_to_withdraw_is_refused(op: _Op) -> None:
     with pytest.raises(ValidationError) as e:
         await _review(ANA, "withdraw")

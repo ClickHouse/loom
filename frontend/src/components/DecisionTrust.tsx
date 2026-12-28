@@ -240,6 +240,24 @@ export function SourceGoneBanner() {
   );
 }
 
+/** The line a decision shows while its remaining sources state it again after a privacy
+ *  removal, the server's refusal of every review action meanwhile. */
+export const BEING_UPDATED = "Being updated from its remaining sources; review it after the update finishes.";
+
+/** A decision one of whose versions its remaining sources are stating again after a privacy
+ *  removal took the document its words came from: its review actions wait, and when that
+ *  version is the current one it holds no text and its quote is a remaining source's. */
+export function RederivingBanner() {
+  return (
+    <Alert
+      role="status"
+      state="info"
+      size="small"
+      text={`A privacy removal took the document one of this decision's versions came from. ${BEING_UPDATED}`}
+    />
+  );
+}
+
 // Whether a person stands behind a mined decision, and what people's reviews of it did. A
 // recorded decision carries no confirmation label: its writer stands for it.
 

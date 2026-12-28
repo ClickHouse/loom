@@ -2472,6 +2472,7 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         ),
         **dict.fromkeys(
             (
+                "loom.decision_rederivations",
                 "loom.memory_code_link_queue",
                 "loom.memory_event_refs",
                 "loom.memory_instruction_refs",

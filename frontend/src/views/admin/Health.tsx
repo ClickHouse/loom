@@ -53,6 +53,7 @@ import { administered } from "./administered";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
 import { ProjectionFailuresPanel } from "./ProjectionFailures";
 import { DecisionMiningSpendPanel } from "./DecisionMiningSpend";
+import { DecisionRederiveSpendPanel } from "./DecisionRederiveSpend";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
 import { GovernanceJournalRow } from "./GovernanceJournalRow";
@@ -243,6 +244,7 @@ const SECTION_TAB = {
   projections: "working",
   repairs: "working",
   mining_spend: "working",
+  rederive_spend: "working",
   extraction: "good",
   opmix: "good",
   namespace: "good",
@@ -352,6 +354,16 @@ export function Health() {
                 arrived={arrived("mining_spend")}
               >
                 <DecisionMiningSpendPanel />
+              </Section>
+            )}
+            {seesOrg && (
+              <Section
+                id="rederive_spend"
+                title="Re-derivation after removals"
+                about="What re-deriving decisions from their remaining sources cost after a privacy removal, by source and removal, over the last 7 days in UTC. It is an erasure step, so it runs whatever a source's mining budget says."
+                arrived={arrived("rederive_spend")}
+              >
+                <DecisionRederiveSpendPanel />
               </Section>
             )}
             <RepairsSection unavailable={repairsReason} arrived={arrived("repairs")} />

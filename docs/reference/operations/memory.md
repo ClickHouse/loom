@@ -1499,6 +1499,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
 | `lineage_folded` | `int \| None` | How many of a mined decision's sources were folded past the lineage limit (LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES): kept with their quotes emptied, the first and the latest never among them. |
+| `rederiving` | `bool` | True while one of a mined decision's versions is stated again from its remaining sources after a privacy removal took another source, and decision.review waits until it ends. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
 | `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, correct, reject, withdraw (your own confirmation), and accept or decline while it holds a proposed revision. |
 | `review_kinds` | `list[str] \| None` | What the decision waits in the review queue for, the first the one its row names: proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the namespace alone); [] when nothing. |
@@ -1632,6 +1633,7 @@ Fetch a memory by its UUID (not memory_key).
 | `names_replaced_more` | `int` | How many more there are than `names_replaced` lists. |
 | `quote` | `QuoteOut \| None` | The outcome quote of a mined decision with its turn, speaker, offset and link; null for a recorded decision and one mined before quotes were recorded. |
 | `source_gone` | `bool` | True for a decision mined from a document that was removed, kept because a person stood behind it: its quotes can no longer be checked. |
+| `rederiving` | `bool` | True while one of a mined decision's versions is stated again from its remaining sources after a privacy removal took another source, and decision.review waits until it ends. |
 | `reviews` | `list[ReviewEntry] \| None` | A decision's review records, oldest first, with `include_reviews`; left out otherwise and for a row that is no decision. |
 | `review_actions` | `list[str] \| None` | The review actions you may take on a decision now (decision.review): confirm, correct, reject, withdraw (your own confirmation), and accept or decline while it holds a proposed revision. |
 | `review_kinds` | `list[str] \| None` | What the decision waits in the review queue for, the first the one its row names: proposed_revision, unconfirmed, people_lead, owner_inactive (named to a writer of the namespace alone); [] when nothing. |

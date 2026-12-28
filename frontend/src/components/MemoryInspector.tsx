@@ -94,6 +94,7 @@ import {
   OriginBadge,
   ReviewHistory,
   reviewNotice,
+  RederivingBanner,
   SourceGoneBanner,
 } from "./DecisionTrust";
 import { RevisionCompare } from "./RevisionCompare";
@@ -2367,6 +2368,11 @@ export function MemoryInspector({
                   {detail.memory_type === "decision" && detail.source_gone && (
                     <div className="mb-3">
                       <SourceGoneBanner />
+                    </div>
+                  )}
+                  {detail.memory_type === "decision" && detail.rederiving && (
+                    <div className="mb-3">
+                      <RederivingBanner />
                     </div>
                   )}
                   {editing ? (

@@ -305,6 +305,11 @@ DERIVATION_CENSUS: Final[Mapping[str, tuple[DerivationRule, str]]] = MappingProx
             "retires, restores or repairs mined decisions in versions that keep their label "
             "columns",
         ),
+        "decision_rederive": (
+            "union",
+            "states again a decision version a removal stripped from its remaining sources' "
+            "quotes, labelled from those sources' documents",
+        ),
         "knowledge_vector_index": ("no_content", _INDEX),
         "chunk_vector_clear": (
             "carries",
@@ -421,6 +426,14 @@ DERIVATION_LEGS: Final[tuple[DerivationLeg, ...]] = (
         "mines one document through `decision_extract.extract_document`, which labels each "
         "decision it writes from the document's served row and the decisions its placement "
         "showed the model (`labels.derive_label`)",
+    ),
+    DerivationLeg(
+        "decision_rederive",
+        "server.memory.app.decision_rederive",
+        "run_one",
+        "labels",
+        "labels each version it states again with the label derived from its remaining "
+        "sources' served rows (`labels.derive_label`)",
     ),
     DerivationLeg(
         "copy_rule_runs",

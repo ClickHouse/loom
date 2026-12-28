@@ -1779,6 +1779,7 @@ export interface DecisionRow {
   question_id?: string;
   record_id?: string;
   lineage_folded?: number;
+  rederiving?: boolean;
 }
 
 export interface Confirmation {
@@ -6353,7 +6354,7 @@ export interface CostSummaryInput {
   /** Inclusive upper bound */
   to_date: string; // date
   /** Dimensions to GROUP BY. Defaults to operation-level rollup. */
-  group_by?: Array<"namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model" | "traffic_class" | "instance_label" | "build_commit" | "prompt_id" | "run_id" | "session_id" | "bot" | "source" | "idp_group">;
+  group_by?: Array<"namespace" | "agent" | "day" | "operation" | "memory_key" | "user_id" | "model" | "traffic_class" | "instance_label" | "build_commit" | "prompt_id" | "run_id" | "session_id" | "bot" | "source" | "idp_group" | "removal">;
   agent?: string | null;
   operation?: string | null;
   user_id?: string | null;
@@ -6378,6 +6379,7 @@ export interface CostSummaryRow {
   source?: string | null;
   source_name?: string | null;
   idp_group?: string | null;
+  removal?: string | null;
   ops: number;
   errors: number;
   tokens: number;
@@ -20413,6 +20415,7 @@ export interface MemoryGetOutput {
   quote?: QuoteOut | null;
   source_gone?: boolean;
   lineage_folded?: number | null;
+  rederiving?: boolean;
   reviews?: ReviewEntry[] | null;
   review_actions?: string[] | null;
   review_kinds?: string[] | null;
@@ -21983,6 +21986,7 @@ export interface MemoryGetByIdOutput {
   names_replaced_more?: number;
   quote?: QuoteOut | null;
   source_gone?: boolean;
+  rederiving?: boolean;
   reviews?: ReviewEntry[] | null;
   review_actions?: string[] | null;
   review_kinds?: string[] | null;
@@ -22190,6 +22194,7 @@ export interface DecisionVersionOut {
   lineage?: LineageOut[];
   memory_versions?: string[];
   source_gone?: boolean;
+  rederiving?: boolean;
 }
 
 export interface LineageOut {

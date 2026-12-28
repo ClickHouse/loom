@@ -289,9 +289,18 @@ class DecisionRow(DecisionTrustOut):
     # (LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES): kept as sources with their quotes
     # emptied, the first and the latest never among them; left out at 0.
     lineage_folded: int = 0
+    # True while one of its versions is stated again from its remaining sources after a
+    # privacy removal took another source, and decision.review waits until it ends: when
+    # that version is the current one its texts are empty and `quote` is a remaining
+    # source's; left out when false.
+    rederiving: bool = False
 
     def _left_out(self) -> list[str]:
-        return [*super()._left_out(), *(() if self.lineage_folded else ("lineage_folded",))]
+        return [
+            *super()._left_out(),
+            *(() if self.lineage_folded else ("lineage_folded",)),
+            *(() if self.rederiving else ("rederiving",)),
+        ]
 
 
 class DecisionPrecedentsInput(ReplyChars, PerItemInput, AudienceInput, DecisionFilterFields):

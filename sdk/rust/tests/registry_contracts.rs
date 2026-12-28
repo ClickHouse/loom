@@ -3059,6 +3059,11 @@ fn memory_get_by_id() {
         "memory.get_by_id:source_gone"
     );
     assert_eq!(
+        encoded["rederiving"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.get_by_id:rederiving"
+    );
+    assert_eq!(
         encoded["reviews"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:reviews"

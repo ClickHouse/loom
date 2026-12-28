@@ -72,6 +72,7 @@ class _World:
         self.fleet = True
         self.audits: list[tuple[str, dict[str, Any]]] = []
         self.erasure: str | None = None
+        self.rederiving: set[Any] = set()  # keys whose remaining sources state them again
         world = self
 
         async def records_of(org: str, pairs: Any, **kw: Any) -> store.RecordsRead:
@@ -116,6 +117,9 @@ class _World:
         async def reaching(org: str, ns: str, actor: str, **kw: Any) -> Any:
             return world.erasure
 
+        async def pending_of(org: str, keys: Any, **kw: Any) -> dict[Any, set[str]]:
+            return {k: {"r1"} for k in keys if k in world.rederiving}
+
         async def heads_by_ids(org: str, ns: str, ids: Any, **kw: Any) -> dict[str, MemoryRow]:
             assert kw.get("strong")  # the head the review writes over
             return {i: world.heads[i] for i in ids if i in world.heads}
@@ -129,6 +133,7 @@ class _World:
         monkeypatch.setattr(dr.audit, "emit", emit)
         monkeypatch.setattr(dr, "_erasure_reaching", reaching)
         monkeypatch.setattr(dr, "_ready_until", 0.0)
+        monkeypatch.setattr(dr.decision_rederivations, "pending_of", pending_of)
 
     def add(
         self, action: str, actor: str, sec: float, *, sha: str = SHA, **over: Any

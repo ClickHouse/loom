@@ -346,6 +346,9 @@ class DecisionVersionOut(BaseModel):
     memory_versions: list[str] = Field(default_factory=list)
     # A person stood behind the version and its only source was removed.
     source_gone: bool = False
+    # Its remaining sources are stating it again after a privacy removal took another
+    # source: its statement is '' until then.
+    rederiving: bool = False
 
 
 class MemoryHistoryOutput(AudienceEcho):

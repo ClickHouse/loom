@@ -146,6 +146,7 @@ _AGENT_DIM_GROUP: Final = {"prompt_id": "turn_prompt"}
 # The scan's expression of each dimension other than `day` that is not its own column.
 _SCAN_DIM_SQL: Final = {
     "source": "args['source_id'] AS source",
+    "removal": "args['removal_id'] AS removal",
     "idp_group": "g.idp_group AS idp_group",
 }
 
@@ -169,7 +170,7 @@ HEAD_GROUP_JOIN: Final = """
 
 def select_dims(dims: Iterable[str]) -> str:
     """`dims` as a SELECT list, each under its own name: `day` read as the date of `ts`,
-    a scan's `source` and `idp_group` as `_SCAN_DIM_SQL` reads them, any other its
+    a scan's `source`, `removal` and `idp_group` as `_SCAN_DIM_SQL` reads them, any other its
     column."""
     return ", ".join("toDate(ts) AS day" if d == "day" else _SCAN_DIM_SQL.get(d, d) for d in dims)
 

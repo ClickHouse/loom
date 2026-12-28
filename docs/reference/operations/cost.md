@@ -110,7 +110,7 @@ Cost rollup over a date window.
 | `namespace` | `str \| None` | `None` | The namespace the op reads or writes. |
 | `from_date` | `date` | required | Inclusive lower bound of the window, compared against each event's UTC day. |
 | `to_date` | `date` | required | Inclusive upper bound |
-| `group_by` | `list[Literal['namespace', 'agent', 'day', 'operation', 'memory_key', 'user_id', 'model', 'traffic_class', 'instance_label', 'build_commit', 'prompt_id', 'run_id', 'session_id', 'bot', 'source', 'idp_group']]` | *(computed)* | Dimensions to GROUP BY. |
+| `group_by` | `list[Literal['namespace', 'agent', 'day', 'operation', 'memory_key', 'user_id', 'model', 'traffic_class', 'instance_label', 'build_commit', 'prompt_id', 'run_id', 'session_id', 'bot', 'source', 'idp_group', 'removal']]` | *(computed)* | Dimensions to GROUP BY. |
 | `agent` | `str \| None` | `None` | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `operation` | `str \| None` | `None` | Only this op name (for example 'memory.ask'); None counts every op. |
 | `user_id` | `str \| None` | `None` | One end user only (forces an events scan); None or "-" = every user. |

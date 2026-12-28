@@ -78,6 +78,9 @@ FIELDS = "fields"
 REASON = "reason"
 # accept: the proposed revision's base is no longer the decision's current version.
 PROPOSED_REVISION_STALE = "proposed_revision_stale"
+# Every action: the decision's remaining sources are stating its version again after a
+# privacy removal stripped it, so there is no text to review until that ends.
+REDERIVING = "rederiving"
 # accept or decline: the decision holds no pending revision with the id sent.
 NO_PENDING_REVISION = "no_pending_revision"
 # accept or decline without a revision id, or a revision id with another action.
@@ -163,6 +166,8 @@ class RowFacts:
     # `expected_status` compares with the record that asked for the status.
     updated_at: datetime | None = None
     rejection_reason: str = ""  # a mark's names its review (`reject_reason_text`)
+    # Its remaining sources are stating its version again (`decision_rederive`).
+    rederiving: bool = False
 
 
 # Whether a person stands behind a decision at its current content.
@@ -727,9 +732,13 @@ def allowed_actions(
     admin also reopens a decision another person marked wrong, or one no record says who
     rejected. While the decision holds a pending revision (`proposed`), a writer accepts or
     declines it; one whose base is no longer the current version (`stale`) is only
-    declined. Below writer, both are refused whatever the decision's state."""
+    declined. Below writer, both are refused whatever the decision's state. While its
+    remaining sources state its version again (`row.rederiving`), every action is
+    refused."""
     if row.memory_type != "decision":
         return [], {}
+    if row.rederiving:
+        return [], dict.fromkeys(REVIEW_ACTIONS if proposed else BASE_ACTIONS, REDERIVING)
     if not caller:
         shown = REVIEW_ACTIONS if proposed else BASE_ACTIONS
         return [], dict.fromkeys(shown, PERSON_REQUIRED)

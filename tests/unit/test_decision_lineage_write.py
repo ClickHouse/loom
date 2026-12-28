@@ -114,6 +114,8 @@ class _Planes:
         self.derive_error: Exception | None = None
         self.unread: set[str] = set()
         self.removals_ready = True
+        # Keys whose remaining sources are stating a version again after a privacy removal.
+        self.rederiving: set[str] = set()
         self._patch(mp)
 
     def add(
@@ -174,7 +176,7 @@ class _Planes:
             labels,
             search,
         )
-        from server.memory.store import decision_proposals, decision_sources
+        from server.memory.store import decision_proposals, decision_rederivations, decision_sources
         from server.observability import audit
 
         planes = self
@@ -348,7 +350,11 @@ class _Planes:
         async def removals_ready() -> bool:
             return planes.removals_ready
 
+        async def rederiving(org: str, keys: Any, **kw: Any) -> dict[Any, set[str]]:
+            return {k: {f"rid-{k[4]}"} for k in keys if k[4] in planes.rederiving}
+
         mp.setattr(labels, "derive_label", derive)
+        mp.setattr(decision_rederivations, "pending_of", rederiving)
         mp.setattr(decision_gates, "removals_ready", removals_ready)
         mp.setattr(search, "handle_memory_search", memory_search)
         mp.setattr(placing, "active_decision_records", active_records)
@@ -819,6 +825,35 @@ async def test_a_busy_lease_defers_the_candidate(planes: _Planes) -> None:
     placed = await _placed(planes.ctx(), _inp(), _quotes(), None)
     assert placed == placing.Placed("deferred", "decision:other", "its review lease was busy")
     assert planes.mined == []
+
+
+async def test_a_decision_being_stated_again_defers_the_candidate_as_a_wait(
+    planes: _Planes,
+) -> None:
+    """Fails when a candidate found onto a decision whose remaining sources are stating it
+    again after a privacy removal is shown to the model, which would compare it with no
+    text, or is deferred as a failed try: the re-derivation may last until the removal's
+    deadline, and three such tries would give the document up."""
+    planes.add("decision:other")
+    planes.rederiving = {"decision:other"}
+    placed = await _placed(planes.ctx(), _inp(), _quotes(), None)
+    assert placed == placing.Placed("deferred", "decision:other", rederiving=True)
+    assert placed is not None and placed.retry == ""
+    assert planes.calls == [] and planes.mined == [] and planes.writes == []
+
+
+async def test_a_change_onto_a_decision_being_stated_again_waits_without_its_lease(
+    planes: _Planes,
+) -> None:
+    """Fails when a change from one of a decision's sources is placed while its remaining
+    sources state it again, or asks for its review lease, which the re-derivation's model
+    call may hold: a busy lease would count a failed try."""
+    planes.add("decision:other", said=1)
+    planes.rederiving = {"decision:other"}
+    row = planes.decisions["decision:other"]["row"]
+    placed = await placing.place_change(planes.ctx(), row, _inp("Spill at half"), _quotes(5), None)
+    assert placed == placing.Placed("deferred", "decision:other", rederiving=True)
+    assert planes.leases == [] and planes.writes == [] and planes.calls == []
 
 
 async def test_the_placement_call_names_the_candidates_section(planes: _Planes) -> None:

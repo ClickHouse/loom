@@ -54,9 +54,9 @@ from server.memory.domain.decision_versions import (
     oldest_first,
     stamp_of,
 )
-from server.memory.domain.lineage import EXTRACTOR_WRITER, Quote
+from server.memory.domain.lineage import EXTRACTOR_WRITER, MemoryKey, Quote
 from server.memory.domain.quote_turns import quote_link
-from server.memory.store import DecisionRecord, active_decision_records
+from server.memory.store import DecisionRecord, active_decision_records, decision_rederivations
 from server.memory.store.history import HistoryVersion
 from server.observability import degradations
 
@@ -117,9 +117,10 @@ async def versions(
     if not read:
         return NO_HISTORY
     statements = [v.statement for v in read]
-    refused, docs = await asyncio.gather(
+    refused, docs, rederiving = await asyncio.gather(
         past_time.refused_texts(org, namespace, user_id, statements, erasure_only=False),
         _cited(org, namespace, read),
+        _rederiving(org, (namespace, *writer, key)),
     )
     mark = guard.anonymized.get((agent, user_id, session_id, key))
     through = mark[0] if mark is not None else None
@@ -129,7 +130,10 @@ async def versions(
     ]
     return DecisionHistory(
         str(shown[writer]),
-        tuple(_version_out(v, statement, docs) for v, statement in served),
+        tuple(
+            _version_out(v, statement, docs, rederiving=v.version_id in rederiving)
+            for v, statement in served
+        ),
         tuple((v.version_id, v.memory_versions) for v, statement in served if statement),
     )
 
@@ -184,10 +188,23 @@ async def _cited(org: str, namespace: str, read: Iterable[VersionRead]) -> Cited
         return CitedDocs(set(), {}, set(cited))
 
 
-def _version_out(v: VersionRead, statement: str, docs: CitedDocs) -> DecisionVersionOut:
+async def _rederiving(org: str, key: MemoryKey) -> set[str]:
+    """The record ids of the decision `key` its remaining sources are stating again; none
+    when the read fails, since a stripped version states nothing either way."""
+    try:
+        return (await decision_rederivations.pending_of(org, [key])).get(key, set())
+    except Exception as e:  # noqa: BLE001 — the flag degrades, never the history
+        degradations.partial("decision_history", "rederiving_unread", e)
+        return set()
+
+
+def _version_out(
+    v: VersionRead, statement: str, docs: CitedDocs, *, rederiving: bool = False
+) -> DecisionVersionOut:
     """A version as `memory.history` serves it, with its sources by said time; a source
     folded past the lineage limit is left out, as the decision's `lineage_folded` counts
-    it. A version that holds no memory version names no writer: its record stores none."""
+    it. A version that holds no memory version names no writer: its record stores none.
+    `rederiving`: its remaining sources are stating it again."""
     edges = sorted(
         (e for e in v.edges if e.stance != "folded"),
         key=lambda e: (
@@ -206,6 +223,7 @@ def _version_out(v: VersionRead, statement: str, docs: CitedDocs) -> DecisionVer
         lineage=[_lineage_out(e, v, docs) for e in edges],
         memory_versions=[str(m) for m in v.memory_versions],
         source_gone=v.source_gone,
+        rederiving=rederiving,
     )
 
 

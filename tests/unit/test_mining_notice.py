@@ -151,6 +151,20 @@ def test_told_of_model_reading_reads_nothing_for_a_kind_without_channel_notices(
     assert states == []
 
 
+def test_the_holds_of_a_source_s_documents_read_its_sync_state_once(
+    states: list[list[str]],
+) -> None:
+    """Fails when `notice_holds` reads the source's sync state once a document, answers a
+    document otherwise than `notice_hold`, or reads it for a kind without channel notices."""
+    src = _chat()
+    uris = [_thread(c) for c in (TOLD, PENDING, NO_ENTRY)]
+    held = asyncio.run(mining_notice.notice_holds(ORG, src, uris))
+    assert held == {uris[0]: "", uris[1]: "notice", uris[2]: "no_entry"}
+    assert states == [["eng-chat"]]
+    other = asyncio.run(mining_notice.notice_holds(ORG, _chat(kind="gdrive"), ["gdrive://doc/1"]))
+    assert other == {"gdrive://doc/1": ""} and states == [["eng-chat"]]
+
+
 def test_a_failed_read_tells_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     async def unreadable(*_: Any) -> dict[str, Any]:
         raise ConnectionError("store unreachable")

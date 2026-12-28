@@ -771,6 +771,18 @@ _CENSUS: tuple[Substrate, ...] = (
         ns_pred=MINING_NS_EQ,
         sequential=True,
     ),
+    # A decision version a privacy removal stripped, waiting for its remaining sources to
+    # state it again, and what became of it: references only (a key, a record id, the
+    # removal and the sources' addresses), never a word of any source. The namespace
+    # scope counts the rows of the namespace's decisions; no user scope: the extractor
+    # writes every decision it names.
+    Substrate(
+        "loom.decision_rederivations",
+        None,
+        "decision_rederivations.delete",
+        None,
+        sequential=True,
+    ),
     # A run's record of the namespaces it read names the reader in `subjects`: a
     # namespace erasure deletes the reads of the namespace (an item's under its mirror), a
     # user's the reads the user made or that were made for them, a session's the reads of

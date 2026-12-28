@@ -17,7 +17,7 @@ import { ApiError } from "../lib/errors";
 import { refusalLine } from "../lib/errorWords";
 import { navigationHref } from "../lib/state";
 import { CopyButton } from "./CopyButton";
-import { queueQuery, reviewNotice, waitsInQueue } from "./DecisionTrust";
+import { BEING_UPDATED, queueQuery, reviewNotice, waitsInQueue } from "./DecisionTrust";
 import { ProposedRevisionView, RevisionChanges } from "./ProposedRevision";
 import { toast, toastError, toastErrorLine } from "./Toast";
 import { Modal, ModalFooter } from "./ui/Modal";
@@ -40,6 +40,8 @@ const LABELS: Record<RowAction, string> = {
 };
 const ICONS = { confirm: "check", correct: "pencil", reject: "cross", withdraw: "cross" } as const;
 export const CHANGED_LINE = "Someone changed this decision since you opened it. Reload it to review the current text.";
+// decision.review's 409 reason while the decision's remaining sources state it again.
+const REDERIVING = "rederiving";
 export const WITHDRAWN = "Confirmation withdrawn.";
 // A correction's withdraw keeps the edit, which Edit and confirm… changes again.
 export const WITHDRAWN_EDIT_STAYS = "Confirmation withdrawn. Your edit stays; use Edit and confirm… to change it.";
@@ -188,7 +190,8 @@ export function DecisionReviewActions({
       toastDone(action, answer);
     } catch (e) {
       if (quiet) throw e;
-      if (e instanceof ApiError && e.status === 409) toast(CHANGED_LINE, "info");
+      if (e instanceof ApiError && e.status === 409)
+        toast(e.detail.reason === REDERIVING ? BEING_UPDATED : CHANGED_LINE, "info");
       // Only a mark's reason is text sent here: the editor answers its own refusals.
       else if (drawnFromItems(e)) toastErrorLine(REASON_DRAWN_FROM_ITEMS_LINE, e);
       else toastError(`${failedLabel(action, rejected)} failed`, e);

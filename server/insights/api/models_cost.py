@@ -28,6 +28,8 @@ from server.operations.reply_shape import ReplyResume
 # a row records (a sync turn, a worker turn's calls), and `idp_group` each of the caller's
 # identity-provider groups, by membership at read time: a call counts once in each of
 # its caller's groups, so those rows overlap. Events-scan only.
+# `removal` is the privacy removal a worker's call answered (a decision's re-derivation
+# from its remaining sources), by its id; '' for every other call. Events-scan only.
 GroupDim = Literal[
     "namespace",
     "agent",
@@ -45,6 +47,7 @@ GroupDim = Literal[
     "bot",
     "source",
     "idp_group",
+    "removal",
 ]
 GROUP_BY_VALUES: Final = get_args(GroupDim)
 TURN_DIMS: Final = ("prompt_id", "run_id", "session_id")
@@ -156,6 +159,9 @@ class CostSummaryRow(BaseModel):
     # An identity-provider group of the callers, `group:<id>` ('' for a caller in none).
     # Events-scan only.
     idp_group: str | None = None
+    # The privacy removal the calls answered, by its id ('' for calls of none).
+    # Events-scan only.
+    removal: str | None = None
     ops: int
     errors: int
     tokens: int

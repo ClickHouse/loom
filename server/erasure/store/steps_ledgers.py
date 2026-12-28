@@ -694,6 +694,26 @@ async def delete_decision_mining_by_namespace(
         )
 
 
+# The decision versions a removal stripped for their remaining sources to state again
+# (`server.memory.store.decision_rederivations.TABLE`).
+DECISION_REDERIVATIONS_TABLE = "loom.decision_rederivations"
+
+
+async def delete_decision_rederivations_by_namespace(
+    org: str, namespace: str | Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """The re-derivation rows of the namespace's decisions: keys, record ids, a removal
+    and the sources' addresses, never a source's words."""
+    with sequential_reads():
+        return await delete_scoped(
+            DECISION_REDERIVATIONS_TABLE,
+            org=org,
+            scope_where=NS_EQ,
+            params={"ns": namespace},
+            ch=ch,
+        )
+
+
 async def delete_decision_strata_by_user(
     org: str, spellings: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:

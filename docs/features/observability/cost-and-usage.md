@@ -87,15 +87,15 @@ flowchart LR
 
 ## `cost.summary`
 
-| Field                                        | Meaning                                                                                                                                                                                                                                                                                            |
-| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                                                                                                                                                                   |
-| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                                                                                                                                                                     |
-| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `idp_group`; or one of `prompt_id`, `run_id`, `session_id` alone ([by turn, run and session](#spend-by-turn-run-and-session)) |
-| `agent`, `operation`                         | filters                                                                                                                                                                                                                                                                                            |
-| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                                                                                                                                                                  |
-| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                                                                                                                                                                     |
-| `measures`                                   | any of `storage`, `index_memory`, `compute`, read beside the ledger's sums ([storage, index memory and compute](#storage-index-memory-and-compute)); none by turn, run or session                                                                                                                  |
+| Field                                        | Meaning                                                                                                                                                                                                                                                                                                       |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `org`, `from_date`, `to_date`                | required; `to_date` is inclusive                                                                                                                                                                                                                                                                              |
+| `namespace`                                  | one namespace; omit for an org-wide roll-up across the namespaces you can read                                                                                                                                                                                                                                |
+| `group_by`                                   | any of `namespace`, `agent`, `day`, `operation` (the default), `memory_key`, `user_id`, `model`, `traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `removal`, `idp_group`; or one of `prompt_id`, `run_id`, `session_id` alone ([by turn, run and session](#spend-by-turn-run-and-session)) |
+| `agent`, `operation`                         | filters                                                                                                                                                                                                                                                                                                       |
+| `user_id`, `traffic_class`, `instance_label` | filters that force an events scan                                                                                                                                                                                                                                                                             |
+| `include_cache`                              | read the exact-prompt LLM response cache's totals (default on)                                                                                                                                                                                                                                                |
+| `measures`                                   | any of `storage`, `index_memory`, `compute`, read beside the ledger's sums ([storage, index memory and compute](#storage-index-memory-and-compute)); none by turn, run or session                                                                                                                             |
 
 Each row carries `ops`, `errors`, `tokens` (LLM input plus output), `embed_tokens`,
 `cost_usd`, `unpriced_ops`, `latency_p50_ms` / `p95` / `p99`, `response_tokens`,
@@ -123,11 +123,12 @@ counts in `unpriced_ops` only for a verified platform admin without namespace-ro
 restrictions, since its model is shown to nobody else.
 
 Grouping or filtering by a dimension the roll-up lacks (`memory_key`, `user_id`, `model`,
-`traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `idp_group`) switches
-to a scan of `agent_events`: same shape, more reads. Per-row `cache_hits`,
-`cache_read_tokens`, `cache_write_tokens` and `response_tokens` are filled only on the
-scan path and on turn, run and session rows; a roll-up row reads `response_tokens` as
-`null` and the two prompt-cache fields as 0. `include_cache` changes neither of them.
+`traffic_class`, `instance_label`, `build_commit`, `bot`, `source`, `removal`,
+`idp_group`) switches to a scan of `agent_events`: same shape, more reads. Per-row
+`cache_hits`, `cache_read_tokens`, `cache_write_tokens` and `response_tokens` are filled
+only on the scan path and on turn, run and session rows; a roll-up row reads
+`response_tokens` as `null` and the two prompt-cache fields as 0. `include_cache` changes
+neither of them.
 
 Grouped by `model`, each model an op called gets its own spend and tokens, read from the
 ledger row's `cost_by_model`: an op that answers on a cheap model and escalates to a
@@ -171,6 +172,11 @@ bench by label.
   id (its namespace was erased, or a newer source took its name), never held it, or the
   source lives in a namespace the summary does not read. A row of no source reads
   `source` `''`. Rows written before a build that records the source read `''`.
+- **`removal`** is the privacy removal a row's calls answer, the `args['removal_id']` of
+  its ledger row: the calls that state a decision again from its remaining sources after
+  a removal took one (`worker.decision_rederive`,
+  [re-derivation](../../architecture/decision-lineage.md#re-derivation)), each booked to
+  the remaining source it reads. Every other row reads `''`.
 - **`idp_group`** is each identity-provider group (`group:<id>`) the calling subject is a
   member of when the summary runs, as grants read them. Group history is not kept, so
   a member who left a group no longer counts in it, back to the start of the window.

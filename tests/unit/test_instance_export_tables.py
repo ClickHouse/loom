@@ -396,6 +396,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
     "scores the source's miner. The target's measurement owner draws a task of their own": (
         frozenset({"loom.decision_strata"})
     ),
+    "the source deployment's record of what its privacy removals did to mined decisions: "
+    "the versions each stripped for their remaining sources to state again, which the "
+    "target never removed": frozenset({"loom.decision_rederivations"}),
     "what an erasure still owes a namespace: the documents a legal hold keeps waiting, the "
     "removals it deferred, and the copies a person erasure left outside its reach that no "
     "confirmation has judged. The export refuses while one names a namespace it exports "

@@ -1,9 +1,13 @@
 """What a removal of some of a mined decision's sources does to each of its versions
 (`server.memory.domain.decision_removal.decide_versions`): a version no live source
 supports and no person stood behind is purged, one a person stood behind stays with its
-source gone, one whose author was removed while another source supports it is
-re-derived, one that lost only a restating source stays as it is, and the current
-version is the one said latest of those that stay."""
+source gone, one whose author was removed while another source supports it is stripped
+for that source to state again when it may (`queued_ids`) and purged otherwise, and kept
+as it is once that source stated it again (`restated_ids`), one that lost only a
+restating source stays as it is, and the current version is the one said latest of those
+that stay. A replay scrubs the memory versions an earlier pass read as holding the
+removed words before its strip (`prior_scrub`). A stripped version its remaining sources
+did not state again in time is purged (`expiry_plan`)."""
 
 from __future__ import annotations
 
@@ -11,7 +15,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 from server.memory.domain.decision_people import People, PersonRef, people_tags
-from server.memory.domain.decision_removal import VersionPlan, decide_versions
+from server.memory.domain.decision_removal import VersionPlan, decide_versions, expiry_plan
 from server.memory.domain.decision_versions import EdgeRead, VersionRead
 from server.memory.domain.lineage import LineageEdge
 
@@ -168,17 +172,89 @@ def test_a_frozen_version_another_source_supports_is_kept_never_re_derived() -> 
 
 
 def test_a_version_whose_author_went_while_another_source_restates_it_is_re_derived() -> None:
+    versions, edges = _two_versions(people=SOURCED, memory_versions=(2,))
+    edges.append(_edge(ISSUE, "restates", ("v2",)))
+    plan = decide_versions(
+        versions, edges, {MEETING: PRIVACY}, frozen={}, queued_ids={"v2"}, row_tags=SOURCED_TAGS
+    )
+    (step,) = [s for s in plan.steps if s.record_id == "v2"]
+    assert (step.action, step.live, step.remaining) == ("rederive", True, (ISSUE,))
+    # Its words and the people its author gave it go; the reviewed due date is not one.
+    assert step.cleared == ("decision_maker", "owner")
+    # It stays current, its text left only in the memory versions that held it.
+    assert plan.purged == () and plan.current == "v2" and not plan.idle
+    assert [s.record_id for s in plan.rederived] == ["v2"] and plan.scrub == (2,)
+    assert plan.stale_tags == SOURCED_PEOPLE_TAGS
+    # The restating edge stays for the re-derivation; the removed one goes.
+    assert [e.address for e in plan.dropped] == [MEETING] and plan.released == ()
+
+
+def test_a_version_the_remaining_sources_may_not_state_again_is_purged() -> None:
     versions, edges = _two_versions(people=SOURCED)
     edges.append(_edge(ISSUE, "restates", ("v2",)))
     plan = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={})
     (step,) = [s for s in plan.steps if s.record_id == "v2"]
-    assert (step.action, step.live) == ("rederive", True)
-    # Its words and the people its author gave it go; the reviewed due date is not one.
-    assert step.cleared == ("decision_maker", "owner")
-    assert plan.purged == ("v2",) and plan.current == "v1"
+    # Its remaining source is still named, for the removal's receipt.
+    assert (step.action, step.remaining) == ("purge", (ISSUE,))
+    assert plan.purged == ("v2",) and plan.current == "v1" and plan.rederived == ()
+    assert [s.record_id for s in plan.restatable_steps] == ["v2"]
     # The restating edge supported v2 alone, so it would name no record: it goes too,
     # and the issue's next mining places it again.
     assert [e.address for e in plan.dropped] == [MEETING, ISSUE] and plan.released == ()
+
+
+def test_a_version_its_remaining_sources_stated_again_stays_on_a_replay() -> None:
+    versions, edges = _two_versions(people=SOURCED, memory_versions=(2,))
+    versions[1] = replace(versions[1], rederived=True)
+    edges.append(_edge(ISSUE, "restates", ("v2",)))
+    # A replay of the removal's pass, the removed document's edge still there: the version
+    # its remaining source wrote again is neither stripped again nor purged.
+    plan = decide_versions(
+        versions, edges, {MEETING: PRIVACY}, frozen={}, queued_ids={"v2"}, restated_ids={"v2"}
+    )
+    (step,) = [s for s in plan.steps if s.record_id == "v2"]
+    assert (step.action, step.cleared, step.remaining) == ("keep", (), ())
+    assert plan.rederived == () and plan.purged == () and plan.scrub == ()
+    assert plan.current == "v2" and [e.address for e in plan.dropped] == [MEETING]
+    # A provider's terms purge it all the same.
+    plan = decide_versions(versions, edges, {MEETING: TERMS}, frozen={}, restated_ids={"v2"})
+    assert _actions(plan)["v2"] == "purge"
+
+
+def test_a_replay_scrubs_what_an_earlier_pass_read_before_its_strip() -> None:
+    """Fails when a replay of a removal's pass that stopped before its purge keeps a
+    memory version holding the removed source's words: the strip changed the stripped
+    version's statement, so the replay's read finds that memory version the version's own
+    once its remaining source stated it again, or no version's, and only the earlier
+    pass's read names it."""
+    versions, edges = _two_versions(people=SOURCED, memory_versions=(2,))
+    versions[1] = replace(versions[1], rederived=True)
+    edges.append(_edge(ISSUE, "restates", ("v2",)))
+    plan = decide_versions(
+        versions,
+        edges,
+        {MEETING: PRIVACY},
+        frozen={},
+        queued_ids={"v2"},
+        restated_ids={"v2"},
+        prior_scrub={2},
+    )
+    assert _actions(plan)["v2"] == "keep" and plan.scrub == (2,)
+    # Still waiting: stripped again, with what this read finds and what the earlier did.
+    versions[1] = replace(versions[1], rederived=False, memory_versions=(3,))
+    plan = decide_versions(
+        versions, edges, {MEETING: PRIVACY}, frozen={}, queued_ids={"v2"}, prior_scrub={2}
+    )
+    assert _actions(plan)["v2"] == "rederive" and plan.scrub == (2, 3)
+
+
+def test_a_providers_terms_purge_a_version_another_source_restates() -> None:
+    versions, edges = _two_versions(people=SOURCED)
+    edges.append(_edge(ISSUE, "restates", ("v2",)))
+    plan = decide_versions(versions, edges, {MEETING: TERMS}, frozen={}, queued_ids={"v2"})
+    (step,) = [s for s in plan.steps if s.record_id == "v2"]
+    assert (step.action, step.remaining) == ("purge", ())
+    assert plan.restatable_steps == ()
 
 
 def test_an_edge_at_a_document_left_stays_while_it_supports_a_version_that_stays() -> None:
@@ -204,15 +280,17 @@ def test_a_removed_restating_or_folded_source_leaves_the_version_as_it_is() -> N
 def test_an_edge_an_earlier_build_wrote_strips_the_active_version_as_its_author() -> None:
     versions = [_version("v1", 1, status="active", people=SOURCED)]
     edges = [_edge(MEETING, "", ()), _edge(CHAT, "restates", ("v1",))]
-    plan = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={})
-    assert _actions(plan) == {"v1": "rederive"} and plan.current is None
+    plan = decide_versions(versions, edges, {MEETING: PRIVACY}, frozen={}, queued_ids={"v1"})
+    assert _actions(plan) == {"v1": "rederive"} and plan.current == "v1"
 
 
 def test_a_re_derived_version_counts_each_of_its_sources_as_its_author() -> None:
     v2 = replace(_version("v2", 2, status="active"), rederived=True)
     edges = [_edge(CHAT, "states", ("v1",)), _edge(MEETING, "restates", ("v2",))]
     edges.append(_edge(ISSUE, "restates", ("v2",)))
-    plan = decide_versions([_version("v1", 1), v2], edges, {MEETING: PRIVACY}, frozen={})
+    plan = decide_versions(
+        [_version("v1", 1), v2], edges, {MEETING: PRIVACY}, frozen={}, queued_ids={"v2"}
+    )
     assert _actions(plan)["v2"] == "rederive"
 
 
@@ -367,3 +445,34 @@ def test_a_plan_with_nothing_to_write_is_idle() -> None:
     versions, edges = _two_versions()
     plan = decide_versions(versions, edges, {}, frozen={})
     assert plan.idle and plan.current == "v2" and plan.cause == ""
+
+
+def test_a_version_not_stated_again_in_time_is_purged_and_the_current_recomputed() -> None:
+    versions, edges = _two_versions(people=SOURCED, memory_versions=(2,))
+    edges.append(_edge(ISSUE, "restates", ("v2",)))
+    edges = [e for e in edges if e.address != MEETING]  # dropped in the removal's pass
+    plan = expiry_plan(versions, edges, {"v2"}, cause=PRIVACY, row_tags=SOURCED_TAGS)
+    assert _actions(plan) == {"v1": "keep", "v2": "purge"}
+    assert plan.purged == ("v2",) and plan.current == "v1" and plan.move_row
+    # v2's memory version goes; the edge that supported v2 alone names no record left.
+    assert plan.scrub == (2,) and [e.address for e in plan.dropped] == [ISSUE]
+    # v1 names nobody, so the row's people tags leave with v2.
+    assert plan.stale_tags == SOURCED_PEOPLE_TAGS
+
+
+def test_an_expiry_scrubs_what_the_removal_s_pass_read_before_its_strip() -> None:
+    versions, edges = _two_versions(memory_versions=(3,))
+    plan = expiry_plan(versions, edges, {"v2"}, cause=PRIVACY, prior_scrub={2})
+    assert plan.purged == ("v2",) and plan.scrub == (2, 3)
+
+
+def test_an_expiry_of_a_version_that_is_not_active_leaves_the_row_where_it_is() -> None:
+    versions, edges = _two_versions()
+    plan = expiry_plan(versions, edges, {"v1"}, cause=PRIVACY)
+    assert plan.purged == ("v1",) and plan.current == "v2" and not plan.move_row
+
+
+def test_an_expiry_of_every_version_leaves_none_current() -> None:
+    versions, edges = _two_versions()
+    plan = expiry_plan(versions, edges, {"v1", "v2"}, cause=PRIVACY)
+    assert plan.current is None and plan.purged == ("v1", "v2")

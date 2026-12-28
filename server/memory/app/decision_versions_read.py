@@ -23,6 +23,7 @@ from server.core.hashing import sha256_value
 from server.memory.app.decisions import has_outcome, parse_record_json
 from server.memory.domain import decision_versions
 from server.memory.domain.decision_people import read_people
+from server.memory.domain.decision_rederive import states_nothing
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.decision_versions import EdgeRead, VersionRead
@@ -62,7 +63,10 @@ def stated_value(record: Mapping[str, Any], held: Sequence[str], *, proposed: bo
     """A version's text as its memory row states it: `memory_value` of its whole record,
     decided or proposed as the newest of the content hashes of its memory versions (`held`,
     ascending) has it, since the stage rides the row's tag and not the record. A version no
-    row states takes the stage of the decision's live row (`proposed`)."""
+    row states takes the stage of the decision's live row (`proposed`). A version a
+    removal stripped states nothing ('') until its remaining sources state it again."""
+    if states_nothing(record):
+        return ""
     decided, as_proposed = memory_value(dict(record)), memory_value(dict(record), proposed=True)
     forms = {sha256_value(decided): decided, sha256_value(as_proposed): as_proposed}
     live = as_proposed if proposed else decided

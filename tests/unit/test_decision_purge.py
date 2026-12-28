@@ -1300,6 +1300,20 @@ async def test_a_kept_row_keeps_what_serves_its_writer_at_the_key(
         assert sent[table]["keys"] == ["j", "k"], table
 
 
+async def test_a_decision_purge_deletes_only_the_pending_rederivation_rows() -> None:
+    """Fails when a decision purge deletes a re-derivation row that ended: its removal's
+    counts, read from those rows onto each later version's audit row, would drop the
+    versions of a decision it purged whole. Fails too when it leaves a pending row, which
+    would mark a later decision under the key as being stated again."""
+    ch = RecordingCH()
+    with governance_journal.not_journalled("decision.purge"):
+        await store.delete_after_graph(ORG, "team", ["k"], {}, ch=ch)
+    (stmt,) = [s for s in ch.statements(kind="execute") if "loom.decision_rederivations" in s.sql]
+    assert "memory_key IN {keys:Array(String)}" in stmt.sql
+    assert stmt.sql.split(" SETTINGS ")[0].endswith("AND state = 'pending'")
+    assert stmt.params["keys"] == ["k"]
+
+
 async def test_a_statement_every_key_of_which_is_kept_is_not_sent() -> None:
     kept = [("agent-x", "u1", "-", "k"), ("agent-x", "u2", "s1", "k")]
     ch = RecordingCH()

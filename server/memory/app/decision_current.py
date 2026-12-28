@@ -16,18 +16,25 @@ from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from fastapi import HTTPException
+
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
-from server.core.errors import PreconditionFailedError
+from server.core.errors import LoomServerError, PreconditionFailedError
+from server.core.hashing import sha256_value
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import decisions as svc
 from server.memory.app.records import UNSET, RecordChange, restamp_records
 from server.memory.domain import decision_versions
-from server.memory.domain.decision_schema import PROPOSED_TAG, SCHEMA_NAME
+from server.memory.domain.decision_people import people_tags, read_people
+from server.memory.domain.decision_rederive import states_nothing
+from server.memory.domain.decision_schema import PEOPLE_FAMILY, PROPOSED_TAG, SCHEMA_NAME
 from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.decision_versions import stamp_of
+from server.memory.domain.labels import LabelSet
 from server.memory.domain.lineage import (
     AUTHOR_STANCES,
+    EXTRACTOR_AGENT,
     EXTRACTOR_WRITER,
     SUPPORTING_STATES,
     LineageEdge,
@@ -35,12 +42,40 @@ from server.memory.domain.lineage import (
     citation_prefix,
     own_edges,
 )
-from server.memory.store import Identity, KindRecord, decision_sources, get_by_key, records
+from server.memory.store import (
+    Identity,
+    KindRecord,
+    MemoryRow,
+    build_revision_row,
+    decision_sources,
+    get_by_key,
+    insert_versions_over_heads,
+    next_version,
+    records,
+    serialize_value,
+    version_over,
+    written_now,
+)
 
 log = logging.getLogger(__name__)
 
 # The audit row of each write that changes a decision's versions.
 VERSION_AUDIT: Final = "decision.version"
+# The refusals of the memory row's move that every later write meets again: the blacklist
+# refuses the text, or a lock refuses the change of value.
+ROW_REFUSALS: Final = frozenset({"BLACKLISTED", "LOCKED"})
+
+
+def row_refusal(e: BaseException) -> str | None:
+    """The code of `e`, a LoomServerError or an HTTPException with a coded detail, when it
+    is one of ROW_REFUSALS; None otherwise."""
+    if isinstance(e, LoomServerError):
+        code: object = e.code
+    elif isinstance(e, HTTPException) and isinstance(e.detail, dict):
+        code = e.detail.get("code")
+    else:
+        return None
+    return code if isinstance(code, str) and code in ROW_REFUSALS else None
 
 
 def extractor_identity(org: str, namespace: str) -> Identity:
@@ -156,19 +191,21 @@ async def retire_versions(
     *,
     move_row: bool = True,
     purging: Collection[str] = (),
+    label: LabelSet | None = None,
 ) -> str | None:
     """Tombstone the versions `record_ids` of `key` (no scrub: the history keeps them),
     which no live or kept edge supports any more and no person stood behind, and settle
     the rest in the same restamp: the version said latest is the active record, stamped
     with the key's ordinal + 1 when it was not active, the intervals re-tiled by said
     time, so a version gone from the middle leaves no world-time gap, and the memory row
-    states it with its people tags, or keeps its text when `move_row` is False (a person
-    or a process stands behind it). `purging` names the versions the caller purges once
-    this returns: they are left out of the settle, each with an empty interval and an
-    active one superseded, and the ordinal is read while their records stand, so it never
-    falls back to a revision one of them holds. A settle that writes leaves a
-    `decision.version` audit row. Answers the current record id; None, with nothing
-    written, when no version would remain: the caller deletes the row."""
+    states it with its people tags (with `label`, the one a derivation leg computed for
+    it), or keeps its text when `move_row` is False (a person or a process stands behind
+    it). `purging` names the versions the caller purges once this returns: they are left
+    out of the settle, each with an empty interval and an active one superseded, and the
+    ordinal is read while their records stand, so it never falls back to a revision one
+    of them holds. A settle that writes leaves a `decision.version` audit row. Answers
+    the current record id; None, with nothing written, when no version would remain: the
+    caller deletes the row."""
     held = await held_versions(org, namespace, key)
     with own_write_reads():
         history = await records.held_decision_record_history(org, namespace, [key])
@@ -194,7 +231,7 @@ async def retire_versions(
     # Every settle moves a row left stating another version, so a row write that failed
     # after its restamp is made on the next one.
     moved = move_row and await _move_row(
-        org, namespace, key, current, record, svc.parse_record_json(prior.record_json)
+        org, namespace, key, current, record, svc.parse_record_json(prior.record_json), label
     )
     if changes or moved:
         retired = sorted(rid for rid, c in changes.items() if c.status == "tombstoned")
@@ -308,6 +345,7 @@ async def _move_row(
     current: KindRecord,
     payload: Mapping[str, Any],
     before: Mapping[str, Any],
+    label: LabelSet | None = None,
 ) -> bool:
     """Write the decision's memory row as the record `current` (its fields `payload`)
     states it, with its people tags and its said time, over the row read, unless the row
@@ -316,14 +354,20 @@ async def _move_row(
     (`decision.kept_class`). It keeps its pin and the names the new text keeps of those
     the text `before` (the version current before) or the row's own text wrote, as
     `decision.rewrite_decision` keeps them: a row an earlier settle's failed write left
-    stating a retired version still loses that version's names. Whether it wrote."""
+    stating a retired version still loses that version's names. It takes `label` joined
+    with its own. A record that states nothing, a stripped one waiting for its remaining
+    sources, takes an empty row (`_empty_row`). Whether it wrote."""
     from server.memory.app.decision import kept_class, set_decision_row
     from server.memory.app.provenance import carried_pin
     from server.memory.app.write import served_sha256
 
     ident = extractor_identity(org, namespace)
     row = await get_by_key(ident, key, scope=WHOLE_NAMESPACE, fresh=True, strong=True)
-    if row is None or row.value == memory_value(dict(payload), proposed=PROPOSED_TAG in row.tags):
+    if row is None:
+        return False
+    if states_nothing(payload):
+        return await _empty_row(row, payload)
+    if row.value == memory_value(dict(payload), proposed=PROPOSED_TAG in row.tags):
         return False
     edges = await key_edges(org, (namespace, *EXTRACTOR_WRITER, key), row.memory_id)
     await set_decision_row(
@@ -347,11 +391,43 @@ async def _move_row(
             [*svc.label_fields(dict(before)), row.value],
             svc.label_fields(dict(payload)),
         ),
+        label=label,
     )
     return True
 
 
+async def _empty_row(row: MemoryRow, payload: Mapping[str, Any]) -> bool:
+    """The decision's memory row `row` as a revision stating nothing, for the stripped
+    record `payload`: content '', nothing read out of a text (names, files, its quote or
+    its citation), and the people tags of `payload` in place of the row's, so no
+    statement (not even `memory_value`'s "Decided.") is rendered over the empty texts and
+    the row stays a decision row its record is read from. Written over the row read, with
+    no record check: the record is written apart. Whether it wrote: False when the row is
+    empty already."""
+    if row.value == "":
+        return False
+    people = people_tags(read_people(dict(payload), writer_agent=EXTRACTOR_AGENT))
+    tags = [*(t for t in row.tags or () if not t.lower().startswith(PEOPLE_FAMILY)), *people]
+    empty = build_revision_row(
+        row,
+        {
+            "value": serialize_value(""),
+            "value_json": "{}",
+            "content_sha256": sha256_value(""),
+            "version": version_over(row, next_version()),
+            "updated_at": written_now(),
+            "tags": tags,
+            "entities": [],
+            "concepts": [],
+            "files": [],
+        },
+    )
+    await insert_versions_over_heads([empty], [row], exact=True)
+    return True
+
+
 __all__ = [
+    "ROW_REFUSALS",
     "VERSION_AUDIT",
     "audit_version",
     "extractor_identity",
@@ -359,6 +435,7 @@ __all__ = [
     "held_versions_by_key",
     "key_edges",
     "retire_versions",
+    "row_refusal",
     "settled_changes",
     "stamp_said",
     "unmark_source_gone",

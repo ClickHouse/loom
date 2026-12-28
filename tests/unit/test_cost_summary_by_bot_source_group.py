@@ -1,6 +1,7 @@
 """cost.summary groups the ledger by `bot`, by `source` (the registered source a row's
-`args['source_id']` names, with its name) and by `idp_group` (each identity-provider group
-the caller is in now). A call counts in each of its caller's groups, so those rows
+`args['source_id']` names, with its name), by `removal` (the privacy removal a row's
+`args['removal_id']` names) and by `idp_group` (each identity-provider group the caller is
+in now). A call counts in each of its caller's groups, so those rows
 overlap and the totals count it once; under the Postgres authority the groups are the
 head's. The statements run on clickhouse-local against the production table definitions."""
 
@@ -37,6 +38,7 @@ HEAD_MEMBERSHIPS = (
 )
 DOCS_ID = "5f0c1d2e-0000-4000-8000-000000000001"
 OTHER_ID = "5f0c1d2e-0000-4000-8000-000000000002"
+REMOVAL_ID = "7a0c1d2e-0000-4000-8000-0000000000aa"
 
 sql_test = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -136,6 +138,30 @@ def test_by_source_a_row_names_its_source_and_an_unknown_one_reads_empty(
     }
     assert named == [("acme", sorted(["", DOCS_ID, OTHER_ID]), "team-a")]
     assert (out.total_ops, out.total_cost_usd) == (5, 0.9375)
+
+
+@sql_test
+def test_by_removal_a_rederivation_books_to_its_source_and_removal(
+    monkeypatch: pytest.MonkeyPatch, named: list[tuple[str, list[str], str | None]]
+) -> None:
+    rederive = event_row(
+        ts=NOW,
+        operation="worker.decision_rederive",
+        kind="worker",
+        request_id="st_" + "b" * 32,
+        args={"source_id": DOCS_ID, "removal_id": REMOVAL_ID},
+        upstream_cost_usd=0.25,
+    )
+    ch = LocalCH(*_setup(), insert_sql("loom.agent_events", [rederive]))
+    out = _summary(monkeypatch, ["source", "removal"], ch)
+    by = {(r.source, r.removal): (r.ops, r.cost_usd, r.source_name) for r in out.rows}
+    assert by == {
+        (DOCS_ID, REMOVAL_ID): (1, 0.25, "design-docs"),
+        (DOCS_ID, ""): (1, 0.5, "design-docs"),
+        (OTHER_ID, ""): (1, 0.0, ""),
+        ("", ""): (3, 0.4375, ""),
+    }
+    assert (out.total_ops, out.total_cost_usd) == (6, 1.1875)
 
 
 @sql_test

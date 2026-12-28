@@ -8,7 +8,7 @@ notice.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from server.knowledge.app import slack_sources
@@ -18,15 +18,23 @@ from server.knowledge.domain.sources import CHAT_KIND, KnowledgeSource
 from server.knowledge.store import sources as store
 
 
+async def notice_holds(
+    org: str, src: KnowledgeSource, uris: Iterable[str]
+) -> dict[str, MiningHold]:
+    """`mining.notice_hold` of each document of `src` at `uris`, from one read of the
+    source's sync state as it stands (`slack_sources.follow_states`, a read that takes no
+    lease, under the namespace's mirror for a mirrored source); no read for a source of
+    another kind. A failed read raises."""
+    entries: Mapping[str, Any] = {}
+    if src.kind == CHAT_KIND:
+        states = await slack_sources.follow_states(org, src.namespace, [src])
+        entries = mining.notice_entries(src, states.get(src.source_id, {}))
+    return {uri: mining.notice_hold(src, uri, entries) for uri in uris}
+
+
 async def notice_hold(org: str, src: KnowledgeSource, uri: str) -> MiningHold:
-    """`mining.notice_hold` of the document of `src` at `uri`, from the source's sync state
-    as it stands (`slack_sources.follow_states`, a read that takes no lease, under the
-    namespace's mirror for a mirrored source); no read for a source of another kind. A
-    failed read raises."""
-    if src.kind != CHAT_KIND:
-        return ""
-    states = await slack_sources.follow_states(org, src.namespace, [src])
-    return mining.notice_hold(src, uri, mining.notice_entries(src, states.get(src.source_id, {})))
+    """`notice_holds` of the one document of `src` at `uri`."""
+    return (await notice_holds(org, src, (uri,)))[uri]
 
 
 async def copy_mining_hold(
@@ -54,4 +62,4 @@ async def told_of_model_reading(org: str, src: KnowledgeSource, uri: str) -> boo
     return not await notice_hold(org, src, uri)
 
 
-__all__ = ["copy_mining_hold", "notice_hold", "told_of_model_reading"]
+__all__ = ["copy_mining_hold", "notice_hold", "notice_holds", "told_of_model_reading"]

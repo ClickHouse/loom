@@ -228,6 +228,9 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         # decision.record: whether the turns a call names as evidence state its people
         # fields, one call per record.
         "decision_evidence",
+        # The re-derivation of a decision version a privacy removal stripped, from the
+        # passages of its remaining sources: one call per version.
+        "decision_rederive",
         # tracker.duplicate_check judge over the uncertain band
         "dupcheck_judge",
         "observe_extract.event",
