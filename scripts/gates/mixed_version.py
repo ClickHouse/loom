@@ -4858,7 +4858,7 @@ class Scenario:
             )
 
     def list_origin_waits_for_the_fleet(self) -> None:
-        """A shared Drive add with `access: mirrored` while N-1 serves (rule 996): N-1 takes
+        """A shared Drive add with `access: mirrored` while N-1 serves (rule 997): N-1 takes
         no `access` on an add and would store such a source for every reader of the
         namespace. The gate's builds run with mirrored sources off, so N refuses the add
         422 `mirrored_sources_off` before any store request, as it refuses every per-item
@@ -4939,7 +4939,7 @@ class Scenario:
         )
 
     def access_updates_change_nothing(self) -> None:
-        """An update that sends `access` changes nothing on either build (rule 996): no
+        """An update that sends `access` changes nothing on either build (rule 997): no
         build takes the field on `knowledge.source.update`, so each serves the call beside
         a card write, names `access` in `ignored_args` and leaves the source's access as it
         was. N is sent it for a Drive source read by the namespace, with its held value
