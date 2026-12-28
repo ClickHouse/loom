@@ -322,9 +322,10 @@ class _Walk:
         self, m: BaseModel, item: ItemMasking | None, *, skip: Collection[str] = ()
     ) -> dict[str, Any]:
         """Each field of `m` masking changes, with its masked value: a content field (and
-        `_ITEM_TEXT`) under `item`, a model nested in it under the item it names (`_named`)
-        or else `item`. A nested model that changes is copied, never changed in place, as
-        a cache may share it. The fields of `skip` are the caller's."""
+        `_ITEM_TEXT`) under `item`, a model nested in it under the items it records or the
+        item it names (`item_of`), or else `item`. A nested model that changes is copied,
+        never changed in place, as a cache may share it. The fields of `skip` are the
+        caller's."""
         kind = type(m)
         text = content_names(kind) | _ITEM_TEXT.get(kind, frozenset())
         windows = _WINDOWS.get(kind, frozenset())
@@ -826,7 +827,8 @@ def _explained(
 
 async def mask_answers(org: str, answers: Sequence[tuple[Item, BaseModel]], surface: str) -> None:
     """Mask each answer in place under the item it serves, (storage namespace, address),
-    and each model nested in it under the item that model names."""
+    and each model nested in it under the item that model names, an edge under the items
+    it records (`_Walk.item_of`)."""
     _mask_each(await _page(org, answers), answers, surface)
 
 
