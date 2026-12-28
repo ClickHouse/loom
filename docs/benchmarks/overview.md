@@ -90,9 +90,9 @@ method's setting takes at a capacity class (`10m` or `100m`) on a listed corpus,
 stores the measured values as those settings with `--apply-settings`
 ([class run](./results.md#class-run)). Three more of its legs run only when named, each
 beside the load mix with one verdict: `failover` stops a server, a source worker, a
-replica and a zone of each replica shape, `labelled` adds derived-shadow rows and revokes
-a grant behind them, and `governance` runs the erasures, exports, evidence pack and audit
-chain at the class's size
+replica and a zone of the deployment its shape file describes, `labelled` adds
+derived-shadow rows and revokes a grant behind them, and `governance` runs the erasures,
+exports, evidence pack and audit chain at the class's size
 ([failover, labelled and governance legs](./running.md#class-run-failover-labelled-and-governance-legs)).
 With `--admission` its report carries an `admission` block: the class, the reference
 shape it ran on ([documents class run](./running.md#documents-class-run)), each target
@@ -107,11 +107,12 @@ nothing measured reads `measured: null` and is not met. Some targets are read fr
 nothing yet ([the list](./running.md#documents-class-run)), so no class run reads
 admissible until legs measure them. The block is `admissible` only when every leg that
 runs at the class passed, every target was measured and met, a failover row passed on
-each memory authority (this run's and, through `--other-authority-report`, an admission
-run of the same class and build against the other, with a drill of its own), the run's
-verdict is `pass` and the drill passed; the run then prints the `capacity_class` value a
-platform admin sets ([capacity class](../operations/monitoring.md#capacity-class)), and
-otherwise exits with status 3. The bench never sets it.
+each memory authority, on a shape of any kind (this run's and, through
+`--other-authority-report`, an admission run of the same class and build against the
+other, with a drill other than this run's), the run's verdict is `pass` and the drill
+passed; the run then prints the `capacity_class` value a platform admin sets
+([capacity class](../operations/monitoring.md#capacity-class)), and otherwise exits with
+status 3. The bench never sets it.
 
 [`bench/memoryarena/`](../../bench/memoryarena/README.md) (an agent gym that scores later
 sessions of dependent tasks) and [`bench/memorydata/`](../../bench/memorydata/README.md)
