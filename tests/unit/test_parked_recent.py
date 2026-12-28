@@ -31,8 +31,11 @@ from server.core.read_envelope import (
     REASON_WORDS,
     Applied,
     Coverage,
+    CoverageNotes,
     LegCoverage,
     ReplyBudget,
+    SourceCoverage,
+    SourceNote,
     bind_budget,
     fanout_leg,
     present_coverage,
@@ -382,7 +385,8 @@ def _blob(refs: list[dict[str, Any]], cursor: str | None = CURSOR) -> dict[str, 
 
 class _Listing:
     """The fresh knowledge search a page runs from its cursor, and what it was asked; with
-    `counted`, the facet counts it answers and the leg of what they left out."""
+    `counted`, the facet counts it answers and the leg of what they left out. Its
+    coverage names the sources in `sources`."""
 
     def __init__(
         self,
@@ -395,6 +399,7 @@ class _Listing:
         # The named sets the plan was handed, checked already.
         self.named: list[plan.Named | None] = []
         self.searched = 0
+        self.sources: list[SourceCoverage] = []
         self.request = RepoSearchRequest(_scoped(), None, "", 0.0)
         # The knowledge section's source access, which counts read alone take.
         self.read = ReadPlan(ORG)
@@ -416,6 +421,7 @@ class _Listing:
             self.searched += 1
             cov = Coverage(complete=True, summary="")
             cov.legs.append(LegCoverage(leg="knowledge", state="searched", hits=1))
+            cov.sources.extend(self.sources)
             cov.trimmed["no_created_at"] = 2
             section = {"results": [_document("r9", "doc://z")], "next_cursor": "cursor-two"}
             if counted is not None and counted.counts is not None:
@@ -1072,6 +1078,58 @@ async def test_a_page_whose_count_is_whole_is_complete_over_a_list_holding_that_
     assert page.facet_counts == _COUNTS and page.coverage.facet_counts_scope == "filters"
     [row] = blobs
     assert "legs" not in row["blob"]
+
+
+async def test_a_listings_page_restates_what_else_kept_its_first_answer_from_complete(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """A listing's first answer that searched every leg whole is still not complete for
+    two sources that are not current, a source it names as not read and a copy it
+    withheld. Fails when the list it stores holds no count of them, holds a name, or
+    counts the hits a page found changed, which are that page's own; when the page
+    after it answers complete, or counts a source its own search names again; when the
+    list that page stores counts more than the page answers, so the counts grow page by
+    page; or when the third page answers complete."""
+    behind = [
+        SourceCoverage(name="wiki-export", kind="wiki", state="behind"),
+        SourceCoverage(name="drive-export", kind="drive", state="paused"),
+        SourceCoverage(name="handbook", kind="wiki", state="current"),
+    ]
+    withheld = SourceNote(name="crm-accounts", namespace=NS)
+    first = present_coverage(
+        [LegCoverage(leg="knowledge", state="searched", hits=1)],
+        sources=behind,
+        withheld={"stale_copy": 1, "changed_since_page": 2},
+        notes=CoverageNotes(sources=[("source_withheld", withheld)]),
+        empty=False,
+        view="full",
+    )
+    held = {"sources": 2, "notes": 1, "withheld": {"stale_copy": 1}}
+    knowledge: dict[str, Any] = {"results": [_document("r1", "doc://a")]}
+    await parked.continue_listing(_call(), knowledge, _note(), first)
+    [row] = blobs
+    assert row["blob"].get("incomplete") == held and "legs" not in row["blob"]
+    assert "export" not in row["content"] and withheld.name not in row["content"]
+
+    # The second page's own search names one of the two sources, behind as it was.
+    listing = _Listing(monkeypatch)
+    listing.sources = behind[:1]
+    second = await parked.search_query_recent_page(_call(coverage="full"), _page_of(row))
+    assert second is not None and second.coverage is not None
+    cov = second.coverage
+    assert [(source.name, source.state) for source in cov.sources] == [("wiki-export", "behind")]
+    assert (cov.sources_more, cov.source_notes_more, cov.withheld) == (1, 1, {"stale_copy": 1})
+    assert cov.complete is False
+    assert len(blobs) == 2 and blobs[-1]["blob"].get("incomplete") == held
+
+    # The third page's own search names no source.
+    listing.sources = []
+    third = await parked.search_query_recent_page(_call(coverage="full"), _page_of(blobs[-1]))
+    assert third is not None and third.coverage is not None
+    cov = third.coverage
+    assert (cov.sources, cov.sources_more, cov.source_notes_more) == ([], 2, 1)
+    assert cov.withheld == {"stale_copy": 1} and cov.complete is False
+    assert blobs[-1]["blob"].get("incomplete") == held
 
 
 async def test_a_listings_page_restates_the_legs_of_what_it_does_not_read_again(

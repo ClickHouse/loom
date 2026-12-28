@@ -453,7 +453,10 @@ An answer names the call that reads more in a `next`, which a client makes as it
   nothing the first answer left unread: every leg that answer did not search whole, such as a memory leg searched partly
   past a namespace limit or a tier stop, is listed with the same state and reason on every page, with the namespaces it
   names that the caller reads at that time, whichever section the page's hits are of, and a page that lists one is not
-  `complete` ([parked continuation](../reference/read-envelope.md#parked-continuation)).
+  `complete`. Nor is a page of an answer that a source that was not current, a source left to connect or withheld by an
+  admin, or a withheld count kept from `complete`: every page of it counts them, in `coverage.sources_more`,
+  `coverage.source_notes_more` and `coverage.withheld`, and names no such source
+  ([parked continuation](../reference/read-envelope.md#parked-continuation)).
 - `cut.next_live`: the cut left out hits of the `live` section, which are served after every other section. They are
   never parked: one live handle holds them, each under the namespace of its source, and `cut.next_live` is the
   `live.query` call that pages it (`loom_query` on a `context` connection, through `loom_op` where that routes it). Live
@@ -478,8 +481,8 @@ An answer names the call that reads more in a `next`, which a client makes as it
   repeat a document. Write times hold whole seconds, so a write in the second the first page was read counts. A source
   removed since the first page is no longer listed, and its name is not refused. A page whose search past the last document listed fails names no next page, and its
   coverage names the documents unavailable: run the search again. The pages of such a search list what its first answer
-  did not search whole as a `cut.next` page does, the `links_expand` leg of its [linked items](#linked-items) among
-  them, with the namespaces that answer's coverage view listed
+  did not search whole, and count what else kept it from `complete`, as a `cut.next` page does, the `links_expand` leg
+  of its [linked items](#linked-items) among the legs, with the namespaces that answer's coverage view listed
   ([parked continuation](../reference/read-envelope.md#parked-continuation)).
 
 A page is readable for `LOOM_SEARCH_PAGE_TTL_S` seconds (1,800 by default), and only by the caller who made it. A page

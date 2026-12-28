@@ -83,7 +83,7 @@ the present and always carries `complete`, `legs`, `sources`, `withheld`, `trimm
 | `legs`                | One entry per corpus or source the read searched ([legs](#legs)).                                                                                                         |
 | `sources`             | The sources the read drew on and how current each copy is ([sources](#sources)).                                                                                          |
 | `sources_current`     | How many current sources the summary view left out of `sources`.                                                                                                          |
-| `sources_more`        | How many more sources that are not current the summary view left out.                                                                                                     |
+| `sources_more`        | How many more sources that are not current the summary view left out, or a [page](#parked-continuation) counts for the answer it continues.                               |
 | `withheld`            | Items held back, counted by reason ([withheld and trimmed](#withheld-and-trimmed)).                                                                                       |
 | `trimmed`             | Items a request option left out, counted by reason. A trim never makes the answer incomplete.                                                                             |
 | `gaps`                | What a read of another time leaves out.                                                                                                                                   |
@@ -93,7 +93,7 @@ the present and always carries `complete`, `legs`, `sources`, `withheld`, `trimm
 | `source_withheld`     | Sources in scope an admin withheld until they acknowledge what the source exposes.                                                                                        |
 | `rechecked`           | How many of the top hits the read rechecked live.                                                                                                                         |
 | `recheck_unavailable` | The refs of served hits whose access could not be rechecked live. No view cuts it.                                                                                        |
-| `source_notes_more`   | How many entries of `connect_to_read` and `source_withheld` the summary view left out.                                                                                    |
+| `source_notes_more`   | How many entries of `connect_to_read` and `source_withheld` the summary view left out, or a [page](#parked-continuation) counts for the answer it continues.              |
 | `summary`             | The block in one fixed sentence ([summary sentence](#summary-sentence)).                                                                                                  |
 
 Coverage counts only what the caller may read. A namespace the caller cannot read is
@@ -782,6 +782,19 @@ names a limit left unread and those the vector search ended before has them all 
 `Not read` line, since a page lists no `namespaces_searched`. A page's count line prints
 no zero for a section read partly of which the page serves no hit and its reply budget cut
 none.
+
+Nor is a page more complete for what else kept that answer from `complete`: a source that
+was not current, a source listed in `connect_to_read` or `source_withheld`, or a count it
+withheld. The list holds them as counts and holds no name, and every page of the list adds
+the withheld counts to its own under `withheld` and answers the sources that were not
+current in `sources_more` and the listed ones in `source_notes_more`, so such a page is
+not `complete`. A page names no source of the answer it continues: who is shown a source
+is not read again on a page. A page of a search ordered by date lists the sources of its
+own search past its hits, and its two counts are the first answer's less those it lists as
+not current or in the two lists, so the counts do not grow from page to page. The hits a
+page counts in `changed_since_page` are its own and are not held for the page after it.
+The summary states the withheld counts as a search's does; the two source counts are in
+the block alone.
 
 Under a reply budget a page reads its list in two windows at most. The first holds as many
 hits as the first answer kept, scaled by the page's budget against the first answer's, and
