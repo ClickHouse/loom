@@ -10821,6 +10821,76 @@
           "type": "integer",
           "description": "Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that asks for more candidates keeps that many."
         },
+        "vector_hnsw_quantization_code": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of a code branch's chunks and file cards, read as the documents' is."
+        },
+        "vector_hnsw_quantization_conversations": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of conversation turns and session summaries, read as the documents' is."
+        },
+        "vector_hnsw_quantization_documents": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the documents' HNSW graphs: `b1` (one bit per dimension, on a width that is a multiple of 8) or `i8` (one byte); '' takes the width's (`b1` from 3,072 dimensions, else `i8`). A graph table's index is declared at it when the table is created and at the embedding rebuild, so set it before the first migration or rebuild the embeddings; the memory budget prices the class's graphs at it."
+        },
+        "vector_hnsw_quantization_entities": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of entity vectors, read as the documents' is."
+        },
+        "vector_hnsw_quantization_memory": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of memories and memory chunks, read as the documents' is."
+        },
+        "vector_hnsw_quantization_other": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of categories, read as the documents' is."
+        },
+        "vector_hnsw_quantization_tracker": {
+          "default": "",
+          "enum": [
+            "",
+            "b1",
+            "i8"
+          ],
+          "type": "string",
+          "description": "The quantization of the HNSW graphs of tracker items, read as the documents' is."
+        },
         "vector_hnsw_rescore_multiplier": {
           "default": 8.0,
           "maximum": 100.0,

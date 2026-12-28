@@ -386,7 +386,8 @@ async def test_a_build_reports_the_cache_growth_its_first_load_observed(
     assert ready.detail[vi.LOADED_BY] == budget.OBSERVED, ready.detail
     parts = ready.detail["observed_parts"]
     assert sum(parts) == 10_000, parts
-    modelled = budget.graph_model_bytes(parts, await index_state.declared_width(DOCUMENT_INDEX))
+    width = await index_state.declared_width(DOCUMENT_INDEX)
+    modelled = budget.graph_model_bytes(parts, width, "documents")
     observed = vi.graph_bytes(ready.detail[vi.GRAPH_BYTES])
     assert abs(observed - modelled) <= 0.05 * modelled, (observed, modelled)
     admin = mint_test_token(org=ns.org, namespaces=[NS], roles=["admin"], subject="ada")

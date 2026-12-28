@@ -51,12 +51,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import json
 import math
 import os
 import random
 import shlex
 import signal
+import statistics
 import sys
 import time
 from collections import Counter, defaultdict
@@ -1457,6 +1459,19 @@ def place(result: dict[str, Any], path: str, value: Any) -> None:
         result[section] = value
 
 
+def in_flight_median(calls: Sequence[Call], span_s: float) -> int:
+    """The median, over each second of the main schedule's `span_s`, of its calls in
+    flight then: each from its due time for as long as it took."""
+    main = [c for c in calls if c.segment not in ("peak", "backfill")]
+    starts = sorted(c.due for c in main)
+    ends = sorted(c.due + c.ms / 1000 for c in main)
+    counts = [
+        bisect.bisect_right(starts, t) - bisect.bisect_right(ends, t)
+        for t in range(math.ceil(span_s))
+    ]
+    return statistics.median_low(counts) if counts else 0
+
+
 async def run_mix[T](
     run: LoadRun,
     plan: Plan,
@@ -1516,6 +1531,7 @@ async def _measure(
         },
     )
     keep("spend", {"usd": round(driven.spent_usd, 2), "cap_usd": plan.spend_cap_usd})
+    keep("in_flight_median", in_flight_median(driven.calls, plan.parts[-1].end))
     tokens, logged = answer_tokens(ch, [c.run_id for c in driven.calls if c.run_id])
     return judge(plan, driven, unbuilt, tokens, logged, keep)
 

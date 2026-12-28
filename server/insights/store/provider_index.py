@@ -43,12 +43,15 @@ async def reset_derived_index(dimensions: int, *, ch: _CHClient | None = None) -
 
     The caller holds the rebuild's exclusive fence with every writer drained, as for
     the table renames beside it."""
-    wanted = vector_index_ddl.index_type(dimensions)
     client = ch or _default_client()
     for table in vector_index_ddl.INDEX_TABLES:
         await _empty(table, client)
         declared = await client.query_one(
             vector_index_ddl.DECLARED, {"table": table, "name": vector_index_ddl.INDEX_NAME}
+        )
+        cls = vector_index_ddl.TABLE_CLASS[table]
+        wanted = vector_index_ddl.index_type(
+            dimensions, vector_index_ddl.quantization(dimensions, cls)
         )
         if declared is not None and str(declared["type_full"]) == wanted:
             continue

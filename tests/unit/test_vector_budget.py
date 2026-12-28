@@ -86,7 +86,7 @@ def test_the_model_matches_the_cache_growth_a_load_measured(
     at `quantization` and 32 connections loaded on ClickHouse 26.11, after the cache
     was dropped (`bench/vector_loaded_bytes.py`). `b1` is the deployment default: the
     tables declare it from 3,072 dimensions."""
-    assert vector_index_ddl.quantization(dim) == quantization
+    assert vector_index_ddl.width_quantization(dim) == quantization
     assert abs(arena.model_bytes(rows, dim, quantization, 32) - grown) <= 32
 
 
@@ -100,11 +100,11 @@ def test_no_rows_take_nothing_and_an_unknown_index_raises() -> None:
 
 def test_a_partition_counts_one_graph_a_part() -> None:
     dim = 1024
-    quantization = vector_index_ddl.quantization(dim)
+    quantization = vector_index_ddl.quantization(dim, "documents")
     one = arena.model_bytes(20_000, dim, quantization, vector_index_ddl.MAX_CONNECTIONS)
-    assert budget.graph_model_bytes([20_000, 20_000], dim) == 2 * one
-    assert budget.graph_model_bytes([40_000], dim) != 2 * one  # no constant factor
-    assert budget.graph_model_bytes([], dim) == 0
+    assert budget.graph_model_bytes([20_000, 20_000], dim, "documents") == 2 * one
+    assert budget.graph_model_bytes([40_000], dim, "documents") != 2 * one  # no constant factor
+    assert budget.graph_model_bytes([], dim, "documents") == 0
 
 
 KEY_A = ("loom.chunk_vectors", "a", "docs")
@@ -229,6 +229,24 @@ async def test_a_parts_loaded_bytes_are_the_model_at_the_width_its_table_declare
     assert gone.sent == [budget.PART_ROWS]
     bare = _Client(**{budget.PART_ROWS: {"rows": 30_000}, vector_index_ddl.DECLARED: None})
     assert await budget.loaded_bytes("chunk_vectors", "all_1_9_2", ch=bare) == 0  # type: ignore[arg-type]
+    b1 = {"type_full": vector_index_ddl.index_type(1024, "b1")}
+    ch = _Client(**{budget.PART_ROWS: {"rows": 30_000}, vector_index_ddl.DECLARED: b1})
+    loaded = await budget.loaded_bytes("chunk_vectors", "all_1_9_2", ch=ch)  # type: ignore[arg-type]
+    assert loaded == arena.model_bytes(30_000, 1024, "b1", vector_index_ddl.MAX_CONNECTIONS)
+
+
+def test_a_class_graph_is_priced_at_the_class_quantization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A class that names its quantization is priced at it, the others at the width's."""
+    monkeypatch.setattr(settings, "vector_hnsw_quantization_code", "b1")
+    connections = vector_index_ddl.MAX_CONNECTIONS
+    assert budget.graph_model_bytes([50_000], 1024, "code") == arena.model_bytes(
+        50_000, 1024, "b1", connections
+    )
+    assert budget.graph_model_bytes([50_000], 1024, "documents") == arena.model_bytes(
+        50_000, 1024, "i8", connections
+    )
 
 
 def _held_bytes(graphs: dict[str, dict[tuple[str, str], int]], read: list[Any]) -> Any:
@@ -265,7 +283,7 @@ async def test_a_refusal_weighs_the_sums_of_the_ready_graphs(
     }
     read: list[Any] = []
     monkeypatch.setattr(index_state, "graph_bytes_held", _held_bytes(graphs, read))
-    monkeypatch.setattr(budget, "graph_model_bytes", lambda part_rows, dim: sum(part_rows))
+    monkeypatch.setattr(budget, "graph_model_bytes", lambda part_rows, dim, cls: sum(part_rows))
     monkeypatch.setattr(settings, "vector_index_memory_org_share_max", 1.0)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 1000)
     build = budget.BuildRequest("a", "docs", "documents", rows=650, dim=4)
@@ -337,7 +355,7 @@ async def test_an_admission_weighs_the_room_then_the_builds_in_flight(
     monkeypatch.setattr(index_state, "graph_bytes_held", _held_bytes({}, []))
     monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(org_registry, "work_refused", work_refused)
-    monkeypatch.setattr(budget, "graph_model_bytes", lambda part_rows, dim: sum(part_rows))
+    monkeypatch.setattr(budget, "graph_model_bytes", lambda part_rows, dim, cls: sum(part_rows))
     monkeypatch.setattr(settings, "vector_index_memory_org_share_max", 1.0)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 100)
     monkeypatch.setattr(settings, "vector_index_builds_in_flight", 2)

@@ -279,7 +279,7 @@ async def _budget_refusals(
     no_graph = {
         u
         for u, n in zip(told, rows, strict=True)
-        if weights[u].passed(budget.graph_model_bytes([n], widths[state_spec(u.cls)]))
+        if weights[u].passed(budget.graph_model_bytes([n], widths[state_spec(u.cls)], u.cls))
     }
     return no_graph, {u for u, need in routers.items() if weights[u].passed(need)}
 
@@ -489,7 +489,7 @@ def _dry_run(method: Method, cls: VectorClass, rows: int, dims: int) -> referenc
         rows=rows,
         written_7d=0,
         dim=dims,
-        quantization=vector_index_ddl.quantization(dims),
+        quantization=vector_index_ddl.quantization(dims, cls),
         connections=vector_index_ddl.MAX_CONNECTIONS,
         own_parts=0,
         table_parts=0,

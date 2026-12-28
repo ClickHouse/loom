@@ -70,7 +70,7 @@ from server.core.logging_config import log_value
 from server.core.vectors.index import budget, build, methods
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import CLASS_INDEXES
+from server.core.vectors.index.classes import CLASS_INDEXES, graph_class
 from server.knowledge.domain.sources import FIRST_FULL_KEY, json_object
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import sources
@@ -305,7 +305,7 @@ async def _fitting(org: str, live: Mapping[str, int], *, model: str) -> tuple[li
     fits: list[str] = []
     over: list[str] = []
     for ns in sorted(live, key=lambda ns: (-live[ns], ns)):
-        need = budget.graph_model_bytes([live[ns]], width) if width else 0
+        need = budget.graph_model_bytes([live[ns]], width, "documents") if width else 0
         if weight.passed(need) is not None:
             over.append(ns)
             continue
@@ -330,7 +330,7 @@ async def _unloaded(org: str, *, model: str, width: int) -> int:
     admission weighs it beside the next."""
     documents = [ns for ns, _ in await _to_load(DOCUMENT_INDEX, org)]
     chunks = await repo.namespaces_past(org, documents, model=model, rows=1)
-    unloaded = budget.graph_model_bytes(chunks.values(), width)
+    unloaded = budget.graph_model_bytes(chunks.values(), width, "documents")
     memory = functools.partial(memory_vector_index_build.graph_rows, chunks=False)
     unloaded += await _priced(MEMORY_INDEX, org, memory)
     chunk_rows = _whole(memory_vector_index_build.chunk_graph_rows)
@@ -359,7 +359,8 @@ async def _priced(
     width = await index_state.declared_width(spec)
     if not width:
         return 0
-    return budget.graph_model_bytes([await rows(org, ns, scope) for ns, scope in units], width)
+    rows_of = [await rows(org, ns, scope) for ns, scope in units]
+    return budget.graph_model_bytes(rows_of, width, graph_class(spec.index_table))
 
 
 async def _to_load(spec: vi.IndexSpec, org: str) -> list[tuple[str, str]]:

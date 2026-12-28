@@ -494,7 +494,7 @@ def _loaded(index: vi.IndexState, part_rows: list[int], dims: int) -> tuple[int,
     is never reported."""
     recorded = index.loaded_bytes()
     if recorded is None:
-        return budget.graph_model_bytes(part_rows, dims), budget.BLOCK_CAPACITY
+        return budget.graph_model_bytes(part_rows, dims, "documents"), budget.BLOCK_CAPACITY
     observed = index.detail.get(vi.LOADED_BY) == budget.OBSERVED
     return recorded, budget.OBSERVED if observed else budget.BLOCK_CAPACITY
 
@@ -1370,7 +1370,7 @@ async def _dry_run(
         rows=rows,
         written_7d=written,
         dim=dims,
-        quantization=vector_index_ddl.quantization(dims),
+        quantization=vector_index_ddl.quantization(dims, cls),
         connections=vector_index_ddl.MAX_CONNECTIONS,
         own_parts=own_parts,
         table_parts=table_parts,

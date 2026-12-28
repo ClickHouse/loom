@@ -4193,6 +4193,37 @@ settings:
   # asks for more candidates keeps that many. [live]
   # vector_hnsw_ef_search: 256
 
+  # The quantization of the documents' HNSW graphs: `b1` (one bit per dimension, on a
+  # width that is a multiple of 8) or `i8` (one byte); '' takes the width's (`b1` from
+  # 3,072 dimensions, else `i8`). A graph table's index is declared at it when the table
+  # is created and at the embedding rebuild, so set it before the first migration or
+  # rebuild the embeddings; the memory budget prices the class's graphs at it. [restart]
+  # vector_hnsw_quantization_documents: ""
+
+  # The quantization of the HNSW graphs of memories and memory chunks, read as the
+  # documents' is. [restart]
+  # vector_hnsw_quantization_memory: ""
+
+  # The quantization of the HNSW graphs of a code branch's chunks and file cards, read
+  # as the documents' is. [restart]
+  # vector_hnsw_quantization_code: ""
+
+  # The quantization of the HNSW graphs of conversation turns and session summaries,
+  # read as the documents' is. [restart]
+  # vector_hnsw_quantization_conversations: ""
+
+  # The quantization of the HNSW graphs of entity vectors, read as the documents' is.
+  # [restart]
+  # vector_hnsw_quantization_entities: ""
+
+  # The quantization of the HNSW graphs of tracker items, read as the documents' is.
+  # [restart]
+  # vector_hnsw_quantization_tracker: ""
+
+  # The quantization of the HNSW graphs of categories, read as the documents' is.
+  # [restart]
+  # vector_hnsw_quantization_other: ""
+
   # Candidates a search through an HNSW graph, or through an `ivf` namespace's clusters,
   # asks for per row it serves, 1 to 100, and at least 60, each rescored at full
   # precision. [live]

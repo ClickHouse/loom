@@ -366,7 +366,7 @@ async def test_the_admission_counts_the_graphs_of_both_stores(
     held = {"deployment": 100, "org_bytes": 100, "namespace_bytes": 0}  # "m"'s graph
     ch.on(memory.graph_bytes_held, [held])
     build = budget.BuildRequest(ORG, "a", "documents", rows=1_000, dim=4)
-    need = budget.graph_model_bytes([1_000], 4)
+    need = budget.graph_model_bytes([1_000], 4, "documents")
 
     async def whole_builds_live(spec: vi.IndexSpec) -> bool:
         return False

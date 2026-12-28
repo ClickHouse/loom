@@ -191,10 +191,13 @@ LOAD_SECONDS_ESTIMATE: Final = 10
 GraphKey = tuple[str, str, str, str]
 
 
-def graph_model_bytes(part_rows: Iterable[int], dim: int) -> int:
+def graph_model_bytes(part_rows: Iterable[int], dim: int, cls: VectorClass) -> int:
     """The loaded bytes of a partition's graphs, one per part, at the quantization and
-    the connectivity the index tables declare for `dim`-wide vectors."""
-    quantization = vector_index_ddl.quantization(dim)
+    the connectivity the index tables of class `cls` declare for `dim`-wide vectors."""
+    return _model_bytes(part_rows, dim, vector_index_ddl.quantization(dim, cls))
+
+
+def _model_bytes(part_rows: Iterable[int], dim: int, quantization: str) -> int:
     return sum(
         arena.model_bytes(rows, dim, quantization, vector_index_ddl.MAX_CONNECTIONS)
         for rows in part_rows
@@ -202,9 +205,9 @@ def graph_model_bytes(part_rows: Iterable[int], dim: int) -> int:
 
 
 async def loaded_bytes(table: str, part: str, *, ch: _CHClient | None = None) -> int:
-    """One active part's graph at the model, from its rows and the width the table's
-    index declares; 0 for no such part or a table that declares no index. `table` is
-    named without its database, as the system tables name it."""
+    """One active part's graph at the model, from its rows and the width and the
+    quantization the table's index declares; 0 for no such part or a table that declares
+    no index. `table` is named without its database, as the system tables name it."""
     client = ch or _default_client()
     row = await client.query_one(PART_ROWS, {"table": table, "part": part})
     if row is None:
@@ -212,8 +215,12 @@ async def loaded_bytes(table: str, part: str, *, ch: _CHClient | None = None) ->
     declared = await client.query_one(
         vector_index_ddl.DECLARED, {"table": table, "name": vector_index_ddl.INDEX_NAME}
     )
-    width = vector_index_ddl.declared_width(str(declared["type_full"])) if declared else 0
-    return graph_model_bytes([int(row["rows"])], width) if width else 0
+    if declared is None:
+        return 0
+    type_full = str(declared["type_full"])
+    width = vector_index_ddl.declared_width(type_full)
+    quantization = vector_index_ddl.declared_quantization(type_full)
+    return _model_bytes([int(row["rows"])], width, quantization) if width else 0
 
 
 def switched_off() -> bool:
@@ -432,7 +439,7 @@ async def refusal(
     when it fits. At budget 0 every graph is refused, one of no rows too; any other
     budget fits a graph of no rows, which reads no other graph. Raises when the budget
     cannot be read."""
-    need = graph_model_bytes([build.rows], build.dim)
+    need = graph_model_bytes([build.rows], build.dim, build.cls)
     if not need:
         return _passed(await limit_bytes(ch=ch), 0, 0) or ""
     own_table, org, namespace, _ = build.graph

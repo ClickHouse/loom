@@ -3003,10 +3003,11 @@ whose op or setting the build lacks is withheld as "not built":
   largest scope searched by the codes-first statement at shortlist multipliers 3, 5, 10,
   30 and 100, against the exact scan. A multiplier is raised to the server's shortlist
   floor, and multipliers raised to one value are one cell. The passing cell of least
-  median CPU sets `vector_codes_first_multiplier_<class>`; a class with no passing cell
-  sets `vector_method_default_<class>` to `exact`, and documents `vector_graph_fallback`
-  to `exact` too. A column's codec is fixed when its table is created, so the codec is
-  reported, not set.
+  median CPU sets `vector_codes_first_multiplier_<class>`. A scanned class with no
+  passing cell sets `vector_method_default_<class>` to `exact`. Documents keeps its graph
+  default and sets `vector_graph_fallback` to `exact`, which a graph that cannot serve a
+  search and a namespace below the graph's minimum read. A column's codec is fixed when
+  its table is created, so the codec is reported, not set.
 - `thresholds`: scopes of 50,000 to 4,000,000 rows, up to the class's largest, each
   searched 300 times at 4 a second beside the [load mix](#load-mix), once by the
   codes-first statement and once by the exact one, up to the first scope past both bars
@@ -3018,16 +3019,34 @@ whose op or setting the build lacks is withheld as "not built":
   only when it fell short of its schedule or reached its spend cap, never for the
   entries it leaves out as not built. `vector_method_not_helping_share` is not measured
   and keeps its default.
-- `graph`: the graph's loaded bytes per quantization against the block model (off by a
+- `graph`: each class's largest scope set to `hnsw` through
+  `knowledge.vector_search_set` and built by its worker, then recall and CPU over
+  `vector_hnsw_ef_search` (64 to 512) and `vector_hnsw_rescore_multiplier` (4 to 16):
+  documents through `knowledge.search`, every other class by the server's own candidate
+  statement on its graph table, after which the scope is set back to its class default.
+  The smallest `ef`, then the smallest rescore multiplier, at which every class meets the
+  probe rule sets both; a class not measured withholds them. Each documents answer's
+  `vector_methods` and `vector_index_skipped` must show that the graph ranked it: a cell
+  with any other search measured the scan, and withholds the sweep. Then the graph's
+  loaded bytes per quantization (`b1`, `i8`, `bf16`) against the block model (off by a
   share of the loaded bytes, as `bench/vector_loaded_bytes.py` counts it), its cold-load
-  time and its merge-rebuild CPU, on scratch tables of one and eight parts; and on the
-  largest documents scope, recall and CPU over `vector_hnsw_ef_search` (64 to 512) and
-  `vector_hnsw_rescore_multiplier` (4 to 16). The smallest `ef`, then the smallest
-  rescore multiplier, that meets the probe rule sets both. Each answer's `vector_methods`
-  and `vector_index_skipped` must show that the graph ranked it: a cell with any other
-  search measured the scan, and withholds the sweep. The sweep searches documents alone,
-  so every other class's row is withheld.
-- `ivf`: withheld: the run does not measure the probe-list method.
+  time and its merge-rebuild CPU, on scratch tables of one and eight parts. Each class's
+  `vector_hnsw_quantization_<class>` is the widest quantization the setting takes whose
+  graph read meets the recall rules and whose graph of the class's largest scope fits the
+  memory budget, else the cheapest that meets them; the row names each of the class's
+  graph tables that declares another until it is rebuilt. `bf16` is measured and
+  reported, never stored: the budget has no block model of it.
+- `ivf`: the largest documents scope set to `ivf` and clustered, searched over
+  `vector_ivf_probes` (16 to 128) and `vector_ivf_codes_multiplier` (10 to 50); the cell
+  of least CPU that meets the recall rules sets both, and each cell records the probes
+  and codes multiplier the scope serves, which its build's recall check may raise. Then a
+  scope clustered at each `vector_ivf_target_cluster_rows` of 5,000, 10,000 and 20,000,
+  each a namespace of its own since a clustered copy keeps its cluster ids, sets that
+  setting the same way. Last, the ladder from 1,000,000 rows on the clusters against the
+  codes scan: the documents scan threshold is set to the smaller of the first scope where
+  the clusters take less CPU and the `thresholds` leg's, rounded up to 100,000, and a
+  difference of more than one rung is said. A scope its build leaves one cluster, or a
+  search the clusters did not rank, withholds the measure.
 - `part-budget`: the planning time and restart attach time of a scratch graph table at
   500, 1,000, 2,500 and 5,000 parts, its merges stopped again after each attach and each
   count read from `system.parts`; the most parts planned within 25 ms and attached within
@@ -3035,29 +3054,45 @@ whose op or setting the build lacks is withheld as "not built":
 - `min-chunks`: the first documents scope of the ladder where the graph beats the scan on
   both p95 and CPU sets `knowledge_vector_index_min_chunks`; a scope where the graph did
   not rank every graph search withholds the leg.
-- `metadata-filter`: searches of the largest documents scope on its graph whose filters
-  keep 10%, 1% and 0.1% of its rows, beside the load mix, over
+- `metadata-filter`: searches of the largest documents scope, one set to `hnsw` and one
+  to `ivf`, whose filters keep 10%, 1% and 0.1% of its rows, beside the load mix, over
   `vector_filter_postfilter_min_share` and `vector_filter_fetch_multiplier`. The cell of
   least CPU whose every filter meets a mean recall of 0.95 and a p95 of 1,500 ms, with no
   statement asking for more than `vector_index_candidate_ceiling` rows, sets both. A
-  cell beside a withheld load mix, or with a search the graph did not rank, withholds the
-  leg and ends the sweep there. A search whose filter kept too few of the graph's rows
-  (`filtered`) reads the scan as the settings ask and withholds nothing.
-- `concurrency`: withheld: the run does not measure
-  `vector_scan_concurrent_read_min_rows`.
-- `scoped`: each scoped class at ten times its largest expected scope, beside the load
-  mix, against its p95 and CPU bars; and the statements of `memory.set` against the
-  conflict read's 0.2 s of CPU, an upper bound since it counts all of the write's
-  statements.
-- `ivf-vs-scan`: at `100m` only, and withheld there, as `ivf` is.
+  cell beside a withheld load mix, or with a search the graph or the clusters did not
+  rank, withholds the leg and ends the sweep there. A search whose filter kept too few of
+  the graph's rows (`filtered`) reads the scan as the settings ask and withholds nothing.
+- `concurrency`: scans of scopes of 100,000 and 1,000,000 rows, of documents through
+  `knowledge.search` and of each scoped class by its codes-first statement, by 1, 4 and
+  16 callers and by the load mix's median calls in flight, with
+  `vector_scan_concurrent_read_min_rows` at its default (1,024) and at 0. A scan
+  statement whose `merge_tree_min_rows_for_concurrent_read` in `system.query_log` is not
+  the value fails the row. 0 is set only where its p95 at the mix's calls in flight is
+  lower at every scope; the default is kept wherever it is faster.
+- `scoped`: each scoped class at ten times its largest expected scope, set through
+  `knowledge.vector_search_set` to the method the threshold report recommends for it,
+  beside the load mix, against its p95 and CPU bars; and the statements of `memory.set`
+  against the conflict read's 0.2 s of CPU, an upper bound since it counts all of the
+  write's statements.
+- `ivf-vs-scan`: at `100m` only, withheld at `10m`. The clusters of the largest
+  documents scope at the chosen probes against its codes scan at the chosen multiplier,
+  each by the server's statement over the copy as served and over a scratch copy ordered
+  without the tenant prefix: probes, rows and bytes read, CPU, p95, recall, and the
+  saturated rate, the highest of 1 to 32 a second, each sent for 60 s, whose p95 stays
+  within twice the first's with no send skipped or failed. The clusters over the served
+  copy meet the 250 ms and 1 s bars and the recall rules; the other arms are reported.
 - `stored-bytes`: `bench/documents_scale.py`'s leg of that name on the load mix's store,
   the bytes the document vectors take on disk: a miss of its bars fails the row.
 
-**Settings.** The measured values form a plan, and every setting in it is live. Without
-`--apply-settings` the run prints it and changes nothing. With it, each setting is
+**Settings.** The measured values form a plan, each setting `live` or `restart`. Without
+`--apply-settings` the run prints it and changes nothing. With it, each live setting is
 written through `/v1/admin/settings.set` with the value in force at the start as
 `expected`, so a value an administrator changed during the run is kept and its row says
-so, and every write shows in `settings.history`. A setting the server does not list is
+so, and every write shows in `settings.history`. Each restart setting
+(`vector_hnsw_quantization_<class>`) is written to the settings file (`--settings-file`,
+else `<report>-settings.yaml`), keeping what the file holds; the server takes it from
+`LOOM_SETTINGS_FILE` when it starts, and a graph table declares it once the table is
+created or the embeddings are rebuilt. A setting the server does not list is
 withheld unsent. A leg that moves a setting to measure it restores the value in force
 when it ends, whatever stops it, a set whose answer never came included. A setting it
 cannot set back is named in the report's `restore_failed` and fails the run, and its row

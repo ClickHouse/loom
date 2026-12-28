@@ -659,13 +659,13 @@ def test_a_memory_scope_is_told_its_own_graph_priced_with_the_chunk_graph_a_set_
     row = written(world)["support", "threshold/memory/shared"]
     assert row.value == "report" and row.detail["recommended"] == ["hnsw"]
     assert row.detail["graph_refused"] is None and row.detail["cost"]["build_seconds"] > 0
-    both = budget.graph_model_bytes([984_400 + 400_000], 1024)
+    both = budget.graph_model_bytes([984_400 + 400_000], 1024, "memory")
     assert row.detail["cost"]["memory_bytes"] == both and world.memory_chunks == [True]
     world.slots, world.written, world.memory_chunks = [], [], []
     world.values[True] = SlotValues({("support", "method/memory/private"): "hnsw"})
     run(world)
     row = written(world)["support", "threshold/memory/shared"]
-    own = budget.graph_model_bytes([984_400], 1024)
+    own = budget.graph_model_bytes([984_400], 1024, "memory")
     assert row.detail["cost"]["memory_bytes"] == own and world.memory_chunks == [False]
     world.slots, world.written, world.fleet = [], [], False
     run(world)

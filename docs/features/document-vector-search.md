@@ -481,6 +481,14 @@ from each part's rows, the vector width, the quantization and the connectivity. 
 bytes a part holds on disk are not used: a loaded graph is larger, by a factor that
 changes with its size.
 
+A graph's quantization is `b1` from 3,072 dimensions and `i8` below, unless its class
+names another: `LOOM_VECTOR_HNSW_QUANTIZATION_<CLASS>` (`DOCUMENTS`, `MEMORY`, `CODE`,
+`CONVERSATIONS`, `ENTITIES`, `TRACKER` or `OTHER`) takes `b1`, on a width that is a
+multiple of 8, or `i8`. A graph table is declared at it when the table is created and when
+the embeddings are rebuilt, so set it before the first migration or rebuild the
+embeddings after a change; the budget prices the class's graphs at it from the restart
+that reads it.
+
 A set that queues a graph is refused (422) while the graph would pass the budget, or
 `LOOM_VECTOR_INDEX_MEMORY_ORG_SHARE_MAX` of it for the org, and the sentence names the
 setting and the graph's own need, and no other namespace. Graphs grow as a namespace
@@ -947,8 +955,9 @@ each index is built from nothing. What ClickHouse must be given for the index is
 [deployment](../operations/deployment.md#document-vector-index).
 
 The thresholds, the codes-first shortlist multiplier, the graph's search and filter
-settings, the part budget and the index minimum can be measured for a deployment's
-capacity class and stored as these settings by the documents class run
+settings and quantization, the probe-list settings, the part budget, the index minimum
+and the scans' concurrent-read threshold can be measured for a deployment's capacity
+class and stored as these settings by the documents class run
 ([class run](../benchmarks/results.md#class-run)).
 
 Three more settings set the report's shares of a threshold:
