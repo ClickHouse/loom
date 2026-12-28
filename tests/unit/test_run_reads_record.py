@@ -241,7 +241,7 @@ async def test_a_second_reply_over_the_same_namespaces_writes_nothing_and_a_new_
     await _record(_bot(), _served("a", "b"))
     await _record(_bot(), _served("a", "b"))
     assert len(store.inserts) == 1
-    bound = SimpleNamespace(audience=SimpleNamespace(wire=lambda: "group:eng"))
+    bound = SimpleNamespace(org=ORG, audience=SimpleNamespace(wire=lambda: "group:eng"))
     monkeypatch.setattr(run_reads.reach, "current", lambda: bound)
     await _record(_bot(), _served("a"))
     assert len(store.inserts) == 2
