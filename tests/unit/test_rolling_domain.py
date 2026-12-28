@@ -369,3 +369,79 @@ def test_an_edge_comes_due_by_its_revisions_range_or_at_once() -> None:
     # Mined before mining was turned on, or its range dropped once due: stamped now.
     assert rolling.stamp_at(ranges, 2, window, NOW) == NOW
     assert rolling.stamp_at([], 3, window, NOW) == NOW
+
+
+def test_an_edges_window_ends_by_its_revisions_range_or_is_unknown() -> None:
+    """Fails when the window end a decision takes from another copy it rests on is not
+    the one that copy's own decisions carry (`Recorded.ends`), or when an edge no range
+    holds, which is stamped at once, names one."""
+    window = rolling.Rolling(14, True)
+    at = NOW - timedelta(days=1)
+    ranges = rolling.record_mined([], 3, at)
+    assert rolling.window_end(ranges, 3, window) == rolling.Recorded.of(3, at, window).ends
+    assert rolling.window_end(ranges, 2, window) is None
+    assert rolling.window_end([], 3, window) is None
+
+
+def test_the_maps_keyed_by_address_are_document_maps() -> None:
+    """Fails when a sync-state map keyed by address stays whole in the state's head, which
+    every write of the source rewrites."""
+    from server.knowledge.domain.sources import DOCUMENT_MAPS
+
+    by_address = {
+        rolling.QUEUE_KEY,
+        rolling.EXPIRED_KEY,
+        rolling.MINED_KEY,
+        rolling.TERMS_SPENT_KEY,
+    }
+    assert by_address <= DOCUMENT_MAPS
+
+
+@pytest.mark.asyncio
+async def test_a_cited_copys_window_end_is_read_from_its_sources_ranges(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the end of a cited copy's window is not read from the ranges its source
+    recorded, when a copy of a source that is not rolling, or that is gone, names one, or
+    when a source is read more than once."""
+    import json
+
+    from server.knowledge.app import document_reads
+    from server.knowledge.store import sources as source_store
+
+    at = NOW - timedelta(days=2)
+    sources = {
+        "drive": _source(kind_options={rolling.DAYS_KEY: 14}),
+        "wiki": _source("notion"),
+    }
+    reads: list[tuple[str, Any]] = []
+
+    async def get_source(org: str, ns: str, name: str, **kw: Any) -> Any:
+        reads.append(("source", name))
+        return sources.get(name)
+
+    async def read_states(org: str, ns: str, by_name: Any, **kw: Any) -> Any:
+        reads.append(("state", kw["entries"]))
+        mined = {URI: rolling.stored_ranges(rolling.record_mined([], 3, at))}
+        return {name: {"detail": json.dumps({rolling.MINED_KEY: mined})} for name in by_name}
+
+    monkeypatch.setattr(source_store, "get_source", get_source)
+    monkeypatch.setattr(source_store, "read_states", read_states)
+    cited = {
+        ("docs", "drive", URI, 3),
+        ("docs", "drive", URI, 2),  # no range holds it
+        ("docs", "wiki", "https://example.com/page", 1),  # not rolling
+        ("docs", "gone", URI, 3),  # no source by the name
+        ("docs", "", URI, 3),  # no source at all
+    }
+    ends = await document_reads.copy_window_ends("acme", cited)
+    assert ends == {("docs", "drive", URI, 3): at + timedelta(days=14)}
+    assert sorted(reads, key=str) == sorted(
+        [
+            ("source", "drive"),
+            ("source", "gone"),
+            ("source", "wiki"),
+            ("state", {"drive": {rolling.MINED_KEY: [URI]}}),
+        ],
+        key=str,
+    )

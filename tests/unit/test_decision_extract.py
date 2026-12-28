@@ -31,11 +31,11 @@ from server.memory.app import decisions as svc
 from server.memory.app import pr_decision_extract as pde
 from server.memory.app.search.scoring import per_key_fetch
 from server.memory.domain import decision_extract as dx
-from server.memory.domain import lineage
+from server.memory.domain import lineage, record_kinds
 from server.memory.domain.corpus_synthesis import CorpusChunk, Window
 from server.memory.domain.decision_lineage_links import ScopeLink
 from server.memory.domain.decision_provenance import DecisionProvenance
-from server.memory.domain.decision_schema import PR_SOURCE_TAG, window_tag
+from server.memory.domain.decision_schema import PR_SOURCE_TAG, WINDOW_TAG, window_tag
 from server.memory.domain.delete_marks import (
     cascade_privacy_trace,
     cascade_trace,
@@ -356,6 +356,12 @@ class _World:
         self.labels_sent: list[LabelSet | None] = []
         # Whether every live build keeps a decision's removals on its record.
         self.records_keep_removals = True
+        # The end of each rolling copy's window (`document_reads.copy_window_ends`), and the
+        # copies each read of them named.
+        self.copy_ends: dict[tuple[str, str, str, int], datetime] = {}
+        self.copy_reads: list[set[tuple[str, str, str, int]]] = []
+        # The reserved tag prefixes each decision.record and tag update wrote as owner.
+        self.owned: list[frozenset[str]] = []
         self._patch(monkeypatch)
         # Set for this test only: monkeypatch puts the module back after it.
         monkeypatch.setattr(sys.modules[__name__], "_WORLD", self)
@@ -595,6 +601,7 @@ class _World:
             if world.refuse_record:
                 raise world.refuse_record
             world.recorded.append(inp)
+            world.owned.append(record_kinds.owned())
             world.labels_sent.append(label)
             world.entities[svc.decision_key(inp.category, inp.scenario)] = entities
             world.people.append(people)
@@ -620,6 +627,7 @@ class _World:
             if inp.memory_id in world.gone:
                 return SimpleNamespace(updated=False)
             world.updates.append(inp)
+            world.owned.append(record_kinds.owned())
             return SimpleNamespace(updated=True)
 
         async def delete_version(inp):
@@ -655,6 +663,12 @@ class _World:
         mp.setattr(llm_client, "get_llm_client", lambda: _LLM())
         _serve(mp, knowledge_get)
         mp.setattr(document_reads, "document_chunks", chunks)
+
+        async def copy_window_ends(org, copies):
+            world.copy_reads.append(set(copies))
+            return {c: world.copy_ends[c] for c in copies if c in world.copy_ends}
+
+        mp.setattr(document_reads, "copy_window_ends", copy_window_ends)
         mp.setattr(de, "live_writer_record", writer)
         mp.setattr(de, "get_by_key", get_by_key)
         from server.knowledge.app import document_state
@@ -1257,7 +1271,7 @@ async def test_a_rolling_copy_is_mined_only_at_the_revision_the_worker_recorded(
     citing a revision no recorded range holds, which the governance pass stamps at once.
     Such a copy waits before any model call, as the document's own wait, so its next
     mining records the new revision. Fails too when a decision mined from it does not
-    carry the end of the copy's window."""
+    carry the end of the copy's window, written as the one writer of the reserved tag."""
     world = _World(monkeypatch, [_candidate()])
     world.metadata = _ROLLING_META
     report = await _run(rolling_copy=_COPY._replace(revision=recorded))
@@ -1265,6 +1279,7 @@ async def test_a_rolling_copy_is_mined_only_at_the_revision_the_worker_recorded(
         assert (report.label_wait, report.error) == ("", "")
         (inp,) = world.recorded
         assert inp.tags == ["source-kind:design_doc", "window-expires:2026-03-05T12:00:00Z"]
+        assert world.owned == [{WINDOW_TAG}]
         return
     assert (report.label_wait, report.label_wait_own) == ("document_revised", True)
     assert world.prompts == [] and world.recorded == []
@@ -1273,13 +1288,13 @@ async def test_a_rolling_copy_is_mined_only_at_the_revision_the_worker_recorded(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("pinned", [False, True], ids=["unpinned", "pinned"])
 @pytest.mark.parametrize("windowed", [True, False], ids=["rolling", "unwindowed"])
-async def test_a_row_still_stated_carries_the_window_of_the_copy_it_cites(
+async def test_a_row_still_stated_carries_the_window_of_the_revision_it_rests_on(
     monkeypatch, windowed: bool, pinned: bool
 ) -> None:
     """Fails when a decision a rolling copy's next revision states again, pinned or not,
     keeps the window of the revision before, which ended earlier than its purge now comes,
     or when one mined from a copy under no window keeps a window it no longer has. Only
-    its tags are written."""
+    its tags are written, as the one writer of the reserved window tag."""
     c = _candidate()
     world = _World(monkeypatch, [c])
     before = ["decision", window_tag(_ENDS - timedelta(days=2))]
@@ -1290,6 +1305,34 @@ async def test_a_row_still_stated_carries_the_window_of_the_copy_it_cites(
     assert world.recorded == [] and report.records[0].action == "unchanged"
     (upd,) = world.updates
     assert upd.tags == ["decision", *([window_tag(_ENDS)] if windowed else [])]
+    assert world.owned == [{WINDOW_TAG}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("windowed", [True, False], ids=["rolling", "unwindowed"])
+@pytest.mark.parametrize("other_days", [-1, 1], ids=["sooner", "later"])
+async def test_a_decision_carries_the_earliest_window_of_the_copies_it_rests_on(
+    monkeypatch, windowed: bool, other_days: int
+) -> None:
+    """Fails when a decision another rolling copy also states shows a window that ends
+    after the other copy's, though the governance pass stamps the edge of each copy by its
+    own range and the cascade purges the decision at the first: the tag carries the earliest
+    end over the copies, at the revision each edge cites. A run of a copy under no window
+    keeps the other copy's window."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    before = ["decision", window_tag(_ENDS - timedelta(days=2))]
+    world.record(_key(c), _same_fields(c), files=[HEADER], tags=before)
+    other = ("ns", "plans", "other.md", 2)
+    world.copy_ends[other] = _ENDS + timedelta(days=other_days)
+    row = world.rows[-1]
+    world.edges = [_edge(row), _edge(row, "other.md", doc_revision=2, source_name="plans")]
+    if windowed:
+        world.metadata = _ROLLING_META
+    await _run(rolling_copy=_COPY if windowed else None)
+    assert world.copy_reads == [{other}]
+    ends = [_ENDS + timedelta(days=other_days), *([_ENDS] if windowed else [])]
+    assert [u.tags for u in world.updates] == [["decision", window_tag(min(ends))]]
 
 
 @pytest.mark.asyncio

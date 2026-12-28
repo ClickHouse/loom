@@ -141,8 +141,8 @@ async def _load_source(input: MemoryMoveInput) -> MemoryRow:
 
 
 def _carries_state(source: MemoryRow) -> bool:
-    """A kind row holding reserved tags (kind status, set-aside and decision people), which
-    its destination keeps."""
+    """A kind row holding reserved tags (kind status, set-aside, decision people and a mined
+    decision's window), which its destination keeps."""
     return source.memory_type in KIND_TYPES and holds_reserved(source.tags or ())
 
 
@@ -160,7 +160,7 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     when the source's class is one a caller may declare (external / imported
     / derived); the server stamps every other class from the token and the
     op, so an `asserted` source lands `asserted` again. The reserved tags (kind status,
-    set-aside and decision people) are the source's own when it is a kind row
+    set-aside, decision people and window) are the source's own when it is a kind row
     (`_carries_state`), else only the team of a private note and the mark of the automatic
     clean-up; never the caller's. Raises the 422 of a write where the value to carry is a
     string the source does not hold (`serves_unread_text`)."""

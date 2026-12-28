@@ -26180,20 +26180,22 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       pass stamps every edge once a window, as N-1 does, so no decision is kept again at
       each sweep. Heartbeats that cannot be read stamp nothing. With an N-1 process back
       beside N, N stamps no source that mines, holds a mined range or was stamped by
-      revision in its window, and an N-1 process that may have written after a read of
-      every edge began, even one live only between two sweeps, has the next sweep read
-      every edge again. N-1's step reads only `rolling_decisions_done`, which N's sweep
-      that begins a read by revision sets, under the turn lease N-1's sweep also takes,
-      so N-1 stamps none of that window's decisions either.
+      revision in its window, logging a warning naming each, and an N-1 process that may
+      have written after a read of every edge began, even one live only between two
+      sweeps, has the next sweep read every edge again. N-1's step reads only
+      `rolling_decisions_done`, which N's sweep that begins a read by revision sets,
+      under the turn lease N-1's sweep also takes, so N-1 stamps none of that window's
+      decisions either.
       N-1's `mining.refusal` refuses every rolling source, so its mining worker mines none
       during the roll; N-1's rewrite of the row drops `mining_enabled_at`, which stops
       mining until an admin turns it on again, and its turn keeps the state keys. A
-      decision's `window-expires:` tag, which only N writes, is a plain tag N-1 keeps. A
-      rollback leaves the option and the keys stored, which N-1 ignores, and a decision N
-      mined stays until the cascade decides it: an N-1 cascade keeps it once a person
-      confirmed it. `tests/unit/test_knowledge_sources.py` and
-      `tests/unit/test_rolling_sweep.py` check the gate, and the mixed-version gate does
-      not check this rule.
+      decision's `window-expires:` tag, which N reserves to the extractor, is a plain tag
+      on N-1, where a caller's write may replace it; N's next mining of the copy sets it
+      again, and the purge goes by the edges, not the tag. A rollback leaves the option
+      and the keys stored, which N-1 ignores, and a decision N mined stays until the
+      cascade decides it: an N-1 cascade keeps it once a person confirmed it.
+      `tests/unit/test_knowledge_sources.py` and `tests/unit/test_rolling_sweep.py` check
+      the gate, and the mixed-version gate does not check this rule.
 
 ## What checks them
 

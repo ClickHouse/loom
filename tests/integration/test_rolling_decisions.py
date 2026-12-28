@@ -5,12 +5,14 @@ cites is due, and one cascade run leaves no row of it in any table of the decisi
 and no vector, while the copy is still inside its window; a decision mined from a fresher
 revision is left. A pinned decision stamped once before the gate, then kept and released,
 is purged at the first sweep past it. A source with a terms attestation is not rolling,
-and its pinned decision stays.
+and its pinned decision stays. A decision the extractor mines from a copy the mining
+worker recorded carries the end of the copy's window in its tag, and no expiry.
 
 A defect these fail on: a stamp before or after the revision is due, a terms cause the
 cascade keeps a pinned decision for, a row or vector of the decision left in a table, a
-first sweep past the gate that reads nothing because the once-a-window step was done, and
-an attested source's decision stamped.
+first sweep past the gate that reads nothing because the once-a-window step was done, an
+attested source's decision stamped, and a mined decision's window tag that decision.record
+drops as a caller's reserved tag.
 
 Each case sweeps its own source in-process (`rolling_sweep.sweep`) and runs the cascade on
 its own namespace. Skips without LOOM_CH_HOST.
@@ -26,11 +28,16 @@ from typing import Any
 
 import pytest
 
+from server.core.ch import get_client
 from server.knowledge.domain import rolling
-from server.knowledge.domain.sources import KnowledgeSource, source_tag
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource, source_tag
 from server.knowledge.store import documents
 from server.knowledge.store import sources as sources_store
 from server.memory.app import decision_cascade
+from server.memory.app.decision_extract import extract_document
+from server.memory.domain.decision_schema import WINDOW_TAG, window_tag
+from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.provenance import pipeline_actor
 from tests.integration import _lineage as lineage
 from tests.integration._in_process import stores
 from tests.integration._resources import unique_org
@@ -179,3 +186,41 @@ async def test_an_attested_sources_pinned_decision_stays() -> None:
     assert (edge["state"], edge["cause"]) == ("live", "")
     assert key in await lineage.rows(org, ns)
     assert (await lineage.rows(org, ns))[key]["tombstoned_at"] is None
+
+
+async def test_a_decision_mined_from_a_recorded_copy_carries_the_end_of_its_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each decision the extractor mines with the fake model from a copy at the revision
+    the mining worker recorded carries the end of the copy's window in its reserved tag,
+    which decision.record writes for the extractor alone, and no expiry: its edges' stamp
+    and the cascade end it, so a stamp a hold or an older build defers past the window
+    still finds every version of it."""
+    from server.settings import Settings, settings
+
+    monkeypatch.setattr(settings, "llm_provider", "fake")
+    monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
+    org, ns = unique_org("rolldec"), f"rd-{uuid.uuid4().hex[:6]}"
+    uri = "design/storage.md"
+    revision = await lineage.add(org, ns, uri)
+    derived = _now() - timedelta(hours=1)
+    await lineage.projected(org, ns)
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        report = await extract_document(
+            org, ns, uri, dry_run=False, rolling_copy=rolling.Recorded.of(revision, derived, WINDOW)
+        )
+    assert report.error == "" and not report.refused, report
+    written = sorted(r.memory_key for r in report.records if r.action == "written")
+    assert len(written) == 2  # one a section of the document
+    await lineage.projected(org, ns)
+    rows = await get_client().query_all(
+        """SELECT memory_key, tags, expires_at FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String} AND agent = {agent:String}
+          AND memory_type = 'decision' AND tombstoned_at IS NULL""",
+        {"org": org, "ns": ns, "agent": EXTRACTOR_AGENT},
+    )
+    assert sorted(str(r["memory_key"]) for r in rows) == written
+    ends = window_tag(derived + timedelta(days=WINDOW.days))
+    for r in rows:
+        assert [t for t in r["tags"] if t.startswith(WINDOW_TAG)] == [ends]
+        assert r["expires_at"] is None

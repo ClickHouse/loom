@@ -55,8 +55,8 @@ source mines only once an admin turned mining on for it (`mining.switch_of`): be
 copies are mined, each one's revision and derivation time is recorded in its sync state,
 which the governance pass stamps the decisions by before the copy's window ends, and a
 copy whose decisions would come due too soon waits for its next derivation
-(`_record_rolling`); a turn yields the source's lease to the pass that asks for it
-(`_stamp_wanted`). Nothing runs before every live process runs
+(`_record_rolling`); a turn does not start while the pass asks for the source's lease,
+and yields it once asked (`_stamp_wanted`). Nothing runs before every live process runs
 `DECISION_MINING_MIGRATION`.
 
 Options and budget. A source's mining options skip what they leave out
@@ -693,10 +693,11 @@ async def _record_rolling(
 ) -> dict[str, rolling.Recorded | None] | None:
     """Before a rolling source's turn mines its `rows`, record the revision and derivation
     time of each copy the turn hands to the extractor (one with a live head in `heads`
-    that `_settle_as` does not settle; `rolling.MINED_KEY`, `rolling.record_mined`) in one
-    state write, under the source's mining lease the caller holds: the governance pass
-    stamps the decisions mined from a copy by its range before the copy's window ends, and
-    an edge whose revision no range holds at once, judging the edges under the same lease.
+    that `_settle_as` does not settle, a judgement `_settled` takes from `turn.judged`;
+    `rolling.MINED_KEY`, `rolling.record_mined`) in one state write, under the source's
+    mining lease the caller holds: the governance pass stamps the decisions mined from a
+    copy by its range before the copy's window ends, and an edge whose revision no range
+    holds at once, judging the edges under the same lease.
     Address -> the copy recorded, at the revision the extractor mines (`extract_document`'s
     `rolling_copy`): a copy derived again since waits for its next mining. A copy whose
     decisions come due within `rolling.MINING_MARGIN` (`rolling.decision_due` of its
@@ -718,7 +719,8 @@ async def _record_rolling(
         head = heads.get((r.doc_namespace, r.source_uri))
         if head is None or head["gone"]:
             continue
-        if await _settle_as(turn, r, head, mining.mined_revision(head)) is None:
+        turn.judged[r.key] = await _settle_as(turn, r, head, mining.mined_revision(head))
+        if turn.judged[r.key] is None:
             handed.append(r.source_uri)
     if not handed:
         return {}
@@ -1059,6 +1061,9 @@ class _Turn:
     # -> the copy recorded, None for one whose decisions would come due too soon. None for
     # a source that is not rolling.
     rolling_copies: Mapping[str, rolling.Recorded | None] | None = None
+    # Row key -> how `_settle_as` judged it when `_record_rolling` read it, which
+    # `_settled` takes in place of judging it again: what it reads holds for the turn.
+    judged: dict[tuple[str, str, str], MiningRow | None] = field(default_factory=dict)
     left_out: int = 0
 
     def not_mined(self, row: MiningRow, head: MiningHead) -> str:
@@ -1156,10 +1161,12 @@ async def _mine_source(
     """Mine one source's chosen rows in order under its lease, as the source's work
     (`as_source`: its tenant's model calls, the sync's writer actor, which wrote the
     decisions mined before); a busy lease leaves them to the process that holds it, and
-    the rows a stop leaves are chosen again. A rolling source's copies are recorded before
-    any is mined (`_record_rolling`). The source's budget is read once the lease is held,
-    so it counts what every earlier turn of the source spent. A turn whose options left
-    rows out checks them against the stored ones before the lease goes (`_rejudge`)."""
+    the rows a stop leaves are chosen again. A rolling source's turn does not start while
+    the governance pass waits for the lease (`_stamp_wanted`), and its copies are
+    recorded before any is mined (`_record_rolling`). The source's budget is read once the
+    lease is held, so it counts what every earlier turn of the source spent. A turn whose
+    options left rows out checks them against the stored ones before the lease goes
+    (`_rejudge`)."""
     src = m.src
     if _HELD.left((src.org, src.namespace)) > 0:
         await _wait_all(src.org, rows, "held", result)
@@ -1183,6 +1190,8 @@ async def _mine_source(
                 def may_write() -> bool:
                     return lease.held and not pass_context.stop_requested()
 
+                if rolling.rolling_of(src) is not None and await _stamp_wanted(src):
+                    return  # the lease goes to the decision step; the rows are chosen again
                 budget = await TurnBudget.open(
                     src.org, src.namespace, src.source_id, m.budget_usd, utc_now()
                 )
@@ -1394,9 +1403,13 @@ def _mined_there(row: MiningRow, revision: str) -> bool:
 async def _settled(
     turn: _Turn, row: MiningRow, head: MiningHead, revision: str, result: MiningPassResult
 ) -> bool:
-    """Settle a row that is not mined at `revision` (`_settle_as`), or a rolling copy the
-    turn may not mine now (`_rolling_wait`). Whether it did."""
-    settled = await _settle_as(turn, row, head, revision)
+    """Settle a row that is not mined at `revision` (`_settle_as`, as the turn judged it
+    already when it recorded a rolling source's copies), or a rolling copy the turn may not
+    mine now (`_rolling_wait`). Whether it did."""
+    if row.key in turn.judged:
+        settled = turn.judged.pop(row.key)
+    else:
+        settled = await _settle_as(turn, row, head, revision)
     if settled is None and turn.rolling_copies is not None:
         settled = _rolling_wait(row, revision, turn.rolling_copies)
     if settled is None:

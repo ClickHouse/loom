@@ -402,6 +402,7 @@ DOCUMENT_MAPS = frozenset(
         "rolling_purge_below",
         "rolling_expired",
         "rolling_mined",
+        "rolling_terms_spent",
         "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
         "slack_bot_threads_left_out",  # a chat source's (`source_sync_slack.BOT_THREADS_SEEN`)
     }

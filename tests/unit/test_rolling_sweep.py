@@ -897,13 +897,14 @@ async def test_each_decision_is_stamped_once_the_revision_it_cites_comes_due(
 
 @pytest.mark.parametrize("fleet", [False, None], ids=["behind", "unread"])
 async def test_a_fleet_behind_or_unread_stamps_no_decision_of_a_mined_source(
-    world: World, fleet: bool | None
+    world: World, fleet: bool | None, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Fails when, with an older process beside this one or heartbeats that cannot be read,
     the step falls back to stamping every edge once a window, or leaves an older process
     to do so (it reads only `rolling_decisions_done`): a decision mined from a fresh copy
-    would be purged weeks before its revision comes due. Once the fleet is back, an older
-    process having run, every edge is read again from the first."""
+    would be purged weeks before its revision comes due. Fails too when a source an older
+    process keeps unstamped goes unlogged. Once the fleet is back, an older process having
+    run, every edge is read again from the first."""
     src = _mining(world)
     fresh = NOW - timedelta(days=1)
     world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, fresh)])
@@ -913,10 +914,13 @@ async def test_a_fleet_behind_or_unread_stamps_no_decision_of_a_mined_source(
     assert world.state(src)[rolling.DECISIONS_DONE_KEY] is True
     world.terms = fleet
     world.calls.clear()
-    for _ in range(3):
-        world.now += rolling_sweep.SWEEP_EVERY
-        await world.sweep()
+    with caplog.at_level(logging.WARNING, logger=rolling_sweep.__name__):
+        for _ in range(3):
+            world.now += rolling_sweep.SWEEP_EVERY
+            await world.sweep()
     assert world.calls["edges_of_source"] == [] and world.calls["set_edge_state"] == []
+    unstamped = f"decisions of {src.namespace}/{src.name} not stamped while an older build"
+    assert any(unstamped in r.getMessage() for r in caplog.records) is (fleet is False)
     # With mining off and no range left, a source stamped by revision in this window is
     # still never stamped once a window.
     world.sources = [replace(src, mining_enabled_at="")]

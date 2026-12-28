@@ -370,9 +370,12 @@ earlier time, so a revision comes due early, never late. A copy the turn does no
 before it ends is recorded too: a later turn mines it at the same revision, and a range no
 turn mines costs one read of the source's edges when it comes due. The extractor then
 mines a copy only at the revision recorded: one derived again since waits, and its next
-mining records the new revision. Each decision row citing the copy carries the end of its
-window in a `window-expires:<UTC time>` tag, which the mining of a newer revision moves on
-and which the decision is purged before; the purge itself goes by the edges, not the tag.
+mining records the new revision. A decision the run writes, or finds still stated,
+carries in a `window-expires:<UTC time>` tag the earliest end of the windows of the
+copies it rests on: this copy's, and each other copy's at the revision its edge cites,
+from that copy's recorded range (`document_reads.copy_window_ends`). The tag is reserved:
+only the extractor writes it, and a caller's write keeps the one stored. The purge goes by
+the edges, not the tag (below).
 The leg stamps the markable edges of the extractor's decisions in the source's namespace
 that cite its documents with the privacy cause `rolling_expired`, state and keeper
 unchanged ([decision lineage](decision-lineage.md)), each once the revision it cites is
@@ -429,11 +432,21 @@ a pass, which keep each build's newest beat after it stops, and counts the live 
 the shutdown drain past it. While the heartbeats cannot be read, the step stamps nothing.
 With an older process beside this build again (a rollback or a canary), a source that
 mines, holds a mined range or was stamped by revision in its window is not stamped at all,
-since once a window would stamp the decisions of fresh copies. The older process reads
-only `rolling_decisions_done`, which the sweep that begins a read by revision sets, under
-the turn lease the older process's sweep also takes, so it stamps none of them either. An older process that may have written after a read of every edge
-began, even one that ran only between two sweeps, has the next sweep read every edge again
-from the first.
+since once a window would stamp the decisions of fresh copies, and each sweep logs a
+warning naming it. The older process reads only `rolling_decisions_done`, which the sweep
+that begins a read by revision sets, under the turn lease the older process's sweep also
+takes, so it stamps none of them either. An older process that may have written after a
+read of every edge began, even one that ran only between two sweeps, has the next sweep
+read every edge again from the first.
+
+The window rides a tag rather than the row's `expires_at`. An expiry would have the expiry
+sweep tombstone the decision when its window ends, and it reads no legal hold. A decision
+whose stamp a document hold or an older build put off past that end would then be a
+tombstone another hand made, whose edges the cascade drops (rule R4), so the stamp that
+comes once the hold is released or the older build gone would find none, and the versions
+holding the copy's text would outlive the window with nothing left to purge them. With the
+tag, such a decision stays readable until its stamp, and the cascade then purges every
+version of it.
 
 ## Recording links
 

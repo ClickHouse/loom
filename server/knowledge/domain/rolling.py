@@ -16,9 +16,10 @@ copy from its own derivation, so a shorter one never makes a copy due or expire 
 A rolling source is mined for decisions only once an admin turns mining on for it
 (`mining.switch_of`). Before it mines a copy, the decision mining worker records the
 copy's revision and derivation time (`MINED_KEY`, `record_mined`), each decision mined from
-the copy carries the end of its window (`Recorded`), and the governance pass stamps each
-decision edge citing that revision once it is due (`decision_due`), so the decision
-cascade has purged the decision, confirmed or not, before the copy's window ends.
+the copy carries the earliest end of the windows of the copies it rests on (`Recorded`,
+`window_end`), and the governance pass stamps each decision edge citing that revision once
+it is due (`decision_due`), so the decision cascade has purged the decision, confirmed or
+not, before the copy's window ends.
 
 The governance pass removes every copy, retired copy and older version that reached its
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
@@ -440,14 +441,25 @@ class Recorded(NamedTuple):
         )
 
 
+def _holding(ranges: Sequence[Mined], revision: int) -> Mined | None:
+    """The range of `ranges` that holds `revision`, or None."""
+    return next((m for m in ranges if m.first <= revision <= m.last), None)
+
+
 def stamp_at(ranges: Sequence[Mined], revision: int, window: Rolling, now: datetime) -> datetime:
     """When an edge citing the copy at `revision` is stamped: `decision_due` of the range
     holding it, else `now`: an edge mined before mining was turned on, or whose range was
     dropped once due."""
-    for first, last, at in ranges:
-        if first <= revision <= last:
-            return decision_due(at, window)
-    return now
+    held = _holding(ranges, revision)
+    return now if held is None else decision_due(held.derived_at, window)
+
+
+def window_end(ranges: Sequence[Mined], revision: int, window: Rolling) -> datetime | None:
+    """The end of the window of the copy at `revision`, from the range holding it, as the
+    decisions mined from it carry it (`Recorded.ends`); None when no range holds it, for an
+    edge `stamp_at` stamps at once."""
+    held = _holding(ranges, revision)
+    return None if held is None else held.derived_at + timedelta(days=window.days)
 
 
 def may_be_rolling(metadata: Mapping[str, Any]) -> bool:
@@ -532,5 +544,6 @@ __all__ = [
     "spread",
     "stamp_at",
     "stored_ranges",
+    "window_end",
     "window_of",
 ]

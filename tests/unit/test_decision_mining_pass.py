@@ -2287,8 +2287,9 @@ def test_a_rolling_turn_yields_its_lease_to_the_governance_pass_that_asked(
 ) -> None:
     """Fails when a turn of a rolling source mines on past a fresh ask of the governance
     pass for its mining lease (`rolling.STAMP_WANTED_KEY`), which then waits for it pass
-    after pass and stamps late, or when a stale ask still stops it: the rows it leaves
-    are chosen again, and the next turn mines them."""
+    after pass and stamps late, when a turn that starts after the ask still records its
+    copies, or when a stale ask still stops it: the rows it leaves are chosen again, and
+    the next turn mines them."""
     world.sources = [_rolling()]
     fresh = (NOW - timedelta(days=1)).isoformat()
     world.write("u1", derived_at=fresh)
@@ -2301,8 +2302,32 @@ def test_a_rolling_turn_yields_its_lease_to_the_governance_pass_that_asked(
 
     ask(NOW - timedelta(minutes=1))
     world.run()
-    assert world.uris_mined() == []
+    assert world.uris_mined() == [] and _mined_ranges(world) is None
     assert {world.table.of(u).state for u in ("u1", "u2")} == {"pending"}
     ask(NOW - rolling.STAMP_WAIT)
     world.run()
     assert sorted(world.uris_mined()) == ["u1", "u2"]
+
+
+def test_a_rolling_turn_judges_each_row_once(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rolling source's turn judges a row it recorded or settled when it read
+    the copies (`dm._settle_as`, which reads the label rollout gate) again before mining or
+    settling it."""
+    world.sources = [_rolling()]
+    fresh = (NOW - timedelta(days=1)).isoformat()
+    world.write("person", derived_at=fresh)
+    world.write("bot", derived_at=fresh, author_kind="bot")
+    judged: list[str] = []
+    settle_as = dm._settle_as
+
+    async def counted(turn: Any, row: Any, head: Any, revision: str) -> Any:
+        judged.append(row.source_uri)
+        return await settle_as(turn, row, head, revision)
+
+    monkeypatch.setattr(dm, "_settle_as", counted)
+    world.run()
+    assert world.uris_mined() == ["person"]
+    assert world.table.of("bot").reason == "machine_authored"
+    assert sorted(judged) == ["bot", "person"]

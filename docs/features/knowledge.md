@@ -5331,9 +5331,10 @@ only once an admin turned mining on for it, its decisions then purged with its w
 ([rolling Drive sources](#rolling-drive-sources)): before the worker mines one of its
 copies, it records the copy's revision and derivation time, and a copy whose decisions
 would come due within 7 hours when the worker comes to mine it waits for its next
-derivation (`rolling_due`). The rows go to the source's namespace, each citing its document in
-`source_resource_id`, written through `decision.record` as agent `loom-decisions` with the
-actor `worker:knowledge-source-sync` and the audit row the transport would write.
+derivation (`rolling_due`). The rows go to the source's namespace, each citing its
+document in `source_resource_id`, written through `decision.record` as agent
+`loom-decisions` with the actor `worker:knowledge-source-sync` and the audit row the
+transport would write.
 
 Each pass finds the documents written since its last one with one scan of the
 namespaces that hold a mining source's documents, and records each one's mining state
@@ -6008,8 +6009,10 @@ deployment lists, and the entry's `mine_decisions` reads false until an admin tu
 on. Its decisions, confirmed, pinned or restored ones included, and the rows derived from
 them are then purged with the window: each decision before its copy is a day short of the
 window's end, and one mined before mining was turned on early in the window. A decision
-mined from a copy carries the end of that copy's window in a tag,
-`window-expires:<UTC time>`, which the next mining of a newer revision moves on.
+mined from a copy carries in a tag, `window-expires:<UTC time>`, the earliest end of the
+windows of the copies it rests on, which the next mining of a newer revision moves on.
+Only the extractor writes the tag, a caller's write keeps the stored one, and the row
+takes no expiry from it: the purge goes by the copy's edges.
 `loom decisions extract` refuses a copy of one: only the decision mining worker mines it,
 after it records the copy's revision. A `memory.ask` over a Drive passage is never
 answered from the response cache and stores no precedent, and the curator drafts no

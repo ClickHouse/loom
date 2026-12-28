@@ -564,10 +564,10 @@ async def _decisions(
     a window (`_stamp_once`), and never while the heartbeats cannot be read. While an
     older process may write (a rollback or a canary), a source whose decisions may not all
     be due, one that mines, holds a mined range or was stamped by revision in this window,
-    is not stamped, since the once-a-window step would stamp each decision mined from a
-    fresh copy. A mirrored source, whose `ns` (where `held` was read) is its mirror, has
-    nothing mined: its step is done at once. A hold on the source defers the step with no
-    read, the heartbeats included.
+    is not stamped, with a warning (`_step`), since the once-a-window step would stamp each
+    decision mined from a fresh copy. A mirrored source, whose `ns` (where `held` was read)
+    is its mirror, has nothing mined: its step is done at once. A hold on the source defers
+    the step with no read, the heartbeats included.
 
     A step that reads edges holds the source's mining lease and reads the state again
     under it: the mining worker records a copy's range, and mines the copy, only under
@@ -592,7 +592,7 @@ async def _decisions(
     older = await beats.older_until(clock.now)
     if older is None:
         return False  # heartbeats that cannot be read are not taken for a fleet at the gate
-    if (plan := _plan(src, detail, older, clock)) is not _Plan.READ:
+    if (plan := _step(src, detail, older, clock)) is not _Plan.READ:
         return plan is _Plan.DONE
     try:
         async with leases.cluster_lease(
@@ -602,7 +602,7 @@ async def _decisions(
             detail = await _read_state(src)
             if detail.get(rolling.STAMP_WANTED_KEY):
                 changes[rolling.STAMP_WANTED_KEY] = ""
-            if (plan := _plan(src, detail, older, clock)) is not _Plan.READ:
+            if (plan := _step(src, detail, older, clock)) is not _Plan.READ:
                 return plan is _Plan.DONE
             if older > clock.now:
                 return await _stamp_once(src, detail, held, pass_id, budget, changes, out)
@@ -671,6 +671,21 @@ def _plan(
     if _held_addresses(detail) or _whole(detail, ranges, _began(detail, older), clock):
         return _Plan.READ
     return _Plan.LATER if ranges else _Plan.DONE
+
+
+def _step(
+    src: KnowledgeSource, detail: Mapping[str, Any], older: datetime, clock: rolling.Clock
+) -> _Plan:
+    """`_plan`, with a warning for a source it leaves unstamped while an older process may
+    write: its decisions may then outlive the window until that process stops."""
+    plan = _plan(src, detail, older, clock)
+    if plan is _Plan.LATER and older > clock.now:
+        log.warning(
+            "decisions of %s/%s not stamped while an older build may write",
+            src.namespace,
+            src.name,
+        )
+    return plan
 
 
 async def _stamp_once(

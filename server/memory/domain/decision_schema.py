@@ -30,8 +30,10 @@ SOURCE_CHANGED_TAG = "source-changed"
 # The tag on a decision recorded as proposed (put forward, not yet chosen or built); its
 # statement reads "Proposed ..." instead of "Decided ...".
 PROPOSED_TAG = "decision:proposed"
-# The prefix of the tag on a decision mined from a copy of a rolling source: the end of the
-# window of the copy its row cites (`window_tag`), which the decision is purged before.
+# The prefix of the tag on a decision mined from a copy of a rolling source: the earliest
+# end of the windows of the copies it rests on (`window_tag`), which it is purged before.
+# Reserved (record_kinds.RESERVED): only the decision extractor writes it, and a caller's is
+# dropped and the stored row's kept.
 WINDOW_TAG: Final = "window-expires:"
 # The people tags: a decision row carries `decision:owner:<key>` and `decision:maker:<key>`
 # for each person key of its current record's owner and decision maker. Reserved tags
