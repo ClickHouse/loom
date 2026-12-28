@@ -400,7 +400,7 @@ def test_a_statement_the_database_refused_is_corrected_and_its_result_cited(
     first, second = [c for c in answer.state.calls if c.op == "insights.query"]
     message = refusal["structuredContent"]["message"]
     assert message.startswith("ClickHouse refused the report with ")
-    assert "UNKNOWN_IDENTIFIER" in message and "`owner`" not in message
+    assert "UNKNOWN_IDENTIFIER" in message and "owner" not in message
     assert first.result == {"error": {"code": "VALIDATION_FAILED", "message": message}}
     assert (second.outcome, second.arguments["sql"]) == ("ok", right)
     (cited,) = [c for c in answer.citations if c.kind == "sql"]

@@ -610,10 +610,12 @@ def test_past_bound_only_keeps_the_sources_past_the_bound_alone() -> None:
 
 
 def _called(tree: ast.AST) -> set[str]:
-    """The names a tree refers to, as a bare name or as an attribute."""
-    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {
-        n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)
-    }
+    """The names a tree refers to, as a bare name, as an attribute or in an import."""
+    return (
+        {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        | {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        | {n.name for n in ast.walk(tree) if isinstance(n, ast.alias)}
+    )
 
 
 def test_every_chunk_statement_goes_through_the_checked_where() -> None:
@@ -658,6 +660,8 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
     unchecked: dict[str, set[str]] = {}
     for path in sorted(APP.parent.parent.rglob("*.py")):
         text = path.read_text()
+        if "_nearest_keys" in text and path != APP / "search.py":
+            assert "_nearest_keys" not in _called(ast.parse(text)), path
         if "_common_where" not in text:
             continue
         tree = ast.parse(text)
