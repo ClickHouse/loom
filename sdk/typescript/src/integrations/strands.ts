@@ -16,9 +16,10 @@
  * side never sees a partition key. `search` is a read the client makes on its own
  * (`Agent.automaticRead`), which sends the client's `automaticPerItem` (`per-item.ts`): a
  * memory that carries per-item content, one Loom kept or labelled, comes back at `true`,
- * and at `"own"` when the client's token wrote it. An `add` kept outside the namespace,
- * or under another user than the scope's `userId` when it names one (`-` names none),
- * where `search` does not read it back, warns with a `LoomKeptWriteWarning`.
+ * and at `"own"` when the client's token wrote it. An `add` Loom kept where `search` does
+ * not read it back, outside the namespace, under another user than the scope's `userId`
+ * when it names one (`-` names none) or anywhere at `false`, warns with a
+ * `LoomKeptWriteWarning`.
  */
 
 import type { Agent, Scope } from "../agent.js";
@@ -112,7 +113,8 @@ export class LoomMemoryStore {
     // `search` reads under the scope's user, and every user's rows under `-`, which names none.
     const { userId } = this.scope;
     const named = userId && userId !== "-" ? userId : undefined;
-    warnKept(this, out, this.agent.namespace, this.agent.client.transport.log, named);
+    const { automaticPerItem, log } = this.agent.client.transport;
+    warnKept(this, out, this.agent.namespace, automaticPerItem, log, named);
   }
 
   /** `memory.search` of this namespace limited to this store's tags and type; empty when loom abstains, and without hits below the floor, unless `honourAbstain` is false. */

@@ -704,8 +704,8 @@ def test_a_store_is_not_a_mirror_where_a_mirror_s_own_work_is_decided() -> None:
 # keep a mirror's copies through its namespace's, the model-call check that holds a
 # mirror's copies as restricted, the document store that keeps access lists in mirrors
 # alone, the access explanation that looks for a copy where a mirrored source keeps it, the
-# content shard scope that passes a mirror's rows only through a group that names a
-# principal, the release leg that judges a mirror's revoked deferral by its namespace's
+# content shards' access scope, where a mirror's rows pass only through a group that names
+# a principal, the release leg that judges a mirror's revoked deferral by its namespace's
 # registry row, the read receipts that name a mirror apart, the probe that counts a
 # mirror's rechecks, the security canary's check that a fresh mirror name is refused, the
 # masking that reads a mirrored copy under its namespace's field classes, the item
@@ -756,9 +756,9 @@ _MIRROR_ONLY = {
     "server/insights/app/security_canary.py",  # the canary's probe that a fresh mirror name is refused
     "server/insights/store/receipts.py",  # the evidence pack's summary names a private receipt `mirror` or `private`, as `reads.py` does
     "server/knowledge/app/access_explain.py",  # a mirrored source keeps a copy in the namespace's one live mirror
-    # a mirror's rows pass a content shard's access check only through a group that names a
-    # principal, so the scope leaves a mirror out of the namespaces whose namespace-wide
-    # groups pass; a code store holds code chunks and no document
+    # a mirror's rows pass a content shard's check only through a group that names a
+    # principal, where any other namespace's namespace-wide groups pass its readers: an
+    # access list is stored only in a mirror
     "server/knowledge/app/access_scope.py",
     "server/knowledge/app/field_masking.py",  # a mirrored copy is masked by its mirror's namespace's field classes
     "server/knowledge/app/hold_release.py",  # a mirror's revoked deferral is judged by its namespace's registry row

@@ -360,7 +360,7 @@ def _hold(
     index_state._cache[(DOCUMENT_INDEX, ORG)] = (math.inf, _slots(*states))
     index_state._fleet[DOCUMENT_INDEX] = (now, instances.Below(below_age_ms, default_ms, None))
     index_state._verified[(DOCUMENT_INDEX, ORG)] = index_state.Verified(
-        {s.namespace: s for s in states}, below_age_ms, default_ms, now - read_ago_s
+        {(s.namespace, s.scope): s for s in states}, below_age_ms, default_ms, now - read_ago_s
     )
 
 

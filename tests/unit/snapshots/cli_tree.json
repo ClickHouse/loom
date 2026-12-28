@@ -59181,7 +59181,12 @@
                 "follow_store",
                 "dry_run",
                 "profile_file",
-                "no_mining",
+                "mining",
+                "mining",
+                "mining_budget",
+                "quiet_period",
+                "mining_select",
+                "mining_exclude",
                 "backfill_days",
                 "members_notified",
                 "participants_notified",
@@ -59211,6 +59216,13 @@
                "dests": [
                 "credential_file",
                 "app_key_file"
+               ]
+              },
+              {
+               "required": false,
+               "dests": [
+                "mining",
+                "mining"
                ]
               }
              ],
@@ -59627,18 +59639,93 @@
               },
               {
                "option_strings": [
+                "--mining"
+               ],
+               "dest": "mining",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Mine decisions from this source's documents. Left out: the default for the source's origin.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
                 "--no-mining"
                ],
-               "dest": "no_mining",
-               "action": "_StoreTrueAction",
-               "default": false,
-               "const": true,
+               "dest": "mining",
+               "action": "_StoreFalseAction",
+               "default": null,
+               "const": false,
                "choices": null,
                "nargs": 0,
                "type": null,
                "required": false,
                "help": "Do not mine decisions from this source's documents.",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--mining-budget"
+               ],
+               "dest": "mining_budget",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_mining_budget",
+               "required": false,
+               "help": "USD the source's decision mining may spend in a UTC day, 0 to 100,000 (0 pauses it); default takes the deployment's",
+               "metavar": "USD|default"
+              },
+              {
+               "option_strings": [
+                "--quiet-period"
+               ],
+               "dest": "quiet_period",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_quiet_period",
+               "required": false,
+               "help": "Seconds a chat, issue or email thread waits after its last message before it is mined, 0 to 604,800; default takes the deployment's",
+               "metavar": "SECONDS|default"
+              },
+              {
+               "option_strings": [
+                "--mining-select"
+               ],
+               "dest": "mining_select",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Mine only the documents of these containers, one flag per field: channels=ID (a Slack channel's id, C024BE91L), projects=NAME (a Linear project's name or a GitHub repository's owner/name) or labels=NAME; the flags given replace the stored selection, and all mines every container",
+               "metavar": "FIELD=VALUE[,VALUE...]|all"
+              },
+              {
+               "option_strings": [
+                "--mining-exclude"
+               ],
+               "dest": "mining_exclude",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Do not mine a document holding one of these values of a facet, one flag per rule; the flags given replace the stored rules, and none excludes nothing",
+               "metavar": "FACET=VALUE[,VALUE...]|none"
               },
               {
                "option_strings": [
@@ -59887,6 +59974,10 @@
                 "config",
                 "mining",
                 "mining",
+                "mining_budget",
+                "quiet_period",
+                "mining_select",
+                "mining_exclude",
                 "paused",
                 "paused",
                 "members_notified",
@@ -60287,6 +60378,66 @@
                "required": false,
                "help": "Do not mine decisions from this source's documents.",
                "metavar": null
+              },
+              {
+               "option_strings": [
+                "--mining-budget"
+               ],
+               "dest": "mining_budget",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_mining_budget",
+               "required": false,
+               "help": "USD the source's decision mining may spend in a UTC day, 0 to 100,000 (0 pauses it); default takes the deployment's",
+               "metavar": "USD|default"
+              },
+              {
+               "option_strings": [
+                "--quiet-period"
+               ],
+               "dest": "quiet_period",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "server.cli.knowledge_source:_quiet_period",
+               "required": false,
+               "help": "Seconds a chat, issue or email thread waits after its last message before it is mined, 0 to 604,800; default takes the deployment's",
+               "metavar": "SECONDS|default"
+              },
+              {
+               "option_strings": [
+                "--mining-select"
+               ],
+               "dest": "mining_select",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Mine only the documents of these containers, one flag per field: channels=ID (a Slack channel's id, C024BE91L), projects=NAME (a Linear project's name or a GitHub repository's owner/name) or labels=NAME; the flags given replace the stored selection, and all mines every container",
+               "metavar": "FIELD=VALUE[,VALUE...]|all"
+              },
+              {
+               "option_strings": [
+                "--mining-exclude"
+               ],
+               "dest": "mining_exclude",
+               "action": "_AppendAction",
+               "default": [],
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Do not mine a document holding one of these values of a facet, one flag per rule; the flags given replace the stored rules, and none excludes nothing",
+               "metavar": "FACET=VALUE[,VALUE...]|none"
               },
               {
                "option_strings": [
@@ -61375,12 +61526,22 @@
                 "attest_mailbox",
                 "withdraw_attestation",
                 "acknowledge_wide_credential",
+                "mining",
+                "mining",
                 "preview_sha256",
                 "dry_run"
                ]
               }
              ],
-             "mutually_exclusive": [],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "mining",
+                "mining"
+               ]
+              }
+             ],
              "arguments": [
               {
                "option_strings": [
@@ -61819,6 +61980,36 @@
                "type": null,
                "required": false,
                "help": "A person admin's acknowledgement that the credential's reach cannot be checked against the named mailboxes; never admits one that reaches more",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--mining"
+               ],
+               "dest": "mining",
+               "action": "_StoreTrueAction",
+               "default": null,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Mine decisions from this source's documents. Left out: on the call that makes the source, the default for its origin; on a later call, the stored switch.",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--no-mining"
+               ],
+               "dest": "mining",
+               "action": "_StoreFalseAction",
+               "default": null,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Do not mine decisions from this source's documents.",
                "metavar": null
               },
               {
@@ -66773,7 +66964,7 @@
                "nargs": null,
                "type": null,
                "required": false,
-               "help": "The scope: '' for the whole namespace (default), agent:<agent> for one agent's conversations",
+               "help": "The scope: '' for the whole namespace (default), private or shared for memory, agent:<agent> for one agent's conversations",
                "metavar": null
               },
               {

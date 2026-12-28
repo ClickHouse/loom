@@ -58,6 +58,7 @@ from server.core.vectors import code_tables
 from server.core.vectors.codes_state import CODED_COLUMNS_SQL
 from server.core.vectors.index import budget, methods
 from server.core.vectors.index import domain as vi
+from server.core.vectors.index.classes import CHUNKS_SCOPE
 from server.core.vectors.search_settings import shortlist_multiplier
 from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.memory.domain.vector_index import MEMORY_INDEX
@@ -204,8 +205,11 @@ def _ivf_served_in(scope: str, *, routed: bool) -> str:
     It reads no `method` or `reset` row: a namespace whose method left `ivf`, or whose
     reset began a new build, counts until its `build` row changes. Nor does it read the
     memory index budget: at `vector_index_memory_budget_bytes` 0 the server sends none of
-    the three copy reads, and `Probe.copy_reads` names each `not sent`."""
-    of = methods.build_scope("memory", scope)
+    the three copy reads, and `Probe.copy_reads` names each `not sent`. Its `build` and
+    `generation` rows are those the server reads for the scope's `ivf`
+    (`methods.build_scope`): the namespace-wide ones for a memory scope, whose one copy
+    build fills both scopes' rows, and the chunk build's own for `chunks`."""
+    of = methods.build_scope("memory", scope, vi.IVF)
     build = methods.slot("build", "memory", of)
     generation = methods.slot("generation", "memory", of)
     held = [
@@ -442,7 +446,7 @@ CODED_READS: tuple[Read, ...] = (
         ),
         # the statement `candidates` sends, through the copy's record
         filter_from=("server/memory/store/vector_copy.py:_chunk_candidates",),
-        served_in=_ivf_served_in(methods.MEMORY_CHUNK_SCOPE, routed=False),
+        served_in=_ivf_served_in(CHUNKS_SCOPE, routed=False),
     ),
     Read(
         name="conversation_search",

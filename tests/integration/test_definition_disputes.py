@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from server.core import pg  # noqa: E402
 from tests.integration import _knowledge_reports  # noqa: E402
+from tests.integration._resources import from_outside  # noqa: E402
 
 THIRTY = {"term": "Active user", "body": "Signed in during the last 30 days."}
 NINETY = {"term": "active  USER", "aliases": ["AU"], "body": "Signed in during the last 90 days."}
@@ -35,7 +36,7 @@ def _space(label: str) -> tuple[str, str]:
 async def _define(agent: Any, key: str, value: Any, **more: Any) -> None:
     """A definition saved for the whole namespace: agent, user and session `-`."""
     body = {"memory_key": key, "value": value, "memory_type": "definition", **more}
-    await agent.call("memory.set", body, agent_id="-")
+    await agent.call("memory.set", from_outside("memory.set", body), agent_id="-")
 
 
 def _shape(out: dict[str, Any]) -> list[tuple[list[str], list[str]]]:
@@ -465,7 +466,7 @@ class _Calls:
 
         sent = {"org": self.org, "namespace": self.ns, **body}
         return await past_rate_limit(
-            lambda: self.client.post(f"/v1/{op}", json=sent, headers=self.headers)
+            lambda: self.client.post(f"/v1/{op}", json=from_outside(op, sent), headers=self.headers)
         )
 
     async def define(self, key: str, value: Any) -> None:

@@ -14498,7 +14498,7 @@ type KnowledgeSourceAddInput struct {
 	CredentialMode     *string                                `json:"credential_mode,omitempty"`
 	CrawlOptions       Optional[KnowledgeSourceCrawlOptions]  `json:"crawl_options,omitempty"`
 	Credential         *string                                `json:"credential,omitempty"`
-	MineDecisions      *bool                                  `json:"mine_decisions,omitempty"`
+	MineDecisions      Optional[bool]                         `json:"mine_decisions,omitempty"`
 	Mining             Optional[KnowledgeSourceMiningOptions] `json:"mining,omitempty"`
 	Repo               *string                                `json:"repo,omitempty"`
 	KindOptions        Optional[KnowledgeSourceKindOptions]   `json:"kind_options,omitempty"`
@@ -14552,6 +14552,8 @@ type KnowledgeSourceAddOutput struct {
 	Transcription       Optional[KnowledgeSourceTranscription] `json:"transcription,omitempty"`
 	TranscriptionUnread *bool                                  `json:"transcription_unread,omitempty"`
 	TierCheck           Optional[TierCheckView]                `json:"tier_check,omitempty"`
+	Applied             *[]Applied                             `json:"applied,omitempty"`
+	MiningOrigin        *string                                `json:"mining_origin,omitempty"`
 }
 
 // KnowledgeSourceArchiveImport is a model used by Loom operations.
@@ -14753,6 +14755,7 @@ type KnowledgeSourceEntry struct {
 	MaxDocuments            *int64                                 `json:"max_documents,omitempty"`
 	URIPrefix               *string                                `json:"uri_prefix,omitempty"`
 	MineDecisions           *bool                                  `json:"mine_decisions,omitempty"`
+	Mining                  Optional[KnowledgeSourceMiningView]    `json:"mining,omitempty"`
 	DiscoverOrgWide         *bool                                  `json:"discover_org_wide,omitempty"`
 	Repo                    *string                                `json:"repo,omitempty"`
 	KindOptions             Optional[KnowledgeSourceKindOptions]   `json:"kind_options,omitempty"`
@@ -15002,6 +15005,7 @@ type KnowledgeSourceInspectOutput struct {
 	MaxDocuments            *int64                                      `json:"max_documents,omitempty"`
 	URIPrefix               *string                                     `json:"uri_prefix,omitempty"`
 	MineDecisions           *bool                                       `json:"mine_decisions,omitempty"`
+	Mining                  Optional[KnowledgeSourceMiningView]         `json:"mining,omitempty"`
 	DiscoverOrgWide         *bool                                       `json:"discover_org_wide,omitempty"`
 	ReadsAs                 Optional[map[string][]string]               `json:"reads_as,omitempty"`
 	ReadsAsPerson           Optional[[]string]                          `json:"reads_as_person,omitempty"`
@@ -15255,6 +15259,12 @@ type KnowledgeSourceMailboxEvidence struct {
 	ReportedAt      *string `json:"reported_at,omitempty"`
 }
 
+// KnowledgeSourceMiningExcluded is a model used by Loom operations.
+type KnowledgeSourceMiningExcluded struct {
+	Facet  string   `json:"facet"`
+	Values []string `json:"values"`
+}
+
 // KnowledgeSourceMiningExclusion is a model used by Loom operations.
 type KnowledgeSourceMiningExclusion struct {
 	Facet  string   `json:"facet"`
@@ -15275,6 +15285,36 @@ type KnowledgeSourceMiningSelect struct {
 	Channels Optional[[]string] `json:"channels,omitempty"`
 	Projects Optional[[]string] `json:"projects,omitempty"`
 	Labels   Optional[[]string] `json:"labels,omitempty"`
+}
+
+// KnowledgeSourceMiningSelected is a model used by Loom operations.
+type KnowledgeSourceMiningSelected struct {
+	Field  string                       `json:"field"`
+	Values []KnowledgeSourceMiningValue `json:"values"`
+}
+
+// KnowledgeSourceMiningValue is a model used by Loom operations.
+type KnowledgeSourceMiningValue struct {
+	ID   string  `json:"id"`
+	Name *string `json:"name,omitempty"`
+}
+
+// KnowledgeSourceMiningView is a model used by Loom operations.
+type KnowledgeSourceMiningView struct {
+	MineDecisions      *bool                            `json:"mine_decisions,omitempty"`
+	Origin             *string                          `json:"origin,omitempty"`
+	DefaultReason      *string                          `json:"default_reason,omitempty"`
+	Select             *[]KnowledgeSourceMiningSelected `json:"select,omitempty"`
+	Exclude            *[]KnowledgeSourceMiningExcluded `json:"exclude,omitempty"`
+	DailyBudgetUsd     *float64                         `json:"daily_budget_usd,omitempty"`
+	DailyBudgetDefault *bool                            `json:"daily_budget_default,omitempty"`
+	SpentTodayUsd      *float64                         `json:"spent_today_usd,omitempty"`
+	Queued             *int64                           `json:"queued,omitempty"`
+	Pending            *int64                           `json:"pending,omitempty"`
+	Discovering        *bool                            `json:"discovering,omitempty"`
+	QuietPeriodS       *int64                           `json:"quiet_period_s,omitempty"`
+	QuietPeriodDefault *bool                            `json:"quiet_period_default,omitempty"`
+	NotMined           *string                          `json:"not_mined,omitempty"`
 }
 
 // KnowledgeSourceMissingScope is a model used by Loom operations.
@@ -15971,6 +16011,7 @@ type KnowledgeSourceWorkerAssignInput struct {
 	Mailboxes            Optional[[]string]                            `json:"mailboxes,omitempty"`
 	MailboxAttestations  Optional[[]KnowledgeSourceMailboxAttestation] `json:"mailbox_attestations,omitempty"`
 	MailboxCredentialAck Optional[bool]                                `json:"mailbox_credential_ack,omitempty"`
+	MineDecisions        Optional[bool]                                `json:"mine_decisions,omitempty"`
 	PreviewSHA256        *string                                       `json:"preview_sha256,omitempty"`
 	Modes                Optional[map[string]*RungChoice]              `json:"modes,omitempty"`
 	LagBounds            Optional[LagBoundsInput]                      `json:"lag_bounds,omitempty"`
@@ -15981,18 +16022,20 @@ type KnowledgeSourceWorkerAssignInput struct {
 
 // KnowledgeSourceWorkerAssignOutput is the response from knowledge.source.worker_assign.
 type KnowledgeSourceWorkerAssignOutput struct {
-	IgnoredArgs *[]string                          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string                 `json:"did_you_mean,omitempty"`
-	Mirrored    *bool                              `json:"mirrored,omitempty"`
-	Degraded    *[]string                          `json:"degraded,omitempty"`
-	Audience    Optional[string]                   `json:"audience,omitempty"`
-	Name        string                             `json:"name"`
-	SourceID    string                             `json:"source_id"`
-	Created     *bool                              `json:"created,omitempty"`
-	Changed     *bool                              `json:"changed,omitempty"`
-	Mailboxes   Optional[[]KnowledgeSourceMailbox] `json:"mailboxes,omitempty"`
-	Switch      *string                            `json:"switch,omitempty"`
-	Contract    Optional[ContractView]             `json:"contract,omitempty"`
+	IgnoredArgs  *[]string                          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string                 `json:"did_you_mean,omitempty"`
+	Mirrored     *bool                              `json:"mirrored,omitempty"`
+	Degraded     *[]string                          `json:"degraded,omitempty"`
+	Audience     Optional[string]                   `json:"audience,omitempty"`
+	Name         string                             `json:"name"`
+	SourceID     string                             `json:"source_id"`
+	Created      *bool                              `json:"created,omitempty"`
+	Changed      *bool                              `json:"changed,omitempty"`
+	Mailboxes    Optional[[]KnowledgeSourceMailbox] `json:"mailboxes,omitempty"`
+	Switch       *string                            `json:"switch,omitempty"`
+	Contract     Optional[ContractView]             `json:"contract,omitempty"`
+	Applied      *[]Applied                         `json:"applied,omitempty"`
+	MiningOrigin *string                            `json:"mining_origin,omitempty"`
 }
 
 // KnowledgeSourceWorkerAssignPreviewInput is the request to knowledge.source.worker_assign_preview.
@@ -16021,6 +16064,7 @@ type KnowledgeSourceWorkerAssignPreviewInput struct {
 	Mailboxes            Optional[[]string]                            `json:"mailboxes,omitempty"`
 	MailboxAttestations  Optional[[]KnowledgeSourceMailboxAttestation] `json:"mailbox_attestations,omitempty"`
 	MailboxCredentialAck Optional[bool]                                `json:"mailbox_credential_ack,omitempty"`
+	MineDecisions        Optional[bool]                                `json:"mine_decisions,omitempty"`
 	PreviewSHA256        *string                                       `json:"preview_sha256,omitempty"`
 	Modes                Optional[map[string]*RungChoice]              `json:"modes,omitempty"`
 	LagBounds            Optional[LagBoundsInput]                      `json:"lag_bounds,omitempty"`

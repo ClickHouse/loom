@@ -112,7 +112,7 @@ describe("a slack source's form", () => {
       dry_run: false,
     });
     expect(JSON.stringify(body)).not.toContain("privacy@acme.io");
-    expect(sourceAddBody("acme", "eng", slackForm({ mineDecisions: false }), true)).toMatchObject({
+    expect(sourceAddBody("acme", "eng", slackForm({ mineDecisions: "off" }), true)).toMatchObject({
       mine_decisions: false,
       members_notified: false,
       dry_run: true,

@@ -3,8 +3,11 @@ package com.clickhouse.loom;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/** A store in memory that counts its calls and can be made to fail, for tests. */
-final class RecordingStore implements SessionProtectionStore {
+/**
+ * A store in memory that counts its calls and can be made to fail, for tests; the chat memory
+ * modules' tests use it through the test-jar.
+ */
+public final class RecordingStore implements SessionProtectionStore {
   /** What {@link #read} answers; null stands for a value that is neither state. */
   volatile State state = State.CLEAN;
 

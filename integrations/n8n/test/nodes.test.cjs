@@ -18,16 +18,22 @@ const UNDECLARED = {
 };
 
 // `refusal`: what each memory.set that sends no `labels` is refused with. `mirrored`: the ops
-// whose answers carry `mirrored`, as an answer that served per-item content does.
-function harness({ unserved = 0, cap = 500, kept, refusal = null, mirrored = [] } = {}) {
+// whose answers carry `mirrored`, as an answer that served per-item content does. `keptFor`:
+// the user each memory.set is kept for, as Loom keeps a save that drew on per-item content for
+// its person: the row is filed under that user, and the reads serve it under any user they
+// name, as the server serves an automatic read its token's own kept rows, unless they send
+// `include_per_item: false`, which serves no kept row under any user.
+function harness({ unserved = 0, cap = 500, kept, keptFor, refusal = null, mirrored = [] } = {}) {
   const rows = new Map();
   const calls = [];
   const warnings = [];
   const executionLog = [];
   // The workflow's static data, which every execution of an active workflow shares.
   const staticData = {};
-  const key = (body) =>
-    JSON.stringify([body.org, body.namespace, body.agent, body.user_id, body.session_id, body.memory_key]);
+  const key = (body, user = body.user_id) =>
+    JSON.stringify([body.org, body.namespace, body.agent, user, body.session_id, body.memory_key]);
+  // Whether a read takes a row: a kept one unless it sends `false`, any other under its user.
+  const takes = (body, row) => (row.kept ? body.include_per_item !== false : row.user_id === body.user_id);
   const fetch = async (url, options) => {
     const body = JSON.parse(options.body);
     const op = String(url).split("/v1/")[1];
@@ -35,11 +41,13 @@ function harness({ unserved = 0, cap = 500, kept, refusal = null, mirrored = [] 
     let output = {};
     if (op === "memory.set") {
       if (refusal && !("labels" in body)) return new Response(JSON.stringify({ detail: refusal }), { status: 422 });
-      rows.set(key(body), { ...body, value: JSON.parse(body.value) });
+      const user = keptFor ?? body.user_id;
+      rows.set(key(body, user), { ...body, user_id: user, kept: keptFor !== undefined, value: JSON.parse(body.value) });
+      const filed = keptFor ? { withheld: { kept_in: { namespace: body.namespace, user_id: keptFor } } } : {};
       output = {
-        memory_id: key(body),
+        memory_id: key(body, user),
         ...("labels" in body ? { label_checked: true } : {}),
-        ...(kept ? { withheld: kept } : {}),
+        ...(kept ? { withheld: kept } : filed),
       };
     } else if (op === "memory.list") {
       const mine = [...rows.values()].filter(
@@ -47,7 +55,7 @@ function harness({ unserved = 0, cap = 500, kept, refusal = null, mirrored = [] 
           r.org === body.org &&
           r.namespace === body.namespace &&
           r.agent === body.agent &&
-          r.user_id === body.user_id &&
+          takes(body, r) &&
           r.session_id === body.session_id &&
           r.memory_key.startsWith(body.prefix),
       );
@@ -66,7 +74,9 @@ function harness({ unserved = 0, cap = 500, kept, refusal = null, mirrored = [] 
         truncated: body.offset + limit < scanned.length,
       };
     } else if (op === "memory.get") {
-      output = rows.has(key(body)) ? { found: true, value: rows.get(key(body)).value } : { found: false };
+      const users = keptFor ? [body.user_id, keptFor] : [body.user_id];
+      const held = users.map((user) => rows.get(key(body, user))).find((row) => row && takes(body, row));
+      output = held ? { found: true, value: held.value } : { found: false };
     } else if (op === "memory.delete") {
       rows.delete(key(body));
       output = { deleted: true };
@@ -220,22 +230,53 @@ test("a turn kept where the history does not read it is reported, and one kept w
     ["input", "ai_memory", [[{ json: { action: "saveContext" } }]]],
     ["output", "ai_memory", 0, [[{ json: { action: "saveContext", warning: message } }]]],
   ]);
-  // Under another user than the history's, in its namespace: below All Readable its reads
-  // take no turn filed under another user, and under All Readable, made on the client's own,
-  // they serve the token's own kept turn whatever user they name.
+  // Under another user than the history's, in its namespace: under None its reads take no
+  // turn filed under another user, and under Own Only and All Readable, made on the client's
+  // own, they serve the token's own kept turn whatever user they name.
   const elsewhere = { kept_in: { namespace: "ns", user_id: "alice@example.com" } };
   const person = harness({ kept: elsewhere });
-  const { response: other } = await new LoomMemory().supplyData.call(person.context(), 0);
+  const { response: other } = await new LoomMemory().supplyData.call(person.context({ perItem: "none" }), 0);
   await other.saveContext({ input: "first" }, { output: "one" });
   assert.match(person.warnings[0], /^Loom Chat Memory: 1 saved row was kept in namespace 'ns' under user 'alice@/);
-  const all = harness({ kept: elsewhere });
-  const { response: readable } = await new LoomMemory().supplyData.call(all.context({ perItem: "all" }), 0);
-  await readable.saveContext({ input: "first" }, { output: "one" });
-  assert.deepEqual([all.warnings, all.executionLog], [[], []]);
+  for (const perItem of [undefined, "own", "all"]) {
+    const reads = harness({ kept: elsewhere });
+    const { response: readable } = await new LoomMemory().supplyData.call(reads.context({ perItem }), 0);
+    await readable.saveContext({ input: "first" }, { output: "one" });
+    assert.deepEqual([perItem, reads.warnings, reads.executionLog], [perItem, [], []]);
+  }
   const here = harness({ kept: { kept_in: { namespace: "ns", user_id: "alice" } } });
   const { response: same } = await new LoomMemory().supplyData.call(here.context(), 0);
   await same.saveContext({ input: "first" }, { output: "one" });
   assert.deepEqual([here.warnings, here.executionLog], [[], []]);
+  // Under None its reads serve no kept turn, even one kept under the history's own user.
+  const none = harness({ kept: { kept_in: { namespace: "ns", user_id: "alice" } } });
+  const { response: unread } = await new LoomMemory().supplyData.call(none.context({ perItem: "none" }), 0);
+  await unread.saveContext({ input: "first" }, { output: "one" });
+  assert.match(none.warnings[0], /^Loom Chat Memory: 1 saved row was kept in namespace 'ns' under user 'alice'/);
+});
+
+test("a turn kept for the token's person is read back under Own Only and All Readable, and under None not at all", async () => {
+  // Kept under the person's user, or under the history's own.
+  for (const keptFor of ["alice@example.com", "alice"]) {
+    for (const [perItem, back] of [
+      [undefined, true],
+      ["own", true],
+      ["none", false],
+      ["all", true],
+    ]) {
+      const { context, warnings, rows } = harness({ keptFor });
+      const node = new LoomMemory();
+      const { response: memory } = await node.supplyData.call(context({ perItem }), 0);
+      await memory.saveContext({ input: "first" }, { output: "x".repeat(5000) });
+      assert.ok([...rows.values()].every((row) => row.user_id === keptFor));
+      // A resumed history reads the turns back, the long one by key, as the setting serves them.
+      const { response: resumed } = await node.supplyData.call(context({ perItem }), 0);
+      const history = (await resumed.loadMemoryVariables({})).chat_history.map((m) => m.content.length);
+      assert.deepEqual([keptFor, perItem, history], [keptFor, perItem, back ? [5, 5000] : []]);
+      // A save is reported only where the history does not read it back.
+      assert.deepEqual([keptFor, perItem, warnings.length], [keptFor, perItem, back ? 0 : 2]);
+    }
+  }
 });
 
 test("a conversation whose history read per-item content reads and saves no more of its turns", async () => {
