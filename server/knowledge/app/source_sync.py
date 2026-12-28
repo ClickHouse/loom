@@ -1746,13 +1746,13 @@ async def _kind_turn(
     """The turn's own work in its draw scope, the connected credential checked around it:
     how it ended, with the source's media items whose job is open counted
     (`media_sources.count_pending`), and the gate it opened. Its last phase that reads the
-    upstream is the kind's revalidation pass (`revalidation`), in the same gate and on the
-    same budget; the links catch-up, which fetches nothing, follows on what the pass bound
-    leaves, a turn's waves at most: its unchanged copies whose links are behind, then the
-    items whose record the source wrote that read `pending`; then its upstream's tenant is
-    learned and its overlap with the other registrations of that tenant counted
-    (`overlap.after_turn`). Raises SourceGone, and `mirror_readiness.NotServing` once
-    readiness is not green (`_sync_turn`)."""
+    source's items upstream is the kind's revalidation pass (`revalidation`), in the same
+    gate and on the same budget; the links catch-up, which fetches nothing, follows on what
+    the pass bound leaves, a turn's waves at most: its unchanged copies whose links are
+    behind, then the items whose record the source wrote that read `pending`; then its
+    upstream's tenant is learned and its overlap with the other registrations of that tenant
+    counted (`overlap.after_turn`). Raises SourceGone, and `mirror_readiness.NotServing`
+    once readiness is not green (`_sync_turn`)."""
     # Imported here: it builds on this module's turn types.
     from server.knowledge.app import revalidation
 

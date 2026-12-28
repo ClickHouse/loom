@@ -1,4 +1,4 @@
-"""Revalidation: the last phase of a source's sync turn that reads the upstream, which
+"""Revalidation: the last phase of a source's sync turn that reads its items upstream, which
 hands a kind's revalidator the stored copies its listing cannot vouch for, oldest-checked
 first (docs/architecture/document-sources.md#revalidation).
 
@@ -163,8 +163,8 @@ def revalidator_for(kind: str) -> Revalidator | None:
 async def run_phase(
     src: KnowledgeSource, state: Mapping[str, str], run: Pass, turn: TurnResult
 ) -> None:
-    """The source's revalidation pass, the last phase of its turn that reads the upstream,
-    from the sync state `state` the turn started on: hand up to the setting's count of due
+    """The source's revalidation pass, the last phase of its turn that reads its items
+    upstream, from the sync state `state` the turn started on: hand up to the setting's count of due
     copies to the kind's revalidator, and record the rotation in `turn.kind_state`.
     Nothing runs for a kind with no revalidator, for a source it does not read, with the
     setting at 0, for a mirrored source, after a turn that does not end ok or once the
