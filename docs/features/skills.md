@@ -372,7 +372,7 @@ loom skill save skills/deploy-notes --namespace team
 loom skill save skills/deploy-notes --namespace team --apply
 ```
 
-Without `--apply` the command saves nothing. It checks the folder, then prints the revision a save would write, the revision it would replace, and the command that saves it. With `--apply` it sends the folder to `skill.save`, prints each finding of the draft it saved, and prints the answer's `next`: the draft is not served until it is published, and who may publish it. From a server that answers no `next` it prints why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), or that an administrator of the namespace publishes it.
+Without `--apply` the command checks the folder and shows which revision it would write, what it would replace and the save command. With `--apply` it sends the folder to `skill.save`, prints the findings and explains who can publish the draft. If the server supplies no `next` message, the command explains [why publication may be unavailable](#when-a-draft-may-have-nobody-to-publish-it) or who can read a draft.
 
 A save names the revision it was made from. `--expected-revision N` is the latest revision you saw; without the flag it is 0, which is right only for a skill the namespace does not hold. The command never fills the number in from a read, so a save cannot replace a revision its author never saw. When the skill has moved past `N`, the save answers a conflict with the revision the namespace holds and stores nothing: read that revision with `loom skill show <namespace>/<name> --revision <n>`, merge, and save again with its number.
 
@@ -398,12 +398,12 @@ The answer is a report, with HTTP 200:
 
 A save that wrote also answers who may publish the draft, as far as the server can see. Each is a hint: the [publish rules](#review-a-draft) alone decide a publish.
 
-| Field          | Meaning                                                                                                                                                                                                                            |
-| -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `self_publish` | True when you may publish the draft yourself, signed in as yourself: you administer the namespace as a person and its `review_policy` is `off`, or you are the one user of a single-user server                                    |
-| `publishers`   | Up to three subjects of the namespace's admin grants, other than you, who may publish it                                                                                                                                           |
-| `no_publisher` | Why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), or an empty string                                                                                                                     |
-| `next`         | The same in words, for an agent to relay: "The draft is not served until it is published. tom@example.com or carol@example.com can publish it from the dashboard, the CLI or an SDK; an agent's tool connection does not publish." |
+| Field          | Meaning                                                                                                                                                                                         |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `self_publish` | True when you may publish the draft yourself, signed in as yourself: you administer the namespace as a person and its `review_policy` is `off`, or you are the one user of a single-user server |
+| `publishers`   | Up to three subjects of the namespace's admin grants, other than you, who may publish it                                                                                                        |
+| `no_publisher` | Why the draft [may have nobody to publish it](#when-a-draft-may-have-nobody-to-publish-it), or an empty string                                                                                  |
+| `next`         | A message for the caller or an agent to relay. It explains who can publish directly, when a contributor can publish after approval or what prevents publication.                                |
 
 A save that wrote nothing leaves them empty. The dashboard's toast after a save says the same: "Saved revision 2 of deploy-notes as a draft, not served yet; tom@example.com or carol@example.com can publish it." When you may publish it yourself, the toast says so, and its **Open draft** opens the draft on **Changes**, where **Publish** is.
 
@@ -605,6 +605,28 @@ A private namespace with one person offers **Save draft** and **Publish** to its
 
 A writer can read the draft with `skill.get`, its `name` and `revision`, and `include_reviews=true`. Add `history=true` to see the skill’s full history. `approvals` lists people and their roles at approval time. `can_approve` and `can_publish_approved` describe the signed-in person's choices. Use `skill.review` with the skill's name, revision, `approved_sha256` from the files you read and `action=approve` or `action=publish`. Changing the draft requires fresh approvals. This operation is for signed-in people calling directly over HTTP.
 
+With a personal sign-in, `loom call` sends the same HTTP requests. First read the files, the approval list and the revision you want to review.
+
+```bash
+loom call skill.get name=deploy-notes revision:=2 include_reviews:=true include_files:=true --namespace team
+```
+
+Check the draft in `unserved_content` and the accompanying files in `unserved_files`. Set `reviewed_sha` to the `content_sha256` of the files you checked. The next two examples are for different people. Each sends its decision immediately.
+
+A reviewer with `can_approve` can approve the revision. A writer's vote records feedback. An administrator's vote also lets a contributor publish.
+
+```bash
+loom call skill.review name=deploy-notes revision:=2 approved_sha256="$reviewed_sha" action=approve --namespace team
+```
+
+A contributor can check the revision again. When `can_publish_approved` is true, publish those files with the hash of that same revision.
+
+```bash
+loom call skill.review name=deploy-notes revision:=2 approved_sha256="$reviewed_sha" action=publish --namespace team
+```
+
+The separate `loom skill publish`, `reject` and `archive` commands below use `skill.decide` and require an administrator. Without `--apply` they preview the decision.
+
 ```bash
 loom skill diff team/deploy-notes
 loom skill publish team/deploy-notes --revision 2 --sha256 <content_sha256>
@@ -613,7 +635,7 @@ loom skill reject team/deploy-notes --revision 2 --note "Names the wrong tag." -
 loom skill archive team/deploy-notes --apply
 ```
 
-`loom skill diff` compares the open draft with the published revision, file by file, on your machine. `--from N` and `--to M` name two revisions, and a folder in place of `--from` compares a revision with files on disk. Its last lines are the revision and the `content_sha256` it showed, and the command that publishes them.
+`loom skill diff` compares the open draft with the published revision, file by file, on your machine. `--from N` and `--to M` name two revisions, and a folder in place of `--from` compares a revision with files on disk. The diff includes the revision and `content_sha256` of the files you read. For the open draft, the text shows how to approve or publish those files. A reviewer can record an approval and leave the draft private to writers. An administrator who can publish directly can skip that step. A contributor waiting for approval can run the diff again after an administrator approves. Check the revision and hash before running a printed command.
 
 `loom skill publish` takes both `--revision` and `--sha256` and fills neither from a read: the hash is the one of the text you read. The server publishes only when the revision still holds those files, so a draft that changed after your review is not published by your approval of the earlier one. Without `--apply` the three commands change nothing: each sends the decision with `dry_run`, which the server judges as it would the decision and writes nothing for, and prints the revision, its hash and author, the state now and after, and the command that acts. When the server would refuse the decision, the plan prints its refusal and the command exits 1. When you contributed to the revision and may publish it yourself, the plan says the publish is recorded as yours.
 
