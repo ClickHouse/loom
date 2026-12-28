@@ -400,6 +400,8 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput, PerItem
         if self.proposed and self.session_id == SENTINEL:
             raise ValueError("proposed holds one session's memories: send session_id")
         reviewed = self.proposed or self.expire_offered_before is not None
+        if self.record_schema is not None and self.extract_profile is not None:
+            raise ValueError("extract_profile does not apply to record_schema")
         if reviewed and self.record_schema is not None:
             raise ValueError("proposed and expire_offered_before do not apply to record_schema")
         return self

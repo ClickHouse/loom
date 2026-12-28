@@ -353,3 +353,16 @@ def test_coding_sweep_keeps_the_namespace_and_caller_instructions(profile: Extra
     assert FENCE_NOTE in slim
     assert "release_policy" in slim
     assert "Only store release dates." in slim
+
+
+@pytest.mark.parametrize("defer", [False, True])
+def test_a_typed_record_cannot_silently_drop_a_profile(defer: bool) -> None:
+    record = {
+        **_input().model_dump(),
+        "memory_key": "r",
+        "record_schema": {"summary": "string"},
+        "defer": defer,
+    }
+    assert MemorySetFromMessagesInput.model_validate(record).extract_profile is None
+    with pytest.raises(ValidationError, match="extract_profile does not apply to record_schema"):
+        MemorySetFromMessagesInput.model_validate({**record, "extract_profile": "compact"})
