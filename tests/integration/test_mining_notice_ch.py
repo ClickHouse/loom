@@ -196,12 +196,8 @@ async def test_mining_on_holds_each_channel_until_a_notice_that_names_mining_is_
     held = {DESIGN: ("waiting", "pending_notice"), ENG_API: ("waiting", "pending_notice")}
     assert await _states(org, src) == {**held, OPS: ("waiting", "no_entry")}
     counts = (await store.counts(org, [src.source_id]))[src.source_id]
-    assert (counts.held_notice, counts.held_no_entry, counts.pending, counts.queued) == (
-        2,
-        1,
-        0,
-        0,
-    )
+    assert await store.held_counts([(org, src.source_id)]) == (2, 1)
+    assert (counts.pending, counts.queued) == (0, 0)
 
     # An admin posts the notice that names mining in #design and confirms it.
     r = await post(
