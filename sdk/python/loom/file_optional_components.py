@@ -345,7 +345,14 @@ def _rejects_options(node: ast.AST, mapping: str, keys: Mapping[str, int]) -> bo
     )
 
 
-def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: Mapping[str, int]) -> bool:
+def _changes(
+    steps: list[ast.stmt],
+    mapping: str,
+    field: str,
+    writes: Mapping[str, int],
+    *,
+    known: bool = True,
+) -> bool:
     """Check the path where the component is supplied without other options."""
     captured: set[str] = set()
     pending: list[ast.AST] = list(steps)
@@ -373,7 +380,7 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: Mapping[st
                         captured.add(local)
             case ast.If(
                 ast.Compare(ast.Constant(str() as key), [ast.In()], [ast.Name(receiver)]), _, other
-            ) if receiver == mapping and (key not in writes or writes[key] > node.lineno):
+            ) if known and receiver == mapping and (key not in writes or writes[key] > node.lineno):
                 if any(isinstance(stmt, ast.Assert) for stmt in other) or _barriers(
                     other
                 ).intersection(other):
@@ -440,32 +447,38 @@ def _changes(steps: list[ast.stmt], mapping: str, field: str, writes: Mapping[st
 
 def _fallback(steps: list[ast.stmt], source: str, field: str) -> bool:
     """A literal default cannot turn a missing component into a present value."""
-    if _changes(steps, source, field, _option_keys(steps, source, {field})):
-        return False
     for step in steps:
         name, value = _assigned(step)
         if name != source or value is None:
             continue
         if isinstance(value, ast.Dict):
-            if not all(isinstance(k, ast.Constant) for k in value.keys):
-                return False
-            matches = [
-                v
+            entries = [
+                (k.value, v)
                 for k, v in zip(value.keys, value.values, strict=True)
-                if isinstance(k, ast.Constant) and k.value == field
+                if isinstance(k, ast.Constant) and isinstance(k.value, str)
             ]
-        elif isinstance(value, ast.Call) and _name(value.func) == "dict":
-            if value.args or any(k.arg is None for k in value.keywords):
+            if len(entries) != len(value.keys):
                 return False
-            matches = [k.value for k in value.keywords if k.arg == field]
+        elif isinstance(value, ast.Call) and _name(value.func) == "dict":
+            entries = [(k.arg, k.value) for k in value.keywords if k.arg is not None]
+            if value.args or len(entries) != len(value.keywords):
+                return False
+        elif isinstance(value, (ast.Call, ast.Attribute, ast.Subscript, ast.Name)):
+            # A computed mapping can have other keys. Do not prune a guarded write.
+            return not _changes(
+                steps, source, field, _option_keys(steps, source, {field}), known=False
+            )
         else:
-            return isinstance(value, (ast.Call, ast.Attribute, ast.Subscript, ast.Name))
-        if len(matches) != 1:
             return False
-        default = matches[0]
-        if isinstance(default, ast.Constant):
-            return default.value is None
-        return not isinstance(default, (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr))
+        defaults = dict(entries)
+        if len(defaults) != len(entries) or field not in defaults:
+            return False
+        default = defaults[field]
+        if (isinstance(default, ast.Constant) and default.value is not None) or isinstance(
+            default, (ast.List, ast.Tuple, ast.Set, ast.Dict, ast.JoinedStr)
+        ):
+            return False
+        return not _changes(steps, source, field, _option_keys(steps, source, set(defaults)))
     return False
 
 

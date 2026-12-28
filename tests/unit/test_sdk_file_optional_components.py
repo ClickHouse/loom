@@ -664,3 +664,16 @@ def test_a_direct_failed_assertion_blocks_the_parser_or_its_return() -> None:
     read = _VALUES.replace("return Fields", "assert False\n    return Fields")
     _check({**_FILES, _WRITER: writer}, _QUERY, (), links=_LINKS)
     _check({**_FILES, _LOADER: read}, _QUERY, (), links=_LINKS)
+
+
+@pytest.mark.parametrize(
+    "initial", ["{'fragment': None, 'query': None}", "dict(fragment=None, query=None)"]
+)
+def test_a_key_in_the_initializer_can_enable_a_write_to_the_default(initial: str) -> None:
+    read = _FROM_OPTIONS.replace("{'fragment': None}", initial).replace(
+        "fragment = opts.",
+        "if 'query' in defaults: defaults['fragment'] = ''\n    fragment = opts.",
+    )
+    _check({_WRITER: _FORWARD, _LOADER: read}, _QUERY, (), links=_LINKS)
+    allowed = read.replace("'query' in defaults", "'address' in defaults")
+    _check({_WRITER: _FORWARD, _LOADER: allowed}, _QUERY, _EXPECT, links=_LINKS)
