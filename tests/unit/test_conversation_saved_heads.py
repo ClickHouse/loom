@@ -670,10 +670,11 @@ def _update_senders() -> set[str]:
     holds such an UPDATE outside its functions. Adjacent string literals are one text
     (`_joined`), so an UPDATE whose table is a literal is judged by that table.
 
-    The scan does not read a text a helper builds (`_acts_scrub` in
-    server/erasure/store/steps_memory.py) or a constant imported from another module,
-    nor, unless `mutation=` precedes it, a mutation's text in a class method or one whose
-    first column is interpolated."""
+    The scan does not read: a text a helper builds (`_acts_scrub` in
+    server/erasure/store/steps_memory.py); a constant imported from another module; in a
+    class method, a constant's name, or a mutation's text that no `mutation=` precedes;
+    and a mutation's text whose first column is interpolated, unless `mutation=` precedes
+    it."""
     found = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
         source = path.read_text()
