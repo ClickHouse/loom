@@ -464,7 +464,7 @@ class MemoryGetOutput(
     names_replaced_more: int = 0
     # The outcome quote of a mined decision with its turn, speaker, offset and link; null
     # for a recorded decision and one mined before quotes were recorded. Left out, with
-    # `source_gone`, for a row that is no decision.
+    # `source_gone` and `rederiving`, for a row that is no decision.
     quote: QuoteOut | None = None
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
@@ -473,6 +473,11 @@ class MemoryGetOutput(
     # (LOOM_MEMORY_DECISION_LINEAGE_MAX_SOURCES): kept with their quotes emptied, the first
     # and the latest never among them. Left out at 0 and for a row that is no decision.
     lineage_folded: int | None = None
+    # True while one of a mined decision's versions is stated again from its remaining
+    # sources after a privacy removal took another source, and decision.review waits
+    # until it ends. When that version is the current one its text is empty and `quote`
+    # is a remaining source's; otherwise its text is the current version's.
+    rederiving: bool = False
     # A decision's review records, oldest first, with `include_reviews`; left out otherwise
     # and for a row that is no decision.
     reviews: list[ReviewEntry] | None = None
@@ -872,6 +877,9 @@ class MemorySetInput(
     # Not on the wire: the tags say in full where the row applies, as memory.move's do, so a
     # repeat of a scoped row's text that names no scope applies everywhere.
     _states_scope: bool = PrivateAttr(default=False)
+    # Not on the wire: a model wrote the text from messages (an extracted fact written alone
+    # for its label), so the person whose own call it is verifies none of it.
+    _extracted: bool = PrivateAttr(default=False)
     # Not on the wire: `pinned` keeps the pin of a stored row, whose `pinned_by` this is
     # (`provenance.carried_pin`), as a decision's rewrite and memory.move do. None: the
     # caller asks for the pin.
@@ -1951,11 +1959,16 @@ class MemoryGetByIdOutput(
     names_replaced_more: int = 0
     # The outcome quote of a mined decision with its turn, speaker, offset and link; null
     # for a recorded decision and one mined before quotes were recorded. Left out, with
-    # `source_gone`, for a row that is no decision.
+    # `source_gone` and `rederiving`, for a row that is no decision.
     quote: QuoteOut | None = None
     # True for a decision mined from a document that was removed, kept because a person
     # stood behind it: its quotes can no longer be checked.
     source_gone: bool = False
+    # True while one of a mined decision's versions is stated again from its remaining
+    # sources after a privacy removal took another source, and decision.review waits
+    # until it ends. When that version is the current one its text is empty and `quote`
+    # is a remaining source's; otherwise its text is the current version's.
+    rederiving: bool = False
     # A decision's review records, oldest first, with `include_reviews`; left out otherwise
     # and for a row that is no decision.
     reviews: list[ReviewEntry] | None = None

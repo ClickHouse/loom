@@ -80,6 +80,7 @@ from server.memory.domain.decision_people import (
     read_people,
     without_fields,
 )
+from server.memory.domain.decision_rederive import stripped
 from server.memory.domain.decision_removal import VersionPlan
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.lineage import CASCADE_ACTOR, ERASURE_CAUSE, EXTRACTOR_AGENT, MemoryKey
@@ -278,16 +279,18 @@ async def settle_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
     then runs `purge_versions` and writes the plan's edges. The kept versions are
     restamped first, without the people fields their removed author's source gave them
     (the erasure form, which deletes their lower rows), marked `source_gone` once no live
-    source is left, or the mark taken off one a live source supports again; then the
-    settle (`decision_current.retire_versions`) tombstones the retired versions, gives
-    each purged version an empty interval (an active one superseded), makes the latest
-    said of the rest the active record, its revision above the ordinal read while the
-    purged versions' records still stand, and moves the memory row to it; then the people
-    tags the row holds that the current version does not hold leave it. So neither the
-    row nor a read about any time states a version that goes, and each step is one a
-    replay finds settled: the plan reads the tags off the row, so a replay after the
-    restamp still finds them. A record or row moved since the plan's read raises
-    PreconditionFailedError, and the next pass plans again."""
+    source is left, or the mark taken off one a live source supports again, and the
+    versions the remaining sources state again (`plan.rederived`) are stripped of their
+    texts and those people fields, the same way; then the settle
+    (`decision_current.retire_versions`) tombstones the retired versions, gives each
+    purged version an empty interval (an active one superseded), makes the latest said of
+    the rest the active record, its revision above the ordinal read while the purged
+    versions' records still stand, and moves the memory row to it (an empty row for a
+    stripped one); then the people tags the row holds that the current version does not
+    hold leave it. So neither the row nor a read about any time states a version that
+    goes, and each step is one a replay finds settled: the plan reads the tags off the
+    row, so a replay after the restamp still finds them. A record or row moved since the
+    plan's read raises PreconditionFailedError, and the next pass plans again."""
     namespace, memory_key = key[0], key[4]
     await _restamp_kept(org, namespace, memory_key, plan)
     current = await decision_current.retire_versions(
@@ -326,25 +329,30 @@ async def purge_versions(org: str, key: MemoryKey, plan: VersionPlan) -> None:
 
 async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: VersionPlan) -> None:
     """The kept versions' records without the people fields their removed author's source
-    gave them, in the erasure form, which deletes their lower rows and the conflict rows
-    holding the emptied people (all that name the record when an emptied field holds a
-    value no person key reaches: a due date, or a person or group named without keys),
+    gave them, and the stripped ones without their texts too (`stripped`), in the erasure
+    form, which deletes their lower rows and the conflict rows holding the emptied people
+    (all that name the record when an emptied field holds a value no person key reaches: a
+    due date, or a person or group named without keys, and when a record is stripped),
     and marked `source_gone` once no live source supports them, or the mark taken off one
     a live source supports again, by an insert alone when only the mark changes, so their
     record-time history stays; each over the version read, and one that moved raises."""
-    if not plan.restamped:
+    steps = (*plan.restamped, *plan.rederived)
+    if not steps:
         return
     stored = await decision_current.held_versions(org, namespace, memory_key)
     held = {r.record_id: r for r in stored}
     scrubbed: dict[str, RecordChange] = {}
     marked: dict[str, RecordChange] = {}
     cleared: list[tuple[People, tuple[str, ...]]] = []
-    for step in plan.restamped:
+    for step in steps:
         r = held.get(step.record_id)
         if r is None:
             continue
         record = parse_record_json(r.record_json)
-        emptied = without_fields(record, step.cleared)
+        if step.action == "rederive":
+            emptied = stripped(record, step.cleared)
+        else:
+            emptied = without_fields(record, step.cleared)
         kept = {**emptied, "source_gone": True} if step.source_gone else emptied
         if step.source_back:
             kept = {k: v for k, v in kept.items() if k != "source_gone"}
@@ -355,9 +363,11 @@ async def _restamp_kept(org: str, namespace: str, memory_key: str, plan: Version
         else:
             scrubbed[step.record_id] = RecordChange(kept, read_version=r.version)
             cleared.append((read_people(record, writer_agent=EXTRACTOR_AGENT), step.cleared))
+    # A stripped record's conflict rows go whole: they held its texts.
+    whole = any(s.action == "rederive" and s.record_id in scrubbed for s in steps)
     person_keys = (
         None
-        if any(keyless(people, fields) for people, fields in cleared)
+        if whole or any(keyless(people, fields) for people, fields in cleared)
         else [k for people, fields in cleared for k in field_keys(people, fields)]
     )
     for changes, scrub in ((scrubbed, True), (marked, False)):

@@ -638,7 +638,7 @@ def test_set_of_a_seed_relation_the_org_hid_sends_back_only_the_namespaces_hide(
 @pytest.mark.parametrize(
     ("served", "said"),
     [
-        ({"status": "tombstoned", "off_at_org": "hidden"}, "hidden at org acme"),
+        ({"status": "tombstoned", "off_at_org": "hidden"}, "hidden at org"),
         # a save that makes a copy, which applies under the org's hide (`org_hidden`)
         ({"status": "accepted", "off_at_org": None, "org_hidden": True}, "accepted"),
     ],
@@ -671,6 +671,68 @@ def test_set_of_a_seed_relation_the_org_hid_prints_the_status_the_register_answe
     monkeypatch.setattr(server, "_register", answered)
     code, out, _ = _run(capsys, "set", "caused_by", "--description", "x", "--apply")
     assert (code, out) == (0, f"Registered relation caused_by ({said}).\n")
+
+
+@pytest.mark.parametrize("hidden", [False, True])
+def test_list_and_show_print_a_seed_relation_the_org_hides_as_hidden_at_the_org(
+    org_wired: Callable[..., OrgServer], capsys: pytest.CaptureFixture[str], hidden: bool
+) -> None:
+    """Fails when `list` or `show` print a seed relation the org hides as retired, which
+    no namespace command restores, or as hidden in billing alone, which `unhide` does not
+    undo: `set` and the dashboard say the org hides it."""
+    org_wired(
+        _term(
+            "caused_by",
+            kind="relation_verb",
+            origin="seed",
+            status="tombstoned",
+            off_at_org="hidden",
+            hidden=hidden,
+            inherited_sha256="b" * 64,
+        )
+    )
+    code, out, _ = _run(capsys, "list")
+    assert code == 0
+    assert out.splitlines()[1].startswith("relation_verb  caused_by  hidden at org  seed")
+    code, out, _ = _run(capsys, "show", "caused_by")
+    assert (code, out.splitlines()[0]) == (0, "relation caused_by (hidden at org)")
+
+
+# The register's refusal of a save that leaves billing's copy of a seed relation the org
+# hides no relation field of its own, as the server words it.
+_COPY_DROPPED = {
+    "code": "VALIDATION_FAILED",
+    "reason": "not_inherited",
+    "field": "name",
+    "message": (
+        "Not registered: caused_by is hidden at org acme, and billing's copy is the only way "
+        "it applies here; keep a relation field that differs from the seed's, or hide it with "
+        'namespace.set_inherited_ontology {action: "hide"} to leave it off. An org admin '
+        "shows it with org.set_inherited_ontology."
+    ),
+}
+
+
+@pytest.mark.parametrize("flags", [["--apply"], []])
+def test_set_that_drops_a_copy_of_a_seed_relation_the_org_hides_names_the_commands(
+    org_wired: Callable[..., OrgServer], capsys: pytest.CaptureFixture[str], flags: list[str]
+) -> None:
+    """Fails when `set` over billing's copy of a seed relation the org hides that clears its
+    one relation field of its own, which the register and its try refuse (`not_inherited`),
+    prints the server's text, which names wire ops, in place of the CLI's `hide` and the
+    org admin's `unhide`."""
+    server = org_wired(_org_hidden_copy(aliases=["because_of"]) | {"inverse": ""})
+    server.refusal = server.tried = (422, {"detail": _COPY_DROPPED})
+    code, out, err = _run(capsys, "set", "caused_by", "--no-aliases", *flags)
+    sent = [b.get("entry", b) for b in server.bodies(REGISTER if flags else TRY)]
+    assert (code, out, [b["aliases"] for b in sent]) == (1, "", [[]])
+    assert err == (
+        "loom ontology set: caused_by is hidden at org acme, and billing's copy is the only "
+        "way it applies here; keep a relation field that differs from the seed's, or hide it "
+        "with `loom ontology hide caused_by --kind relation_verb --org acme --namespace "
+        "billing --apply` to leave it off; an org admin shows it with `loom ontology unhide "
+        "caused_by --scope org`\n"
+    )
 
 
 @pytest.mark.parametrize("served", ["namespace.list_ontology", "org.list_ontology"])

@@ -7682,6 +7682,7 @@ type CostSummaryRow struct {
 	Source              Optional[string]    `json:"source,omitempty"`
 	SourceName          Optional[string]    `json:"source_name,omitempty"`
 	IdpGroup            Optional[string]    `json:"idp_group,omitempty"`
+	Removal             Optional[string]    `json:"removal,omitempty"`
 	Ops                 int64               `json:"ops"`
 	Errors              int64               `json:"errors"`
 	Tokens              int64               `json:"tokens"`
@@ -8663,6 +8664,7 @@ type DecisionRow struct {
 	QuestionID           *string            `json:"question_id,omitempty"`
 	RecordID             *string            `json:"record_id,omitempty"`
 	LineageFolded        *int64             `json:"lineage_folded,omitempty"`
+	Rederiving           *bool              `json:"rederiving,omitempty"`
 }
 
 // DecisionSampleInput is a model used by Loom operations.
@@ -8728,6 +8730,7 @@ type DecisionVersionOut struct {
 	Lineage        *[]LineageOut    `json:"lineage,omitempty"`
 	MemoryVersions *[]string        `json:"memory_versions,omitempty"`
 	SourceGone     *bool            `json:"source_gone,omitempty"`
+	Rederiving     *bool            `json:"rederiving,omitempty"`
 }
 
 // DecisionView is a model used by Loom operations.
@@ -19723,6 +19726,7 @@ type MemoryGetByIDOutput struct {
 	NamesReplacedMore    *int64                        `json:"names_replaced_more,omitempty"`
 	Quote                Optional[QuoteOut]            `json:"quote,omitempty"`
 	SourceGone           *bool                         `json:"source_gone,omitempty"`
+	Rederiving           *bool                         `json:"rederiving,omitempty"`
 	Reviews              Optional[[]ReviewEntry]       `json:"reviews,omitempty"`
 	ReviewActions        Optional[[]string]            `json:"review_actions,omitempty"`
 	ReviewKinds          Optional[[]string]            `json:"review_kinds,omitempty"`
@@ -19842,6 +19846,7 @@ type MemoryGetOutput struct {
 	Quote                   Optional[QuoteOut]            `json:"quote,omitempty"`
 	SourceGone              *bool                         `json:"source_gone,omitempty"`
 	LineageFolded           Optional[int64]               `json:"lineage_folded,omitempty"`
+	Rederiving              *bool                         `json:"rederiving,omitempty"`
 	Reviews                 Optional[[]ReviewEntry]       `json:"reviews,omitempty"`
 	ReviewActions           Optional[[]string]            `json:"review_actions,omitempty"`
 	ReviewKinds             Optional[[]string]            `json:"review_kinds,omitempty"`
@@ -21806,6 +21811,7 @@ type MemorySetAsideOutput struct {
 
 // MemorySetFromMessagesInput is the request to memory.set_from_messages.
 type MemorySetFromMessagesInput struct {
+	PerItemOutcome         *string                              `json:"per_item_outcome,omitempty"`
 	Audience               Optional[string]                     `json:"audience,omitempty"`
 	Org                    string                               `json:"org"`
 	Namespace              string                               `json:"namespace"`
@@ -21845,6 +21851,7 @@ type MemorySetFromMessagesOutput struct {
 	DidYouMean            *map[string]string  `json:"did_you_mean,omitempty"`
 	Mirrored              *bool               `json:"mirrored,omitempty"`
 	Degraded              *[]string           `json:"degraded,omitempty"`
+	Applied               Optional[[]Applied] `json:"applied,omitempty"`
 	Audience              Optional[string]    `json:"audience,omitempty"`
 	Written               *[]BulkSetResult    `json:"written,omitempty"`
 	Refused               *[]RefusedFact      `json:"refused,omitempty"`
@@ -22667,6 +22674,7 @@ type ModelMemoryGetOutput struct {
 	Quote                   Optional[QuoteOut]            `json:"quote,omitempty"`
 	SourceGone              *bool                         `json:"source_gone,omitempty"`
 	LineageFolded           Optional[int64]               `json:"lineage_folded,omitempty"`
+	Rederiving              *bool                         `json:"rederiving,omitempty"`
 	Reviews                 Optional[[]ReviewEntry]       `json:"reviews,omitempty"`
 	ReviewActions           Optional[[]string]            `json:"review_actions,omitempty"`
 	ReviewKinds             Optional[[]string]            `json:"review_kinds,omitempty"`

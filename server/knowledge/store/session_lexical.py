@@ -109,6 +109,9 @@ class TurnFilter:
     partition_floor: str = ""
     # Only the rows of a named session: '' and '-' name none.
     named_session: bool = False
+    # No kept turn that stores this class (evidence only): a turn left out takes no row
+    # of a page and counts in no total. None leaves no class out.
+    exclude_class: str | None = None
     # What the request may read of `namespaces` (`load_label`): a read of recorded turns
     # takes its namespace condition from it.
     label: label_scope.LabelScope | None = None
@@ -179,6 +182,17 @@ def _scope_and_saved(f: TurnFilter, params: dict[str, Any], *, states: str) -> l
     return terms
 
 
+def _evidence_only(f: TurnFilter, params: dict[str, Any]) -> list[str]:
+    """The predicates only a statement on evidence rows takes: evidence also holds
+    documents, so only the messages are turns, less those that store the class `f`
+    leaves out."""
+    terms = ["source_type = 'message'"]
+    if f.exclude_class is not None:
+        terms.append("source_class != {not_class:String}")
+        params["not_class"] = f.exclude_class
+    return terms
+
+
 def where(
     f: TurnFilter,
     params: dict[str, Any],
@@ -207,8 +221,7 @@ def where(
         reach_sql(f.reach, params, time_column=table.time, mine=f.mine),
     ]
     if table is EVIDENCE:
-        # Evidence also holds documents; only the messages are turns.
-        terms.append("source_type = 'message'")
+        terms.extend(_evidence_only(f, params))
     if f.named_session:
         terms.append(f"{table.session} NOT IN ('', '-')")
     if f.narrow != "none" and f.narrow_tokens:
@@ -761,8 +774,9 @@ async def evidence_page(
     paged by the keyset `cursor`, the last row's (observed_at, evidence_id)). Each turn is
     one row however many extraction windows kept it: its first copy written, chosen before
     the page is cut, so a turn never shows on two pages, with that copy's `source_class`.
-    `matched` is how many of `counted` it holds. The copies are collapsed over every
-    candidate, so the sort is not a top-N."""
+    A copy that stores the class `f` leaves out is no row of the read, so such a turn is
+    its first copy of another class. `matched` is how many of `counted` it holds. The
+    copies are collapsed over every candidate, so the sort is not a top-N."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"lim": int(limit), "off": int(offset) if order == "relevance" else 0}
     terms = where(f, params, table=EVIDENCE)

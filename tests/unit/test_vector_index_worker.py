@@ -3733,6 +3733,45 @@ async def test_a_set_made_while_a_pass_ends_a_move_stands(
     assert (ch.state().build, ch.state().move()) == (vi.QUEUED, vi.Move(target, serving))
 
 
+@pytest.mark.parametrize("route", ["turned off", "disabled"])
+async def test_a_set_made_while_a_pass_turns_a_namespace_off_stands(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, route: str
+) -> None:
+    """A set that lands while a pass turns a namespace off, between its state read and
+    its `off` write, is not written over: the pass drops the partitions no search reads
+    and leaves the set's move `queued` for the next pass to check. Fails when the pass
+    writes `off` over it: no pass checks a move under an `off` row (`lost_move`), so the
+    target would serve unchecked."""
+    ch.add(1, 2)
+    if route == "turned off":
+        ch.ready()
+        ch.method(vi.BRUTE_FORCE)
+    else:
+        ch.index[SCOPE] = [*_doc(1), *_doc(2)]
+        ch.method(vi.HNSW)
+        ch.begun()
+        ch.elapse(60)
+        monkeypatch.setattr(settings, BUDGET, 0)
+    wait = index_state.fill_wait_seconds
+    landed = False
+
+    async def fill_wait_seconds(*args: Any, **kw: Any) -> float:
+        """The drop's wait, read just before the set lands."""
+        nonlocal landed
+        found = await wait(*args, **kw)
+        if not landed:
+            _queued_move(ch, vi.CODES_FIRST, vi.BRUTE_FORCE)
+            landed = True
+        return found
+
+    monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+
+    assert (await build.run_once())[engine.DROPPED] == 1
+    assert _drops(ch) == 1 and ch.written() == []
+    move = vi.Move(vi.CODES_FIRST, vi.BRUTE_FORCE)
+    assert (ch.state().build, ch.state().move()) == (vi.QUEUED, move)
+
+
 @pytest.mark.parametrize("refused", [[ORG], None])
 async def test_a_lost_move_of_an_org_that_takes_no_work_waits_for_it(
     ch: _CH, monkeypatch: pytest.MonkeyPatch, refused: list[str] | None
@@ -3816,6 +3855,12 @@ async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build
         waits.append(args)
         return 0
 
+    async def fresh_build_state(
+        spec: vi.IndexSpec, org: str, ns: str, scope: str = ""
+    ) -> vi.IndexState:
+        assert (spec, org, ns, scope) == (MEMORY_INDEX, ORG, NS, "private")
+        return held
+
     async def write_build(spec: vi.IndexSpec, org: str, ns: str, value: str, **kw: Any) -> None:
         written.append((value, kw["detail"]))
 
@@ -3833,6 +3878,7 @@ async def test_a_memory_namespace_set_to_a_scan_is_turned_off_whatever_its_build
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+    monkeypatch.setattr(index_state, "fresh_build_state", fresh_build_state)
     monkeypatch.setattr(index_state, "write_build", write_build)
     monkeypatch.setattr(engine.org_registry, "work_refused", no_org_refused)
     monkeypatch.setattr(engine.instances, "read_below", none_below)
@@ -3943,6 +3989,12 @@ async def test_a_class_scan_word_turns_the_index_off(
     async def fill_wait_seconds(*_: Any, **__: Any) -> int:
         return 0
 
+    async def fresh_build_state(
+        spec: vi.IndexSpec, org: str, ns: str, scope: str = ""
+    ) -> vi.IndexState:
+        assert (spec, org, ns, scope) == (plane.spec, ORG, NS, "")
+        return held
+
     async def write_build(spec: vi.IndexSpec, org: str, ns: str, value: str, **kw: Any) -> None:
         written.append((value, kw["detail"]))
 
@@ -3956,6 +4008,7 @@ async def test_a_class_scan_word_turns_the_index_off(
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
     monkeypatch.setattr(index_state, "build_states", build_states)
     monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+    monkeypatch.setattr(index_state, "fresh_build_state", fresh_build_state)
     monkeypatch.setattr(index_state, "write_build", write_build)
     monkeypatch.setattr(engine.org_registry, "work_refused", no_org_refused)
     hooks = replace(plane.hooks, drop=drop, check_stop=lambda: None)
