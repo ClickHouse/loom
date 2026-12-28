@@ -245,7 +245,17 @@ def _written(monkeypatch: pytest.MonkeyPatch, head: Any) -> None:
     """The writer's stores, `team~derived`'s row at version 5 and `head` its key's version
     in `team`: each write lands as version 6, and the version stored is the row of its
     columns."""
-    current = SimpleNamespace(version=5, tombstoned_at=None)
+    current = SimpleNamespace(
+        org="acme",
+        namespace="team~derived",
+        agent="-",
+        user_id="-",
+        session_id="-",
+        memory_key="k5",
+        content_sha256="",
+        version=5,
+        tombstoned_at=None,
+    )
 
     async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
         found = {"team~derived": current, "team": head}
@@ -264,7 +274,7 @@ def _written(monkeypatch: pytest.MonkeyPatch, head: Any) -> None:
     monkeypatch.setattr(declassify_places, "version_over", lambda head: 6)
     monkeypatch.setattr(declassify_places.labels, "supersede_other_name", done)
     monkeypatch.setattr(declassify_places, "queue_written", done)
-    monkeypatch.setattr(declassify_places.set_chunks, "relabel_row_chunks", done)
+    monkeypatch.setattr(set_chunks, "relabel_row_chunks", done)
 
 
 _GONE = datetime(2026, 1, 2)

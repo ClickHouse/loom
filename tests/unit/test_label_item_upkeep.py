@@ -491,7 +491,7 @@ def listed(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(store, "rows_carrying", rows_carrying)
     monkeypatch.setattr(items_gone.decision_owners, "departed_people", departed_people)
     monkeypatch.setattr(items_gone.aliases, "verified_ties", verified_ties)
-    monkeypatch.setattr(items_gone.disclosure, "caller_person", lambda: state["person"])
+    monkeypatch.setattr(items_gone.labels, "request_person", lambda: state["person"])
     monkeypatch.setattr(items_gone, "is_bot", lambda: state["bot"])
     return state
 

@@ -49,7 +49,7 @@ from server.memory.api.models_unreadable import (
     MemoryDeleteUnreadableInput,
     MemoryDeleteUnreadableOutput,
 )
-from server.memory.app import decision_owners, disclosure, handlers, labels
+from server.memory.app import decision_owners, handlers, labels
 from server.memory.app.declassify import is_bot
 from server.memory.domain import labels as label_rules
 from server.memory.domain.worklist import KEPT_PERSON_INACTIVE, LABEL_ITEM_GONE, Caller, Entry
@@ -163,7 +163,7 @@ async def gone_waiting(
     if capped:
         found.popitem()  # the one past the bound: the most recently gone
     entries_of = await _entries(org, shadow, found)
-    me = disclosure.caller_person()
+    me = labels.request_person()
     admin = caller.role == "admin"
     persons = {i: label_rules.kept_person(e) for i, e in entries_of.items()}
     left: Mapping[str, datetime] = {}
@@ -318,7 +318,7 @@ async def _may_delete(
     of `entries` (module docstring). An admin grant that cannot be read refuses, and marks
     the answer the server's."""
     kept, person = label_scope.holds_kept(entries), label_rules.kept_person(entries)
-    if kept and person and person == disclosure.caller_person():
+    if kept and person and person == labels.request_person():
         return await _items_gone(org, shadow, set_id)
     admin = await authz.row_reach(org, namespace, Role.ADMIN)
     if admin is None:
