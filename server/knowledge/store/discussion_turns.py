@@ -346,6 +346,26 @@ async def turn_maps_many(
     }
 
 
+async def last_said(
+    org: str, keys: Sequence[MapKey], *, ch: _CHClient | None = None
+) -> dict[MapKey, datetime]:
+    """The time of the last timed turn of each map of `keys` that has one: when a chat or
+    a thread was last said. Keyed reads of a form field's worth of keys each, reading one
+    array of turns. No key, no read."""
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        "SELECT namespace, source_uri, revision, arrayReduce('max', turn_said_at) AS said "
+        f"FROM {TABLE} FINAL WHERE org = {{org:String}} AND {_KEYS}",
+        {"org": org, "keys": sorted(set(keys))},
+        "keys",
+    )
+    return {
+        (str(r["namespace"]), str(r["source_uri"]), int(r["revision"])): as_aware_utc(r["said"])
+        for r in rows
+        if r["said"] is not None
+    }
+
+
 # S-F1: the newest map's header of each document, no array of turns.
 _ITEM_ROWS = f"""SELECT source_uri, revision, topic, recording_link, participant_emails,
   recording_files, person_keys
@@ -726,6 +746,7 @@ __all__ = [
     "delete_revisions",
     "has_turn_map",
     "item_rows",
+    "last_said",
     "linked_among",
     "linked_keys",
     "mapped_among",

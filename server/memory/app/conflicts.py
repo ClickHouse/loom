@@ -814,12 +814,14 @@ async def check_on_commit(
     `resolved_threshold`: the type's conflict threshold, when the caller read it; the
     lookups are skipped.
 
-    `inserted`: the write's own row and search document are in already: the `created_at`
-    second and `version` it was stored at. Only rows written before it are scoped peers
-    (`written_before`, `head_written_before`), so of two close writes that both answer
-    before their verdict, the later judges the earlier and not the reverse. A write that
-    waits checks before its own insert and reads every stored row. A pinned row is weighed
-    whenever it was written.
+    `inserted`: the write's own row and search document are in already: the `updated_at`
+    second and `version` it was stored at. Only rows whose value was written before it are
+    scoped peers (`written_before`, `head_written_before`), so of two close writes that both
+    answer before their verdict, the later judges the earlier and not the reverse. A write
+    that stamps `updated_at` (a lock, a label, an unpin) dates a row too, so a row written
+    that way after that second is not a peer; a verdict's mark and a verification keep its
+    date. A write that waits checks before its own insert and reads every stored row. A
+    pinned row is weighed whenever it was written.
 
     The result's `read_ids` hold the memory id of every row of the write's scope the
     verdict was reached on."""

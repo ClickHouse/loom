@@ -151,7 +151,7 @@ describe("a GitHub add", () => {
       private_key: "-----BEGIN PRIVATE KEY-----\nc2VjcmV0LWtleS1ib2R5...ZXN0cw\n-----END PRIVATE KEY-----\n",
     });
     fireEvent.click(add);
-    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("issues", undefined, true, true));
+    await waitFor(() => expect(onAdded).toHaveBeenCalledWith("issues", undefined, true, true, ""));
     expect(lastBody().dry_run).toBe(false);
     expect(lastBody()).not.toHaveProperty("kind_options");
     expect(document.body.textContent ?? "").not.toContain(SECRET);

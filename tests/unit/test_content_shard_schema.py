@@ -6,6 +6,7 @@ registries that classify each table, and the runner's refusal and pool figure. C
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -14,22 +15,27 @@ from scripts.codegen import content_schema
 from scripts.gates.testsupport.fault_gate import census as fault_census
 from server.core import label_scope
 from server.core.schema import content_migrate
+from server.core.schema.journal import split_statements
 from server.erasure.store import census
+from server.knowledge.store import content_postings as postings_store
 from tests.unit.schema_ddl import columns as cell_columns
 from tests.unit.schema_ddl import tables as cell_tables
 
 TABLES = content_schema.tables()
-DERIVED = {"postings", "term_df", "vectors", "vector_codes", "vector_centres"} | {
+DERIVED = {"postings", "term_df", "chunk_terms", "vectors", "vector_codes", "vector_centres"} | {
     "access_principal_groups"
 }
 IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
 GiB = 1 << 30
-PARTITIONED = {"heads", "segments", "vectors", "vector_codes", "postings"} | {
+PARTITIONED = {"heads", "segments", "vectors", "vector_codes", "postings", "chunk_terms"} | {
     "access_principal_groups",
     "document_blobs",
 }
 # The tables whose key puts the write-ordered content version ahead of (org_id, ns_id).
-WRITE_ORDERED = {"segments", "vectors"}
+WRITE_ORDERED = {"segments", "vectors", "chunk_terms"}
+# Each table's merge ceiling: heads' 8 GiB, postings' 128 GiB (16 parts a partition), and
+# 4 GiB for every other table.
+CEILINGS = {"heads": 8 * GiB, "postings": 128 * GiB}
 # The cell's per-document tables whose content documents' rows live on the shards.
 MOVED = set(census.CONTENT_MOVED)
 # The columns a moved table adds to the cell table's, besides a sealed column's `_enc`.
@@ -64,6 +70,7 @@ SHARD_OWN = {
     "access_principal_groups",
     "postings",
     "term_df",
+    "chunk_terms",
     "access_groups",
     "access_members",
     "sync_entries",
@@ -135,7 +142,7 @@ def test_every_table_keeps_its_index_and_merges_under_a_ceiling() -> None:
         assert _setting(name, "prewarm_mark_cache") is None, name
         assert _setting(name, "cache_populated_by_fetch") is None, name
         assert _setting(name, "non_replicated_deduplication_window") == "1000", name
-        ceiling = 8 * GiB if name == "heads" else 4 * GiB
+        ceiling = CEILINGS.get(name, 4 * GiB)
         assert _setting(name, "max_bytes_to_merge_at_max_space_in_pool") == str(ceiling), name
         assert (
             _setting(name, "number_of_free_entries_in_pool_to_lower_max_size_of_merge")
@@ -212,15 +219,23 @@ def test_segments_postings_and_vectors() -> None:
     assert _key("segments") == ("content_version", "org_id", "ns_id", "doc_key", "chunk")
     assert _setting("segments", "index_granularity") == "256"
     assert TABLES["segments"].indexes == {}
+    postings = TABLES["postings"]
+    # A term's postings by 10-bit impact level, 0 the heaviest, then by the first 8 bytes of
+    # the document key.
     assert _key("postings") == (
-        *("org_id", "ns_id", "term", "bucket"),
-        *("doc_key", "content_version", "chunk"),
+        *("org_id", "ns_id", "term", "level"),
+        *("doc_key8", "content_version", "chunk"),
     )
+    assert "bucket" not in postings.columns
+    assert postings.columns["level"] == "UInt16"
+    assert postings.columns["doc_key8"] == "UInt64"
+    assert postings.columns["term"] == "UInt64"
     # The version's access-group index, as a code row carries it.
-    assert TABLES["postings"].columns["group_index"] == "UInt32"
-    assert _setting("postings", "index_granularity") == "1024"
+    assert postings.columns["group_index"] == "UInt32"
+    assert _setting("postings", "index_granularity") == "2048"
     assert _setting("postings", "min_compress_block_size") == "4096"
     assert _setting("postings", "max_compress_block_size") == "4096"
+    assert _setting("postings", "max_bytes_to_merge_at_max_space_in_pool") == str(128 * GiB)
     assert _key("vectors") == ("content_version", "org_id", "ns_id", "doc_key", "chunk", "model")
     vectors = TABLES["vectors"]
     assert _setting("vectors", "index_granularity") == "8"
@@ -238,6 +253,93 @@ def test_segments_postings_and_vectors() -> None:
     assert not [c for c in vectors.columns if _sealed(c)]
 
 
+def test_chunk_terms_are_keyed_and_kept_as_vectors_are() -> None:
+    terms = TABLES["chunk_terms"]
+    assert terms.clause("ENGINE =") == "MergeTree"
+    assert _key("chunk_terms") == ("content_version", "org_id", "ns_id", "doc_key", "chunk")
+    assert _key("chunk_terms") == _key("vectors")[:-1]
+    assert list(terms.columns) == [
+        *("org_id", "ns_id", "doc_key", "content_version", "chunk"),
+        *("terms", "tfs", "chunk_length", "ins_time"),
+    ]
+    # The low 32 bits of each term id, each term's count at the same position.
+    assert terms.columns["terms"] == "Array(UInt32)"
+    assert terms.columns["tfs"] == "Array(UInt16)"
+    assert terms.columns["chunk_length"] == "UInt32"
+    assert terms.columns["doc_key"] == TABLES["vectors"].columns["doc_key"] == "FixedString(16)"
+    # Vectors' granularity, compact parts and patch-part deletes.
+    assert _setting("chunk_terms", "index_granularity") == _setting("vectors", "index_granularity")
+    assert _setting("chunk_terms", "index_granularity") == "8"
+    for setting in (
+        "min_bytes_for_wide_part",
+        "enable_block_number_column",
+        "enable_block_offset_column",
+    ):
+        assert _setting("chunk_terms", setting) == _setting("vectors", setting), setting
+    assert int(_setting("chunk_terms", "min_bytes_for_wide_part") or 0) > 4 * GiB
+    assert terms.clause("PARTITION BY") == TABLES["vectors"].clause("PARTITION BY")
+
+
+def _dropped(statement: str) -> str | None:
+    found = re.fullmatch(r"DROP TABLE IF EXISTS (\w+)", statement)
+    return found[1] if found else None
+
+
+def test_a_file_drops_a_table_only_after_refusing_a_shard_where_it_holds_rows() -> None:
+    remade: list[str] = []
+    for path in content_migrate.migration_files():
+        statements = split_statements(path.read_text())
+        dropped = [name for s in statements if (name := _dropped(s))]
+        if not dropped:
+            continue
+        # The file's first statement refuses a shard whose tables it drops hold a row.
+        refusal = statements[0]
+        assert refusal.startswith("SELECT throwIf(countIf(total_rows > 0) > 0, "), path.name
+        assert refusal.endswith(
+            "FROM system.tables\nWHERE database = currentDatabase() AND name IN "
+            f"({', '.join(repr(n) for n in dropped)})"
+        ), path.name
+        remade += dropped
+    # The lexical layout made postings and term_df again.
+    assert {"postings", "term_df"} <= set(remade)
+
+
+def test_the_granularity_file_changes_only_the_postings_granularity() -> None:
+    files = content_migrate.migration_files()
+    [step] = [f for f in files if f.name.endswith("_postings_granularity.sql")]
+    before = content_schema.tables([f for f in files if f.name < step.name])
+    after = content_schema.tables([f for f in files if f.name <= step.name])
+    assert after.keys() == before.keys()
+    assert [name for name in after if after[name] != before[name]] == ["postings"]
+    old, new = before["postings"], after["postings"]
+    assert (new.columns, new.indexes, new.clauses) == (old.columns, old.indexes, old.clauses)
+    assert list(new.settings) == list(old.settings)
+    assert new.settings == {**old.settings, "index_granularity": "2048"}
+
+
+def test_the_generator_folds_drops_and_skips_refusals(tmp_path: Path) -> None:
+    a, b = tmp_path / "001_a.sql", tmp_path / "002_b.sql"
+    a.write_text(
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `x` UInt8\n)\nENGINE = MergeTree\nORDER BY x\n"
+        "SETTINGS index_granularity = 8;\n"
+    )
+    b.write_text(
+        "SELECT throwIf(countIf(total_rows > 0) > 0, 't holds rows')\nFROM system.tables\n"
+        "WHERE database = currentDatabase() AND name IN ('t');\n\n"
+        "DROP TABLE IF EXISTS t;\n\n"
+        "CREATE TABLE IF NOT EXISTS t\n(\n    `y` UInt16\n)\nENGINE = MergeTree\nORDER BY y\n"
+        "SETTINGS index_granularity = 1024;\n"
+    )
+    assert content_schema.tables([a]).keys() == {"t"}
+    found = content_schema.tables([a, b])
+    assert list(found["t"].columns) == ["y"] and found["t"].settings["index_granularity"] == "1024"
+    b.write_text("DROP TABLE IF EXISTS t;\n")
+    assert content_schema.tables([a, b]) == {}
+    b.write_text("TRUNCATE TABLE t;\n")
+    with pytest.raises(ValueError, match="does not fold"):
+        content_schema.tables([a, b])
+
+
 def test_codes_centres_bitmaps_counts_and_access() -> None:
     assert TABLES["vector_codes"].clause("ENGINE =") == "ReplacingMergeTree(ins_time)"
     assert _key("vector_codes") == (
@@ -252,7 +354,10 @@ def test_codes_centres_bitmaps_counts_and_access() -> None:
     assert bitmaps.columns["groups"] == "AggregateFunction(groupBitmap, UInt32)"
     assert bitmaps.columns["row_count"] == "SimpleAggregateFunction(sum, UInt64)"
     assert TABLES["term_df"].clause("ENGINE =") == "SummingMergeTree((chunks, postings))"
-    assert _key("term_df") == ("org_id", "ns_id", "term", "bucket")
+    # Counted by the postings' level.
+    assert _key("term_df") == ("org_id", "ns_id", "term", "level")
+    assert TABLES["term_df"].columns["level"] == TABLES["postings"].columns["level"]
+    assert "bucket" not in TABLES["term_df"].columns
     assert _key("access_groups") == ("org_id", "ns_id", "access_group", "bucket")
     assert "group_index" in TABLES["access_groups"].columns
     assert TABLES["access_groups"].columns["namespace_wide"] == "UInt8 DEFAULT 0"
@@ -400,13 +505,20 @@ def test_every_table_is_in_the_erasure_census() -> None:
         assert census.PERSON_ID_TABLES[f"content.{name}"] == members
     # Derived from a document's text, with no person column: content, which no person
     # erasure step names.
-    for name in ("vectors", "vector_codes", "vector_centres"):
+    for name in ("vectors", "vector_codes", "vector_centres", "chunk_terms", "postings"):
         assert f"content.{name}" in census.content_tables(), name
         assert f"content.{name}" not in census.PERSON_ID_TABLES, name
     assert {"content.hold_waits", "content.pass_sets"} <= set(census.CONTENT_NO_MEMORY_CONTENT)
-    # A user's rows of a table keyed by version are counted by the versions of their heads.
-    for name in ("segments", "postings", "vectors", "vector_codes"):
+    # A user's rows of a table keyed by version are counted by the versions of their heads,
+    # a posting's by the first 8 bytes of their keys.
+    for name in ("segments", "vectors", "vector_codes", "chunk_terms"):
         assert rows[f"content.{name}"].user_pred == census._OF_USER_HEADS, name
+    assert rows["content.postings"].user_pred == census._OF_USER_HEADS_KEY8
+    assert census._OF_USER_HEADS_KEY8 == census._OF_USER_HEADS.replace(
+        "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key,",
+        "(org_id, ns_id, doc_key8, content_version) IN (SELECT org_id, ns_id, "
+        f"{postings_store.DOC_KEY8.format('doc_key')},",
+    )
     # Every table's rows go with a namespace's drop, but the `dropped` placement row, which
     # keeps the ids from being issued again: no residue.
     assert {row.ns_step for row in rows.values()} == {census.CONTENT_DROP}

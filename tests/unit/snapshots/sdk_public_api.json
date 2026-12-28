@@ -1997,6 +1997,10 @@
               "body",
               "options"
             ],
+            "delete_unreadable": [
+              "body",
+              "options"
+            ],
             "delete_version": [
               "body",
               "options"
@@ -2142,6 +2146,14 @@
               "options"
             ],
             "provenance": [
+              "body",
+              "options"
+            ],
+            "publish_decline": [
+              "body",
+              "options"
+            ],
+            "publish_request": [
               "body",
               "options"
             ],
@@ -5876,6 +5888,8 @@
     "DelegatedToken",
     "DelegationClient",
     "DelegationRequired",
+    "EMAIL_THREAD_MEDIA_TYPE",
+    "EMAIL_THREAD_PUT",
     "ErrorCategory",
     "GrantStore",
     "INVALID_RESPONSE_CODE",

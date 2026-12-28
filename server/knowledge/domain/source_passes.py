@@ -157,7 +157,8 @@ def worker_counts(counts: Mapping[str, Any], retired: int) -> dict[str, int]:
         "retired": retired,
         "failed": n.get("failed", 0) + n.get("too_large", 0) + n.get("over_budget", 0),
         "withheld": sum(
-            n.get(k, 0) for k in ("over_cap", "access_missing", "acl_stale", "withheld_n1")
+            n.get(k, 0)
+            for k in ("over_cap", "access_missing", "acl_stale", "withheld_n1", "mailbox_refused")
         ),
     }
 

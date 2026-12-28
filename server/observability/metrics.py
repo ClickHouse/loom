@@ -112,6 +112,7 @@ _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
 _mail_mailboxes_refused: Any = None
+_mail_threads: Any = None
 _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
@@ -153,6 +154,7 @@ _issue_events_folded: Any = None
 _board_items: Any = None
 _decision_cascade: Any = None
 _decision_lineage: Any = None
+_decision_rederive: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
 _person_address: Any = None
@@ -180,6 +182,7 @@ _write_label_declared_empty: Any = None
 _labels_derivation_skipped: Any = None
 _labels_per_item_checks: Any = None
 _labels_per_item_check_capped: Any = None
+_labels_items_gone: Any = None
 _write_token_run_excluded: Any = None
 _write_derivation_declared_complete: Any = None
 _write_derived_from_mirror: Any = None
@@ -240,6 +243,7 @@ _listing_tokens: Any = None
 _mcp_requests: Any = None
 _knowledge_windows: Any = None
 _mining_held: Any = None
+_decision_mining_spend: Any = None
 _tier_held: Any = None
 _live_legs: Any = None
 _live_leg_duration: Any = None
@@ -1147,8 +1151,9 @@ def _init_ontology_write_instruments(meter: Any) -> None:
 
 
 def _init_lineage_instruments(meter: Any) -> None:
-    """The instruments of the decision cascade and of a mined decision's placement."""
-    global _decision_cascade, _decision_lineage
+    """The instruments of the decision cascade, of a mined decision's placement and of a
+    stripped version's re-derivation."""
+    global _decision_cascade, _decision_lineage, _decision_rederive
     _decision_cascade = meter.create_counter(
         name="loom.decision.cascade",
         description="Mined decisions the decision_cascade pass acted on after their document "
@@ -1163,6 +1168,13 @@ def _init_lineage_instruments(meter: Any) -> None:
         "by outcome: restated (a lineage edge), version, history, proposal, new (written "
         "under its own key) or deferred (left for the next mining); linked counts a link "
         "to a decision of another link scope, once in the set sent",
+        unit="1",
+    )
+    _decision_rederive = meter.create_counter(
+        name="loom.decision.rederive",
+        description="Decision versions a privacy removal stripped while another source "
+        "still supports them that ended, by outcome: done (stated again from the remaining "
+        "sources) or purged (in the removal's pass, past the deadline or gone meanwhile)",
         unit="1",
     )
 
@@ -1197,7 +1209,7 @@ def _init_unfurl_instruments(meter: Any) -> None:
 def _init_hidden_text_instruments(meter: Any) -> None:
     """The instruments of text an original file hid, and of the acts only a person takes."""
     global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
-    global _hidden_recheck, _mail_mailboxes_refused
+    global _hidden_recheck, _mail_mailboxes_refused, _mail_threads
     _hidden_marked = meter.create_counter(
         name="loom.knowledge.hidden_passages_marked",
         description="Hidden passages document writes stored as an ingest, a source sync or an "
@@ -1224,6 +1236,13 @@ def _init_hidden_text_instruments(meter: Any) -> None:
         name="loom.knowledge.mail_mailboxes_refused",
         description="Mailboxes of mail sources a turn's claim withheld as refused by the "
         "personal-mailbox guard, by rule, counted at each claim",
+        unit="1",
+    )
+    _mail_threads = meter.create_counter(
+        name="loom.knowledge.mail_threads",
+        description="Email threads a worker, a mapped or table reader or a push sent, by "
+        "outcome: written, unchanged, mailbox_refused, invalid_format, or a put status "
+        "that wrote none",
         unit="1",
     )
     _hidden_recheck = meter.create_counter(
@@ -1317,7 +1336,7 @@ def _init_run_instruments(meter: Any) -> None:
     global _run_reads_label_fallback, _write_derivation_missing, _write_label_declared_empty
     global _write_token_run_excluded, _write_derivation_declared_complete
     global _labels_derivation_skipped, _labels_per_item_checks, _labels_per_item_check_capped
-    global _write_derived_from_mirror
+    global _write_derived_from_mirror, _labels_items_gone
     # The parts of each run.progress call (its live state, its checks, its commits and pull
     # request), by whether they were applied: a rising share not applied means clients
     # report on runs that are closed, not theirs or without a repository, or past a run's
@@ -1453,6 +1472,13 @@ def _init_run_instruments(meter: Any) -> None:
     _labels_per_item_check_capped = meter.create_counter(
         name="loom.labels.per_item_check_capped",
         description="Per-item label sets a read condition refused past its item or set bound",
+        unit="1",
+    )
+    # Per-item label sets the label item upkeep found an item of gone from Loom (`gone`),
+    # and sets it had found so whose items each have a list again (`back`), by `change`.
+    _labels_items_gone = meter.create_counter(
+        name="loom.labels.items_gone",
+        description="Per-item label sets found carrying an item that left Loom, or back again",
         unit="1",
     )
     # Bot writes whose token run read namespaces the label leaves out because the write's
@@ -1623,14 +1649,21 @@ def _init_knowledge_window_instruments(meter: Any) -> None:
 
 
 def _init_mining_held_instruments(meter: Any) -> None:
-    """Unmined chat documents the source sync's extraction leg holds back, by why."""
-    global _mining_held
-    # A level, set by each sync pass that reached the extraction leg; 0 on a process that
-    # stops running the sync.
+    """Unmined chat documents the decision mining worker holds back, by why, and what its
+    model calls spend, by kind."""
+    global _mining_held, _decision_mining_spend
+    _decision_mining_spend = meter.create_counter(
+        name="loom.decision.mining.spend_usd",
+        description="USD the decision mining worker's model calls spent, counted against each "
+        "source's daily mining budget, by kind (mining, lineage)",
+        unit="USD",
+    )
+    # A level, set by the mining pass of the process that runs the sharded workers'
+    # deployment-wide part, 0 on every other and on one that stops running the worker.
     _mining_held = meter.create_gauge(
         name="loom.knowledge.source.mining_held",
-        description="Unmined chat documents the last sync pass's extraction leg held back, "
-        "by reason (notice, no_entry)",
+        description="Unmined chat documents waiting for their channel's notice after the "
+        "last decision mining pass, by reason (notice, no_entry)",
         unit="1",
     )
 
@@ -2883,8 +2916,8 @@ def record_search_quality(
             "hyde": _flag("hyde_initial_used", "llm_hyde_calls"),
             "rerank": _flag("inline_rerank_used", "external_rerank_used"),
             "iterative_judge": _flag("llm_iterative_judge_calls"),
-            # code.ask / code.search expand=true: LLM identifier proposal
-            "query_expand": _flag("llm_query_expand_calls"),
+            # Replays keep the stored counters. Only this request can add a stage, even at 0 ms.
+            "query_expand": op_name == "code.search" and "stage_ms_query_expand" in work,
         }
         used = [kind for kind, on in assists.items() if on]
 
@@ -4342,6 +4375,16 @@ def record_decision_lineage(outcome: str) -> None:
         pass
 
 
+def record_decision_rederive(outcome: str) -> None:
+    """Count one stripped decision version that ended with `outcome`. Never raises."""
+    if _decision_rederive is None:
+        return
+    try:
+        _decision_rederive.add(1, attributes={"outcome": outcome})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 def record_hidden_read(*, op: str, stale: bool) -> None:
     """One read of hidden text: a person's opted-in read, or (`stale`) a document whose
     stored spans did not verify."""
@@ -4408,6 +4451,19 @@ def record_mail_mailbox_refused(*, rule: str) -> None:
         return
     try:
         _mail_mailboxes_refused.add(1, attributes={"rule": str(rule)[:32]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_mail_thread(*, outcome: str) -> None:
+    """One email thread a source's put answered: `written` for `stored`, else the put's
+    status. Never a mailbox, org or namespace."""
+    if _mail_threads is None:
+        return
+    try:
+        label = "written" if outcome == "stored" else str(outcome)[:24]
+        _mail_threads.add(1, attributes={"outcome": label})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -4678,6 +4734,17 @@ def count_label_per_item_check_capped(n: int) -> None:
         return
     try:
         _labels_per_item_check_capped.add(n)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def count_label_items_gone(change: str, n: int) -> None:
+    """Count `n` per-item label sets the label item upkeep found gone or back, by `change`."""
+    if _labels_items_gone is None or n <= 0:
+        return
+    try:
+        _labels_items_gone.add(n, attributes={"change": change})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -5199,8 +5266,9 @@ def record_knowledge_windows(content_class: str, n: int) -> None:
 
 
 def set_mining_held(*, notice: int, no_entry: int) -> None:
-    """`loom.knowledge.source.mining_held` from a sync pass: the unmined documents of the
-    chat sources it mined that its extraction leg held back, by reason: `notice` (their
+    """`loom.knowledge.source.mining_held` from a decision mining pass of the process that
+    runs the deployment-wide part of the sharded workers: the unmined documents of the
+    chat sources it mined that wait for their channel, by reason: `notice` (their
     channel's members were not told that a model reads it) or `no_entry` (the source
     records no entry for their channel). Never raises."""
     if _mining_held is None:
@@ -5208,6 +5276,17 @@ def set_mining_held(*, notice: int, no_entry: int) -> None:
     try:
         _mining_held.set(notice, attributes={"reason": "notice"})
         _mining_held.set(no_entry, attributes={"reason": "no_entry"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_decision_mining_spend(kind: str, usd: float) -> None:
+    """`loom.decision.mining.spend_usd` += `usd` for one document's mining: `kind` is
+    `mining` (the extraction's calls) or `lineage` (the placement's). Never raises."""
+    if _decision_mining_spend is None or usd <= 0:
+        return
+    try:
+        _decision_mining_spend.add(usd, attributes={"kind": kind})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -5224,7 +5303,7 @@ def set_tier_held(n: int) -> None:
 
 
 def clear_mining_held() -> None:
-    """`loom.knowledge.source.mining_held` at 0: this process runs no more sync passes, and
+    """`loom.knowledge.source.mining_held` at 0: this process runs no more mining passes, and
     a gauge keeps exporting its last value. Never raises."""
     set_mining_held(notice=0, no_entry=0)
 

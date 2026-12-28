@@ -689,6 +689,12 @@ in none and costs no try.
   ends, except those of an org whose model calls are off, which stay without a vector, found
   by their words.
 
+## LoomCaptureLandingBehind
+
+A capture `observe.record` answered for has waited more than five minutes in
+`loom.capture_inbox` to land in `loom.memory`, for 10 minutes. The runbook is in
+[monitoring](monitoring.md#captures-landing-behind).
+
 ## LoomIntegrityInvariantBroken
 
 One of the `loom.integrity.*` gauges that read 0 on sound data is above 0: the integrity
@@ -960,6 +966,57 @@ First steps:
   superseded, rejected, deleted, expired or past its stated validity, or its outcome is
   recorded. The entry then names the next oldest at the next read.
 
+## LoomDecisionMiningBudgetSpent
+
+A source's decisions have waited for its mining budget longer than
+`knowledge_mining_queue_alert_days` (3 by default), for 15 minutes (gauge
+`loom.decision.mining.sources_queued_past_alert`). Each source mines within a daily
+budget in USD, `knowledge_source_mining_daily_budget_usd` unless the source sets its own.
+Once the day's spend reaches it, the `decision_mining` worker queues the source's ripe
+documents instead of mining them, and mines them on a later UTC day, newest said first.
+The pass of the process that runs the sharded workers' deployment-wide part counts the
+sources whose budget is spent and that have had a document queued that long. The server
+compares the time with the live setting, so the rule reads no setting. A source with
+budget left is not counted, since its queued documents are being mined, so the alert ends
+at the start of a UTC day and fires again once that day's budget is spent with documents
+still queued that long. A source paused at a budget of 0 is not counted. Nothing is
+dropped while the alert fires: the queued documents are mined once the budget allows.
+
+First steps:
+
+- The `decision_mining` worker's log line "sources with documents queued for a spent
+  budget past the alert days, by org/source", written by that process at each pass that
+  counts any, names each org and source, at most 20.
+- `knowledge.source.list` gives each source's queued documents in
+  `sync.mining_queued`, and a read's coverage gives them in `mining_queued` of the
+  source's entry.
+- Health's **Decision mining spend** section (Is it working) shows what each source spent
+  today and over the last 7 days, in UTC.
+- `loom knowledge source inspect` and the **Decision mining** section of the source's
+  details on the dashboard show the source's budget, what it spent today and the documents
+  queued.
+
+Remedies: raise the source's daily budget, or narrow what it mines, with
+`loom knowledge source update` (or the budget in the **Decision mining** section, for a
+namespace administrator). Only the flags given change:
+
+```bash
+loom knowledge source update --namespace team --name support --mining-budget 50
+loom knowledge source update --namespace team --name support --mining-select channels=C0DESIGN1
+```
+
+`--mining-budget default` returns the budget to the deployment's value, and
+`--mining-select all` and `--mining-exclude none` clear the selection and the exclusions.
+Documents a narrower selection leaves out are skipped at their next choice, and the
+queued ones the budget then allows are mined.
+
+A source id the log line names that `knowledge.source.list` does not hold is a namespace's
+uploads, which Health and `cost.summary` name `Uploaded files in <namespace>`
+([mining uploads](../features/knowledge.md#mining-uploads)). No source row holds them, so
+the update above does not apply: they always spend the deployment's budget. Raise
+`knowledge_source_mining_daily_budget_usd`, which every source that sets no budget of its
+own takes too, or turn the namespace's `mine_uploads` off.
+
 ## LoomCatalogCardProbeFailing
 
 One or more active sources have a card whose examples last failed, for 30 minutes (gauge
@@ -1201,13 +1258,13 @@ into its index, and each pass checks it again, so the build goes on once there i
 and a build slot is free. An index that has been ready keeps serving past the budget,
 and only new builds are held.
 
-It also fires for 15 minutes of a vector graph table at 80% or more of
-`vector_index_part_budget` in active parts (`loom.vector_index.parts`, by `table`, against
-`loom.vector_index.part_budget`). A new documents graph is placed in the documents graph
-table with the most room under that budget and stays there; with every table offered
-(`vector_index_tables_per_class`) at the budget, or on a managed service with its tables
-together at four times it (`loom.vector_index.service_parts`), a new documents build is
-held before it starts, with `vector_index_part_budget` as its `limit`. An org whose partitions take
+It also fires for 15 minutes of a vector graph table at 80% or more of its own part
+budget in active parts (`loom.vector_index.parts` against `loom.vector_index.part_budget`,
+matched on `table`): `vector_index_part_budget`, or half the table's `max_parts_in_total`
+where that is less. A new documents graph is placed in the documents graph table with the
+fewest active parts under its part budget and stays there. With every table offered
+(`vector_index_tables_per_class`) at its budget, a new documents build is held before it
+starts, with `vector_index_part_budget` as its `limit`. An org whose partitions take
 `vector_index_parts_per_org_max` of the budget in each table is held the same way, under
 that setting. No insert is refused at the budget, and a held namespace's searches read
 its fallback.
@@ -1218,7 +1275,8 @@ modelled (`loaded_by`): `loom.memory_vector_state` in ClickHouse, and
 `loom.chunk_vector_state` in Postgres under the Postgres authority or in ClickHouse
 otherwise. `loom knowledge vector-search status --namespace NS` prints the same for a
 document namespace, with the index table it is in and, to a platform admin, that
-table's active parts. Raise the setting the row names, or the cache on every replica
+table's active parts. Raise the setting the row names, or the table's
+`max_parts_in_total` where the status names that limit, or the cache on every replica
 ([document vector index](deployment.md#document-vector-index)), or set a namespace
 back to `brute_force` to give its graph's room, and its parts, to the others.
 
@@ -1228,10 +1286,12 @@ For 6 hours at least one vector index build has been `queued` for a build slot a
 evaluation: one build that waited all that time, or a queue that moves but never
 empties. At most `vector_index_builds_in_flight` builds of an index that has never been
 ready run at once, and at most `vector_index_builds_in_flight_per_org` of one org, and
-the oldest queued build takes the next free slot. The queued namespaces' searches rank
-by the exact scan meanwhile. A queue that does not move is builds in flight that do not
-finish; one that moves without emptying is bounds too low for the namespaces that ask
-for an index.
+the oldest queued build takes the next free slot. Meanwhile a queued document
+namespace's searches read its fallback
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and those of any other class scan. A queue that does not move is builds in flight that
+do not finish; one that moves without emptying is bounds too low for the namespaces that
+ask for an index.
 
 First step: the `building` rows of the state tables (an `ivf` build's are `clustering`
 and `verifying`), by org, and their `phase`: a build that stays in one phase, or whose
@@ -1255,10 +1315,12 @@ waited an hour for ClickHouse to apply the deletes of the rows its rewrite moved
 
 A failed `hnsw` build moves nothing into the index table and drops its staging rows. A
 rebuild of a worn index whose stamp was fresh keeps that index's graph serving until an
-hour after the build began; after that, and at once for any other build, the
-namespace's searches scan. A failed `ivf` build leaves the namespace's serving clusters
-as they were: its searches read the generation it served before, or the whole coded
-copy as one cluster when it served none.
+hour after the build began; after that, and at once for any other build, a document
+namespace's searches read its fallback
+([what a search reads while the graph cannot serve](../features/document-vector-search.md#what-a-search-reads-while-the-graph-cannot-serve)),
+and those of any other class scan. A failed `ivf` build leaves the namespace's serving
+clusters as they were: its searches read the generation it served before, or the whole
+coded copy as one cluster when it served none.
 
 The clusters build of a namespace whose graph is asked for, past
 `vector_method_threshold_documents`, fails as an `ivf` build does and is counted under

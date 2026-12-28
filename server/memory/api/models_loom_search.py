@@ -498,6 +498,7 @@ class SearchInput(ReplyChars, PerItemInput, AudienceInput):
             "Defaults to auto, which also runs whole-identifier passes over the documents; "
             "knowledge.search defaults to off."
         ),
+        "lexical_weight": "Defaults to 1; knowledge.search defaults to 0.5.",
     }
 
     @field_validator("contains")
@@ -805,12 +806,13 @@ class SearchOutput(Envelope, AudienceEcho, HoldsPrivateNotes):
         return data
 
     # What the answer covers: each section's leg (searched, partly searched past a
-    # namespace limit, cut off by the deadline, unavailable, or skipped by the request),
-    # the hits held back behind a leading answer, and one sentence. An answer for another
-    # time adds the past-time fields: memory and, at a record time, the documents of the
-    # addressed namespace are searched then, and the other legs are skipped
-    # (`not_at_record_time`). Set on every answer; the null default lets a client of
-    # this build decode a previous build's answer, which has a block only for another
+    # namespace limit or a tier stop, cut off by the deadline, unavailable, or skipped by
+    # the request), the hits held back behind a leading answer, and one sentence. A tier
+    # stop is the memory section's: the vector search of the question ended at a tier.
+    # An answer for another time adds the past-time fields: memory and, at a record time,
+    # the documents of the addressed namespace are searched then, and the other legs are
+    # skipped (`not_at_record_time`). Set on every answer; the null default lets a client
+    # of this build decode a previous build's answer, which has a block only for another
     # time.
     coverage: Coverage | None = None
     # How many names of the request's `namespaces` were not searched because the caller

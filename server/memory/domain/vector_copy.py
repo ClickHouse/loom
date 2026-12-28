@@ -31,9 +31,6 @@ MEMORY_COPY_MIGRATION: Final = 469
 COPY_TABLE: Final = "loom.memory_ivf"
 CHUNK_COPY_TABLE: Final = "loom.memory_chunk_ivf"
 
-# The scope of the chunk index's slots and centroids (`methods.MEMORY_CHUNK_SCOPE`).
-CHUNK_SCOPE: Final = "chunks"
-
 
 def band_of(value: str) -> int:
     """The band a copy's `band` row names by its value: the first of the band's

@@ -1261,8 +1261,10 @@ async def test_the_iterative_retry_is_one_level_deep_and_credits_once(
     inputs: list[MemorySearchInput] = []
     traced: list[str] = []
 
-    async def _touch(ctx: Any) -> None:
-        touched.append((ctx.input.query, getattr(ctx.input, "_merged_into_parent", False)))
+    async def _touch(ctx: Any, decision: Any) -> None:
+        # A pass that starts no decision credits nothing.
+        if decision is not None:
+            touched.append((ctx.input.query, getattr(ctx.input, "_merged_into_parent", False)))
 
     real_finish = output._finish_search_output
 
@@ -1277,7 +1279,7 @@ async def test_the_iterative_retry_is_one_level_deep_and_credits_once(
     monkeypatch.setattr(handler, "_schedule_auto_touch", _touch)
     monkeypatch.setattr(handler, "_finish_search_output", _finish)
     monkeypatch.setattr(output, "_schedule_trace_log", _trace)
-    await _run(search_env, recipe="quality")
+    await _run(search_env, recipe="quality", auto_touch=True)
     assert "a better question" in [q for q, _m in finished]
     assert len(search_env.judge_calls) == 1  # the child pass does not judge again
     assert [q for q, merged in touched] == [touched[0][0]] and touched[0][1] is False

@@ -56,6 +56,8 @@ def test_a_condition_does_not_hide_specifiers_or_another_request(clause):
 @pytest.mark.parametrize(
     "question",
     [
+        "Where does the priority check make the upper limit exclusive? With the priority configured to 5, my @Ceiling(5) field disappears.",
+        "With priority configured to 5, my @Ceiling(5) field disappears. Which priority check enforces the exclusive upper limit?",
         "With the priority set to exactly 5, a field marked @Ceiling(5) disappears. Where does the code make the upper bound exclusive?",
         "At priority 5, my @Ceiling(5) field is missing. Which check enforces the exclusive upper limit?",
         "A field with @Ceiling(5) gets skipped at priority 5. Where is the upper bound checked as exclusive?",
@@ -349,3 +351,190 @@ def test_a_request_prefix_cannot_remove_a_condition(text, expected):
 
     (part,) = sentences(text)
     assert part.action == expected
+
+
+@pytest.mark.parametrize("opener", ["Which file", "Which method", "Which module"])
+def test_a_reference_repeats_the_requested_role_only(opener):
+    from loom.file_intent import paired_locations
+
+    request = paired_locations(
+        f"One value is missing. {opener} writes the key, and which one reads it?"
+    )
+    assert request == ("One value is missing", opener + " writes the key", opener + " reads it")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Where is the key and which one reads it?",
+        "Which one writes the key and which one reads it?",
+        "Which file writes the key and which one reads it and where is it stored?",
+        "Does caching help? Which file writes the key and which one reads it?",
+        "Which file reads and writes this key?",
+    ],
+)
+def test_a_missing_or_ambiguous_role_leaves_the_pair_unresolved(text):
+    from loom.file_intent import paired_locations
+
+    assert paired_locations(text) is None
+
+
+@pytest.mark.parametrize(
+    ("source", "changed"),
+    [
+        ("priority check", "deadline check"),
+        ("priority check", "Priority check"),
+        ("priority configured", "deadline configured"),
+        ("configured to 5", "configured to 6"),
+        ("configured to", "not configured to"),
+        ("upper limit", "upper duration limit"),
+        ("exclusive", "inclusive"),
+        ("disappears", "appears"),
+    ],
+)
+def test_an_explicit_property_must_agree_with_the_measured_boundary(source, changed):
+    question = (
+        "Where does the priority check make the upper limit exclusive? "
+        "With the priority configured to 5, my @Ceiling(5) field disappears."
+    ).replace(source, changed)
+    catalog, texts = bounds._catalog()
+    for local in (
+        catalog.with_sources(texts, expected_commit=bounds._COMMIT),
+        catalog.defer_sources(lambda *_: texts, expected_commit=bounds._COMMIT),
+    ):
+        assert local
+        assert not local.shortlist(question, expected_commit=bounds._COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("query", "plain"),
+    [
+        ("Trace `readItem` from here.", "Trace readItem from here."),
+        ("Where is `read_item`?", "Where is read_item?"),
+        ("Please trace `HTTPWriter`, then `readItem`.", "trace HTTPWriter, then readItem."),
+        ("I’m using `readItem` now.", "I’m using readItem now."),
+        ("`readItem` does not call `read_item`", "readItem does not call read_item"),
+    ],
+)
+def test_known_identifiers_keep_case_and_modifiers_in_source_questions(query, plain):
+    from loom.file_selection import source_command
+
+    assert source_command(query, {"readItem", "read_item", "HTTPWriter"}) == plain
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Use `readItem` alongside `readIt`.",
+        "Use `ReadItem`.",
+        "Where is `version`?",
+        "Where is `Version`?",
+        "Find `readItem()`.",
+        "Use `readItem.first`.",
+        "Use `readItem`.first.",
+        "Use `readItem`(a).",
+        "Find `readItem`-specific logic.",
+        "Write `readItem` + other.",
+        "Use `readItem or read_item`.",
+        "Find `12`.",
+        "Use `readItem.",
+        "Use ``readItem``.",
+        "Use ```readItem```.",
+        "Use a`readItem`.",
+        "Use `readItem`s.",
+        r"Use \`readItem`.",
+        'Find "text `readItem` today".',
+        "Find 'text `readItem` today'.",
+        "Use `readItem` to match 'read_item'.",
+        "Use `readItem` here.\nDo it.",
+        "Use `readItem` to read π.",
+        "Use `readItem` " + "a" * 243,
+    ],
+)
+def test_literals_expressions_and_unverified_spans_are_intact(text):
+    from loom.file_selection import source_command
+
+    assert source_command(text, {"readItem", "read_item", "Version", "version", "12"}) == text
+
+
+@pytest.mark.parametrize(
+    "separator", ["? Which ", "? And which ", "; which ", ",  and which  ", "  and   which "]
+)
+def test_two_sentences_can_still_request_one_verified_handoff(separator):
+    from tests.unit import test_sdk_file_handoffs as calls
+
+    text = calls._CREATION.replace(" and which ", separator)
+    assert text != calls._CREATION
+    calls._check(calls._SOURCE, text, calls._FILES)
+    calls._check(calls._SOURCE, text.replace("delivery zone", "invoice subtotal"), ())
+    calls._check(calls._SOURCE, text.replace("validates", "never validates"), ())
+    calls._check(calls._SOURCE, text, (), links=())
+
+
+@pytest.mark.parametrize("second", ["How", "What", "Where", "Which"])
+@pytest.mark.parametrize("end", ["?", "."])
+def test_only_the_boundary_changes_in_a_paired_request(second, end):
+    from loom.file_selection import source_command
+
+    lead = 'My record has id="2.1". Show me both where the entry writes KeyID'
+    assert (
+        source_command(lead + "? " + second + " code reads it" + end, {"KeyID"})
+        == lead + " and " + second.lower() + " code reads it" + end
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Does the message arrive? Where is the match?",
+        "How does a host accept a port? Where does the matcher strip the port?",
+        "Where is the label? Which file validates it?",
+        "Where is the match? Why is it missing?",
+        "Where is the match? If needed, what should I change?",
+        "Show the result. Where is the match? Where does it go?",
+        "Where is the match? Where does it go? What removes it?",
+        "Where is the match and who made it? What removes it?",
+        "Where does the key go? Where is it converted and which helper checks it?",
+        'Where is the string "a? Where b" stored?',
+        "Where is the value 'a; which b' written?",
+        "What does `a? Where b` mean?",
+        "Where does x go?\nWhere does it return?",
+        "Which file writes it? Where does it go? " + "a" * 225,
+        "Where does id=1.2 change? Where is the π key?",
+        "Where is the value? Which one copies it?",
+    ],
+)
+def test_a_pair_must_have_two_complete_location_requests(text):
+    from loom.file_selection import source_command
+
+    assert source_command(text, set()) == text
+
+
+def test_an_embedded_infinitive_stays_with_its_verb():
+    from loom.file_selection import source_command
+
+    text = (
+        "The key survives a restart. Where is the choice recorded? What decides how to restore it?"
+    )
+    assert (
+        source_command(text, set())
+        == "The key survives a restart. Where is the choice recorded and what decides how to restore it?"
+    )
+
+
+@pytest.mark.parametrize("links", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A shipment contains fragile items. Where does prepare_shipment prepare the label? Which functions call validate_zone?",
+        "A shipment contains fragile items. Where does prepare_shipment prepare the label? What calls validate_zone?",
+        "I am tracing prepare_shipment and validate_zone. Where is the single file? Which helper validates delivery?",
+    ],
+)
+def test_separate_constraints_still_apply_when_both_operations_are_named(text, links):
+    from tests.unit import test_sdk_file_handoffs as calls
+
+    edges = ((0, 0, 1, 0),) if links else ()
+    catalog = calls._catalog(calls._SOURCE, edges)
+    assert not catalog.shortlist(text, expected_commit=calls._REV)
+    calls._check(calls._SOURCE, text, (), links=edges)

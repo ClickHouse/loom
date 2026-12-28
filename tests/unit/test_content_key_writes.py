@@ -454,15 +454,19 @@ async def test_a_commit_locks_every_org_of_its_keys_shared_before_their_insert(
 
 async def test_a_commit_whose_org_has_no_wrap_fails_naming_the_org() -> None:
     """No write leaves an org's retirement row without a wrap, but a partial restore can:
-    the key insert finds no wrap to wrap under, and the commit fails naming the org."""
+    the key insert finds no wrap to wrap under, and the commit fails naming the org
+    between quotes, or counting the orgs when a name is too long to list."""
 
     class _NoWrap(_Conn):
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
             self.sent.append((sql, args))
             return []
 
-    with pytest.raises(RuntimeError, match=r"\['b'\] have no wrap"):
+    with pytest.raises(RuntimeError, match="^no wrap in loom.content_key_wraps for 'b'$"):
         await content_keys.keys_for(_NoWrap(), [("b", "n", UUID(int=1))])
+    long = [("b" * 4000, "n", UUID(int=1)), ("c", "n", UUID(int=2))]
+    with pytest.raises(RuntimeError, match="wraps for 2 of the call's orgs$"):
+        await content_keys.keys_for(_NoWrap(), long)
 
 
 def test_a_content_key_is_read_only_unwrapped_through_the_wraps_primary_key() -> None:

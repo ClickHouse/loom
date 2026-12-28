@@ -710,6 +710,8 @@ export const DOCS_TEXT = {
   "ui.structure.saved_unchecked":
     "Saved. The server that answered is older and did not check whether the term changed since you opened it.",
   "ui.structure.undo": "Undo",
+  // An Undo pressed while another write of its row runs: a row takes one write at a time.
+  "ui.structure.undo_busy": "Another change to {name} is being saved; nothing was undone.",
   "ui.structure.change_failed": "Couldn't change {name}",
   // A row action or a save the term already stood as: nothing was written (`written: false`).
   "ui.structure.unchanged": "{name} is already stored this way; nothing changed.",
@@ -738,8 +740,13 @@ export const DOCS_TEXT = {
   "ui.structure.memory_facts_used": "Used for memory facts",
   "ui.structure.memory_facts_unused": "Used for links. Not used for memory facts.",
   "ui.structure.relation_inverse_shown": "inverse {inverse}",
-  "ui.structure.relation_updated": "updated",
-  "ui.structure.relation_by": "by {creator}",
+  // A row's last change, a link to the Audit log filtered to the term; on an inherited term it
+  // names the layer that made it.
+  "ui.structure.updated": "updated",
+  "ui.structure.updated_by": "by {who}",
+  "ui.structure.updated_org": "(org {org})",
+  "ui.structure.updated_own": "({namespace}'s code refs and aliases)",
+  "ui.structure.updated_named": "{updated} ({when}): Audit log of {name}",
   "ui.structure.relation_no_change": "—",
   "ui.structure.entity_kind": "Entity kind",
   "ui.structure.entity_add": "Add entity kind",
@@ -763,6 +770,9 @@ export const DOCS_TEXT = {
   "ui.structure.relation_drop_copy_title": "Drop this namespace's copy of {name}?",
   "ui.structure.relation_drop_copy_body":
     "Links already ignore it. The copy's description and memory-facts use stay in this namespace.",
+  // The org scope's, read above the reach of the follow that drops the org's copy.
+  "ui.structure.relation_drop_copy_body_org":
+    "Links already ignore it. The copy's description and memory-facts use stay in org {org}.",
   "ui.structure.relation_dropped_copy": "Dropped this namespace's copy of {name}",
   "ui.structure.title_add": "Add term",
   "ui.structure.title_edit": "{kind} {name}",
@@ -876,7 +886,7 @@ export const DOCS_TEXT = {
   "ui.structure.seed_line": "From the seed; hide it in {namespace} from the row menu.",
   "ui.structure.layer_follows": "Saves {namespace}'s own fields; {namespace} keeps following the seed.",
   "ui.structure.layer_copies": "Makes a copy for {namespace}.",
-  // A new name that a seed term applying here already holds.
+  // A new name that a seed term applying here folds as its name or alias, which a hide here frees.
   "ui.structure.taken_reason_inherited":
     "Change the name, or hide {other} in {namespace} from its row menu if {namespace} does not use it.",
   "ui.structure.taken_reason_reserved": "Change the name: {other} is one of Loom's decision relations.",
@@ -955,6 +965,8 @@ export const DOCS_TEXT = {
     "A file exported with Loom's version of each term is compared term by term with what Loom held at export, so edits made here since then are kept.",
   "ui.structure.review.base_label": "Compare with an earlier version of the file",
   "ui.structure.review.base_picked": "Compared with {file}",
+  "ui.structure.review.base_remove": "Remove",
+  "ui.structure.review.base_remove_named": "Remove the earlier version {file}",
   "ui.structure.review.base_format":
     "{file} is {format}, and the file is {expected}: pick the earlier version in {expected}.",
   "ui.structure.review.mode": "Mode",
@@ -967,6 +979,8 @@ export const DOCS_TEXT = {
     "Only terms the earlier version held are retired; a term added in Loom since stays.",
   "ui.structure.review.prune_no_base":
     "With no earlier version to compare with, every term not in the file is retired, terms added in Loom included.",
+  "ui.structure.review.prune_names": "Retires {names}.",
+  "ui.structure.review.prune_names_more": "Retires {names} and {n} more.",
   "ui.structure.review.prune_confirm": "Retire them",
   "ui.structure.review.retarget": "Apply to {namespace} anyway",
   "ui.structure.review.reading": "Reading the file…",
@@ -979,6 +993,9 @@ export const DOCS_TEXT = {
   "ui.structure.review.file_busy_retrying": "Too many file checks in {namespace} right now; trying again in {s} s",
   "ui.structure.review.file_busy": "Too many file checks in {namespace} right now; try again in {s} s",
   "ui.structure.review.plan_failed": "Could not check the file.",
+  // After a re-plan that failed, following the sentence of the plan still shown: the controls
+  // show that plan's options again.
+  "ui.structure.review.plan_kept": "The options are back to those of this preview.",
   "ui.structure.review.apply_failed": "Could not apply the file.",
   "ui.structure.review.retry": "Retry",
   "ui.structure.review.changed_since": "{n} terms changed in Loom after this preview",
@@ -995,6 +1012,13 @@ export const DOCS_TEXT = {
   "ui.structure.review.applied_skipped": "Applied {n}; skipped {skipped} refused: {names}.",
   "ui.structure.review.apply": "Apply {n} changes",
   "ui.structure.review.apply_one": "Apply 1 change",
+  // An org plan's reach, above its review table and in the confirm its primary opens.
+  "ui.structure.review.reach": "Reaches {n} namespaces.",
+  "ui.structure.review.reach_one": "Reaches 1 namespace.",
+  "ui.structure.review.reach_title": "Apply {n} changes for {reached}?",
+  "ui.structure.review.reach_title_one": "Apply 1 change for {reached}?",
+  "ui.structure.review.reach_checking": "Checking where the changes reach…",
+  "ui.structure.review.reach_failed": "Could not check where the changes reach. Nothing was applied.",
   "ui.structure.review.conflicts_open": "{n} conflicts to resolve: show them",
   "ui.structure.review.conflicts_open_one": "1 conflict to resolve: show it",
   "ui.structure.review.refused_open": "{n} refused: show them",
@@ -1065,6 +1089,10 @@ export const DOCS_TEXT = {
   "ui.structure.starter.tick": "Add {name}",
   "ui.structure.starter.apply": "Add {n} terms",
   "ui.structure.starter.apply_one": "Add 1 term",
+  "ui.structure.starter.reach_title": "Add {n} terms for {reached}?",
+  "ui.structure.starter.reach_title_one": "Add 1 term for {reached}?",
+  "ui.structure.starter.reach_checking": "Checking where the terms reach…",
+  "ui.structure.starter.reach_failed": "Could not check where the terms reach. Nothing was added.",
   "ui.structure.starter.plan_failed": "Could not check the starter vocabulary.",
   "ui.structure.starter.apply_failed": "Could not add the starter vocabulary.",
   "ui.structure.starter.busy_retrying": "Too many vocabulary checks in {namespace} right now; trying again in {s} s",
@@ -1095,10 +1123,15 @@ export const DOCS_TEXT = {
   // Where a file or a starter last set a term, on its row, and the latest file applied.
   "ui.structure.source_file": "Applied from {source}",
   "ui.structure.source_file_at": "Applied from {source} at {commit}",
+  "ui.structure.source_file_at_by": "Applied from {source} at {commit} by {by}",
   "ui.structure.source_file_unnamed": "Applied from a file",
   "ui.structure.source_starter": "From starter {starter}",
   "ui.structure.file_notice": "Applied from {source} by {by}, {ago}.",
   "ui.structure.file_notice_at": "Applied from {source} at {commit} by {by}, {ago}.",
+  // The next apply compares each field with the file's earlier version: a field edited here
+  // that the file leaves alone is kept, and one both changed is a conflict.
+  "ui.structure.file_edit_note":
+    "An edit here is kept until the file changes the same field; then the next apply reports a conflict.",
   // A parent type and its subtypes, changed in one apply.
   "ui.structure.accept_parent": "Accept {parent} too",
   "ui.structure.accept_parent_named": "Accept {name} and its parent type {parent}",
@@ -1157,17 +1190,63 @@ export const DOCS_TEXT = {
   "ui.structure.scope_label": "Vocabulary of",
   "ui.structure.origin_org": "Org",
   "ui.structure.org_copy": "{namespace}'s copy: later org changes do not reach it",
+  // A followed org term the namespace sets fields of its own on: it keeps following the org.
+  "ui.structure.org_own_fields": "+ {namespace}'s code refs and aliases",
   "ui.structure.org_retired": "Retired at the org: it applies nowhere here",
+  "ui.structure.org_hidden": "Hidden at org {org}: it applies nowhere here",
   "ui.structure.org_make_own": "Make it {namespace}'s own term",
   "ui.structure.made_own": "{name} is {namespace}'s own term now.",
   "ui.structure.scope_org": "Org {org}",
   "ui.structure.scope_org_help":
     "Every namespace of {org} inherits these terms; each namespace can follow, copy or hide them.",
-  // An org-scope save's confirm, opened once its dry run said where the change reaches.
-  "ui.structure.reach_title": "Save {name} for {n} namespaces?",
-  "ui.structure.reach_title_one": "Save {name} for 1 namespace?",
+  // Said beside the org scope's help where other sections show (a memory namespace's).
+  "ui.structure.scope_org_others": "Other sections on this page are {namespace}'s.",
+  // A row whose org-scope dry run runs, on its menu button and in the status line: the
+  // confirm opens once the reach is in.
+  "ui.structure.reach_checking": "Checking reach…",
+  // The status line after a switch of scope: the vocabulary listed now, and its terms.
+  "ui.structure.scope_listed": "{scope}: {n} terms",
+  "ui.structure.scope_listed_one": "{scope}: 1 term",
+  // A copy of a seed relation the org hides: the org's hide stops at the copy.
+  "ui.structure.org_hidden_copy": "Org {org} hides {name}; {namespace}'s copy keeps applying here.",
+  // A save, or its line, refused for dropping that copy (`not_inherited`).
+  "ui.structure.org_hidden_copy_dropped":
+    "Org {org} hides {name}, and {namespace}'s copy is the only way it applies here; keep a relation field that differs from the seed's, or hide it in {namespace} from the row menu.",
+  // An org-scope write's confirm, opened once its dry run said where the change reaches:
+  // the term dialog's Save, each row action, and each one's Undo.
+  "ui.structure.reach_title.save": "Save {name} for {n} namespaces?",
+  "ui.structure.reach_title.save_one": "Save {name} for 1 namespace?",
+  "ui.structure.reach_title.accept": "Accept {name} for {n} namespaces?",
+  "ui.structure.reach_title.accept_one": "Accept {name} for 1 namespace?",
+  "ui.structure.reach_title.reject": "Reject {name} for {n} namespaces?",
+  "ui.structure.reach_title.reject_one": "Reject {name} for 1 namespace?",
+  "ui.structure.reach_title.retire": "Retire {name} for {n} namespaces?",
+  "ui.structure.reach_title.retire_one": "Retire {name} for 1 namespace?",
+  "ui.structure.reach_title.restore": "Restore {name} for {n} namespaces?",
+  "ui.structure.reach_title.restore_one": "Restore {name} for 1 namespace?",
+  "ui.structure.reach_title.restore_pending": "Restore {name} as pending for {n} namespaces?",
+  "ui.structure.reach_title.restore_pending_one": "Restore {name} as pending for 1 namespace?",
+  "ui.structure.reach_title.hide": "Hide {name} for {n} namespaces?",
+  "ui.structure.reach_title.hide_one": "Hide {name} for 1 namespace?",
+  "ui.structure.reach_title.show": "Show {name} again for {n} namespaces?",
+  "ui.structure.reach_title.show_one": "Show {name} again for 1 namespace?",
+  "ui.structure.reach_title.follow": "Follow the seed's {name} for {n} namespaces?",
+  "ui.structure.reach_title.follow_one": "Follow the seed's {name} for 1 namespace?",
+  "ui.structure.reach_title.copy": "Restore the copy of {name} for {n} namespaces?",
+  "ui.structure.reach_title.copy_one": "Restore the copy of {name} for 1 namespace?",
+  "ui.structure.reach_title.use_for_memory_facts": "Use {name} for memory facts in {n} namespaces?",
+  "ui.structure.reach_title.use_for_memory_facts_one": "Use {name} for memory facts in 1 namespace?",
+  "ui.structure.reach_title.stop_using_for_memory_facts": "Stop using {name} for memory facts in {n} namespaces?",
+  "ui.structure.reach_title.stop_using_for_memory_facts_one": "Stop using {name} for memory facts in 1 namespace?",
   "ui.structure.reach_none": "No namespace keeps a copy of it, hides it or holds one of its spellings.",
   "ui.structure.reach_save": "Save for the org",
+  // The Undo of a follow at the org scope: the copy's fields registered again.
+  "ui.structure.reach_copy": "Restore the copy",
+  // The org-scope confirms of a multi-term apply, from the reach of its plan.
+  "ui.structure.subtypes.reach_with": "Retire {name} and its {n} subtypes for {reached}?",
+  "ui.structure.subtypes.reach_with_one": "Retire {name} and its subtype for {reached}?",
+  "ui.structure.subtypes.reach_detach": "Make {children} top-level, then retire {name}, for {reached}?",
+  "ui.structure.accept_parent_reach_title": "Accept {parent} and {name} for {reached}?",
   // The org scope's Show reach: each term the org layer holds a row of then counts the
   // namespaces that copy, hide or shadow it.
   "ui.structure.reach_show": "Show reach",
@@ -1221,7 +1300,7 @@ export const DOCS_TEXT = {
   "ui.structure.org_copy_line": "{namespace}'s copy of org {org}'s {name}; hide it in {namespace} from the row menu.",
   "ui.structure.org_pending_line": "Pending at org {org}; an org admin accepts it.",
   "ui.structure.org_off_line.retired": "Retired at org {org}.",
-  "ui.structure.org_off_line.hidden": "Hidden at org {org}.",
+  "ui.structure.org_off_line.hidden": "Hidden at org {org}; an org admin shows it.",
   "ui.structure.follow_org_confirm":
     "{namespace}'s description, aliases and usage notes for {name} are replaced by the org's. {namespace}'s code refs, entity kind and added aliases stay; memory-facts use does not change.",
   "ui.structure.former_copy_line": "Copy of {name}, which org {org} retired; it keeps applying in {namespace}.",

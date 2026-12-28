@@ -24,6 +24,7 @@ from server.knowledge.domain import citation_pointer
 from server.knowledge.domain import correction_plan as rules
 from server.knowledge.domain.citations import PASSAGE_AROUND, compared_text, locate_each, passage
 from server.knowledge.domain.corrections import MAX_REPORT_ID_CHARS, CorrectionRefused
+from server.memory.domain.procedure_graph import MAX_NODES, MAX_STORED_EDGES
 from server.memory.domain.prompt_fence import fence_untrusted
 from server.operations.registry import ALL_OPERATIONS
 
@@ -475,18 +476,27 @@ def test_applied_needs_every_report_line_settled() -> None:
 
 def test_a_report_line_follows_the_items_and_the_revision_under_test() -> None:
     """Fails when a report whose listing item is not applied is not held open on the
-    first such item, when a revision under test or a replaced graph does not hold its
-    report open, or when a refusal without a reason code keeps its words."""
+    first such item, when a revision under test, a replaced graph or a row a procedure
+    write refuses does not hold its report open, when a refused row that serves the
+    item's digest reads as under test, or when a refusal without a reason code keeps its
+    words."""
     items = [_item("a", resolves=["r1"]), {**_add("b", "k"), "resolves": ["r1", "r2"]}]
     applied = [rules.outcome("a", rules.ITEM_APPLIED, memory_id=MEMORY_ID, version=9)]
     assert rules.named_reports(items) == ["r1", "r2"]
     assert rules.unapplied(["a", "b"], applied) == "b"
     assert rules.unapplied(["a"], applied) == ""
     assert rules.listing(items, "r2") == ["b"] and rules.listing(items, "r1") == ["a", "b"]
-    assert rules.revision_reason("d1", "d1", under_test=True) == "under_test"
-    assert rules.revision_reason("d1", "d1", under_test=False) == ""
-    assert rules.revision_reason("d2", "d1", under_test=False) == "revision_replaced"
-    assert rules.revision_reason(None, "d1", under_test=False) == "revision_replaced"
+    for serving, unreadable, under_test, why in (
+        ("d1", False, True, "under_test"),
+        ("d1", False, False, ""),
+        ("d2", False, False, "revision_replaced"),
+        (None, False, False, "revision_replaced"),
+        ("d1", True, False, "not_served_revision"),
+        ("d1", True, True, "not_served_revision"),
+        ("d2", True, True, "revision_replaced"),
+    ):
+        reason = rules.revision_reason(serving, "d1", unreadable=unreadable, under_test=under_test)
+        assert reason == why, (serving, unreadable, under_test)
     assert rules.resolve_refusal(422, "VALIDATION_FAILED", "awaits_promotion") == (
         "awaits_promotion"
     )
@@ -1142,6 +1152,14 @@ def _procedure_row(**held: Any) -> SimpleNamespace:
 
 # A graph whose model takes it and that holds a count past the bound of a graph's counts.
 _COUNT_PAST = {"nodes": [{"id": "n0", "stats": {"runs": 10**400}}]}
+# A graph whose model takes it, of one node more than a stored graph holds.
+_PAST_NODES = {"nodes": [{"id": f"n{i}"} for i in range(MAX_NODES + 1)]}
+# A graph whose model takes it, of one edge more than a stored graph holds: one object
+# listed over again.
+_PAST_EDGES = {
+    "nodes": [{"id": "n0"}],
+    "edges": [{"src": "n0", "dst": "n0"}] * (MAX_STORED_EDGES + 1),
+}
 
 
 @pytest.mark.parametrize(
@@ -1153,7 +1171,10 @@ _COUNT_PAST = {"nodes": [{"id": "n0", "stats": {"runs": 10**400}}]}
         ("metadata", ["owner"]),
         ("graph", "Ask, then refund"),
         ("graph", _COUNT_PAST),
+        ("graph", _PAST_NODES),
+        ("graph", _PAST_EDGES),
         ("pending_revision", {"prior_revision": 2, "graph": "Ask, then refund"}),
+        ("pending_revision", {"prior_revision": 2, "graph": _PAST_NODES}),
     ],
     ids=[
         "revision",
@@ -1162,7 +1183,10 @@ _COUNT_PAST = {"nodes": [{"id": "n0", "stats": {"runs": 10**400}}]}
         "metadata",
         "graph_refused",
         "graph_count_past_the_bound",
+        "graph_past_the_stored_nodes",
+        "graph_past_the_stored_edges",
         "pending_revision_graph_refused",
+        "pending_revision_graph_past_the_stored_nodes",
     ],
 )
 def test_a_plan_over_a_procedure_held_in_another_shape_is_refused_when_it_is_checked(
@@ -1202,6 +1226,7 @@ def test_a_plan_over_a_procedure_held_in_another_shape_is_refused_when_it_is_che
         ("steps", [7, "Refund"], ["Refund"]),
         ("graph", "Ask, then refund", {}),
         ("graph", _COUNT_PAST, {}),
+        ("graph", _PAST_NODES, {}),
     ],
     ids=[
         "revision",
@@ -1209,6 +1234,7 @@ def test_a_plan_over_a_procedure_held_in_another_shape_is_refused_when_it_is_che
         "steps_hold_a_number",
         "graph_refused",
         "graph_count_past_the_bound",
+        "graph_past_the_stored_nodes",
     ],
 )
 def test_a_plan_read_serves_a_procedure_field_held_in_another_shape_by_its_default(
@@ -1266,6 +1292,7 @@ def test_a_plan_read_serves_a_procedure_s_graph_through_its_model(
         ({}, _graph("Ask", "Refund"), True),
         ({"graph": "Ask, then refund"}, {}, False),
         ({"graph": _COUNT_PAST}, {}, False),
+        ({"graph": _PAST_NODES}, {}, False),
         ({"revision": "three"}, _graph("Ask", "Refund"), False),
         ({"tags": 7}, _graph("Ask", "Refund"), False),
         ({"pending_revision": {"prior_revision": "two"}}, _graph("Ask", "Refund"), False),
@@ -1274,6 +1301,7 @@ def test_a_plan_read_serves_a_procedure_s_graph_through_its_model(
         "loom_shape",
         "graph_refused",
         "graph_count_past_the_bound",
+        "graph_past_the_stored_nodes",
         "revision",
         "tags",
         "pending_revision",
@@ -1317,6 +1345,91 @@ def test_an_accept_records_stale_an_item_whose_row_serves_its_graph_in_another_s
     assert (stale["item"], stale["state"], stale["reason"]) == ("steps", "stale", "target_changed")
 
 
+@pytest.mark.parametrize(
+    ("held", "reason"),
+    [
+        ({}, ""),
+        ({"graph": _PAST_NODES}, "not_served_revision"),
+        ({"graph": _PAST_EDGES}, "not_served_revision"),
+        ({"graph": "Ask, then refund"}, "not_served_revision"),
+        ({"graph": _COUNT_PAST}, "not_served_revision"),
+        ({"tags": 7}, "not_served_revision"),
+        ({"graph": _PAST_NODES, "pending_revision": {"prior_revision": 2}}, "not_served_revision"),
+        ({"pending_revision": {"prior_revision": 2}}, "under_test"),
+        ({"graph": _graph("Ask"), "tags": 7}, "revision_replaced"),
+    ],
+    ids=[
+        "published_graph",
+        "graph_past_the_stored_nodes",
+        "graph_past_the_stored_edges",
+        "graph_refused",
+        "graph_count_past_the_bound",
+        "tags",
+        "graph_past_the_stored_nodes_under_test",
+        "published_graph_under_test",
+        "another_graph_and_tags",
+    ],
+)
+def test_a_report_resolves_only_over_a_procedure_row_a_procedure_write_goes_over(
+    monkeypatch: pytest.MonkeyPatch, held: dict[str, Any], reason: str
+) -> None:
+    """Fails when the report phase of an accept resolves a report over a procedure whose
+    row a procedure write refuses, or holds it open with another reason than `reason`. A
+    graph no read serves is digested as an empty one, so a row written with one after an
+    item published an empty graph serves the item's digest, and a row that holds a field
+    in another shape serves it by the graph it holds: either line stays `open` as
+    `not_served_revision`, with a revision under test too, since no evaluation goes over
+    such a row. A row that serves another graph is `revision_replaced` whatever its
+    shape, and a row in Loom's shape that holds a revision under test is `under_test`.
+    An open line gets no update of the report record and no audit row. Over the row that
+    holds the published graph in Loom's shape, with no revision under test, the report
+    is resolved on the row version read."""
+    from server.knowledge.app import corrections_apply
+    from server.knowledge.app import reports as reports_app
+    from server.memory.domain.procedure_graph import ProcedureGraph, graph_digest
+    from server.observability import audit
+
+    empty: dict[str, Any] = {"nodes": [], "edges": []}
+    stored = _stored(_procedure("steps", value=empty))
+    stored["resolves"] = ["rep-1"]
+    head = _procedure_row(**{"graph": empty, **held})
+    head.version = 9
+    published = graph_digest(ProcedureGraph())
+    assert published == graph_digest(plans.proposed_graph(stored))
+    # Every row but the replaced one serves the digest the item published: the row's
+    # shape and its revision under test decide.
+    assert (plans.serving_digest(head) == published) is (reason != "revision_replaced")
+    updates: list[tuple[str, str, int, str]] = []
+    audited: list[str] = []
+
+    async def get(_: Any) -> SimpleNamespace:
+        return head
+
+    async def update(body: Any) -> None:
+        updates.append(
+            (body.report_id, body.action, body.expected_version, body.resolution_revision)
+        )
+
+    async def emit(event_type: str, **_: Any) -> None:
+        audited.append(event_type)
+
+    monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", get)
+    monkeypatch.setattr(reports_app, "handle_knowledge_reports_update", update)
+    monkeypatch.setattr(audit, "emit", emit)
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    applied = rules.outcome("steps", rules.ITEM_APPLIED, version=7, memory_key="procedure_refund")
+    applied |= {"revision": 4, "digest": published, "under_test": True}
+    report = {"report_id": "rep-1", "state": "open", "version": 2, "resolution_revision": ""}
+    report |= {"target_kind": "memory", "target_key": "procedure_refund"}
+    report |= {"agent": "cli", "user_id": "-", "session_id": "-"}
+    line = asyncio.run(corrections_apply._report_line(row, [stored], [applied], "rep-1", report))
+    settled = {"state": "resolved", "resolution_revision": "9", "reason": ""}
+    kept_open = {"state": "open", "resolution_revision": "", "reason": reason}
+    assert line == {"report_id": "rep-1", "item": "", **(kept_open if reason else settled)}
+    assert updates == ([] if reason else [("rep-1", "resolve", 2, "9")])
+    assert audited == ([] if reason else ["knowledge.reports.update"])
+
+
 def test_a_proposed_graph_this_build_refuses_is_no_row_s_graph() -> None:
     """Fails when the plan read or the accept's resume read of a plan an older build
     stored, whose `procedure` item proposes a graph with a count past the bound, raises
@@ -1324,6 +1437,34 @@ def test_a_proposed_graph_this_build_refuses_is_no_row_s_graph() -> None:
     stored = _stored(_procedure("steps", value=_COUNT_PAST))
     with pytest.raises(ValidationError):
         plans.proposed_graph(stored)
+    assert plans.own_write("c1", stored, _procedure_row()) is False
+
+
+@pytest.mark.parametrize(
+    ("value", "fault"),
+    [
+        ({"nodes": [{"text": "Refund the order"}]}, "nodes.0.id: Field required"),
+        (
+            ["Refund the order"],
+            "graph: Input should be a valid dictionary or instance of ProcedureGraph",
+        ),
+    ],
+    ids=["node_without_id", "no_object"],
+)
+def test_a_proposed_graph_its_model_refuses_is_the_item_s_422_naming_its_first_fault(
+    value: Any, fault: str
+) -> None:
+    """Fails when a `procedure` item whose graph the model refuses (a node with no `id`,
+    a value that is no object) raises the model's own error, or a 422 that does not say
+    where the fault stands: a place in the graph, or `graph` for the whole of it."""
+    stored = _stored(_procedure("steps", value=value))
+    with pytest.raises(ValidationError) as refused:
+        plans.proposed_graph(stored)
+    assert refused.value.to_detail() == {
+        "code": "VALIDATION_FAILED",
+        "message": f"item 'steps': invalid procedure graph: {fault}",
+        "item": "steps",
+    }
     assert plans.own_write("c1", stored, _procedure_row()) is False
 
 

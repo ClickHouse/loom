@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Table } from "@clickhouse/click-ui/Table";
 import type { OntologyPlan, PlanAction, PlanField, PlanRow, TermRef } from "../../api/structure";
-import { Chip, ChoiceGroup, type ChoiceOption } from "../../components/ui";
+import { Alert, Chip, ChoiceGroup, type ChoiceOption } from "../../components/ui";
 import { kindLabel, termKey } from "../../flows/TermDialog";
 import { docsCount, docsText } from "../../lib/docsText";
 import { andList, fmtInt, relativeTime } from "../../lib/format";
@@ -33,8 +33,11 @@ export function ticked(plan: OntologyPlan, off: ReadonlySet<string>): OntologyPl
  *  and Loom's digest of each now in `expect`, so the next apply writes a moved term once
  *  it is resolved, and every row the refusal did not name stays as previewed. */
 export function withRefusedRows(plan: OntologyPlan, rows: readonly PlanRow[]): OntologyPlan {
-  const now = new Map(rows.map((r) => [termKey(r), r]));
-  const listed = new Set(plan.rows.map(termKey));
+  const listed = new Map(plan.rows.map((r) => [termKey(r), r]));
+  // A refusal reads no reach: a row that still writes keeps the reach its preview read.
+  const reached = (r: PlanRow): PlanRow =>
+    r.reach_lines || UNWRITTEN.has(r.action) ? r : { ...r, reach_lines: listed.get(termKey(r))?.reach_lines };
+  const now = new Map(rows.map((r) => [termKey(r), reached(r)]));
   return {
     ...plan,
     rows: [...plan.rows.map((r) => now.get(termKey(r)) ?? r), ...rows.filter((r) => !listed.has(termKey(r)))],
@@ -186,7 +189,10 @@ function causeLine(r: PlanRow): string {
  * changed in Loom, with no base to tell the edits apart, can keep Loom's. The table draws
  * 100 rows at a time, and under 769 px each row as a card, Action and Name first. The
  * dialog owns the choices and sends them with Apply. With `ticks` (a starter), each add
- * row has a checkbox "Add {name}", and a refused row's starts unticked and locked.
+ * row has a checkbox "Add {name}", and a refused row's starts unticked and locked. An org
+ * plan's reach stands above the table, and each row's Consequence cell ends with where the
+ * row's change reaches. `disabled` holds the ticks and choices while an apply that sent
+ * them runs.
  */
 export function ReviewTable({
   plan,
@@ -196,6 +202,7 @@ export function ReviewTable({
   filter,
   onFilter,
   ticks,
+  disabled = false,
 }: {
   plan: OntologyPlan;
   /** A base was sent: each field shows its base value too. */
@@ -205,6 +212,7 @@ export function ReviewTable({
   filter: PlanAction | null;
   onFilter: (next: PlanAction | null) => void;
   ticks?: Ticks;
+  disabled?: boolean;
 }) {
   const [limit, setLimit] = useState(PAGE);
   const counts = new Map<PlanAction, number>();
@@ -229,6 +237,20 @@ export function ReviewTable({
   ];
   return (
     <div className="space-y-2">
+      {plan.reach && (
+        <Alert
+          state="info"
+          text={
+            <div className="space-y-0.5">
+              {[docsCount("ui.structure.review.reach", plan.reach.namespaces), ...plan.reach.lines].map((line) => (
+                <p key={line} className="m-0 break-words">
+                  {line}
+                </p>
+              ))}
+            </div>
+          }
+        />
+      )}
       <fieldset className="m-0 flex flex-wrap gap-1.5 border-0 p-0">
         <legend className="sr-only">{docsText("ui.structure.review.filter")}</legend>
         {ACTIONS.filter((a) => counts.has(a)).map((a) => (
@@ -268,7 +290,7 @@ export function ReviewTable({
                       label={docsText(`ui.structure.review.action.${r.action}`)}
                       aria-label={docsText("ui.structure.starter.tick", { name: r.name })}
                       checked={r.action === "add" && !ticks.off.has(key)}
-                      disabled={r.action === "refused"}
+                      disabled={disabled || r.action === "refused"}
                       onCheckedChange={(c) => tick(key, c === true)}
                     />
                   ) : (
@@ -302,6 +324,7 @@ export function ReviewTable({
                           value={choice ?? ("" as Resolution)}
                           onChange={(v) => choose(r, v)}
                           options={options}
+                          disabled={disabled}
                         />
                       </div>
                     )}
@@ -317,10 +340,16 @@ export function ReviewTable({
                           label={docsText("ui.structure.review.keep_loom")}
                           aria-label={docsText("ui.structure.review.keep_loom_named", { name: r.name })}
                           checked={choice === "keep_loom"}
+                          disabled={disabled}
                           onCheckedChange={(c) => choose(r, c === true ? "keep_loom" : null)}
                         />
                       </div>
                     )}
+                    {r.reach_lines?.map((line) => (
+                      <p key={line} className="m-0 break-words text-text-muted">
+                        {line}
+                      </p>
+                    ))}
                   </div>
                 ),
               },
@@ -353,7 +382,7 @@ export function planSummary(plan: OntologyPlan): string {
 /** What an apply changed, for the status line. */
 export function appliedWords(
   answer: { rows: PlanRow[]; applied: { written: number; skipped: TermRef[] } },
-  namespace: string,
+  where: string,
 ): string {
   const { written, skipped } = answer.applied;
   if (skipped.length > 0)
@@ -362,7 +391,7 @@ export function appliedWords(
       skipped: fmtInt(skipped.length),
       names: skipped.map((t) => t.name).join(", "),
     });
-  if (written === 0) return docsText("ui.structure.review.nothing", { namespace });
+  if (written === 0) return docsText("ui.structure.review.nothing", { namespace: where });
   // Only an accepted term reaches extraction and agents.
   const live = answer.rows.filter(
     (r) =>

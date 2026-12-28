@@ -23,7 +23,7 @@ from loom import Agent, SyncAgent
 from loom.errors import LoomError
 from loom.integrations._outside import write_from_outside
 from loom.integrations._session_protection import _CallbackProtection
-from loom.per_item import read_back_user, warn_kept
+from loom.per_item import warn_kept
 from loom.session_protection import automatic_roots
 
 
@@ -55,11 +55,12 @@ class LoomMemoryDb(BaseDb):
     Every read of the memories is a read the client makes on its own
     (``Agent.automatic_read``), which sends the client's ``automatic_per_item``
     (``loom.per_item``): a memory that carries per-item content, one Loom kept or
-    labelled, comes back only at ``True``, and ``clear_memories`` clears the ones it
-    reads. So at ``"own"`` and ``False`` a kept memory stays when the memories are
-    cleared, and an upsert of its id writes over it with a new ``created_at``. A save kept
-    in another namespace or under another user, where the database does not read it back,
-    warns with ``loom.LoomKeptWriteWarning``.
+    labelled, comes back at ``True``, and at ``"own"`` when the client's token wrote it,
+    and ``clear_memories`` clears the ones it reads. So at ``False``, and at ``"own"`` for
+    one another writer saved, a kept memory stays when the memories are cleared, and an
+    upsert of its id writes over it with a new ``created_at``. A save Loom kept where the
+    database does not read it back, in another namespace or anywhere at ``False``, warns
+    with ``loom.LoomKeptWriteWarning``.
     """
 
     def __init__(self, agent: SyncAgent, *, user_id: str, store: str = "default") -> None:
@@ -157,8 +158,7 @@ class LoomMemoryDb(BaseDb):
             value=json.dumps(data),
             memory_type="episodic",
         )
-        user = read_back_user(self._agent.transport.automatic_per_item, self._user_id)
-        warn_kept(self, answer, self._agent.namespace, user)
+        warn_kept(self, answer, self._agent.namespace, self._agent.transport.automatic_per_item)
         return UserMemory.from_dict(data) if deserialize else data
 
     def upsert_user_memory(

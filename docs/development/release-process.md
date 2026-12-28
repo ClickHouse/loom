@@ -332,8 +332,9 @@ there costs a candidate number, not a final version.
    `X.Y.Z-rc.N`. It fails when any of these is false (for `vX.Y.Z-rc.N`, against `X.Y.Z`):
    - `prepare.py check`: `server/__init__.py` reads `__version__ = "X.Y.Z"`, every other
      version file, `server.json` included, names that version, and `X.Y.Z` is not below the
-     `loom-py` or `loom-ts` entry of `server/core/client_build.py`, which `prepare.py bump`
-     refuses too (a dry run reports it as a notice);
+     entry in `server/core/client_build.py` of any client that carries the server's version
+     (`loom-py`, `loom-ts`, `loom-dashboard`, `loom-cli`), which `prepare.py bump` refuses too
+     (a dry run reports it as a notice);
    - `prepare.py check-tag`: a candidate `vX.Y.Z-rc.N` before `vX.Y.Z` is tagged, and a final
      `vX.Y.Z` on the commit of its highest-numbered candidate;
    - `prepare.py check-chart`: the chart's version is above the previous release's;

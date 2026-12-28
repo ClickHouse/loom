@@ -280,6 +280,20 @@ async def test_a_follow_drops_the_copys_relation_fields_and_keeps_its_own(
     )
 
 
+async def test_a_hidden_term_that_keeps_no_copy_has_none_to_follow(
+    table: Ontology, fleet: list[int], clock: list[datetime]
+) -> None:
+    """Fails when the follow of a hidden seed relation that keeps no copy says to show it
+    first, after which the follow is refused again."""
+    await _inherited("hide", name="fixes")
+    with pytest.raises(ValidationError) as refused:
+        await _inherited("follow", name="fixes")
+    assert refused.value.message == (
+        "Not changed: eng does not keep a copy of fixes; it already follows the seed."
+    )
+    assert refused.value.extra["reason"] == "not_copied"
+
+
 async def test_a_hidden_copy_is_shown_before_it_follows(
     table: Ontology, fleet: list[int], clock: list[datetime]
 ) -> None:
@@ -765,6 +779,27 @@ async def test_the_consequence_counts_facts_once_the_claim_is_released(
     out = await _inherited("use_for_memory_facts", name="caused_by")
     assert out.written and "8 stored facts written as causes" in out.consequence
     assert claims.taken and held == [set()]
+
+
+async def test_the_org_layers_memory_facts_consequence_counts_no_facts(
+    table: Ontology, fleet: list[int], counted: list[dict[str, Any]]
+) -> None:
+    """Fails when the org layer's Use or Stop using counts stored facts: the org layer holds
+    none, so its dry run would say 0 for facts each namespace that follows the org's use
+    reads differently, above the reach that counts those namespaces."""
+    used = await _inherited("use_for_memory_facts", name="caused_by", namespace=ORG_LAYER)
+    assert used.consequence == (
+        "caused_by is used for memory facts in org acme; facts written as causes read as "
+        "caused_by, the other way."
+    )
+    stopped = await _inherited(
+        "stop_using_for_memory_facts", name="caused_by", namespace=ORG_LAYER, dry_run=True
+    )
+    assert stopped.consequence == (
+        "caused_by is no longer used for memory facts in org acme; facts keep their verb, so "
+        "facts written as causes no longer read as caused_by."
+    )
+    assert counted == []
 
 
 def _org_row(kind: str, name: str, **fields: Any) -> dict[str, Any]:

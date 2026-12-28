@@ -56,6 +56,7 @@ REASON_WORDS: Final[Mapping[str, str]] = {
     "breaker_open": "paused after repeated failures",
     "fanout_limit": "too many namespaces",
     "scope_ceiling": "past the scope limit",
+    "tier_stop": "vector search of the question ended before later namespaces",
     "namespace_bound": "namespaces past its bound left out",
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",

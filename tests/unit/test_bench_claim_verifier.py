@@ -30,7 +30,9 @@ import pytest
 from bench import claim_verifier as cv
 from bench.agent_arms import McpSession
 from bench.agent_loop import REQUEST_ATTEMPTS, RequestUsage, ToolCall, observed_cost_usd
+from bench.goal_records import JUDGE_FAILURE, RUN_FILES, TrialRecord, write_jsonl
 from bench.judge_configs import PINNED_PATH
+from server.core.hashing import sha256_text
 from server.knowledge.domain import suite_state
 from server.llm import traits
 from server.observability.cost_accumulator import turn_cost_usd
@@ -1575,10 +1577,13 @@ def _rows(
 
 
 def _gate_args(tmp_path: Path, rows: list[dict[str, Any]], *more: str) -> argparse.Namespace:
+    """`gate` of arm B against arm A, with an item of each judged item id, in its row's
+    cohort."""
+    cohorts = {r["item_id"]: r.get("cohort") or "cohort-a" for r in rows}
     items = [
         {
-            "id": f"it-{i:02d}",
-            "cohort": "cohort-a",
+            "id": item,
+            "cohort": cohort,
             "question": "q?",
             "gold": {
                 "provenance": "person_written",
@@ -1586,7 +1591,7 @@ def _gate_args(tmp_path: Path, rows: list[dict[str, Any]], *more: str) -> argpar
                 "evidence": [{"source_uri": "a.md"}],
             },
         }
-        for i in range(30)
+        for item, cohort in cohorts.items()
     ]
     return cv._parser().parse_args(
         [
@@ -1661,6 +1666,54 @@ def test_the_gate_refuses_an_arm_that_judges_one_item_and_trial_twice(
     rows.append({**rows[1], "answer_id": "arm-a.again"})
     assert cv.gate(_gate_args(tmp_path, rows)) == 2
     assert "judged twice: arm arm-a item it-01 trial 0" in capsys.readouterr().err
+
+
+def _trusted(tmp_path: Path) -> str:
+    """A passing trust snapshot of the pinned judge, from the committed one's figures."""
+    snapshot = json.loads((FIXTURES / "snapshot.json").read_text())
+    snapshot["fingerprint"] = fingerprint(cv.pinned_config())
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps(snapshot))
+    return str(path)
+
+
+def test_the_gate_by_cohort_reports_a_small_cohort_and_exits_on_the_pooled_verdict(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 40 items both arms answer right, and 10 that arm B answers wrong.
+    rows = _rows(50)
+    for row in rows:
+        in_small = int(row["item_id"].removeprefix("it-")) >= 40
+        row["cohort"] = "cohort-small" if in_small else "cohort-large"
+        if in_small and row["arm"] == "arm-b":
+            row.update(label="WRONG", repeat_labels=["WRONG"] * 3)
+    trusted = ("--trust-snapshot", _trusted(tmp_path))
+    assert cv.gate(_gate_args(tmp_path, rows, *trusted)) == 1
+    pooled = capsys.readouterr().out
+    assert "VERDICT FAIL" in pooled and "cohort-large" not in pooled
+    assert cv.gate(_gate_args(tmp_path, rows, *trusted, "--by", "cohort")) == 1
+    printed = capsys.readouterr().out
+    assert printed.startswith(pooled)
+    by_cohort = printed[len(pooled) :].splitlines()
+    assert by_cohort[0] == "by cohort, beside the pooled verdict, which alone sets the exit code:"
+    large = by_cohort.index("cohort cohort-large: 40 items, gated")
+    small = by_cohort.index("cohort cohort-small: 10 items, below 30: reported, not gated")
+    # The large cohort's gate, under the few-cluster rule, reads its own verdict: the
+    # pooled FAIL, not its UNRESOLVED, sets the exit code.
+    assert "  gate: n=40 clusters=40 repeats A=3 B=3 (majority labels)" in by_cohort[large:small]
+    assert any(line.startswith("    few clusters (G=40)") for line in by_cohort[large:small])
+    assert by_cohort[small - 1].startswith("    VERDICT UNRESOLVED")
+    assert by_cohort[small + 1 :] == [
+        "  reported: n=10 accuracy A 100.00  B 0.00  delta -100.00 pp  95% CI [-100.00, -100.00]"
+    ]
+    assert "VERDICT" not in "\n".join(by_cohort[small:])
+
+
+def test_the_gate_by_cohort_refuses_a_judgment_without_a_cohort(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cv.gate(_gate_args(tmp_path, _rows(5), "--by", "cohort")) == 2
+    assert "a judgment has no cohort, which --by reads" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------- the suite body
@@ -1778,6 +1831,130 @@ def test_a_suite_body_refuses_rows_of_two_judges_or_of_no_arm(
     assert not (tmp_path / "results.json").exists()
     with pytest.raises(SystemExit):
         _suite_body(tmp_path, _rows(1), "--memory-key", "k", "--content-sha256", "A" * 64)
+
+
+# ---------------------------------------------------------------- a read-surface run's answers
+
+# A read-surface run folder's plan: its model answered every trial.
+RUN_PLAN = cv.ROOT / "bench" / "fixtures" / "goal_report" / "run" / "plan.json"
+RUN_ID = "rs-0123456789ab-run"
+
+
+def _trial(case: str, arm: str, trial: int, answer: str, broken: str = "") -> TrialRecord:
+    return TrialRecord(
+        case_id=case,
+        cohort="coding_agent",
+        arm=arm,
+        trial=trial,
+        prompt_id=f"{RUN_ID}:{case}:{arm}:{trial}",
+        answer_sha256=sha256_text(answer),
+        error="",
+        broken=broken,
+        heads=(),
+        calls=(),
+        tool_search_calls=0,
+        requests=(
+            RequestUsage(input=900, cache_read=0, cache_write_5m=0, cache_write_1h=0, output=60),
+        ),
+        model_cost_usd=0.0123,
+        answer_ms=1500,
+        listing_sha256="",
+        tools_sha256="",
+    )
+
+
+def _transcript(run: Path, trial: TrialRecord, *final: str) -> Path:
+    """The system and messages a trial sent: a turn that calls a tool, its result, then a
+    final turn of a thinking block and the `final` text blocks."""
+    messages = [
+        {"role": "user", "content": [_text("Who owns the billing export job?")]},
+        {
+            "role": "assistant",
+            "content": [_text("Let me look."), _use("loom_search", {"query": "billing export"})],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "call-loom_search-1", "content": "Owners"}
+            ],
+        },
+        {
+            "role": "assistant",
+            "content": [{"type": "thinking", "thinking": "It names a team."}]
+            + [_text(t) for t in final],
+        },
+    ]
+    path = run / RUN_FILES["transcripts"] / f"{trial.prompt_id}.json"
+    path.write_text(json.dumps({"system": "Answer from the tools.", "messages": messages}))
+    return path
+
+
+def _run_folder(tmp_path: Path) -> tuple[Path, list[TrialRecord]]:
+    """A run folder of a trial that answered, one only the label judge failed, and one
+    that broke before an answer, with no transcript."""
+    run = tmp_path / "run"
+    (run / RUN_FILES["transcripts"]).mkdir(parents=True)
+    shutil.copy(RUN_PLAN, run / RUN_FILES["plan"])
+    trials = [
+        _trial("rs-c01", "b", 1, "The data platform team owns it."),
+        _trial("rs-c01", "a0", 1, "The platform team owns it.", broken=JUDGE_FAILURE),
+        _trial("rs-c02", "a0", 2, "", broken="loom_unreachable"),
+    ]
+    write_jsonl(run / RUN_FILES["trials"], trials)
+    _transcript(run, trials[0], "The data platform team ", "owns it.\n")
+    _transcript(run, trials[1], "The platform team owns it.")
+    return run, trials
+
+
+def _answers_from(run: Path, out: Path) -> int:
+    return cv.main(["answers", "--from-run", str(run), "--out", str(out)])
+
+
+def test_a_run_folders_answers_are_rows_the_judge_reads_each_hashing_to_its_trial(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run, trials = _run_folder(tmp_path)
+    out = tmp_path / "answers.jsonl"
+    assert _answers_from(run, out) == 0
+    rows = cv.read_answers(out)
+    assert [r.answer_id for r in rows] == [trials[0].prompt_id, trials[1].prompt_id]
+    for row, trial in zip(rows, trials[:2], strict=True):
+        assert sha256_text(row.answer) == trial.answer_sha256
+        assert (row.item_id, row.arm, row.trial, row.answer_usd, row.models) == (
+            trial.case_id,
+            trial.arm,
+            trial.trial,
+            0.0123,
+            ("model-a",),
+        )
+    assert rows[0].answer == "The data platform team owns it."
+    assert capsys.readouterr().out.splitlines() == [
+        f"wrote {out}: 2 answers; broken trials left out: 1",
+        "  arm a0 item rs-c02 trial 2: loom_unreachable",
+    ]
+
+
+def test_answers_refuse_a_transcript_that_does_not_hash_to_its_trial(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run, trials = _run_folder(tmp_path)
+    out = tmp_path / "answers.jsonl"
+    path = _transcript(run, trials[1], "The billing team owns it.")
+    assert _answers_from(run, out) == 2
+    assert capsys.readouterr().err == (
+        f"{run}: {path.name}: its answer does not hash to the answer_sha256 of trial "
+        f"{trials[1].prompt_id}\n"
+    )
+    assert not out.exists()
+    path.write_text(json.dumps({"system": "Answer from the tools."}))
+    assert _answers_from(run, out) == 2
+    assert (
+        capsys.readouterr().err == f"{run}: {path.name}: not a transcript of a trial's messages\n"
+    )
+    path.unlink()
+    assert _answers_from(run, out) == 2
+    assert f"{run}: {path.name}: No such file or directory" in capsys.readouterr().err
+    assert not out.exists()
 
 
 # ---------------------------------------------------------------- the grounding checker

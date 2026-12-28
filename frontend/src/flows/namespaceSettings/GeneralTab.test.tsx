@@ -37,6 +37,7 @@ const INFO: NamespaceInfo = {
   facet_person_grouping: "allow",
   label_person_writes: false,
   decision_categories: [],
+  mine_uploads: false,
   label_settings: null,
   recall_per_item: "",
   bulk_per_item: "",

@@ -614,25 +614,27 @@ def _memory_row(
     *,
     agent: str = "claude-code",
     created_at: str = "now()",
+    updated_at: str = "now()",
     namespace: str = "ns",
     label_set_id: int = 0,
     removed: tuple[str, ...] = (),
 ) -> str:
     return (
         "INSERT INTO loom.memory (org, namespace, agent, session_id, memory_key, memory_id, "
-        f"version, status, created_at, label_set_id, reach_removed) VALUES ('o', '{namespace}', "
-        f"'{agent}', '-', '{key}', generateUUIDv4(), 1, '{status}', {created_at}, "
-        f"{label_set_id}, {list(removed)})"
+        "version, status, created_at, updated_at, label_set_id, reach_removed) VALUES ('o', "
+        f"'{namespace}', '{agent}', '-', '{key}', generateUUIDv4(), 1, '{status}', {created_at}, "
+        f"{updated_at}, {label_set_id}, {list(removed)})"
     )
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_pending_write_its_check_marked_a_duplicate_is_counted_once() -> None:
     """Fails when a write answered `pending` and marked a duplicate after its answer is not
-    counted, or when one left active, one answered `duplicate` on the request (the ledger's
+    counted, a key's next value among them, whose row keeps the key's first `created_at`, or
+    when one left active, one answered `duplicate` on the request (the ledger's
     `duplicate_of` counts it), another agent's row under the key, a row of another session,
     a row written before the window, or a key a later write answered `duplicate` counts."""
-    call = _ledger_call
+    call, old = _ledger_call, "now() - INTERVAL 30 DAY"
     rows = [
         call("memory.set", "team/late", out_conflict_verdict="pending"),
         call("memory.set", "team/kept", out_conflict_verdict="pending"),
@@ -640,16 +642,18 @@ def test_a_pending_write_its_check_marked_a_duplicate_is_counted_once() -> None:
         call("memory.set", "team/revised", out_conflict_verdict="pending"),
         call("memory.set", "team/revised", out_duplicate_of="m-1"),
         call("memory.set", "team/old", out_conflict_verdict="pending"),
+        call("memory.set", "team/next", out_conflict_verdict="pending"),
         call("memory.set", "team/elsewhere", session="s-1", out_conflict_verdict="pending"),
         _memory_row("team/late", "duplicate"),
         _memory_row("team/late", "duplicate", agent="another"),
         _memory_row("team/kept", "active"),
         _memory_row("team/answered", "duplicate"),
         _memory_row("team/revised", "duplicate"),
-        _memory_row("team/old", "duplicate", created_at="now() - INTERVAL 30 DAY"),
+        _memory_row("team/old", "duplicate", created_at=old, updated_at=old),
+        _memory_row("team/next", "duplicate", created_at=old),
         _memory_row("team/elsewhere", "duplicate"),
     ]
-    assert asyncio.run(_ledger_reads(rows).late_duplicates()) == 1
+    assert asyncio.run(_ledger_reads(rows).late_duplicates()) == 2
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

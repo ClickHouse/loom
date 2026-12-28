@@ -413,9 +413,10 @@ def test_memo_replay_drops_the_memoised_computations_wall() -> None:
         route="hybrid",
         retrieval_work={"lexical_rows": 200, "stage_ms_vector": 410},
     )
+    payload = stored.model_dump_json()
     got = memo.replay(
-        {"payload": stored.model_dump_json(), "indexed_commit": b"", "created_at": None},
-        CodeSearchOutput,
+        {"payload": payload, "indexed_commit": b"", "created_at": None},
+        CodeSearchOutput.model_validate_json(payload),
         as_of={},
         trace_run_id="r",
     )

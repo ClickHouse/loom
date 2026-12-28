@@ -19,12 +19,10 @@ import pytest
 
 from tests import end_user_issuer
 from tests.integration._eventually import ACL_OPS, acl_change_adopted
-from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._resources import SYNCHRONOUS_INSERTS, ch_client_from_env, unique_org
 from tests.integration._sources import NAME, seed_source
 
 pytestmark = pytest.mark.slow
-
-_SYNC = {"async_insert": 0, "wait_for_async_insert": 1, "insert_deduplicate": 0}
 
 
 def _post(base: str, token: str, op: str, body: dict[str, Any]) -> httpx.Response:
@@ -181,7 +179,7 @@ class _Org:
 def org(control_plane_url: str) -> Iterator[_Org]:
     if not end_user_issuer.configured():
         pytest.skip("no test end-user issuer: run `python -m tests.end_user_issuer <dir>`")
-    ch = ch_client_from_env(settings=_SYNC)
+    ch = ch_client_from_env(settings=SYNCHRONOUS_INSERTS)
     try:
         yield _Org(control_plane_url, ch)
     finally:

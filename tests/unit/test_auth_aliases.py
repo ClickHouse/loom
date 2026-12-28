@@ -5,6 +5,7 @@ test_grants_list_pages.py."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 from unittest.mock import AsyncMock
@@ -12,6 +13,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server.auth import aliases as al
+from server.auth import fail_closed
 
 
 def _ch(rows):
@@ -92,6 +94,124 @@ async def test_aliases_of_raises_on_a_failed_read_and_caches_a_good_one() -> Non
     up = _ch([{"owner_email": "jdoe", "contact_email": "avery@example.com"}])
     assert await al.aliases_of("acme", "jdoe", ch=up) == ["jdoe", "avery@example.com"]
     assert await al.aliases_of("acme", "jdoe", ch=down) == ["jdoe", "avery@example.com"]
+
+
+class _Directory:
+    """The accounts a tie read reads, by (org, subject): each read takes the rows held as it
+    starts and answers once `release` is set, raising while `down`."""
+
+    def __init__(self, rows: dict[tuple[str, str], list[dict[str, str]]]) -> None:
+        self.rows = rows
+        self.down = False
+        self.sent: list[tuple[str, str]] = []
+        self.reading = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def query_all(self, _sql: str, *, params: dict[str, Any]) -> list[dict[str, str]]:
+        key = (params["org"], params["sub"])
+        self.sent.append(key)
+        rows, down = self.rows.get(key, []), self.down
+        self.reading.set()
+        await self.release.wait()
+        if down:
+            raise RuntimeError("directory down")
+        return rows
+
+
+_JDOE = {("acme", "jdoe"): [{"owner_email": "jdoe", "contact_email": "avery@example.com"}]}
+
+
+@pytest.mark.asyncio
+async def test_misses_of_one_subject_at_once_share_one_read() -> None:
+    directory = _Directory(_JDOE)
+    calls = asyncio.gather(*(al.aliases_of("acme", "jdoe", ch=directory) for _ in range(5)))
+    await asyncio.wait_for(directory.reading.wait(), 5)
+    directory.release.set()
+    answers = await calls
+    assert directory.sent == [("acme", "jdoe")]
+    assert answers == [["jdoe", "avery@example.com"]] * 5
+    answers[0].append("mine")  # each caller holds a list of its own
+    assert answers[1] == ["jdoe", "avery@example.com"]
+    assert al._CACHE.get(("acme", "jdoe")) == ("jdoe", "avery@example.com")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_refuses_every_caller_sharing_it_and_is_kept_for_none() -> None:
+    """Each caller of a burst whose shared read fails answers as it would have alone:
+    `aliases_of` raises, `subject_aliases` answers the subject alone and notes the failed
+    read in its own context. The failure is not kept: the next miss reads again."""
+    directory = _Directory(_JDOE)
+    directory.down = True
+
+    async def alone_and_noted() -> tuple[list[str], bool]:
+        fail_closed.reset()
+        spellings = await al.subject_aliases("acme", "jdoe", ch=directory)
+        return spellings, fail_closed.unreadable()
+
+    calls = asyncio.gather(
+        *(al.aliases_of("acme", "jdoe", ch=directory) for _ in range(3)),
+        *(alone_and_noted() for _ in range(3)),
+        return_exceptions=True,
+    )
+    await asyncio.wait_for(directory.reading.wait(), 5)
+    directory.release.set()
+    answers = await calls
+    assert [type(answer) for answer in answers[:3]] == [RuntimeError] * 3
+    assert answers[3:] == [(["jdoe"], True)] * 3
+    assert directory.sent == [("acme", "jdoe")] and ("acme", "jdoe") not in al._CACHE
+    directory.down = False
+    assert await al.aliases_of("acme", "jdoe", ch=directory) == ["jdoe", "avery@example.com"]
+    assert directory.sent == [("acme", "jdoe")] * 2
+
+
+@pytest.mark.asyncio
+async def test_two_subjects_at_once_each_get_their_own_answer() -> None:
+    directory = _Directory(
+        _JDOE | {("acme", "ann"): [{"owner_email": "ann", "contact_email": "ann@example.com"}]}
+    )
+    calls = asyncio.gather(
+        al.aliases_of("acme", "jdoe", ch=directory),
+        al.aliases_of("acme", "ann", ch=directory),
+        al.aliases_of("other", "jdoe", ch=directory),
+    )
+    await asyncio.wait_for(directory.reading.wait(), 5)
+    directory.release.set()
+    assert await calls == [["jdoe", "avery@example.com"], ["ann", "ann@example.com"], ["jdoe"]]
+    assert sorted(directory.sent) == [("acme", "ann"), ("acme", "jdoe"), ("other", "jdoe")]
+
+
+@pytest.mark.asyncio
+async def test_a_miss_after_an_invalidation_does_not_join_the_read_begun_before_it() -> None:
+    directory = _Directory(_JDOE)
+    first = asyncio.ensure_future(al.aliases_of("acme", "jdoe", ch=directory))
+    await asyncio.wait_for(directory.reading.wait(), 5)
+    al.invalidate_org("acme")  # an unlink lands while the read runs
+    directory.rows = {}
+    second = asyncio.ensure_future(al.aliases_of("acme", "jdoe", ch=directory))
+    directory.release.set()
+    assert await first == ["jdoe", "avery@example.com"]
+    assert await second == ["jdoe"]
+    assert directory.sent == [("acme", "jdoe")] * 2
+    assert al._CACHE.get(("acme", "jdoe")) == ("jdoe",)
+
+
+@pytest.mark.asyncio
+async def test_a_shared_read_runs_outside_its_starter_s_clickhouse_blocks() -> None:
+    """Another request may await the read, so a cut caller's `stops_when_cut()` does not
+    send it as a read that cut stops."""
+    from server.core import ch
+
+    sent: list[dict[str, Any]] = []
+
+    class _Recording:
+        async def query_all(self, _sql: str, *, params: dict[str, Any]) -> list[dict[str, str]]:
+            sent.append(ch.statement_settings("SELECT 1"))
+            return []
+
+    with ch.stops_when_cut():
+        assert await al.aliases_of("acme", "jdoe", ch=_Recording()) == ["jdoe"]
+        assert ch.statement_settings("SELECT 1")["readonly"] == 2
+    assert ["readonly" in settings for settings in sent] == [False]
 
 
 @pytest.mark.asyncio

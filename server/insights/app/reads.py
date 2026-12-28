@@ -231,8 +231,8 @@ async def reads_scope(org: str, namespace: str | None) -> receipts.ReadsScope | 
 
 async def receipt_filters(input: AuditReadsInput) -> tuple[str, dict[str, Any]]:
     """The call's filters as bound terms. A person matches under every spelling the
-    directory ties to it, as the user erasure matches it; a directory that cannot be read
-    raises, so the read never guesses."""
+    directory ties to it; a directory that cannot be read raises, so the read never
+    guesses."""
     person = (
         sorted({s.lower() for s in await aliases.spellings(input.org, input.person)})
         if input.person

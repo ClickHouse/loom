@@ -201,7 +201,7 @@ function ReplicaLines({ scope }: { scope: VectorScopeStatus }) {
               {typeof r.warmup_seconds === "number" && `, ${fmtInt(Math.round(r.warmup_seconds))} s after a restart`}
             </>
           ) : (
-            "not loaded yet, searches scan"
+            "not loaded yet, searches read the fallback"
           )}
         </li>
       ))}

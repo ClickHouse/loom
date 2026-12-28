@@ -62,10 +62,9 @@ from server.core import governance_journal
 from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import auth_on_sync, unique_org
 
-# An owner who is not the case's caller. A server that requires a token takes her only once
-# she holds a grant in the org, which the CLI case gives her; the MCP case's call is refused
-# before its owner is read. The world's namespaces are owned by its org admin
-# (`_World.owner`).
+# The CLI case's owner, who is not its caller. A server that requires a token takes her
+# only once she holds a grant in the org, which the case gives her. The world's namespaces
+# are owned by its org admin (`_World.owner`).
 OWNER = "ada@example.com"
 # One grant cache TTL (`grant_cache_ttl_seconds`) and a read: a replica that did not take
 # the write reads the new label state by then.
@@ -163,6 +162,9 @@ class _World:
         that bound out: whichever process answers, it tells a stored change from none."""
         acl_change_adopted()
         got = _post(self.url, self.boss, "namespace.get", {"org": self.org, "namespace": self.t})
+        # Settings that could not be read answer None too, under this note.
+        notes = got.get("degraded") or []
+        assert not any("label_settings_unread" in str(n) for n in notes), notes
         found = got["label_settings"]
         return dict(found) if found is not None else None
 
@@ -317,7 +319,7 @@ def test_mcp_refuses_a_label_change_and_its_dry_run(
                 "arguments": {
                     "org": w.org,
                     "namespace": w.t,
-                    "owner_email": OWNER,
+                    "owner_email": w.owner,
                     **arguments,
                 },
             },
@@ -471,8 +473,9 @@ def test_a_collection_member_without_the_label_is_not_served_it_by_an_all_mine_s
 
 
 def _skip_under_postgres(url: str) -> None:
-    health = httpx.get(f"{url}/health", timeout=30).json()
-    if health.get("storage_authority") == "postgres":
+    health = httpx.get(f"{url}/v1/health", timeout=30)
+    assert health.status_code == 200, health.text
+    if health.json()["storage_authority"] == "postgres":
         pytest.skip("the seed writes the removal entry to ClickHouse alone")
 
 

@@ -1,7 +1,7 @@
 import { act, render, renderHook, screen } from "../test/rtl";
 import { StrictMode, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { useAbortableEffect, useKeyboard, useMounted, useVisiblePoll } from "./hooks";
+import { useAbortableEffect, useKeyboard, useMounted, useUnmountSignal, useVisiblePoll } from "./hooks";
 import { must } from "../test/must";
 
 // A read that lands after its view moved on is dropped, and the request itself is
@@ -167,5 +167,17 @@ describe("useMounted", () => {
     expect(result.current.current).toBe(true);
     unmount();
     expect(result.current.current).toBe(false);
+  });
+});
+
+describe("useUnmountSignal", () => {
+  // Fails when StrictMode's first unmount leaves the mounted dialog an aborted signal, so a
+  // read handed it never runs, or when the signal outlives the component.
+  it.each([false, true])("is live while mounted and aborted once unmounted (StrictMode: %s)", (strict) => {
+    const { result, unmount } = renderHook(() => useUnmountSignal(), strict ? { wrapper: StrictMode } : {});
+    const signal = must(result.current.current, "the mount's signal");
+    expect(signal.aborted).toBe(false);
+    unmount();
+    expect(signal.aborted).toBe(true);
   });
 });

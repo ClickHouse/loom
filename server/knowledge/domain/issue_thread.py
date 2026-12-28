@@ -19,11 +19,10 @@ the changes and each change's values (the event fold and the size bound).
 
 from __future__ import annotations
 
-import re
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Annotated, Final, Literal, NamedTuple
 
-from pydantic import AfterValidator, AwareDatetime, BeforeValidator, ConfigDict, Field
+from pydantic import AfterValidator, ConfigDict, Field
 from pydantic import ValidationError as PydanticValidationError
 
 from server.core.input_bounds import ClosedModel
@@ -36,6 +35,7 @@ from server.knowledge.domain.kinds.issues import (
     compose_issue,
 )
 from server.knowledge.domain.source_fields import stored_link
+from server.knowledge.domain.thread_records import Address, UtcTime, cut, refusal
 
 # The media type a put, or a put_batch entry, sends an issue thread's record under.
 MEDIA_TYPE: Final = "application/vnd.loom.issue-thread+json"
@@ -48,17 +48,6 @@ PUT_FEATURE: Final = "issue_thread_put"
 # once every live process runs it, as an older build refuses the record as invalid input.
 ISSUE_THREAD_SHAPE_MIGRATION: Final = 481
 
-# The characters of each key a refusal's dotted path names: a key is the sender's.
-_PATH_KEY_CHARS: Final = 64
-_EMAIL = re.compile(r"[^@\s]+@[^@\s]+")
-_EMAIL_CHARS: Final = 320
-
-
-def _cut(most: int) -> BeforeValidator:
-    """A string past `most` characters, or a list past `most` items, cut to its first
-    `most`: a value the upstream holds too long to show never refuses the issue."""
-    return BeforeValidator(lambda value: value[:most] if isinstance(value, str | list) else value)
-
 
 def _stored(link: str) -> str:
     """'' or a link a copy may store, by the put's rule (`stored_link`): https, a host and
@@ -68,23 +57,7 @@ def _stored(link: str) -> str:
     return link
 
 
-def _address(email: str) -> str:
-    """`email` when it is an address, else '': the person is then keyed by name."""
-    return email if len(email) <= _EMAIL_CHARS and _EMAIL.fullmatch(email) else ""
-
-
-def _in_utc(at: datetime) -> datetime:
-    """`at` in UTC, as the composer reads every time; refused when its UTC form is past
-    the years a time holds, as midnight of year 1 at a positive offset is."""
-    try:
-        return at.astimezone(UTC)
-    except OverflowError:
-        raise ValueError("a time within years 1 to 9999 in UTC") from None
-
-
 _Url = Annotated[str, AfterValidator(_stored)]
-_Email = Annotated[str, AfterValidator(_address)]
-_Time = Annotated[AwareDatetime, AfterValidator(_in_utc)]
 
 
 class _Record(ClosedModel):
@@ -100,14 +73,14 @@ class ThreadPerson(_Record):
     """Who wrote a comment or made a change: a display name, an email ('' when the
     upstream has none; stored lower-cased) and whether no person writes as them."""
 
-    name: Annotated[str, _cut(256)] = ""
-    email: _Email = ""
+    name: Annotated[str, cut(256)] = ""
+    email: Address = ""
     non_human: bool = False
 
 
 class IssueThreadComment(_Record):
     author: ThreadPerson = ThreadPerson()
-    created_at: _Time
+    created_at: UtcTime
     url: _Url = ""
     body: str = ""
     hidden: bool = False
@@ -118,13 +91,13 @@ class IssueThreadEvent(_Record):
     composer cuts a long one), who changed it, when, and its link ('' cites the
     issue's)."""
 
-    field: Annotated[str, _cut(64)] = Field(..., min_length=1)
+    field: Annotated[str, cut(64)] = Field(..., min_length=1)
     from_value: str = Field("", alias="from")
     to_value: str = Field("", alias="to")
     actor: ThreadPerson = ThreadPerson()
-    at: _Time
+    at: UtcTime
     url: _Url = ""
-    id: Annotated[str, _cut(128)] = ""
+    id: Annotated[str, cut(128)] = ""
 
 
 class IssueThreadRecord(_Record):
@@ -132,29 +105,20 @@ class IssueThreadRecord(_Record):
     bound holds them, and the composer keeps the newest comments within the document
     bound and folds the changes past `events_max`."""
 
-    number: Annotated[str, _cut(64)] = ""
-    title: Annotated[str, _cut(1000)]
+    number: Annotated[str, cut(64)] = ""
+    title: Annotated[str, cut(1000)]
     container_label: Literal["Repository", "Team", "Project"] = "Project"
-    container: Annotated[str, _cut(256)] = ""
-    state: Annotated[str, _cut(200)] = ""
-    labels: Annotated[list[Annotated[str, _cut(256)]], _cut(100)] = Field(
+    container: Annotated[str, cut(256)] = ""
+    state: Annotated[str, cut(200)] = ""
+    labels: Annotated[list[Annotated[str, cut(256)]], cut(100)] = Field(
         default_factory=list, fail_fast=True
     )
     author: ThreadPerson = ThreadPerson()
-    opened_at: _Time
+    opened_at: UtcTime
     url: _Url = ""
     body: str = ""
     comments: list[IssueThreadComment] = Field(default_factory=list, fail_fast=True)
     events: list[IssueThreadEvent] = Field(default_factory=list, fail_fast=True)
-
-
-class RecordInvalid(ValueError):
-    """A record the format refuses. `location` names the first field that breaks it, as a
-    dotted path of keys each cut to `_PATH_KEY_CHARS`, never a value."""
-
-    def __init__(self, location: str) -> None:
-        super().__init__(location)
-        self.location = location
 
 
 def parse(text: str) -> IssueThreadRecord:
@@ -162,9 +126,7 @@ def parse(text: str) -> IssueThreadRecord:
     try:
         return IssueThreadRecord.model_validate_json(text)
     except PydanticValidationError as e:
-        first = e.errors(include_input=False, include_url=False)[0]
-        path = ".".join(str(key)[:_PATH_KEY_CHARS] for key in first["loc"])
-        raise RecordInvalid(path or "record") from None
+        raise refusal(e) from None
 
 
 def record_of(model: IssueThreadRecord) -> IssueRecord:
@@ -260,7 +222,6 @@ __all__ = [
     "IssueThreadComment",
     "IssueThreadEvent",
     "IssueThreadRecord",
-    "RecordInvalid",
     "Thread",
     "ThreadPerson",
     "compose",

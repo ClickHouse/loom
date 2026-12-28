@@ -96,18 +96,6 @@ def test_a_reason_under_another_code_is_another_refusal() -> None:
     assert not isinstance(err, LabelRefused)
 
 
-def test_the_kept_limit_refusal_is_a_label_refusal_with_its_cause_and_step() -> None:
-    """Fails when the server's refusal past `kept_label_max_items` reaches a client as a
-    plain ValidationError, without the cause and next step its body names."""
-    from server.core.errors import PerItemLabelOverLimitError
-
-    detail = PerItemLabelOverLimitError(cause="kept_limit").to_detail()
-    err = from_response({"detail": detail}, 422)
-    assert type(err) is LabelRefused and err.reason == "per_item_label_over_limit"
-    assert (err.detail["cause"], err.detail["next_step"]) == ("kept_limit", detail["next_step"])
-    assert err.namespaces == ()
-
-
 def test_namespaces_that_are_not_a_list_read_as_none() -> None:
     detail = {"code": "VALIDATION_FAILED", "reason": "label_too_wide", "namespaces": "ns-a"}
     err = from_response({"detail": detail}, 422)

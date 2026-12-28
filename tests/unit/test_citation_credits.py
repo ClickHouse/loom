@@ -201,19 +201,22 @@ def test_each_basis_is_written_by_one_op() -> None:
 # ------------------------------------------------------------------------ the writer
 
 
-def test_a_mirror_item_is_dropped_and_counted_and_the_others_are_queued(
+def test_an_item_under_a_reserved_name_is_dropped_and_counted_and_the_others_are_queued(
     caller: Any, fleet: list[bool], queued: list[Any], ticks: list[Any]
 ) -> None:
-    """The table refuses a mirror's name with every row of its insert, so the item never
-    reaches the queue; a shadow namespace's item is dropped the same way."""
+    """The table refuses a reserved name with every row of its insert, so an item under
+    one never reaches the queue: a mirror's, a code store's, a derived shadow's or the org
+    layer's."""
     mirrored = CreditItem("document", MIRROR, "kb://acme/private.md", 1)
+    code = CreditItem("document", "crs-" + "0" * 24, "kb://acme/code.md", 1)
     shadowed = CreditItem("memory", naming.shadow_of(HOME), "refunds/window", 3)
-    assert _record(mirrored, shadowed, DOC) == 1
+    layered = CreditItem("memory", naming.ORG_LAYER_NAME, "terms/refund", 2)
+    assert _record(mirrored, code, shadowed, layered, DOC) == 1
     [[row]] = queued
     assert row["namespace"] == HOME
     assert ticks == [
-        ("citation_check", "document", "mirror", 1),
-        ("citation_check", "memory", "mirror", 1),
+        ("citation_check", "document", "mirror", 2),
+        ("citation_check", "memory", "mirror", 2),
         ("citation_check", "document", "written", 1),
     ]
 
@@ -385,6 +388,18 @@ async def test_the_citer_count_counts_a_user_only_where_the_credential_vouched()
     assert read.params == {"org": ORG, "items": items, "days": 190, "service": "process:"}
     assert await store.credit_counts(ORG, [], days=190, ch=ch) == {}
     assert len(ch.statements()) == 1
+
+
+class _Local:
+    """Runs each read on clickhouse-local in the database kept under `path`, `setup` first
+    (`tests/unit/clickhouse_local.py`)."""
+
+    def __init__(self, setup: list[str], path: Path) -> None:
+        self.setup, self.path = setup, path
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
+        setup, self.setup = self.setup, []
+        return clickhouse_local.run(setup, sql, params, path=self.path)
 
 
 def _credit_values(*rows: tuple[str, str, str, int, str]) -> str:
@@ -780,18 +795,6 @@ async def test_live_items_reads_each_kind_once_for_the_kinds_present(
         ("document", "kb://acme/refunds.md")
     }
     assert [kind for kind, _, _ in reads] == ["documents"]
-
-
-class _Local:
-    """Runs each read on clickhouse-local in the database kept under `path`, `setup` first
-    (`tests/unit/clickhouse_local.py`)."""
-
-    def __init__(self, setup: list[str], path: Path) -> None:
-        self.setup, self.path = setup, path
-
-    async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[Any]:
-        setup, self.setup = self.setup, []
-        return clickhouse_local.run(setup, sql, params, path=self.path)
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

@@ -18,7 +18,8 @@ if TYPE_CHECKING:
 _LIB = "src/lib.rs"
 _BUDGET = 128 * 1024
 _ROLE = r"(?:(?:the|an?) )?(?P<role>[a-z]{4,}er)"
-_DETAIL = r"(?:(?:an?|the|that|its) )?(?P<detail>[a-z]{4,})(?: (?:number|value|field|flag))?"
+_SUBJECT = r"(?:(?:an?|the|that|its) )?(?P<detail>[a-z]{4,})"
+_DETAIL = rf"{_SUBJECT}(?: (?:number|value|field|flag))?"
 _ACTION = r"(?:check|get|handle|hold|load|pass|read|record|represent|save|set|store|use|write)"
 _NOUN = r"(?:check|handling|recording|representation|storage|use)"
 _PASSIVE = (
@@ -38,7 +39,7 @@ _CLAUSES = (
     ),
 )
 _FROM = re.compile(rf"(?:{_DETAIL} )?from ")
-_REFERENCE = re.compile(rf"its {_NOUN} (?:in|by) {_ROLE}")
+_REFERENCE = re.compile(rf"its (?P<noun>{_NOUN}) (?:in|by) {_ROLE}")
 _THROUGH = re.compile(r" (?:to|through) ")
 _JOIN = re.compile(r",? (?:and(?: then)?|then) |\? (?=how )")
 _OTHER = re.compile(
@@ -63,11 +64,15 @@ _INPUTS = re.compile(
 _PATTERN_FIRST = re.compile(rf"why (?:does|can|would) {_PATTERN} (?P<verb>[a-z]+) {_OPERANDS}")
 _OBSERVED = re.compile(
     rf"{_OPERANDS} (?:match|satisfy) (?:(?:my|our|the|an?) )?"
-    rf"(?P<pattern>{_NUMBER}\.[x*]) {_KIND}\. "
+    rf"(?P<pattern>{_NUMBER}\.[x*])(?: {_KIND})?\. "
 )
 _REPRESENT = re.compile(rf"how does {_ROLE} (?:encode|represent|store|record) {_DETAIL}")
 _DECIDE = re.compile(
     rf"what does {_ROLE} use to (?:decide|determine) whether to (?:compare|check) {_DETAIL}"
+)
+_DECISION = re.compile(
+    rf"{_ROLE}'s (?:decision|choice) (?:to (?:compare|check)|about (?:comparing|checking)) "
+    rf"{_SUBJECT}(?: (?:numbers?|values?|fields?|versions?))?"
 )
 _Key = tuple[str, str]
 _Variant = tuple[bytes, bytes, bytes]
@@ -140,12 +145,15 @@ def _request(query: str) -> _Request | None:
         text = text[observed.end() :]
     elif text.startswith(("why ", "what ")):
         preface, _, text = text.partition("? ")
-    command = re.match(r"(?:please )?(?:trace|follow|explain) ", text)
+    command = observed and re.match(r"(?:please )?explain why by (?:tracing|following) ", text)
+    command = command or re.match(r"(?:please )?(?:trace|follow|explain) ", text)
     if not command and not text.startswith("how "):
         return None
     if command:
         text = text[command.end() :]
     start = _FROM.match(text) if command else None
+    if observed and command and not (start and start["detail"]):
+        return None
     if start:
         text = text[start.end() :]
     for split in (_THROUGH if start else _JOIN).finditer(text):
@@ -154,10 +162,13 @@ def _request(query: str) -> _Request | None:
             a = _bind(left, start["detail"] if start else None)
             b = _bind(right)
         else:
-            origin, decision = _REPRESENT.fullmatch(left), _DECIDE.fullmatch(right)
-            if not origin or not decision or decision["role"] != "matcher" or command:
+            origin = (_REFERENCE if start else _REPRESENT).fullmatch(left)
+            decision = (_DECISION if start else _DECIDE).fullmatch(right)
+            if not origin or not decision or decision["role"] != "matcher":
                 continue
-            a = origin["role"], _root(origin["detail"])
+            if start and origin["noun"] not in ("representation", "storage", "recording"):
+                continue
+            a = origin["role"], _root(start["detail"] if start else origin["detail"])
             b = decision["role"], _root(decision["detail"])
         if not a or not b or a[0] == b[0] or a[1] == b[1]:
             continue

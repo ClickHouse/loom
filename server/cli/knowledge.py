@@ -41,13 +41,11 @@ def register_knowledge_cli(sub: Any) -> None:
         "sync",
         help="Run one sync pass over a repository namespace's document sources now: list "
         "each source's changed files (every file with --full), write the changed ones as "
-        "documents and retire those a full listing no longer has, then mine each document "
-        "written since it was last mined for decisions (model calls, within "
-        "LOOM_KNOWLEDGE_SOURCE_SYNC_CAP_SHARE of the namespace's cost cap), each source's turn "
+        "documents and retire those a full listing no longer has, each source's turn "
         "bounded, as in a worker pass, by LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN; run "
-        "it again to go on. Leaves a manual knowledge_source_sync row in loom.worker_status. "
-        "Exits 1 when a source's turn or a document's extraction failed, and 2, syncing "
-        "nothing, when the embedder lacks its key or package.",
+        "it again to go on. The decision mining worker mines what it wrote. Leaves a manual "
+        "knowledge_source_sync row in loom.worker_status. Exits 1 when a source's turn "
+        "failed, and 2, syncing nothing, when the embedder lacks its key or package.",
     )
     p_sync.add_argument("--org", required=True, help="The org of the namespace the sources live in")
     p_sync.add_argument("--namespace", required=True, help="The namespace the sources live in")
@@ -116,12 +114,11 @@ def _cmd_sync(args: argparse.Namespace) -> int:
             )
         limit = "document" if result.cut_reason == CUT_DOCUMENTS else "time"
         # Files a required regression suite holds: counted only when there are any.
-        held = f"{result.checks_held} held by a required suite, " if result.checks_held else ""
+        held = f", {result.checks_held} held by a required suite" if result.checks_held else ""
         print(
             f"{args.namespace}: {result.synced} of {result.sources} source(s) synced, "
             f"{result.changed} written, {result.removed + result.retired} retired, "
-            f"{result.unconverted} unconverted, {result.skipped} skipped, {held}"
-            f"{result.extracted} mined for decisions"
+            f"{result.unconverted} unconverted, {result.skipped} skipped{held}"
             + (f"; stopped at the {limit} limit, run again to go on" if result.cut else "")
         )
         if held:

@@ -72,6 +72,15 @@ def open_table_fd(path: str) -> int:
     return open_private(path, os.O_RDWR | os.O_CREAT)
 
 
+def _reserve_table(fd: int, size: int) -> None:
+    """Size the file to `size` bytes with its blocks reserved (sparse where `os`
+    has no `posix_fallocate`)."""
+    if hasattr(os, "posix_fallocate"):
+        os.posix_fallocate(fd, 0, size)
+    elif os.fstat(fd).st_size < size:
+        os.ftruncate(fd, size)
+
+
 @dataclass(frozen=True)
 class SharedCheck:
     """Outcome of one multi-tier acquire against the shared table."""
@@ -119,7 +128,14 @@ class SharedBucketStore:
             try:
                 st = os.fstat(fd)
                 if st.st_size < HEADER_SIZE:
-                    os.ftruncate(fd, size)
+                    try:
+                        _reserve_table(fd, size)
+                    except OSError:
+                        # A partly reserved file can be longer than the header
+                        # with no header in it; empty it so the next opener
+                        # creates the table.
+                        os.ftruncate(fd, 0)
+                        raise
                     os.pwrite(fd, _HEADER.pack(MAGIC, VERSION, self.slots), 0)
                 else:
                     magic, ver, hslots = _HEADER.unpack(os.pread(fd, _HEADER.size, 0))
@@ -128,8 +144,11 @@ class SharedBucketStore:
                             f"{path}: existing table is {magic!r} v{ver} slots={hslots}, "
                             f"this process wants v{VERSION} slots={self.slots}"
                         )
-                    if st.st_size < size:
-                        os.ftruncate(fd, size)
+                    # Reserve only a short or sparse table: on a filesystem with
+                    # no fallocate, glibc rewrites a zero byte in every block,
+                    # racing the peers that write through the mapping.
+                    if st.st_size < size or st.st_blocks * 512 < size:
+                        _reserve_table(fd, size)
             finally:
                 fcntl.lockf(fd, fcntl.LOCK_UN, HEADER_SIZE, 0)
             self._mm = mmap.mmap(fd, size, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)

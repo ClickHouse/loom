@@ -36,8 +36,7 @@ from server.settings import settings
 # One served field of a hit, by name: a search model's attribute or a dumped hit's key.
 _Field = Callable[[Any, str], Any]
 
-# not a setting: what `knowledge.search` keeps of its budget for the reply after the
-# credit read
+# not a setting: what `knowledge.search` keeps of its budget for the reply after the credit read
 _REPLY_RESERVE_S = 0.05
 # not a setting: the least time the credit read gets, so a search that spent its budget
 # before the read still applies the prior from a store that answers at once

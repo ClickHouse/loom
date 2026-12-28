@@ -22,8 +22,8 @@ from server.knowledge.store import document_rules as rules_store
 from server.observability.audit import input_subject
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.namespace_get_fake import registry_row
 from tests.unit.principals import acting_as
-from tests.unit.test_namespace_get_classification import _row
 
 ORG = "acme"
 ANA = "ana@example.com"
@@ -65,7 +65,7 @@ async def _get(
     ever_set: bool | Exception = False,
     active: bool = True,
 ) -> tuple[Any, list[str]]:
-    row = _row("standard") | {
+    row = registry_row() | {
         "namespace": NS,
         "owner_email": ANA,
         "active": active,

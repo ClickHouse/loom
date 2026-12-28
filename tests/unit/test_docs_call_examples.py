@@ -100,8 +100,8 @@ def body(line: str) -> tuple[str, dict[str, Any]]:
     words after `loom`, so an option is one where `loom call` reads one, and the words it
     leaves over follow the fields it took, in the order `loom call` sends them. A leftover
     word that starts with `-`, which `loom call` refuses as an unrecognized argument, fails
-    here as a field of that name. A field read from a file with no stand-in in FIELD_FILES
-    is refused by name, before `loom call` fails to open it."""
+    here as a field token. A field read from a file with no stand-in in FIELD_FILES is
+    refused by name, before `loom call` fails to open it."""
     args, left = _parser().parse_known_args(shlex.split(line, comments=True)[1:])
     tokens = [*args.fields, *left]
     data = _data(args.data) if args.data else None
@@ -239,7 +239,8 @@ def test_a_field_read_from_standard_input_needs_no_stand_in(
 
 def test_an_option_reads_as_loom_call_parses_it() -> None:
     """Joined to its value, shortened to a prefix no other option shares, or before the
-    fields: each is the option, and no field."""
+    fields: each is the option, and no field. Fields on both sides of an option keep the
+    order the line gives them."""
     two_words = body("loom call knowledge.composite.set --data @composite.json")
     assert body("loom call knowledge.composite.set --data=@composite.json") == two_words
     plain = body("loom call knowledge.search query=x")
