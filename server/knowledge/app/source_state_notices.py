@@ -4,7 +4,7 @@ move into or out of a failing state (`server/knowledge/domain/source_state_notic
 The writes that end a turn or edit a source's status (a native turn's state write, a worker
 source's commit, `sources.edit_sync_detail`) record the notice in the detail they write,
 inside the sources lease, so the record lands in the same version as the status
-(`Notices.recorded`), and send it once that write returned, outside the lease
+(`DueNotice.recorded`), and send it once that write returned, outside the lease
 (`sent_on_exit`). A write that raises sends nothing: if it landed anyway, its record holds
 the move back from the retry and that move is lost; if it did not, the retry records the
 move and sends it. Once the write returned, the notice is sent whatever ends the call after
@@ -17,9 +17,9 @@ whose status every administrator of its namespace reads sends (`record`).
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 from server.core.datetimes import utc_now
@@ -56,10 +56,10 @@ def record(
 
 
 @dataclass(slots=True)
-class Notices:
-    """The notices of the state writes that returned inside a `sent_on_exit` block."""
+class DueNotice:
+    """The notice of the state write that returned inside a `sent_on_exit` block."""
 
-    due: list[tuple[KnowledgeSource, Notice]] = field(default_factory=list)
+    due: tuple[KnowledgeSource, Notice] | None = None
 
     @contextmanager
     def recorded(
@@ -71,40 +71,33 @@ class Notices:
         notice = record(src, after, waits_for_person=waits_for_person)
         yield
         if notice is not None:
-            self.due.append((src, notice))
+            self.due = (src, notice)
 
 
 @asynccontextmanager
-async def sent_on_exit() -> AsyncIterator[Notices]:
-    """Send the notices the block marked due when it exits, however it exits: a step that
+async def sent_on_exit() -> AsyncIterator[DueNotice]:
+    """Send the notice the block marked due when it exits, however it exits: a step that
     fails after the write returned (a lease release, a later check) must not lose a notice
     the stored record already holds back, and a cancelled request, which anyio cancels
     again at every await, still finishes the send (`finish_cleanup`). Entered before the
     sources lease, so the send waits for no lease."""
-    notices = Notices()
+    notice = DueNotice()
     try:
-        yield notices
+        yield notice
     finally:
-        if notices.due:
-            await finish_cleanup(send(notices.due), name="knowledge.source.notices")
+        if notice.due is not None:
+            await finish_cleanup(send(*notice.due), name="knowledge.source.notices")
 
 
-async def send(due: Sequence[tuple[KnowledgeSource, Notice]]) -> None:
-    """One `source.state_changed` for each notice of `due` to its namespace's webhooks
-    that take it, in one announcement. Never raises (`webhooks.announce`)."""
-    await webhooks.announce(
-        [
-            (
-                "source.state_changed",
-                source_change(
-                    org=src.org,
-                    namespace=src.namespace,
-                    source_id=src.source_id,
-                    previous=n.previous,
-                    state=n.state,
-                    at=n.at,
-                ),
-            )
-            for src, n in due
-        ]
+async def send(src: KnowledgeSource, notice: Notice) -> None:
+    """One `source.state_changed` for `notice` to the webhooks of the namespace of `src`
+    that take it. Never raises (`webhooks.announce`)."""
+    change = source_change(
+        org=src.org,
+        namespace=src.namespace,
+        source_id=src.source_id,
+        previous=notice.previous,
+        state=notice.state,
+        at=notice.at,
     )
+    await webhooks.announce([("source.state_changed", change)])

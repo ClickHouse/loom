@@ -97,7 +97,6 @@ Then it writes from each build and reads from the other, and checks:
   answer and takes its asker's label, and answers a label on the run it left unrecorded
   as 404 `RESOURCE_NOT_FOUND` (beside an N-1 with the table, it records at once and
   answers a run no answer recorded as 404);
-  and `max_parts` (beside an N-1 with the table, at once);
 - a webhook registered for the memory events alone is stored by either build; while N-1
   serves, N refuses one that names `source.state_changed` with a 503 `OVERLOADED`
   `rollout_incomplete` and a 30-second retry, and stores nothing; N-1's delivery worker,

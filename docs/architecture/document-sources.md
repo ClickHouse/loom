@@ -7188,7 +7188,7 @@ writes sends nothing from this one (`source_state_notices.record`).
   meets a rate limit on its first call reads not syncing there and sends no failure
   notice; a native source in the same case reads by the age of its last sync.
 - **Where.** The writes that end a turn or edit a status record the notice in the detail
-  they write (`source_state_notices.Notices.recorded`): a native turn's `_write_state`, a
+  they write (`source_state_notices.DueNotice.recorded`): a native turn's `_write_state`, a
   worker source's commit and `edit_sync_detail`, through which a scheduled probe records
   its outcome and a passing probe or check releases a source whose upstream API was turned
   off. The record is made inside the sources lease, against the detail read under it, and

@@ -5,13 +5,15 @@ A live registration whose operation fails its probe three passes in a row reads 
 on its catalogue card, after the third pass and not before, while another org's
 registration of the same namespace and name keeps its state, and a passing probe gives
 it back; the document sources' probe pass sends nothing to a live target. A document
-source whose sync turn met its upstream API turned off is probed, and the probe records
-its outcome on that source's sync state alone, which the pass's candidate read and the
-sync state read give back; once the API is on again a passing probe releases the source
-with a sync request, and the next sync pass gives it its turn."""
+source whose sync turn met its upstream API turned off reads not syncing, with the admin
+action, in the org's list of every source, and is probed; the probe records its outcome
+on that source's sync state alone, which the pass's candidate read and the sync state
+read give back; once the API is on again a passing probe releases the source with a sync
+request, and the next sync pass gives it its turn."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import timedelta
@@ -177,18 +179,26 @@ def _registered(ch: Any, org: str) -> str:
 
 
 async def test_disabled_source_cleared_by_probe(
-    store: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+    store: Any,
+    served: Any,
+    ch_client: Any,
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a turn that meets the API turned off does not hold the source, a probe's
-    record is not written where the pass's candidate read and the sync state read find it,
-    lands on another org's source of the same namespace and name, or a passing probe
-    leaves the source unreleased, so the next sync pass gives it no turn; or when the
-    hold and the release do not each send one state notice, or another write sends one."""
+    """Fails when a turn that meets the API turned off does not hold the source, the
+    org's list of every source does not read the hold with its admin action on its next
+    call, a probe's record is not written where the pass's candidate read and the sync
+    state read find it, lands on another org's source of the same namespace and name, or a
+    passing probe leaves the source unreleased, so the next sync pass gives it no turn; or
+    when the hold and the release do not each send one state notice, or another write
+    sends one."""
     from server.clients import gdrive
     from server.core.ch import own_write_reads
     from server.core.datetimes import utc_now
+    from server.knowledge.api.models_source_health import SourceListOrgOutput
     from server.knowledge.app import scheduled_probes, source_state_notices, source_sync
     from server.knowledge.domain.source_probe_state import PROBED_STATUSES
+    from server.knowledge.domain.sources import DISABLED_ACTION
     from server.knowledge.store import sources
 
     org, other = unique_org("probes"), unique_org("probes")
@@ -216,6 +226,9 @@ async def test_disabled_source_cleared_by_probe(
         return True
 
     monkeypatch.setattr(source_state_notices.webhooks, "announce", announce)
+    org_admin = mint_test_token(
+        org=org, namespaces=["*"], roles=["org_admin"], subject="oa@example.com"
+    )
 
     async def detail() -> dict[str, Any]:
         stored = await sources.read_states(org, DOCS_NS, {DOCS: source_id})
@@ -229,6 +242,15 @@ async def test_disabled_source_cleared_by_probe(
             assert off["status"] == "upstream_disabled", off
             assert off["disabled"]["reason"] == "accessnotconfigured"
             assert notices == [("ok", "upstream_disabled")]
+            # Health -> Sources reads the hold on its next call. In a task of its own, so
+            # the request's caller stays out of this test's context.
+            listed = await asyncio.create_task(
+                post(served, org_admin, "knowledge.source.list_org", {"org": org})
+            )
+            assert listed.status_code == 200, listed.text[:800]
+            [row] = SourceListOrgOutput.model_validate(listed.json()).sources
+            assert (row.status, row.state) == ("upstream_disabled", "not_syncing"), row
+            assert row.disabled is not None and row.disabled.action == DISABLED_ACTION
             # The probe meets it still off: recorded on this source's state alone.
             result = await scheduled_probes.run_once()
             read = await sources.read_probe_states(keys, PROBED_STATUSES)
