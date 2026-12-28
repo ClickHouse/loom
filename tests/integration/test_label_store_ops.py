@@ -218,10 +218,11 @@ async def test_an_entry_its_label_refuses_is_refused_alone(
         w.x, "memory.bulk_set", {"namespace": NS, "agent": AGENT, "entries": entries}
     )
     got = [(r["memory_key"], r["version"] > 0, r["conflict_verdict"]) for r in reply["written"]]
+    # The stored entry is checked against the rows close to it and finds none: `clear`.
     assert got == [
         ("wide", False, "label_too_wide"),
         ("unknown", False, "derivation_unknown"),
-        ("kept", True, ""),
+        ("kept", True, "clear"),
     ], reply
     assert await _heads(w, "loom.memory", "memory_key", "wide") == []
     assert await _heads(w, "loom.memory", "memory_key", "kept") == [(NS, [])]
