@@ -139,10 +139,11 @@ def _unmarked_sql(table: str, where: str) -> str:
     return f"SELECT count() AS unmarked {scope} AND {_unmarked(scope)}"
 
 
-async def _mark_slice(ch: _CHClient, table: str, where: str, piece: dict[str, Any]) -> int:
+async def _mark_slice(
+    ch: _CHClient, table: str, where: str, piece: dict[str, Any], quorum: dict[str, Any]
+) -> int:
     """Writes one slice's markers, then those its check still finds missing, up to
     `MARK_ATTEMPTS` inserts in all: how many receipts the last check finds unmarked."""
-    quorum = await removal_quorum(ch, MARKERS)
     for attempt in range(MARK_ATTEMPTS):
         if attempt:
             await asyncio.sleep(MARK_RETRY_S * attempt)
@@ -215,8 +216,10 @@ async def mark(
             return
         starts = [start, *_slice_starts(hours)]
         for lo, hi in zip(starts, [*starts[1:], None], strict=True):
+            # Include receipts that land during the replica read. Retries keep this bound.
+            quorum = await removal_quorum(ch, MARKERS)
             piece = {**bound, "marker_from": lo, "marker_to": hi or _now()}
-            unmarked = await _mark_slice(ch, table, where, piece)
+            unmarked = await _mark_slice(ch, table, where, piece, quorum)
             if unmarked:
                 raise MarkersShort(
                     f"unmarked receipts of {table} from {lo:%Y-%m-%d %H:%M}: {unmarked}"
