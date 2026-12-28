@@ -751,8 +751,8 @@ jobs:
           on=(--set analyticsExport.enabled=true --set analyticsExport.bucket=ci --set analyticsExport.nameKeySecret.name=ci)
           extractor=(--set extractor.enabled=true --set secrets.extractorToken="$(openssl rand -hex 24)")
           transcriber=(--set transcriber.enabled=true)
-          # The content embedder and its previous model's server need postgres.host, so they
-          # render with the overlays that set it.
+          # The content embedder and its previous model's server need the Postgres authority,
+          # so they render with the overlays that set postgres.host.
           embedder=(--set contentEmbedder.enabled=true --set contentEmbedder.model=ci/embed --set contentEmbedder.revision=0123456789abcdef0123456789abcdef01234567 --set contentEmbedder.previous.model=ci/embed-old --set contentEmbedder.previous.revision=89abcdef0123456789abcdef0123456789abcdef --set contentEmbedder.maxInputTokens=512 --set secrets.contentEmbedderKey="$(openssl rand -hex 24)" --set-json 'contentEmbedder.download.to=[{"ipBlock":{"cidr":"192.0.2.10/32"}}]')
           # The transcriber's other backend, with a models volume and every file it mounts.
           remote=(--set transcriber.enabled=true --set transcriber.backend=openai_compatible --set transcriber.remote.url=https://stt.example.com/v1 --set transcriber.remote.model=ci --set transcriber.remote.tokenSecret.name=ci --set transcriber.remote.tokenSecret.key=token --set transcriber.remote.caSecret.name=ci --set transcriber.remote.caSecret.key=ca.pem --set-json 'transcriber.remote.to=[{"ipBlock":{"cidr":"192.0.2.10/32"}}]' --set-json 'transcriber.models.volume={"persistentVolumeClaim":{"claimName":"ci","readOnly":true}}' --set transcriber.qualification.configMap.name=ci --set transcriber.qualification.configMap.key=record.json)
