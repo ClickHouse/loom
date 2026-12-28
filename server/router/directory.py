@@ -45,7 +45,7 @@ from server.router.limits import (
     MAX_RESERVATION_BYTES,
     json_exceeds,
 )
-from server.router.routing import covered
+from server.router.routing import RETIRED, covered
 from server.settings import settings
 
 # The directory's own migration lock: never the memory authority's.
@@ -383,7 +383,8 @@ async def administration_identity(name: str, presented: str) -> dict[str, Any] |
 
 
 async def administration_cells(name: str | None = None) -> dict[str, Any]:
-    """Require every registered cell ready, including cells closed to new placements."""
+    """Require every registered cell ready, including cells closed to new placements; a
+    retired cell is left out of the census."""
     async with _administration_read() as conn:
         if name is not None:
             row = await conn.fetchrow(
@@ -402,7 +403,10 @@ async def administration_cells(name: str | None = None) -> dict[str, Any]:
         query = _administration_projection("ORDER BY cell LIMIT 4097")
         # Rows are at most 1 KiB, so a batch of 128 costs little past an unsupported cell.
         async for row in conn.cursor(query, prefetch=128, timeout=_ADMINISTRATION_READ_S):
-            target = cell_admin.target(cell_admin.selected_record(row["payload"]))
+            record = cell_admin.selected_record(row["payload"])
+            if record["state"] == RETIRED:
+                continue
+            target = cell_admin.target(record)
             size += len(
                 json.dumps(target, ensure_ascii=True, separators=(",", ":")).encode()
             ) + bool(cells)
@@ -656,7 +660,7 @@ class Registration:
 
 _REGISTRATION_RESERVATIONS = """
 WITH candidates AS MATERIALIZED (
-    SELECT cell, current_fp, next_fp, keys_fp,
+    SELECT cell, state, current_fp, next_fp, keys_fp,
            coalesce(octet_length(current_fp::text), 0) AS current_bytes,
            coalesce(octet_length(next_fp::text), 0) AS next_bytes,
            octet_length(keys_fp) AS keys_bytes
@@ -670,7 +674,7 @@ WITH candidates AS MATERIALIZED (
 ), bounds AS (
     SELECT *, count_fits AND total_fits AND values_fit AS fits FROM checks
 )
-SELECT cell, CASE WHEN fits THEN current_fp END AS current_fp,
+SELECT cell, state, CASE WHEN fits THEN current_fp END AS current_fp,
        CASE WHEN fits THEN next_fp END AS next_fp,
        CASE WHEN fits THEN keys_fp END AS keys_fp,
        count_fits, total_fits, values_fit
@@ -776,9 +780,12 @@ async def register(reg: Registration) -> tuple[Cell, bool]:
 
 def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
     """Why a rerun of `reg` against its row (`_CELL_REGISTERED`) is refused, '' when it is
-    not. A rerun never moves an address: the row keeps what registration wrote, and a
-    router replica configured with others (a rollout not finished) is refused."""
+    not. A rerun never moves an address: the row keeps what registration wrote, and a router
+    replica configured with others (a rollout not finished) is refused, and so is a retired
+    cell's name, which never serves again."""
     cell = reg.cell
+    if held.get("state") == RETIRED:
+        return f"cell {cell!r} is retired: its name is not registered again"
     if bool(held["is_first"]) != reg.is_first:
         if reg.is_first:
             return f"the shared host names cell {cell!r} as the first, and the directory does not"
@@ -978,6 +985,8 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
                 raise OperatorRefused(
                     f"cell {other['cell']!r} records the same root-secret fingerprint (keys_fp)"
                 )
+            if other["state"] == RETIRED:
+                continue  # a retired cell serves no issuer or org: its values reserve nothing
             pair = [value for value in (other["current_fp"], other["next_fp"]) if value is not None]
             if reason := fingerprints.reservation_refusal(accepted, pair):
                 raise OperatorRefused(f"cell {other['cell']!r}: {reason}")
@@ -1737,7 +1746,7 @@ async def update_configuration(
         row = dict(raw)
         recorded_keys = row.pop("keys_fp")
         others = await conn.fetch(
-            "SELECT cell, host, current_fp, next_fp FROM loom_router.cells WHERE cell<>$1 "
+            "SELECT cell, host, state, current_fp, next_fp FROM loom_router.cells WHERE cell<>$1 "
             "ORDER BY cell",
             cell_name,
         )
@@ -1754,7 +1763,8 @@ async def update_configuration(
         )
         if reason := fingerprints.registration_pair_refusal(registered, current, pending):
             raise OperatorRefused(reason)
-        for other in others:
+        # A retired cell serves no issuer or org: its fingerprints reserve nothing.
+        for other in (o for o in others if o["state"] != RETIRED):
             reserved = [
                 other[name] for name in ("current_fp", "next_fp") if other[name] is not None
             ]

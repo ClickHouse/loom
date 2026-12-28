@@ -412,7 +412,6 @@ def test_the_entry_life_bound_is_the_longest_ttl_of_a_cache_in_server() -> None:
 UNTIMED_CACHES: dict[str, str] = {
     "auth.attempts_over": "none: a time per attempt kind and key digest",
     "auth.personal_namespace": "none: the (org, subject) pairs resolved",
-    "auth.tenancy_elsewhere": "none: the cell an org is placed in",
     "code.blame_wide_locks": "none: a lock per mirror and base",
     "code.commits_since": "none: a count between two commits",
     "code.covered": "none: whether a commit is an ancestor",

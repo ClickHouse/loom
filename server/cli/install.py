@@ -790,6 +790,13 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
     )
 
 
+def main(argv: list[str]) -> int:
+    """Install edits local client configuration, so no server parser or wiring is needed."""
+    parser = argparse.ArgumentParser(prog="loom install")
+    _add_install_flags(parser)
+    return _cmd_install(parser.parse_args(argv))
+
+
 def printed_server(
     server_url: str, home: Path | None = None, env: Mapping[str, str] | None = None
 ) -> list[str]:

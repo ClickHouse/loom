@@ -35,6 +35,7 @@ DIRECT = UUID(int=0)
 _NONCE_BYTES = 12
 _WRAP_LABEL = b"loom content shard: document key wrap"
 _SEALING_LABEL = b"loom content shard: original seal"
+_DIGEST_LABEL = b"loom content shard: vector input digest"
 # How `document_blobs.sha256` spells a digest.
 _HEX_DIGITS = "0123456789abcdef"
 
@@ -110,6 +111,17 @@ def unwrap(key: WrapKey, wrapped: bytes) -> DocumentKey:
         return DocumentKey(aes_key_unwrap(key.secret, wrapped))
     except (InvalidUnwrap, ValueError):
         raise SealBroken("a document key did not unwrap under its source key") from None
+
+
+def input_digest(document: DocumentKey, embed_input: str) -> bytes:
+    """`vectors.input_hmac` of a chunk embedded from `embed_input`: its HMAC-SHA-256 under a
+    subkey of the version's document key (HKDF-SHA-256, a label of its own, so the document
+    key's bytes serve one algorithm). Only the document's writer, which unwraps that key,
+    can match an input to a stored vector, and the same input under another version's key
+    gives another digest."""
+    _expect(document, DocumentKey)
+    key = _derive(document.secret, _DIGEST_LABEL)
+    return hmac.new(key, embed_input.encode(), hashlib.sha256).digest()
 
 
 def _fields(*values: int | str | bytes) -> bytes:

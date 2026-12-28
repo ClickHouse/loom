@@ -3241,6 +3241,17 @@
           "type": "integer",
           "description": "Clusters merged concurrently by memory.consolidate; 1 = sequential."
         },
+        "content_embedding_model": {
+          "default": "",
+          "type": "string",
+          "description": "Content namespaces' embedding model under the Postgres authority (docs/architecture/content-shards.md#vectors-of-record): \"\" is `prefix:1024:<served>`, the served embedder's vectors cut to 1,024 dims and renormalised, or its own width when narrower, where `<served>` is the label it stores vectors under (`embedding_model` for a provider's model); `prefix:<dims>:<served>` names another width, at most the model's. A change switches each content namespace to it from the next boot."
+        },
+        "content_model_switches": {
+          "default": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends."
+        },
         "context_offload_max_bytes": {
           "default": 8000000,
           "type": "integer",
@@ -7149,6 +7160,16 @@
           ],
           "type": "string",
           "description": "The observation date a write is anchored to when the caller sends none. \"request_time\" = today's UTC date, so valid_at is never NULL for a live agent; \"none\" = undated."
+        },
+        "memory_extract_profile": {
+          "default": "balanced",
+          "enum": [
+            "balanced",
+            "quality",
+            "compact"
+          ],
+          "type": "string",
+          "description": "Default write-time extraction density profile when a request omits `extract_profile`: \"balanced\" keeps current behavior, \"quality\" maximizes detail retention, and \"compact\" writes tighter statements scaled relative to input segment length."
         },
         "memory_extract_session_captures": {
           "default": true,

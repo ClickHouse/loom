@@ -530,9 +530,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         **_PER_ITEM_FIELDS,
         "entries[].valid_to": "valid_to_written",
     },
-    # A server a release behind lists every row the other filters keep, of every type, and
-    # names the decision filters in `ignored_args`.
-    "memory.list": _DECISION_FILTERS,
+    # A server a release behind lists every row the other filters keep, of every type and
+    # label, and names the decision filters and `kept_only` in `ignored_args`.
+    "memory.list": {**_DECISION_FILTERS, "kept_only": ""},
     # A server a release behind answers every hit, whatever its date or the types of its
     # entities, any one of `tags` enough and no tag left out, and names the date window,
     # the entity type and the tag fields in `ignored_args`.

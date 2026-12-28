@@ -104,3 +104,8 @@ def halves(statement: Statement) -> list[Statement]:
     """A statement that timed out, as two of half its entries each."""
     mid = len(statement.entries) // 2
     return [Statement(statement.entries[:mid]), Statement(statement.entries[mid:])]
+
+
+def by_namespace(statement: Statement) -> list[Statement]:
+    """A statement that timed out, as one of each of its entries' namespaces."""
+    return [Statement((e,)) for e in statement.entries]

@@ -1284,7 +1284,8 @@ async def test_a_live_run_whose_masking_cannot_be_read_serves_no_rows(
 # another plane that serves knowledge items: the analysis of the documents table and of
 # document sets, a file read's documents part, the titles of the documents the labelled
 # lists and a declassification's dry run name, the knowledge entries of a stack and of a
-# context pack's, and the passages of a run's reliance record.
+# context pack's, the passages of a run's reliance record, and the documents a decision's
+# answers name: those that rest on it and the one it was mined from.
 KNOWLEDGE_READS_ELSEWHERE = {
     "insights.query",
     "memory.for_file",
@@ -1293,6 +1294,14 @@ KNOWLEDGE_READS_ELSEWHERE = {
     "memory.stack",
     "context.pack",
     "run.reliance",
+    "decision.record",
+    "decision.outcome",
+    "memory.backlinks",
+    "decision.review_queue",
+    "search.query",
+    "memory.history",
+    "memory.get",
+    "memory.get_by_id",
 }
 MASKING_OPS = {
     "memory.for_file",
@@ -1301,6 +1310,14 @@ MASKING_OPS = {
     "memory.stack",
     "context.pack",
     "run.reliance",
+    "decision.record",
+    "decision.outcome",
+    "memory.backlinks",
+    "decision.review_queue",
+    "search.query",
+    "memory.history",
+    "memory.get",
+    "memory.get_by_id",
     "knowledge.search",
     "knowledge.get",
     "knowledge.list",

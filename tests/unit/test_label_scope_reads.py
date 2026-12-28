@@ -392,6 +392,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.search:_broad",
             "server.knowledge.app.search:_held",
             "server.knowledge.app.search:_nearest_in_copy",
+            "server.knowledge.app.search:_nearest_keys",
             "server.knowledge.app.vector_index_read:_hit_rows",
             "server.knowledge.app.vector_index_read:_kept_share",
             "server.knowledge.domain.live_chunks:has_live_chunks_sql",

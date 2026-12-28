@@ -550,24 +550,26 @@ as its first call's row does. Until a handler's check, or the check of the names
 stored result records, has placed it, the row of a call addressed by a row's id, or
 to an op that names a namespace the gate does not check, keeps of the call's arguments only
 its measurements, counts, flags and modes, and of its answer's identifier entries the same
-kinds of key: it holds no `memory_key`, no id, key, path, hash or version its answer states,
-and of the error of a call the gate admitted its code and class ([after the handler](../../architecture/system-overview.md#http)). An `org` or a `namespace` in the
-body of an op whose input has no such field names nothing on the row. A call that names no
-org and is refused before the gate is recorded under the token's org, or with no token under
-the install's own org on a single-user server, so `cost.summary`, the connected-agents view
-and `subject_last_seen` count it in that org too. A call that is still in no org (one by an
+kinds of key and no list under one: it holds no `memory_key`, no id, key, path, hash or
+version its answer states, none of the members a `code.repo_group.set` answer lists in
+`removed`, and of the error of a call the gate admitted its code and class ([after the
+handler](../../architecture/system-overview.md#http)). An `org` or a `namespace` in the body
+of an op whose input has no such field names nothing on the row. A call that names no org
+and is refused before the gate is recorded under the token's org, or with no token under the
+install's own org on a single-user server, so `cost.summary`, the connected-agents view and
+`subject_last_seen` count it in that org too. A call that is still in no org (one by an
 org-wide token that names none off an org host, or with no token on a server that is not a
 single-user one) is recorded under org `-`. No org's erasure of a user selects a row under
 org `-`, so that row shows the op, the outcome, the subject and the timing, and holds no
 `agent`, `user_id` or `session_id` the call sent, no `memory_key` and no argument of the
-call. A refused call in a deleting or deleted org names no org, so its deletion finds no
-row of it ([deleting an org](../../architecture/cells.md#deleting-an-org)). The row of a
-call that did not succeed takes an identity field or `memory_key` only as a string within
-the field's bound, and every row takes that way an `agent`, `user_id` or `session_id` the
-op's input has no field for. A served call's row keeps its `memory_key` and its arguments
-beside such a field it does not take. The row of a call that did not succeed, when it does
-not take an identity field the call sent, holds no `memory_key` and no argument of the call
-([after the handler](../../architecture/system-overview.md#http)).
+call. A refused call in a deleting or deleted org names no org, so its deletion finds no row
+of it ([deleting an org](../../architecture/cells.md#deleting-an-org)). The row of a call
+that did not succeed takes an identity field or `memory_key` only as a string within the
+field's bound, and every row takes that way an `agent`, `user_id` or `session_id` the op's
+input has no field for. A served call's row keeps its `memory_key` and its arguments beside
+such a field it does not take. The row of a call that did not succeed, when it does not take
+an identity field the call sent, holds no `memory_key` and no argument of the call ([after
+the handler](../../architecture/system-overview.md#http)).
 
 A caller-API route (`/v1/me/*`) files one row for a request it answers, named by the route:
 `operation` is `me.` and the route's path after `/v1/me/`

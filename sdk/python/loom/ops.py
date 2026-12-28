@@ -9613,6 +9613,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "owner": "",
         "since": "",
         "until": "",
+        "kept_only": "",
         "reply_offset": "",
         "audience": "audience",
     },
@@ -18542,6 +18543,7 @@ class KeptCount(TypedDict, total=False):
 
     count: NotRequired[int]
     capped: NotRequired[bool]
+    namespaces: NotRequired[int]
     link: NotRequired[str]
 
 
@@ -18766,6 +18768,7 @@ class ConversationGetInput(TypedDict, total=False):
     thread_id: NotRequired[Optional[str]]
     ref: NotRequired[Optional[str]]
     window: NotRequired[int]
+    mode: NotRequired[Literal["default", "sketch"]]
     max_chars: NotRequired[int]
     include_messages: NotRequired[bool]
     limit: NotRequired[int]
@@ -18788,6 +18791,7 @@ class ConversationGetBody(TypedDict, total=False):
     thread_id: NotRequired[Optional[str]]
     ref: NotRequired[Optional[str]]
     window: NotRequired[int]
+    mode: NotRequired[Literal["default", "sketch"]]
     max_chars: NotRequired[int]
     include_messages: NotRequired[bool]
     limit: NotRequired[int]
@@ -40078,6 +40082,7 @@ class MemoryListInput(TypedDict, total=False):
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
+    kept_only: NotRequired[bool]
     deleted_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
@@ -40132,6 +40137,7 @@ class MemoryListBody(TypedDict, total=False):
     pinned_only: NotRequired[bool]
     conflicted_only: NotRequired[bool]
     undecided_only: NotRequired[bool]
+    kept_only: NotRequired[bool]
     deleted_only: NotRequired[bool]
     fields: NotRequired[list[str]]
     known_version: NotRequired[Union[int, str, None]]
@@ -42319,6 +42325,7 @@ class MemorySetFromMessagesInput(TypedDict, total=False):
     count_user_corrections: NotRequired[bool]
     served_keys: NotRequired[list[str]]
     max_tokens: NotRequired[int]
+    extract_profile: NotRequired[Optional[Literal["balanced", "quality", "compact"]]]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
     memory_key: NotRequired[Optional[str]]
@@ -42370,6 +42377,7 @@ class MemorySetFromMessagesBody(TypedDict, total=False):
     count_user_corrections: NotRequired[bool]
     served_keys: NotRequired[list[str]]
     max_tokens: NotRequired[int]
+    extract_profile: NotRequired[Optional[Literal["balanced", "quality", "compact"]]]
     judge_extraction: NotRequired[bool]
     record_schema: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
     memory_key: NotRequired[Optional[str]]

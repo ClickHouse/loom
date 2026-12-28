@@ -20,7 +20,7 @@ const HOOK = fileURLToPath(new URL("../hooks/loom-session-start.mjs", import.met
 const PLUGIN = { CLAUDE_PLUGIN_ROOT: fileURLToPath(new URL("..", import.meta.url)) };
 const claims = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const TOKEN = `${claims({ alg: "none" })}.${claims({ org: "acme", namespaces: ["dev"], sub: "ana", jti: "t1" })}.sig`;
-const LINK = "https://loom.example.com/memories?namespace=dev";
+const LINK = "https://loom.example.com/memories?namespace=dev&status=kept";
 const SAID = "kept in your own scope because";
 
 test("one line for one row and for many, 10,000+ once the count stopped, none for none", () => {
@@ -46,6 +46,21 @@ test("one line for one row and for many, 10,000+ once the count stopped, none fo
   const scope = { org: "o", namespace: "n", agent: "a", project: "p" };
   assert.equal(startPackBody(scope, {}, { env: {} }).kept_count, true);
   assert.ok(!("kept_count" in startPackBody(scope, {}, { env: {}, keptCount: false })));
+});
+
+test("rows in several namespaces say how many, and the link is the one that holds the most", () => {
+  assert.equal(
+    keptLine({ count: 12, capped: false, namespaces: 3, link: LINK }),
+    `12 memories are kept in your own scope because they drew on items only some readers may open, in 3 namespaces; the one that holds the most: ${LINK}`,
+  );
+  // One namespace, or a server a release behind that sends no `namespaces`: no count of namespaces.
+  for (const namespaces of [1, undefined, "3"]) {
+    assert.equal(
+      keptLine({ count: 2, namespaces, link: LINK }),
+      `2 memories are kept in your own scope because they drew on items only some readers may open: ${LINK}`,
+    );
+  }
+  assert.match(keptLine({ count: 2, namespaces: 2, link: "javascript:alert(1)" }), /may open, in 2 namespaces$/);
 });
 
 test("the line follows the other notices, and the primer is the same with it or without", () => {

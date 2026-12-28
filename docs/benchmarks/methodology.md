@@ -273,8 +273,9 @@ move the label, and refuted ones are counted (`supporting_refuted`). An answer t
 declines to answer is `CORRECT` on an item whose gold has `no_answer` and `WRONG` on any
 other. Repeats combine by the [majority label](#repeats-and-the-majority-label), and the
 gate counts an `ERROR` answer as a broken run of its arm ([run health](#run-health)),
-never as wrong. Judging a read-surface run's answers, it counts a trial of that run that
-broke before an answer the same way.
+never as wrong. Given the read-surface run folder the answers came from
+(`gate --from-run`), the gate counts a trial of that run that broke before an answer the
+same way.
 
 The judge spec (`bench/fixtures/judge_trust/judge_spec.json` is the example) holds the
 models, the budgets, the tiers of the [cascade](#the-cascade) and the digest of the three
@@ -318,8 +319,8 @@ reason, the verifier's refusals and the cascade's coverage beside the verdict. N
 is scored.
 
 The gate clusters by item, so over fewer than 50 items its verdict reads the
-[few-cluster rule](#few-clusters). `gate --by cohort` also gates each cohort of the
-judgments, the measured-goal report's rule for its cohorts: a cohort of at least 30 items
+[few-cluster rule](#few-clusters). `gate --by cohort` also gates each cohort of the items
+it compares, the measured-goal report's rule for its cohorts: a cohort of at least 30 items
 (`min_units`) gets its own verdict, and a smaller one prints its intervals as reported,
 never a verdict, since an interval over so few items is too wide to decide on.
 The pooled comparison is the one the run was planned for, so its verdict alone sets the

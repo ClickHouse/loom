@@ -17,14 +17,14 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Set
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Set
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
 from types import FrameType
-from typing import Any, Final, cast
+from typing import Any, Final, Protocol, cast
 
 import clickhouse_connect
 from clickhouse_connect import common as driver_common
@@ -37,6 +37,7 @@ from server.core import (
     diagnostics,
     leg_work,
     remote_ch,
+    replicas,
     request_work,
     scan_slots,
     write_deadline,
@@ -50,6 +51,7 @@ from server.core.ch_errors import (
     UNFINISHED_CODE,
     UNKNOWN_DATABASE_CODE,
     UNKNOWN_TABLE_CODE,
+    VIOLATED_CONSTRAINT_CODE,
     WIDTH_MISMATCH_CODE,
     error_code,
     error_line,
@@ -67,7 +69,13 @@ from server.core.ch_statement_text import capture_statement, statement_digest, s
 from server.core.ch_target import ch_secure, connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.datetimes import as_utc_instant
-from server.core.errors import BackendUnavailableError, OverloadedError, ValidationError
+from server.core.errors import (
+    BackendTimeoutError,
+    BackendUnavailableError,
+    OrgMovingError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.slots import acquire_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
@@ -1991,8 +1999,6 @@ class CHClient:
                     if not cm.expired():
                         raise
                     _POOL_TIMEOUTS_TOTAL += 1
-                    from server.core.errors import BackendTimeoutError
-
                     log.warning(
                         "ch %s: %s statement ran past its %.0f s deadline; slot released, "
                         "not retried",
@@ -2527,20 +2533,56 @@ class CHClient:
         # Every row of a table under namespace retention leaves with its target's stamps.
         send_by = await retention_stamps.stamp_rows(self, table, rows)
         token = retention_stamps.send_by(send_by)
+        refused: dict[str, str] = {}
         try:
             if not rmt_carry.carries(table):
-                await self._insert_batch(table, rows, settings, required)
+                refused |= await self._insert_by_org(table, rows, settings, required)
             else:
                 async with rmt_carry.writing():
                     # A version row keeps the columns a newer build's migration added.
                     for batch in await rmt_carry.carry_unknown_columns(self, table, rows):
-                        await self._insert_batch(table, batch, settings, required)
+                        refused |= await self._insert_by_org(table, batch, settings, required)
         finally:
             retention_stamps.reset_send_by(token)
-        # Once per call, after the last batch; a marker that fails fails the write.
+        # Once per call, after the last batch, for the rows that landed; a marker that fails
+        # fails the write.
         from server.core import unconfirmed
 
-        await unconfirmed.mark_direct(table, rows)
+        landed = [r for r in rows if _row_org(r) not in refused] if refused else rows
+        await unconfirmed.mark_direct(table, landed)
+        if refused:
+            raise OrgRowsRefused(table, refused)
+
+    async def _insert_by_org(
+        self,
+        table: str,
+        rows: list[dict[str, Any]],
+        settings: dict[str, Any] | None,
+        required_columns: frozenset[str],
+    ) -> dict[str, str]:
+        """`_insert_batch`, returning the orgs whose rows a move's constraint refused, each
+        with the state it stands for (`_move_refusal`): once it refuses a batch holding rows
+        of more than one org, each org's rows are sent again apart, so the other orgs' rows
+        land."""
+        try:
+            await self._insert_batch(table, rows, settings, required_columns)
+            return {}
+        except Exception as e:
+            state = _move_refusal(e)
+            if not state:
+                raise
+        by_org = _rows_by_org(rows)
+        if len(by_org) == 1:
+            return dict.fromkeys(by_org, state)
+        refused = {}
+        for org, some in by_org.items():
+            try:
+                await self._insert_batch(table, some, _org_token(settings, org), required_columns)
+            except Exception as e:
+                if not (state := _move_refusal(e)):
+                    raise
+                refused[org] = state
+        return refused
 
     async def _insert_batch(
         self,
@@ -3156,6 +3198,240 @@ _ch = CHClient()
 
 def get_client() -> CHClient:
     return _ch
+
+
+class OrgRowsRefused(OrgMovingError):
+    """A move's constraint refused the rows of `orgs` in an insert into `table`; every other
+    org's rows landed, and were marked as a direct write's are. A caller that buffers rows
+    drops the named orgs' rows, never sends the insert again whole. The answer names the
+    first org and the state its refusal stands for (`_move_refusal`)."""
+
+    def __init__(self, table: str, refused: dict[str, str]) -> None:
+        orgs = sorted(refused)
+        super().__init__(orgs[0], refused[orgs[0]])
+        self.table, self.orgs = table, orgs
+
+
+def _move_refusal(e: BaseException) -> str:
+    """The state a move's constraint that refused an insert stands for, '' for any other
+    error: `incoming` for the target's `loom_in_*`, `moving` for the source's `loom_out_*`,
+    which holds from `moving` until removal."""
+    if error_code(e) != VIOLATED_CONSTRAINT_CODE:
+        return ""
+    text = str(e)
+    if "loom_in_" in text:
+        return "incoming"
+    return "moving" if "loom_out_" in text else ""
+
+
+def _row_org(row: dict[str, Any]) -> str:
+    return str(row.get("org", ""))
+
+
+def _rows_by_org(rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        out.setdefault(_row_org(row), []).append(row)
+    return out
+
+
+def _org_token(settings: dict[str, Any] | None, org: str) -> dict[str, Any] | None:
+    """`settings` for one org's part of a refused batch: a caller's deduplication token
+    names that part, so the parts do not drop each other."""
+    token = (settings or {}).get("insert_deduplication_token")
+    if not token:
+        return settings
+    return {**(settings or {}), "insert_deduplication_token": f"{token}:{org}"}
+
+
+class _Executes(Protocol):
+    """What `mutate_org` sends a mutation through: a client's `execute`, and `query_one` and
+    `query_all` for the wait of a mutation that asks to be waited for."""
+
+    async def execute(
+        self,
+        sql: str,
+        params: dict[str, Any] | None = ...,
+        *,
+        settings: dict[str, Any] | None = ...,
+        form_params: bool = ...,
+    ) -> int: ...
+
+    async def query_one(
+        self, sql: str, params: dict[str, Any] | None = ...
+    ) -> dict[str, Any] | None: ...
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = ...
+    ) -> list[dict[str, Any]]: ...
+
+
+def mutations_bounded() -> bool:
+    """Whether `mutate_org` checks this process's mutations and bounds each attempt by
+    `write_limit_s()`: on a cell (LOOM_CELL set, under the Postgres authority)."""
+    from server.core import pg
+
+    return bool(settings.cell) and pg.enabled()
+
+
+async def mutate_org(
+    orgs: Collection[str] | None,
+    sql: str,
+    params: dict[str, Any] | None = None,
+    *,
+    settings: dict[str, Any] | None = None,
+    form_params: bool = False,
+    client: _Executes | None = None,
+) -> int:
+    """Send a mutation (`ALTER TABLE ... UPDATE|DELETE`, `DELETE FROM`, `UPDATE ... SET`) of
+    the rows of `orgs` (None: any org) through `client` (else the serving client), as
+    `execute`. Off a cell it is exactly `execute`. On a cell each attempt is checked against
+    the move listing (`org_registry.check_mutation`), counted in flight (`org_move.counted`)
+    and sent under `write_limit_s()` with no wait; a mutation that asked to be waited for
+    is waited for after the count (`_wait_until_done`). Why each step: cells.md, "Moving an
+    org"."""
+    from server.core import org_move, org_registry
+
+    ch: _Executes = client or get_client()
+    # Only the arguments the caller gave: off a cell the call is exactly its `execute`.
+    options: dict[str, Any] = {"form_params": True} if form_params else {}
+    given: dict[str, Any] = {
+        k: v for k, v in (("params", params), ("settings", settings)) if v is not None
+    }
+    if not mutations_bounded():
+        return await ch.execute(sql, **given, **options)
+    named = frozenset(orgs) if orgs is not None else frozenset({org_move.ANY_ORG})
+    holds_map = org_registry.holds()
+    if not holds_map:
+        await org_registry.check_mutation_read(named)
+    waited = _waited_table(sql, settings)
+    wait_s = class_timeout_s(statement_class(sql))  # the caller's bound, read before the scope
+    limit = write_limit_s()
+    sent = {
+        **(settings or {}),
+        "mutations_sync": 0,
+        "lightweight_deletes_sync": 0,
+        "max_execution_time": limit,
+        "lock_acquire_timeout": limit,
+    }
+    tag = f"loom-mutation:{uuid.uuid4().hex}" if waited else ""
+    statement = _SYNC_SETTING.sub(r"\1 = 0", sql)
+    if tag:
+        statement = _tagged(statement)
+        params = {**(params or {}), _TAG_PARAM: tag}
+    with org_move.counted(named, limit) as count:
+
+        def check() -> None:
+            if holds_map:
+                org_registry.check_mutation(named)
+            count()
+
+        with statement_timeout(limit), checked_attempts(check):
+            written = await ch.execute(statement, params=params, settings=sent, **options)
+    if tag:
+        await _wait_until_done(ch, waited, tag, wait_s)
+    return written
+
+
+# A sync setting in a mutation's own SETTINGS clause, which wins over a sent one.
+_SYNC_SETTING = re.compile(r"\b(mutations_sync|lightweight_deletes_sync)(\s*=\s*)(\d+)")
+# The statement leads that register a mutation ClickHouse can be asked to wait for: a
+# lightweight `UPDATE ... SET` writes its patch parts within the statement.
+_MUTATION_LEAD = re.compile(
+    LEADING_COMMENTS + r"(?:ALTER\s+TABLE|(?P<lightweight>DELETE)\s+FROM)\s+(?P<table>[^\s(]+)",
+    re.IGNORECASE,
+)
+# The parameter naming a waited mutation in its WHERE, so system.mutations shows which
+# entries are its own: `({p} = {p})` holds for every row and reaches `command` as a literal.
+_TAG_PARAM = "loom_mutation_tag"
+# The statement's own SETTINGS clause: the last, with no parenthesis after it.
+_OWN_SETTINGS = re.compile(r"\bSETTINGS\b(?=[^()]*$)", re.IGNORECASE)
+_MUTATION_POLL_S = 0.5  # not a setting: how often a waited mutation's entries are read
+# The rest of both reads below: the failure a replica reports, one row per mutation the
+# tag names (a resent attempt registers a second).
+_MUTATION_ENTRIES = """
+       anyIf(latest_fail_reason, latest_fail_reason != '') AS failure
+FROM {mutations}
+WHERE database = {{db:String}} AND table = {{t:String}} AND position(command, {{tag:String}}) > 0
+GROUP BY mutation_id
+"""
+# `done` once every server lists it done.
+_MUTATION_DONE = "SELECT count() = {servers} AND min(is_done) = 1 AS done," + _MUTATION_ENTRIES
+# `done` once as many list it done as the table has active replicas (every server for a
+# table that is not replicated), as a removal waits inside `quorum_writes()`. Only this
+# read asks for the active replicas, which a replicated table's row reads from Keeper.
+_MUTATION_DONE_WHERE_ACTIVE = (
+    """
+WITH (SELECT max(active_replicas) FROM system.replicas
+      WHERE database = {{db:String}} AND table = {{t:String}}) AS active
+SELECT countIf(is_done = 1) >= if(active > 0, active, {servers}) AS done,"""
+    + _MUTATION_ENTRIES
+)
+
+
+def _waited_table(sql: str, settings: dict[str, Any] | None) -> str:
+    """The table of a mutation that asks to be waited for until it has run, '' for none:
+    an `ALTER TABLE` with `mutations_sync` above 0, or a `DELETE FROM` with
+    `lightweight_deletes_sync` above 0 or unset (ClickHouse's default is 2), in `settings`
+    or in its own `SETTINGS`, which wins."""
+    m = _MUTATION_LEAD.match(sql)
+    if m is None:
+        return ""
+    lightweight = m.group("lightweight") is not None
+    name = "lightweight_deletes_sync" if lightweight else "mutations_sync"
+    own = [int(s.group(3)) for s in _SYNC_SETTING.finditer(sql) if s.group(1) == name]
+    asked = own[-1] if own else int((settings or {}).get(name, 2 if lightweight else 0) or 0)
+    return m.group("table") if asked else ""
+
+
+def _tagged(sql: str) -> str:
+    """`sql` with its tag's tautology ANDed to its WHERE, the last clause before any
+    SETTINGS."""
+    tautology = f"\nAND ({{{_TAG_PARAM}:String}} = {{{_TAG_PARAM}:String}})\n"
+    if m := _OWN_SETTINGS.search(sql):
+        return sql[: m.start()] + tautology + sql[m.start() :]
+    return sql + tautology
+
+
+async def _wait_until_done(ch: _Executes, table: str, tag: str, bound_s: float) -> None:
+    """Wait until every replica lists each mutation of `table` registered under `tag` done,
+    for `bound_s` (0: no bound), as ClickHouse waits for one sent with `mutations_sync = 2`:
+    504 past the bound, and 503 once a replica reports one failing, or once none is listed
+    `replicas.FIRST_SEEN_S` after the wait began (killed). Inside `quorum_writes()` a
+    replica that does not answer is left out and every active replica is enough, as a
+    removal's UNFINISHED from an inactive replica answers as done
+    (`_applied_by_active_replicas`)."""
+    quorum = quorum_writes_var.get()
+    db, name = split_table(table)
+    query, params = replicas.read(
+        await replicas.cluster(ch),
+        _MUTATION_DONE_WHERE_ACTIVE if quorum else _MUTATION_DONE,
+        {"db": db, "t": name, "tag": tag},
+        skip_unavailable=quorum,
+    )
+    began = time.monotonic()
+    deadline = began + bound_s if bound_s > 0 else math.inf
+    while True:
+        rows = await ch.query_all(query, params)
+        if rows and all(r["done"] for r in rows):
+            return
+        if failure := next((r["failure"] for r in rows if r.get("failure")), ""):
+            raise BackendUnavailableError(
+                f"a mutation of {table} failed on a replica: {failure}", operation="mutate_org"
+            )
+        now = time.monotonic()
+        if not rows and now - began >= replicas.FIRST_SEEN_S:
+            raise BackendUnavailableError(
+                f"a mutation of {table} is no longer listed: it was killed",
+                operation="mutate_org",
+            )
+        if now >= deadline:
+            raise BackendTimeoutError(
+                f"a mutation of {table} was not done on every replica within {bound_s:g} s",
+                statement_class="ddl",
+                timeout_s=bound_s,
+            )
+        await asyncio.sleep(_MUTATION_POLL_S)
 
 
 _analyst: AnalystCHClient | None = None

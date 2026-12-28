@@ -401,9 +401,10 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
 ) -> None:
     """Fails when the map of the row, its digest included, changes with the value or the
     presence of a `LEDGER_HIDDEN` field, when a value of it is the digest an outsider
-    computes of the call, when an entry says something of the field, when the digest stays
-    the same though another argument of the call changed, or when a call with no other
-    argument keeps a digest."""
+    computes of the call, or when an entry says something of the field. A call whose
+    `rest` ends in an argument the digest covers fails when its row holds no digest or
+    keeps the same one though that argument changed; a call whose `rest` is its identity
+    and other hidden fields alone fails when its row holds a digest."""
     first, second, none = (
         stored(op_name, {**rest, **sent}) for sent in ({field: values[0]}, {field: values[1]}, {})
     )
@@ -413,7 +414,8 @@ def test_the_row_of_a_call_is_the_same_whatever_its_hidden_field_holds(
     assert _says_of(first, field, values[0]) == []
     last = next(reversed(rest))
     if last in IDENTITY_KEYS:
-        # Nothing of the call is left to digest beside its identity.
+        # The rest ends in an identity key, so it holds no argument a digest covers: the
+        # call's identity, and for an alias call the other hidden field.
         assert "_sha256" not in first
         return
     other = stored(op_name, {**rest, last: f"{rest[last]}-2", field: values[0]})

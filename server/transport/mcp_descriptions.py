@@ -1844,7 +1844,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "conversation.get": (
         "Fetch a past conversation by thread_id, or the turns around a search hit's "
-        "`ref` (`window` turns each side)."
+        "`ref` (`window` turns each side). Use mode='sketch' for a sample with refs "
+        "within one text budget (`max_chars`)."
     ),
     "conversation.import": (
         "Import one historical chat turn with its original timestamp and `imported` provenance."
