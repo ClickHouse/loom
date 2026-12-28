@@ -699,10 +699,10 @@ transcriber:
 # The regional content embedder (docs/operations/kubernetes.md#content-embedder): an
 # open-source inference server on a GPU, serving one open-weights embedding model over the
 # OpenAI-compatible embeddings wire format, which content namespaces embed with under the
-# Postgres authority (postgres.host; ClickHouse-only reads none of it). It batches the calls
-# of every Loom pod and org at once and keeps no state; the chart sets its log level below
-# its line a request and turns its spans off, so it logs no request. Only the release's web
-# and workers pods reach it, with secrets.contentEmbedderKey, and they get
+# Postgres authority: it needs postgres.host. It batches the calls of every Loom pod and org
+# at once and keeps no state; the chart sets LOG_LEVEL=warn, which drops the server's
+# per-request info log line, and turns its spans off, so it logs no request. Only the
+# release's web and workers pods reach it, with secrets.contentEmbedderKey, and they get
 # LOOM_CONTENT_EMBEDDING_PROVIDER, _BASE_URL and _MODEL. Its Service is plain HTTP: content
 # of a restricted namespace reaches it only once model_endpoint_insecure_allowed lists its
 # host, <release>-content-embedder, with a reason. Off by default, so content embeds with
@@ -717,10 +717,13 @@ contentEmbedder:
     pullPolicy: IfNotPresent
   # The model, required: its id on the model hub, read at start into the pod's cache, or a
   # directory under /models (models.volume) holding its files, answering at 1,024 dims. The
-  # content model's name is <model>@<revision>, or the directory.
+  # content model's name is <model>@<revision>, or the directory, so give new files a new
+  # directory (e.g. /models/<model>-<commit>): the same path would serve other weights under
+  # the same name.
   model: ""
-  # The hub commit its weights are read at, required with a hub id: a new revision is a new
-  # embedding space, which content namespaces switch to one at a time.
+  # The hub commit id its weights are read at, 40 hex characters, required with a hub id; a
+  # branch or tag is refused, since it can move. A new revision is a new embedding space,
+  # which content namespaces switch to one at a time.
   revision: ""
   replicaCount: 1
   # Tokens one batch holds across calls (the server's --max-batch-tokens).
@@ -740,8 +743,9 @@ contentEmbedder:
     port: 443
     # DNS for the hub's name, with peers set.
     allowDns: true
-  # More of the server's environment, values as strings, e.g. HTTPS_PROXY or HF_TOKEN for a
-  # gated model. LOG_LEVEL, API_KEY and OTLP_ENDPOINT are the chart's.
+  # More of the server's environment, values as strings, e.g. HTTPS_PROXY. A value here is
+  # plain text in the Deployment, so no token: a gated model's files go in models.volume.
+  # LOG_LEVEL, API_KEY and OTLP_ENDPOINT are the chart's.
   env: {}
   resources:
     requests: { cpu: "2", memory: 8Gi }

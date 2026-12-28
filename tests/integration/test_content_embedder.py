@@ -1,6 +1,7 @@
-"""The content embedder under the Postgres authority against an OpenAI-compatible endpoint of
-the test's own that batches its callers (tests/integration/_batching_embedder.py; design
-§5.4, §8.2). With the endpoint answering 503, a query embed and a batch embed answer
+"""The content embedder under the Postgres authority
+(docs/architecture/content-shards.md#the-content-embedder) against an OpenAI-compatible
+endpoint of the test's own that batches its callers (tests/integration/_batching_embedder.py).
+With the endpoint answering 503, a query embed and a batch embed answer
 PROVIDER_UNAVAILABLE and nothing is cached: once it is back, the same text reaches it. How
 a content search and the writer behave during such an outage is the content pipeline's to
 test. Content namespaces embed under the Postgres authority only, so a ClickHouse-only run

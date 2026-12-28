@@ -991,13 +991,14 @@ server on a GPU, serving one open-weights embedding model over the OpenAI-compat
 embeddings wire format, as a Deployment, a Service and a NetworkPolicy named
 `<release>-content-embedder`. It is off by default, and content then embeds with the
 embedding provider's 1,024-dimension prefix; it becomes the default at scale only once the
-answer-quality gate and the cost gate pass. A ClickHouse-only deployment reads none of it.
+answer-quality gate and the cost gate pass. It needs `postgres.host`: content embeds only
+under the Postgres authority, so the render refuses the embedder without it.
 
 ```yaml
 contentEmbedder:
   enabled: true
   model: <hub id of the model>
-  revision: <the hub commit to read it at>
+  revision: <the 40-character hub commit id to read it at>
   download:
     to:
       - podSelector: { matchLabels: { app: egress-proxy } }
@@ -1010,11 +1011,17 @@ secrets:
 ```
 
 - The model answers at 1,024 dimensions. A hub id is read at start into the pod's cache (an
-  emptyDir of `cache.sizeLimit`, 8 GiB) at `revision`, a commit, which is required, through
-  `download.to`, the hub's or a proxy's NetworkPolicy peers on `download.port` (443), plus
-  DNS unless `download.allowDns` is false. A model named `/models/<dir>` is read from
-  `models.volume`, a volume of your own mounted read-only at `/models`, and the pods reach
-  nothing. A `/0`, an empty selector and a hub id without peers fail the render.
+  emptyDir of `cache.sizeLimit`, 8 GiB) at `revision`, a 40-character commit id, which is
+  required, through `download.to`, the hub's or a proxy's NetworkPolicy peers on
+  `download.port` (443), plus DNS unless `download.allowDns` is false. A branch or tag fails
+  the render: it can move, and a pod started later would serve other weights under the same
+  name. A model named `/models/<dir>` is read from `models.volume`, a volume of your own
+  mounted read-only at `/models`, and the pods reach nothing. The directory is the model's
+  name, so new files go in a new directory, such as `/models/<model>-<commit>`. A `/0`, an
+  empty selector and a hub id without peers fail the render.
+- The server cuts an input longer than the model's context to its head. Set
+  `env.LOOM_CONTENT_EMBEDDING_MAX_INPUT_TOKENS` to the model's context, so Loom cuts each
+  query and bounds each window within it, and refuses a longer chunk before sending it.
 - The Loom web and workers pods get `LOOM_CONTENT_EMBEDDING_PROVIDER=compatible`,
   `LOOM_CONTENT_EMBEDDING_BASE_URL` at the Service on 8080 and
   `LOOM_CONTENT_EMBEDDING_MODEL`, `<model>@<revision>` or the directory, which the server
@@ -1031,9 +1038,9 @@ secrets:
   web and workers pods on 8080, and either form of the Loom pods' policy allows egress to
   them.
 - The server batches the inputs of every Loom pod's calls, whatever their org, and keeps no
-  state. Its log level is `warn`, below its line a request, and its spans are off, so its
-  log holds no input; it exports no trace, and `contentEmbedder.env` refuses `LOG_LEVEL`,
-  `API_KEY` and `OTLP_ENDPOINT`. Loom's own query cache is keyed by org.
+  state. Its log level is `warn`, which drops its per-request info line, and its spans are
+  off, so its log holds no input; it exports no trace, and `contentEmbedder.env` refuses
+  `LOG_LEVEL`, `API_KEY` and `OTLP_ENDPOINT`. Loom's own query cache is keyed by org.
 - The Service is plain HTTP inside the cluster. A call carrying a restricted namespace's
   content goes to it only once `model_endpoint_insecure_allowed` lists its host,
   `<release>-content-embedder`, with a reason ([model endpoint

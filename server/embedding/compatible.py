@@ -6,9 +6,9 @@ usage block, when it carries one, is reported (`report_embed`); the operator's m
 is usually unpriced, so its tokens are reported at a cost of 0.
 
 The endpoint states no tokenizer: its input limit is the deployment's
-`embedding_max_input_tokens`, of which Loom keeps `COUNT_SHARE`, since it counts with
-cl100k. With none stated no input is checked or cut, and the endpoint's own answer is
-the limit.
+`embedding_max_input_tokens`, or `content_embedding_max_input_tokens` for the content
+endpoint, of which Loom keeps `COUNT_SHARE`, since it counts with cl100k. With none stated
+no input is checked or cut, and the endpoint's own answer is the limit.
 """
 
 import hashlib
@@ -155,8 +155,8 @@ class CompatibleEmbedder:
         return result
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
-        # The endpoint states no tokenizer; its limit is the deployment's
-        # `embedding_max_input_tokens`, checked only when set.
+        # The endpoint states no tokenizer; its limit is the one the deployment states,
+        # checked only when set.
         if self.max_input_tokens is not None:
             for text in texts:
                 check_size(text, self.max_input_tokens, self.model_name, count=self.count_tokens)

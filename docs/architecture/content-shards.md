@@ -623,9 +623,13 @@ through the client of any compatible endpoint (`server/embedding/compatible.py`)
 `content_embedding_model` then names the endpoint's model, which answers at its native 1,024
 dimensions. Content embedding reads both only under the Postgres authority, with the content
 model: a placement, and a boot whose cell has content namespaces, refuse an empty model, a
-prefix label, a missing URL, and a URL set while the provider is empty. The URL is checked
-as `embedding_base_url` is, by the gateway and outbound host checks and when the embedder is
-built. Empty, content embeds with the embedding provider's prefix, the default until the
+prefix label, a missing URL, and a URL set while the provider is empty. The outbound host
+check reads the URL whenever it is set; the gateway check, the model endpoint posture and
+the residency places count it as a model endpoint only with the provider `compatible` under
+the Postgres authority, where content embeds there. `content_embedding_max_input_tokens`
+states the model's context, as `embedding_max_input_tokens` does for the embedding
+endpoint: a query is cut to it, windows are bounded by it and a longer chunk is refused.
+Empty, content embeds with the embedding provider's prefix, the default until the
 answer-quality and cost gates pass. The chart's regional embedder serves such a model
 ([content embedder](../operations/kubernetes.md#content-embedder)).
 
@@ -634,7 +638,10 @@ answer-quality and cost gates pass. The chart's regional embedder serves such a 
   served a vector another org's call cached, or learns that another embedded the same text.
 - A search over memories and documents sends its two embeds at once: the embedding
   provider's for memories and the endpoint's for documents. Each client counts its wait as
-  provider time, and overlapping waits count once, apart from Loom's own time.
+  provider time, and overlapping waits count once, apart from Loom's own time. With the
+  endpoint unavailable the search keeps its memories vector and has no documents vector, so
+  only the documents' vector leg is lost; a failed memories embed fails the query and
+  cancels the endpoint's call.
 - The endpoint down answers `PROVIDER_UNAVAILABLE` after the retries of
   `embedding_retry_total_s`, or `RETRY_BUDGET_EXHAUSTED`, its kind, once the process's
   retries pass their share (`upstream_retry_budget_ratio`); nothing is cached.

@@ -105,7 +105,9 @@ without the block has none. */}}
 {{- end }}
 
 {{/* The content model's name, which the server answers to and the Loom pods embed with:
-<model>@<revision> for a hub id, so a new revision is a new name, or the directory. */}}
+<model>@<revision> for a hub id, where the revision is a commit id, so the name pins the
+weights and a new revision is a new name; or the directory, whose path changes with its
+files. */}}
 {{- define "loom.contentEmbedderModel" -}}
 {{- $e := .Values.contentEmbedder -}}
 {{- $model := required "contentEmbedder.model is required: the embedding model's hub id, or a directory under /models" $e.model | toString -}}
@@ -115,6 +117,7 @@ without the block has none. */}}
 {{- $model -}}
 {{- else -}}
 {{- $revision := required "contentEmbedder.revision is required with a hub id: the commit its weights are read at" $e.revision | toString -}}
+{{- if not (regexMatch "^[0-9a-f]{40}$" $revision) }}{{ fail "contentEmbedder.revision must be a 40-character commit id: a branch or tag can move, and serve other weights under the same name" }}{{ end -}}
 {{- printf "%s@%s" $model $revision -}}
 {{- end -}}
 {{- end }}

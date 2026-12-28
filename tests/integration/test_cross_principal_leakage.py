@@ -28710,8 +28710,8 @@ async def test_the_shared_content_embedder_serves_each_org_its_own_vectors_and_n
 ) -> None:
     """Two orgs' calls sent at once reach the endpoint in one pass, the same text from each
     included, and each org gets its own text's vector from the endpoint, never from the
-    other's call or cache. A third org, once the shared tier holds the first two orgs' rows
-    and the process tier is empty, still reaches the endpoint."""
+    other's call or cache. A third org, once the shared tier holds the first two orgs' rows,
+    serves the first org's repeat and the process tier is empty, still reaches the endpoint."""
     from server.core import pg
     from server.embedding import _cache
     from server.settings import settings
@@ -28738,6 +28738,12 @@ async def test_the_shared_content_embedder_serves_each_org_its_own_vectors_and_n
         assert (await _content_query_embed(a, same))[1] == "process"
         assert len(stub.passes) == 2
         await eventually(lambda: _shared_cache_holds(a, b), description="shared rows of A and B")
+        # The shared tier is read: with the process tier empty, A's repeat is served from it,
+        # at the tier's float32 precision.
+        _cache._cache.clear()
+        shared, tier = await _content_query_embed(a, same)
+        assert tier == "shared" and len(stub.passes) == 2
+        assert shared == pytest.approx(_batching_embedder.vector(same), rel=1e-5)
         _cache._cache.clear()
         assert await _content_query_embed(c, same) == (_batching_embedder.vector(same), "miss")
         assert stub.passes[-1] == [same]

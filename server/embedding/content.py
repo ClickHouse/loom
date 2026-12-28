@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 
+from server.core.errors import ProviderUnavailableError
 from server.core.provider_keys import content_embedding_key
 from server.core.vectors.prefix import CONTENT_DIMS
 from server.embedding.compatible import CompatibleEmbedder
@@ -39,19 +40,37 @@ def content_embedder(model: str) -> PrefixEmbedder | CompatibleEmbedder:
             dim=CONTENT_DIMS,
             base_url=settings.content_embedding_base_url,
             api_key=content_embedding_key(),
+            max_input_tokens=settings.content_embedding_max_input_tokens or None,
         )
     return PrefixEmbedder(base=get_embedder(), spec=model)
 
 
-async def query_vectors(text: str, model: str) -> tuple[list[float], list[float]]:
+async def _documents_vector(embedder: CompatibleEmbedder, text: str) -> list[float] | None:
+    """The endpoint's vector of `text`, or None while the endpoint is unavailable."""
+    try:
+        return await embedder.embed(text)
+    except ProviderUnavailableError:
+        return None
+
+
+async def query_vectors(text: str, model: str) -> tuple[list[float], list[float] | None]:
     """A query's vector for memories and its vector for documents whose namespace serves
     `model`. With a prefix, one embed by the served embedder and its prefix at `model`'s
     width, renormalised. With the endpoint, the served embedder's and the endpoint's embeds
     at once: each provider client counts its wait as provider time
-    (`request_work.provider_wait`), overlapping waits once."""
+    (`request_work.provider_wait`), overlapping waits once. The documents vector is None
+    while the endpoint is unavailable, so only the documents' vector leg is lost; a failed
+    memories embed raises and stops the endpoint's call."""
     embedder = content_embedder(model)
     if isinstance(embedder, PrefixEmbedder):
         full = await embedder.base.embed(text)
         return full, embedder.project(full)
-    memories, documents = await asyncio.gather(get_embedder().embed(text), embedder.embed(text))
-    return memories, documents
+    documents = asyncio.create_task(_documents_vector(embedder, text))
+    try:
+        memories = await get_embedder().embed(text)
+    except BaseException:
+        documents.cancel()
+        # Wait for it to stop, so it sends no retry after this call has failed.
+        await asyncio.gather(documents, return_exceptions=True)
+        raise
+    return memories, await documents

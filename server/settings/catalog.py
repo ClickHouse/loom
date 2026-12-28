@@ -6795,11 +6795,12 @@ class ModelSettings(BaseModel):
     # embedding space needs a full re-embed.
     embedding_model: str = "fake-ngram-3072"
     # Content namespaces' embedding model under the Postgres authority
-    # (docs/architecture/content-shards.md#vectors-of-record): "" is `prefix:1024:<served>`,
-    # the served embedder's vectors cut to 1,024 dims and renormalised, or its own width
-    # when narrower, where `<served>` is the label it stores vectors under
-    # (`embedding_model` for a provider's model); `prefix:<dims>:<served>` names another
-    # width, at most the model's. A change switches each content namespace to it from the
+    # (docs/architecture/content-shards.md#vectors-of-record). With content_embedding_provider
+    # "": "" is `prefix:1024:<served>`, the served embedder's vectors cut to 1,024 dims and
+    # renormalised, or its own width when narrower, where `<served>` is the label it stores
+    # vectors under (`embedding_model` for a provider's model); `prefix:<dims>:<served>` names
+    # another width, at most the model's. With it "compatible": the model the endpoint
+    # serves, never a prefix label. A change switches each content namespace to it from the
     # next boot.
     content_embedding_model: str = ""
     # Where `local` embedding models and `builtin:local` rerankers (under `rerank/`) live
@@ -7559,6 +7560,8 @@ _GATEWAY_CHECKED = (
     "local_llm_base_url",
     "embedding_base_url",
     "content_embedding_base_url",
+    "content_embedding_provider",
+    "storage_authority",
     "inference_token_url",
     "embedding_provider",
     "embedding_model",
@@ -7569,13 +7572,11 @@ def _model_roots(v: Mapping[str, Any], *, local: bool) -> list[tuple[str, str]]:
     """(setting, URL) of each model API root `v` sets. Both hosted roots count, a provider
     unused included: a model named per request may be either provider's. The local root
     counts only with `local`, where a provider sends to it, since no model name reaches it
-    otherwise."""
-    fields = [
-        "openai_base_url",
-        "anthropic_base_url",
-        "embedding_base_url",
-        "content_embedding_base_url",
-    ]
+    otherwise. The content root counts only where content embeds there: with
+    `content_embedding_provider` compatible, under the Postgres authority."""
+    fields = ["openai_base_url", "anthropic_base_url", "embedding_base_url"]
+    if v["content_embedding_provider"] == "compatible" and v["storage_authority"] == "postgres":
+        fields.append("content_embedding_base_url")
     if local:
         fields.append("local_llm_base_url")
     return [(f, v[f]) for f in fields if v[f]]
@@ -7949,8 +7950,8 @@ _EMBEDDING_INPUT_LIMIT_MIN = 64  # not a setting: below it a query's head would 
 def _embedding_input_limit(tokens: int) -> int:
     if 0 < tokens < _EMBEDDING_INPUT_LIMIT_MIN:
         raise ValueError(
-            f"embedding_max_input_tokens must be 0 (unknown) or at least "
-            f"{_EMBEDDING_INPUT_LIMIT_MIN}"
+            f"an embedding input limit must be 0 (unknown) or at least "
+            f"{_EMBEDDING_INPUT_LIMIT_MIN} tokens"
         )
     return tokens
 
@@ -7987,13 +7988,20 @@ class ProviderSettings(ModelSettings):
     embedding_max_input_tokens: Annotated[int, AfterValidator(_embedding_input_limit)] = Field(
         default=0, ge=0
     )
-    # Content namespaces' embedding provider under the Postgres authority (design §2.3, §5.4):
-    # "" is the embedding provider, cut to content_embedding_model's prefix; "compatible" is
-    # the OpenAI-compatible endpoint at content_embedding_base_url serving that model.
+    # Content namespaces' embedding provider under the Postgres authority
+    # (docs/architecture/content-shards.md#the-content-embedder): "" is the embedding
+    # provider, cut to content_embedding_model's prefix; "compatible" is the
+    # OpenAI-compatible endpoint at content_embedding_base_url serving that model.
     content_embedding_provider: Annotated[Literal["", "compatible"], CaseFolded] = ""
     # API root of the content embedding endpoint, e.g. http://loom-content-embedder:8080/v1,
     # with the key LOOM_CONTENT_EMBEDDING_API_KEY: needed by provider compatible, refused by "".
     content_embedding_base_url: str = ""
+    # Tokens one input to the content embedding endpoint may hold, as its model states its
+    # context; content windows and queries are fitted within it. 0 = unknown, and no input
+    # is checked or cut; otherwise at least 64.
+    content_embedding_max_input_tokens: Annotated[int, AfterValidator(_embedding_input_limit)] = (
+        Field(default=0, ge=0)
+    )
     # Seconds an embedding call and its retries may take before it fails
     # PROVIDER_UNAVAILABLE; an attempt in flight keeps the embedder's own request timeout
     # (http_client_timeout_s, or llm_request_timeout_s on Bedrock).

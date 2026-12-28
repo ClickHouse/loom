@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Render the chart with the content embedder on and check: its image is pinned by digest;
-the server logs no request (its log level below its line a request, spans off, no trace
-export); nothing that selects Loom's pods selects its pods; its policy admits the release's
-web and workers pods alone and allows no egress, or only the download peers on their port
-and DNS; its pods hold the release Secret's key alone and run locked down; the web and
-workers pods get the content endpoint's settings and reach it through Loom's policy; off,
-nothing of it renders; and each value the chart refuses is refused with its message.
+the server logs no request (LOG_LEVEL=warn drops its per-request info line, spans off, no
+trace export); nothing that selects Loom's pods selects its pods; its policy admits the
+release's web and workers pods and no other pod of the release, and allows no egress, or
+only the download peers on their port and DNS; its pods hold the release Secret's key alone
+and run locked down; the web and workers pods get the content endpoint's settings and reach
+it through Loom's policy; off, nothing of it renders; and each value the chart refuses is
+refused with its message, a release without postgres.host and a revision that is not a
+commit id among them.
 
     python -m scripts.gates.helm_content_embedder
 
@@ -25,15 +27,23 @@ import yaml
 CHART = Path(__file__).resolve().parents[2] / "deploy" / "helm" / "loom"
 NAME = "loom-content-embedder"
 KEY = "LOOM_CONTENT_EMBEDDING_API_KEY"
-HUB = ("contentEmbedder.model=org/embed-1024", "contentEmbedder.revision=0123abcd")
-ON = ("contentEmbedder.enabled=true", "secrets.contentEmbedderKey=" + "k" * 24, *HUB)
+REVISION = "0123abcd" * 5
+HUB = ("contentEmbedder.model=org/embed-1024", f"contentEmbedder.revision={REVISION}")
+# Content embeds only under the Postgres authority.
+PG = (
+    "postgres.host=pg.example.com",
+    "postgres.passwordSecret.name=pg",
+    "postgres.caSecret.name=pg-ca",
+)
+KEYED = ("contentEmbedder.enabled=true", "secrets.contentEmbedderKey=" + "k" * 24)
+ON = (*KEYED, *PG, *HUB)
 PEERS = [{"ipBlock": {"cidr": "192.0.2.10/32"}}]
 DOWNLOAD = ("--set-json", f"contentEmbedder.download.to={json.dumps(PEERS)}")
 VOLUME = {"persistentVolumeClaim": {"claimName": "embedder-models", "readOnly": True}}
 SETTINGS = {
     "LOOM_CONTENT_EMBEDDING_PROVIDER": "compatible",
     "LOOM_CONTENT_EMBEDDING_BASE_URL": f"http://{NAME}:8080/v1",
-    "LOOM_CONTENT_EMBEDDING_MODEL": "org/embed-1024@0123abcd",
+    "LOOM_CONTENT_EMBEDDING_MODEL": f"org/embed-1024@{REVISION}",
 }
 CALLERS = (("Deployment", "loom"), ("StatefulSet", "loom-workers"))
 DNS = {
@@ -83,6 +93,18 @@ def _selects(selector: dict[str, Any], labels: dict[str, str]) -> bool:
     )
 
 
+def _pod_labels(doc: dict[str, Any]) -> dict[str, str] | None:
+    """The labels of the pods a rendered object runs, or None for an object that runs none."""
+    spec = doc.get("spec", {})
+    if doc["kind"] == "Pod":
+        return doc["metadata"].get("labels") or {}
+    if doc["kind"] == "CronJob":
+        spec = spec["jobTemplate"]["spec"]
+    elif doc["kind"] not in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
+        return None
+    return spec["template"]["metadata"].get("labels") or {}
+
+
 def _selector(doc: dict[str, Any]) -> dict[str, Any]:
     spec = doc.get("spec", {})
     if doc["kind"] == "Service":
@@ -100,7 +122,7 @@ def check_server(docs: list[dict[str, Any]]) -> dict[str, Any]:
     assert container["image"].startswith("ghcr.io/huggingface/text-embeddings-inference@sha256:")
     assert container["securityContext"]["readOnlyRootFilesystem"] is True
     env = {e["name"]: e for e in container["env"]}
-    # Its line a request is at info: warn logs none, and spans carry no field of one.
+    # The server logs each request at info: warn drops that line, and no span adds its fields.
     assert env["LOG_LEVEL"]["value"] == "warn", env
     assert "--disable-spans" in container["args"] and "OTLP_ENDPOINT" not in env
     assert env["API_KEY"]["valueFrom"]["secretKeyRef"]["key"] == KEY
@@ -123,11 +145,25 @@ def check_isolated(docs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     policy = named(docs, "NetworkPolicy", NAME)["spec"]
     (rule,) = policy["ingress"]
     (peer,) = rule["from"]
-    for kind, name in CALLERS:
-        caller = named(docs, kind, name)["spec"]["template"]["metadata"]["labels"]
-        assert _selects(peer["podSelector"], caller), f"{name} cannot reach the embedder"
-    for other in ("hooks", "analytics-export", None):
-        assert not _selects(peer["podSelector"], {**labels, "app.kubernetes.io/component": other})
+    callers = [named(docs, kind, name) for kind, name in CALLERS]
+    for caller in callers:
+        name = caller["metadata"]["name"]
+        assert _selects(peer["podSelector"], _pod_labels(caller) or {}), f"{name} cannot reach it"
+    # Every other pod of the release, and a caller's labels under another component or none.
+    admitted = [
+        f"{d['kind']}/{d['metadata']['name']}"
+        for d in docs
+        if d not in callers
+        and (pod := _pod_labels(d)) is not None
+        and _selects(peer["podSelector"], pod)
+    ]
+    assert not admitted, f"reach the content embedder: {admitted}"
+    web = _pod_labels(callers[0]) or {}
+    bare = {k: v for k, v in web.items() if k != "app.kubernetes.io/component"}
+    assert not _selects(peer["podSelector"], bare)
+    for other in ("hooks", "analytics-export", "test", "content-embedder"):
+        component = {**bare, "app.kubernetes.io/component": other}
+        assert not _selects(peer["podSelector"], component), other
     assert rule["ports"] == [{"port": "embedder"}]
     return policy["egress"]
 
@@ -161,8 +197,7 @@ def check_on(overlay: str) -> None:
     egress = check_isolated(render(*quiet, *DOWNLOAD, overlay=overlay))
     assert egress == [{"to": PEERS, "ports": [{"port": 3128, "protocol": "TCP"}]}], egress
     # A directory of the operator's volume: no egress at all, the directory its name.
-    local = sets("contentEmbedder.enabled=true", "secrets.contentEmbedderKey=" + "k" * 24)
-    local += sets("contentEmbedder.model=/models/embed-1024")
+    local = sets(*KEYED, *PG, "contentEmbedder.model=/models/embed-1024")
     local += ("--set-json", f"contentEmbedder.models.volume={json.dumps(VOLUME)}")
     docs = render(*local, overlay=overlay)
     container = check_server(docs)
@@ -187,6 +222,9 @@ def check_refusals() -> None:
     refused("contentEmbedder.image.digest is required", *on, *sets("contentEmbedder.image.digest="))
     refused("contentEmbedder.model is required", *on, *sets("contentEmbedder.model="))
     refused("contentEmbedder.revision is required", *on, *sets("contentEmbedder.revision="))
+    for moving in ("main", "v1.0", REVISION[:12], REVISION.upper()):
+        refused("40-character commit id", *on, *sets(f"contentEmbedder.revision={moving}"))
+    refused("needs postgres.host", *sets(*KEYED, *HUB), *DOWNLOAD)
     refused("set contentEmbedder.download.to", *sets(*ON))
     refused("models.volume mounts none", *on, *sets("contentEmbedder.model=/models/m"))
     refused("a directory under /models", *on, *sets("contentEmbedder.model=/data/m"))
@@ -215,4 +253,4 @@ if __name__ == "__main__":
     except AssertionError as e:
         print(f"content embedder: {e}", file=sys.stderr)
         sys.exit(1)
-    print("content embedder: pinned, quiet and reached only by the Loom pods")
+    print("content embedder: pinned, quiet and reached only by the web and workers pods")
