@@ -144,7 +144,7 @@ Settle a conflict for one `memory_id`: `revise` keeps it and supersedes the peer
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_id` | `str` | required | The conflicted memory the decision is about (an org-wide id); it must live in `namespace`. |
-| `decision` | `Literal['revise', 'contract', 'allow', 'confirm']` | required | `revise` keeps it and supersedes the peers flagged against it, whose `superseded_by` then names it; `contract` tombstones it and reactivates them; `allow` reactivates it and them and allowlists each key pair for the two texts it read… |
+| `decision` | `Literal['revise', 'contract', 'allow', 'confirm']` | required | `revise` keeps it and supersedes the peers flagged against it, whose `superseded_by` then names it. |
 | `peer_id` | `str \| None` | `None` | Optional: scope the resolve to one specific peer (revise against just that one), which must be flagged against it too: conflicted and naming it in its own conflict_with. |
 | `reason` | `str` | `''` | Why; appended to the `source_trace` of the rows it supersedes or tombstones and stored on allowlist rows (first 512 characters). |
 | `resolved_by` | `str` | `''` | Who resolved it, recorded beside `reason` on a superseded or tombstoned row (first 128 characters); not checked against the token. |
@@ -155,7 +155,7 @@ Settle a conflict for one `memory_id`: `revise` keeps it and supersedes the peer
 | --- | --- | --- |
 | `resolved` | `bool` | False when the memory or the peer named in `peer_id` is unknown, is not in `namespace`, or is not one side of an unresolved conflict (a memory that is not flagged, or a proposal awaiting review), also when a row the resolve would write… |
 | `decision` | `Literal['revise', 'contract', 'allow', 'confirm']` | The decision, echoed. |
-| `affected_memory_ids` | `list[str]` | Every memory id this call superseded, tombstoned or reactivated; empty for an allow of two definitions and for a confirm, which change no memory. |
+| `affected_memory_ids` | `list[str]` | Every memory ID this decision wrote, including kept rows that remain conflicted. |
 | `affected_versions` | `dict[str, str]` | The conflicted version the write settled for each affected memory ID, as decimal text. |
 | `resolved_at` | `datetime \| None` | When the resolve ran (UTC); null when nothing was resolved. |
 | `total` | `int \| None` | The namespace's conflicted rows under the caller's read scope, counted after the writes; null when nothing was resolved or the count failed, and for an allow of two definitions or a confirm. |

@@ -85,7 +85,7 @@ async def test_bulk_settlement_refuses_a_head_relabelled_after_review(monkeypatc
         return winner
 
     async def sides(*args):
-        return winner, [loser], ["loser"]
+        return winner, {"loser": loser}, ["loser"]
 
     async def settle(*args, skip, **kwargs):
         # The sweep lands after the pair was checked, before the write reads it.

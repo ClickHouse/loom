@@ -669,8 +669,9 @@ async def test_one_owed_session_flags_every_peer_sharing_its_key(ch, wired, monk
         assert current.status == "conflicted" and set(map(str, current.conflict_with)) == linked
 
 
+@pytest.mark.parametrize("third_first", [True, False])
 async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again(
-    ch, wired, monkeypatch
+    ch, wired, monkeypatch, third_first: bool
 ) -> None:
     from server.memory.api.models_conflicts import ConflictsListInput, ConflictsResolveInput
     from server.memory.app import after_write, conflicts
@@ -686,17 +687,22 @@ async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again
     assert (await run_pass())["flagged"] == 1
     listing = ConflictsListInput(org=org, namespace=NS, fresh=True)
     a, b = (await handle_conflicts_list(listing)).rows
-    allowed = await handle_conflicts_resolve(
-        ConflictsResolveInput(
-            org=org,
-            namespace=NS,
-            decision="allow",
-            memory_id=a.memory_id,
-            peer_id=b.memory_id,
-            reason="Each office has its own schedule",
+
+    async def allow_pair() -> None:
+        allowed = await handle_conflicts_resolve(
+            ConflictsResolveInput(
+                org=org,
+                namespace=NS,
+                decision="allow",
+                memory_id=a.memory_id,
+                peer_id=b.memory_id,
+                reason="Each office has its own schedule",
+            )
         )
-    )
-    assert allowed.resolved
+        assert allowed.resolved
+
+    if not third_first:
+        await allow_pair()
     third = await _set(org, "s3", "office_other", "The new office is located in Madrid.")
     await after_write.drain()
     await _place(ch, org, "s3", "office_other", _vec((211, 0.9), (212, 0.4359)), owed=False)
@@ -709,9 +715,17 @@ async def test_an_allowed_session_pair_stays_settled_when_both_are_flagged_again
         )
         == "conflict"
     )
+    if third_first:
+        await allow_pair()
+    after = await handle_conflicts_list(listing)
+    counts = await handle_conflicts_list(listing.model_copy(update={"count_only": True}))
+    assert len(after.rows) == counts.total == 3
+    assert counts.open_conflicts == 2
     for record in (a, b):
         current = await resolver._head(org, NS, record.memory_id)
-        assert current.status == "conflicted" and third in current.conflict_with
+        assert current.status == "conflicted" and list(map(str, current.conflict_with)) == [
+            str(third)
+        ]
 
     # The third record still needs a comparison. Neither earlier
     # statement changed, so the judge must not see that pair again.
@@ -1061,7 +1075,7 @@ async def test_activation_settlement_fences_conflict_links_in_clickhouse(
             org,
             namespace=NS,
             retire=[],
-            activate=ids,
+            survivors={mid: ("active", []) for mid in ids},
             audit_note="allow",
             when=naive_utc_now_seconds(),
             expected_sha256=expected,
@@ -1087,9 +1101,8 @@ async def test_activation_settlement_fences_conflict_links_in_clickhouse(
 
     after = await lifecycle.heads_by_ids_for_write(org, NS, ids, ch=ch, strong=True)
     assert all(after[mid].status == ("active" if change == "none" else "conflicted") for mid in ids)
-    # A settled row keeps its `conflict_with`, as a resolve leaves it.
     for mid, peer in (ids, ids[::-1]):
-        assert after[mid].conflict_with == [peer]
+        assert after[mid].conflict_with == ([] if change == "none" else [peer])
     assert after[ids[1]].content_sha256 == (expected[ids[1]] if change == "none" else changed_hash)
 
 
@@ -2200,7 +2213,7 @@ async def test_the_by_id_reads_use_the_memory_id_skip_index(ch, wired) -> None:
         # The anchored read's id lookup, on its own: EXPLAIN does not show a set's plan.
         "anchored": (queue._FLAGGED_IDENTITIES_SQL, base),
         "protected": (queue._PROTECTED_SQL, base),
-        "asserted": (queue._HISTORY_SQL, base | {"rows": [(i, "") for i in ids]}),
+        "asserted": (queue._HISTORY_SQL, base | {"rows": [(i, "") for i in ids], "sessions": ids}),
     }
     for name, (sql, params) in statements.items():
         plan = await ch.query_all("EXPLAIN indexes = 1 " + sql, params=params)
