@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "./IconButton";
@@ -24,7 +24,11 @@ import { isPublicationPending, PUBLICATION_PENDING, writeWarning, errorRequestId
  * either: it says something to read after its surface closed, and leaves the same ways.
  * `onLeave` runs once when a toast leaves by any way but its action: dismissed (its close
  * button or `dismissToast`), pushed off the stack, or replaced under its key. A write held
- * while its Undo is on screen is sent then.
+ * while its Undo is on screen is sent then. It runs once the card is off the page, so a focus
+ * the card held has dropped to the page's body and one elsewhere is where the person put it.
+ * An action raised with `focus` (the Retry of an Undo, whose own toast left as it ran) takes
+ * the focus as its toast shows, and the caller's `onLeave` gives it back when it dropped, so
+ * a dismissed toast does not leave it on the page's body.
  *
  * Announcement: the viewport is a persistent `aria-live="polite"` region,
  * so success and info toasts inserted into it are read; an error toast
@@ -68,6 +72,8 @@ export interface ToastItem {
 export interface ToastAction {
   label: string;
   run: () => void;
+  /** The button takes the focus as the toast shows. */
+  focus?: boolean;
 }
 
 export interface ToastOpts {
@@ -108,8 +114,12 @@ export function dismissToast(id: number): void {
 /** An error toast for a thrown value: `context: <the server's words>` (the context is the
  *  lead-in, so humanizeError's own is left out) with the request id underneath when the
  *  failure carried one. It stays up long enough to read: 8 s plus 50 ms a character, at
- *  most 20 s, and hovering or focusing it holds it. */
-export function toastError(context: string, err: unknown, opts: { read?: boolean } = {}): void {
+ *  most 20 s, and hovering or focusing it holds it, or with an `action` (a retry) until it runs. */
+export function toastError(
+  context: string,
+  err: unknown,
+  { read, ...opts }: { read?: boolean } & Pick<ToastOpts, "action" | "onLeave"> = {},
+): void {
   // A write that committed while only lists and search lag: not a failure, so no
   // "<context>:" in front of it. Said before the wording loads, so a chunk that cannot load
   // never turns it into "failed".
@@ -120,20 +130,23 @@ export function toastError(context: string, err: unknown, opts: { read?: boolean
   // The wording is a lazy chunk (the boot chunk's budget), loaded by the viewport soon
   // after paint; this import then resolves at once.
   import("../lib/errorWords")
-    .then(({ humanizeError }) =>
-      toastErrorLine(`${context}: ${humanizeError(err, { bare: true, read: opts.read })}`, err),
-    )
+    .then(({ humanizeError }) => toastErrorLine(`${context}: ${humanizeError(err, { bare: true, read })}`, err, opts))
     // The wording could not load (a deploy replaced the chunk, the network dropped): the
     // context alone still says what failed.
     .catch(() => {
-      const warning = opts.read ? "" : writeWarning(err);
-      toastWithId(warning ? `${context}: ${warning}` : `${context}.`, "error", err);
+      const warning = read ? "" : writeWarning(err);
+      toastWithId(warning ? `${context}: ${warning}` : `${context}.`, "error", err, opts);
     });
 }
 
 /** An error toast whose caller built its own sentence (how much of a batch went through):
- *  the request id underneath and the reading time, as toastError gives every error toast. */
-export function toastErrorLine(msg: string, err: unknown, opts: { key?: string } = {}): void {
+ *  the request id underneath and the reading time, as toastError gives every error toast.
+ *  An `action` (a retry) stays until it runs, as every action toast does. */
+export function toastErrorLine(
+  msg: string,
+  err: unknown,
+  opts: Pick<ToastOpts, "key" | "action" | "onLeave"> = {},
+): void {
   toastWithId(msg, "error", err, opts);
 }
 
@@ -143,7 +156,7 @@ export function toastWithId(
   msg: string,
   kind: ToastKind,
   err: unknown,
-  opts: Pick<ToastOpts, "key" | "action"> = {},
+  opts: Pick<ToastOpts, "key" | "action" | "onLeave"> = {},
 ): void {
   const rid = errorRequestId(err);
   // An id the line already says (an internal error's) is not printed a second time.
@@ -173,13 +186,20 @@ export function ToastViewport({ pinned = null }: { pinned?: ReactNode }) {
   // The toasts shown, read and changed outside the state updater, so each toast that left
   // has its `onLeave` run once even where React runs an updater twice.
   const shown = useRef<ToastItem[]>([]);
+  // The toasts that left whose `onLeave` waits for their cards to leave the page.
+  const left = useRef<ToastItem[]>([]);
   const change = useCallback((next: (was: ToastItem[]) => ToastItem[], acted?: number) => {
     const was = shown.current;
     const now = next(was);
     shown.current = now;
+    for (const t of was) if (t.id !== acted && !now.includes(t)) left.current.push(t);
     setItems(now);
-    for (const t of was) if (t.id !== acted && !now.includes(t)) t.onLeave?.();
   }, []);
+  // After the commit that removed their cards: a focus a card held is on the page's body now.
+  // `splice(0)` empties the list as it reads it, so each `onLeave` runs once.
+  useLayoutEffect(() => {
+    for (const t of left.current.splice(0)) t.onLeave?.();
+  }, [items]);
 
   // Load the error wording soon after the shell paints, so an error toast never fetches it:
   // in a tab opened before a redeploy that fetch would miss, and the toast would fall back
@@ -291,6 +311,7 @@ function ToastCard({
             <Button
               type="secondary"
               htmlType="button"
+              autoFocus={action.focus}
               onClick={() => {
                 onAction(item.id);
                 action.run();

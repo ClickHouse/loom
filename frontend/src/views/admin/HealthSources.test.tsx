@@ -400,6 +400,79 @@ describe("HealthSources for an org admin", () => {
     expect(cells(await rowOf("Synced sources", "older"))[3]).toBe(`${STATE_WORDS.not_syncing}http_502`);
   });
 
+  // Fails when a source behind through one container does not name it as the State cell's
+  // last line, when a tracker project reads as a bare id or costs a call of its own, or when a
+  // row with none gets a line.
+  it("names the channel, project or repository behind longest under the state's other lines", async () => {
+    const until = ahead(3600_000);
+    answer(() =>
+      page({
+        sources: [
+          synced({ name: "chat", kind: "slack", state: "behind", lagging_container: "design" }),
+          synced({
+            name: "tracker",
+            kind: "linear",
+            state: "behind",
+            detail: "listing: a container could not be read",
+            lagging_container: "0b6d7a52",
+          }),
+          synced({
+            name: "issues",
+            kind: "github",
+            state: "paused",
+            status: "rate_limited",
+            detail: "rate_limited",
+            rate: rate({ state: "paused", paused_until: until }),
+            lagging_container: "acme/api",
+          }),
+          synced({ name: "handbook", lagging_container: "" }),
+        ],
+      }),
+    );
+    render(<HealthSources />);
+    expect(cells(await rowOf("Synced sources", "chat"))[3]).toBe(`${STATE_WORDS.behind}Behind: design`);
+    const tracker = cells(await rowOf("Synced sources", "tracker"))[3];
+    expect(tracker).toBe(`${STATE_WORDS.behind}listing: a container could not be readBehind: project 0b6d7a52`);
+    const issues = cells(await rowOf("Synced sources", "issues"))[3];
+    expect(issues).toContain("Rate limited");
+    expect(issues.endsWith("Behind: acme/api")).toBe(true);
+    expect(cells(await rowOf("Synced sources", "handbook"))[3]).toBe(STATE_WORDS.current);
+    expect(orgCalls("synced")).toHaveLength(1);
+  });
+
+  // The upstream API is turned off between two polls: the next refresh's State cell reads
+  // not syncing, the badge and the admin action.
+  it("shows a source whose upstream API was turned off within one refresh, with the admin action", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const action = "Ask an admin of the upstream account to turn the API back on.";
+    let off = false;
+    answer(() =>
+      page({
+        sources: [
+          off
+            ? synced({
+                name: "docs",
+                state: "not_syncing",
+                status: "upstream_disabled",
+                detail: "the upstream API is turned off (accessnotconfigured)",
+                disabled: { reason: "accessnotconfigured", action, at: ago(60_000) },
+              })
+            : synced({ name: "docs", status: "ok" }),
+        ],
+      }),
+    );
+    render(<HealthSources />);
+    expect(cells(await rowOf("Synced sources", "docs"))[3]).toBe(STATE_WORDS.current);
+    off = true;
+    await tick();
+    await waitFor(async () =>
+      expect(cells(await rowOf("Synced sources", "docs"))[3]).toBe(
+        `${STATE_WORDS.not_syncing}Upstream API turned off${action}`,
+      ),
+    );
+    expect(orgCalls("synced")).toHaveLength(2);
+  });
+
   it("pages with Next and Previous, each reading its own cursor", async () => {
     answer((body) =>
       body.cursor === "c2"
@@ -1078,6 +1151,29 @@ describe("HealthSources for a namespace admin", () => {
     expect(budget).toContain("Waiting to sync");
     expect(budget).not.toContain("upstream_budget_unavailable");
     expect(cells(await rowOf("Synced sources", "failing"))[3]).toBe("—http_500");
+  });
+
+  it("names a namespace entry's channel or project behind longest after its detail line", async () => {
+    asNamespaceAdmin(["team-a"]);
+    const failed = "listing: a container could not be read";
+    vi.mocked(listKnowledgeSources).mockResolvedValue({
+      sources: [
+        entry("chat", { health: "behind", error: failed, containers_total: 2, lagging_container: "design" }, null, {
+          kind: "slack",
+        }),
+        entry("tracker", { health: "behind", containers_total: 1, lagging_container: "0b6d7a52" }, null, {
+          kind: "linear",
+        }),
+        entry("handbook", { health: "current", lagging_container: "" }),
+      ],
+      enabled: true,
+    });
+    vi.mocked(listLiveSources).mockResolvedValue({ sources: [] });
+    render(<HealthSources />);
+    expect(cells(await rowOf("Synced sources", "chat"))[3]).toBe(`${STATE_WORDS.behind}${failed}Behind: design`);
+    const tracker = cells(await rowOf("Synced sources", "tracker"))[3];
+    expect(tracker).toBe(`${STATE_WORDS.behind}Behind: project 0b6d7a52`);
+    expect(cells(await rowOf("Synced sources", "handbook"))[3]).toBe(STATE_WORDS.current);
   });
 
   // Fails when a namespace past the live list's page drops its other sources without a word.

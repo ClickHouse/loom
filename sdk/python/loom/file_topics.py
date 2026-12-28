@@ -270,7 +270,6 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     if (
         winner
         and not pair
-        and len(modules) > 1
         and (not named or named == {winner.path})
         and _competing_declaration(
             query,

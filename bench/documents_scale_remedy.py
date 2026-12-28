@@ -50,7 +50,7 @@ import re
 import threading
 import time
 from collections import Counter, defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -525,15 +525,20 @@ def logged(ch: Any, comment: str, since: float) -> dict[str, float]:
     return {k: _number(v) for k, v in zip(keys, r, strict=True)}
 
 
-def recall(found: dict[int, Found], truth: list[Found]) -> tuple[float, float]:
-    """recall@10 against the truth, mean and worst over the queries, with ties
-    (`neighbours_found`); a query with no answer found none."""
-    from server.core.vectors.index.domain import neighbours_found
+def probe_recalls(
+    found: Sequence[Mapping[Any, float]], truth: Sequence[Mapping[Any, float]]
+) -> list[float]:
+    """Each query's recall@10 of its truth, by key with ties (`neighbours_found`): 1.0
+    where the truth holds nothing, which leaves nothing to miss."""
+    from server.core.vectors.index import domain as vi
 
-    per = []
-    for q, exact in enumerate(truth):
-        hits, wanted = neighbours_found(found.get(q, {}), exact)
-        per.append(hits / wanted if wanted else 1.0)
+    return [vi.recall(*vi.neighbours_found(f, t)) for f, t in zip(found, truth, strict=True)]
+
+
+def recall(found: dict[int, Found], truth: list[Found]) -> tuple[float, float]:
+    """recall@10 against the truth, mean and worst over the queries (`probe_recalls`); a
+    query with no answer found none."""
+    per = probe_recalls([found.get(q, {}) for q in range(len(truth))], truth)
     return (sum(per) / len(per), min(per)) if per else (0.0, 0.0)
 
 

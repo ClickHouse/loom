@@ -43,6 +43,10 @@ PUSH_CONTRACT: Final = "push_contract"
 # The word that says a commit takes the error `api_version_changed` with its
 # `observed_api_version`, and holds the source blocked with both versions shown.
 API_VERSION_HOLD: Final = "api_version_hold"
+# The word that says a put takes `partition` and stores it, a stored copy answers it, and
+# a commit's `counts.absent_by_partition` is read: the absent share is judged per
+# partition.
+PARTITIONS: Final = "partitions"
 # The words every claim answers as `server_features`: what this server serves of the
 # worker protocol. A worker sends a field only when its word is listed. The claim adds
 # a word that holds only while every live process serves it, as `access_lists`.
@@ -55,6 +59,7 @@ WORKER_FEATURES: Final = (
     PUT_BATCH,
     PUSH_CONTRACT,
     API_VERSION_HOLD,
+    PARTITIONS,
 )
 # Whom a worker turn's reservation is held for: the share every sync turn of the budget
 # splits.

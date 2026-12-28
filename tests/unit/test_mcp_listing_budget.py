@@ -1047,7 +1047,11 @@ def test_listing_budget_chars_over_four():
     # `per_item_outcome` on run.complete (57 tokens): a final response or summary drawn
     # from restricted items is kept in the writer's own scope or stored for the items'
     # readers.
-    assert _tok({"tools": _listing("atomic", False)}) <= 6_421
+    # `on_overflow`, `compact_summary` and `ttl_seconds` on working_memory.append (56
+    # tokens): an append that would overflow its block archives the block's oldest prefix
+    # in place of failing, with a summary line for the archive and how long it stays
+    # fetchable.
+    assert _tok({"tools": _listing("atomic", False)}) <= 6_476
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.
     # The longest is the core write tool's, with the review rule's sentence.
@@ -1197,7 +1201,7 @@ def test_the_compact_context_descriptions_on_the_plugin_listing(monkeypatch):
             if field in props:
                 assert len(props[field].get("description", "")) <= 120, (name, field)
     head = tools["loom_op"]["description"][:COMPACT_DESCRIPTION_MAX_CHARS]
-    for named in ('"op": "help"', "insights.query", "doc_sets", "loom_search", "loom_fetch"):
+    for named in ('"op": "help"', "knowledge.query", "text matches", "loom_search", "loom_fetch"):
         assert named in head, named
 
 

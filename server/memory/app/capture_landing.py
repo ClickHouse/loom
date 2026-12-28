@@ -33,7 +33,7 @@ from server.observability import metrics
 
 log = logging.getLogger(__name__)
 
-# The stage of `loom.memory.drops` a capture refused for good is counted at.
+# The `loom.memory.drops` stage of a capture refused for good: a drop stage, not an LLM stage.
 DROP_STAGE: Final = "capture_landing"
 _SESSION_ENTRIES = 2000  # not a setting: the entries one read of `land_session` lands
 # A landing left for later meets every capture while the store refuses; one line a minute.

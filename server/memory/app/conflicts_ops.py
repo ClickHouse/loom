@@ -6,7 +6,7 @@ import asyncio
 import itertools
 import logging
 import time
-from contextlib import AsyncExitStack, nullcontext
+from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import datetime
 from typing import Any, Final, Literal
 
@@ -576,10 +576,24 @@ async def handle_conflicts_resolve(input: ConflictsResolveInput) -> ConflictsRes
     return await _resolve_conflict(input)
 
 
+def _hold_for_allow(input: ConflictsResolveInput, target: Any) -> AbstractAsyncContextManager[None]:
+    """Keep a resolver out between accepting a settlement and recording its exception."""
+    from server.memory.store import conflict_resolver as resolver_queue
+    from server.memory.store.key_write_lock import key_write_locks
+
+    if input.decision != "allow":
+        return nullcontext()
+    # Every pair includes the target. The resolver takes both keys.
+    return key_write_locks.hold(
+        input.org, input.namespace, *resolver_queue.key_identity(target), for_review=True
+    )
+
+
 async def _resolve_conflict(
     input: ConflictsResolveInput,
     *,
     expected_sha256: dict[str, str] | None = None,
+    expected_versions: dict[str, int] | None = None,
     write_fence_locked: set[str] | None = None,
     write_fence_protected: set[str] | None = None,
 ) -> ConflictsResolveOutput:
@@ -650,21 +664,36 @@ async def _resolve_conflict(
                 if write_fence_locked is not None:
                     write_fence_locked.add(str(head.memory_id))
                 return True
+            # A date or scope correction can reverse the order without editing the text.
+            if (
+                expected_versions is None
+                or expected_versions.get(str(head.memory_id)) != head.version
+            ):
+                return True
         return _judge(head, losing=frozenset(losing), affected_versions=affected_versions)
 
-    retired = await conflicts_repo.settle(
-        input.org,
-        namespace=input.namespace,
-        retire=losing,
-        activate=kept,
-        audit_note=audit_note,
-        when=now,
-        superseded_by=own if input.decision == "revise" else "",
-        skip=skip,
-        expected_sha256=expected_sha256,
-    )
-    if retired is None:
-        return unresolved  # a row left the conflict before the write read it
+    async with _hold_for_allow(input, target):
+        retired = await conflicts_repo.settle(
+            input.org,
+            namespace=input.namespace,
+            retire=losing,
+            activate=kept,
+            audit_note=audit_note,
+            when=now,
+            superseded_by=own if input.decision == "revise" else "",
+            skip=skip,
+            expected_sha256=expected_sha256,
+        )
+        if retired is None:
+            return unresolved  # a row left the conflict before the write read it
+        forget_review_counts(input.org, input.namespace)
+        if input.decision == "allow":
+            # Record the pair in conflict_allowlist so check_on_commit skips it on future
+            # writes; every live peer's, flagged or not. The pair follows the settlement: a
+            # resolve that is unmade, refused or failed allowlists nothing, since a pair
+            # hides the conflict from every later write. When this insert fails the rows are
+            # active with no pair, and the next write that conflicts flags them again.
+            await _allow_pairs(input, pairs, now=now, by=by, reason=reason or audit_note)
     # A superseded peer is a new version of a row that is not deleted: `memory.revised`,
     # whose receiver reads it back superseded. The rows a resolve keeps live change only
     # their status, as on memory.verify: no event.
@@ -674,15 +703,6 @@ async def _resolve_conflict(
             for row in retired
         ]
     )
-    # The badge's cached counts are stale now.
-    forget_review_counts(input.org, input.namespace)
-    if input.decision == "allow":
-        # Record the pair in conflict_allowlist so check_on_commit skips it on future
-        # writes; every live peer's, flagged or not. The pair follows the settlement: a
-        # resolve that is unmade, refused or failed allowlists nothing, since a pair
-        # hides the conflict from every later write. When this insert fails the rows are
-        # active with no pair, and the next write that conflicts flags them again.
-        await _allow_pairs(input, pairs, now=now, by=by, reason=reason or audit_note)
     # A bulk decision needs only one count for the whole batch.
     total, open_conflicts = (
         (None, None)
@@ -807,23 +827,13 @@ async def _resolve_reviewed_pair(
     from server.memory.app import conflict_resolver as resolver
     from server.memory.app.provenance import writer_actor
     from server.memory.store import conflict_resolver as resolver_queue
-    from server.memory.store.key_write_lock import key_write_locks, lock_name
 
     winner, loser = await _bulk_memory_pair(memory_repo, input, item)
     # A pair settled earlier left its loser superseded (a revise) or deleted, which reads
     # as None.
     if any(row is None or row.status == "superseded" for row in (winner, loser)):
         return _bulk_accept_result(item, "stale", "A memory is no longer live")
-    # The resolver settles a pair under the same key locks.
-    names = sorted(
-        {resolver_queue.key_identity(winner), resolver_queue.key_identity(loser)},
-        key=lambda key: lock_name(input.org, input.namespace, *key),
-    )
-    async with AsyncExitStack() as stack:
-        for identity in names:
-            await stack.enter_async_context(
-                key_write_locks.hold(input.org, input.namespace, *identity)
-            )
+    async with resolver._pair_locks(input.org, input.namespace, winner, loser):
         winner, loser = await _bulk_memory_pair(memory_repo, input, item)
         if not _bulk_pair_is_current(winner, loser, item):
             return _bulk_accept_result(item, "stale", "Memory revision or conflict changed")
@@ -839,7 +849,9 @@ async def _resolve_reviewed_pair(
             input.org, input.namespace, winner, loser, cr.RETIRE
         )
         if action is None:
-            return _bulk_accept_result(item, "failed", "An Undo or erasure protects this pair")
+            return _bulk_accept_result(item, "failed", "Undo or Allow both protects this pair")
+        # An older comparison may have missed a restatement or two different measures.
+        action, _ = resolver._check_values(winner, loser, action, confidence=0.0)
         if action != cr.RETIRE or await resolver._outranked(
             input.org, input.namespace, winner, loser
         ):
@@ -863,6 +875,10 @@ async def _resolve_reviewed_pair(
             expected_sha256={
                 item.memory_id: item.memory_sha256,
                 item.peer_id: item.peer_sha256,
+            },
+            expected_versions={
+                str(winner.memory_id): winner.version,
+                str(loser.memory_id): loser.version,
             },
             write_fence_locked=write_fence_locked,
             write_fence_protected=write_fence_protected,

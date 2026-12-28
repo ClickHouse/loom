@@ -74,13 +74,14 @@ unregistered name (`pg_registry.autoregister`) or as a document source's mirror
    (`settings.content_model()`), and a released row in
    `loom.leases` for each writer bucket, `content-writer:<org_id>:<ns_id>:<bucket>`: an
    empty holder, a random nonce, a token from `loom.lease_tokens` and an expiry already
-   past. A writer's take reads it (`ROW_STATE`) and replaces it (`ROW_TAKEOVER`) with no
-   holder to wait out. A creation raises no cache generation: no process caches a name that
-   has no row, and an org's creations do not queue on its generation row, as a first write
-   that registers a name moves none. A registration that rolls back leaves no row. Once the
-   transaction commits, the hook inserts each new namespace's `placement` row on its shard.
-   A `placement` row that fails to go in is logged; the namespace's writer inserts it before
-   its first batch, and a read finds the namespace empty meanwhile.
+   past. A writer's take reads it (`WRITER_STATE`) and replaces it (`WRITER_TAKEOVER`)
+   with no holder to wait out ([content writers](content-writers.md#leases)). A creation
+   raises no cache generation: no process caches a name that has no row, and an org's
+   creations do not queue on its generation row, as a first write that registers a name
+   moves none. A registration that rolls back leaves no row. Once the transaction commits,
+   the hook inserts each new namespace's `placement` row on its shard. A `placement` row
+   that fails to go in is logged; the namespace's writer inserts it before its first batch,
+   and a read finds the namespace empty meanwhile.
 
 Step 3 reads the chosen shard inside the creating transaction, while the registry row's lock
 is held. So a creation needs that shard to answer: while it does not, a registration, a

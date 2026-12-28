@@ -748,7 +748,8 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
-    assigned_only |= {"absent_held", "copies", "reader_stats", "failed_reasons"}
+    assigned_only |= {"absent_held", "copies", "held_partitions", "reader_stats"}
+    assigned_only |= {"failed_reasons"}
     assigned_only |= {"dropped_elements"}
     assigned_only |= {"profile_changed", "fields", "identities", "api_version_held"}
     assigned_only |= {"objects_audio", "objects_video", "objects_document"}
@@ -772,10 +773,14 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     hinted = {"last_hint_at", "hint_share"}
     # Left out while the last turn unfurled no link.
     omitted = {"unfurl"}
+    # Derived from the state's container entries; empty for a source with none.
+    contained = {"containers", "containers_total", "lagging_container"}
     shown = set(domain.SYNC_FIELDS) - omitted | assigned_only | derived | counted | judged | queued
-    shown |= governed | hinted
+    shown |= governed | hinted | contained
     assert set(sync) == shown and sync["pending_extract"] == 1
-    assert not any(sync[field] for field in assigned_only | derived | queued | governed | hinted)
+    assert not any(
+        sync[field] for field in assigned_only | derived | queued | governed | hinted | contained
+    )
     # A source that is not assigned is in none of the list's counts.
     assert listed.copy_counts.model_dump() == {
         "expired_sources_week": 0,

@@ -633,7 +633,7 @@ def _mem(mid: str = "m1", **kw: Any) -> Any:
         expires_at=None,
         valid_to=None,
         sensitivity="",
-        version=0,
+        version=1,
         tags=[],
         source_trace="",
     )
@@ -650,6 +650,7 @@ _ROW_AT = _PEER_AT + 86_400 * 10**9  # 2026-01-03
 def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
     e = NS(
         mem=_mem(),
+        exceptions={},
         heads={},
         flags_left=set(),
         peers=[_peer_row("m2", "s2", "office_city", '"Office is in Paris"') | {"similarity": 0.8}],
@@ -682,6 +683,7 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         return e.mem
 
     async def cluster(q: Any, **kw: Any) -> Any:
+        e.selected_type = q["memory_type"]
         e.cluster_kw = kw
         return queue.Cluster(e.peers, frozenset(e.flags_left))
 
@@ -738,6 +740,14 @@ def row_env(monkeypatch: pytest.MonkeyPatch) -> NS:
         return e.captured_settings
 
     monkeypatch.setattr("server.memory.store.conflicts.namespace_write_row", namespace_write_row)
+
+    async def allowed(
+        org: str, namespace: str, memory_key: str, peer_key: str
+    ) -> tuple[str, str] | None:
+        assert namespace == "ns"
+        return e.exceptions.get(peer_key)
+
+    monkeypatch.setattr("server.memory.store.conflicts.allowed_pair", allowed)
     monkeypatch.setattr(queue, "cluster_peers", cluster)
     monkeypatch.setattr(resolver, "judge", judge)
     monkeypatch.setattr(queue, "stamp_judged", stamp)
@@ -826,6 +836,157 @@ async def test_flagged_undecided_pair_still_judged(row_env: NS) -> None:
     row_env.mem, row_env.llm_calls = _mem(), 0
     await _resolve()
     assert row_env.cluster_kw["only_flagged"] is False and row_env.llm_calls == 1
+
+
+@pytest.mark.parametrize("settled", [("m1",), ("m2",), ("m1", "m2")])
+@pytest.mark.parametrize("verdict", ["update", "contradiction"])
+async def test_an_allow_during_judgement_keeps_both_sessions_of_one_key(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch, settled: tuple[str, ...], verdict: str
+) -> None:
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    row_env.peers[0]["version"] = row_env.heads["m2"].version = 100
+    row_env.mem.version = 100
+    for mid, other in [("m1", "m2"), ("m2", "m1")]:
+        if mid in settled:
+            row_env.heads[mid].status = "conflicted"
+            row_env.heads[mid].conflict_with = [other]
+    row_env.peers[0].update(
+        status=row_env.heads["m2"].status, conflict_with=row_env.heads["m2"].conflict_with
+    )
+    judge = resolver.judge
+
+    async def review(*args: Any, **kwargs: Any) -> Any:
+        answer = await judge(*args, **kwargs)
+        for mid in settled:
+            row_env.heads[mid] = NS(
+                **(vars(row_env.heads[mid]) | dict(version=101, status="active"))
+            )
+        return answer
+
+    monkeypatch.setattr(resolver, "judge", review)
+    counts = await _resolve()
+    assert counts.judged == counts.skipped_changed == 1
+    assert not row_env.acted
+    assert row_env.stamped == ["office_city"]
+
+
+@pytest.mark.parametrize("mid", ["m1", "m2"])
+@pytest.mark.parametrize(
+    "change",
+    [{"tags": ["scope:session"]}, {"tags": ["decision:proposed"]}, {"memory_type": "episodic"}],
+)
+@pytest.mark.parametrize("verdict", ["update", "unrelated"])
+async def test_a_revised_version_of_either_key_invalidates_the_comparison(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch, mid: str, change: dict[str, Any], verdict: str
+) -> None:
+    _pair_values(
+        row_env,
+        "The retry delay changed from 2ms to 1ms for billing.",
+        "The retry delay is 2ms for billing.",
+    )
+    row_env.mem.memory_key = "current"
+    row_env.peers[0]["memory_key"] = row_env.heads["m2"].memory_key = "previous"
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    judge = resolver.judge
+
+    async def revise(*args: Any, **kwargs: Any) -> Any:
+        result = await judge(*args, **kwargs)
+        original = row_env.heads[mid]
+        row_env.heads[mid] = NS(**(vars(original) | change | {"version": original.version + 1}))
+        return result
+
+    monkeypatch.setattr(resolver, "judge", revise)
+    counts = await _resolve("newest_wins")
+    assert counts.judged == counts.skipped_changed == 1
+    assert not row_env.acted
+    assert not row_env.stamped
+
+
+@pytest.mark.parametrize(
+    ("empty", "change"),
+    [
+        (False, {"tags": ["scope:session"]}),
+        (False, {"tags": ["decision:proposed"]}),
+        (False, {"memory_type": "episodic"}),
+        (True, {"tags": []}),
+        (True, {"tags": ["decision:proposed"]}),
+        (True, {"memory_type": "episodic"}),
+    ],
+)
+async def test_a_new_scope_needs_a_new_selection_of_peers(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], empty: bool
+) -> None:
+    _pair_values(
+        row_env,
+        "The retry delay changed from 2ms to 1ms for billing.",
+        "The retry delay is 2ms for billing.",
+    )
+    row_env.mem.memory_key = "current"
+    row_env.peers[0]["memory_key"] = row_env.heads["m2"].memory_key = "previous"
+    if empty:
+        row_env.peers = []
+        # A change can widen a search that found no session peers.
+        row_env.mem.tags = ["scope:session"]
+    cluster = queue.cluster_peers
+
+    async def edit(*args: Any, **kwargs: Any) -> Any:
+        matches = await cluster(*args, **kwargs)
+        row_env.heads["m1"] = NS(**(vars(row_env.mem) | change | {"version": 2}))
+        return matches
+
+    monkeypatch.setattr(queue, "cluster_peers", edit)
+    counts = await _resolve()
+    assert not row_env.acted
+    assert row_env.llm_calls == 0 and counts.skipped_changed == 1
+    assert not row_env.stamped
+
+
+async def test_a_retyped_row_selects_peers_of_its_current_type(row_env: NS) -> None:
+    row_env.mem.memory_type = "episodic"
+    row_env.peers = []
+    await _resolve()
+    assert row_env.selected_type == "episodic"
+    assert row_env.stamped == ["office_city"]
+
+
+@pytest.mark.parametrize("other", [False, True])
+async def test_another_pass_respects_allowed_sessions_that_keep_their_links(
+    row_env: NS, other: bool
+) -> None:
+    row_env.mem.conflict_with = ["m2"]
+    row_env.heads["m2"].conflict_with = ["m1"]
+    row_env.peers[0].update(status="active", conflict_with=["m1"])
+    if other:
+        # A separate comparison can leave one side flagged and owed a turn.
+        row_env.mem.status = "conflicted"
+        row_env.mem.conflict_with.append("m3")
+        row_env.peers.append(
+            _peer_row("m3", "s3", "other", '"Office is in Madrid"') | {"similarity": 0.7}
+        )
+        row_env.heads["m3"] = _mem(
+            "m3", session_id="s3", memory_key="other", content_sha256="sha-m3"
+        )
+        row_env.asserted["m3"] = _PEER_AT
+    await _resolve("newest_wins")
+    assert row_env.acted == ([(cr.RETIRE, "m1", "m3")] if other else [])
+    assert row_env.stamped == ["office_city"]
+
+
+async def test_flags_cleared_before_selecting_peers_do_not_invalidate_the_selection(
+    row_env: NS, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m9"]
+    row_env.dead = {"m9"}
+
+    async def unlink(*args: Any) -> bool:
+        head = NS(**(vars(row_env.mem) | dict(version=2, status="active", conflict_with=[])))
+        row_env.heads["m1"] = row_env.mem = head
+        return True
+
+    monkeypatch.setattr(resolver, "_unlink", unlink)
+    counts = await _resolve()
+    assert counts.judged == counts.cleared == counts.retired == 1
+    assert not row_env.cluster_kw["prefer"]
 
 
 async def test_a_confident_update_under_newest_wins_retires_and_stamps(row_env: NS) -> None:
@@ -1013,13 +1174,84 @@ async def test_a_peers_stamp_keeps_a_mark_still_owed(monkeypatch, mark: Any, sta
     assert await queue.stamp_judged(_q(), ch=object()) == 1, "its own turn stamps it"
 
 
+@pytest.mark.parametrize(
+    ("first", "linked", "written"),
+    [
+        ("contradiction", "neither", True),
+        ("contradiction", "both", False),
+        ("contradiction", "target", True),
+        ("related", "target", True),
+        ("related", "peer", False),
+        ("update", "target", True),
+    ],
+)
+@pytest.mark.parametrize("another_review", [False, True])
+@pytest.mark.parametrize("distinct", [False, True])
+async def test_a_comparison_only_follows_its_own_changes_to_the_target(
+    row_env: NS,
+    monkeypatch: pytest.MonkeyPatch,
+    first: str,
+    linked: str,
+    written: bool,
+    another_review: bool,
+    distinct: bool,
+) -> None:
+    # A human decision can keep the text unchanged on either key.
+    if linked in ("both", "target"):
+        row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2"]
+    if linked in ("both", "peer"):
+        row_env.heads["m2"].status, row_env.heads["m2"].conflict_with = "conflicted", ["m1"]
+        row_env.peers[0].update(status="conflicted", conflict_with=["m1"])
+    row_env.peers.append(
+        _peer_row("m3", "s3", "office_city", '"Office is in Lyon"') | {"similarity": 0.7}
+    )
+    row_env.heads["m3"] = _mem("m3", session_id="s3", content_sha256="sha-m3")
+    row_env.asserted["m3"] = _PEER_AT
+    if distinct:
+        for peer in row_env.peers:
+            mid = peer["memory_id"]
+            peer["memory_key"] = row_env.heads[mid].memory_key = f"office_city_{mid}"
+    row_env.answer = _answer(_entry("p1", first, 1.0), _entry("p2", "contradiction", 1.0))
+    settle = resolver._settle_pair
+
+    async def compare(*args: Any, **kwargs: Any) -> Any:
+        result = await settle(*args, **kwargs)
+        if args[3]["memory_id"] == "m2":
+            assert result and result["action"] in (cr.FLAG, cr.CLEAR, cr.RETIRE)
+            version = 1 + int(written) + int(another_review)
+            row_env.heads["m1"] = NS(**(vars(row_env.mem) | {"version": version}))
+        return result
+
+    monkeypatch.setattr(resolver, "_settle_pair", compare)
+    counts = resolver.Counts()
+    judged = await resolver.resolve_row(_q(), policy="newest_wins", counts=counts)
+    assert judged == ({"m2"} if another_review else None)
+    assert counts.skipped_changed == int(another_review)
+    assert ((cr.FLAG, "m1", "m3") in row_env.acted) == (not another_review)
+    assert [p["peer_id"] for p in row_env.audits[0]] == (["m2"] if another_review else ["m2", "m3"])
+
+
+def _record_first_flag(row_env: NS, row: Any, peer: Any) -> bool:
+    # The second comparison sees the version written by the first flag.
+    row_env.heads[row.memory_id] = NS(
+        **(
+            vars(row)
+            | dict(version=row.version + 1, status="conflicted", conflict_with=[peer.memory_id])
+        )
+    )
+    row_env.acted.append((cr.FLAG, row.memory_id, peer.memory_id))
+    return True
+
+
 async def test_a_pair_that_fails_leaves_the_audit_row_of_the_pairs_done_before_it(
     row_env: NS, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     row_env.peers.append(
         _peer_row("m3", "s3", "office_town", '"Office is in Lyon"') | {"similarity": 0.7}
     )
-    row_env.heads["m3"] = _mem("m3", session_id="s3", content_sha256="sha-m3")
+    row_env.heads["m3"] = _mem(
+        "m3", session_id="s3", memory_key="office_town", content_sha256="sha-m3"
+    )
     row_env.asserted["m3"] = _PEER_AT
     row_env.answer = _answer(
         _entry("p1", "contradiction", 0.95), _entry("p2", "contradiction", 0.95)
@@ -1028,13 +1260,46 @@ async def test_a_pair_that_fails_leaves_the_audit_row_of_the_pairs_done_before_i
     async def flag(org: str, row: Any, peer: Any) -> bool:
         if peer.memory_id == "m3":
             raise RuntimeError("ClickHouse went away")
-        row_env.acted.append((cr.FLAG, row.memory_id, peer.memory_id))
-        return True
+        return _record_first_flag(row_env, row, peer)
 
     monkeypatch.setattr(resolver, "_flag", flag)
     with pytest.raises(RuntimeError):
         await _resolve()
     assert [p["peer_id"] for p in row_env.audits[0]] == ["m2"]
+
+
+@pytest.mark.parametrize("changed", ["none", "hash", "restated", "one-way", "earlier"])
+async def test_only_reciprocal_active_links_since_both_assertions_settle_sessions(
+    changed: str,
+) -> None:
+    async def history(sql: str, params: Any) -> list[dict[str, Any]]:
+        if "memory_versions" not in sql:
+            return []
+        run = [
+            (1, True, False),
+            (10, True, False),
+            (20, changed != "hash", changed == "restated"),
+            (30, True, False),
+        ]
+        return [
+            dict(
+                memory_id="first",
+                run=run,
+                kept_at=1 if changed == "earlier" else 10,
+                kept_ids=["second"],
+            ),
+            dict(
+                memory_id="second",
+                run=[(2, True, False), (11, True, False)],
+                kept_at=11,
+                kept_ids=[] if changed == "one-way" else ["first"],
+            ),
+        ]
+
+    ch: Any = NS(query_all=history)
+    result = await queue.asserted_versions("o", "ns", [("first", "a"), ("second", "b")], ch=ch)
+    both = {("first", "second"), ("second", "first")}
+    assert result.kept == (both if changed == "none" else set())
 
 
 def test_a_value_its_writer_restated_after_a_retirement_is_asserted_then() -> None:
@@ -1077,7 +1342,9 @@ async def test_a_failed_audit_read_after_a_failed_pair_raises_the_pairs_error(
     row_env.peers.append(
         _peer_row("m3", "s3", "office_town", '"Office is in Lyon"') | {"similarity": 0.7}
     )
-    row_env.heads["m3"] = _mem("m3", session_id="s3", content_sha256="sha-m3")
+    row_env.heads["m3"] = _mem(
+        "m3", session_id="s3", memory_key="office_town", content_sha256="sha-m3"
+    )
     row_env.asserted["m3"] = _PEER_AT
     row_env.answer = _answer(
         _entry("p1", "contradiction", 0.95), _entry("p2", "contradiction", 0.95)
@@ -1089,7 +1356,7 @@ async def test_a_failed_audit_read_after_a_failed_pair_raises_the_pairs_error(
         if peer.memory_id == "m3":
             failed = True
             raise RuntimeError("ClickHouse went away")
-        return True
+        return _record_first_flag(row_env, row, peer)
 
     async def under_erasure(org: str, **kw: Any) -> bool:
         if failed:
@@ -1162,6 +1429,4576 @@ async def test_a_sure_update_of_equal_or_higher_standing_retires_as_before(
     assert row_env.acted == [(cr.RETIRE, "m1", "m2")] and counts.retired == 1
     (pair,) = row_env.audits[0]
     assert pair["action"] == cr.RETIRE and "reason" not in pair
+
+
+def _pair_values(row_env: NS, new: str, peer: str) -> None:
+    row_env.mem.value, row_env.mem.value_text = new, json.dumps(new)
+    row_env.peers[0]["value"] = json.dumps(peer)
+    row_env.heads["m2"].value = peer
+    row_env.heads["m2"].value_text = json.dumps(peer)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("fact", "should_clear"),
+    [
+        ("The maximum retry count for the sync service is 40 attempts per batch.", False),
+        (
+            "The maximum retry count for the sync service changed from 12 to 40 attempts per batch. The new limit is 40 attempts.",
+            False,
+        ),
+        ("The wait between retries for the sync service is 30 seconds per batch.", True),
+        (
+            "The maximum retry count for the shipping service changed from 20 to 40 attempts per batch.",
+            True,
+        ),
+        (
+            "The maximum retry count for the shipping service changed from 20 to 40 attempts per batch. The new limit is 40 attempts.",
+            True,
+        ),
+        (
+            "The maximum retry count for the sync service changed on server 1 from 12 to 40 attempts per batch.",
+            True,
+        ),
+        (
+            "The maximum retry count for the sync service is 12 attempts per batch. Each retry waits 30 seconds.",
+            True,
+        ),
+    ],
+)
+async def test_a_model_cannot_clear_a_change_to_the_same_limit_as_an_elaboration(
+    row_env: NS, fact: str, should_clear: bool, reverse: bool
+) -> None:
+    old = "The maximum retry count for the sync service is 12 attempts per batch."
+    new, peer = (old, fact) if reverse else (fact, old)
+    _pair_values(row_env, new, peer)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "elaboration", 1.0))
+    counts = await _resolve("manual_review")
+    if should_clear:
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted and counts.skipped_no_action == 1
+        (entry,) = row_env.audits[0]
+        assert entry["action"] == cr.NOTHING and entry["reason"] == "different_values"
+        assert entry["memory_sha256"] and entry["peer_sha256"]
+        assert fact not in json.dumps(entry)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("old", "fact", "keeps_flag"),
+    [
+        (
+            "The temperature at station 5 is -12 degrees. The sensor is active.",
+            "The temperature at station 5 is 12 degrees. The sensor is active.",
+            True,
+        ),
+        (
+            "The release owner changed from Sam to Pat in London.",
+            "The release owner changed from Sam to Kim in London.",
+            True,
+        ),
+        (
+            "The retry limit is 40. This applies to billing.",
+            "The retry limit is 12. This applies to billing.",
+            True,
+        ),
+        (
+            "The retry limit is 40 attempts, up from 12 attempts for billing.",
+            "The retry limit is 18 attempts, up from 12 attempts for billing.",
+            True,
+        ),
+        (
+            "The retry limit changed from 12 for the billing service to 40.",
+            "The retry limit changed from 12 for the billing service to 60.",
+            True,
+        ),
+        (
+            "The retry limit is 40 instead of 12 for the billing service.",
+            "The retry limit is 20 instead of 12 for the billing service.",
+            True,
+        ),
+        (
+            "The retry limit is 40. This applies to billing.",
+            "The retry limit is 12. This applies to shipping.",
+            False,
+        ),
+        (
+            "The retry limit is 40 attempts, up from 12 attempts for billing.",
+            "The retry limit is 18 attempts, up from 12 attempts for shipping.",
+            False,
+        ),
+        (
+            "The owner of the Atlas billing integration is Riley on the payments team.",
+            "The owner of the Atlas billing integration changed from Riley to Morgan on the payments team.",
+            True,
+        ),
+        (
+            "The current lead of the Sol reporting team is Taylor.",
+            "The current lead of the Sol reporting team is now Dana, who took over from Taylor.",
+            True,
+        ),
+        (
+            "The current office of the Atlas design team is now Rome. It moved from Paris.",
+            "The current office of the Atlas design team is Paris.",
+            True,
+        ),
+        (
+            "The owner of the Atlas billing integration changed from Riley to Morgan on the payments team.",
+            "The owner of the Atlas billing integration is Riley on the payments team.",
+            True,
+        ),
+        (
+            "The owner of the Atlas billing integration is Riley on the payments team again.",
+            "The owner of the Atlas billing integration changed from Riley to Morgan on the payments team.",
+            True,
+        ),
+        (
+            "The endpoint for the billing API is /v1/objects.",
+            "The endpoint for the billing API is /v2/objects.",
+            True,
+        ),
+        (
+            "The endpoint for the billing API is /v1/objects.",
+            "The endpoint for the billing API is /v1/invoices.",
+            True,
+        ),
+        (
+            "The endpoint for the billing API is /v1/objects.",
+            "The endpoint for the shipping API is /v2/objects.",
+            False,
+        ),
+        (
+            "The timeout is 12 seconds for the billing service.",
+            "The timeout is 40 seconds for the billing service.",
+            True,
+        ),
+        ("The timeout is 1.2 ms.", "The timeout is 12 ms.", True),
+        ("The timeout is 1.2ms.", "The timeout is 12ms.", True),
+        ("The timeout is 1.20 ms.", "The timeout is 1.2 ms.", False),
+        ("The timeout is 1.2ms.", "The latency is 12ms.", False),
+        (
+            "The timeout is 1 ms. The retry delay is 1.2 ms.",
+            "The timeout is 1.0ms. The retry delay is 12 ms.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms.",
+            "The timeout is 1.0ms. The retry delay is 12 seconds.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms.",
+            "The timeout is 1.0ms. The retry delay changed from 12 ms to 40 seconds.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The retry rate is 12 ms per MB.",
+            "The timeout is 1.0ms. The retry rate is 12 ms per Mb.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The retry interval is 1.2 ms.",
+            "The timeout is 1.0ms. The retry interval is 12 ms.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms for billing.",
+            "The timeout is 1.0ms. The retry delay is 12 seconds for shipping.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms for billing.",
+            "The timeout is 1.0ms. The retry delay changed from 12 ms to 40 seconds for shipping.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms.",
+            "The timeout is 1.0ms. The retry interval is 12 seconds.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms.",
+            "The timeout is 1.0ms. The retry delay is 12.0ms.",
+            False,
+        ),
+        ("The retry interval is 1.2 ms.", "The retry interval is 12 ms.", True),
+        (
+            "The timeout is 1 ms. The retry delay is 1.2 ms for billing.",
+            "The timeout is 1.0ms. The retry delay is 12 ms for shipping.",
+            False,
+        ),
+        (
+            "The timeout is 5.0ms on Monday.\nThe policy is on.",
+            "The timeout is 5ms on Monday.\nThe policy is off.",
+            True,
+        ),
+        (
+            "The timeout is 5.0 ms on Monday.\nThe policy is on.",
+            "The timeout is 5 ms on Monday.\nThe policy is off.",
+            True,
+        ),
+        (
+            "The timeout is 5.0 ms on Monday.\nThe policy is on.",
+            "The timeout is 5 ms on Friday.\nThe policy is off.",
+            False,
+        ),
+        (
+            "The timeout is 5.0 ms. The new policy is on.",
+            "The timeout is 5 ms. The old policy is off.",
+            False,
+        ),
+        (
+            "The retry limit is 12 for billing. Check the guide.",
+            "The retry limit is 40 for billing. Check the guide.",
+            True,
+        ),
+        (
+            "The retry limit is 12 for billing. Check the guide.",
+            "The retry limit is 40 for shipping. Check the guide.",
+            False,
+        ),
+        (
+            "The endpoint for the billing API is /v1/objects.",
+            "The endpoint for the billing API is /v1/objects. Use it for invoices.",
+            False,
+        ),
+    ],
+)
+async def test_an_unrelated_verdict_cannot_clear_changes_to_the_same_attribute(
+    row_env: NS, old: str, fact: str, keeps_flag: bool, reverse: bool
+) -> None:
+    new, peer = (old, fact) if reverse else (fact, old)
+    _pair_values(row_env, new, peer)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    counts = await _resolve("manual_review")
+    if keeps_flag:
+        assert not row_env.acted and counts.skipped_no_action == 1
+        assert row_env.audits[0][0]["reason"] == "different_values"
+    else:
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    "unit,qualifier",
+    [
+        ("ms", "in production"),
+        (" ms", "in production"),
+        ("ms", "on server 1"),
+        ("ms", "at station 1"),
+        ("ms", "in staging for billing"),
+        (" s", "in production"),
+        (" min", "in production"),
+        (" %", "in production"),
+        (" ms", "at station 1"),
+        ("ms", "at sensor 2"),
+        (" ms", "on server 1"),
+        ("s", "during import"),
+        ("s", "after startup"),
+        ("s", "before shutdown"),
+        ("ms", "until midnight"),
+        ("ms", "with retries"),
+    ],
+)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "changed from 12{unit} to 40{unit}",
+        "was 12{unit}, now 40{unit}",
+        "went from 12{unit} to 40{unit}",
+        "used to be 12{unit}. It is now 40{unit}",
+        "is 40{unit}, up from 12{unit}",
+        "is 40{unit}, previously 12{unit}",
+    ],
+)
+async def test_a_qualifier_after_the_new_reading_is_not_a_unit(
+    row_env: NS, reverse: bool, linked: bool, verdict: str, unit: str, qualifier: str, change: str
+) -> None:
+    first = f"The retry delay is 40{unit} {qualifier}."
+    second = f"The retry delay {change.format(unit=unit)} {qualifier}."
+    _pair_values(row_env, *((first, second) if reverse else (second, first)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired
+    # In “40s, previously 12s before shutdown” the time can describe
+    # the old delay alone. A review must settle which one it qualifies.
+    if change.startswith("is ") and qualifier in {
+        "during import",
+        "after startup",
+        "before shutdown",
+        "until midnight",
+    }:
+        assert row_env.acted == ([(cr.FLAG, "m1", "m2")] if verdict == "update" else [])
+        assert row_env.audits[0][0]["reason"] == "different_targets"
+    else:
+        assert row_env.acted == (
+            [(cr.CLEAR, "m1", "m2")] if linked and verdict == "unrelated" else []
+        )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("The billing gate is on.", "The shipping gate is off."),
+        ("The gate is on in production.", "The gate is off in staging."),
+        ("Check the billing gate.", "Check the shipping gate."),
+    ],
+)
+async def test_two_previous_amounts_do_not_authorize_retirement(
+    row_env: NS, reverse: bool, first: str, second: str
+) -> None:
+    a = f"The retry delay changed from 3ms to 2ms. {first}"
+    b = f"The retry delay changed from 4ms to 2ms. {second}"
+    _pair_values(row_env, *((b, a) if reverse else (a, b)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired and not row_env.acted
+    assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "intro", ["", "The timeout is 1 ms. ", "The timeout is 1 ms, down from 2 ms. "]
+)
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "at station 1.",
+        "at station 1. The gate is open.",
+        "at station 1 for billing.",
+        "at station 1 for billing. It handles invoices.",
+        "in production for billing.",
+        "in production for billing. The gate is open.",
+    ],
+)
+@pytest.mark.parametrize(
+    ("peer", "current", "reason"),
+    [
+        ("40 ms", "40 ms", "same_current_value"),
+        ("12 ms", "40 seconds", "different_values"),
+        ("40 seconds", "40 seconds", "different_values"),
+    ],
+)
+async def test_a_qualified_history_between_sentences_cannot_retire_the_peer(
+    row_env: NS, reverse: bool, intro: str, scope: str, peer: str, current: str, reason: str
+) -> None:
+    first = f"{intro}The retry delay is {peer} {scope}"
+    second = f"{intro}The retry delay is {current}, up from 12 ms {scope}"
+    _pair_values(row_env, *((first, second) if reverse else (second, first)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired and not row_env.acted
+    assert row_env.audits[0][0]["reason"] == reason
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    ("prior", "current"),
+    [("12ms", "40 seconds"), ("12MB", "40GB"), ("12MB/s", "40Mb/s"), ("12.5mg", "40 kg")],
+)
+@pytest.mark.parametrize("side", ["prior", "current"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "changed from {prior} to {current}",
+        "was {prior}, now {current}",
+        "is {current}, up from {prior}",
+        "is {current} instead of {prior}",
+    ],
+)
+@pytest.mark.parametrize("scope", ["for billing", "in production", "at station 1"])
+async def test_a_change_of_unit_needs_review_before_replacing_either_measurement(
+    row_env: NS,
+    reverse: bool,
+    linked: bool,
+    verdict: str,
+    prior: str,
+    current: str,
+    side: str,
+    change: str,
+    scope: str,
+) -> None:
+    first = f"The limit is {prior if side == 'prior' else current} {scope}."
+    second = "The limit " + change.format(prior=prior, current=current) + f" {scope}."
+    _pair_values(row_env, *((first, second) if reverse else (second, first)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired
+    assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+    assert row_env.audits[0][0]["reason"] == "different_values"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        (
+            "The retry delay changed from 12 ms to 40 ms.",
+            "The retry delay changed from 12 ms to 41 seconds.",
+        ),
+        ("The retry delay is 40 ms.", "The retry delay changed from 12 ms to 41 seconds."),
+        (
+            "The retry delay changed from 12 ms to 40 seconds.",
+            "The retry delay changed from 12 ms to 41 minutes.",
+        ),
+        ("The retry delay was 12 ms, now 40 ms.", "The retry delay was 12 ms, now 41 seconds."),
+        (
+            "The retry delay is 40 ms, up from 12 ms.",
+            "The retry delay is 41 seconds, up from 12 ms.",
+        ),
+        (
+            "The retry delay changed from 12 ms to 40 ms for billing.",
+            "The retry delay changed from 12 ms to 41 seconds for billing.",
+        ),
+        (
+            "The retry delay for billing changed from 12 to 40 ms.",
+            "The retry delay for billing changed from 12 to 60 seconds.",
+        ),
+        (
+            "The timeout on server 1 changed from 12 to 40 ms.",
+            "The timeout on server 1 changed from 12 to 60 seconds.",
+        ),
+        ("The retry delay went from 12 to 40 ms.", "The retry delay went from 12 to 60 seconds."),
+        (
+            "The retry delay for billing rose from 12 to 40 ms.",
+            "The retry delay for billing rose from 12 to 60 seconds.",
+        ),
+        (
+            "The request timeout moved from 12 to 40 ms.",
+            "The request timeout moved from 12 to 60 seconds.",
+        ),
+        ("The transfer limit changed from 10 MB to 100 MB.", "The transfer limit is 100 GB."),
+        (
+            "The retry limit changed from 5 attempts/day to 12 attempts/day.",
+            "The retry limit is 12 attempts/hour.",
+        ),
+        ("The timeout was 10 ms, now 20 ms.", "The timeout is 20 seconds."),
+        ("The delay is 20ms, up from 10ms.", "The delay is 30s."),
+        ("The transfer limit changed from 10 to 100 MB.", "The transfer limit is 100 GB."),
+        (
+            "The limit changed from 10 to 12. The latency is 12 ms.",
+            "The limit is 12. The latency is 12 seconds.",
+        ),
+    ],
+)
+async def test_a_change_does_not_erase_different_current_units(
+    row_env: NS, reverse: bool, linked: bool, verdict: str, first: str, second: str
+) -> None:
+    _pair_values(row_env, *((first, second) if reverse else (second, first)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired
+    assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+    assert row_env.audits[0][0]["reason"] == "different_values"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("first,second", [("on", "off"), ("5 seconds", "7 seconds")])
+async def test_a_dispute_after_the_service_name_survives_a_restatement(
+    row_env: NS, reverse: bool, first: str, second: str, linked: bool
+) -> None:
+    prefix = ". This applies to billing.\nThe timer is "
+    saved = "The retry limit is 40" + prefix + first + "."
+    change = "The retry limit changed from 12 to 40" + prefix + second + "."
+    _pair_values(row_env, *((change, saved) if reverse else (saved, change)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated" if linked else "contradiction", 1.0))
+    await _resolve("manual_review")
+    assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "verdict,policy", [("update", "newest_wins"), ("contradiction", "manual_review")]
+)
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        (
+            "The retry limit is 40, up from 12 in Asia.",
+            "The retry limit is 40, up from 12 in Europe.",
+        ),
+        ("The retry limit is 40 in Asia.", "The retry limit is 50 in Europe."),
+        (
+            "The timeout is 5ms on Monday.\nThe policy is on.",
+            "The timeout is 5.0ms on Monday.\nThe policy is off.",
+        ),
+        (
+            "The timeout is 5ms on Monday.\nThe transfer limit is 1MB.",
+            "The timeout is 5.0ms on Monday.\nThe transfer limit is 1Mb.",
+        ),
+    ],
+)
+async def test_a_region_or_another_line_can_disagree_beside_a_matching_measurement(
+    row_env: NS, reverse: bool, first: str, second: str, policy: str, verdict: str
+) -> None:
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve(policy)
+    assert not counts.retired
+    if policy == "manual_review":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("left", "right", "reason"),
+    [
+        (
+            "The delay for billing is 1 ms.",
+            "The delay for billing is 1.0 ms.",
+            "same_current_value",
+        ),
+        (
+            "The timeout on server 1 is 1 ms.",
+            "The timeout on server 1 is 1.0 ms.",
+            "same_current_value",
+        ),
+        ("The request timeout is 1 ms.", "The request timeout is 1.0ms.", "same_current_value"),
+        ("The request timeout is 1 ms.", "The request timeout is 1.0 ms.", "same_current_value"),
+        ("The transfer limit is 12 MB.", "The transfer limit is 14 Mb.", "different_values"),
+        ("The pump rate is 12 rpm.", "The pump rate is 14 gpm.", "different_values"),
+        ("The request timeout is 12 ms.", "The request timeout is 12 s.", "different_values"),
+        ("The service fee is 12%.", "The service fee is 12.", "different_values"),
+        ("The power limit is 12 MW.", "The power limit is 14 mW.", "different_values"),
+        ("The timeout is 01ms.", "The timeout is 1ms.", "same_current_value"),
+        ("The pump rate is 12rpm.", "The pump rate is 14gpm.", "different_values"),
+        ("The transfer limit is 12MB.", "The transfer limit is 14Mb.", "different_values"),
+        ("The latency is 1ms per MB.", "The latency is 1.0ms per Mb.", "different_values"),
+        (
+            "The retry limit is 40 MB. Record daily.",
+            "The retry limit changed from 15 Mb to 40 Mb. Record daily.",
+            "different_values",
+        ),
+        (
+            "The latency is 5 ms per 100 MB. Record daily.",
+            "The latency is 6 ms per 100 Mb. Record daily.",
+            "different_values",
+        ),
+        (
+            "The retry limit is 15 MB.",
+            "The retry limit changed from 15 Mb to 40 Mb.",
+            "different_values",
+        ),
+        (
+            "The service timeout is 15 seconds.",
+            "The service interval is 30 seconds.",
+            "different_targets",
+        ),
+        (
+            "The power limit is 12 MW. Record daily.",
+            "The power limit is 14 mW. Record daily.",
+            "different_values",
+        ),
+        ("The latency is -5 s/MB.", "The latency is 5 s/Mb.", "different_values"),
+        (
+            "The temperature is 12 °C. Record daily.",
+            "The temperature is 12 °F. Record daily.",
+            "different_values",
+        ),
+        ("The latency is 1ms per MB.", "The latency is 1ms per Mb.", "different_values"),
+        ("The latency is 1ms per 100 MB.", "The latency is 2ms per 100 Mb.", "different_values"),
+        ("The latency is 1 ms per 100 MB.", "The latency is 2 ms per 100 Mb.", "different_values"),
+        (
+            "The latency is 1ms per 100 MB per box.",
+            "The latency is 2ms per 100 Mb per box.",
+            "different_values",
+        ),
+        (
+            "The timeout is 5ms on Monday.\nThe policy is on.",
+            "The timeout is 5.0ms on Monday.\nThe policy is off.",
+            "different_targets",
+        ),
+        (
+            "The timeout is 5 ms on Monday.\nThe policy is on.",
+            "The timeout is 5.0 ms on Monday.\nThe policy is off.",
+            "different_targets",
+        ),
+        ("The download speed is 12MB/s.", "The upload speed is 14MB/s.", "different_targets"),
+        ("Flight 12A departs from London.", "Flight 12B departs from London.", "different_targets"),
+        (
+            "The temperature at station 12A is 15°C.",
+            "The temperature at station 12B is 16°C.",
+            "different_targets",
+        ),
+    ],
+)
+async def test_an_update_verdict_needs_a_comparable_compact_measurement(
+    row_env: NS,
+    reverse: bool,
+    left: str,
+    right: str,
+    reason: str,
+) -> None:
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired and not row_env.acted
+    assert row_env.audits[0][0]["reason"] == reason
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    "left,right,disputed",
+    [
+        (
+            "The retry delay changed from 12 ms to 40 seconds on server 1.",
+            "The retry delay is 40 seconds on server 2.",
+            False,
+        ),
+        (
+            "The retry delay changed from 12 ms to 40 seconds on server 1.",
+            "The retry delay is 40 seconds on server 1.",
+            True,
+        ),
+        (
+            "The retry delay changed from 12 ms to 40 seconds in production.",
+            "The retry delay is 40 seconds in staging.",
+            False,
+        ),
+        (
+            "The retry delay changed from 12 ms to 40 seconds in production.",
+            "The retry delay is 40 seconds in production.",
+            True,
+        ),
+        (
+            "The retry delay was 12ms, now 40 seconds in production.",
+            "The retry delay changed from 12ms to 50 seconds in staging.",
+            False,
+        ),
+        (
+            "The retry delay was 12ms, now 40 seconds in production.",
+            "The retry delay changed from 12ms to 50 seconds in production.",
+            True,
+        ),
+        (
+            "The retry delay is 2 ms for MB records.",
+            "The retry delay changed from 1 s for MB records to 1 ms.",
+            True,
+        ),
+        (
+            "The retry delay is 2 ms for MB records.",
+            "The retry delay changed from 1 s for billing to 1 ms.",
+            False,
+        ),
+        (
+            "The retry delay is 1 ms for MB records.",
+            "The retry delay changed from 2 ms to 1 ms for Mb records.",
+            True,
+        ),
+        (
+            "The retry delay was 2ms, now 1ms for MB records.",
+            "The retry delay was 3ms, now 4ms for Mb records.",
+            True,
+        ),
+        (
+            "The retry delay was 2 ms, now 1 ms. This applies to MB records.",
+            "The retry delay was 3 ms, now 4 ms. This applies to Mb records.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. The delay is 5 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. The delay is 5 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. The delay is 5.0 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The retry delay is 14 ms for version 2 in MB mode.",
+            "The retry delay is 12 ms for version 2 in Mb mode.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. Measure transfer sizes in MB.",
+            "The timeout is 1.0 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The timeout is 1 ms. Measure transfer sizes in MB.",
+            "The timeout is 1 ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The retry delay is 12ms. Measure transfer sizes in MB.",
+            "The retry delay is 14ms. Measure transfer sizes in Mb.",
+            True,
+        ),
+        (
+            "The retry delay is 12 ms for MB records.",
+            "The retry delay is 14 ms for Mb records.",
+            True,
+        ),
+        ("The upload payload is 12 MB.", "The download payload is 12 Mb.", False),
+        ("The upload payload is 12 MB.", "The upload payload is 12 Mb.", True),
+        (
+            "The upload payload is 12MB in staging.",
+            "The upload payload is 14Mb in production.",
+            False,
+        ),
+        ("The upload payload is 12MB in staging.", "The upload payload is 14Mb in staging.", True),
+    ],
+)
+async def test_a_unit_difference_only_flags_the_same_property_and_scope(
+    row_env: NS, reverse: bool, linked: bool, verdict: str, left: str, right: str, disputed: bool
+) -> None:
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired
+    if disputed:
+        assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+    elif linked and verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    "left,right",
+    [
+        (
+            "The temperature is 3 degrees at station 1, global retry limit 2.",
+            "The temperature is 3 degrees at station 2, global retry limit 4.",
+        ),
+        (
+            "The current temperature is 4 at station 1 with 2 retries.",
+            "The current temperature is 4 at station 2 with 4 retries.",
+        ),
+        (
+            "The global retry limit is 12 and the temperature is 5 degrees at station 1.",
+            "The global retry limit is 40 and the temperature is 5 degrees at station 2.",
+        ),
+        (
+            "The temperature at station 1 is 5 degrees but the global retry limit is 12.",
+            "The temperature at station 2 is 5 degrees but the global retry limit is 40.",
+        ),
+        (
+            "The gate is off but the temperature is 5 degrees at station 1.",
+            "The gate is on but the temperature is 5 degrees at station 2.",
+        ),
+    ],
+)
+async def test_a_location_does_not_settle_a_second_claim(
+    row_env: NS, reverse: bool, verdict: str, left: str, right: str
+) -> None:
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired and not counts.cleared
+    assert row_env.acted == ([(cr.FLAG, "m1", "m2")] if verdict == "update" else [])
+    assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "other",
+    ["The limit is 40 seconds for shipping.", "The delay is 40 seconds for billing."],
+)
+async def test_a_change_of_unit_leaves_other_properties_and_services_alone(
+    row_env: NS, reverse: bool, other: str
+) -> None:
+    change = "The limit changed from 12ms to 40 seconds for billing."
+    _pair_values(row_env, *((change, other) if reverse else (other, change)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "different"),
+    [
+        ("The request count is 20 requests.", "The delay is 5 seconds.", True),
+        ("The request count is 20 requests.", "The delay is 5ms.", True),
+        ("The timeout is 5 seconds.", "The number of workers is 12 workers.", True),
+        (
+            "The gate is off and the retry count is 3 attempts.",
+            "The gate is on and the retry delay is 5 seconds.",
+            False,
+        ),
+        (
+            "The connection limit is 10 and the retry count is 3 attempts.",
+            "The connection limit is 20 and the retry delay is 5 seconds.",
+            False,
+        ),
+        ("The retry count is 12 attempts.", "The retry count is 3 attempts.", False),
+        ("The retry delay is 12 seconds.", "The retry delay is 30 minutes.", False),
+        ("The number of seconds is 12 seconds.", "The delay is 40 seconds.", False),
+        (
+            "The number of attempts is 12 attempts. The delay is 5 seconds.",
+            "The delay is 30 seconds.",
+            False,
+        ),
+        ("The retry count changed from 12 to 40 attempts.", "The timeout is 30 seconds.", False),
+        ("The maximum number of retries is 2.", "The delay is 30 seconds.", False),
+        ("The maximum wait is 3 attempts.", "The request count is 5 requests.", False),
+    ],
+)
+def test_different_measures_require_two_distinct_properties_and_units(
+    left: str, right: str, different: bool
+) -> None:
+    assert cr.different_measures(left, right) is different
+    assert cr.different_measures(right, left) is different
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("low", [4, 40])
+async def test_an_equivalent_reading_cannot_hide_inverted_bounds(
+    row_env: NS, reverse: bool, linked: bool, low: int
+) -> None:
+    minimum = f"The timeout is 1 ms. The minimum delay is {low} ms."
+    maximum = "The timeout is 1.0 ms. The maximum delay is 12 ms."
+    _pair_values(row_env, *((minimum, maximum) if reverse else (maximum, minimum)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    if low > 12:
+        assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+        assert row_env.audits[0][0]["reason"] == "inverted_bounds"
+    else:
+        assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if linked else [])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("case", ["inverted", "allowed", "cross", "weak", "valid"])
+async def test_only_unsettled_inverted_bounds_can_override_a_clear_verdict(
+    row_env: NS, reverse: bool, case: str
+) -> None:
+    low = "4" if case == "valid" else "6"
+    a = f"The minimum storage temperature is {low} degrees."
+    b = "The maximum storage temperature is 5 degrees."
+    if case == "cross":
+        row_env.mem.user_id = row_env.heads["m2"].user_id = "-"
+    row_env.mem.memory_key = "ranges/one"
+    row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = "ranges/two"
+    if case == "allowed":
+        row_env.exceptions["ranges/two"] = ("", "")
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "unrelated", 0.92 if case == "weak" else 1.0))
+    await _resolve("manual_review")
+    if case == "inverted":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+        assert row_env.audits[0][0]["reason"] == "inverted_bounds"
+    else:
+        assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["contradiction", "update", "unrelated"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The temperature is 15 degrees at latitude {}45.",
+        "The temperature at latitude {}45 is 12 degrees. The sensor is active.",
+        "The temperature at station {}5 is 12 degrees. Check the guide.",
+        "The temperature at station {}5 is 5 degrees, up from 4 degrees.",
+        "Latitude is {}45, temperature is 15.",
+        "The station ID is {}5, and the temperature is 14 degrees.",
+        "Temperature: 14, station number: {}5",
+        "The sensor identifier is {}5 and the pressure reads 1010.",
+        "The temperature at latitude {}45 changed from 10 to 15 degrees.",
+        '{{"latitude": {}45, "temperature": 15}}',
+    ],
+)
+async def test_a_signed_latitude_changes_the_location_of_the_reading(
+    row_env: NS, reverse: bool, verdict: str, text: str
+) -> None:
+    left = text.format("-" if text.startswith("{") else "−")
+    right = text.format("").replace("changed from 10 to", "is")
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_locations"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update", "contradiction"])
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (
+            "The temperature at latitude -45 is 15 degrees.",
+            "The temperature at latitude 45 is now 15 degrees.",
+        ),
+        (
+            "The temperature at latitude −45 is 15 degrees.",
+            "The temperature at latitude 45 is 16 degrees.",
+        ),
+        (
+            "The temperature at latitude -21.25 is -15 degrees.",
+            "The temperature at latitude 21.25 is -16 degrees.",
+        ),
+        (
+            "The temperature at station -45 changed from 9 to 10 degrees.",
+            "The temperature at station 45 is 11 degrees.",
+        ),
+        ("Latitude: -45, temperature: 10", "Latitude: 45, temperature: 9"),
+        (
+            "The temperature reads 12 where longitude is 30.",
+            "The temperature reads 14 where longitude is 32.",
+        ),
+        ('{"latitude": -45, "temperature": 15}', '{"latitude": 45, "temperature": 14}'),
+        (
+            '{"latitude": -45, "longitude": 5, "temperature": 15}',
+            '{"temperature": 14, "longitude": -5, "latitude": -45}',
+        ),
+    ],
+)
+async def test_a_change_at_a_different_site_is_a_separate_reading(
+    row_env: NS, reverse: bool, verdict: str, left: str, right: str
+) -> None:
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_locations"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "subject", ["The meeting was", "Our meetings were", "The meeting used to be"]
+)
+@pytest.mark.parametrize("when", ["10:00", "09:00"])
+async def test_an_earlier_meeting_time_does_not_name_a_second_site(
+    row_env: NS, reverse: bool, subject: str, when: str
+) -> None:
+    changed = f"{subject} at 10:00 instead of 09:00 on Tuesday."
+    note = f"{subject} at {when} on Tuesday."
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((note, changed) if reverse else (changed, note)))
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    if when == "10:00":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_values"
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "compatible"),
+    [
+        ("12ms", "14ms", True),
+        ("12 ms", "14ms", True),
+        ("14ms", "12 ms", False),
+        ("12MB/s", "14MB/s", True),
+        ("12MB", "14Mb", None),
+        ("12 Degrees", "14 degrees", True),
+        ("14 degrees", "12 Degrees", False),
+        ("12 ms per MB", "14 ms per Mb", None),
+        ("12rpm", "14gpm", None),
+        ("2 per 100 clients", "3 per 1000 clients", None),
+        ("2 per pool_2", "3 per pool_9", None),
+        ("2 per 1,000 clients", "3 per 1000 Clients", True),
+        ("2 per 100 MB", "3 per 100 Mb", None),
+    ],
+)
+def test_compact_bounds_use_the_same_scale(low: str, high: str, compatible: bool | None) -> None:
+    from server.memory.domain.conflicts import compatible_bounds
+
+    a = f"The minimum limit is {low}."
+    b = f"The maximum limit is {high}."
+    assert compatible_bounds(a, b) is compatible
+    assert compatible_bounds(b, a) is compatible
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("low", ["-5", "6"])
+@pytest.mark.parametrize("predicate", ["is", "is now", "changed from 2 to"])
+@pytest.mark.parametrize("verdict", ["update", "contradiction", "unrelated"])
+@pytest.mark.parametrize("name", ["storage temperature", "Storage Temperature"])
+async def test_compatible_bounds_do_not_conflict_and_inverted_bounds_need_review(
+    row_env: NS, reverse: bool, low: str, verdict: str, predicate: str, name: str
+) -> None:
+    minimum = f"The minimum {name} {predicate} {low} degrees."
+    maximum = "The maximum storage temperature is 5 degrees."
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((minimum, maximum) if reverse else (maximum, minimum)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    (entry,) = row_env.audits[0]
+    if low == "6":
+        assert entry["reason"] == "inverted_bounds"
+        assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+    else:
+        if verdict != "unrelated":
+            assert entry["reason"] == "compatible_bounds"
+        assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if verdict == "unrelated" else [])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("verdict", "policy"),
+    [("update", "newest_wins"), ("update", "manual_review"), ("contradiction", "manual_review")],
+)
+@pytest.mark.parametrize(
+    ("old", "fact"),
+    [
+        (
+            "The maximum retry count for the sync service is 12 attempts per batch.",
+            "The wait between retries for the sync service is 30 seconds per batch.",
+        ),
+        (
+            "The maximum retry count for the sync service is 12 attempts, up from 10.",
+            "The maximum retry delay for the sync service is 30 seconds, up from 20.",
+        ),
+        (
+            "The maximum retry count for the sync service changed from 10 to 12 attempts.",
+            "The maximum retry delay for the sync service is now 30 seconds.",
+        ),
+    ],
+)
+async def test_a_count_and_a_duration_do_not_displace_each_other(
+    row_env: NS,
+    reverse: bool,
+    verdict: str,
+    policy: str,
+    old: str,
+    fact: str,
+) -> None:
+    new, peer = (old, fact) if reverse else (fact, old)
+    _pair_values(row_env, new, peer)
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve(policy)
+    assert not row_env.acted and counts.skipped_no_action == 1
+    (entry,) = row_env.audits[0]
+    assert entry["action"] == cr.NOTHING and entry["reason"] == "different_measures"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("first", "last"),
+    [
+        ("The release owner changed from Riley to Morgan.", "The release owner is Morgan."),
+        ("The retry limit is 40, up from 12.", "The retry limit is 40."),
+        ("The retry limit is 40. It was 12.", "The retry limit is 40."),
+        (
+            "The retry limit is now 40. It was 12.",
+            "The retry limit is now 40. It was 20.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The retry limit is now 40. It was 12.",
+            "The timeout is 1 ms, down from 2 ms. The retry limit is now 40. It was 20.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms in production. Reset the timer.",
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms, up from 12 ms in production. Reset the timer.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms in production. Reset the timer.",
+            "The timeout is 1 ms, down from 2 ms. The retry delay is 40 ms instead of 12 ms in production. Reset the timer.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch.",
+            "The retry limit is 40 attempts per batch. It was 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit is 40 attempts per batch for billing. It was 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit is 40 attempts per batch for billing, up from 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 40 requests per client each hour for billing.",
+            "The retry limit is 40 requests per client each hour."
+            " It was 12 requests per client each hour. This applies to billing.",
+        ),
+        (
+            "The retry limit is 40 requests per client each hour for billing.",
+            "The retry limit changed from 12 requests per client each hour for billing"
+            " to 40 requests per client each hour for billing.",
+        ),
+        ("The retry limit was 12, now 40", "The retry limit is 40."),
+        ("The lead is now Dana, who took over from Taylor.", "The lead is Dana."),
+        ("The team lead is now Dana, previously Taylor.", "The team lead is Dana."),
+        (
+            "The lead for the reporting team is now Dana, previously Taylor.",
+            "The lead for the reporting team is Dana.",
+        ),
+        (
+            "The altitude went from 1000 ft to 1700 ft.",
+            "The altitude went from 1100 ft to 1700 ft.",
+        ),
+        ("The route length went from 4 km to 8 km.", "The route length went from 5 km to 8 km."),
+        (
+            "The stopping distance moved from 2 km to 5 km.",
+            "The stopping distance moved from 3 km to 5 km.",
+        ),
+        ("The gate is now open, previously closed.", "The gate is open."),
+        ("The project lead is now Dana, formerly Lee.", "The project lead is Dana."),
+        (
+            "The altitude rose from 1200 ft to 1700 ft.",
+            "The altitude rose from 1500 ft to 1700 ft.",
+        ),
+        ("The speed dropped from 1200 to 900.", "The speed dropped from 1500 to 900."),
+        ("The temperature fell from 40 to 25.", "The temperature fell from 31 to 25."),
+        ("The rent rose from 1000 to 1700.", "The rent rose from 1200 to 1700."),
+        ("The delay is now 500 ms, previously 200 ms.", "The delay is 500 ms."),
+        (
+            "The meeting is at 10:00 on March 12.",
+            "The meeting is at 10:00 on March 12 instead of 09:00.",
+        ),
+        (
+            "The meeting is on March 18 at 09:00.",
+            "The meeting is on March 18 at 09:00 instead of March 12.",
+        ),
+        (
+            "The meeting is at 10:00 on Tuesday.",
+            "The meeting is on Tuesday at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is on Tuesday at 09:00.",
+            "The meeting is at 09:00 on Tuesday instead of Monday.",
+        ),
+        (
+            "The meeting is at 09:00 on March 18, 2025.",
+            "The meeting is on March 18, 2025 at 09:00 instead of March 12, 2025.",
+        ),
+        (
+            "The meeting is on March 12 at 10 am.",
+            "The meeting is at 10 am on March 12 instead of 9 am.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is on Tuesday at 8 a.m. instead of Monday.",
+        ),
+        (
+            "The meeting is at 8 a.m. on Tuesday.",
+            "The meeting is on Tuesday at 8 a.m. instead of 7 a.m.",
+        ),
+        (
+            "The meeting is at 9:00 p.m. on Tuesday.",
+            "The meeting is on Tuesday at 9:00 p.m. instead of 8:00 p.m.",
+        ),
+        (
+            "The delay is 2ms. The limit is 1/2 second.",
+            "The delay is 2ms. The limit changed from 1/3 second to 1/2 second.",
+        ),
+        (
+            "The delay is 2ms. The deadline is 3/12.",
+            "The delay is 2ms. The deadline changed from 3/8 to 3/12.",
+        ),
+        (
+            "The delay is 2ms. The deadline is 3/12.",
+            "The delay is 2ms. The deadline is 3/12 instead of 3/8.",
+        ),
+        (
+            "The delay is 2ms. The shutdown date is 3/12.",
+            "The delay is 2ms. The shutdown date changed from 3/8 to 3/12.",
+        ),
+        (
+            "The delay is 2ms. The shutdown date is 3/12.",
+            "The delay is 2ms. The shutdown date is 3/12 instead of 3/8.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 A.M. on Tuesday instead of Monday.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 A.M. on Tuesday.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 a.m. on tuesday instead of Monday.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8AM on TUESDAY instead of MONDAY.",
+        ),
+        (
+            "The limit changed from 20 to 40. The deadline is 3/12.",
+            "The limit changed from 20 to 40. The deadline changed from 3/8 to 3/12.",
+        ),
+        (
+            "The limit changed from 20 to 40. The deadline is 3/12.",
+            "The limit changed from 20 to 40. The deadline is 3/12 instead of 3/8.",
+        ),
+        (
+            "The delay is 2ms. The deadline is 2027-03-12.",
+            "The delay is 2ms. The deadline is 2027-03-12 instead of 2027-03-11.",
+        ),
+        (
+            "The deadline is 2027-03-12.",
+            "The deadline is 2027-03-12 instead of 2027-03-11.",
+        ),
+        (
+            "The limit changed from 20 to 40. The deadline is 3/12/2027.",
+            "The limit changed from 20 to 40. The deadline changed from 3/8/2027 to 3/12/2027.",
+        ),
+        (
+            "The meeting is on Tuesday at 10:00.",
+            "The meeting is on Tuesday at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on Wednesday.",
+            "The meeting is at 09:00 on Wednesday instead of Tuesday.",
+        ),
+        (
+            "The meeting is at 09:00 on March 18, 2025.",
+            "The meeting is at 09:00 on March 18, 2025 instead of March 12, 2025.",
+        ),
+        (
+            "The meeting is on Friday at 10 am.",
+            "The meeting is on Friday at 10 am instead of 9 am.",
+        ),
+        (
+            "The meeting is on Wednesday, March 12 at 10:00.",
+            "The meeting is on Wednesday, March 12 at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on 3/18/2025.",
+            "The meeting is at 09:00 on 3/18/2025 instead of 3/12/2025.",
+        ),
+        (
+            "The meeting is at 10:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+        ),
+        (
+            "The meeting is at 10:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+        ),
+        (
+            "The meeting is at 10:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+        ),
+        (
+            "The meeting is at 10:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+        ),
+        (
+            "The limit is 1/3 second.",
+            "The limit changed from 1/2 second to 1/3 second.",
+        ),
+        (
+            "The limit is 4/5.",
+            "The limit changed from 3/4 to 4/5.",
+        ),
+        (
+            "The limit is -2/3s.",
+            "The limit changed from -1/3s to -2/3s.",
+        ),
+        (
+            "The retry limit is 40 for billing.",
+            "The retry limit is 40 instead of 12 for billing.",
+        ),
+        ("The timeout is 200 ms.", "The timeout is 200 ms, up from 100 ms."),
+        (
+            "The retry limit is 40 for billing.",
+            "The retry limit changed from 12 to 40. This applies to billing.",
+        ),
+        (
+            "The retry limit is 40. This applies to billing.",
+            "The retry limit changed from 12 to 40 for billing.",
+        ),
+        (
+            "The retry limit is 40 for billing. Contact Pat.",
+            "The retry limit changed from 12 to 40. This applies to billing. Contact Pat.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch to 40 attempts per batch."
+            " This applies to billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit was 12 attempts per batch. It is now 40 attempts per batch for billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch. This applies to billing.",
+            "The retry limit is 40 attempts per batch, up from 12 attempts per batch for billing.",
+        ),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy was on. It is now off for billing.",
+        ),
+        (
+            "The retry policy is disabled for billing.",
+            "The retry policy was enabled for billing. It is now disabled for billing.",
+        ),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy is off for billing. It was on for billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit was 12 attempts per batch for billing, now 40 attempts per batch.",
+        ),
+        ("The retry policy is off for billing.", "The retry policy for billing was on, now off."),
+        ("The retry policy for billing is off.", "The retry policy was on, now off for billing."),
+        (
+            "The retry policy for billing is currently off.",
+            "The retry policy was on. It is now off for billing.",
+        ),
+        (
+            "The retry policy is off. This applies to billing.",
+            "The retry policy for billing was on, now off.",
+        ),
+        ("The current office is now Rome. It moved from Paris.", "The current office is Rome."),
+        (
+            "The temperature at station 1 is 5 degrees, up from 4 degrees.",
+            "The temperature at station 1 is 5 degrees.",
+        ),
+        *[
+            (template.format("is 2ms"), template.format("changed from 1ms to 2ms"))
+            for template in [
+                "The limit changed from 20 to 40. The delay {}. The gate is open.",
+                "The delay {}. The limit changed from 20 to 40. The gate is open.",
+                "The delay {}. The gate is open. The limit changed from 20 to 40.",
+                "The gate is open. The delay {}. The limit changed from 20 to 40.",
+            ]
+        ],
+        *[
+            (f"The delay is 2ms. {tail}{left}", f"The delay {change}. {tail}{right}")
+            for tail in [
+                "The deadline changed from March 9 to March 12",
+                "The retry count changed from 20 to 40",
+                "The retry count changed from 20 to 40. The gate is open",
+                "The response time changed from 5ms to 6ms",
+            ]
+            for change in ["is 2ms, up from 1ms", "changed from 1ms to 2ms"]
+            for left, right in [(".", "."), (".", ""), ("", ".")]
+        ],
+    ],
+)
+async def test_a_restatement_of_the_current_claim_is_not_another_update(
+    row_env: NS, reverse: bool, first: str, last: str
+) -> None:
+    new, peer = (last, first) if reverse else (first, last)
+    _pair_values(row_env, new, peer)
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    counts = await _resolve("newest_wins")
+    assert not row_env.acted and counts.skipped_no_action == 1
+    assert row_env.audits[0][0]["reason"] == "same_current_value"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("subject", "old", "current", "change"),
+    [
+        ("retry policy", "on", "off", "was on for billing, but is now off for billing"),
+        ("retry policy", "on", "off", "is off for billing. It was on"),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "is 40 attempts per batch for billing. It was 12 attempts per batch for billing",
+        ),
+        ("retry policy", "on", "off", "was on for Billing, now off for billing"),
+        ("retry policy", "on", "off", "was on for billing. It is now off for BILLING"),
+        ("retry policy", "on", "off", "was on for Billing. It is now off"),
+        ("retries", "on", "off", "were on for billing. They are now off for Billing"),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "changed from 12 attempts per batch for Billing to 40 attempts per batch for billing",
+        ),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "changed from 12 attempts per batch to 40 attempts per batch for Billing",
+        ),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "is 40 attempts per batch for BILLING. It was 12 attempts per batch for billing",
+        ),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "changed from 12 attempts per batch to 40 attempts per batch. This applies to Billing",
+        ),
+        ("retry policy", "on", "off", "is off for billing instead of on"),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "is 40 attempts per batch for billing instead of 12 attempts per batch",
+        ),
+        ("retry policy", "on", "off", "was on for billing. Now it is off for billing"),
+        ("retries", "on", "off", "were on for billing. They are now off for billing"),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "changed from 12 attempts per batch for billing to 40 attempts per batch",
+        ),
+        (
+            "retry limit",
+            "12 attempts per 1000 calls",
+            "40 attempts per 1000 calls",
+            "changed from 12 attempts per 1000 calls for billing to 40 attempts per 1000 calls."
+            " This applies to billing",
+        ),
+    ],
+)
+@pytest.mark.parametrize("agrees", [True, False])
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("", ""),
+        ("", " Contact Pat."),
+        ("Read the note. ", ""),
+        ("Read the note. ", " Contact Pat."),
+        ("", " Do not contact Pat."),
+        ("", " Reset the counter before retrying."),
+        ("", " Do not reset the counter before retrying."),
+        ("", " Never reset the counters."),
+        ("Never log an attempt. ", " Do not contact Pat."),
+    ],
+)
+async def test_a_service_named_in_the_change_preserves_the_decision(
+    row_env: NS,
+    reverse: bool,
+    subject: str,
+    old: str,
+    current: str,
+    change: str,
+    agrees: bool,
+    before: str,
+    after: str,
+) -> None:
+    verb = "are" if subject == "retries" else "is"
+    first = f"{before}The {subject} {verb} {current if agrees else old} for billing.{after}"
+    second = f"{before}The {subject} {change}.{after}"
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update" if agrees else "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] == (
+        "same_current_value" if agrees else "different_values"
+    )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "unrelated"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The retry policy is on for billing.",
+            "The retry policy was on for billing. It is now off for shipping.",
+        ),
+        (
+            "In production for billing, the retry delay is 1ms. In production for shipping, the retry delay is 3ms.",
+            "In production for billing, the retry delay is 2ms. In production for shipping, the retry delay is 3ms.",
+        ),
+        (
+            "For billing in production, the retry delay is 1ms. For shipping in production, the retry delay is 3ms.",
+            "For billing in production, the retry delay is 2ms. For shipping in production, the retry delay is 3ms.",
+        ),
+        (
+            "For billing, the retry delay is 1ms in production. For shipping, the retry delay is 3ms in production.",
+            "For billing, the retry delay is 2ms in production. For shipping, the retry delay is 3ms in production.",
+        ),
+        (
+            "For billing, the retry delay is 1ms. For shipping, the retry delay is 3ms.",
+            "For billing, the retry delay is 2ms. For shipping, the retry delay is 3ms.",
+        ),
+        (
+            "On node 2 for billing, the retry delay is 1ms. For shipping on node 2, the retry delay is 3ms.",
+            "On node 2 for billing, the retry delay is 2ms. For shipping on node 2, the retry delay is 3ms.",
+        ),
+        (
+            "For billing, the retry delay was 4ms, now 1ms. The retry delay for shipping is 3ms.",
+            "For billing, the retry delay was 4ms, now 2ms. The retry delay for shipping is 3ms.",
+        ),
+        (
+            "At station 1 for billing, the retry delay changed from 4ms to 1ms. At station 1 for shipping, the retry delay is 3ms.",
+            "At station 1 for billing, the retry delay changed from 4ms to 2ms. At station 1 for shipping, the retry delay is 3ms.",
+        ),
+        (
+            "The retry delay in production for billing is 1ms. The retry delay in staging for billing is 3ms.",
+            "The retry delay in production for billing is 2ms. The retry delay in staging for billing is 3ms.",
+        ),
+        (
+            "The retry delay in production for billing changed from 4ms to 1ms. The retry delay in staging for billing is 3ms.",
+            "The retry delay in production for billing changed from 4ms to 2ms. The retry delay in staging for billing is 3ms.",
+        ),
+        (
+            "For billing in production, the retry delay is 1ms. For billing in staging, the retry delay is 3ms.",
+            "For billing in production, the retry delay is 2ms. For billing in staging, the retry delay is 3ms.",
+        ),
+        (
+            "In production for billing, the retry delay is 1ms. In staging for billing, the retry delay is 3ms.",
+            "In production for billing, the retry delay is 2ms. In staging for billing, the retry delay is 3ms.",
+        ),
+        (
+            "The retry delay on node 3 for the service is 1ms. The retry delay on node 4 for the service is 3ms.",
+            "The retry delay on node 3 for the service is 2ms. The retry delay on node 4 for the service is 3ms.",
+        ),
+        (
+            "The retry delay in prod.east for billing:api was 4ms, now 1ms. The retry delay in prod.west for billing:api is 3ms.",
+            "The retry delay in prod.east for billing:api was 4ms, now 2ms. The retry delay in prod.west for billing:api is 3ms.",
+        ),
+        (
+            "The retry delay is 1ms in production. This applies to billing. The retry policy is off in staging. It applies to billing.",
+            "The retry delay is 2ms in production. This applies to billing. The retry policy is off in staging. It applies to billing.",
+        ),
+        (
+            "The gate is off and the retry count is 3 attempts.",
+            "The gate is on and the retry delay is 5 seconds.",
+        ),
+        (
+            "The gate is off. The retry count is 3 attempts.",
+            "The gate is on. The retry delay is 5 seconds.",
+        ),
+        (
+            "The retry count is 3 attempts; the gate is off.",
+            "The retry delay is 5 seconds; the gate is on.",
+        ),
+        (
+            "The limit is 5, the retry count is 3 attempts.",
+            "The limit is 10, the retry delay is 5 seconds.",
+        ),
+        (
+            "The retry count is 3 attempts or the gate is off.",
+            "The retry delay is 5 seconds or the gate is on.",
+        ),
+        (
+            "The gate is off and the retry count is 3 attempts.",
+            "The gate is on and the retry count is 5 attempts.",
+        ),
+        (
+            "The gate is off. The delay is 3 ms.",
+            "The gate is on. The delay is 5 attempts.",
+        ),
+        (
+            "The gate is off. The retry count is 3 attempts.",
+            "The gate is on.",
+        ),
+        (
+            "The connection limit is 10 and the retry count is 3 attempts.",
+            "The connection limit is 20 and the retry delay is 5 seconds.",
+        ),
+        (
+            "The retry delay is 1ms in production. The retry delay is 3ms in staging.",
+            "The retry delay is 2ms in production. The retry delay is 3ms in staging.",
+        ),
+        (
+            "The retry delay changed from 4ms to 1ms at station 1. The retry delay is 3ms at station 2.",
+            "The retry delay changed from 4ms to 2ms at station 1. The retry delay is 3ms at station 2.",
+        ),
+        (
+            "The retry delay is 1ms on node 1. The retry policy is off on node 2.",
+            "The retry delay is 2ms on node 1. The retry policy is off on node 2.",
+        ),
+        (
+            "The retry delay in production is 1ms. The retry delay in staging is 3ms.",
+            "The retry delay in production is 2ms. The retry delay in staging is 3ms.",
+        ),
+        (
+            "The retry delay is 1ms in prod.east and the retry delay is 3ms in prod.west.",
+            "The retry delay is 2ms in prod.east and the retry delay is 3ms in prod.west.",
+        ),
+        (
+            "The retry delay in production changed from 4ms to 1ms. The retry delay in staging is 3ms.",
+            "The retry delay in production changed from 4ms to 2ms. The retry delay in staging is 3ms.",
+        ),
+        (
+            "In production, the retry delay is 1ms. In staging, the retry delay is 3ms.",
+            "In production, the retry delay is 2ms. In staging, the retry delay is 3ms.",
+        ),
+        (
+            "On node 1, the retry delay is 1ms. On node 2, the retry delay is 3ms.",
+            "On node 1, the retry delay is 2ms. On node 2, the retry delay is 3ms.",
+        ),
+        (
+            "The retry delay in prod.east changed from 4ms to 1ms. The retry delay in prod.west is 3ms.",
+            "The retry delay in prod.east changed from 4ms to 2ms. The retry delay in prod.west is 3ms.",
+        ),
+        (
+            "The timeout is 1 ms, down from 2 ms. The maximum retry count changed from 9 to 40 attempts per batch.",
+            "The timeout is 1ms, down from 3ms. The maximum retry count changed from 12 to 40 attempts per batch. The new limit is 41 attempts.",
+        ),
+        (
+            "The maximum retry count changed from 9 to 40 attempts per batch.",
+            "The maximum retry count changed from 12 to 40 attempts per batch. The new limit is 41 attempts.",
+        ),
+        (
+            "The maximum retry count changed from 9 to 40 attempts per batch.",
+            "The maximum retry count changed from 12 to 40 attempts per batch. The new limit is 40 seconds.",
+        ),
+        (
+            "The maximum retry count changed from 9 to 40 attempts per batch.",
+            "The maximum retry count changed from 12 to 40 attempts per batch. The new limit is 40 attempts per user.",
+        ),
+        (
+            "The maximum retry count changed from 9 to 40 attempts per batch.",
+            "The maximum retry count changed from 12 to 40 attempts per batch. The new limit is 40 attempts for shipping.",
+        ),
+        (
+            "The retry delay for billing is 1ms in production. The retry delay for billing is 3ms in staging.",
+            "The retry delay for billing is 2ms in production. The retry delay for billing is 3ms in staging.",
+        ),
+        (
+            "The retry delay for billing changed from 4ms to 1ms at station 1. The retry delay for billing is 3ms at station 2.",
+            "The retry delay for billing changed from 4ms to 2ms at station 1. The retry delay for billing is 3ms at station 2.",
+        ),
+        (
+            "The retry delay for billing is 1s, down from 4s on node 1. The retry delay for billing is 3s on node 2.",
+            "The retry delay for billing is 2s, down from 4s on node 1. The retry delay for billing is 3s on node 2.",
+        ),
+        (
+            "The retry delay for billing was 4 ms, now 1 ms in production. The retry delay for billing is 3 ms in staging.",
+            "The retry delay for billing was 4 ms, now 2 ms in production. The retry delay for billing is 3 ms in staging.",
+        ),
+        (
+            "The retry delay is 1ms in production for billing. The retry policy is off in staging for billing.",
+            "The retry delay is 2ms in production for billing. The retry policy is off in staging for billing.",
+        ),
+        (
+            "The retry delay is 1ms for billing in production. The retry policy is off in staging for billing.",
+            "The retry delay is 2ms for billing in production. The retry policy is off in staging for billing.",
+        ),
+        (
+            "The retry delay for billing is 1ms in production. The retry policy for billing is off in staging.",
+            "The retry delay for billing is 2ms in production. The retry policy for billing is off in staging.",
+        ),
+        (
+            "The retry delay is 1ms. This applies to billing. The retry policy is off. This applies to shipping.",
+            "The retry delay is 2ms. This applies to billing. The retry policy is off. This applies to shipping.",
+        ),
+        (
+            "The retry delay is 1ms in production for billing.api. The retry policy is off for billing.worker.",
+            "The retry delay is 2ms in production for billing.api. The retry policy is off for billing.worker.",
+        ),
+        (
+            "The retry delay is 1ms. It applies to billing.api. The retry policy is off. That applies to billing.worker.",
+            "The retry delay is 2ms. It applies to billing.api. The retry policy is off. That applies to billing.worker.",
+        ),
+        (
+            "The retry delay is 1ms in prod.east for billing/api. The retry policy is off for billing/worker.",
+            "The retry delay is 2ms in prod.east for billing/api. The retry policy is off for billing/worker.",
+        ),
+        (
+            "The retry delay is 1ms in production for billing. The retry policy is off for shipping.",
+            "The retry delay is 2ms in production for billing. The retry policy is off for shipping.",
+        ),
+        (
+            "The retry policy is on in production for billing.",
+            "The retry policy was on in production for billing. It is now off in production for shipping.",
+        ),
+        (
+            "The retry delay is 12 ms in production for billing. The retry policy is on in production for shipping.",
+            "The retry delay is 40 ms, up from 12 ms in production for billing. The retry policy is on in production for shipping.",
+        ),
+        (
+            "The retry policy is on for shipping.",
+            "The retry policy was on for billing, but is now off for shipping.",
+        ),
+        (
+            "The retry limit is 12 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch for billing to 40 attempts per batch for shipping.",
+        ),
+        (
+            "The retry limit is 12 attempts per 1000 calls for shipping.",
+            "The retry limit is 40 attempts per 1000 calls for shipping."
+            " It was 12 attempts per 1000 calls for billing.",
+        ),
+        (
+            "The retry policy is on for billing.",
+            "The retry policy was on for billing. Now it is off. This applies to shipping.",
+        ),
+        (
+            "For billing, the retry delay is 1ms in production instead of 4ms in staging.",
+            "For billing, the retry delay is 2ms in production instead of 4ms in staging.",
+        ),
+        (
+            "The retry delay is 1ms in production for billing, down from 2ms in production for shipping.",
+            "The retry delay is 4ms in production for billing, down from 2ms in production for shipping.",
+        ),
+        (
+            "The retry delay is 1ms in production for billing, down from 2ms for billing in staging.",
+            "The retry delay is 4ms in production for billing, down from 2ms for billing in staging.",
+        ),
+        (
+            "The retry delay is 2ms in production for billing.",
+            "The retry delay in production for billing is 1ms, down from 4ms in staging.",
+        ),
+        (
+            "The retry delay is 2ms in production for billing.",
+            "The retry delay for billing in production is 1ms instead of 4ms in staging.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay is 1ms in production, down from 2ms in production for billing. This applies to shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay for billing is 1ms in production. This applies to shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay for billing in staging is 1ms. This applies to billing in production.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay for billing is 1ms, down from 2ms for shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay for billing is 1ms in production, down from 2ms for shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "For billing, the retry delay is 1ms in production for shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay is 1ms in production for billing, down from 2ms for shipping.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay changed from 2ms in production for billing to 1ms in staging for billing.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay changed from 2ms in production for billing to 1ms in staging.",
+        ),
+        (
+            "The retry delay is 4ms on node 1 for billing.",
+            "The retry delay changed from 2ms on node 1 to 1ms on node 2 for billing.",
+        ),
+        (
+            "The retry delay is 4ms in production for billing.",
+            "The retry delay was 2ms in production for billing, now 1ms in production for shipping.",
+        ),
+        (
+            "The retry delay is 1ms on node 2. It was 2ms on node 2 on March 12.",
+            "The retry delay changed from 4ms on node 2 to 1ms on node 2 on March 12.",
+        ),
+        (
+            "The retry delay was 2ms for March 12, now 1ms.",
+            "The retry delay changed from 4ms to 1ms for March 12.",
+        ),
+        (
+            "The retry delay changed from 2ms for Monday to 1ms.",
+            "The retry delay changed from 4ms to 1ms for Monday.",
+        ),
+        (
+            "The retry delay was 2ms for two weeks, now 1ms.",
+            "The retry delay was 4ms, now 1ms for two weeks.",
+        ),
+        (
+            "The retry delay was 2ms for 2 weeks, now 1ms.",
+            "The retry delay changed from 4ms to 1ms for 2 weeks.",
+        ),
+        (
+            "The retry delay is 1ms. It was 2ms for the 2-week interval.",
+            "The retry delay changed from 4ms to 1ms for the 2-week interval.",
+        ),
+        (
+            "The retry delay was 2ms for the 12th, now 1ms.",
+            "The retry delay changed from 4ms to 1ms for the 12th.",
+        ),
+        (
+            "The retry delay is 1ms. It was 2ms for the 3/12/2025 window.",
+            "The retry delay changed from 4ms to 1ms for the 3/12/2025 window.",
+        ),
+        (
+            "The retry delay is 1ms. It was 2ms for March 12.",
+            "The retry delay changed from 4ms to 1ms for March 12.",
+        ),
+        (
+            "The retry delay is 1ms, previously 2ms for two weeks.",
+            "The retry delay was 4ms, now 1ms for two weeks.",
+        ),
+        (
+            "The retry delay is 1ms, previously 2ms at 10 am.",
+            "The retry delay changed from 4ms to 1ms at 10 am.",
+        ),
+        (
+            "The retry delay is 1ms. It was 2ms on March 12.",
+            "The retry delay changed on March 12 from 4ms to 1ms.",
+        ),
+        (
+            "The timeout is 3ms. The retry delay is 1ms, previously 2ms until Monday.",
+            "The timeout is 3ms. The retry delay was 4ms, now 1ms until Monday.",
+        ),
+        (
+            "The retry policy is enabled. It was disabled on March 12.",
+            "The retry policy is enabled on March 12.",
+        ),
+        ("The owner is Alice. It was Bob on March 12.", "The owner is Alice on March 12."),
+    ],
+)
+async def test_a_change_naming_two_targets_needs_a_person(
+    row_env: NS, reverse: bool, verdict: str, first: str, second: str
+) -> None:
+    from server.memory.domain.conflicts import same_content_words, updates_value
+
+    a, b = (second, first) if reverse else (first, second)
+    assert not same_content_words(a, b)
+    assert not updates_value(a, b, old_key="rule", new_key="change")
+    _pair_values(row_env, a, b)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == ([(cr.FLAG, "m1", "m2")] if verdict == "update" else [])
+    assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "contradiction"])
+@pytest.mark.parametrize("site", ["", " in production"])
+@pytest.mark.parametrize(
+    ("intro", "prior"),
+    [
+        ("", ""),
+        ("The timeout is 1 ms. ", "The timeout is 1ms. "),
+        ("The timeout is 1 ms, down from 2 ms. ", "The timeout is 1ms, down from 3ms. "),
+    ],
+)
+async def test_a_repeated_current_limit_cannot_trigger_a_flag_or_retirement(
+    row_env: NS, reverse: bool, verdict: str, site: str, intro: str, prior: str
+) -> None:
+    first = f"{intro}The maximum retry count changed from 9 to 40.0 attempts per batch{site}."
+    second = f"{prior}The maximum retry count changed from 12 to 40 attempts per batch{site}. The new limit is 40 attempts."
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] == "same_current_value"
+
+
+@pytest.mark.parametrize("site", ["in production", "on node 2", "at station 1"])
+@pytest.mark.parametrize("delay", [1, 2])
+@pytest.mark.parametrize(
+    "current",
+    [
+        "changed from 4ms to 1ms {site}",
+        "is 1ms {site}, down from 4ms",
+        "is 1ms {site} instead of 4ms",
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_location_after_the_delay_keeps_the_service_in_scope(
+    row_env: NS, site: str, delay: int, reverse: bool, current: str
+) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    prefix = f"The timeout is 1ms for billing {site}. For billing, the retry delay "
+    a = prefix + current.format(site=site) + "."
+    b = prefix + f"is {delay}ms {site}."
+    if reverse:
+        a, b = b, a
+    assert same_content_words(a, b) is (delay == 1)
+    _pair_values(row_env, a, b)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    counts = await _resolve("newest_wins")
+    assert not counts.retired
+    assert counts.cleared == (1 if delay == 1 else 0)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("agrees", [True, False])
+@pytest.mark.parametrize(
+    "history",
+    [
+        "is 40 attempts per batch, up from {}",
+        "was {}, now 40 attempts per batch",
+        "was {} attempts per batch, but is now 40 attempts per batch",
+        "changed from {} to 40 attempts per batch",
+        "is 40 attempts per batch, previously {}",
+        "was {}. It is now 40 attempts per batch",
+        "is 40 attempts per batch. It was {} attempts per batch",
+    ],
+)
+async def test_a_limit_after_another_change_keeps_its_summary(
+    row_env: NS, reverse: bool, agrees: bool, history: str
+) -> None:
+    from server.memory.domain.conflicts import same_content_words, several_changes
+
+    def note(delay: int, count: int) -> str:
+        return (
+            f"The timeout is 1ms, down from {delay}ms. "
+            f"The maximum retry count {history.format(count)}."
+        )
+
+    a = note(2, 12)
+    b = note(3, 9) + f" The new limit is {40 if agrees else 41} attempts."
+    if reverse:
+        a, b = b, a
+    assert same_content_words(a, b) is agrees
+    assert several_changes(a, b) is not agrees
+    _pair_values(row_env, a, b)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update" if agrees else "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] == (
+        "same_current_value" if agrees else "different_targets"
+    )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("amount", [1, 2, 4])
+@pytest.mark.parametrize("site", ["in production", "at station 1", "on node 2"])
+@pytest.mark.parametrize(
+    ("earlier", "changed"),
+    [
+        (
+            "For billing, the retry delay is {n}ms {site}.",
+            "For billing, the retry delay is 1ms {site} instead of 2ms {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site}, down from 2ms for billing {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site}, down from 2ms {site} for billing. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay for billing is 1ms {site}, down from 2ms {site}. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms for billing {site}. It was 2ms {site}. It applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "For billing, the retry delay is 1ms {site}, down from 2ms {site}. It applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "For billing {site}, the retry delay is 1ms. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site} for billing. That applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site} for billing, down from 2ms for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay for billing is 1ms {site}, down from 2ms for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay for billing is 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay for billing changed from 2ms to 1ms for billing {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} for billing to 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms {site} for billing, now 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms {site} for billing. It is now 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} for billing to 1ms for billing {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} for billing to 1ms for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms for billing, now 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms for billing, down from 2ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms. It was 2ms {site} for billing. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} to 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms {site}, now 1ms for billing {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} to 1ms {site}. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay changed from 2ms {site} for billing to 1ms {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms {site} for billing, now 1ms {site}. This applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms for billing {site}, now 1ms {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay was 2ms for billing {site}, now 1ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site} instead of 2ms {site} for billing.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "The retry delay is 1ms {site} for billing, down from 2ms for billing {site}.",
+        ),
+        (
+            "The retry delay is {n}ms {site} for billing.",
+            "For billing {site}, the retry delay is 1ms. It was 2ms {site} for billing.",
+        ),
+        (
+            "For billing, the retry delay is {n}ms {site}.",
+            "The retry delay for billing {site} is 1ms instead of 2ms {site}.",
+        ),
+        (
+            "For billing, the retry delay is {n}ms {site}.",
+            "The retry delay {site} is 1ms for billing instead of 2ms {site}.",
+        ),
+        (
+            "For billing, the retry delay is {n}ms {site}.",
+            "The retry delay is 1ms {site}. It was 2ms {site}. It applies to billing.",
+        ),
+        (
+            "The retry delay is {n}ms for billing {site}.",
+            "For billing, the retry delay is 1ms {site}, down from 2ms {site}.",
+        ),
+        (
+            "The retry delay is {n}ms for billing {site}.",
+            "The retry delay changed from 2ms to 1ms {site}. This applies to billing.",
+        ),
+        (
+            "The retry delay {site} for billing is {n}ms.",
+            "The retry delay for billing is 1ms {site}, down from 2ms.",
+        ),
+        (
+            "For billing {site}, the retry delay is {n}ms.",
+            "The retry delay is 1ms {site} instead of 2ms. It applies to billing.",
+        ),
+        (
+            "The timeout is 1ms for billing {site}. The retry delay is {n}ms {site}. It applies to billing.",
+            "The timeout is 1ms for billing {site}. The retry delay is 1ms {site}, down from 2ms. It applies to billing.",
+        ),
+    ],
+)
+async def test_a_measurement_keeps_its_service_and_site_across_clauses(
+    row_env: NS, reverse: bool, amount: int, site: str, earlier: str, changed: str
+) -> None:
+    await _check_one_reading(
+        row_env, reverse, amount, earlier.format(n=amount, site=site), changed.format(site=site)
+    )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("amount", [1, 2, 4])
+@pytest.mark.parametrize(
+    "changed",
+    [
+        "The retry delay for billing is 1ms, down from 2ms for billing.",
+        "The retry delay for billing is 1ms. It was 2ms for billing.",
+        "The retry delay for billing was 2ms, now 1ms for billing.",
+        "The retry delay for billing changed from 2ms to 1ms for billing.",
+    ],
+)
+async def test_a_service_on_both_readings_names_one_target(
+    row_env: NS, reverse: bool, amount: int, changed: str
+) -> None:
+    await _check_one_reading(
+        row_env, reverse, amount, f"The retry delay is {amount}ms for billing.", changed
+    )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("amount", [1, 2])
+@pytest.mark.parametrize(
+    "site",
+    [
+        "in production",
+        "in production for billing",
+        "for billing in production",
+        "at station 1",
+        "on node 2",
+        "for billing",
+    ],
+)
+@pytest.mark.parametrize("day", ["March 12", "March 12, 2025", "2025-03-12"])
+async def test_a_date_on_a_repeated_site_qualifies_the_current_amount(
+    row_env: NS, reverse: bool, amount: int, site: str, day: str
+) -> None:
+    await _check_one_reading(
+        row_env,
+        reverse,
+        amount,
+        f"The retry delay is {amount}ms {site} on {day}.",
+        f"The retry delay changed from 2ms {site} to 1ms {site} on {day}.",
+    )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "day",
+    [
+        "2025-03-12",
+        "March 12 2025",
+        "12 March 2025",
+        "March 12th, 2025",
+        "3/12/2025",
+        "03/12",
+        "March 12th",
+        "12th March 2025",
+        "12th of March",
+        "Mar. 12, 2025",
+        "2025/03/12",
+        "12-03-2025",
+        "2025.03.12",
+        "12.03.2025",
+        "Wednesday",
+        "Wed",
+        "Wed, Mar. 12th, 2025",
+        "Weds 12th",
+        "the 3rd",
+        "2025-3-12",
+        "Wednesday, March 12, 2025",
+        "the 12th",
+        "March 2025",
+    ],
+)
+@pytest.mark.parametrize("service", ["billing", "shipping"])
+@pytest.mark.parametrize("site", ["", " in production"])
+async def test_a_date_on_a_service_does_not_change_its_name(
+    row_env: NS, reverse: bool, day: str, service: str, site: str
+) -> None:
+    target = f"for billing{site}"
+    change = f"The retry delay changed from 2ms {target} to 1ms {target} on March 12, 2025."
+    peer = f"The retry delay is 2ms for {service}{site} on {day}."
+    _pair_values(row_env, *((change, peer) if reverse else (peer, change)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    if service == "billing":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("day", ["Monday", "March 12", "March 12, 2025", "Mar. 12", "3/12/2025"])
+@pytest.mark.parametrize("service", ["billing", "shipping"])
+async def test_a_count_after_a_date_starts_a_new_statement(
+    row_env: NS, day: str, service: str
+) -> None:
+    a = f"The retry delay is 1ms for billing on {day}. 2 retries remain."
+    b = f"The retry delay is 2ms for {service} on {day}."
+    _pair_values(row_env, a, b)
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    if service == "billing":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("verdict", ["contradiction", "unrelated", "update"])
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (" for billing. The retry limit is 20.", " for shipping. The retry limit is 30."),
+        (" for billing. The release was approved.", " for shipping. The release was rejected."),
+        (
+            " for billing on Mar. 12 at 8 am. The retry limit is 20.",
+            " for shipping on 12.03.2025 at 08:00. The retry limit is 30.",
+        ),
+        (" for billing. The gate is on.", " for shipping. The gate is off."),
+        (" for billing. It is safe to deploy.", " for shipping. It is unsafe to deploy."),
+        (
+            ". This applies to billing. The retry limit is 20.",
+            ". This applies to shipping. The retry limit is 30.",
+        ),
+    ],
+)
+async def test_a_later_dispute_survives_a_different_service_on_the_first_value(
+    row_env: NS, reverse: bool, verdict: str, left: str, right: str
+) -> None:
+    a, b = ("The retry delay is 1ms" + suffix for suffix in (left, right))
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+    assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("gap", [". ", ", and ", "; ", " but ", " and "])
+@pytest.mark.parametrize("second", ["billing", "shipping"])
+async def test_a_service_on_the_delay_does_not_qualify_a_later_limit(
+    row_env: NS, reverse: bool, gap: str, second: str
+) -> None:
+    a = f"The retry delay is 1ms for billing{gap}the retry limit is 20."
+    b = f"The retry delay is 1ms for {second}{gap}the retry limit is 30."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("gap", [". ", " and ", "; "])
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_a_later_limit_can_agree_or_name_two_different_services(
+    row_env: NS, reverse: bool, gap: str, explicit: bool
+) -> None:
+    a = f"The retry delay is 1ms for billing{gap}the retry limit is 20"
+    b = f"The retry delay is 1ms for shipping{gap}the retry limit is 20"
+    a += " for billing." if explicit else "."
+    b += " for shipping." if explicit else "!"
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("before", [False, True])
+@pytest.mark.parametrize(
+    "subject", ["Retry window", "A retry window", "Our retry window", "The new retry window"]
+)
+@pytest.mark.parametrize(
+    ("one", "two"),
+    [
+        ("for billing", "for shipping"),
+        ("on node 1", "on node 2"),
+        ("in production", "in staging"),
+        ("at station 1", "at station 2"),
+        ("for billing at 08:00 east 1", "for billing at 08:00 west 1"),
+        ("for billing at 8 a.m. East Station", "for billing at 8 a.m. West Station"),
+        ("for billing at 8 a.m. in production", "for billing at 8 a.m. in staging"),
+        ("for billing at 8 a.m. north wing", "for billing at 8 a.m. south wing"),
+        ("for billing at 8 a.m. at station 1", "for billing at 8 a.m. at station 2"),
+        ("for billing at 08:00 east", "for billing at 08:00 west"),
+        ("for billing at 8 pm CAT 1", "for billing at 8 pm WAT 1"),
+        ("for billing at 08:00 east-1", "for billing at 08:00 west-1"),
+        ("for billing at 8 a.m. east.edge", "for billing at 8 a.m. west.edge"),
+        ("for billing at 08:00 east/db", "for billing at 08:00 west/db"),
+        ("for billing at 08:00 test", "for billing at 08:00 cost"),
+    ],
+)
+async def test_different_services_block_retirement_when_the_subject_changes(
+    row_env: NS, reverse: bool, before: bool, subject: str, one: str, two: str
+) -> None:
+    if before:
+        a = f"The retry window {one} is 12 seconds."
+        b = f"{subject} {two} is 40 seconds."
+    else:
+        a = f"The retry window is 12 seconds {one}."
+        b = f"{subject} is 40 seconds {two}."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] in {"different_locations", "different_targets"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("zone", "one", "two"),
+    [
+        ("GMT", "east 1", "west 1"),
+        ("UTC", "east 1", "west 1"),
+        ("PST", "east wing", "west wing"),
+        ("Asia/Kolkata", "station 1", "station 2"),
+    ],
+)
+@pytest.mark.parametrize("verdict", ["update", "contradiction", "unrelated"])
+async def test_a_zone_before_the_site_keeps_different_readings_apart(
+    row_env: NS, reverse: bool, zone: str, one: str, two: str, verdict: str
+) -> None:
+    a = f"For billing at 8 a.m. {zone} {one}, the retry delay changed from 2ms to 1ms."
+    b = f"For billing at 8 a.m. {zone} {two}, the retry delay is 2ms."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if verdict == "unrelated":
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins" if verdict == "update" else "manual_review")
+    assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if verdict == "unrelated" else [])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("clock", ["8 a.m.", "8 A.M.", "8 a. m.", "8:30 a. m.", "8 p.m.", "08:00"])
+async def test_the_resolver_keeps_the_service_after_a_leading_time(
+    row_env: NS, clock: str, reverse: bool
+) -> None:
+    a = f"For billing at {clock} east 1, the retry window is 12 seconds."
+    b = f"For billing at {clock} west 1, our retry window is 40 seconds."
+    previous, current = (a, b) if reverse else (b, a)
+    _pair_values(row_env, current, previous)
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "clock", ["", "8 a.m.", "8 p.m.", "08:00.", "8 a. m.", "8 a.m. UTC.", "08:00Z."]
+)
+@pytest.mark.parametrize("verdict", ["contradiction", "unrelated"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("The retry limit is 15 attempts.", "The retry limit is 5 attempts."),
+        ("Deployment accepted.", "Deployment cancelled."),
+        ("East deployment accepted.", "East deployment cancelled."),
+        ("East is enabled.", "East is disabled."),
+        ("East passed.", "East failed."),
+        ("The retry limit is 20.", "The retry limit is 30."),
+        ("Limit is 20.", "Limit is 30."),
+        ("West deployment failed.", "West deployment succeeded."),
+        ("EST is enabled.", "EST is disabled."),
+        ("In production the rollout was approved.", "In production the rollout was rejected."),
+        ("On Tuesday deployment was accepted.", "On Tuesday deployment was cancelled."),
+        ("For new users, sign-in is mandatory.", "For new users, sign-in is forbidden."),
+        ("At the office access is required.", "At the office access is forbidden."),
+        ("UTC timestamps are mandatory.", "UTC timestamps are forbidden."),
+        ("UTC timestamps must be kept.", "UTC timestamps must be removed."),
+        ("On Monday the maintenance window starts.", "On Tuesday the maintenance window starts."),
+        ("On Tuesday deployment was approved.", "On Friday deployment was approved."),
+        ("On May 6, we stop retries.", "On May 10, we stop retries."),
+        ("On Mar. 12, 2026, the policy changes.", "On Mar. 15, 2026, the policy changes."),
+        ("On Saturday access is mandatory.", "On Sunday access is mandatory."),
+        ("At 08:00 the maintenance window starts.", "At 10:00 the maintenance window starts."),
+        ("At 8 a.m. the servers restart.", "At 9 a.m. the servers restart."),
+        ("At 8 a. m. UTC we start maintenance.", "At 9 a. m. UTC we start maintenance."),
+        ("On Tuesday, the service is down.", "On Thursday, the service is down."),
+        ("At 8:30, the service is down.", "At 9:30, the service is down."),
+        ("UTC timestamps must be kept, per policy.", "UTC timestamps must be removed, per policy."),
+        ("The maintenance window starts at 08:00.", "The maintenance window starts at 10:00."),
+        (
+            "The maintenance window for operations starts on Monday.",
+            "The maintenance window for operations starts on Friday.",
+        ),
+        ("The backup is at 8 a.m. UTC.", "The backup is at 9 a.m. UTC."),
+        (
+            "Registration for contractors closes at 8 AM.",
+            "Registration for contractors closes at 10 AM.",
+        ),
+        ("The meeting is for Finance on Monday.", "The meeting is for Finance on Thursday."),
+        (
+            "The deadline for filing is on March 1, 2026.",
+            "The deadline for filing is on May 1, 2026.",
+        ),
+        (
+            "UTC timestamps must be kept, per policy 7.",
+            "UTC timestamps must be removed, per policy 7.",
+        ),
+        (
+            "The maintenance window for operations is at 08:00.",
+            "The maintenance window for operations is at 10:00.",
+        ),
+        ("In production limit is 2.", "In production limit is 4."),
+        ("UTC records require approval.", "UTC records require deletion."),
+        ("UTC timestamps expire.", "UTC timestamps persist."),
+        ("GMT logging enabled.", "GMT logging disabled."),
+        ("UTC dates start on Monday.", "UTC dates start on Friday."),
+        ("In production deployment succeeded.", "In production deployment failed."),
+        ("At the office visitors must register.", "At the office visitors must leave."),
+    ],
+)
+async def test_a_clock_can_end_the_sentence_before_a_separate_dispute(
+    row_env: NS, clock: str, verdict: str, reverse: bool, first: str, second: str
+) -> None:
+    end = f" at {clock}" if clock else "."
+    a = f"The retry delay is 2ms for billing{end} {first}"
+    b = f"The retry delay is 2ms for shipping{end} {second}"
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if verdict == "unrelated":
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("manual_review")
+    assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("On Tuesday all transactions stop.", "On Thursday all transactions stop."),
+        ("On Tuesday at 8 AM all transactions stop.", "On Friday at 8 AM all transactions stop."),
+        ("On Tuesday at 08:00, we stop.", "On Tuesday at 17:00, we stop."),
+        ("On Tuesday at 8 AM we stop.", "On Friday at 5 PM we stop."),
+        ("All transactions stop on Tuesday.", "All transactions stop on Friday."),
+        ("All transactions stop at 08:00.", "All transactions stop at 10:00."),
+        ("Maintenance starts on Mar. 12 at 8 AM.", "Maintenance starts on Mar. 15 at 8 AM."),
+        ("At 8 AM on Tuesday we stop.", "At 8 AM on Friday we stop."),
+        ("We stop at 8 a.m. on Tuesday.", "We stop at 8 a.m. on Thursday."),
+        ("On Tuesday at 8 a.m. the service stops.", "On Friday at 8 a.m. the service stops."),
+        ("Maintenance starts at 08:00 on Tuesday.", "Maintenance starts at 08:00 on Friday."),
+        ("We stop on Tuesday at 8 AM.", "We stop on Friday at 08:00."),
+        ("We stop on Tuesday. Tickets stay open.", "We stop on Friday. Tickets stay open."),
+        ("We stop on Tuesday at 8 AM.", "We stop on Tuesday at 9 AM."),
+        ("On Mar. 12, we stop at 8 AM.", "On Mar. 12, we stop at 9 AM."),
+        ("On Mar. 12, the policy changes.", "On Mar. 15, the policy changes."),
+        ("At 8 AM we start maintenance.", "At 10 AM we start maintenance."),
+    ],
+)
+@pytest.mark.parametrize(
+    ("first_clock", "second_clock"),
+    [("", ""), (" at 8 a.m", " at 08:00"), (" at 8 a.m. UTC", " at 08:00Z")],
+)
+async def test_a_shared_reading_cannot_decide_when_the_next_event_starts(
+    row_env: NS,
+    reverse: bool,
+    verdict: str,
+    before: str,
+    after: str,
+    first_clock: str,
+    second_clock: str,
+) -> None:
+    a = f"The retry delay is 2ms for billing{first_clock}. {before}"
+    b = f"The retry delay is 2ms for billing{second_clock}. {after}"
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if verdict == "unrelated":
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+
+
+@pytest.mark.parametrize("service", ["A", "API"])
+@pytest.mark.parametrize("join", [" and ", ", and ", ", but ", "; "])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_service_before_a_conjunction_keeps_its_last_letter(
+    row_env: NS, service: str, reverse: bool, join: str
+) -> None:
+    a = f"The limit changed from 20 to 40 at 8 a.m. for {service}{join}on Tuesday we stop."
+    b = f"The limit is 40 at 08:00 for {service}{join}on Tuesday we stop."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_restated_deadline_can_clear_an_old_link(row_env: NS, reverse: bool) -> None:
+    a = "The delay is 2ms. The deadline is 3/12."
+    b = "The delay is 2ms. The deadline changed from 3/8 to 3/12."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("verdict", ["contradiction", "update", "unrelated"])
+@pytest.mark.parametrize("current", ["3/12", "3/18"])
+async def test_a_shared_change_stays_intact_when_the_deadline_quotes_an_old_date(
+    row_env: NS, reverse: bool, verdict: str, current: str
+) -> None:
+    intro = "The limit changed from 20 to 40."
+    a = f"{intro} The deadline is 3/12."
+    b = f"{intro} The deadline changed from 3/8 to {current}."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if verdict == "unrelated":
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if current == "3/12":
+        assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if verdict == "unrelated" else [])
+    else:
+        assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("verdict", ["contradiction", "update"])
+@pytest.mark.parametrize("current", ["2ms", "3ms"])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "The limit changed from 20 to 40. The gate is open.",
+        "The deadline changed from March 9 to March 12.",
+        "The retry count changed from 20 to 40.",
+        "The retry count changed from 20 to 40. The gate is open.",
+    ],
+)
+async def test_a_shared_middle_change_preserves_the_first_reading(
+    row_env: NS, reverse: bool, verdict: str, current: str, tail: str
+) -> None:
+    a = f"The delay is 2ms. {tail}"
+    b = f"The delay changed from 1ms to {current}. {tail}"
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if current == "2ms":
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "same_current_value"
+    elif verdict == "update":
+        assert row_env.acted == [(cr.RETIRE, "m1", "m2")]
+    else:
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+
+
+def test_a_fraction_is_not_the_date_of_a_separate_event() -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    claims = [json.dumps(f"The delay is 2ms. The limit is 1/{d} second.") for d in (2, 3)]
+    assert intra_batch_supersessions(claims, ["one", "two"]) == [(0, 1)]
+
+
+def test_a_clock_in_a_qualifier_does_not_start_an_event() -> None:
+    from server.memory.domain.conflicts import _scheduled_event
+
+    event = "On Tuesday we stop."
+    direct = f"The delay is 2ms for billing. {event}"
+    qualified = f"The delay is 2ms at 08:00 for billing. {event}"
+    assert _scheduled_event(direct) is not None
+    assert _scheduled_event(qualified) == _scheduled_event(direct)
+    dotted = f"The delay is 2ms for billing at 8 a.m. in production. {event}"
+    assert _scheduled_event(dotted) == _scheduled_event(direct)
+    single = f"The delay is 2ms at 8 a.m. for A and {event}"
+    assert _scheduled_event(single) == _scheduled_event(direct)
+    assert _scheduled_event("The delay is 2ms. The limit is 1/2 second.") is None
+    assert _scheduled_event("The delay is 2ms. We stop by 3/12.") is not None
+    next_clock = "At 9 a.m. UTC we stop."
+    assert _scheduled_event(f"The delay is 2ms at 8 a.m. {next_clock}") == _scheduled_event(
+        f"The delay is 2ms. {next_clock}"
+    )
+    next_day = "On Mar. 12, 2026, the policy changes."
+    assert _scheduled_event(f"The delay is 2ms at 8 a.m. {next_day}") == _scheduled_event(
+        f"The delay is 2ms. {next_day}"
+    )
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "unrelated", "contradiction"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        *[
+            (
+                f"The limit changed from 20 to 40. The next review is due {start}.",
+                f"The limit changed from 20 to 40. The next review is due {end}.",
+            )
+            for start, end in [
+                ("on March 12", "on March 18"),
+                ("March 12", "March 18"),
+                ("by March 12", "by March 18"),
+                ("by 12:00", "by 18:00"),
+                ("8 a.m.", "6 p.m."),
+                ("by 3/12", "by 3/18"),
+                ("2027-03-12", "2027-03-18"),
+                ("tomorrow", "today"),
+            ]
+        ],
+        (
+            "The delay is 2ms. The shutdown date is 3/12.",
+            "The delay is 2ms. The shutdown date is 3/18.",
+        ),
+        (
+            "The delay is 2ms for billing. The shutdown date is 3/12.",
+            "The delay is 2 ms for billing. The shutdown date is 3/18.",
+        ),
+        (
+            "The delay is 2ms. The deadline changed from 3/8 to 3/12.",
+            "The delay is 2ms. The deadline changed from 3/8 to 3/18.",
+        ),
+        (
+            "The delay is 2ms. Date: 3/12.",
+            "The delay is 2ms. Date: 3/18.",
+        ),
+        (
+            "The delay is 2ms. The deadline is 3/12.",
+            "The delay is 2ms. The deadline changed from 3/8 to 3/18.",
+        ),
+        (
+            "The delay is 2ms. The shutdown date is 3/12.",
+            "The delay is 2ms. The shutdown date changed from 3/8 to 3/18.",
+        ),
+        (
+            "The limit changed from 20 to 40. The shutdown date is 3/12.",
+            "The limit changed from 20 to 40. The shutdown date changed from 3/8 to 3/18.",
+        ),
+        (
+            "The delay is 2ms. The deadline is 2027-03-11.",
+            "The delay is 2ms. The deadline is 2027-03-12 instead of 2027-03-11.",
+        ),
+        (
+            "The limit changed from 20 to 40. The deadline is 3/12/2027.",
+            "The limit changed from 20 to 40. The deadline changed from 3/8/2027 to 3/18/2027.",
+        ),
+        *[
+            (f"{claim}{gap}on Tuesday we stop.", f"{claim}{gap}on Friday we stop.")
+            for claim in ["The limit changed from 20 to 40", "The retry delay is 2ms for billing"]
+            for gap in ["; ", " and ", ", but "]
+        ],
+        (
+            "The retry delay changed from 1ms to 2ms for billing. On Tuesday we stop.",
+            "The retry delay changed from 1ms to 2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The retry delay is currently 2ms for billing. On Tuesday we stop.",
+            "The retry delay is currently 2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The retry delay changed from 1ms to 2ms for billing. On Tuesday we stop.",
+            "The retry delay is 2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The retry delay was 3ms for billing. It is now 2ms. On Tuesday we stop.",
+            "The retry delay is 2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The retry delay is +2ms for billing. On Tuesday we stop.",
+            "The retry delay is +2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The retry delay is 2ms for billing. In production the maintenance window starts on Tuesday.",
+            "The retry delay is 2ms for billing. In production the maintenance window starts on Friday.",
+        ),
+        (
+            "The retry delay is 2ms for billing. In production transactions stop at 08:00.",
+            "The retry delay is 2ms for billing. In production transactions stop at 09:00.",
+        ),
+        (
+            "The retry delay is 2ms for billing at 8 a.m. in production. On Tuesday we stop.",
+            "The retry delay is 2ms for billing at 08:00 in production. On Friday we stop.",
+        ),
+        (
+            "The retry delay is 2 ms for billing. On Tuesday we stop.",
+            "The retry delay is 2ms for billing. On Friday we stop.",
+        ),
+        (
+            "The limit changed from 20 to 40.",
+            "The limit changed from 20 to 40. On Tuesday we stop.",
+        ),
+        (
+            "The retry delay is 40ms until midnight.",
+            "The retry delay used to be 12ms. It is now 40ms until midnight. On Tuesday we stop.",
+        ),
+        (
+            "The retry delay is 2ms for billing.",
+            "The retry delay changed from 1ms to 2ms for billing. On Tuesday we stop.",
+        ),
+        (
+            "The delay is 2ms at 08:00 for billing.",
+            "The delay is 2ms at 08:00 for billing. On Tuesday we stop.",
+        ),
+        (
+            "The delay is 2ms at 08:00 for billing. On Tuesday we stop.",
+            "The delay is 2ms at 08:00 for billing. On Friday we stop.",
+        ),
+    ],
+)
+async def test_a_new_schedule_after_a_shared_amount_stays_for_review(
+    row_env: NS, first: str, second: str, reverse: bool, verdict: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    a, b = (second, first) if reverse else (first, second)
+    _pair_values(row_env, a, b)
+    if verdict == "unrelated":
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == ([] if verdict == "unrelated" else [(cr.FLAG, "m1", "m2")])
+    assert not intra_batch_supersessions([json.dumps(a), json.dumps(b)], ["reports/a", "reports/b"])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "contradiction"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("On Tuesday the limit is 1ms.", "On Tuesday the limit is 1 ms."),
+        ("On Tuesday the limit is 40 ms.", "On Tuesday the limit is 40.0 ms."),
+        (
+            "On Tuesday we stop at 8 a.m. Tickets stay open.",
+            "On Tuesday we stop at 08:00. Tickets stay open.",
+        ),
+        ("At 8 AM, the batch starts.", "At 08:00, the batch starts."),
+    ],
+)
+async def test_a_spelling_change_after_the_shared_reading_changes_no_schedule(
+    row_env: NS, reverse: bool, verdict: str, before: str, after: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions, several_changes
+
+    intro = "The retry delay is 2ms for billing. "
+    a, b = (intro + after, intro + before) if reverse else (intro + before, intro + after)
+    _pair_values(row_env, a, b)
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert not several_changes(a, b)
+    assert not intra_batch_supersessions([json.dumps(a), json.dumps(b)], ["reports/a", "reports/b"])
+
+
+@pytest.mark.parametrize("intro", ["The policy is active.", "The account limit is 5."])
+@pytest.mark.parametrize("reverse", [True, False])
+async def test_a_shared_intro_does_not_merge_different_service_schedules(
+    row_env: NS, intro: str, reverse: bool
+) -> None:
+    a = f"{intro} The retry delay is 1ms for billing on Monday at 8am."
+    b = f"{intro} The retry delay is 2ms for shipping on Monday at 8 am."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    assert not row_env.acted
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("8 AM", "08:00"),
+        ("8 a.m.", "08:00"),
+        ("8 AM UTC", "08:00Z"),
+        ("8 AM +0530", "8:00+05:30"),
+    ],
+)
+def test_an_equivalent_clock_on_the_next_event_preserves_the_shared_reading(
+    before: str, after: str
+) -> None:
+    from server.memory.domain.conflicts import several_changes
+
+    a = f"The retry delay is 2ms for billing. At {before}, the batch starts."
+    b = f"The retry delay is 2ms for billing. At {after}, the batch starts."
+    assert not several_changes(a, b)
+    a = f"The retry delay is 2ms for billing at 8 a.m. At {before} the batch starts."
+    b = f"The retry delay is 2ms for billing at 08:00. At {after} the batch starts."
+    assert not several_changes(a, b)
+    assert not several_changes(b, a)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("service", ["", " for billing"])
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("On Tuesday at 8 AM all transactions stop.", "On Friday at 8 AM all transactions stop."),
+        ("On Tuesday at 08:00, we stop.", "On Tuesday at 17:00, we stop."),
+        ("All transactions stop on Tuesday.", "All transactions stop on Friday."),
+        ("At 8 AM on Tuesday we stop.", "At 8 AM on Friday we stop."),
+        ("We stop at 8 a.m. on Tuesday.", "We stop at 8 a.m. on Thursday."),
+        ("We stop on Tuesday at 8 AM.", "We stop on Tuesday at 9 AM."),
+        ("On Tuesday we stop.", "We stop on Thursday."),
+        ("We stop at 08:00 Tuesday.", "We stop at 08:00 Friday."),
+        ("All transactions stop on Tuesday.", "All transactions continue on Tuesday."),
+        ("On Tuesday at 8 AM we stop.", "On Friday at 8 AM, we stop."),
+        ("We stop Tuesday at 8 am.", "We stop Friday at 8 am."),
+        ("We stop on 2026-01-02.", "We stop on 2026-01-03."),
+    ],
+)
+def test_an_import_keeps_the_disputed_event_after_a_shared_reading(
+    reverse: bool, service: str, before: str, after: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    events = [after, before] if reverse else [before, after]
+    values = [json.dumps(f"The retry delay is 2ms{service}. {part}") for part in events]
+    assert not intra_batch_supersessions(values, ["reports/a", "reports/b"])
+
+
+@pytest.mark.parametrize("day", ["Friday", "Saturday"])
+def test_a_shared_limit_cannot_retire_the_date_of_the_next_event(day: str) -> None:
+    from server.memory.domain.conflicts import updates_value
+
+    a = "The retry delay is 2ms for billing. On Tuesday all transactions stop."
+    b = f"The retry delay is 2ms for billing. On {day} all transactions stop."
+    assert not updates_value(a, b, old_key="reports/a", new_key="reports/b")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("clock", ["8 a.m.", "8 a. m. UTC", "8 a.m. UTC", "8 am UTC", "08:00Z"])
+async def test_a_clock_before_the_value_is_part_of_the_same_service(
+    row_env: NS, reverse: bool, clock: str
+) -> None:
+    a = f"The retry delay for billing at {clock} is 2ms."
+    b = f"The retry delay for billing at {clock} is 1ms."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("manual_review")
+    assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("clock", ["8 a.m.", "08:00", "8 a. m.", "8 a.m. UTC", "08:00Z"])
+@pytest.mark.parametrize("site", ["wing", "floor", "terminal"])
+async def test_a_site_after_a_clock_keeps_both_directions(
+    row_env: NS, reverse: bool, clock: str, site: str
+) -> None:
+    a = f"The retry delay is 2ms for billing at {clock} north {site}."
+    b = f"The retry delay is 1ms for billing at {clock} south {site}."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_rollout_decision_is_independent_of_a_measurement_site(
+    row_env: NS, reverse: bool
+) -> None:
+    a = "The rollout was approved and the retry delay is 1ms in production."
+    b = "The rollout was rejected and the retry delay is 1ms in staging."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("decision", ["passed", "failed"])
+@pytest.mark.parametrize(
+    ("template", "reason"),
+    [
+        (
+            "The rollout {decision} and the retry delay is {n}ms at station {n}.",
+            "different_locations",
+        ),
+        (
+            "The handoff changed from pending to {decision} and the retry delay is {n}ms at station {n}.",
+            "different_locations",
+        ),
+        (
+            "The rollout {decision} (the retry delay is {n}ms at station {n}).",
+            "different_locations",
+        ),
+        (
+            "The rollout {decision} — the retry delay is {n}ms at station {n}.",
+            "different_locations",
+        ),
+        (
+            "The retry delay is {n}ms at station {n} (the rollout {decision}).",
+            "different_locations",
+        ),
+        ("The rollout {decision} and the retry delay is {n}ms for {service}.", "different_targets"),
+        ("The rollout {decision}, the retry delay is {n}ms for {service}.", "different_targets"),
+        (
+            "The retry delay is {n}ms for {service}, but the rollout {decision}.",
+            "different_targets",
+        ),
+        ("The rollout {decision} and the retry delay is 1ms for {service}.", "different_targets"),
+        ("The rollout {decision} — the retry delay is {n}ms for {service}.", "different_targets"),
+        ("The rollout {decision} (the retry delay is {n}ms for {service}).", "different_targets"),
+        ("The retry delay is {n}ms for {service} (the rollout {decision}).", "different_targets"),
+        ("The retry delay is {n}ms for {service} — the rollout {decision}.", "different_targets"),
+        (
+            "The retry delay is {n}ms for {service} because the rollout {decision}.",
+            "different_targets",
+        ),
+        (
+            "The retry delay is {n}ms for {service} after the rollout {decision}.",
+            "different_targets",
+        ),
+        (
+            "The rollout {decision} when the retry delay is {n}ms for {service}.",
+            "different_targets",
+        ),
+        (
+            "The rollout {decision} because the retry delay is {n}ms for {service}.",
+            "different_targets",
+        ),
+        ("The rollout {decision} — the retry delay is {n}ms on node {n}.", "different_targets"),
+        ("The rollout {decision} when the retry delay is {n}ms on node {n}.", "different_targets"),
+        (
+            "The rollout {decision} because the retry delay is {n}ms on node {n}.",
+            "different_targets",
+        ),
+    ],
+)
+async def test_an_independent_decision_must_agree_before_dismissing_different_sites(
+    row_env: NS, reverse: bool, decision: str, template: str, reason: str
+) -> None:
+    a = template.format(decision="passed", n=1, service="billing")
+    b = template.format(decision=decision, n=2, service="shipping")
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    if decision == "passed":
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == reason
+    else:
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("on Monday at 8am", "on Monday at 8 am"),
+        ("at 8:00 AM", "at 08:00"),
+        ("at 8 am on March 12", "on 3/12 at 8:00am"),
+        ("at 08:00 UTC", "at 8 am UTC"),
+        ("on Monday at 8am UTC", "on Monday at 08:00Z"),
+        ("at 8 am", "at 08:00:00+00:00"),
+        ("at 8 am PDT", "at 8am America/Los_Angeles"),
+        ("at 8 a.m.", "at 08:00"),
+        ("at 8am pst", "at 8:00 AM PST"),
+        ("at 8 a.m. PDT", "at 08:00-0700"),
+        ("at 8:00 p.m. America/Los_Angeles", "at 20:00 PST"),
+        ("at 8 AM UTC +05:30", "at 08:00+0530"),
+        ("at 8 AM GMT - 7", "at 08:00-0700"),
+        ("at 8 AM SGT", "at 08:00+0800"),
+        ("at 8 AM SAST", "at 08:00+02:00"),
+        ("at 8 AM chst", "at 08:00+1000"),
+        ("at 8 AM WEST", "at 08:00+0100"),
+        ("at 8 AM CHADT", "at 08:00+1345"),
+        ("at 8 AM CAT", "at 08:00+0200"),
+        ("at 8 AM WITA", "at 08:00+0800"),
+        ("at 8am ET", "at 08:00 EST"),
+        ("at 8 AM PT", "at 08:00 PST"),
+        ("at 8 a.m. in production", "at 08:00 in production"),
+        ("at 8 p.m. SAST at the office", "at the office"),
+        ("at 8 a.m. UTC in production", "in production"),
+        ("at 8 a.m. at the office", "at the office"),
+        ("at 08:00 at station 1", "at station 1"),
+        ("at 8 AM AT", "at 8 a.m. AST"),
+        ("at 8 AM AT at station 1", "at 08:00 AST at station 1"),
+        ("at 8 a.m. on node 1", "at 08:00 on node 1"),
+        ("on 12.03.2025", "on March 12, 2025"),
+        ("on Mar. 12. 3 retries remain", "on March 12, 2025. 3 retries remain"),
+        ("at 8am UTC+05:30", "at 08:00+0530"),
+        ("at 8 am in production", "in production at 08:00"),
+    ],
+)
+@pytest.mark.parametrize("service", ["billing", "shipping"])
+@pytest.mark.parametrize(
+    "link", [" for ", ". This applies to ", ". It applies to ", ". That applies to "]
+)
+@pytest.mark.parametrize("reading", ["is 1ms", "changed from 2ms to 1ms"])
+async def test_a_clock_on_a_service_does_not_change_its_name(
+    row_env: NS, reverse: bool, left: str, right: str, service: str, link: str, reading: str
+) -> None:
+    a = f"The retry delay {reading}{link}billing {left}."
+    b = f"The retry delay is 2ms{link}{service} {right}."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "contradiction", 1.0))
+    await _resolve("manual_review")
+    if service == "billing":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("linked", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("link", [" for ", ". This applies to "])
+@pytest.mark.parametrize(
+    ("left", "right", "same"),
+    [
+        ("billing at 8 am UTC", "billing at 08:00Z", True),
+        ("billing at 8:00 a.m. GMT", "billing at 08:00:00+00:00", True),
+        ("billing at 8 PM", "billing at 20:00", True),
+        ("billing at 12:05 pm PST", "billing at 12:05 PST", True),
+        ("billing at 12 AM UTC+05:30", "billing at 00:00+0530", True),
+        ("billing at 8am UTC at station 1", "billing at 08:00Z at station 1", True),
+        ("billing at 8am UTC at station 1", "billing at 08:00Z at station 2", False),
+        ("billing at 8 a.m. east 1", "billing at 8 a.m. west 1", False),
+        ("billing at 8:30 p.m. east 1", "billing at 20:30 east 1", True),
+        ("billing at 8 am UTC east 1", "billing at 08:00Z east 1", True),
+        ("billing at 8 a.m. north 1", "billing at 08:00 north 1", True),
+        ("billing at 8 a.m. north wing", "billing at 08:00 north wing", True),
+        ("billing at 8 a.m. PST north wing", "billing at 08:00 PST north wing", True),
+        ("billing at 8 a. m. east 1", "billing at 08:00 west 1", False),
+        ("billing at 8 am UTC east 1", "billing at 08:00Z east 2", False),
+        ("billing at 8 am UTC", "shipping at 08:00Z", False),
+        ("billing at 8 pm UTC", "billing at 08:00Z", False),
+        ("billing at 8 am UTC", "billing at 08:00-07:00", False),
+        ("billing at 8 am", "billing at 08:00Z", False),
+        ("billing at 8:00 am", "billing at 08:00:01", False),
+    ],
+)
+async def test_only_the_same_service_and_clock_keep_a_measurement_dispute(
+    row_env: NS, linked: bool, reverse: bool, link: str, left: str, right: str, same: bool
+) -> None:
+    a = f"The retry delay changed from 2ms to 1ms{link}{left}."
+    b = f"The retry delay is 2ms{link}{right}."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("manual_review")
+    if same == linked:
+        assert not row_env.acted
+    else:
+        assert row_env.acted == [(cr.FLAG if same else cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize("other", ["in staging", "on node 2", "in production for billing"])
+def test_a_date_on_the_new_reading_keeps_distinct_sites(other: str) -> None:
+    from server.memory.domain.conflicts import multiple_targets
+
+    first = "in production for shipping" if "billing" in other else "in production"
+    assert multiple_targets(f"The retry delay changed from 2ms {first} to 1ms {other} on March 12.")
+
+
+def test_a_date_on_a_repeated_site_stays_with_the_claim() -> None:
+    from server.memory.domain.conflicts import current_claims, same_content_words
+
+    changed = "The retry delay changed from 2ms in production to 1ms in production on March 12."
+    peer = "The retry delay is 1ms in production on March 13."
+    assert "March 12" in current_claims(changed, peer)[0]
+    assert not same_content_words(changed, peer)
+
+
+async def _check_one_reading(
+    row_env: NS, reverse: bool, amount: int, first: str, second: str
+) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    agrees = amount == 1
+    assert same_content_words(first, second) is agrees
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update" if agrees else "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] == (
+        "same_current_value" if agrees else "different_values"
+    )
+
+
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize("binding", ["unchanged", "other", "any", "incomplete"])
+async def test_a_queued_update_checks_the_exception_after_rereading_both_notes(
+    row_env: NS, policy: str, binding: str
+) -> None:
+    from server.core.hashing import sha256_value_json
+
+    row_env.mem.memory_key = "new_key"
+    row_env.heads["m2"].memory_key = "old_key"
+    row_env.peers[0]["memory_key"] = "old_key"
+    _pair_values(row_env, "The office is in Rome.", "The office is in Paris.")
+    h = sha256_value_json(row_env.mem.value_text)
+    other = sha256_value_json(row_env.heads["m2"].value_text)
+    row_env.exceptions["old_key"] = {
+        "unchanged": (h, other),
+        "any": ("", ""),
+        "other": (h, h),
+        "incomplete": (h, ""),
+    }[binding]
+    await _resolve(policy)
+    if binding in ("any", "unchanged"):
+        assert not row_env.acted
+    else:
+        assert row_env.acted == [(cr.FLAG if policy == "manual_review" else cr.RETIRE, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize(
+    ("left", "right", "opposed"),
+    [
+        (
+            "The request was approved. Now it is public.",
+            "The request was denied. Now it is public.",
+            True,
+        ),
+        (
+            "The product was approved for import. It is now available.",
+            "The product was denied import. It is now available.",
+            True,
+        ),
+        (
+            "The queue was enabled. It is now open to everyone.",
+            "The queue was disabled. It is now open to everyone.",
+            True,
+        ),
+        (
+            "The reports were accepted. They are now ready.",
+            "The reports were declined. They are now ready.",
+            True,
+        ),
+        ("The queue was enabled. It is now disabled.", "The queue is disabled.", False),
+        ("The retry policy is on for billing.", "The retry policy is off for billing.", True),
+        ("The retry policy is on for billing.", "The retry policy is off for billing", True),
+        (
+            "The retry policy for billing is on in production.",
+            "The retry policy is off for billing in production.",
+            True,
+        ),
+        (
+            "The retry policy for billing is currently on in production.",
+            "The retry policy is off in production for billing.",
+            True,
+        ),
+        (
+            "The retry policy for billing is now on in production.",
+            "The retry policy is off in production. This applies to billing.",
+            True,
+        ),
+        (
+            "The retry policy is on for billing in production.",
+            "The retry policy is off. This applies to billing in production.",
+            True,
+        ),
+        ("The retry policy is on for billing.", "The retry policy for billing is now off.", True),
+        (
+            "The retry policy for billing is on.",
+            "The Retry Policy is currently off for billing.",
+            True,
+        ),
+        ("The retry policy is on for billing.", "The Retry Policy for billing is off.", True),
+        (
+            "The retry policy for billing is now on.",
+            "The retry policy is off. This applies to billing.",
+            True,
+        ),
+        ("The retry policy is on for billing.", "The retry policy is now off for billing.", True),
+        (
+            "The retry policy is on for billing.",
+            "The Retry Policy for billing was on, now off.",
+            True,
+        ),
+        ("The retry policy is on for billing.", "The retry policy for billing is off", True),
+        ("The retry policy is on for billing.", "The retry policy for shipping is off", False),
+        ("The request was approved.", "The request was denied", True),
+        ("The request was approved?", "The request was denied", False),
+        ("The retry policy is on for billing.", "The retry policy is off for shipping", False),
+        (
+            "The timeout is 1ms. The retry policy is on for billing",
+            "The timeout is 1ms. The retry policy is off. This applies to billing.",
+            True,
+        ),
+        (
+            "The retry policy is on for billing.",
+            "The retry policy was on. It is now off for billing.",
+            True,
+        ),
+        (
+            "The retry policy is enabled for billing.",
+            "The retry policy was enabled for billing. It is now disabled for billing.",
+            True,
+        ),
+        (
+            "The retry policy is on for billing.",
+            "The retry policy is off. This applies to billing.",
+            True,
+        ),
+        (
+            "The retry policy is enabled for billing.",
+            "The retry policy is off. This applies to billing.",
+            True,
+        ),
+        (
+            "The timeout is 1ms. The retry policy is on for billing.",
+            "The timeout is 1ms. The retry policy is off. This applies to billing.",
+            True,
+        ),
+        (
+            "The timeout is 1.0 ms. The retry policy is enabled for billing.",
+            "The timeout is 1ms. The retry policy is off. This applies to billing.",
+            True,
+        ),
+        (
+            "The timeout is 1.0 ms. The retry policy is on for billing.",
+            "The timeout is 1ms. The retry policy is off. This applies to shipping.",
+            False,
+        ),
+        (
+            "The timeout is 1ms. The retry policy is on for billing.",
+            "The timeout is 1ms. The retry policy is off. This applies to shipping.",
+            False,
+        ),
+        (
+            "The retry policy is on for billing.",
+            "The retry policy is off. This applies to shipping.",
+            False,
+        ),
+        (
+            "The retry policy is on for billing.",
+            "The retry policy is off for shipping.",
+            False,
+        ),
+        (
+            "The retry policy is on for billing.",
+            "The billing window is off for billing.",
+            False,
+        ),
+        (
+            "The report was approved. It is now ready.",
+            "The import was denied. It is now ready.",
+            False,
+        ),
+        ("The request was approved for export.", "The request was denied import.", False),
+        ("The request was approved yesterday.", "The request was denied today.", False),
+        ("The request was approved.", "The request was accepted.", False),
+    ],
+)
+async def test_matching_decisions_survive_a_missed_subject_or_a_second_read(
+    row_env: NS, reverse: bool, linked: bool, left: str, right: str, opposed: bool
+) -> None:
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    entry = _entry("p1", "unrelated" if linked else "contradiction", 1.0)
+    row_env.answer = _answer({**entry, "same_entity": False, "same_attribute": False})
+    await _resolve()
+    if opposed:
+        assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+        (audit,) = row_env.audits[0]
+        assert audit["reason"] == "different_values" and audit["same_entity"] is False
+    elif not linked:
+        assert not row_env.acted
+    else:
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("prefix", ["", "The timeout is 1ms. "])
+@pytest.mark.parametrize(
+    "billing",
+    [
+        "The retry policy for billing is on.",
+        "The retry policy for billing is currently on.",
+        "The retry policy is on for billing.",
+    ],
+)
+async def test_a_shared_environment_keeps_both_services(
+    row_env: NS, reverse: bool, prefix: str, billing: str
+) -> None:
+    scope = " This applies to production."
+    left = prefix + billing + scope
+    right = prefix + "The retry policy for shipping is off." + scope
+    _pair_values(row_env, *((right, left) if reverse else (left, right)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    await _resolve("newest_wins")
+    assert all(action != cr.RETIRE for action, *_ in row_env.acted)
+    assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("prefix", ["", "The timeout is 1ms. "])
+@pytest.mark.parametrize(
+    "billing",
+    [
+        "The retry policy is on for billing.",
+        "The retry policy is on. This applies to billing.",
+        "The retry policy for billing is on.",
+    ],
+)
+async def test_a_service_before_the_verb_cannot_replace_another_service(
+    row_env: NS, reverse: bool, prefix: str, billing: str
+) -> None:
+    other = "The retry policy for shipping is off."
+    left, right = prefix + billing, prefix + other
+    _pair_values(row_env, *((right, left) if reverse else (left, right)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "update", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("same_service", [False, True])
+@pytest.mark.parametrize("verdict", ["unrelated", "update"])
+@pytest.mark.parametrize(
+    ("first", "second", "conversion"),
+    [
+        (
+            "The retry delay is 12 ms for billing.",
+            "The retry delay for billing changed from 12 ms to 40 seconds.",
+            True,
+        ),
+        (
+            "The retry delay for billing is 12 ms.",
+            "The retry delay changed from 12 ms to 40 seconds for billing.",
+            True,
+        ),
+        (
+            "The retry delay changed from 12 ms to 50 ms for billing.",
+            "The retry delay for billing changed from 12 ms to 40 seconds.",
+            True,
+        ),
+        (
+            "The retry delay for billing was 12 ms, now 40 seconds.",
+            "The retry delay is 12 ms for billing.",
+            True,
+        ),
+        (
+            "The retry delay for billing is 40 seconds, up from 12 ms.",
+            "The retry delay is 12 ms for billing.",
+            True,
+        ),
+        (
+            "The retry policy for billing is on in production.",
+            "The retry policy is off for billing in production.",
+            False,
+        ),
+        (
+            "The retry policy for billing is currently on in production.",
+            "The retry policy is off in production for billing.",
+            False,
+        ),
+        (
+            "The retry policy for billing is now on in production.",
+            "The retry policy is off in production. This applies to billing.",
+            False,
+        ),
+        (
+            "The retry policy is on for billing in production.",
+            "The retry policy is off. This applies to billing in production.",
+            False,
+        ),
+    ],
+)
+async def test_the_service_stays_with_the_state_or_conversion(
+    row_env: NS,
+    reverse: bool,
+    same_service: bool,
+    verdict: str,
+    first: str,
+    second: str,
+    conversion: bool,
+) -> None:
+    if not same_service:
+        second = second.replace("billing", "shipping")
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if same_service and verdict == "update" and not conversion:
+        # A confirmed update can replace the state of the same service.
+        assert row_env.acted == [(cr.RETIRE, "m1", "m2")]
+    elif same_service:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_values"
+    elif verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("mode", ["cross", "weak", "update", "keys", "condition"])
+async def test_opposite_decisions_still_need_an_in_scope_confident_contradiction(
+    row_env: NS, mode: str
+) -> None:
+    _pair_values(
+        row_env,
+        "The request was approved. Now it is public.",
+        "The request was denied. Now it is public.",
+    )
+    if mode == "condition":
+        _pair_values(
+            row_env,
+            "If the request was approved, record it.",
+            "If the request was denied, record it.",
+        )
+    if mode == "cross":
+        row_env.mem.user_id = row_env.heads["m2"].user_id = "-"
+    if mode == "keys":
+        row_env.mem.memory_key = "approved"
+        row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = "denied"
+    entry = _entry(
+        "p1", "update" if mode == "update" else "contradiction", 0.9 if mode == "weak" else 1.0
+    )
+    row_env.answer = _answer({**entry, "same_entity": False, "same_attribute": False})
+    await _resolve()
+    assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "mode", ["same", "cross", "unsure", "different", "update", "entity", "keys", "measures"]
+)
+async def test_a_disputed_property_needs_a_shared_subject_and_different_values(
+    row_env: NS, mode: str, reverse: bool
+) -> None:
+    a = "The report is ready. It was approved."
+    b = "The report is ready. It was rejected."
+    if mode == "different":
+        b = "The report is ready. It was submitted on time."
+    if mode == "measures":
+        a = "The maximum retry count for batch import is 12 attempts."
+        b = "The wait between retries for batch import is 30 seconds."
+    if mode == "cross":
+        row_env.mem.user_id = row_env.heads["m2"].user_id = "-"
+    if mode == "keys":
+        row_env.mem.memory_key = "approved" if reverse else "rejected"
+        row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = (
+            "rejected" if reverse else "approved"
+        )
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    v = _entry(
+        "p1", "update" if mode == "update" else "contradiction", 0.9 if mode == "unsure" else 1.0
+    )
+    row_env.answer = _answer({**v, "same_entity": mode != "entity", "same_attribute": False})
+    await _resolve("newest_wins")
+    if mode == "same":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+        (audit,) = row_env.audits[0]
+        assert audit["reason"] == "different_values" and audit["same_attribute"] is False
+    else:
+        assert not row_env.acted
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("a", "b", "clear"),
+    [
+        ("The temperature is -5 degrees.", "The temperature is 5 degrees.", False),
+        ("The temperature is 5 degrees.", "The temperature is −5 degrees.", False),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 is -5 degrees.",
+            False,
+        ),
+        (
+            "The temperature at station 5 is −5 degrees.",
+            "The temperature at station 5 is 5 degrees.",
+            False,
+        ),
+        (
+            "The temperature at station 5 is -5 degrees.",
+            "The temperature at station 5 is −5 degrees.",
+            True,
+        ),
+        ("The temperature is 0.5 degrees.", "The temperature is -0.5 degrees.", False),
+        ("The temperature is -5 degrees.", "The temperature is −5 degrees.", True),
+        ("The minimum is -5 degrees.", "The maximum is 5 degrees.", True),
+        ("The trip started on 2026-01-05.", "The trip ended on 2026-01-06.", True),
+    ],
+)
+async def test_a_sign_can_be_the_only_difference_in_a_dispute(
+    row_env: NS, reverse: bool, a: str, b: str, clear: bool
+) -> None:
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("manual_review")
+    if clear:
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_values"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("The lead is Riley", "The lead changed from Riley to Morgan"),
+        ("The lead is Taylor.", "The lead is now Dana, who took over from Taylor."),
+        ("The lead is Riley.", "The lead is Morgan, previously Riley."),
+        ("The alarm is at 09:00.", "The alarm moved from 09:00 to 10:00."),
+        ("The temperature is -5 degrees.", "The temperature changed from -5 to 5 degrees."),
+        ("The temperature is 5 degrees.", "The temperature changed from 5 to −5 degrees."),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to -5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is -5 degrees.",
+            "The temperature at station 5 changed from −5 to 5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to −5 degrees.",
+        ),
+        ("The temperature is −0.5 degrees.", "The temperature changed from -0.5 to 0.5 degrees."),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12."),
+        (
+            "The retry limit for server 12 is 12.",
+            "The retry limit for server 12 changed from 12 to 40.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to 15 degrees.",
+        ),
+        (
+            "The maintainer for project Robin is Robin.",
+            "The maintainer for project Robin changed from Robin to Pat.",
+        ),
+        (
+            "The retry limit is 12.",
+            "The retry limit changed from 12 to 40. Another service has a limit of 12.",
+        ),
+        (
+            "The lead is Sam.",
+            "The lead changed from Sam to Kim. Another team works with Sam.",
+        ),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 2025-04-12."),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12, 2025."),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 12 March 2025."),
+        ("The retry limit is 12.", "The retry limit is 40. It was 12."),
+        ("The timeout is 1.2 ms.", "The timeout changed from 1.2 ms to 12 ms."),
+        ("The timeout is 1.2ms.", "The timeout changed from 1.2ms to 12ms."),
+        ("The rate is 12.", "The rate changed from 12 to 1.2."),
+        ("The rate is 1.23.", "The rate changed from 1.23 to 12.3."),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms.",
+            "The timeout is 1.0ms. The retry delay changed from 12 ms to 40 ms.",
+        ),
+        (
+            "The limit is 5.0. The timeout is 1 ms. The retry delay is 1.2 ms.",
+            "The limit is 5. The timeout is 1.0ms. The retry delay changed from 1.2 ms to 12 ms.",
+        ),
+        (
+            "The limit is 1/2 second.",
+            "The limit changed from 1/2 second to 1/3 second.",
+        ),
+        (
+            "The limit is 3/4.",
+            "The limit changed from 3/4 to 4/5.",
+        ),
+        (
+            "The limit is -1/3s.",
+            "The limit changed from -1/3s to -2/3s.",
+        ),
+        (
+            "The retry limit is 12 attempts per batch.",
+            "The retry limit is 40 attempts per batch. It was 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 12 requests per client each hour.",
+            "The retry limit is 40 requests per client each hour. It was 12 requests per client each hour.",
+        ),
+        (
+            "The retry limit is 12 per user per project per day.",
+            "The retry limit changed from 12 to 40 per user per project per day.",
+        ),
+        (
+            "The timeout is 12 seconds.",
+            "The timeout is 40 seconds. It changed from 12 seconds.",
+        ),
+        ("The release owner is Sam.", "We switched the release owner from Sam to Pat."),
+        ("The meeting is at 12:30.", "The meeting changed from 12:30 to 12:45."),
+        (
+            "The meeting is March 12, 2025 at 09:00.",
+            "The meeting changed from March 12, 2025 to March 18, 2025 at 09:00.",
+        ),
+        (
+            "The retry limit is 12 for billing.",
+            "The retry limit is 40 instead of 12 for billing.",
+        ),
+        (
+            "The retry limit is 12 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch for billing"
+            " to 40 attempts per batch for billing.",
+        ),
+        (
+            "The retry limit is 12 for Billing.",
+            "The retry limit is 40 instead of 12 for billing.",
+        ),
+        (
+            "The meeting is March 12 at 09:00.",
+            "The meeting changed from March 12 to March 18 at 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12.",
+            "The meeting is at 10:00 on March 12 instead of 09:00.",
+        ),
+        (
+            "The meeting is on March 12 at 09:00.",
+            "The meeting is on March 18 at 09:00 instead of March 12.",
+        ),
+        (
+            "The meeting is on Tuesday at 09:00.",
+            "The meeting is on Tuesday at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on Tuesday.",
+            "The meeting is at 09:00 on Wednesday instead of Tuesday.",
+        ),
+        (
+            "The meeting is on Tuesday at 09:00.",
+            "The meeting is at 09:00 on Wednesday instead of Tuesday.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12, 2025.",
+            "The meeting is at 09:00 on March 18, 2025 instead of March 12, 2025.",
+        ),
+        (
+            "The meeting is on March 12, 2025 at 09:00.",
+            "The meeting is at 09:00 on March 18, 2025 instead of March 12, 2025.",
+        ),
+        (
+            "The meeting is at 9 am on Friday.",
+            "The meeting is on Friday at 10 am instead of 9 am.",
+        ),
+        (
+            "The meeting is on Wednesday, March 12 at 09:00.",
+            "The meeting is on Wednesday, March 12 at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on 3/12/2025.",
+            "The meeting is at 09:00 on 3/18/2025 instead of 3/12/2025.",
+        ),
+        (
+            "The meeting is on March 12 at 09:00.",
+            "The meeting is on March 12 at 10:00 instead of 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12.",
+            "The meeting is at 09:00 on March 18 instead of March 12.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12.",
+            "The meeting changed from March 12 to March 18 at 09:00.",
+        ),
+        (
+            "The meeting is March 12 at 09:00.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+        ),
+        (
+            "The deadline is 2025-04-12 at 10:30.",
+            "The deadline changed from 2025-04-12 to 2025-04-18 at 10:30.",
+        ),
+        (
+            "The meeting is at 09:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+        ),
+        (
+            "The meeting is at 09:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is on Tuesday at 9 a.m. instead of 8 a.m.",
+        ),
+        (
+            "The meeting is at 8 a.m. on Tuesday.",
+            "The meeting is at 8 a.m. on Wednesday instead of Tuesday.",
+        ),
+        (
+            "The meeting is at 8 a.m. on Tuesday.",
+            "The meeting is at 9 a.m. instead of 8 a.m. on Tuesday.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is on Wednesday at 8 a.m. instead of Tuesday.",
+        ),
+        (
+            "The meeting is at 8:00 p.m. on Tuesday.",
+            "The meeting is on Tuesday at 9:00 p.m. instead of 8:00 p.m.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 P.M. on tuesday instead of 8 A.M.",
+        ),
+        (
+            "The meeting is on Tuesday at 8 a.m.",
+            "The meeting is at 8 A.M. on Friday instead of TUESDAY.",
+        ),
+        (
+            "The deadline is 2027-03-11.",
+            "The deadline is 2027-03-12 instead of 2027-03-11.",
+        ),
+    ],
+)
+async def test_a_quoted_change_still_needs_a_decision(
+    row_env: NS, reverse: bool, linked: bool, a: str, b: str
+) -> None:
+    row_env.mem.memory_key = "lead/one"
+    row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = "lead/two"
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+    assert row_env.audits[0][0]["reason"] == "different_values"
+
+
+@pytest.mark.parametrize("verdict", ["contradiction", "update"])
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("previous", "change", "disputed"),
+    [
+        (
+            "The meeting is at 09:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+            True,
+        ),
+        (
+            "The meeting is March 12 at 09:00.",
+            "The meeting changed from March 12 to March 18 at 09:00.",
+            True,
+        ),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40.", True),
+        (
+            "The meeting is at 09:00 on Tuesday.",
+            "The meeting is now at 10:00 instead of 09:00 on Tuesday.",
+            True,
+        ),
+        (
+            "The meeting is at 09:00 on 2025-04-18.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+            False,
+        ),
+        (
+            "The meeting is at 09:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+            True,
+        ),
+        (
+            "The meeting is at 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2026.",
+            False,
+        ),
+        (
+            "The interview is at 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+            False,
+        ),
+        (
+            "The retry limit is 12 for billing.",
+            "The retry limit is 40 instead of 12 for shipping.",
+            False,
+        ),
+        ("The retry limit is 12.", "The retry limit changed from 18 to 40.", False),
+        ("The timeout is 1.2ms.", "The timeout changed from 1.3ms to 12ms.", False),
+        ("The timeout is 1.2 ms.", "The latency changed from 1.2 ms to 12 ms.", False),
+        ("The timeout is 1.2 ms.", "The timeout changed from 1.2 ms to 1.20 ms.", False),
+        (
+            "The timeout is 1 ms. The retry delay is 12 ms for billing.",
+            "The timeout is 1.0ms. The retry delay changed from 12 ms to 40 ms for shipping.",
+            False,
+        ),
+        (
+            "The timeout is 1 ms on Monday. The retry delay is 12 ms.",
+            "The timeout is 1.0ms on Friday. The retry delay changed from 12 ms to 40 ms.",
+            False,
+        ),
+        ("The retry limit is 40.", "The retry limit changed from 12 to 40.", False),
+    ],
+)
+async def test_a_quoted_change_can_only_flag_when_the_judge_missed_the_subject(
+    row_env: NS, reverse: bool, verdict: str, previous: str, change: str, disputed: bool
+) -> None:
+    _pair_values(row_env, *((previous, change) if reverse else (change, previous)))
+    row_env.mem.capture_origin = row_env.heads["m2"].capture_origin = "codex"
+    row_env.captured_settings["captured_conflict_policy"] = "resolver_update"
+    row_env.answer = _answer(
+        {**_entry("p1", verdict, 1.0), "same_entity": False, "same_attribute": False}
+    )
+    await _resolve("newest_wins", captured_policy="resolver_update")
+    if disputed:
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+        (entry,) = row_env.audits[0]
+        assert entry["reason"] == "different_values" and entry["verdict"] == verdict
+        assert entry["same_entity"] is False and entry["same_attribute"] is False
+    else:
+        assert not row_env.acted
+
+
+@pytest.mark.parametrize(
+    "verdict, policy", [("update", "newest_wins"), ("contradiction", "manual_review")]
+)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The retry limit is 40 instead of 12 for billing.",
+            "The retry limit is 40 instead of 12 for shipping.",
+        ),
+        (
+            "The retry limit changed from 12 for billing to 40.",
+            "The retry limit changed from 12 for shipping to 40.",
+        ),
+        (
+            "The release owner was Sam For Billing, is now Pat.",
+            "The release owner was Sam For Shipping, is now Pat.",
+        ),
+        (
+            "The timeout is 12, down from 20 for uploads.",
+            "The timeout is 12, down from 20 for downloads.",
+        ),
+        (
+            "The retry limit is 12. This applies to billing.",
+            "The retry limit changed from 12 to 40. This applies to shipping.",
+        ),
+        (
+            "Read the note. The retry policy is on for billing. Contact Pat.",
+            "Read the note. The retry policy changed from on to off for shipping. Contact Pat.",
+        ),
+        (
+            "Read the note. The retry limit is 12 attempts per batch for billing.",
+            "Read the note. The retry limit changed from 12 attempts per batch to 40 attempts per batch."
+            " This applies to shipping.",
+        ),
+        (
+            "The retry limit changed from 20 to 12. This applies to billing.",
+            "The retry limit changed from 16 to 40. This applies to shipping.",
+        ),
+    ],
+)
+async def test_a_verdict_cannot_replace_the_limit_of_another_service(
+    row_env: NS, verdict: str, policy: str, reverse: bool, first: str, second: str
+) -> None:
+    from server.memory.domain.conflicts import current_claims
+
+    left, right = current_claims(first, second)
+    assert left != right
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    counts = await _resolve(policy)
+    assert not row_env.acted and counts.skipped_no_action == 1
+    (entry,) = row_env.audits[0]
+    assert entry["action"] == cr.NOTHING and entry["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize(
+    "verdict, policy", [("update", "newest_wins"), ("contradiction", "manual_review")]
+)
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("The report is ready. It was approved.", "The report is ready. It was rejected."),
+        ("Our flight went from London to Paris.", "Our flight went from Berlin to Paris."),
+        (
+            "The maintenance window went from 8 to 10 pm.",
+            "The maintenance window went from 9 to 10 pm.",
+        ),
+        ("The outage went from 8 to 10:30.", "The outage went from 9 to 10:30."),
+        (
+            "The trip went from 8 December to 26 December.",
+            "The trip went from 9 December to 26 December.",
+        ),
+        ("The outage went from 8 Sep to 30 Sep.", "The outage went from 9 Sep to 30 Sep."),
+        ("The road closure went from 5 km to 8 km.", "The road closure went from 4 km to 8 km."),
+        (
+            "The mountain trail rose from 1200 ft to 1700 ft.",
+            "The mountain trail rose from 1500 ft to 1700 ft.",
+        ),
+        ("The road dropped from 1200 ft to 900 ft.", "The road dropped from 1500 ft to 900 ft."),
+        ("The river fell from 1500 m to 700 m.", "The river fell from 1300 m to 700 m."),
+        ("The path rose from 8 to 16 metres.", "The path rose from 11 to 16 metres."),
+        ("Repairs moved from 4 mi to 10 mi.", "Repairs moved from 6 mi to 10 mi."),
+        (
+            "The alert went from 12 seconds to 30 seconds.",
+            "The alert went from 18 seconds to 30 seconds.",
+        ),
+        ("The outage went from 210 ms to 450 ms.", "The outage went from 250 ms to 450 ms."),
+        (
+            "The retry limit changed from 12 to 40, then returned to its original value.",
+            "The retry limit changed from 18 to 40, then returned to its original value.",
+        ),
+        (
+            "The cap changed from 12 to 40 before returning to its old value.",
+            "The cap changed from 18 to 40 before returning to its old value.",
+        ),
+        (
+            "The retry limit changed from 12 to 40 but was reset to its prior value.",
+            "The retry limit changed from 18 to 40 but was reset to its prior value.",
+        ),
+        ("The report is ready, previously approved.", "The report is ready, previously rejected."),
+        ("The report is ready, formerly approved.", "The report is ready, formerly rejected."),
+        ("The gate is open, previously accepted.", "The gate is open, previously refused."),
+        (
+            "The order number is 25, previously 15 days.",
+            "The order number is 25, previously 20 days.",
+        ),
+        (
+            "The policy is now public, previously allowed.",
+            "The policy is now public, previously blocked.",
+        ),
+        (
+            "The train moved from 14 Street to 34 Street.",
+            "The train moved from 23 Street to 34 Street.",
+        ),
+        ("The workshop went from 1000 to 1700.", "The workshop went from 1100 to 1700."),
+        (
+            "The outage went from 1000 HKT to 1200 HKT.",
+            "The outage went from 1100 HKT to 1200 HKT.",
+        ),
+        ("The project went from 1999 to 2024.", "The project went from 2000 to 2024."),
+        ("The conference went from 1300 to 1600.", "The conference went from 1430 to 1600."),
+        ("Maintenance went from 1300 to 1600.", "Maintenance went from 1330 to 1600."),
+        ("The handover went from 2100 to 600.", "The handover went from 2200 to 600."),
+        (
+            "The exhibition went from 1100 BRT to 1440 BRT.",
+            "The exhibition went from 1200 BRT to 1440 BRT.",
+        ),
+        ("The exhibition went from 1897 to 1901.", "The exhibition went from 1898 to 1901."),
+        ("The reign went from 1567 to 1582.", "The reign went from 1568 to 1582."),
+        (
+            "The train went from 14 Street to 34 Street.",
+            "The train went from 23 Street to 34 Street.",
+        ),
+        (
+            "The traveler went from 125 Street to 181 Street.",
+            "The traveler went from 145 Street to 181 Street.",
+        ),
+        ("The driver went from 35 Road to 50 Road.", "The driver went from 45 Road to 50 Road."),
+        (
+            "The maintenance window went from 0800 UTC to 1100 UTC.",
+            "The maintenance window went from 0900 UTC to 1100 UTC.",
+        ),
+        ("The shift went from 2100 GMT to 0600 GMT.", "The shift went from 2200 GMT to 0600 GMT."),
+        ("The event went from 8 CET to 10 CET.", "The event went from 9 CET to 10 CET."),
+        (
+            "The maintenance window went from 0800 to 1100.",
+            "The maintenance window went from 0900 to 1100.",
+        ),
+        ("The outage went from 830 to 2400.", "The outage went from 930 to 2400."),
+        (
+            "The outage went from 0830 hours to 2300 hours.",
+            "The outage went from 0930 hours to 2300 hours.",
+        ),
+        ("The trip went from 8 April to 22 April.", "The trip went from 9 April to 22 April."),
+        ("The shift went from 830 PDT to 1730 PDT.", "The shift went from 930 PDT to 1730 PDT."),
+        ("The tour went from 8 Sept to 26 Sept.", "The tour went from 9 Sept to 26 Sept."),
+        (
+            "The backup window went from 0830Z to 1100Z.",
+            "The backup window went from 0930Z to 1100Z.",
+        ),
+        (
+            "The train is now on time. It moved from Rome.",
+            "The train is now on time. It moved from Berlin.",
+        ),
+        (
+            "The service is now back online. It moved from Paris.",
+            "The service is now back online. It moved from Madrid.",
+        ),
+        ("The train moved from Seoul to Busan.", "The train moved from Daegu to Busan."),
+        ("The report was rejected. Now send it.", "The report was approved. Now send it."),
+        ("The report was approved. It is now ready.", "The report was rejected. It is now ready."),
+        (
+            "The reports were accepted. They are now ready.",
+            "The reports were declined. They are now ready.",
+        ),
+        (
+            "The request was approved. Now it is public.",
+            "The request was denied. Now it is public.",
+        ),
+        (
+            "The report was approved, but is now ready.",
+            "The report was rejected, but is now ready.",
+        ),
+        (
+            "The gate was open. It is now locked for inspection.",
+            "The gate was closed. It is now locked for inspection.",
+        ),
+        ("The transfer was $50. It is now 6 pm.", "The transfer was $80. It is now 6 pm."),
+        (
+            "The queue was enabled. It is now open to everyone.",
+            "The queue was disabled. It is now open to everyone.",
+        ),
+        ("The report was rejected, now send it.", "The report was approved, now send it."),
+        ("The server was online. Now open a ticket.", "The server was offline. Now open a ticket."),
+        (
+            "The batch limit was 40. Now 7 jobs are pending.",
+            "The batch limit was 20. Now 7 jobs are pending.",
+        ),
+        (
+            "The queue was enabled, now open the panel.",
+            "The queue was disabled, now open the panel.",
+        ),
+        (
+            "The status was off. Now on-call staff can read it.",
+            "The status was on. Now on-call staff can read it.",
+        ),
+        (
+            "The outage went from 09:00 to 10:00.",
+            "The outage went from 08:00 to 10:00.",
+        ),
+        ("The check went from 9 am to 2 pm.", "The check went from 7 am to 2 pm."),
+        (
+            "The train arrived in Paris. It moved from Rome.",
+            "The train arrived in Paris. It moved from Madrid.",
+        ),
+        (
+            "The invoice for order 123 arrived. It was $40.",
+            "The invoice for order 123 arrived. It was $60.",
+        ),
+        (
+            "The price is $123. It was 40%.",
+            "The price is $123. It was 60%.",
+        ),
+        (
+            "The retry limit changed from 12 to 40, but then reverted.",
+            "The retry limit changed from 18 to 40, but then reverted.",
+        ),
+        (
+            "The retry limit changed from 12 to 40, then rolled back.",
+            "The retry limit changed from 18 to 40, then rolled back.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-18.",
+        ),
+        (
+            "The meeting changed from 09:00 on Friday to 10:00.",
+            "The meeting changed from 09:00 on Tuesday to 10:00.",
+        ),
+        (
+            "The retry limit changed from 12 yesterday to 40.",
+            "The retry limit changed from 12 today to 40.",
+        ),
+        (
+            "The release owner changed from Sam in London to Pat.",
+            "The release owner changed from Sam in Paris to Pat.",
+        ),
+        (
+            "The release owner changed from Sam IN London to Pat.",
+            "The release owner changed from Sam IN Paris to Pat.",
+        ),
+        (
+            "The office is now in Rome. It moved from Paris In June.",
+            "The office is now in Rome. It moved from Paris In July.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 18.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2026.",
+        ),
+        (
+            "The alarm is at 10:00 instead of 09:00 tomorrow.",
+            "The alarm is at 10:00 instead of 09:00 today.",
+        ),
+        (
+            "The office is now in Rome. It moved from Paris in June.",
+            "The office is now in Rome. It moved from Paris in July.",
+        ),
+        (
+            "The guide is enabled instead of disabled for writer.",
+            "The guide is enabled instead of disabled for reader.",
+        ),
+        (
+            "Use the backup instead of the primary overnight.",
+            "Use the backup instead of the primary today.",
+        ),
+        (
+            "The meeting changed from noon to 09:00 on March 12.",
+            "The meeting changed from noon to 09:00 on March 18.",
+        ),
+        (
+            "The deadline changed from Monday to midnight on March 12.",
+            "The deadline changed from Monday to midnight on March 18.",
+        ),
+        (
+            "The alarm changed from 8 am to 9 am on 2025-04-12.",
+            "The alarm changed from 8 am to 9 am on 2025-04-18.",
+        ),
+        (
+            "The train is now in transit. It moved from Rome.",
+            "The train is now in transit. It moved from London.",
+        ),
+        (
+            "The train is now in Berlin. It moved from Rome.",
+            "The train is now in Berlin. It moved from London.",
+        ),
+        ("The driver went from 9 to 7 Card Street.", "The driver went from 3 to 7 Card Street."),
+        (
+            "The rate changed from 12 to 40, then back.",
+            "The rate changed from 17 to 40, then back.",
+        ),
+        (
+            "The responses were accepted. Now we can ship.",
+            "The responses were refused. Now we can ship.",
+        ),
+    ],
+)
+async def test_an_independent_predicate_is_not_an_old_value(
+    row_env: NS, verdict: str, policy: str, reverse: bool, first: str, second: str
+) -> None:
+    _pair_values(row_env, *((second, first) if reverse else (first, second)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve(policy)
+    assert row_env.acted == [(cr.FLAG if policy == "manual_review" else cr.RETIRE, "m1", "m2")]
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize(
+    ("one", "two"),
+    [
+        (
+            "The retry limit is 40 instead of 12 for the billing service.",
+            "The retry limit is 40 instead of 12 for the shipping service.",
+        ),
+        (
+            "The retry limit changed from 12 for the billing service to 40.",
+            "The retry limit changed from 12 for the shipping service to 40.",
+        ),
+        (
+            "The retry limit is 40 attempts, up from 12 attempts for billing.",
+            "The retry limit is 40 attempts, up from 12 attempts for shipping.",
+        ),
+        (
+            "The release owner changed from Sam to Pat in London.",
+            "The release owner changed from Sam to Pat in Berlin.",
+        ),
+        (
+            "The retry limit is 40. This applies to billing.",
+            "The retry limit is 40. This applies to shipping.",
+        ),
+        (
+            "The retry limit changed from 20 to 12. This applies to billing.",
+            "The retry limit changed from 16 to 40. This applies to shipping.",
+        ),
+        (
+            "The retry limit changed from 20 to 12 for billing.",
+            "The retry limit changed from 16 to 40. This applies to shipping.",
+        ),
+        (
+            "The release owner was Sam in New York, is now Pat.",
+            "The release owner was Sam in New Jersey, is now Pat.",
+        ),
+        (
+            "The maximum retry count for the billing service is 12.",
+            "The maximum retry count for the shipping service changed from 20 to 40.",
+        ),
+        (
+            "The maximum retry count is 12.",
+            "The maximum retry count changed on server 1 from 12 to 40.",
+        ),
+        (
+            "The maximum retry count for the billing service is 12.",
+            "The maximum retry count for the shipping service changed from 12 to 40.",
+        ),
+        (
+            "The retry limit is 12 for billing.",
+            "The retry limit is 40 instead of 12 for shipping.",
+        ),
+        (
+            "The retry limit is 40 instead of 12 for billing.",
+            "The retry limit is 40 instead of 12 for shipping.",
+        ),
+        (
+            "The retry limit changed from 12 for billing to 40.",
+            "The retry limit changed from 12 for shipping to 40.",
+        ),
+        (
+            "The timeout is 20 seconds for the billing service.",
+            "The timeout changed from 20 to 40 seconds for the shipping service.",
+        ),
+        (
+            "The retry limit is 40, up from 12 in Asia.",
+            "The retry limit is 40, up from 12 in Europe.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 4.",
+            "The meeting is now at 10:00 instead of 09:00 on March 6.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2026.",
+        ),
+        (
+            "The meeting is at 09:00 on Friday.",
+            "The meeting is now at 10:00 instead of 09:00 on Monday.",
+        ),
+        (
+            "The release owner changed from Sam in London to Pat.",
+            "The release owner changed from Sam in Berlin to Pat.",
+        ),
+        (
+            "The release owner was Sam For Billing, is now Pat.",
+            "The release owner was Sam For Shipping, is now Pat.",
+        ),
+    ],
+)
+async def test_a_change_to_one_service_leaves_another_alone(
+    row_env: NS, reverse: bool, linked: bool, one: str, two: str
+) -> None:
+    _pair_values(row_env, *((one, two) if reverse else (two, one)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve()
+    assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if linked else [])
+
+
+@pytest.mark.parametrize("inline", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "unrelated"])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The retry limit is 12 attempts per batch.",
+            "The retry limit changed from 12 to 40 attempts per batch.",
+        ),
+        ("The retry limit is 12 on Monday.", "The retry limit changed from 12 to 40 on Monday."),
+        ("The retry limit is 12 per user per day.", "The retry limit is 40 per user per day."),
+        ("The retry policy is enabled.", "The retry policy is disabled."),
+        ("The retry policy is enabled.", "The retry policy is enabled."),
+        ("The retry policy is enabled.", "The retry policy was enabled. It is now disabled."),
+        ("The retry policy is on.", "The retry policy is off. It was on."),
+        ("The retry limit is 12 attempts per batch.", "The retry limit is 12 attempts per batch."),
+        ("The retry limit is 12 per day.", "The retry limit is 12 per day."),
+        (
+            "The retry limit is 12 requests per client each hour.",
+            "The retry limit is 12 requests per client each hour.",
+        ),
+        ("The retry limit is 12. It was 20.", "The retry limit is 40. It was 12."),
+    ],
+)
+async def test_an_explicit_service_survives_the_measurement(
+    row_env: NS, reverse: bool, linked: bool, verdict: str, first: str, second: str, inline: bool
+) -> None:
+    a = first.replace(".", " for billing.", 1) if inline else first + " This applies to billing."
+    b = second.replace(".", " for shipping.", 1) if inline else second + " It applies to shipping."
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if linked and verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_targets"
+
+
+@pytest.mark.parametrize("ending", [". This applies to billing.", " for billing."])
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["update", "unrelated"])
+@pytest.mark.parametrize(
+    ("one", "two", "reason"),
+    [
+        (
+            "The minimum order size is 12 items.",
+            "The maximum order size is 10 items.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum retry rate is 40 per day.",
+            "The maximum retry rate is 12 per day.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum retry rate is 40 events per 1000.",
+            "The maximum retry rate is 12 events per 1000.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum retry rate is 40 events per 1000.",
+            "The maximum retry rate is 12 events per 1000. It was 40 events per 1000.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum retry rate is 8 rows per tenant_id.",
+            "The maximum retry rate is 12 rows per tenant_id. It was 8 rows per tenant_id.",
+            "compatible_bounds",
+        ),
+        (
+            "The minimum retry count is 4.",
+            "The maximum retry count is 12.",
+            "compatible_bounds",
+        ),
+        (
+            "The minimum error rate is 2%.",
+            "The maximum error rate is 1%.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum retry rate is 8 requests per client each hour.",
+            "The maximum retry rate is 12 requests per client each hour.",
+            "compatible_bounds",
+        ),
+        (
+            "The minimum order size is 10 items.",
+            "The maximum order size is 12 items.",
+            "compatible_bounds",
+        ),
+        (
+            "The maximum retry count is 12 attempts.",
+            "The maximum retry delay is 30 seconds.",
+            "different_measures",
+        ),
+        (
+            "The maximum retry count is 12 attempts per 1000 calls.",
+            "The maximum retry delay is 30 seconds.",
+            "different_measures",
+        ),
+        (
+            "The maximum retry count is 12 attempts per 1,000 calls per hour.",
+            "The maximum retry delay is 30 seconds per client.",
+            "different_measures",
+        ),
+        (
+            "The minimum retry rate is 40 events per 1000 calls.",
+            "The maximum retry rate is 12 events per 1,000 calls.",
+            "inverted_bounds",
+        ),
+        (
+            "The minimum retry rate is 4 events per 1000 calls.",
+            "The maximum retry rate is 12 events per 1,000 calls.",
+            "compatible_bounds",
+        ),
+    ],
+)
+async def test_the_same_service_preserves_bounds_and_measures(
+    row_env: NS, reverse: bool, verdict: str, one: str, two: str, reason: str, ending: str
+) -> None:
+    a = one.removesuffix(".") + ending
+    b = two.removesuffix(".") + ending
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if reason != "inverted_bounds" and verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert row_env.audits[0][0]["reason"] == reason
+        flag = verdict == "update" and reason == "inverted_bounds"
+        assert row_env.acted == ([(cr.FLAG, "m1", "m2")] if flag else [])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("ending", [" for billing.", ". This applies to billing."])
+@pytest.mark.parametrize(
+    ("unit", "change"),
+    [
+        ("per day", "is 40"),
+        ("events per 1000", "changed from 12 events per 1000 to 40"),
+        ("requests per 1000 clients", "changed from 12 requests per 1000 clients to 40"),
+        ("records per tenant_id", "was 12 records per tenant_id, now 40"),
+        ("events per 12", "is 40"),
+        ("per user per day", "is 40"),
+        ("attempts per batch", "is 40"),
+        ("requests per client each hour", "is 40"),
+        ("requests per client each hour", "changed from 12 to 40"),
+        ("attempts per batch", "changed from 12 attempts per batch to 40"),
+        ("requests per client each hour", "changed from 12 requests per client each hour to 40"),
+        ("per client per day", "changed from 12 per client per day to 40"),
+        ("attempts per batch", "was 12 attempts per batch, now 40"),
+        ("attempts per batch", "was 12 attempts per batch. It is now 40"),
+    ],
+)
+async def test_linked_rates_for_the_same_service_stay_in_review(
+    row_env: NS, reverse: bool, ending: str, unit: str, change: str
+) -> None:
+    first = f"The retry limit is 12 {unit} for billing."
+    second = f"The retry limit {change} {unit}{ending}"
+    _pair_values(row_env, *((first, second) if reverse else (second, first)))
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    assert not row_env.acted
+    assert row_env.audits[0][0]["reason"] == "different_values"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("linked", [True, False])
+@pytest.mark.parametrize("service", ["billing", "shipping"])
+@pytest.mark.parametrize(
+    ("previous", "change"),
+    [
+        ("The retry limit is 12.", "The retry limit is 40. It was 12."),
+        (
+            "The retry limit is 12 attempts per batch.",
+            "The retry limit is 40 attempts per batch. It was 12 attempts per batch.",
+        ),
+        (
+            "The retry limit is 12 requests per client each hour.",
+            "The retry limit is 40 requests per client each hour. It was 12 requests per client each hour.",
+        ),
+        (
+            "The retry limit is 12 per user per project per day.",
+            "The retry limit changed from 12 to 40 per user per project per day.",
+        ),
+        (
+            "The timeout is 12 seconds.",
+            "The timeout is 40 seconds. It changed from 12 seconds.",
+        ),
+        (
+            "The retry limit is 12 attempts per batch.",
+            "The retry limit changed from 12 to 40 attempts per batch.",
+        ),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40."),
+        ("The retry limit is 12.", "The retry limit was 12, now 40."),
+        ("The retry limit is 12.", "The retry limit is 40, up from 12."),
+        ("The timeout is 12.", "The timeout was 12, now 40ms."),
+        ("The timeout is 12.", "The timeout was 12, now 40 seconds."),
+        ("The retry limit is 12.", "The retry limit is 40 instead of 12."),
+        ("The timeout is 12 seconds.", "The timeout changed from 12 to 40 seconds."),
+        (
+            "The retry limit is 12 attempts per batch.",
+            "The retry limit changed from 12 attempts per batch to 40 attempts per batch.",
+        ),
+        ("The release owner is Sam.", "The release owner changed from Sam to Pat."),
+    ],
+)
+async def test_a_change_only_replaces_the_value_in_its_service(
+    row_env: NS,
+    reverse: bool,
+    linked: bool,
+    service: str,
+    previous: str,
+    change: str,
+) -> None:
+    first = previous + " This applies to billing."
+    second = change + f" This applies to {service}."
+    _pair_values(row_env, *((first, second) if reverse else (second, first)))
+    if linked:
+        row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("newest_wins")
+    if service == "billing":
+        assert row_env.acted == ([] if linked else [(cr.FLAG, "m1", "m2")])
+        assert row_env.audits[0][0]["reason"] == "different_values"
+    else:
+        assert row_env.acted == ([(cr.CLEAR, "m1", "m2")] if linked else [])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "tail",
+    [
+        ", then returned to its original value.",
+        " before returning to its old value.",
+        " but was reset to its prior value.",
+        ", then rolled back.",
+        ", then rolled back to its original value.",
+        ", then switched back to the initial value.",
+        ", then went back to its old value.",
+        ", then moved back to the previous value.",
+        ", then rolled back to the original limit.",
+        ", then returned to the original setting.",
+    ],
+)
+@pytest.mark.parametrize("case", ["same", "other", "distinct", "explicit", "disputed"])
+async def test_only_a_return_to_different_starting_values_keeps_the_pair_open(
+    row_env: NS, reverse: bool, tail: str, case: str
+) -> None:
+    if case == "explicit":
+        tail = ", then rolled back to 35."
+    a = "The retry limit changed from 12 to 40" + tail
+    b = a.replace("12", "18") if case != "same" else a
+    if case == "other":
+        b = b.replace("retry", "request")
+    if reverse:
+        a, b = b, a
+    if case == "distinct":
+        row_env.mem.memory_key = "limit/18" if reverse else "limit/12"
+        key = "limit/12" if reverse else "limit/18"
+        row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = key
+    _pair_values(row_env, a, b)
+    row_env.mem.conflict_with = ["m2"]
+    row_env.answer = _answer(_entry("p1", "unrelated", 1.0))
+    await _resolve("manual_review")
+    assert row_env.acted == ([] if case == "disputed" else [(cr.CLEAR, "m1", "m2")])
+
+
+@pytest.mark.parametrize(
+    "mode", ["quote", "cross", "allowed", "ordinary", "weak", "other", "renamed"]
+)
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update", "contradiction"])
+async def test_a_named_handoff_needs_review_even_if_the_judge_misses_the_subject(
+    row_env: NS, mode: str, reverse: bool, verdict: str
+) -> None:
+    a = "The current lead of the reporting team is Taylor."
+    b = "The current lead of the reporting team is now Dana, who took over from Taylor."
+    if mode == "ordinary":
+        b = "The current lead of the reporting team is Dana."
+    if mode == "other":
+        b = "The current lead of the data team is now Dana, who took over from Taylor."
+    if mode == "renamed":
+        b = "The current lead of the reporting team is now Dana, who took over from Chris."
+    if mode == "cross":
+        row_env.mem.user_id = row_env.heads["m2"].user_id = "-"
+    row_env.mem.memory_key = "lead/one"
+    row_env.heads["m2"].memory_key = row_env.peers[0]["memory_key"] = "lead/two"
+    if mode == "allowed":
+        row_env.exceptions["lead/two"] = ("", "")
+    _pair_values(row_env, *((a, b) if reverse else (b, a)))
+    entry = _entry("p1", verdict, 0.92 if mode == "weak" else 1.0)
+    if verdict != "unrelated":
+        entry["same_entity"] = False
+    row_env.answer = _answer(entry)
+    await _resolve("manual_review")
+    if mode == "quote":
+        assert row_env.acted == [(cr.FLAG, "m1", "m2")]
+        assert row_env.audits[0][0]["reason"] == "different_values"
+    else:
+        assert not row_env.acted
 
 
 @pytest.mark.parametrize(
@@ -1661,11 +6498,26 @@ async def test_a_row_flagged_against_more_peers_than_places_stays_owed(
     row_env.mem.status, row_env.mem.conflict_with = "conflicted", ["m2", "m3", "m4", "m9"]
     row_env.flags_left = {"m4"}  # joinable, past the places (m9 never joins: no wait for it)
     row_env.answer = _answer(_entry("p1", "related", 0.95), _entry("p2", "related", 0.95))
+
+    async def clear(org: str, row: Any, peer: Any) -> bool:
+        # The next comparison sees the version written by this clear.
+        rest = [mid for mid in row.conflict_with if mid != peer.memory_id]
+        row_env.mem = row_env.heads["m1"] = NS(
+            **(vars(row) | {"conflict_with": rest, "version": row.version + 1})
+        )
+        return True
+
+    monkeypatch.setattr(resolver, "_clear", clear)
     judged = await resolver.resolve_row(_q(), policy="newest_wins", counts=resolver.Counts())
     assert judged == {"m2", "m3"} and row_env.stamped == []
+    assert row_env.mem.conflict_with == ["m4", "m9"]
     row_env.flags_left = set()
+    row_env.peers = [_peer_row("m4", "s4", "office_city", '"v4"') | {"similarity": 0.8}]
+    row_env.heads["m4"] = _mem("m4", session_id="s4", content_sha256="sha-m4")
+    row_env.answer = _answer(_entry("p1", "related", 0.95))
     judged = await resolver.resolve_row(_q(), policy="newest_wins", counts=resolver.Counts())
     assert judged is None and row_env.stamped == ["office_city"], "only m9 left: stamped"
+    assert row_env.mem.conflict_with == ["m9"]
 
 
 async def test_flagged_peers_not_judged_before_take_the_places_first() -> None:
@@ -1973,8 +6825,10 @@ async def test_a_retirement_behind_the_newer_row_of_the_pair(retire_env: NS) -> 
     )
     assert seen["new_memory_id"] == "m2" and seen["expected_sha256"] == "sha-cur"
     assert [p.memory_id for p in seen["refined_peers"]] == ["m1"]
-    assert seen["skip_peer"](NS(content_sha256="sha-late")) is False
-    assert seen["skip_peer"](NS(content_sha256="other")) is True, "a revised loser stays"
+    assert seen["expected_version"] == current.version
+    assert seen["skip_peer"](NS(content_sha256="sha-late", version=late.version)) is False
+    assert seen["skip_peer"](NS(content_sha256="other", version=late.version)) is True
+    assert seen["skip_peer"](NS(content_sha256="sha-late", version=late.version + 1)) is True
     assert records[0]["reason"] == "conflict_resolver"
     assert records[0]["retired"][0]["label"] == "update"
     assert followed == [("m1", "m2")]

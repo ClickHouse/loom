@@ -28,6 +28,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.core import label_scope, pg, pg_registry
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -594,13 +595,14 @@ async def allowlist_pairs(
 ) -> dict[tuple[str, str], tuple[str, str]]:
     """The content hashes each live pair of `pairs` holds, by pair: ('', '') for an
     exception by key. Each pair is in canonical (min, max) order. No pair, no
-    statement."""
+    statement. Confirming a dispute creates no exception."""
     if not pairs:
         return {}
     if pg.enabled():
         rows = await pg_conflict_allowlist.pairs_of(org, namespace, pairs)
     else:
-        rows = await _allowlist_pairs_ch(org, namespace, pairs, ch)
+        with sequential_reads(), decision_reads():
+            rows = await _allowlist_pairs_ch(org, namespace, pairs, ch)
     return {
         (r["memory_key_a"], r["memory_key_b"]): (r["content_sha256_a"], r["content_sha256_b"])
         for r in rows
@@ -611,16 +613,19 @@ async def _allowlist_pairs_ch(
     org: str, namespace: str, pairs: list[tuple[str, str]], ch: _CHClient | None
 ) -> list[dict[str, Any]]:
     ch = ch or _default_client()
-    return await ch.query_all(
+    return await query_all_sliced(
+        ch,
         """
         SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b
         FROM loom.conflict_allowlist FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND tombstoned_at IS NULL
+          AND confirmed_sha256_a = '' AND confirmed_sha256_b = ''
           AND (memory_key_a, memory_key_b) IN {pairs:Array(Tuple(String, String))}
         LIMIT {n:UInt32}
         """,
-        params={"org": org, "ns": namespace, "pairs": pairs, "n": len(pairs)},
+        {"org": org, "ns": namespace, "pairs": pairs, "n": len(pairs)},
+        "pairs",
     )
 
 
@@ -761,6 +766,26 @@ async def namespace_write_row(
     return dict(row or {})
 
 
+async def allowed_pair(
+    org: str, namespace: str, memory_key: str, peer_key: str, *, ch: _CHClient | None = None
+) -> tuple[str, str] | None:
+    """Read just this pair while both keys are locked. Return hashes in caller order."""
+    from server.memory.store.definition_exceptions import definition_exceptions
+
+    if memory_key == peer_key:
+        return None
+    with sequential_reads(), decision_reads():
+        rows = await definition_exceptions(org, namespace, sorted((memory_key, peer_key)), ch=ch)
+    if not rows:
+        return None
+    row = rows[0]
+    # Confirming a disagreement leaves the pair in dispute.
+    if row["confirmed_sha256_a"] or row["confirmed_sha256_b"]:
+        return None
+    left, right = str(row["content_sha256_a"]), str(row["content_sha256_b"])
+    return (left, right) if row["memory_key_a"] == memory_key else (right, left)
+
+
 async def allowlisted_peers(
     org: str, namespace: str, memory_key: str, *, ch: _CHClient | None = None
 ) -> dict[str, tuple[str, str]]:
@@ -771,7 +796,8 @@ async def allowlisted_peers(
     if pg.enabled():
         rows = await pg_conflict_allowlist.peers(org, namespace, memory_key)
     else:
-        rows = await _allowlisted_peers_ch(org, namespace, memory_key, ch)
+        with sequential_reads(), decision_reads():
+            rows = await _allowlisted_peers_ch(org, namespace, memory_key, ch)
     peers: dict[str, tuple[str, str]] = {}
     for r in rows:
         a, b = str(r["content_sha256_a"]), str(r["content_sha256_b"])

@@ -94,9 +94,10 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from itertools import accumulate
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -327,16 +328,25 @@ COPY_COLUMNS = (
 )
 
 
-def _rows_sql(first: int, count: int, largest: int, versions: int, corpus: str = "") -> str:
+def _rows_sql(
+    first: int,
+    count: int,
+    largest: int,
+    versions: int,
+    corpus: str = "",
+    narrow: Sequence[int] = (),
+) -> str:
     """One row per chunk of documents `first` to `first + count - 1` in each of
     `versions` versions (the live one, then the retired ones): its address, version and
-    text. The first `largest` documents are the source `src00/`; the rest spread evenly
-    over the other eleven. With `corpus` (a numbered corpus table) chunk `n` takes the
-    text of corpus row `n` in place of drawn words, and its vector as `vec`."""
-    uri = (
-        f"concat('src', leftPad(toString(if(d < {largest}, 0, 1 + (d - {largest}) % "
-        f"{SOURCES - 1})), 2, '0'), '/doc', toString(d))"
-    )
+    text. The first `largest` documents are the source `src00/`, and each next `narrow`
+    count the next source (`src01/`, `src02/`, ...); the rest spread evenly over the
+    other sources. With `corpus` (a numbered corpus table) chunk `n` takes the text of
+    corpus row `n` in place of drawn words, and its vector as `vec`."""
+    bounds = list(accumulate((largest, *narrow)))
+    source = f"{len(bounds)} + (d - {bounds[-1]}) % {SOURCES - len(bounds)}"
+    for i, bound in reversed(list(enumerate(bounds))):
+        source = f"if(d < {bound}, {i}, {source})"
+    uri = f"concat('src', leftPad(toString({source}), 2, '0'), '/doc', toString(d))"
     words = (
         f"arrayStringConcat(arrayMap(i -> {_WORD_SQL}, "
         f"arrayMap(j -> {_RANK_SQL}, range({WORDS_PER_CHUNK}))), ' ')"
@@ -460,16 +470,23 @@ def load_documents(
     source_class: str = "asserted",
     batch: int = 5_000,
     corpus: CorpusSpec | None = None,
+    narrow: Sequence[int] = (),
 ) -> None:
     """`docs` documents of `CHUNKS_PER_DOC` chunks into `namespace`: each live chunk and
     document row and, with `versions` above 1, the retired versions' chunks and their
-    supersession rows. `largest`: the documents of `src00/` (every one when None).
-    `corpus`: chunk `n` takes corpus row `n`'s text and vector."""
+    supersession rows. `largest`: the documents of `src00/` (every one when None);
+    `narrow`: those of each next source (`_rows_sql`). `corpus`: chunk `n` takes corpus
+    row `n`'s text and vector."""
     big = docs if largest is None else largest
     over = corpus_chunk_columns(corpus) if corpus else None
     for first in range(0, docs, batch):
         rows = _rows_sql(
-            first, min(batch, docs - first), big, versions, corpus.numbered if corpus else ""
+            first,
+            min(batch, docs - first),
+            big,
+            versions,
+            corpus.numbered if corpus else "",
+            narrow,
         )
         insert_rows(ch, namespace, rows, source_class=source_class, chunk_columns=over)
         print(f"  {namespace}: {min(docs, first + batch):,}/{docs:,} documents", flush=True)
@@ -882,28 +899,33 @@ def bench_tokens(base_url: str) -> Tokens:
     return Tokens(ops=bearer(ORG, "admin"), admin=bearer("*", "platform_admin"))
 
 
-def serves_loaded_store(base_url: str, headers: dict[str, str] | None = None) -> None:
+def serves_loaded_store(
+    base_url: str,
+    headers: dict[str, str] | None = None,
+    *,
+    namespace: str = NS_A,
+    query: str = "",
+) -> None:
     """Refuse a server that does not read the ClickHouse this run loaded: a semantic
-    search in `a` returns a hit there. The run sets rate limits and, in `backfill`, writes
-    documents through the server, into whatever store it is on."""
+    search of `query` (a word of the vocabulary by default) in `namespace`, loaded there,
+    returns a hit. The run sets rate limits and, in `backfill`, writes documents through
+    the server, into whatever store it is on."""
     body = {
         "org": ORG,
-        "namespace": NS_A,
-        "query": word(0),
+        "namespace": namespace,
+        "query": query or word(0),
         "top_k": 1,
         "search_mode": "semantic",
         "namespace_scope": "this",
         "rerank": "none",
     }
     r = httpx.post(f"{base_url}/v1/{SEARCH}", json=body, timeout=120, headers=headers or {})
+    where = f"a search in {ORG}/{namespace} through {base_url}"
     if r.status_code != 200:
-        raise SystemExit(
-            f"a search in {ORG}/{NS_A} through {base_url} answered {r.status_code}: {r.text[:200]}"
-        )
+        raise SystemExit(f"{where} answered {r.status_code}: {r.text[:200]}")
     if not r.json().get("results"):
         raise SystemExit(
-            f"a search in {ORG}/{NS_A} through {base_url} returned no hit: the server does "
-            "not read the store this run loaded"
+            f"{where} returned no hit: the server does not read the store this run loaded"
         )
 
 

@@ -257,9 +257,9 @@ def test_a_worker_and_a_lease_helper_a_few_imports_from_the_directory_count(tree
         f"{helper} imports server.core.leases and assigns no LEASE_KINDS",
         "worker content_masking has no fault case or census row",
     ]
-    _plant(tree, helper, 'from server.core import leases\n\nLEASE_KINDS = ("content-writer",)\n')
+    _plant(tree, helper, 'from server.core import leases\n\nLEASE_KINDS = ("planted-writer",)\n')
     assert census.check(tree, registered=()) == [
-        "lease content-writer has no fault case or census row",
+        "lease planted-writer has no fault case or census row",
         "worker content_masking has no fault case or census row",
     ]
 
@@ -505,8 +505,11 @@ def test_two_owners_cases_may_fault_the_writer_lease() -> None:
         "lease-lost-during-revocation", "permission-feed-evidence", leases=("content-writer",)
     )
     registered = tuple(CASES.values())
-    assert census.check(ROOT, registered=(*registered, writer, revocation)) == []
-    assert census.check(ROOT, registered=(*registered, revocation)) == [
+    # The owner's row stands until its case lands, whatever other owners' cases cover.
+    assert census.check(ROOT, registered=(*registered, revocation)) == []
+    rows = tuple(m for m in census.MECHANISMS if m.name != "content writer lease")
+    assert census.check(ROOT, rows, registered=(*registered, writer, revocation)) == []
+    assert census.check(ROOT, rows, registered=(*registered, revocation)) == [
         "lease content-writer: content-writers owns it and has no case or row for it"
     ]
 

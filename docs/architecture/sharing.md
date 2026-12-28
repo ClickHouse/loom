@@ -352,7 +352,11 @@ So does an operation its spec keeps to a role or a subject (`LiveReach.audience_
 the audience reads as a viewer and is no subject, whatever the caller holds. A live
 source's rows carry no user, so a token pinned to one user is refused `live.query`, while
 a read for an audience, which serves the rows of no one user, is served
-(`read_scope.AUDIENCE_SCOPED_OPS`). What the audience reads is read once per request from
+(`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
+`memory.record.history`, whose records are keyed without a user: for an audience they
+serve the records, and versions, written for no one user that both the caller and the
+audience read, and refuse a query with a time field, whose past-time block counts nothing
+the audience cut. What the audience reads is read once per request from
 the cached grant maps, never per namespace. Each search leg an audience
 cut that does not count what it cut answers `partial` with reason `audience`, so the
 answer never reads as complete. The documents leg, and the memory leg of an `all_mine`
@@ -361,9 +365,11 @@ which the gate noted after the caller's own check passed, serve none of their ro
 count in `withheld.audience` those their ranking windows held ahead of the last row
 served. They count in `withheld.label` the rows of a namespace's shadow whose label the
 caller reads and the audience does not, ranked by their vector reads alone
-([labels](labels.md#reading-a-shadow)). Such a leg stays `searched` unless the audience
-also cost it what no count covers (the mirrored copies of the namespaces it reads, the
-memories of one user, the rows of a label set that carries items). An answer that lost no
+([labels](labels.md#reading-a-shadow)), and so do the two record reads, for the records
+their page would have held and the versions of the record asked. Such a leg stays
+`searched` unless the audience also cost it what no count covers (the mirrored copies of
+the namespaces it reads, the memories or records of one user, the rows of a label set that
+carries items). An answer that lost no
 candidate reads complete for the audience, and the summary never states either count
 ([withheld and trimmed](../reference/read-envelope.md#withheld-and-trimmed)). The
 answer echoes the audience sent (`audience`, left out when none was). An authority
@@ -565,11 +571,13 @@ hidden value:
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
-- a link's edge, in a graph and on a search hit, by the values of its two ends and of
-  every item that asserts the link, one of which stored its attributes, taken together,
-  each under the namespace that stores it: an attribute under a name hidden in any of them
-  reads `masked`, and its text is masked in one pass, so a value of one item inside a
-  longer value of another is replaced whole. A derived link's edge carries no attribute;
+- a link's edge, in a graph and on a search hit, by the values of its two ends, of every
+  other item the link found at its other end's address, where an answer shows one item,
+  and of every item that asserts the link, one of which stored its attributes, taken
+  together, each under the namespace that stores it: an attribute under a name hidden in
+  any of them reads `masked`, and its text is masked in one pass, so a value of one item
+  inside a longer value of another is replaced whole. A derived link's edge carries no
+  attribute;
 - a derived link's `projected` values by the item they were read from, the link's end,
   under the namespace that stores it, wherever the path started: a field hidden there
   reads `["masked"]`. A derived link whose end's masking is not known serves no
@@ -611,6 +619,9 @@ value, and every other aggregate of it null. A facet filter that compares a hidd
 values, a search's `facets` condition or a facets dataset's `where`, is refused 403
 `field_class_not_granted` with `field`, as the items it keeps would confirm the value; the
 refusal names a field and a class the caller sees in the namespace's facet rules. A
+search's `linked_to.attributes` is matched against each link's attributes as an edge
+serves them, masked under the item the links are read from, the link's end and each item
+asserting it, so a hidden value matches only as `masked` and confirms nothing. A
 search's condition is refused where the field is hidden in a namespace whose items the
 search keeps: with a source filter, one a selected source is registered in, as a mirrored
 copy is masked by that namespace too. `is_null` and `not_null` in a facets dataset are
@@ -724,8 +735,10 @@ key holds the subject, the pinned end user and each party the call runs through
 Limits, each served as it stands:
 
 - a value the text words otherwise than the stored value, a value shorter than three
-  characters (its cell is masked, its spellings in text are not), and a live leg's item
-  hit, which names no field;
+  characters, holding a line break or of the type datetime, duration or boolean (its cell
+  is masked, its spellings in text are not), a person's handle or an address's key shorter
+  than three characters (the whole value is masked in text, the handle or key alone is
+  not), and a live leg's item hit, which names no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item

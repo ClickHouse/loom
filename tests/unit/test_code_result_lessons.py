@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import inspect
 import json
 import time
 from datetime import datetime
@@ -1105,10 +1106,10 @@ def test_every_code_result_op_is_wrapped_with_its_files() -> None:
     }
     for name, (inner, paths_of) in wanted.items():
         op = OPERATIONS_BY_NAME[name]
-        # A receipted op's read-receipt wrapper holds it (code.search's), outside the lessons.
-        held = op.handler
-        if not isinstance(held, result_lessons.WithLessons):
-            held = held.__wrapped__
+        # The wrappers that count what the read leaves out and that write its read receipts
+        # (code.search's) hold it, outside the lessons.
+        held = inspect.unwrap(op.handler, stop=lambda f: isinstance(f, result_lessons.WithLessons))
+        assert isinstance(held, result_lessons.WithLessons), name
         assert held.handler is inner, name
         assert held.paths_of is paths_of, name
         assert {"include_lessons", "lesson_namespaces"} <= set(op.input_model.model_fields)

@@ -312,3 +312,21 @@ def class_roles(query: str) -> tuple[ClassRole, ClassRole] | None:
     first = class_role(steps[0])
     second = class_role(steps[1], shared_command=shared_command)
     return (first, second) if first and second and first.name != second.name else None
+
+
+_STORE = re.compile(
+    r"where (?:is|are) (?:the )?(?:(?:full|complete|entire|original|unfiltered) )?"
+    r"([a-z]+(?: [a-z]+){0,2}) (?:cached|stored|saved|kept|retained)(?: for (?:later )?reuse)?"
+)
+_FILTER = re.compile(
+    r"(?:an? |the )?([a-z]+) filter (?:runs|is applied|"
+    r"(?:narrows|limits|restricts|reduces) (?:the )?(?:results?|output|list|collection))"
+)
+
+
+def cached_filter(action: str) -> tuple[str, str] | None:
+    """Identify what is saved and which filter runs afterwards."""
+    first, _, second = action.lower().partition(" before ")
+    store = _STORE.fullmatch(first)
+    by = _FILTER.fullmatch(second) or re.fullmatch(r"filtering by ([a-z]+)", second)
+    return (store[1], by[1]) if store and by else None

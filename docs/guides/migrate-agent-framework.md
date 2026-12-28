@@ -80,12 +80,13 @@ An agent that wrote SQL over a search index sends a typed call instead. The comm
 | one hit per document                              | `collapse_documents: true`                                          |
 | column projections                                | `fields`, and `format: "table"`                                     |
 | a whole document, its chunks in order             | `loom_fetch` with `source_uri`; `chars` or `lines` for a part       |
+| count documents by text or address                | `knowledge.query` with a `documents` dataset                        |
 | counts and aggregates over metadata               | `insights.query` over the documents, with `doc_sets`                |
 | aggregates over a dataset a source ingested       | `knowledge.query` with a typed plan                                 |
 
-The SQL examples require a full server with `ch_analysis_enabled` set to true.
-It defaults to false. To count matches, pass the text predicate as a document set
-to `insights.query`.
+To [count matches](../features/knowledge.md#document-counts), use a `count`
+aggregate and a `text` filter with `contains`. The `insights.query` reports require
+a full server with `ch_analysis_enabled` set to true, the default.
 
 **Surface:** `search.query` through `loom_search`, and `insights.query` and
 `knowledge.query` through `loom_op`, on a `context` connection, or over HTTP.

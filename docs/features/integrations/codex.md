@@ -14,6 +14,11 @@ in `integrations/codex-plugin/hooks/hooks.json` differs. Hooks and knobs are doc
 [What differs from Claude Code](#what-differs-from-claude-code).
 What the plugin sends, and where, is in [data handling](claude-code.md#data-handling).
 
+**Default setup.** The plugin requests `toolset=coding` and runs both memory and
+code hooks. `LOOM_MODE=memory` and `LOOM_MODE=code` change which hooks run. The
+MCP entry keeps listing the same tools. [Choose a setup](mcp-clients.md#which-settings-do-i-need)
+for shared memory, read-only access or automatic case lookup.
+
 ## Install
 
 ```bash
@@ -148,6 +153,24 @@ needs-attention section's `Tell the user once: …` line, who sees your active r
 ("Maintainers of _owner/name_ see your active Loom runs on it: …"), ending "Turn this off
 with LOOM_RUN_PRESENCE=off. This applies to runs you start from now on."; until then a
 run shares none.
+
+### One case per session
+
+With the plugin installed and its hooks approved, pass the key for one session.
+
+```bash
+LOOM_MODE=memory LOOM_CASE_KEY=cases/OPS-42 codex "Investigate OPS-42. Writes have stopped."
+```
+
+The plugin skips broad startup recall and reads the [matching lead](claude-code.md#one-case-per-session)
+once. The key has no effect in `code` or `both` mode. No change to the MCP URL is
+needed for the lookup.
+
+For only the two read tools, use a viewer token and change the `url` in the
+[server override](#the-server) to `https://loom.example.com/mcp?toolset=recall`.
+Keep the authentication settings and point the hooks at the same server and
+namespace. For a reader without hooks, use [plain MCP](mcp-clients.md#choosing-a-toolset)
+in a client profile without the plugin.
 
 ### The read surface
 

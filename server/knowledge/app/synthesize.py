@@ -66,6 +66,8 @@ async def handle_knowledge_synthesize(
     dataset's schema needs an answer, the model would need to ask first or proposes no
     plan that holds, or the answer is empty as written or once citations of what it did
     not read are removed."""
+    if any(d.kind == "documents" for d in input.datasets):
+        raise ValidationError("count documents with knowledge.query", reason="documents_not_served")
     if any(d.kind == "facets" for d in input.datasets):  # before any read
         raise ValidationError(
             "knowledge.synthesize calculates over a source's datasets; "

@@ -33,7 +33,12 @@ from server.core import github_values
 from server.core.errors import BadConfigError, NotFoundError, ValidationError
 from server.core.listed_names import quoted_name
 from server.core.principals import READS_AS_LABEL, READS_AS_LABEL_RULE, READS_AS_MAX_LABELS
-from server.knowledge.domain import failures, recording_scope, source_probe_state
+from server.knowledge.domain import (
+    failures,
+    recording_scope,
+    source_containers,
+    source_probe_state,
+)
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.native_proof import NATIVE_PROVEN
 from server.knowledge.domain.refusal_text import shown, unknown_keys
@@ -1831,9 +1836,13 @@ def stale_walk_keys(src: KnowledgeSource, *, was: KnowledgeSource | None = None)
     without a workspace item traverses nothing (`kinds.notion.WALK_KEYS`). When `was`, the
     source as it stood before, read its workspace, its `child_pages` go too: the
     traversal's map holds every page it knew, which a page turn would read as children of
-    its own pages. () for every other source."""
+    its own pages. A tracker source of team or workspace items records no containers, so
+    the project entries a project source recorded go, with their earliest time a mirrored
+    source's namespace row keeps: no turn moves them again. () for every other source."""
     if src.kind == "recording" and src.config.get("scope", "ids") == "ids":
         return (*recording_scope.WALK_KEYS, *recording_scope.WINDOW_KEYS)
+    if reads_issues(src):
+        return (source_containers.CONTAINERS, source_containers.SYNCED_THROUGH)
     if src.kind == "notion":
         # It imports this module.
         from server.knowledge.domain.kinds.notion import CHILD_PAGES, WALK_KEYS, reads_workspace
@@ -2204,7 +2213,8 @@ CHECKS_HELD_SHOWN = 20  # not a setting: a wire bound the status's readers rely 
 # (`REMOVAL_MARK`), and an assigned source's `rate_budget` its admin's declared rate, which
 # inspect answers to an admin. `checks_held` and `checks_held_total` are derived from the
 # stored record of held files, and a page store's `traversal` from its traversal's state
-# (`sync_of`).
+# (`sync_of`), and `containers` and `containers_total` from the stored container entries
+# (`sync_shown`).
 SYNC_FIELDS: dict[str, type] = {
     "requested_at": str,
     "last_synced_at": str,
@@ -2401,11 +2411,8 @@ def sync_of_state(state: dict[str, Any]) -> dict[str, Any]:
             for i in issues
             if isinstance(i, dict) and all(isinstance(i.get(k), str) for k in _BLOCK_ISSUE_KEYS)
         ]
-    # Governed state Loom could not read blocks the source whatever its last turn did:
-    # governance can block a source whose sync is off.
-    blocked = state.get("blocked")
-    if isinstance(blocked, list) and (reasons := [r for r in blocked if isinstance(r, str)]):
-        shown["status"], shown["reason"] = "blocked", reasons[0]
+    if (reason := blocked_reason(state)) is not None:
+        shown["status"], shown["reason"] = "blocked", reason
     shown.pop("disabled", None)
     if shown.get("status") == UPSTREAM_DISABLED and (off := disabled_record(state)) is not None:
         shown["disabled"] = off
@@ -2505,6 +2512,25 @@ def repositories_shown(state: Mapping[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def blocked_reason(state: dict[str, Any]) -> str | None:
+    """The first reason governance blocks the source of the sync state `state`, None when
+    nothing blocks it. Governed state Loom could not read blocks the source whatever its
+    last turn did: governance can block a source whose sync is off."""
+    blocked = state.get("blocked")
+    if not isinstance(blocked, list):
+        return None
+    return next((r for r in blocked if isinstance(r, str)), None)
+
+
+def shown_status(state: dict[str, Any]) -> str:
+    """The status `sync_of_state` shows for `state`, read alone: `blocked` while governance
+    blocks the source, else its stored status, '' with none."""
+    if blocked_reason(state) is not None:
+        return "blocked"
+    status = state.get("status")
+    return status if isinstance(status, str) else ""
 
 
 def checks_held_shown(state: dict[str, Any]) -> dict[str, Any]:
@@ -2622,6 +2648,9 @@ def revoked_purge_at(since: Any, days: int) -> datetime | None:
     return at + timedelta(days=days) if at is not None else None
 
 
+# The status of a source whose token its upstream has refused as revoked for a day
+# (`source_revocation.status_of`); before that, the refusal reads `credential_invalid`.
+CREDENTIAL_REVOKED = "credential_revoked"
 # The sync-state keys of one run of a source's revoked-token refusals: when it began and
 # when its purge's receipt was written, cleared together.
 REVOKED_CLOCK_KEYS = ("revoked_since", "revoked_purged_at")
@@ -2638,13 +2667,16 @@ def revoked_clock_cleared(detail: Mapping[str, Any]) -> dict[str, str]:
 def sync_shown(src: KnowledgeSource, detail: str) -> dict[str, Any]:
     """The sync state the namespace's readers are shown for `src` (`sync_of`), with when a
     revoked token's copies are deleted for good (`revoked_purge_at`), derived from the
-    setting as it is now and never stored."""
+    setting as it is now and never stored, and the source's containers, failing and behind
+    first, at most `source_containers.CONTAINERS_SHOWN_MAX`, with `containers_total`
+    counting every one: none for a mirrored source."""
     return sync_shown_state(src, json_object(detail))
 
 
 def sync_shown_state(src: KnowledgeSource, state: dict[str, Any]) -> dict[str, Any]:
     """`sync_shown` of a stored sync state already decoded."""
     shown = sync_of_state(state)
+    shown.update(source_containers.shown(state.get(source_containers.CONTAINERS)))
     if not served(src):
         return {k: v for k, v in shown.items() if k in _MIRRORED_SYNC_SHOWN}
     days = settings.knowledge_source_revoked_purge_days
@@ -2668,6 +2700,7 @@ __all__ = [
     "CHAT_KIND",
     "CHECKS_HELD_RECORDED",
     "CHECKS_HELD_SHOWN",
+    "CREDENTIAL_REVOKED",
     "CUT_ABSENCE_CHECK",
     "CUT_DOCUMENTS",
     "CUT_RATE_LIMITED",
@@ -2796,6 +2829,7 @@ __all__ = [
     "WorkerSourceHistory",
     "access_rule",
     "backfill_state_at",
+    "blocked_reason",
     "changed_alone",
     "changed_fields",
     "channel_ids",
@@ -2874,6 +2908,7 @@ __all__ = [
     "same_registration",
     "served",
     "shown",
+    "shown_status",
     "single_item",
     "slack_mirrored",
     "source_id_tag",

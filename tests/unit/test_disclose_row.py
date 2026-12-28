@@ -3,8 +3,9 @@ disclosure takes are refused alone, a disclosure publishes the row as it is, a r
 its person's personal collection has no target to publish to, a row the caller is not
 served answers as a missing id, a kept row whose value cannot be written back as it is is
 refused at its preview, a preview stores nothing, a confirm stores the set its record names
-before its write, and a copy the target already states in another row records nothing.
-Each refusal comes before anything is stored."""
+before its write, a kept row's copy is a write of its key into the target, and a copy the
+target already states in another row records nothing. Each refusal comes before anything
+is stored."""
 
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ from server.memory.api.models_crud import MemoryUpdateByIdInput
 from server.memory.api.models_labels import Disclosure, DisclosurePreview
 from server.memory.app import disclose_row, disclosure
 from server.memory.domain.labels import RevisedRow
+from tests.unit.memory_rows import memory_head
 
 PERSON = "ana@acme.example"
 P = ItemRef("kb-docs", "https://wiki.acme.example/p")
@@ -198,6 +200,37 @@ def test_a_kept_rows_copy_is_recorded(kept: dict[str, list[Any]]) -> None:
     assert kept["stored"] == [[]]
     # The row's open requests to the target are published by the copy, once it is recorded.
     assert kept["closed"] == [("m1", "t", 1)]
+
+
+# Fails when a kept row's copy is not a write of the row's key, as it stands, into the
+# target: built with the row's own namespace beside the target, or without a field of the
+# row.
+def test_a_kept_rows_copy_is_a_write_of_its_key_into_the_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = memory_head(
+        org="acme",
+        namespace="t~derived",
+        agent="a",
+        user_id="ana",
+        memory_key="deploy-day",
+        value="Ship Friday.",
+        tags=["plan"],
+        input_namespaces=["kb", f"user:{PERSON}#kept"],
+    )
+    sent: list[Any] = []
+
+    async def write(copy: Any, *, op: str, retry_what: str) -> Any:
+        sent.append(copy)
+        return SimpleNamespace(noop=False, merged_into_key="", _row={"memory_id": "m2"})
+
+    monkeypatch.setattr(disclose_row, "handle_memory_set", write)
+    assert asyncio.run(disclose_row._publish_copy(row, "t", (P,))) == {"memory_id": "m2"}
+    (copy,) = sent
+    assert (copy.org, copy.namespace, copy.agent, copy.user_id) == ("acme", "t", "a", "ana")
+    assert (copy.memory_key, copy.value, copy.tags) == ("deploy-day", "Ship Friday.", ["plan"])
+    # The copy carries the row's label without its kept entry, and the items it discloses.
+    assert (copy._label.entries, copy._disclosed) == (("kb",), (P,))
 
 
 # Fails when a disclosure through a request binds another target than the request's the

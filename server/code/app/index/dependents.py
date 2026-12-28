@@ -77,6 +77,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Mapping
 
     from server.code.app.index.denylist import Denylist
+    from server.code.app.unit_risk import CallerMove
 
 logger = logging.getLogger("loom.code_index.dependents")
 
@@ -179,6 +180,9 @@ class DependentsResult:
     failed_paths: list[str] = field(default_factory=list)
     by_source: dict[str, int] = field(default_factory=dict)  # a/b/c/d -> paths
     ms: int = 0
+    # the re-extracted files' edge moves, for the commit's risk refresh
+    caller_moves: list[CallerMove] = field(default_factory=list)
+    call_sources: list[str] = field(default_factory=list)
 
     @property
     def retry_paths(self) -> list[str]:
@@ -709,6 +713,9 @@ async def _reextract_one(
             out.failed_paths.append(path)
             logger.warning("dependents: %s failed: %s", path, e)
             return
+        # refused tombstones and a failed extraction's retired edges move risk rows too
+        out.caller_moves += getattr(stats, "caller_moves", [])
+        out.call_sources += getattr(stats, "call_sources", [])
         if getattr(stats, "skipped", False):
             out.skipped += 1
             return

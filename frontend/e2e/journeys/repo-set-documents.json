@@ -1,0 +1,21 @@
+{
+  "op": "code.repo.set_documents",
+  "answer": {
+    "org": "dev",
+    "namespace": "code-acme-api",
+    "enabled": true,
+    "paths": ["docs/**/*.md", "adr/*.md"],
+    "link_template": "",
+    "previous_enabled": true,
+    "previous_paths": ["docs/**/*.md"],
+    "collection": "col-product",
+    "previous_collection": "",
+    "auto_anchors": false,
+    "body_marks": "demote",
+    "card": {
+      "description": "The api repository's design notes and decision records.",
+      "tags": ["team:api"],
+      "authority": "unrated"
+    }
+  }
+}

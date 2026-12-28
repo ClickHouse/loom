@@ -1138,8 +1138,9 @@ def _audience_read_scope(op: Operation, auth: AuthInfo | None, input_obj: Any, r
     which every reader of the namespace reads. A call that names a user's rows (a
     `user_id`, a token pinned to a user, `own_session`) is refused, a scope the token's
     own claims do not resolve stays refused, and so is an op that cannot keep its answer
-    inside that scope: fail closed. An op that admits each namespace it reads for the
-    audience itself (`AUDIENCE_SCOPED_OPS`) is served though a pinned token is not."""
+    inside that scope: fail closed. An op that keeps its answer to the audience though its
+    rows carry no user to narrow by (`AUDIENCE_SCOPED_OPS`) is served though a pinned
+    token is not."""
     from server.identity.domain.read_scope import ReadFilters, keeps_audience, pinned_user
 
     user_id = getattr(input_obj, "user_id", None)

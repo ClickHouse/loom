@@ -296,7 +296,7 @@ def test_the_tools_offered_in_and_outside_corpus_mode(
     charted = {CHART_TOOL} if sql else set()
     in_corpus = Replay()
     _run(monkeypatch, QUESTION, in_corpus)
-    assert _names(in_corpus.offered[0]) == (_tool_names(corpus.ROSTER) - withheld) | charted
+    assert _names(in_corpus.offered[0]) == (_tool_names(corpus.ROSTER) - withheld) | {CHART_TOOL}
     offline.catalogue = {"sources": [REGISTRATION], "truncated": False}
     outside = Replay()
     # Another reader, so the catalogue is read again and not served from the kept one.
@@ -823,6 +823,7 @@ def test_the_system_block_holds_the_catalogue_then_the_guide_and_the_time_ends_t
         "search.query": "loom_search",
         "knowledge.get": "loom_fetch",
         "insights.query": "loom_insights_query",
+        "knowledge.query": "loom_knowledge_query",
     }
     assert system == "\n\n".join(
         [

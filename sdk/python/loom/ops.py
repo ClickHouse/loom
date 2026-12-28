@@ -9649,6 +9649,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_run": "label_checked",
         "labels": "label_checked",
         "if_record_version": "",
+        "ttl_seconds": "",
         "audience": "audience",
     },
     "memory.set": {
@@ -12237,6 +12238,7 @@ class CodeBisectCandidatesBody(TypedDict, total=False):
 
 
 class CodeBisectCandidatesOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     verdict: NotRequired[str]
     candidates_from: NotRequired[str]
@@ -12551,6 +12553,7 @@ class CodeCallersBody(TypedDict, total=False):
 
 
 class CodeCallersOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -13800,6 +13803,7 @@ class CodeEditContextBody(TypedDict, total=False):
 
 
 class CodeSymbolOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -13954,6 +13958,7 @@ class CodeEnclosingBody(TypedDict, total=False):
 
 
 class CodeEnclosingOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -14219,6 +14224,7 @@ class CodeGrepBody(TypedDict, total=False):
 
 
 class CodeGrepOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -14439,6 +14445,7 @@ class CodeImpactBody(TypedDict, total=False):
 
 
 class CodeImpactOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -14603,6 +14610,7 @@ class CodeIndexStatusOutput(TypedDict, total=False):
     embedding_coverage: NotRequired[float]
     event_coverage: NotRequired[Optional["EventCoverage"]]
     groups: NotRequired[list[str]]
+    settings: NotRequired[Optional["CodeRepoSettings"]]
 
 
 class CodeCompilerTier(TypedDict, total=False):
@@ -14670,6 +14678,37 @@ class EventCoverage(TypedDict, total=False):
     setting: NotRequired[str]
     action: NotRequired[str]
     line: NotRequired[str]
+
+
+class CodeRepoSettings(TypedDict, total=False):
+    "What a repository entry says about itself. It holds no token, no path on the server"
+
+    source: Required[Literal["config", "registry"]]
+    remote: NotRequired[str]
+    branch: NotRequired[str]
+    forge: NotRequired[str]
+    depends_on: NotRequired[list[str]]
+    org_readable: NotRequired[bool]
+    trunk: NotRequired[bool]
+    scip_producer: NotRequired[str]
+    scip_extra_producers: NotRequired[list[str]]
+    scip_ts_projects: NotRequired[list[str]]
+    path_prefixes: NotRequired[list[str]]
+    exclude: NotRequired[list[str]]
+    exclude_generated: NotRequired[bool]
+    embed_exclude: NotRequired[list[str]]
+    include_contrib: NotRequired[bool]
+    include_contrib_paths: NotRequired[list[str]]
+    ignore_file: NotRequired[str]
+    embed_reuse_from: NotRequired[str]
+    git_extra_branches: NotRequired[str]
+    git_fetch_pr_heads: NotRequired[bool]
+    indexer: NotRequired[str]
+    access_token_stored: NotRequired[bool]
+    applies: NotRequired[
+        dict[str, Literal["at_once", "next_pass", "remove_add", "configuration", "never"]]
+    ]
+    at_default: NotRequired[list[str]]
 
 
 class CodeMapInput(TypedDict, total=False):
@@ -14803,6 +14842,7 @@ class CodeOutlineBody(TypedDict, total=False):
 
 
 class CodeOutlineOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     overlay_unused: NotRequired[list["OverlayUnused"]]
     overlay_changes: NotRequired[list["OverlayChangeWire"]]
@@ -15088,6 +15128,7 @@ class CodeReadBody(TypedDict, total=False):
 
 
 class CodeReadOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -16470,6 +16511,7 @@ class CodeSearchBody(TypedDict, total=False):
 
 
 class CodeSearchOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     lessons: NotRequired[list["CodeLesson"]]
     lessons_left_out: NotRequired[int]
@@ -24510,6 +24552,7 @@ class WordView(TypedDict, total=False):
     proven: Required[bool]
     proven_at: NotRequired[Optional[str]]
     reason: NotRequired[str]
+    enumeration_complete: NotRequired[Optional[bool]]
 
 
 class ClocksView(TypedDict, total=False):
@@ -28224,7 +28267,7 @@ class AutomaticOut(TypedDict, total=False):
 
 
 class KnowledgeQueryInput(TypedDict, total=False):
-    "Calculate over the live snapshots of ingested datasets with a typed"
+    "Use a typed plan to count indexed documents, group items by facet or"
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -28246,7 +28289,7 @@ class KnowledgeQueryInput(TypedDict, total=False):
 
 class QueryDataset(TypedDict, total=False):
     alias: NotRequired[str]
-    kind: NotRequired[Literal["dataset", "facets"]]
+    kind: NotRequired[Literal["dataset", "facets", "documents"]]
     source_uri: NotRequired[Optional[str]]
     dataset_id: NotRequired[Optional[str]]
     sources: NotRequired[Optional[list[str]]]
@@ -28304,7 +28347,7 @@ class QueryOrder(TypedDict, total=False):
 
 
 class KnowledgeQueryBody(TypedDict, total=False):
-    "Calculate over the live snapshots of ingested datasets with a typed"
+    "Use a typed plan to count indexed documents, group items by facet or"
 
     audience: NotRequired[Optional[str]]
     reply_chars: NotRequired[Optional[int]]
@@ -29210,13 +29253,14 @@ class KnowledgeSearchInput(TypedDict, total=False):
 
 
 class LinkedTo(TypedDict, total=False):
-    "Keep only documents with a link to the item at `address`."
+    "Keep only documents with a link to the item or board at `address`."
 
     address: Required[str]
     namespace: NotRequired[Optional[str]]
     relations: NotRequired[Optional[list[str]]]
     direction: NotRequired[Literal["out", "in", "both"]]
     authority: NotRequired[Literal["strong", "all"]]
+    attributes: NotRequired[Optional[dict[str, Union[str, list[str]]]]]
 
 
 class NotLinked(TypedDict, total=False):
@@ -30618,6 +30662,7 @@ class KnowledgeSourceSync(TypedDict, total=False):
     hint_share: NotRequired[Optional[float]]
     absent_held: NotRequired[int]
     copies: NotRequired[int]
+    held_partitions: NotRequired[list["KnowledgeSourceHeldPartition"]]
     silent: NotRequired[bool]
     copies_withheld_at: NotRequired[str]
     copies_delete_at: NotRequired[str]
@@ -30712,6 +30757,17 @@ class KnowledgeSourceSync(TypedDict, total=False):
     unextracted: NotRequired[int]
     extract_error: NotRequired[str]
     identities: NotRequired[Optional["KnowledgeSourceIdentities"]]
+    containers: NotRequired[list["KnowledgeSourceContainer"]]
+    containers_total: NotRequired[int]
+    lagging_container: NotRequired[str]
+
+
+class KnowledgeSourceHeldPartition(TypedDict, total=False):
+    "A partition of a source assigned to a worker subject whose documents the last full"
+
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class KnowledgeSourceApiVersionHeld(TypedDict, total=False):
@@ -30846,6 +30902,21 @@ class KnowledgeSourceIdentities(TypedDict, total=False):
     kept_out: NotRequired[Optional[int]]
     depth_cut: NotRequired[Optional[int]]
     cycle_cut: NotRequired[Optional[int]]
+
+
+class KnowledgeSourceContainer(TypedDict, total=False):
+    "One container of a source: a Slack channel, a Linear project or a GitHub repository."
+
+    id: Required[str]
+    name: NotRequired[str]
+    health: Required[Literal["ok", "failing", "rate_limited", "no_access", "stopped"]]
+    error: NotRequired[str]
+    synced_through: NotRequired[str]
+    health_since: NotRequired[str]
+    first_seen: NotRequired[str]
+    failures: NotRequired[int]
+    failing_items: NotRequired[int]
+    failing_item_ids: NotRequired[list[str]]
 
 
 class KnowledgeSourceDocument(TypedDict, total=False):
@@ -31298,6 +31369,7 @@ class KnowledgeSourceListOutput(TypedDict, total=False):
 
 class KnowledgeSourceEntry(TypedDict, total=False):
     name: Required[str]
+    source_id: NotRequired[str]
     kind: Required[str]
     credential_mode: NotRequired[str]
     owned_by_caller: NotRequired[bool]
@@ -31508,6 +31580,7 @@ class OrgSourceRow(TypedDict, total=False):
     last_full_at: NotRequired[str]
     progress: NotRequired[Optional["KnowledgeSourceProgress"]]
     last_good_pass: NotRequired[list["KnowledgeSourcePass"]]
+    lagging_container: NotRequired[str]
 
 
 class OrgLiveRow(TypedDict, total=False):
@@ -32451,6 +32524,7 @@ class KnowledgeSourceWorkerTurn(TypedDict, total=False):
                 "live_ops",
                 "relations",
                 "facets",
+                "person_listing",
             ]
         ]
     ]
@@ -32557,6 +32631,7 @@ class KnowledgeSourceWorkerCounts(TypedDict, total=False):
     over_cap_moved: NotRequired[int]
     over_budget: NotRequired[int]
     absent: NotRequired[int]
+    absent_by_partition: NotRequired[dict[str, int]]
     access_missing: NotRequired[int]
     acl_stale: NotRequired[int]
     withheld_n1: NotRequired[int]
@@ -32621,11 +32696,13 @@ class KnowledgeSourceWorkerWordResult(TypedDict, total=False):
             "live_ops",
             "relations",
             "facets",
+            "person_listing",
         ]
     ]
     outcome: Required[Literal["proven", "failed", "not_claimed"]]
     reason: NotRequired[str]
     fixture: NotRequired[str]
+    enumeration_complete: NotRequired[Optional[bool]]
 
 
 class KnowledgeSourceWorkerCheck(TypedDict, total=False):
@@ -32742,10 +32819,19 @@ class KnowledgeSourceWorkerCommitOutput(TypedDict, total=False):
     source_id: NotRequired[str]
     retired: NotRequired[int]
     absent_held: NotRequired[int]
+    held_partitions: NotRequired[list["KnowledgeSourceWorkerHeldPartition"]]
     qualification: NotRequired[
         Literal["", "stored", "stored_revision", "other_digest", "not_last_commit"]
     ]
     budget: NotRequired[Optional["KnowledgeSourceWorkerBudget"]]
+
+
+class KnowledgeSourceWorkerHeldPartition(TypedDict, total=False):
+    "A partition of a source whose absent documents are over its share of them."
+
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
@@ -32773,6 +32859,7 @@ class KnowledgeSourceWorkerPutInput(TypedDict, total=False):
     links: NotRequired[list[dict[str, Any]]]
     facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
+    partition: NotRequired[str]
     payload_kind: NotRequired[Literal["text", "original", "transcript"]]
     upload_id: NotRequired[str]
     filename: NotRequired[str]
@@ -32811,6 +32898,7 @@ class KnowledgeSourceWorkerPutBody(TypedDict, total=False):
     links: NotRequired[list[dict[str, Any]]]
     facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
+    partition: NotRequired[str]
     payload_kind: NotRequired[Literal["text", "original", "transcript"]]
     upload_id: NotRequired[str]
     filename: NotRequired[str]
@@ -32868,6 +32956,7 @@ class KnowledgeSourceWorkerBatchEntry(TypedDict, total=False):
     links: NotRequired[list[dict[str, Any]]]
     facets: NotRequired[dict[str, Any]]
     moved_from: NotRequired[str]
+    partition: NotRequired[str]
 
 
 class KnowledgeSourceWorkerPutBatchBody(TypedDict, total=False):
@@ -33035,6 +33124,7 @@ class KnowledgeSourceWorkerStoredItem(TypedDict, total=False):
     content_sha256: Required[str]
     searchable: Required[bool]
     access_checked_at: NotRequired[str]
+    partition: NotRequired[str]
 
 
 class KnowledgeSourceWorkerAccountsInput(TypedDict, total=False):
@@ -41380,6 +41470,7 @@ class MemoryRecordWriteInput(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    ttl_seconds: NotRequired[Optional[int]]
     if_record_version: NotRequired[Optional[str]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -41407,6 +41498,7 @@ class MemoryRecordWriteBody(TypedDict, total=False):
     fields: Required[dict[str, "RecordFieldInput"]]
     valid_at: NotRequired[Optional[str]]
     valid_to: NotRequired[Optional[str]]
+    ttl_seconds: NotRequired[Optional[int]]
     if_record_version: NotRequired[Optional[str]]
     source_class: NotRequired[Optional[Literal["derived", "external", "imported"]]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
@@ -46136,6 +46228,7 @@ class NamespaceValidateBody(TypedDict, total=False):
 
 
 class NamespaceValidateOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     org: Required[str]
     namespace: Required[str]
@@ -46559,6 +46652,8 @@ class OpsIncidentSources(TypedDict, total=False):
     notice_waiting_sample: NotRequired[list["OpsNoticeWaiting"]]
     catalogues_held: NotRequired[int]
     catalogues_held_sample: NotRequired[list["OpsHeldCatalogue"]]
+    partitions_held: NotRequired[int]
+    partitions_held_sample: NotRequired[list["OpsHeldPartition"]]
     read: NotRequired[Literal["read", "not_permitted", "unread"]]
 
 
@@ -46590,6 +46685,16 @@ class OpsHeldCatalogue(TypedDict, total=False):
     proposed_rows: Required[int]
     held_since: Required[str]
     status: NotRequired[Literal["catalogue_held"]]
+
+
+class OpsHeldPartition(TypedDict, total=False):
+    "A partition of a worker's source whose absent documents are over its share: they"
+
+    namespace: Required[str]
+    name: Required[str]
+    partition: Required[str]
+    absent: Required[int]
+    copies: Required[int]
 
 
 class OpsObjective(TypedDict, total=False):
@@ -52589,6 +52694,7 @@ class TrackerDuplicateCheckBody(TypedDict, total=False):
 
 
 class TrackerDuplicateCheckOutput(TypedDict, total=False):
+    applied: NotRequired[list["Applied"]]
     audience: NotRequired[Optional[str]]
     verdict: NotRequired[str]
     items: NotRequired[list[dict[str, Any]]]
@@ -53361,6 +53467,9 @@ class WebhookDelivery(TypedDict, total=False):
     memory_key: Required[str]
     memory_id: Required[str]
     version: Required[int]
+    source_id: NotRequired[str]
+    source_state: NotRequired[str]
+    previous_state: NotRequired[str]
     occurred_at: Required[str]  # date-time as ISO-8601 text
     status: Required[Literal["pending", "delivered", "dead"]]
     attempts: Required[int]
@@ -53370,14 +53479,14 @@ class WebhookDelivery(TypedDict, total=False):
 
 
 class WebhookListInput(TypedDict, total=False):
-    "The namespace's memory webhooks."
+    "The namespace's webhooks."
 
     org: Required[str]
     namespace: Required[str]
 
 
 class WebhookListBody(TypedDict, total=False):
-    "The namespace's memory webhooks."
+    "The namespace's webhooks."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -53401,6 +53510,7 @@ class WebhookInfo(TypedDict, total=False):
                 "memory.redacted",
                 "memory.erased",
                 "source.erasure_notice",
+                "source.state_changed",
             ]
         ]
     ]
@@ -53410,7 +53520,7 @@ class WebhookInfo(TypedDict, total=False):
 
 
 class WebhookRegisterInput(TypedDict, total=False):
-    "Register a URL that is told when memory in the namespace changes."
+    "Register a URL that is told of the namespace's memory changes and source state changes."
 
     org: Required[str]
     namespace: Required[str]
@@ -53427,6 +53537,7 @@ class WebhookRegisterInput(TypedDict, total=False):
                     "memory.redacted",
                     "memory.erased",
                     "source.erasure_notice",
+                    "source.state_changed",
                 ]
             ],
             "TaggedEvents",
@@ -53442,7 +53553,7 @@ class TaggedEvents(TypedDict, total=False):
 
 
 class WebhookRegisterBody(TypedDict, total=False):
-    "Register a URL that is told when memory in the namespace changes."
+    "Register a URL that is told of the namespace's memory changes and source state changes."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -53459,6 +53570,7 @@ class WebhookRegisterBody(TypedDict, total=False):
                     "memory.redacted",
                     "memory.erased",
                     "source.erasure_notice",
+                    "source.state_changed",
                 ]
             ],
             "TaggedEvents",
@@ -53471,7 +53583,7 @@ class WebhookRegisterOutput(TypedDict, total=False):
 
 
 class WebhookRemoveInput(TypedDict, total=False):
-    "Remove one memory webhook; none of its events is sent after the call, save a"
+    "Remove one webhook; none of its events is sent after the call, save a POST in flight."
 
     org: Required[str]
     namespace: Required[str]
@@ -53479,7 +53591,7 @@ class WebhookRemoveInput(TypedDict, total=False):
 
 
 class WebhookRemoveBody(TypedDict, total=False):
-    "Remove one memory webhook; none of its events is sent after the call, save a"
+    "Remove one webhook; none of its events is sent after the call, save a POST in flight."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

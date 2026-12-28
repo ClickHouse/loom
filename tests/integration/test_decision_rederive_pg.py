@@ -100,7 +100,7 @@ async def _head_agreed(org: str, key: str) -> str:
     # The pair, never the value alone: an empty value is what a waiting version states.
     got = await eventually(same, max_wait=30, description="ClickHouse to hold the head")
     assert got is not None
-    return got[1]
+    return str(json.loads(got[1]))
 
 
 async def _record_agreed(org: str, key: str, record_id: str) -> dict[str, Any]:
