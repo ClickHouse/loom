@@ -15,6 +15,12 @@ upgraded to. The two never run at once: a ClickHouse deployment on 1.4 upgrades 
 to this release, then moves to ClickHouse and Postgres, and `loom deployment move` refuses
 stores that are not at its build's version.
 
+`insights.query` is off by default. To keep it available, set
+`LOOM_CH_ANALYSIS_ENABLED=true` on every server and in the environment that runs
+`loom ch-setup`. To keep it off, finish the rollout and drain replicas that still
+accept SQL. The setting takes effect at startup and leaves existing
+[analyst objects](../architecture/assistant.md#the-analysis-op) in place.
+
 ## Which release upgrades to which
 
 A release upgrades from the release line before it (N-1), on the type the deployment has.
@@ -611,6 +617,19 @@ Without it, the new pods stop at their preflight:
   no background loop runs (erasure recovery, retention, embeddings, code indexing) until
   an admin grants it.
 
+## The part limit grant
+
+The vector index part budget reads each graph table's `max_parts_in_total`, which a
+table without its own takes from the server's defaults in `system.merge_tree_settings`
+or, for a Replicated engine, `system.replicated_merge_tree_settings`. `loom ch-setup`
+grants `SELECT` on both. A Loom user given the setup SQL of an earlier release lacks the
+second, which a server that requires grants on system tables refuses. There, an admin
+runs `GRANT SELECT ON system.replicated_merge_tree_settings TO <user>`, before or after
+the upgrade. Until then boot and `loom doctor` warn of it; no first documents build is
+placed, a set of `hnsw` that would place one is refused, no `ivf` band is allocated, and
+`loom.vector_index.parts` and `loom.vector_index.part_budget` are not reported. Searches,
+writes and placed indexes go on.
+
 ## Embedding key at boot
 
 Every Loom server and workers process refuses to boot when the embedder it serves needs a
@@ -860,6 +879,24 @@ at once, each for a source of its own. It needs nothing of the server, whose tur
 already holds a source to one claim. As with `batch_entries`, upgrade the worker binary
 before a settings file names `turn_concurrency`. The memory a process needs grows with
 its turns; the chart's `sync.memoryLimit` sets the sync Pod's limit, 512 MiB by default.
+
+## Person listing in a worker source's qualification
+
+Migration 503 holds no statement: it marks the release that reads a qualification report
+naming `person_listing`. A claim answer lists the word among its `server_features`, and a
+worker sends the word's result, only once every live replica runs migration 503
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 1019). A source whose
+profile claims `person_listing` and that was qualified before then keeps a report without
+the word, and the source shows the word as not claimed. Once every replica runs this
+release, qualify each such source again with `loom knowledge source sync-now --qualify`,
+or **Qualify** in its
+[Contract section](../features/knowledge.md#the-contract-section-and-qualify).
+
+After a rollback below migration 503, the older build reads a stored report that names
+`person_listing` as unreadable, so every word of such a source reads unproven until that
+build asks for a new qualification, up to a day later. Run
+`loom knowledge source sync-now --qualify` on the older build to shorten the wait: the
+report it stores, without the word, proves the source's words again.
 
 ## The permission bound's cap
 
@@ -1285,6 +1322,14 @@ Before a rollback below this release, remove each binding on Loom's store with
 `tracker.source.remove` while this release serves. An older build drops its row from the
 registry snapshot, so its tracker namespaces read as unconfigured there, and that build
 cannot remove it. The columns the migration adds stay, and an older build ignores them.
+
+Migration 500 holds no statement: it marks the release that reads a link table
+(`explode_links`) in a binding's spec. An older replica reads a spec that holds one as a
+spec that does not parse and serves nothing of the binding, so an add, a switch or a spec
+change that stores one answers 503 `OVERLOADED`, reason `rollout_incomplete`, until every
+live replica runs migration 500 ([rolling upgrades](../architecture/rolling-upgrades.md),
+rule 1009). Before a rollback below it, give each such binding a spec without a link table
+with `tracker.source.set_mapping`.
 
 ## Tracker store switching
 
@@ -2303,7 +2348,7 @@ Upgrading to the first release after 1.4 does not roll: it is
    `loom-proxy` if it is running, fix the cause and run it again.
 
 5. Run the release's backfills, if any ([maintenance](./maintenance.md#backfills-and-repairs)).
-   Where `LOOM_CH_USER` cannot manage access entities, also run
+   Where `LOOM_CH_ANALYSIS_ENABLED=true` and `LOOM_CH_USER` cannot manage access entities, also run
    `loom ch-setup --apply-analyst-sql` in the environment of a server running the new
    build, with `LOOM_CH_USER` and `LOOM_CH_PASSWORD` set to a user with access
    management, so the new build's entities and its `insights.query` caps are written:
@@ -4451,21 +4496,22 @@ carry removals (migration 420), the release that checks a label's per-item entri
 (migration 427), the release that records per-item reads (migration 435), the release
 whose writes keep a row's per-item entries (migration 463), the release that stores task
 and run lines with their per-item entries (migration 466), the release that stores a
-question's line and readers (migration 468), the release whose link target checks
-carry removals (migration 475), the release that leaves a person's kept version beside
-the shared version of its key (migration 477) and the release that reads a source's
-disclosure option (migration 483). A build below migration 427 serves a row whose
-label carries items to every reader its other entries admit; a build below the derived
-release serves a thread title, a link, a facet or a derivation record that carries
-removals to every reader of its namespace; a build below the block release reads a block
-under its namespace alone; a build below the writing release stores a bot's write without
-the label its reads call for; a build below the reading release serves labelled rows to
-every reader of the namespace. The lines below say what a build below each later release
-does. A target at or above migration 483 gets the target line alone. Before any rollback,
-run the check on the build you roll back from, with the target build's schema version:
-the number of its last migration, the highest-numbered file in that release's
-`schemas/migrations/`, which its processes write into `loom.instances` as
-`schema_version`:
+question's line and readers (migration 468), the release whose link target checks carry
+removals (migration 475), the release that leaves a person's kept version beside the
+shared version of its key (migration 477), the release that reads a source's disclosure
+option (migration 483) and the release that stores a conversation turn drawn from
+per-item reads in its thread's derived shadow (migration 499). A build below migration
+427 serves a row whose label carries items to every reader its other entries admit; a
+build below the derived release serves a thread title, a link, a facet or a derivation
+record that carries removals to every reader of its namespace; a build below the block
+release reads a block under its namespace alone; a build below the writing release
+stores a bot's write without the label its reads call for; a build below the reading
+release serves labelled rows to every reader of the namespace. The lines below say what
+a build below each later release does. A target at or above migration 499 gets the
+target line alone. Before any rollback, run the check on the build you roll back from,
+with the target build's schema version: the number of its last migration, the
+highest-numbered file in that release's `schemas/migrations/`, which its processes write
+into `loom.instances` as `schema_version`:
 
 ```bash
 loom doctor --rollback-to 340
@@ -4580,6 +4626,12 @@ Follow its lines:
   allows disclosure again once the deployment rolls forward. Roll forward instead. A
   removed source's option holds nothing back: a source added again under its name gets a
   new id, which starts at the default.
+- `rollback_conversation_turns`, below the release that stores a conversation turn drawn
+  from per-item reads in its thread's derived shadow (migration 499), fails while a turn
+  carries a label set: the older build folds a turn kept for its author, or labelled for
+  the readers its items admit, into a compaction summary every reader of the thread
+  reads, and leaves it behind when its session is deleted. Delete those sessions first, or
+  roll forward instead.
 
 Ledger rows for private namespaces may be absent; the audit rows of `memory.set`,
 `knowledge.upsert`, `memory.copy_to` and `memory.cross_promote` cover those writes, and

@@ -6746,3 +6746,136 @@ def test_a_snapshot_restores_on_the_other_build_with_its_label_entries(
     scenario.snapshot_restore_across()
     assert [f.partition(" with its entries")[0] for f in scenario.failures] == failures
     assert bool(base.labelled) is bool(head.labelled) is carried
+
+
+_ORIGIN_GATE = "497_list_origin_gate.sql"
+_MIRRORS_OFF = (422, {"code": "BAD_CONFIG", "reason": "mirrored_sources_off"})
+_PROBE_REFUSED = (422, {"code": "CREDENTIAL_REFUSED"})
+
+
+@pytest.mark.parametrize(
+    ("carried", "new", "old", "opens", "failures"),
+    [
+        pytest.param((), _MIRRORS_OFF, [_PROBE_REFUSED] * 2, True, 0, id="refused-and-gated"),
+        pytest.param((), _ROLLOUT, [_PROBE_REFUSED] * 2, True, 1, id="n-with-mirrors-on"),
+        pytest.param((), (200, {}), [_PROBE_REFUSED] * 2, True, 1, id="n-takes-it"),
+        pytest.param((), _MIRRORS_OFF, [_ROLLOUT, _PROBE_REFUSED], True, 1, id="n-1-reads-access"),
+        pytest.param((), _MIRRORS_OFF, [(200, {})] * 2, True, 1, id="n-1-stores-it"),
+        pytest.param((), _MIRRORS_OFF, [_PROBE_REFUSED] * 2, False, 1, id="gate-stays-shut"),
+        pytest.param((_ORIGIN_GATE,), _ROLLOUT, [], True, 0, id="base-carries-the-migration"),
+    ],
+)
+def test_n_refuses_a_per_item_drive_add_and_its_fleet_gate_waits_for_n_1(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    new: tuple[int, dict[str, object]],
+    old: list[tuple[int, dict[str, object]]],
+    opens: bool,
+    failures: int,
+) -> None:
+    """Fails when N answers a Drive add with `access: mirrored` other than its refusal
+    with mirrored sources off, when N-1 answers it otherwise than the add without
+    `access`, or when head's fleet gate of the add does not refuse it while N-1 beats or
+    does not open within REOPEN_WAIT_S of N-1's stop. N-1 starts again after, and nothing
+    is asked beside a base build that carries the migration."""
+    from server.auth import machines
+    from server.knowledge.domain.access_list import LIST_ORIGIN_MIGRATION
+
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    steps: list[str] = []
+    asked = list(old)
+
+    async def fleet_at(ch: object, migration: int) -> bool:
+        assert migration == LIST_ORIGIN_MIGRATION
+        return opens and "stop" in steps and "start" not in steps
+
+    monkeypatch.setattr(machines, "fleet_at", fleet_at)
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert op == "knowledge.source.add" and body["kind"] == "gdrive"
+        steps.append(build)
+        if build == "N":
+            assert body["access"] == "mirrored"
+            return new
+        assert ("access" in body) == (len(asked) == 2)
+        return asked.pop(0)
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(
+            tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+        )
+    }
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = lambda build, op, body: {"sources": []}  # type: ignore[method-assign]
+    scenario.list_origin_waits_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == []
+        return
+    assert steps == ["N", "N-1", "N-1", "stop", "start"]
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
+@pytest.mark.parametrize(
+    ("named", "rewritten", "failures"),
+    [
+        pytest.param(True, None, 0, id="named-and-unchanged"),
+        pytest.param(False, None, 5, id="not-named"),
+        pytest.param(True, "mirrored", 1, id="drive-switched"),
+    ],
+)
+def test_an_update_that_sends_access_changes_no_source_on_either_build(
+    monkeypatch: pytest.MonkeyPatch, named: bool, rewritten: str | None, failures: int
+) -> None:
+    """Fails when a build does not name `access` in `ignored_args` of an update that sends
+    it, or a source's stored access is not the one it was added with. Every source the
+    case stores is retired after."""
+    rows: dict[str, dict[str, object]] = {}
+
+    def sql(_port: int, query: str, params: dict[str, str] | None = None) -> str:
+        if query.startswith("INSERT INTO loom.knowledge_sources"):
+            for line in query.splitlines()[1:]:
+                row = json.loads(line)
+                rows[str(row["name"])] = row
+            return ""
+        assert "FROM loom.knowledge_sources FINAL" in query and params is not None
+        return str(rows[params["name"]]["access"])
+
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    sent: list[tuple[str, str, object]] = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        assert op == "knowledge.source.update" and body["description"]
+        sent.append((build, str(body["name"]), body["access"]))
+        if rewritten and build == "N-1":
+            rows[str(body["name"])]["access"] = rewritten
+        return {"ignored_args": ["access"] if named else []}
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.access_updates_change_nothing()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert sent == [
+        ("N", "gate-drive-held", "namespace"),
+        ("N", "gate-drive-held", "mirrored"),
+        ("N", "gate-drive-own", "namespace"),
+        ("N", "gate-chat", "mirrored"),
+        ("N-1", "gate-drive-held", "mirrored"),
+    ]
+    # Each source is retired as it was stored.
+    assert {name: (row["access"], row["active"]) for name, row in rows.items()} == {
+        "gate-drive-held": ("namespace", False),
+        "gate-drive-own": ("mirrored", False),
+        "gate-chat": ("namespace", False),
+    }

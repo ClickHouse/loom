@@ -83,8 +83,9 @@ An agent that wrote SQL over a search index sends a typed call instead. The comm
 | counts and aggregates over metadata               | `insights.query` over the documents, with `doc_sets`                |
 | aggregates over a dataset a source ingested       | `knowledge.query` with a typed plan                                 |
 
-A count over a text predicate is a document set of `insights.query`, never caller SQL
-over text.
+The SQL examples require a full server with `ch_analysis_enabled` set to true.
+It defaults to false. To count matches, pass the text predicate as a document set
+to `insights.query`.
 
 **Surface:** `search.query` through `loom_search`, and `insights.query` and
 `knowledge.query` through `loom_op`, on a `context` connection, or over HTTP.
@@ -109,8 +110,9 @@ bot that imports gives each row `labels: []`, content from outside Loom. Then:
 1. `loom memory import --dry-run` makes every check of `memory.import` and writes
    nothing. It prints the rows, the duplicates and the rows held for a credential, which
    are never sent.
-2. Then `loom memory import` sends the rows in batches of at most 200, each with an
-   idempotency key, and records each answered batch in a checkpoint. A stopped import
+2. Then `loom memory import` sends the rows in batches of at most 200 rows and 240,000
+   characters of text, each with an idempotency key, and records each answered batch in
+   a checkpoint. A stopped import
    goes on with `loom memory import --resume`, and no row is stored twice
    ([importing a file](../features/memory/writing.md#importing-a-file-with-the-cli)).
 3. `loom memory consolidate --min-age-seconds 0 --out <file>` previews the merges of
@@ -578,6 +580,7 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `working_memory.replace`         | op      | `loom_op`             | 12          |
 | `mcp_reply_max_chars`            | setting | —                     | 2           |
 | `mcp_toolset`                    | setting | —                     | 2           |
+| `ch_analysis_enabled`            | setting | —                     | 3           |
 | `identity_members_in_per_minute` | setting | —                     | 11          |
 | `labels_token_run_window_s`      | setting | —                     | 5, 12       |
 | `agent.tools`                    | SDK     | Python and TypeScript | 2           |

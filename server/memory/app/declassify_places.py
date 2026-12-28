@@ -8,7 +8,6 @@ supersede, is superseded now and not rewritten, so no later dry run selects it a
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 from typing import Any, Final
 
@@ -17,16 +16,13 @@ from server.core import naming
 from server.core.ch import get_client
 from server.core.errors import ValidationError
 from server.knowledge.app import move
-from server.memory.app import labels, set_chunks, working_memory
+from server.memory.app import labels, working_memory
 from server.memory.app.embed_queue import queue_written
 from server.memory.domain.labels import LabelSet
-from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.webhook_events import EventType
 from server.memory.store.declassify import Selected
 from server.memory.store.pg_memory import AdmissionContendedError
 from server.memory.store.rows import MemoryRow, next_version, version_over
-
-log = logging.getLogger(__name__)
 
 _MOVED_TEXT: Final = "the document could not be moved to {target} ({reason}); nothing of it changed"
 
@@ -107,24 +103,13 @@ async def _memory(
         await labels.supersede_other_name([current], "governance.declassify")
         await queue_written([new], ch=ch)
         return (_event_over(head), new) if store_in == target else None
-    mirror = {"label_set_id": label.label_set_id, "reach_removed": list(label.reach_removed)}
-    identity = keys[0]
-    try:
-        hashes = (
-            {identity: current.content_sha256} if is_content_hash(current.content_sha256) else {}
-        )
-        await memory_repo.reemit_embedding_rows_for_keys(
-            [(identity, mirror | ({"version": version} if hashes else {}))],
-            ch=ch,
-            of_content=hashes,
-        )
-    except Exception as e:  # noqa: BLE001 — the row's declassified version stands; an old label serves fewer readers
-        log.warning("declassify: vector relabel failed (non-fatal): %s", type(e).__name__)
-    await set_chunks.relabel_row_chunks(
+    await labels.relabel_in_place(
         current,
+        version=version,
         label_set_id=label.label_set_id,
         reach_removed=label.reach_removed,
         ch=ch,
+        op="declassify",
     )
     return None
 

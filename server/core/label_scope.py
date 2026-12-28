@@ -113,6 +113,12 @@ QUESTION_READERS_MIGRATION: Final = 468
 # it reads a person's kept version beside a shared one as its key's other version and
 # removes it with its next write or delete of the shared one.
 KEPT_SIDES_MIGRATION: Final = 477
+# The first build whose conversation plane holds a turn in its target's derived shadow
+# (schemas/migrations/499_turn_per_item_gate.sql, no statement): it numbers, dedupes,
+# saves and erases such a turn with its thread's, and never compacts it into a summary. A
+# turn drawn from per-item reads is stored with its items only once every live build runs
+# it.
+TURN_PER_ITEM_MIGRATION: Final = 499
 # What every reader but its holder reads in place of a kept task or run line's text.
 KEPT_PRIVATE_TEXT: Final = "kept private by its author"
 # The tables whose rows carry a task or run line (`item_set_id`, `kept_person`): what the
@@ -1003,9 +1009,15 @@ def counts_items() -> bool:
     return _counting_items.get()
 
 
-# The item rows one request loads, and so the items it checks: a set counts its
-# `item_count` once. Past it the request's remaining per-item label sets are refused, and
-# a refused set marks the request's per-item count incomplete (`left_out: null`).
+# The item rows one request loads for the rows it serves: a set counts its `item_count`
+# once. Past it the request's remaining per-item label sets are refused, and a refused set
+# marks the request's per-item count incomplete (`left_out: null`). Its loads for a count
+# alone charge a bound of their own of this size (`namespace_labels.ItemMemo.counted`), so
+# a count never refuses a read's own rows and a request loads at most twice this many item
+# rows. A set either kind loaded costs neither again: a read checks the items of a set a
+# count loaded without charging this bound.
+# A count whose scope is read apart from the request (`namespace_labels.scope_apart`)
+# has bounds of its own beside these.
 # not a setting: a bound on the work one request does, far above what a reader holds
 LABEL_ITEM_ROWS_LOADED_MAX: Final = 20_000
 # The most per-item rows the reads of a block let in (`per_item_ceiling`).
@@ -1040,8 +1052,9 @@ def _mode(per_item: Rows) -> Rows:
 def lets_in_per_item() -> bool:
     """Whether the block lets a read in it serve a row whose label carries items: not
     under a `none` ceiling, where the loader checks no item. The rows the request serves
-    bound each render apart (`request_mode`), and the loader checks no item where they or
-    the request's items are `none` either."""
+    bound each render apart (`request_mode`). Under the request's `none` items the loader
+    checks items to serve them only for a request that serves its own per-item rows, and
+    to count them for one that counts what it leaves out."""
     return _ceiling.get() != Rows.NONE
 
 
@@ -1085,26 +1098,34 @@ class LabelScope:
     names, and no other row of its set. `shadows_unread` says the label sets, or the grant
     of a namespace one names, could not be read, so `shadows` may lack a set the request
     reads: a read serves fewer rows, while a caller that keeps the readable sets past the
-    request (an erasure's plan) refuses instead. `withhold` maps a shadow to the label sets
-    of no items its caller reads and the request's audience does not: a search whose answer
-    counts reads their rows apart (`withheld_scope`) and counts them under `label`, and each
-    read that takes the scope marks its count partial for the audience until one has
-    (`namespace_labels._note_taken`). `uncounted` says the audience cut rows no read counts:
-    those of a set that carries items, of a capped shadow, or of a shadow with more such
-    sets than one term binds (`SHADOW_IDS_BOUND_MAX`), so each read that takes the scope
-    reads partial for the audience. `shadows_only` says the condition reads the targets'
-    readable shadows alone, none of a target's own rows (`withheld_scope`). `left_out`
-    holds the documents, each admitted by the caller's check, of the rows the scope leaves
-    out, by the key a left-out document is counted by (`per_item_scope.left_out_key`): the
-    items of the `own_only` sets that a limit refuses, and under `own` (`request_mode`) for
-    a request that serves items, the items of the `per_item` sets, whose other writers'
-    rows it leaves out. `clamped` names the limits that refuse the first. Each read that
-    takes the scope counts both (`namespace_labels._note_taken`). The condition reads none
-    of `shadows_unread`, `withhold`, `uncounted`, `loaded`, `kept`, `left_out` and
-    `clamped`, so `cache_key` leaves them out. `kept_person_entries` maps a shadow to the
-    kept person entries its readable sets carry, those read on the reader's own rows alone
-    included, which those sets' ids fix: a read takes the caller's own kept rows only from
-    a shadow whose sets hold its entry, or a capped one (`memory.store.sql.own_kept_read`)."""
+    request (an erasure's plan) refuses instead. `items_unchecked` says a set that carries
+    items was refused without a check of every item because it was unread or an item's check
+    unverified, and `items_past_bound` because it was past a bound (the request's item rows,
+    a shadow's ids), which refuses it again. Either way a read serves fewer rows, while a
+    count that must be whole (the kept count) refuses. `withhold` maps a shadow to the label
+    sets of no items its caller reads and the request's audience does not: a search whose
+    answer counts reads their rows apart (`withheld_scope`) and counts them under `label`,
+    and each read that takes the scope marks its count partial for the audience until one
+    has (`namespace_labels._note_taken`). `uncounted` says the audience cut rows no read
+    counts: those of a set that carries items, of a capped shadow, or of a shadow with more
+    such sets than one term binds (`SHADOW_IDS_BOUND_MAX`), so each read that takes the
+    scope reads partial for the audience. `shadows_only` says the condition reads the
+    targets' readable shadows alone, none of a target's own rows (`withheld_scope`).
+    `left_out` holds the documents, each admitted by the caller's check, of the rows the
+    scope leaves out, by the key a left-out document is counted by
+    (`per_item_scope.left_out_key`): the items of the `own_only` sets that a limit refuses;
+    under `own` (`request_mode`) for a request that serves items, the items of the
+    `per_item` sets, whose other writers' rows it leaves out; and under `own` and `none` for
+    a request that serves no item and counts what it leaves out, the items of every set that
+    carries items the check admits, whose other writers' rows, or every row, it leaves out.
+    `clamped` names the limits that refuse the first. Each read that takes the scope counts
+    them all (`namespace_labels._note_taken`). The condition reads none of `shadows_unread`,
+    `items_unchecked`, `items_past_bound`, `withhold`, `uncounted`, `loaded`, `kept`,
+    `left_out` and `clamped`, so `cache_key` leaves them out. `kept_person_entries` maps a
+    shadow to the kept person entries its readable sets carry, those read on the reader's
+    own rows alone included, which those sets' ids fix: a read takes the caller's own kept
+    rows only from a shadow whose sets hold its entry, or a capped one
+    (`memory.store.sql.own_kept_read`)."""
 
     targets: tuple[str, ...] | None
     unheld: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
@@ -1116,6 +1137,8 @@ class LabelScope:
     admit: AdmitContext | None = None
     shadows_unread: bool = False
     per_item: Mapping[str, frozenset[int]] = field(default_factory=dict)
+    items_unchecked: bool = False
+    items_past_bound: bool = False
     uncounted: bool = False
     own_only: Mapping[str, frozenset[int]] = field(default_factory=dict)
     own_actor: str = ""
@@ -1265,9 +1288,11 @@ def withheld_scope(scope: LabelScope) -> LabelScope:
     removals, and none of a target's own rows, so `namespaces_sql` renders `(namespace =
     <shadow> AND label_set_id IN [...]) OR ...` with the removal term, or `(0)` for none.
     It binds the ids alone: the sets are those the loader read, at most
-    `SHADOW_IDS_BOUND_MAX` a shadow. A count reads it and serves none of its rows."""
+    `SHADOW_IDS_BOUND_MAX` a shadow. A count reads it and serves none of its rows. An
+    org-wide scope (`targets` None) withholds nothing: its withheld scope names no target,
+    so it reads no row rather than every namespace."""
     return LabelScope(
-        targets=scope.targets,
+        targets=scope.targets or (),
         unheld=scope.unheld,
         summary_unread=scope.summary_unread,
         shadows=scope.withhold,
@@ -1567,6 +1592,34 @@ def _held_while_unread(scope: LabelScope, removed: Collection[str]) -> bool:
     """While the removals are unread, whether every entry of `removed` is one the request
     holds (`allowed`), as `_unread_sql` judges it."""
     return not scope.summary_unread or all(removal_holder(e) in scope.allowed for e in removed)
+
+
+def shadow_removals_and(
+    scope: LabelScope, shadows: Iterable[str], params: dict[str, Any], *, prefix: str = "lr"
+) -> str:
+    """`removals_and` for a read of several shadows of `scope`'s targets in one statement,
+    which tells their rows apart by `namespace`: it leaves out each shadow's rows that
+    carry a removal entry of its target the request does not hold, and while the removals
+    are unread, as `removals_and` does, every row that carries one it does not hold. The
+    entries are looked up by the row's shadow in one term, whatever the number of shadows:
+    a term for each shadow costs every row a test of each."""
+    unheld = {
+        shadow: list(entries)
+        for shadow in sorted(set(shadows))
+        if (entries := scope.unheld.get(naming.target_of(shadow)))
+    }
+    terms = []
+    if unheld:
+        # A shadow with no unheld entries is not in the shadows' array: `indexOf` answers
+        # 0, and `arrayElement` answers an empty array for an index out of range.
+        params[f"{prefix}_s"], params[f"{prefix}_u"] = list(unheld), list(unheld.values())
+        terms.append(
+            f"NOT hasAny(reach_removed, arrayElement({{{prefix}_u:Array(Array(String))}},"
+            f" indexOf({{{prefix}_s:Array(String)}}, namespace)))"
+        )
+    if scope.summary_unread:
+        terms.append(_unread_sql(scope, params, "", prefix))
+    return "".join(f" AND {t}" for t in terms)
 
 
 def _unread_sql(scope: LabelScope, params: dict[str, Any], a: str, prefix: str) -> str:
@@ -1901,15 +1954,39 @@ def pg_namespaces(
             )
         condition = " OR ".join(alternatives) or "FALSE"
     if scope.summary_unread:
-        unread = f"coalesce({count}, 0) = 0"
-        if scope.allowed:
-            unread = (
-                f"({unread} OR NOT EXISTS (SELECT 1 FROM {elements}"
-                f" AS e(v) WHERE NOT (regexp_replace(e.v, '{_RULE_TAIL}', '')"
-                f" = ANY({bind(sorted(scope.allowed))}::text[]))))"
-            )
-        condition = f"({condition}) AND {unread}"
+        condition = f"({condition}) AND {_pg_unread(scope, bind, count, elements)}"
     return f"({condition})"
+
+
+def pg_shadow_removals_and(
+    scope: LabelScope, shadows: Iterable[str], bind: Callable[[Any], str]
+) -> str:
+    """`shadow_removals_and` for Postgres, over heads whose label fields sit in the `jsonb`
+    column `row`: `bind` binds each value and returns its placeholder."""
+    removed = "(row->'reach_removed')"
+    terms = [
+        f"NOT (namespace = {bind(shadow)}::text"
+        f" AND coalesce({removed} ?| {bind(list(entries))}::text[], false))"
+        for shadow in sorted(set(shadows))
+        if (entries := scope.unheld.get(naming.target_of(shadow)))
+    ]
+    if scope.summary_unread:
+        count, elements = f"jsonb_array_length({removed})", f"jsonb_array_elements_text({removed})"
+        terms.append(_pg_unread(scope, bind, count, elements))
+    return "".join(f" AND {t}" for t in terms)
+
+
+def _pg_unread(scope: LabelScope, bind: Callable[[Any], str], count: str, elements: str) -> str:
+    """`_unread_sql` for Postgres, over a row's removal entries as their `count` and their
+    `elements`."""
+    unread = f"coalesce({count}, 0) = 0"
+    if scope.allowed:
+        unread = (
+            f"({unread} OR NOT EXISTS (SELECT 1 FROM {elements}"
+            f" AS e(v) WHERE NOT (regexp_replace(e.v, '{_RULE_TAIL}', '')"
+            f" = ANY({bind(sorted(scope.allowed))}::text[]))))"
+        )
+    return unread
 
 
 def pg_key(
@@ -2709,6 +2786,10 @@ UNLABELLED_TABLES: Final[Mapping[str, str]] = MappingProxyType(
         "loom.label_item_sets": _LABEL_STATE,
         "loom.label_removals": _LABEL_STATE,
         "loom.publication_requests": _PUBLICATION_REQUESTS,
+        "loom.label_items_gone": (
+            "the label sets of a shadow whose items left Loom: namespace names and set ids, "
+            "no content, read only to list them for the people who may delete their rows"
+        ),
         "loom.run_reads": _RUN_READS,
         "loom.answer_feedback": _ANSWER_FEEDBACK,
         "loom.decision_strata": _DECISION_SAMPLE,

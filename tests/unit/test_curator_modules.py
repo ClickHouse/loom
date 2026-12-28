@@ -24,7 +24,7 @@ import inspect
 import re
 from collections.abc import Iterable
 from pathlib import Path
-from types import SimpleNamespace
+from types import FunctionType, ModuleType, SimpleNamespace
 from typing import Any
 
 import pytest
@@ -50,8 +50,9 @@ ALLOWED = "handle_memory_set"
 # imports `ALLOWED` from it under that name, nothing else of it, and never the module.
 WRITE_MODULE = "server.memory.app.write"
 _WRITE_MODULE_TEXT = re.compile(rf"{re.escape(WRITE_MODULE)}(?!\w)")
-# The functions the handlers of `memory.pin` and `knowledge.upsert` hand their writes to.
-OTHER_WRITES = {"handle_memory_pin", "handle_knowledge_upsert"}
+# The functions the handlers of `memory.pin`, `knowledge.upsert` and `memory.bulk_set` hand
+# their writes to; the last is in a module its handler's module imports whole.
+OTHER_WRITES = {"handle_memory_pin", "handle_knowledge_upsert", "handle_memory_bulk_set"}
 # The reports of a pass that run through their operation's handler, by the module that
 # runs them. Each is a read: its operation declares that it changes nothing.
 REPORTS = {"memory/app/finding_counts.py": {"handle_namespace_audit", "handle_namespace_validate"}}
@@ -78,10 +79,20 @@ CORRECTION_CALLS = {
 VALUES = {"Caller", "CorrectionLink"}
 
 
+def _function(handler: Any, name: str) -> Any:
+    """What the handler's module holds under `name`, or the first callable of that name
+    in a module it imports whole; None when neither holds one."""
+    scope = inspect.unwrap(handler).__globals__
+    if name in scope:
+        return scope[name]
+    modules = (m for m in scope.values() if inspect.ismodule(m))
+    return next((f for m in modules if callable(f := getattr(m, name, None))), None)
+
+
 def _handlers(operations: Iterable[Any]) -> set[str]:
     """The name of every operation's handler function, and of the function a handler
     named `<function>_op` hands its call to: the function of that name in the
-    handler's module."""
+    handler's module, or in a module it imports."""
     names: set[str] = set()
     for op in operations:
         name = op.handler.__name__
@@ -89,8 +100,8 @@ def _handlers(operations: Iterable[Any]) -> set[str]:
         if name.endswith("_op"):
             behind = name.removesuffix("_op")
             # A renamed function would leave a name here that no module can import.
-            assert callable(inspect.unwrap(op.handler).__globals__.get(behind)), (
-                f"{name}: no function {behind} in its module"
+            assert callable(_function(op.handler, behind)), (
+                f"{name}: no function {behind} in its module or one it imports"
             )
             names.add(behind)
     return names
@@ -645,9 +656,29 @@ async def _paired_op() -> None:
     await _paired()
 
 
+async def parse_op() -> None:
+    """A handler whose function, `parse`, is in a module this one imports whole."""
+    ast.parse("")
+
+
+def _handler_among(scope: dict[str, Any]) -> Any:
+    """A handler whose module holds the names of `scope`."""
+    return FunctionType(_paired_op.__code__, scope, "far_op")
+
+
 def test_a_handler_whose_function_is_gone_fails_the_census() -> None:
     """Fails when a handler named `<function>_op` passes with no function of that name
-    in its module: the census would then guard a name no module can import."""
+    in its module or one it imports: the census would then guard a name no module can
+    import; or when a handler whose function is in a module its own imports whole is
+    refused; or when a value an imported module holds under the name counts as the
+    function, or hides the function a later module holds."""
     with pytest.raises(AssertionError, match="_lonely_op: no function _lonely in its module"):
         _handlers([SimpleNamespace(handler=_lonely_op)])
     assert _handlers([SimpleNamespace(handler=_paired_op)]) == {"_paired_op", "_paired"}
+    assert _handlers([SimpleNamespace(handler=parse_op)]) == {"parse_op", "parse"}
+    value, function = ModuleType("value"), ModuleType("function")
+    vars(value)["far"], vars(function)["far"] = 1, _paired
+    assert _function(_handler_among({"a": value}), "far") is None
+    assert _function(_handler_among({"a": value, "b": function}), "far") is _paired
+    # The handler's own module decides first, whatever it holds under the name.
+    assert _function(_handler_among({"far": 1, "b": function}), "far") == 1

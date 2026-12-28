@@ -55,7 +55,7 @@ from server.core import (
     pg_grants,
     pg_registry,
 )
-from server.core.ch import decision_reads, own_write_reads, sequential_reads
+from server.core.ch import decision_reads, mutate_org, own_write_reads, sequential_reads
 from server.core.datetimes import (
     as_aware_utc,
     iso_utc_ms,
@@ -103,6 +103,7 @@ from server.knowledge.domain.source_links import MAX_SLACK_TEAMS
 from server.knowledge.domain.sources import (
     DISCOVER_ORG_WIDE,
     DOCUMENT_MAPS,
+    DUPLICATE_REASON,
     GROUP_EVIDENCE,
     MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
@@ -119,6 +120,7 @@ from server.knowledge.domain.sources import (
     SYNC_STATE_CONSUMER,
     SYNC_STATE_COPY,
     SYNC_WORKER_ACTOR,
+    TENANT_KEY,
     KnowledgeSource,
     MappedSource,
     WorkerSourceHistory,
@@ -138,6 +140,7 @@ from server.knowledge.domain.sources import (
     stored_config,
     stored_items,
     stored_reads_as,
+    text_option,
     worker_source_marker,
 )
 from server.knowledge.domain.unfurl import Sections
@@ -274,10 +277,12 @@ async def _reseal_crawl_approval(
         "AND credential_mode = 'crawl' AND approval_enc = {old:String}"
     )
     params = {"org": org, "ns": namespace, "id": source_id, "old": before, "new": after}
-    await ch.execute(
+    await mutate_org(
+        [org],
         f"ALTER TABLE loom.knowledge_sources UPDATE approval_enc = {{new:String}} WHERE {where}",
         params=params,
         settings={"mutations_sync": 2},
+        client=ch,
     )
     residue = await ch.query_one(f"SELECT count() AS n FROM {TABLE} WHERE {where}", params=params)
     if residue is None or residue["n"]:
@@ -348,11 +353,13 @@ async def _invalidate_crawl_approvals(org: str, *, ch: _CHClient) -> None:
         return
     where = "org = {org:String} AND credential_mode = 'crawl'"
     stale = " AND (active OR approval_enc != '' OR crawl_generation != '')"
-    await ch.execute(
+    await mutate_org(
+        [org],
         "ALTER TABLE loom.knowledge_sources UPDATE "
         f"active = 0, approval_enc = '', crawl_generation = '' WHERE {where}",
         params={"org": org},
         settings={"mutations_sync": 2},
+        client=ch,
     )
     residue = await ch.query_one(
         f"SELECT count() AS n FROM {TABLE} WHERE {where}{stale}", params={"org": org}
@@ -485,6 +492,8 @@ def _source(row: dict[str, Any]) -> KnowledgeSource:
         reads_as=mapping or {},
         reads_as_unread=mapping is None,
         recheck_after_s=recheck_after(native),
+        tenant_key=text_option(native, TENANT_KEY),
+        duplicate_reason=text_option(native, DUPLICATE_REASON),
         # A native row's alone: a worker row keeps its pause in its registration bytes.
         paused=paused_option(native),
         # Only a source assigned to a worker runs identity turns, so only its row sets them.
@@ -888,6 +897,31 @@ async def active_sources_of(
     return [_source(r) for r in rows]
 
 
+async def shared_sources_of(
+    org: str, kinds: Sequence[str], *, ch: _CHClient | None = None
+) -> list[KnowledgeSource]:
+    """The org's active sources of a kind in `kinds` (by `_source`'s merged kind) that hold
+    their own credential, by namespace and name: the registrations an upstream tenant may
+    hold (`source_covering.central`). One statement over the table key's `org` prefix."""
+    if not kinds:
+        return []
+    if pg.enabled():
+        found = await pg_sources.rows(
+            "org = $1 AND active AND credential_mode = 'shared' "
+            f"AND {MERGED_KIND} = ANY($2::text[])",
+            org,
+            list(kinds),
+        )
+    else:
+        found = await (ch or _default_client()).query_all(
+            f"SELECT {_COLUMNS} FROM {TABLE} FINAL WHERE org = {{org:String}} AND active "
+            f"AND credential_mode = 'shared' AND {MERGED_KIND} IN {{kinds:Array(String)}} "
+            "ORDER BY namespace, name",
+            params={"org": org, "kinds": list(kinds)},
+        )
+    return [src for r in found if (src := _source(r)).kind in kinds]
+
+
 async def pending_delete_sources(*, ch: _CHClient | None = None) -> list[KnowledgeSource]:
     """Removed sources whose documents an admin asked to retire."""
     if pg.enabled():
@@ -1140,11 +1174,13 @@ async def erase_connected_owner(
     first boot copied."""
     if pg.enabled():
         await pg_sources.erase_connected_owner(org, namespace, subject, kind)
-    await (ch or _default_client()).execute(
+    await mutate_org(
+        [org],
         f"DELETE FROM {TABLE} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
         f"AND owner_subject = {{owner:String}} AND {NATIVE_ACCOUNT_BINDING}",
         params={"org": org, "ns": namespace, "owner": subject, "kind": kind},
         settings={"lightweight_deletes_sync": 2},
+        client=ch or _default_client(),
     )
 
 
@@ -1223,10 +1259,12 @@ async def erase_worker_owner(
     copied."""
     if pg.enabled():
         await pg_sources.erase_worker_owner(org, namespace, subject, before=before)
-    await (ch or _default_client()).execute(
+    await mutate_org(
+        [org],
         f"DELETE FROM {TABLE} WHERE namespace = {{ns:String}} AND {worker_owner_rows(before)}",
         params={"org": org, "ns": namespace, "owner": subject, "before": before},
         settings={"lightweight_deletes_sync": 2},
+        client=ch or _default_client(),
     )
 
 
@@ -1269,6 +1307,8 @@ def _raw_columns(src: KnowledgeSource) -> dict[str, str]:
             **({"rate_budget": src.rate_budget} if src.rate_budget else {}),
             **({READS_AS: src.reads_as} if src.reads_as else {}),
             **({RECHECK_AFTER_S: src.recheck_after_s} if src.recheck_after_s else {}),
+            **({TENANT_KEY: src.tenant_key} if src.tenant_key else {}),
+            **({DUPLICATE_REASON: src.duplicate_reason} if src.duplicate_reason else {}),
         }
     if src.discover_org_wide:
         stored[DISCOVER_ORG_WIDE] = True
@@ -3193,6 +3233,8 @@ async def _copy_rows(
         # A tracker copy's team or data set, and an issue's comment count.
         f"{_CONTAINER} AS source_container, "
         "toString(JSONExtractInt(metadata, 'source_comment_count')) AS comment_count, "
+        # The embedded parts a mirrored copy's text holds (`source_fields.PARTS_INLINE_KEY`).
+        "JSONExtractString(metadata, 'source_parts_inline') AS parts_inline, "
         # The strip rules that removed text from the copy, joined by commas (no rule id
         # holds one).
         "arrayStringConcat(JSONExtract(metadata, 'stripped_by', 'Array(String)'), ',')"
@@ -3248,6 +3290,7 @@ async def _with_liveness(
             "stripped_by": str(r.get("stripped_by") or ""),
             "document_id": str(r.get("document_id") or ""),
             "comment_count": str(r.get("comment_count") or "0"),
+            "parts_inline": str(r.get("parts_inline") or ""),
             "inline_pictures": "1" if r.get("inline_pictures") else "",
             "stored_content_sha256": str(r.get("stored_content_sha256") or ""),
             "stored_item_sha256": Sections.item_for(
@@ -3964,10 +4007,12 @@ async def erase_worker_accounts(
     if pg.enabled():
         await pg_sources.erase_worker_accounts(org, namespace, connections)
     for part in ch_params.chunks(list(connections)):
-        await (ch or _default_client()).execute(
+        await mutate_org(
+            [org],
             f"DELETE FROM {TABLE} WHERE namespace = {{ns:String}} AND {WORKER_ACCOUNT_ROWS}",
             params={"org": org, "ns": namespace, "connections": part},
             settings={"lightweight_deletes_sync": 2},
+            client=ch or _default_client(),
         )
 
 

@@ -381,7 +381,7 @@ def test_every_tool_the_model_may_be_offered_says_what_it_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # With a ClickHouse user per statement the SQL tool is offered too.
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     assert {t["function"]["name"] for t in offered} == {
         OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
@@ -426,7 +426,7 @@ def test_the_roster_is_the_same_whatever_the_question(
     question: str, offline: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # With a ClickHouse user per statement the SQL tools are offered too.
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     sent: list[list[dict[str, Any]]] = []
 
     class Replay:
@@ -811,7 +811,7 @@ def test_an_assistant_worklist_call_that_names_two_kinds_is_refused(offline: lis
 def test_only_the_sql_tool_offers_and_accepts_document_sets(
     offline: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     by_name = {t["function"]["name"]: t["function"]["parameters"] for t in offered}
     query = OPERATIONS_BY_NAME["insights.query"].mcp_tool_name

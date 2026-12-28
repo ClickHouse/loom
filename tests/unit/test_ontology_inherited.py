@@ -781,6 +781,43 @@ async def test_the_consequence_counts_facts_once_the_claim_is_released(
     assert claims.taken and held == [set()]
 
 
+async def test_the_org_layers_memory_facts_consequence_counts_no_facts(
+    table: Ontology, fleet: list[int], counted: list[dict[str, Any]]
+) -> None:
+    """Fails when the org layer's Use or Stop using counts stored facts: the org layer holds
+    none, so its dry run would say 0 for facts each namespace that follows the org's use
+    reads differently, above the reach that counts those namespaces."""
+    used = await _inherited("use_for_memory_facts", name="caused_by", namespace=ORG_LAYER)
+    assert used.consequence == (
+        "caused_by is used for memory facts in org acme; facts written as causes read as "
+        "caused_by, the other way."
+    )
+    stopped = await _inherited(
+        "stop_using_for_memory_facts", name="caused_by", namespace=ORG_LAYER, dry_run=True
+    )
+    assert stopped.consequence == (
+        "caused_by is no longer used for memory facts in org acme; facts keep their verb, so "
+        "facts written as causes no longer read as caused_by."
+    )
+    assert counted == []
+
+
+async def test_the_org_layers_stop_using_of_an_unused_relation_names_what_the_org_can_send(
+    table: Ontology, fleet: list[int], counted: list[dict[str, Any]]
+) -> None:
+    """Fails when the org layer's Stop using of a seed relation it does not use says
+    inherit_memory_facts gives the choice back, an action org.set_inherited_ontology
+    refuses: the org then holds the seed's default, which only its Use changes. Fails too
+    when it counts stored facts, which the org layer holds none of."""
+    stays = await _inherited("stop_using_for_memory_facts", name="blocks", namespace=ORG_LAYER)
+    assert stays.written and stays.folds == []
+    assert stays.consequence == (
+        "blocks stays not used for memory facts in org acme, the seed's default; "
+        "use_for_memory_facts uses it where a namespace chose none."
+    )
+    assert counted == []
+
+
 def _org_row(kind: str, name: str, **fields: Any) -> dict[str, Any]:
     """A row of the org layer of acme, accepted."""
     return {

@@ -19,6 +19,7 @@ import {
   runReport,
   spawnDetached,
 } from "../lib/flush-job.mjs";
+import { hookClient } from "../lib/hook-client.mjs";
 import { rowPost } from "../lib/repo-row.mjs";
 import { derivationRefusedIn } from "../lib/run-citation.mjs";
 import { removeFile, sessionStatePath } from "../lib/tmp-state.mjs";
@@ -55,7 +56,7 @@ test("jobs one process hands off in the same millisecond get files of their own"
   );
 });
 
-test("dispatchFlush writes the job and spawns the flusher detached with the request bound", () => {
+test("dispatchFlush writes the job and spawns the flusher detached with the request bound and client", () => {
   const dir = tmp();
   const calls = [];
   const spawnImpl = (cmd, args, opts) => {
@@ -70,6 +71,8 @@ test("dispatchFlush writes the job and spawns the flusher detached with the requ
   assert.equal(calls[0].opts.detached, true);
   assert.equal(calls[0].opts.windowsHide, true);
   assert.equal(calls[0].opts.env.LOOM_HOOK_TIMEOUT_MS, "1234");
+  // The flusher's arguments name no client: the session rule it applies is the hook's.
+  assert.equal(calls[0].opts.env.LOOM_CLIENT, hookClient());
   const job = JSON.parse(fs.readFileSync(calls[0].args[1], "utf8"));
   assert.deepEqual(job, { posts: [{ op: "x", body: {} }] });
 });
@@ -468,6 +471,34 @@ test("turns refused for want of a run move the cursor past them, unsent again, a
     );
     assert.equal(cursor.files["/c"], "0", res.body.detail.reason);
   }
+});
+
+test("a turn refused for good is passed over: the later turns are sent and the cursor moves", async () => {
+  const refusals = [
+    answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "per_item_label_over_limit" } }),
+    answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "label_too_wide" } }),
+    answer(422, { detail: { code: "VALIDATION_FAILED", message: "m", reason: "person_entry_user" } }),
+    answer(503, {
+      detail: { code: "BACKEND_UNAVAILABLE", message: "m", reason: "derivation_pending", retryable: false },
+    }),
+  ];
+  for (const refusal of refusals) {
+    const sent = [];
+    const appends = ["a", "b", "c"].map((msg_id) => ({ namespace: "team", msg_id }));
+    const post = async (_op, body) => (sent.push(body.msg_id), body.msg_id === "b" ? refusal : stored);
+    const cursor = memCursor({ "/c": "0" });
+    const r = await runFlushJob({ appends, cursorPath: "/c", advanceTo: 9 }, { post, cursor });
+    const reason = refusal.body.detail.reason;
+    assert.deepEqual([r.appendsOk, sent, cursor.files["/c"]], [true, ["a", "b", "c"], "9"], reason);
+  }
+  // A refusal a resend may pass keeps the cursor and ends the batch: the next Stop sends it again.
+  const pending = answer(503, { detail: { code: "BACKEND_UNAVAILABLE", message: "m", reason: "derivation_pending" } });
+  const sent = [];
+  const post = async (_op, body) => (sent.push(body.msg_id), body.msg_id === "a" ? pending : stored);
+  const cursor = memCursor({ "/c": "0" });
+  const appends = ["a", "b"].map((msg_id) => ({ namespace: "team", msg_id }));
+  await runFlushJob({ appends, cursorPath: "/c", advanceTo: 9 }, { post, cursor });
+  assert.deepEqual([sent, cursor.files["/c"]], [["a"], "0"]);
 });
 
 test("turns that cite a run the server has no record of land without it, and the cursor moves", async () => {

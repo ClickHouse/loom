@@ -223,6 +223,7 @@ async def _backfill_items(args: argparse.Namespace) -> int:
     from datetime import datetime, timedelta
 
     from server.clients.github import GitHubError, RateLimited, github_items_since, items_cursor
+    from server.code.app import closing
     from server.code.app.pr_keep_out import KeepOut
     from server.code.store.index import CodeRepo, build_row
     from server.core.ch import get_client
@@ -242,7 +243,7 @@ async def _backfill_items(args: argparse.Namespace) -> int:
     if args.since:
         since = datetime.fromisoformat(args.since)
     else:
-        cur = await repo.get_state(org, ns, "gh_items_cursor")
+        cur = await repo.get_state(org, ns, cfg.pr_state_key("gh_items_cursor"))
         since = (
             datetime.fromisoformat(cur)
             if cur
@@ -281,12 +282,13 @@ async def _backfill_items(args: argparse.Namespace) -> int:
         for it in items
     ]
     keep = KeepOut(cfg, _cli_actor())
+    await closing.note_remote(cfg, repo)
     await keep.blank("code_gh_items", rows)  # a kept-out author's items are stored without a title
     for i in range(0, len(rows), 1000):
         await repo.insert_rows("code_gh_items", rows[i : i + 1000])
     await keep.audit()
     newest = items_cursor(items) or since
-    await repo.set_state(org, ns, "gh_items_cursor", newest.isoformat())
+    await repo.set_state(org, ns, cfg.pr_state_key("gh_items_cursor"), newest.isoformat())
     prs = sum(1 for it in items if it.is_pr)
     print(
         f"backfill-items: {len(items)} items ({prs} PRs, {len(items) - prs} issues) since "
@@ -319,7 +321,7 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
     except GitHubError as e:
         print(f"backfill-assignees: {e}", file=sys.stderr)
         return 1
-    with_assignees = {n: a for n, a in fetched.items() if a}
+    with_assignees = {n: (sha, a) for n, (sha, a) in fetched.items() if sha and a}
     if not with_assignees:
         print("backfill-assignees: nothing to write")
         return 0
@@ -336,7 +338,7 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
     )
     out = []
     for r in rows:
-        want = with_assignees[int(r["pr_number"])]
+        merged, want = with_assignees[int(r["pr_number"])]
         if [str(a) for a in (r.get("assignees") or [])] == want:
             continue
         clean = {}
@@ -344,6 +346,9 @@ async def _backfill_assignees(args: argparse.Namespace) -> int:
             if k not in CODE_PR_COLS or k == "version":
                 continue
             clean[k] = v.decode("utf-8", "ignore").rstrip("\x00") if isinstance(v, bytes) else v
+        # Numbers can repeat when the remote changes under this namespace.
+        if clean.get("merge_commit_sha") != merged:
+            continue
         clean["assignees"] = want
         out.append(build_row("code_pr_history", **clean))
     for i in range(0, len(out), 500):

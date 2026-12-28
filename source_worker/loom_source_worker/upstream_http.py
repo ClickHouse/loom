@@ -13,11 +13,12 @@ included:
   answer is read uncompressed, so its bound counts the bytes that are parsed.
 - A call ends by its deadline: the connection, the headers and every piece of the body.
   Each wait for a connection or for the next bytes ends by `wait_s` as well.
-- A credential is a bearer token sent to the origin alone. An origin that answers 401
-  is asked once more only when the token's source holds another token than the one it
-  refused: a minted token it dropped, or a token file rotated since. That one retry is
-  part of the call that got the 401: it takes no step of the turn's budget share of its
-  own, and waits only the delay between requests.
+- A credential is a bearer token, or the headers a caller names in its place, sent to
+  the origin alone. An origin that answers 401 is asked once more only when the token's
+  source holds another token than the one it refused: a minted token it dropped, or a
+  token file rotated since. That one retry is part of the call that got the 401: it
+  takes no step of the turn's budget share of its own, and waits only the delay between
+  requests. A call sent with credential headers is not asked again.
 
 `Spacing` says when each request of a mapped reader may start and by when it ends, and
 `SiteTransport` is the transport a reader class sends every request through.
@@ -368,6 +369,7 @@ class PinnedOrigin:
         json_body: object | None = None,
         form: Mapping[str, str] | None = None,
         token: Token | None = None,
+        credential_headers: Mapping[str, str] | None = None,
         media_types: frozenset[str] = frozenset(),
         every_status: bool = False,
         feed: Callable[[bytes], bool] | None = None,
@@ -377,13 +379,15 @@ class PinnedOrigin:
         up to `limit` bytes: a 200's, or with `every_status` every answer's; into the
         answer, or into `feed` until it answers False. With `media_types`, a body of
         another type is not read. `token` answers the bearer token sent with the
-        request, and once more after a 401 (`Token`). `deadline` is on the running
-        loop's clock and bounds the whole call. A header the call sets itself, the
-        credential and the body's type among them, replaces one of `headers` in any
-        spelling."""
+        request, and once more after a 401 (`Token`); `credential_headers` are sent in
+        place of one. `deadline` is on the running loop's clock and bounds the whole
+        call. A header the call sets itself, the credential and the body's type among
+        them, replaces one of `headers` in any spelling."""
         if not is_path(path):
             raise ReaderError("protocol")
         sent = httpx.Headers(headers)
+        if credential_headers is not None:
+            sent.update(credential_headers)
         body = b""
         if json_body is not None:
             body = json.dumps(json_body).encode()

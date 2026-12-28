@@ -116,6 +116,7 @@ from server.core import (
     jobs,
     lease_writes,
     mode_steps,
+    naming,
     object_store,
     org_quota,
     pg,
@@ -4722,20 +4723,20 @@ def _erasure_id() -> UUID | None:
 
 
 async def _erase_states(
-    org: str, pages: list[_Page], *, session: tuple[str, str] | None = None
+    org: str, pages: list[_Page], *, threads: Sequence[tuple[str, str]] = ()
 ) -> int:
     """The scope's conversation message heads out of Postgres. `pages` are its pages in
     order, each run a transaction of at most `pg_erasure_page_rows` heads at a time until
-    one picks fewer; the last transaction marks the step. A session's thread's publish
-    jobs are then fenced, waited out and deleted; the other scopes leave theirs to
-    `pg_cell_jobs.delete`."""
+    one picks fewer; the last transaction marks the step. A session's `threads`' publish
+    jobs, (namespace, thread id) under each name that holds its heads, are then fenced,
+    waited out and deleted; the other scopes leave theirs to `pg_cell_jobs.delete`."""
     limit = settings.pg_erasure_page_rows
     removed = 0
-    fenced = None
+    fenced = []
     # A large scope outlasts a request's statement budget: its own connection, with none.
     async with pg.dedicated(session_class="long") as conn:
         for n, page in enumerate(pages):
-            last = n == len(pages) - 1 and session is None
+            last = n == len(pages) - 1 and not threads
             picked = limit
             while picked == limit:
                 async with conn.transaction():
@@ -4743,15 +4744,16 @@ async def _erase_states(
                     if picked < limit and last:
                         await _mark_step(conn, org)
                 removed += picked
-        if session is not None:
+        if threads:
             # A transaction that holds no head: a completion locks its jobs, then its heads.
             async with conn.transaction():
-                fenced = await jobs.fence_thread(conn, org, STATE_PUBLISH_KIND, *session)
+                for thread in threads:
+                    fenced.append(await jobs.fence_thread(conn, org, STATE_PUBLISH_KIND, *thread))
                 await _mark_step(conn, org)
-    if fenced is not None:
-        await pg.wait_out(fenced.leases)
-        if fenced.dropped:
-            removed += await jobs.delete_ids(org, STATE_PUBLISH_KIND, fenced.dropped)
+    for fence in fenced:
+        await pg.wait_out(fence.leases)
+        if fence.dropped:
+            removed += await jobs.delete_ids(org, STATE_PUBLISH_KIND, fence.dropped)
     return removed
 
 
@@ -4793,14 +4795,16 @@ async def delete_pg_conversation_states_by_user(org: str, user_id: str) -> int:
 async def delete_pg_conversation_states_by_session(
     org: str, namespace: str, session_id: str
 ) -> int:
-    """The session's message heads (`session_id` is the thread's id), then their
-    publications."""
-    if pg.unstorable((org, namespace, session_id)):
+    """The session's message heads (`session_id` is the thread's id), its namespace's and
+    that namespace's derived shadow's, which holds its turns drawn from per-item reads,
+    then their publications."""
+    names = [n for n in naming.key_names(namespace) if not pg.unstorable((org, n, session_id))]
+    if not names:
         return 0  # no row holds what Postgres cannot store
     page = _state_page(
-        org, "namespace = $3 AND thread_id = $4", "agent, msg_id", namespace, session_id
+        org, "namespace = ANY($3::text[]) AND thread_id = $4", "agent, msg_id", names, session_id
     )
-    return await _erase_states(org, [page], session=(namespace, session_id))
+    return await _erase_states(org, [page], threads=[(n, session_id) for n in names])
 
 
 # A page of a scope's context offload heads, `{pred}` binding $2, read without a lock: a
@@ -5308,6 +5312,23 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "each process's last read of the cell state and the org change it had applied; "
         "no tenant data; swept a day after the process stops reading."
     ),
+    "loom.cell_move_dirty": (
+        "an org move's marks of rows to copy again: a table name and the row's primary-key "
+        "values (which can name a user id and a memory key), no content; a move deletes "
+        "its marks as it copies them and at its end."
+    ),
+    "loom.cell_move_claimed": (
+        "the marks an org move's pass took from loom.cell_move_dirty, as there; deleted once "
+        "the pass's copy commits and at the move's end."
+    ),
+    "loom.cell_move_objects": (
+        "the bucket object keys an org move copied, by unit: names, no content; deleted at "
+        "the move's end."
+    ),
+    "loom.cell_move_units": (
+        "each unit an org move copied: its table, namespace, bounds, fingerprint and parts "
+        "(counts and hashes), no content; deleted at the move's end."
+    ),
     "loom.scope_generations": "a counter per (org, scope); no content.",
     "loom.cache_generations": (
         "a change counter per (org, kind) the process caches listen for; an org, a kind and "
@@ -5528,8 +5549,7 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "dedicated shard its one org's name; no content."
     ),
     "loom.content_warehouses": (
-        "a content warehouse's members: each one's endpoint, whether it takes the inserts, "
-        "whether it is the spare and the start time it was last found warm; no tenant data."
+        "a content warehouse's writer and search service endpoints; no tenant data."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
     "loom.pg_migrations": "the migration ledger; no tenant data.",

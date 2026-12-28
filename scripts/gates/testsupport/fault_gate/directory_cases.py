@@ -44,8 +44,9 @@ type ShardCases = Mapping[str, tuple[str, Callable[[Mapping[str, int]], Awaitabl
 
 
 async def register_shards(ports: Mapping[str, int]) -> dict[str, int]:
-    """Each shard container's shard id: one warehouse each, registered once, its shard
-    pooled but for the container named `dedicated`, with the content migrations applied."""
+    """Each shard container's shard id: one single-service warehouse each, registered
+    once, its shard pooled but for the container named `dedicated`, with the content
+    migrations applied."""
     ids: dict[str, int] = {}
     for name, port in sorted(ports.items()):
         warehouse = f"fg-{name}"
@@ -55,7 +56,8 @@ async def register_shards(ports: Mapping[str, int]) -> dict[str, int]:
         if shard is None:
             dedicated = name == "dedicated"
             async with content_directory.writing() as w:
-                await content_directory.register_warehouse(w, warehouse, f"127.0.0.1:{port}")
+                endpoint = f"127.0.0.1:{port}"
+                await content_directory.register_warehouse(w, warehouse, endpoint, endpoint)
                 shard = await content_directory.register_shard(
                     w,
                     "dedicated" if dedicated else "pooled",
@@ -111,7 +113,7 @@ async def stale_directory_after_flip(shards: Mapping[str, int]) -> list[str]:
         ns,
         flipped,
     )
-    shard = await content_directory.client(shards["pooled-1"])
+    shard = await content_directory.writer_client(shards["pooled-1"])
     await content_placement.insert(shard, [content_placement.placed_row(entry, generation=flipped)])
     got = (await content_placement.served(org, [ns])).placed.get(ns)
     if got is None or got.generation != flipped:
@@ -194,7 +196,7 @@ async def two_cells_one_shard(shards: Mapping[str, int]) -> list[str]:
         problems.append("setup: the two cells drew different sequence values")
     if a.org_id == b.org_id or a.ns_id == b.ns_id:
         problems.append(f"two cells issued one id: {a.org_id}/{a.ns_id}, {b.org_id}/{b.ns_id}")
-    shard = await content_directory.client(a.shard_ids()[0])
+    shard = await content_directory.search_client(a.shard_ids()[0])
     problems += await _reads_only_its_own(a, b, shard)
     problems += await _reads_only_its_own(b, a, shard)
     return problems

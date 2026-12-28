@@ -148,7 +148,7 @@ def declared(monkeypatch: pytest.MonkeyPatch) -> Declared:
         return dict(seam.answer)
 
     monkeypatch.setattr(facet_reads, "declared", read)
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     return seam
 
 
@@ -248,10 +248,10 @@ def test_the_corpus_roster_counts_by_facet_only_when_its_sources_declare_facets(
 
 
 @pytest.mark.parametrize("sql", [True, False])
-def test_the_sql_tool_is_offered_only_with_a_user_per_statement(
+def test_the_sql_tool_is_offered_only_when_enabled(
     monkeypatch: pytest.MonkeyPatch, sql: bool
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: sql)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", sql)
     offered = _offered(corpus.roster(facets=True))
     assert "loom_knowledge_query" in offered
     assert ("loom_insights_query" in offered) is sql
@@ -329,6 +329,34 @@ def test_the_corpus_tools_with_facets_and_sql_fit_their_prompt_budget(
     }
     # Counted as test_mcp_listing_budget.py counts a listing: four characters a token.
     assert len(json.dumps(offered, separators=(",", ":"))) // 4 <= 6_000
+
+
+def _titled(node: Any, names: bool = False) -> bool:
+    """Whether a schema holds the `title` keyword at any depth; a key of a `properties`
+    mapping (`names`) is a field's name, never the keyword."""
+    if isinstance(node, dict):
+        return any(
+            (key == "title" and not names) or _titled(value, key == "properties")
+            for key, value in node.items()
+        )
+    return isinstance(node, list) and any(_titled(value) for value in node)
+
+
+def test_no_offered_tool_lists_a_title_its_input_model_generates(declared: Declared) -> None:
+    """Fails when the schema of a tool an answer may be offered lists a `title` pydantic
+    generates, at any depth: the model reads each property's name, and the budget above
+    counts every title."""
+    answer = _tools()
+    every = context.ROSTER | corpus.roster(facets=True) | {"live.query"}
+    for live_sql in (False, True):
+        answer.live_sql = live_sql
+        offered = {
+            d["function"]["name"]: d["function"]["parameters"] for d in answer.descriptors(every)
+        }
+        assert set(offered) == {OPERATIONS_BY_NAME[op].mcp_tool_name for op in every}
+        assert [name for name, schema in offered.items() if _titled(schema)] == []
+    # The input models generate them: the descriptors are what leaves them out.
+    assert _titled(OPERATIONS_BY_NAME["search.query"].input_model.model_json_schema())
 
 
 # ---- facet fields

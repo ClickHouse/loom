@@ -25,8 +25,10 @@ pytestmark = pytest.mark.asyncio
 
 _LIB = b"namespace DB {\nint other() { return 1; }\n}\n"
 _LIB_HELPER = b"namespace DB {\nint other() { return 1; }\nint helper() { return 2; }\n}\n"
+_LIB_OTHERS = b"namespace DB {\nint other() { return 1; }\nint others() { return 3; }\n}\n"
 _CALLER = b"namespace DB {\nint run0() { return helper(); }\n}\n"
 _CALLER_FUTURE = b"namespace DB {\nint run0() { return future(); }\n}\n"
+_CALLER_PLUS = b"namespace DB {\nint run0() { return helper() + 1; }\n}\n"
 
 
 class _Killed(BaseException):
@@ -42,12 +44,12 @@ def _git(work: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-def _commit(work: Path, files: dict[str, bytes]) -> str:
+def _commit(work: Path, files: dict[str, bytes], message: str = "change") -> str:
     for path, body in files.items():
         (work / path).parent.mkdir(parents=True, exist_ok=True)
         (work / path).write_bytes(body)
     _git(work, "add", "-A")
-    _git(work, "commit", "-qm", "change")
+    _git(work, "commit", "-qm", message)
     return _git(work, "rev-parse", "HEAD")
 
 
@@ -341,6 +343,57 @@ async def test_a_heal_whose_step_fails_records_the_tip_it_wrote_at(env) -> None:
     assert await _git_head(repo, cfg) == first
     owed, revision = await dependents.read_owed_record(repo, cfg.org, cfg.namespace)
     assert set(owed) == {"src/lib.cpp"} and revision == tip
+
+
+async def _lib_rows(repo: Any, cfg: Any) -> list[list[str]]:
+    """Every live row of `src/lib.cpp`: its file row, chunks and symbols, as read."""
+    from server.embedding.embedder import get_embedder
+
+    org, ns, path = cfg.org, cfg.namespace, "src/lib.cpp"
+    reads = (
+        await repo.live_files_for_path(org, ns, path),
+        await repo.live_chunks_for_path(org, ns, path, get_embedder().model_name),
+        await repo.live_symbols_for_path(org, ns, path, "treesitter"),
+    )
+    return [sorted(map(repr, rows)) for rows in reads]
+
+
+async def test_the_walk_behind_a_heal_keeps_the_rows_the_heal_wrote(env) -> None:
+    """The heal writes `src/lib.cpp` with `helper` at the branch tip, and the caller as an
+    older PR left it; the walk then reaches that PR, whose `lib.cpp` has no `helper`. It
+    keeps the tip's rows instead of writing that blob over them, so the caller stays bound,
+    and the PR's pack lists the caller's symbols, which are the PR's own."""
+    repo, cfg, work, first = env
+    walked = _commit(
+        work, {"src/lib.cpp": _LIB_OTHERS, "src/caller0.cpp": _CALLER_PLUS}, "Edit lib (#7)"
+    )
+    tip = _commit(work, {"src/lib.cpp": _LIB_HELPER})
+
+    assert await _heal(repo, cfg, work) == 0
+    healed = await _lib_rows(repo, cfg)
+    rows = await repo.file_rows_for_paths(cfg.org, cfg.namespace, ["src/lib.cpp"])
+    assert rows["src/lib.cpp"]["indexed_commit"] == tip, "the heal wrote at the tip"
+    assert await _bound(repo, cfg) == (1, [])
+
+    landed, result = await _step(repo, cfg, first, walked)
+
+    assert landed is True and result.errors == []
+    assert (result.kept_newer_files, result.kept_newer_deletes) == (2, 0)
+    assert await _lib_rows(repo, cfg) == healed, "no row of the older blob was written"
+    assert await _bound(repo, cfg) == (1, []), "the caller of helper stays bound"
+    assert await _git_head(repo, cfg) == walked
+    stored = await repo.context_pack(cfg.org, cfg.namespace, 7)
+    # `merge_commit_sha` is a FixedString(40), read as bytes
+    assert stored is not None and stored["merge_commit_sha"] == walked.encode()
+    header = stored["pack"].splitlines()[1]
+    assert header.endswith("symbols touched: 1 · symbols of 1 file not listed")
+    assert "`DB::run0" in stored["pack"]
+
+    landed, result = await _step(repo, cfg, walked, tip)  # the commit the heal wrote at
+
+    assert landed is True and result.errors == []
+    assert (result.files_indexed, result.kept_newer_files) == (1, 0), "written as before"
+    assert await _git_head(repo, cfg) == tip
 
 
 async def test_a_commit_waits_while_an_earlier_record_cannot_be_settled(env) -> None:

@@ -154,7 +154,10 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    writes `worker:structured-profile`); other workers with no auth context write an empty
    actor.
    `source_class` is set by the server (`memory/domain/provenance.py`), and the body may
-   only request a downgrade.
+   only request a downgrade. A `memory.pin` that restates the live value keeps, for each
+   of the row's source trace, class and resource id its request does not name, what the
+   version it is served holds (`_stored_source`): the trace as a new version of the row
+   carries it (`delete_marks.carried_trace`), and the class as stored.
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
@@ -845,17 +848,29 @@ digest of the text, so a guessable text can be confirmed from its key wherever k
 shown. The key axis's automatic probe of key reuse (`key_axis_auto`) leaves import keys out,
 so a large import does not turn the axis off for the namespace's own keys.
 
-The import passes three options to the bulk write. `detect_updates=False`: the value-update
+The import passes four options to the bulk write. `detect_updates=False`: the value-update
 linker never retires a live memory on its behalf. `conflict_check_cap` set to the number of
 entries it writes: the conflict check reaches every entry whatever
 `bulk_conflict_check_max_entries` says. `reinforce=False`: no restatement, merge or identity
-duplicate records an `evidence` event, so a re-run reinforces nothing. Its dry run passes
-`dry_run=True`, and the bulk write returns once the verdicts are in and the rows it would
-insert have passed the commit's check of deleted values (`refusals.check_rows`,
+duplicate records an `evidence` event, so a re-run reinforces nothing.
+`chunk_long_values=True`: each row the batch stores whose value its excerpt does not hold
+whole is also cut into `memory_chunks` under the key's `memory.set:<key>` session
+(`set_chunks.write_set_chunks_fail_open`, over the stored row's label columns), fail-open,
+as `memory.set` writes a long value's, so search's chunk plane lifts the row by a passage
+past its excerpt. The chunk writes run in a task beside the batch's follow-ups, which stay
+in the request's task, since the caller reads a context variable they set
+(`last_value_updates_linked`); a failed follow-up is raised once the chunks are in. An
+entry written alone for its label is a `memory.set`, which writes its own. The answer's
+`chunked` counts the written entries whose chunks were stored (on a dry run, which writes
+none, those whose chunk step would cut the text, `set_chunks.planned`), and `clipped` those
+of them the chunk cap clips. The chunks are a `memory.set` key's in every way: a delete, a
+move and erasure retire them as they retire that key's. Its dry run passes `dry_run=True`,
+and the bulk write returns once the verdicts are in and the rows it would insert have
+passed the commit's check of deleted values (`refusals.check_rows`,
 [memory consent](memory-consent.md)): every check has run, and nothing is written but a
 blacklist pattern's hit count and the vectors it embedded, which land in
-`loom.embedding_cache`, as on a `memory.set` dry run. Category links go
-through `memory/store/categories.py`, the statements `memory.assign_category` runs. The
+`loom.embedding_cache`, as on a `memory.set` dry run. Category links go through
+`memory/store/categories.py`, the statements `memory.assign_category` runs. The
 import reads the links of its keys before the write and adds only pairs never stored, so a
 link the owner rescinded stays rescinded (a rescind that lands between that read and the
 insert is written over, as a delete is), and the new links leave one `memory.import` audit
@@ -894,12 +909,12 @@ only the rows its own session stored under that class (`_retire_own_session_rows
 turns are imported history, said after what the session's earlier windows stored but
 before the rows other sessions stored since, and Loom deletes only what its writer asked
 to delete. Such a request also extracts no message whose `msg_id` names a turn its
-caller wrote and removed from the session's thread under its agent
-(`_without_removed_turns`, on the request path and again on a replay, with the writer
-list of the owner the payload carries): an importer queues a window before it writes the
-window's turns, so a turn an undo removed reads to it as one not stored yet, and it sends
-that turn again. Another writer's removed turn is not read, since msg ids are hashes of a
-turn's text and the answer would confirm what that writer's turn said.
+caller wrote and removed from the session's thread under its agent, in its namespace or
+its derived shadow (`_without_removed_turns`, on the request path and again on a replay,
+with the writer list of the owner the payload carries): an importer queues a window before
+it writes the window's turns, so a turn an undo removed reads to it as one not stored yet,
+and it sends that turn again. Another writer's removed turn is not read, since msg ids are
+hashes of a turn's text and the answer would confirm what that writer's turn said.
 
 ### Same key, another session
 
@@ -1950,15 +1965,17 @@ and shared duplicate selection by phrase completion.
    it (`pool.py`, `fold_set_chunks`): one read of the writer's served rows of the key with
    the newest vectors over `memory_embeddings` (`memory_search_set_chunk_rows` of them),
    then keyed reads of their values over `memory` (the rows' heads under the Postgres
-   authority), a form field at a time, only under private scope. With two ClickHouse slots
-   free, one for the reads and one for stage 2, and under Postgres a free connection, the
-   reads start once stage 1 of the chunk leg returns, for the writer keys of its set chunks,
-   and run beside stage 2 (`SetRowsAhead`); otherwise, and for a pooled chunk's writer key
-   they did not take (every key when they failed), the rows are read after the legs. The
-   `memory_embeddings` read also takes each row's class and attestation at its newest
-   version. A chunk none of those rows' values cuts is dropped, and so is every chunk whose
-   key the read after the legs failed to take. Under shared scope the read checks the
-   promoted row `(_shared, -, -)` against the same search conditions as the fact leg.
+   authority, in the namespace and in each shadow the label scope reads, keyed by the
+   namespace as the served rows are), a form field at a time, only under private scope.
+   With two ClickHouse slots free, one for the reads and one for stage 2, and under
+   Postgres a free connection, the reads start once stage 1 of the chunk leg returns, for
+   the writer keys of its set chunks, and run beside stage 2 (`SetRowsAhead`); otherwise,
+   and for a pooled chunk's writer key they did not take (every key when they failed), the
+   rows are read after the legs. The `memory_embeddings` read also takes each row's class
+   and attestation at its newest version. A chunk none of those rows' values cuts is
+   dropped, and so is every chunk whose key the read after the legs failed to take. Under
+   shared scope the read checks the promoted row `(_shared, -, -)` against the same search
+   conditions as the fact leg.
    The live copy must have the same type and content hash as its vector and its value
    must contain the passage. A promotion under a new key cannot add a hit under the
    writer's original key. A passage that scores higher than its fact supplies the excerpt.
@@ -2293,7 +2310,9 @@ cosine and entity overlap (never a redacted one, nor a row judged alone:
 joins a cluster when its cosine to the cluster's first row
 reaches `similarity_threshold` and either the two share an entity, read from the rows'
 vectors, or the cosine reaches the larger of `similarity_threshold + 0.05` and 0.92. The
-summary carries the union of its sources' entities. A mark the entity extractor leaves on
+summary carries the union of its sources' entities. Any two rows that name files must
+share a file, and any two that name repositories through `repo:` tags must share a
+repository. A row that names neither can still merge. A mark the entity extractor leaves on
 a row (`_none_`, `_parse_failed_`) is no entity: it joins no rows and reaches no summary,
 so a summary of marked rows is read by the extractor. A summary that lost a date, quantity,
 identifier or name one of its sources carried, or holds fewer of a negation than one of them
@@ -2316,9 +2335,11 @@ such as a merged row's value when a delete removed that row after the read. A su
 merged row's key tombstones that row's verbatim chunks; a `high` summary never takes a
 merged row's key, so that row is tombstoned with its vectors. A failed fence on the
 summary's key is recorded (`fence_failed`) with the key. A merged row at the summary's key
-changed since the read fails the cluster (`held_since_read`). Any other merged row the merge
-cannot retire, changed, pinned, locked, redacted or scoped since the read, is left live
-beside the summary, recorded as a `merged_row_left_live` drop and a failure reason on the written run;
+changed since the read fails the cluster (`held_since_read`). Both the summary write and
+retirement check the member's files and repository tags again, even when the text hash
+still matches. Any other member changed, pinned, locked, redacted or scoped since the
+read stays live beside the summary. The merge records a `merged_row_left_live` drop
+and a failure reason on the written run;
 under Postgres a merged row deleted, rewritten, redacted or erased before the commit leaves
 the cluster unmerged instead ([storage authority](storage-authority.md)). A redaction of a
 merged source after the merge does not reach the summary: redact it too. The summary's
@@ -2344,13 +2365,16 @@ takes the clusters in the order sent and starts none after 30 seconds. For each 
 recomputes the hash from the request, reads the members again through the candidate
 statement narrowed to their ids and keys, and writes only while the hash verifies and
 every member is still a candidate with the key and content hash that were previewed. The
-merge guard runs again on the texts as read. The summary, its lineage, its vector, the members'
+rows must still agree on memory type and polarity and have compatible file and repository
+scopes. The merge guard runs again on the texts as read. The summary, its lineage, its vector, the members'
 tombstones and the run row are the ones a merging call writes, and the run names no model.
 Nothing is stored between the preview and the apply: the request carries the cluster and
 the hash binds it, so a rotated secret makes every earlier preview read as `changed`. A
 cluster whose summary is stored, at the previewed key or the cluster's own, with the
 previewed text and `source_trace` `memory.consolidate`, is `already_applied` once its
-other members are gone; members still as previewed are retired and no second summary is
+other members are gone. Members still as previewed are retired only when they and the
+stored summary remain compatible and the summary covers every file and repository they
+name. Otherwise the cluster is `changed`. No second summary is
 written. The members that are gone are read in one read over every row
 (`memory_repo.heads_by_ids_for_write`): a write must see each member whatever its labels,
 and one that is live and not as previewed makes the cluster `changed`. A member that is itself
@@ -4415,9 +4439,10 @@ both tables (`server/memory/app/webhook_boot.py`).
 - `actor` and `source_class` are stamped by the server on every write path
   (`server/memory/app/provenance.py` `writer_actor`, `server/memory/domain/provenance.py`
   `source_class_for`). A request may only
-  downgrade to `derived`, `external` or `imported`. One write path sets an actor that is
-  not the caller's: a worker subject's upload inside a proved turn on an assigned source
-  ([who a copy names](document-sources.md#a-worker-subjects-turn)).
+  downgrade to `derived`, `external` or `imported`. A `memory.pin` that restates the
+  live value and names no class keeps the class the row stores. One write path sets an
+  actor that is not the caller's: a worker subject's upload inside a proved turn on an
+  assigned source ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:
   `trust.actor_for` yields only `human:` or `process:`. `profile.structured` and the
@@ -4448,15 +4473,19 @@ both tables (`server/memory/app/webhook_boot.py`).
   are not atomic.
 - Loom deletes only what its writer asked to delete
   ([retention](../concepts/memory.md#retention)), the memory retention window being a
-  removal the operator or a namespace's administrator asks for, with three exceptions: the
+  removal the operator or a namespace's administrator asks for, with five exceptions: the
   copies of a source assigned to a worker subject are retired once nobody has verified
   its connection within the copy age bound
   ([copies of a connection nobody verified](document-sources.md#copies-of-a-connection-nobody-verified)),
   a provider's terms (`TERMS_CAUSES`) purge, one hop, the rows any writer derived
-  from a decision they delete ([terms causes](decision-lineage.md#terms-causes)), and a
+  from a decision they delete ([terms causes](decision-lineage.md#terms-causes)), a
   person erasure erases, or scrubs the earlier versions of, the documents, memories and
   shadow rows any writer derived from the person's items that quote the person's words
-  from those items ([derived rows](speaker-erasure.md#derived-rows)).
+  from those items ([derived rows](speaker-erasure.md#derived-rows)), a session delete
+  erases the turns its derived shadow holds for readers other than the caller, and under
+  the Postgres authority a turn stored in that shadow under a key whose head an undo
+  tombstoned reads as removed, since the head names no label set
+  ([a conversation turn drawn from per-item reads](labels.md#a-conversation-turn-drawn-from-per-item-reads)).
 - An authored link (`memory.link`) never joins a key to itself (422 `SELF_LINK`), and each
   author holds its own row of an edge in `loom.operator_edges`, whose sort key ends with
   `author`: a tombstone retracts its writer's row alone, and every reader takes an edge's

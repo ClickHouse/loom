@@ -12,18 +12,8 @@ from typing import Any
 
 import pytest
 
+from tests.integration._per_item_entry import withheld_count
 from tests.integration._resources import unique_org
-
-
-def _withheld(value: Any) -> int:
-    """Every count a `withheld` map of `value` holds, at any depth."""
-    if isinstance(value, dict):
-        own = value.get("withheld")
-        counted = sum(n for n in own.values() if isinstance(n, int)) if isinstance(own, dict) else 0
-        return counted + sum(_withheld(v) for k, v in value.items() if k != "withheld")
-    if isinstance(value, list):
-        return sum(_withheld(v) for v in value)
-    return 0
 
 
 @pytest.mark.usefixtures("ch_target_required")
@@ -94,5 +84,5 @@ async def test_answer_reads_per_item_without_option(
         (found,) = unread.results("loom_search")
         shown = json.dumps(found)
         assert copy.public_uri not in shown and "ferry timetable" not in shown, found
-        assert _withheld(found) == 0, found
+        assert withheld_count(found) == 0, found
         assert unread.checked["citations"] == []

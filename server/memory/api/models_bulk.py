@@ -19,7 +19,7 @@ from pydantic import (
 from server.core.content_tag import CONTENT
 from server.core.ifc import EvidenceClass
 from server.core.naming import SENTINEL
-from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
+from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Coverage
 from server.identity.domain.ontology_notes import Note
 from server.memory.api.models_common import (
     AS_OF_HELP,
@@ -55,6 +55,7 @@ from server.memory.domain.memory_stage import MemoryStage
 from server.memory.domain.protection import REASON
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.sensitivity import Sensitivity
+from server.memory.domain.set_chunk_session import SetChunks
 from server.operations.arguments import PerItemInput
 from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -81,7 +82,7 @@ class _AppendBatchEntry(BaseModel):
         return caller_trace(v)
 
 
-class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput):
+class MemoryAppendBatchInput(_Identity, PerItemInput, AudienceInput, PerItemOutcomeField):
     """Append distinct episodic occurrences atomically on the Postgres authority.
 
     Every key must be fresh. Equal values remain separate occurrences. A refused
@@ -317,6 +318,12 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput, PerItem
     )
     # Ceiling on the extraction call; default gives headroom for ~40+ facts.
     max_tokens: int = Field(default=4096, ge=128, le=8192, json_schema_extra=MCP_HIDDEN)
+    # Select "quality" for more detail or "compact" for shorter facts, or omit to use
+    # memory_extract_profile (default "balanced"), except with record_schema, which
+    # rejects any explicit profile.
+    extract_profile: Literal["balanced", "quality", "compact"] | None = Field(
+        default=None, json_schema_extra=MCP_HIDDEN
+    )
     # Optional second-pass extractor judge (adds an LLM call); off by default.
     judge_extraction: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # Typed extraction. When set, the extractor produces ONE record matching the
@@ -393,6 +400,8 @@ class MemorySetFromMessagesInput(_Identity, PerItemInput, AudienceInput, PerItem
         if self.proposed and self.session_id == SENTINEL:
             raise ValueError("proposed holds one session's memories: send session_id")
         reviewed = self.proposed or self.expire_offered_before is not None
+        if self.record_schema is not None and self.extract_profile is not None:
+            raise ValueError("extract_profile does not apply to record_schema")
         if reviewed and self.record_schema is not None:
             raise ValueError("proposed and expire_offered_before do not apply to record_schema")
         return self
@@ -667,6 +676,10 @@ class _BulkSetResult(LabelReply, PerItemRow):
     # Not on the wire: the entry's row states its facts (`bulk_set._mark_stated_facts`);
     # its `ontology_notes` are answered only then.
     _states_facts: bool = PrivateAttr(default=False)
+    # Not on the wire: what the chunk step did, or on a dry run would do, with the value
+    # of the row the entry stores (`set_chunks.planned`, `SetChunks.stored`), for an entry
+    # written alone or of a call that asks for long values' chunks (`handle_memory_bulk_set`).
+    _set_chunks: SetChunks = PrivateAttr(default=SetChunks())
 
 
 # The verdicts of an entry refused for its label (version 0): the reason a write of it
@@ -808,6 +821,11 @@ class MemoryBulkGetOutput(AudienceEcho):
     missing: list[str] = Field(default_factory=list)
     # What the answers for another time cover; only with a time field.
     coverage: Coverage | None = None
+    # The `include_per_item` entry of a read whose label scopes left out rows carrying
+    # per-item entries: a key whose row they left out is in `missing`, and `left_out`
+    # counts the documents of those rows the caller's per-item check admits. Left out when
+    # the read counted nothing.
+    applied: list[Applied] = Field(default_factory=list, exclude_if=operator.not_)
 
 
 # memory.import_curated — turn a curated doc (e.g. AGENTS.md / CLAUDE.md) into

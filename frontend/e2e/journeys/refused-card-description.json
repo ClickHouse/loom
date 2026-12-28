@@ -1,0 +1,15 @@
+{
+  "op": "knowledge.source.update",
+  "refusal": {
+    "status": 422,
+    "detail": {
+      "code": "VALIDATION_FAILED",
+      "message": "description: agent_phrase (\"agents must\"); a card describes data and instructs no agent",
+      "reason": "description_lint",
+      "findings": [{ "rule": "agent_phrase", "action": "refuse", "field": "description", "detail": "agents must" }],
+      "category": "input",
+      "retryable": false,
+      "next_step": "Remove the named text or link, then save again."
+    }
+  }
+}

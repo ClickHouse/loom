@@ -117,6 +117,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # each answer is a person's.
         "memory.publish_request",
         "memory.publish_decline",
+        # A person deletes a memory that reads for nobody from the command its worklist
+        # entry prints: whose memory goes is a person's decision.
+        "memory.delete_unreadable",
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",
@@ -259,6 +262,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "admin.users",
         # A platform admin's billing read of every org's meters, from the API or an SDK.
         "usage.month",
+        # An operator's read of the vector scopes past their method's threshold.
+        "knowledge.vector_search_report",
         # History policy: rules are an operator surface; the dry run
         # `policy.check` stays callable so an agent can ask first.
         "policy.set",
@@ -1004,6 +1009,15 @@ def curated_roster(
     return None
 
 
+def analysis_disabled(name: str) -> bool:
+    """A disabled SQL operation is absent from every roster, including the assistant's."""
+    if name != "insights.query":
+        return False
+    from server.settings import settings
+
+    return not settings.analysis_runs()
+
+
 def hidden_from_mcp(name: str, *, code_upload_tools: bool) -> bool:
     """Whether MCP neither lists nor calls the op named ``name``: a hidden op, less the
     compiler-tier upload ops on a deployment that serves them (``code_upload_tools``)."""
@@ -1020,7 +1034,7 @@ def listed_under_all(op: Operation, *, code_upload_tools: bool = False) -> bool:
     The `code.*` ops also need the code tools flag; the listing applies it.
     ``code_upload_tools`` is the deployment's switch for the compiler-tier upload
     ops, which the listing passes; the catalogue describes the default, off."""
-    if hidden_from_mcp(op.name, code_upload_tools=code_upload_tools):
+    if analysis_disabled(op.name) or hidden_from_mcp(op.name, code_upload_tools=code_upload_tools):
         return False
     if op.name in SYNTHETIC_TOOL_OPS or op.maturity == "stable":
         return True
@@ -1036,7 +1050,7 @@ def op_toolsets(name: str) -> list[str]:
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME.get(name)
-    if op is None:
+    if op is None or analysis_disabled(name):
         return []
     if name in _MCP_HIDDEN_OPS:
         return [ASSISTANT_TOOLSET] if name in MCP_ASSISTANT_OPS else []

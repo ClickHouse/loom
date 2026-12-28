@@ -173,7 +173,9 @@ async def handle_search(input: SearchInput) -> SearchOutput:
     plan = await build_plan(input, parked=memory_page, served=served, named=named)
     expanding = await expanding_for(input, plan)
     payload, cov = await search_sections(plan, BudgetDeadline())
-    recent = await _listing(input, plan, payload, listed_at) if plan.order == "recent" else None
+    recent = (
+        await _listing(input, plan, payload, listed_at, cov) if plan.order == "recent" else None
+    )
     with private_work() if mirror_marked() else nullcontext():
         _record_gap_miss(plan, payload, cov)
         memory = _MemoryServed.take(payload)
@@ -432,15 +434,22 @@ _PAGE_VERSIONS = frozenset({PAGE_VERSION, parked.PAGE_VERSION_REFS, parked.PAGE_
 
 
 async def _listing(
-    input: SearchInput, plan: SearchPlan, payload: dict[str, Any], listed_at: datetime
+    input: SearchInput,
+    plan: SearchPlan,
+    payload: dict[str, Any],
+    listed_at: datetime,
+    cov: Coverage,
 ) -> RecentNote:
     """Where the listing of `input`, ordered by date and read at `listed_at`, continues:
     its knowledge section's `knowledge.search` cursor, taken off the section, which
-    instead names the page of the next documents (`cut`) when any follow. With the
-    knowledge section not searched the note holds no cursor and no scope, and a cut of
-    the answer still parks a version 4 list, so only a build that reads a search by date
-    serves its page: an older build answers it as expired. The page of a query with no
-    word sends that empty `query`, which an older build refuses at validation instead."""
+    instead names the page of the next documents (`cut`) when any follow. That page's
+    list holds each leg of `cov`, the sections' coverage, that was not searched whole
+    (`parked.continue_listing`); the answer's `links_expand` leg is added after the list
+    is stored, so the list holds none. With the knowledge section not searched the note
+    holds no cursor and no scope, and a cut of the answer still parks a version 4 list,
+    so only a build that reads a search by date serves its page: an older build answers
+    it as expired. The page of a query with no word sends that empty `query`, which an
+    older build refuses at validation instead."""
     from server.knowledge.app import parked_reads
 
     knowledge = payload.get("knowledge")
@@ -453,7 +462,7 @@ async def _listing(
         cursor, parked_reads.scope_digest(prepared.base), listed_at, args, plan.repo_namespace
     )
     if cursor is not None:
-        await parked.continue_listing(input, knowledge, note)
+        await parked.continue_listing(input, knowledge, note, cov)
     return note
 
 

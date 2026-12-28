@@ -1,0 +1,222 @@
+"""A memory.pin that restates the live value keeps the row's source trace, class and
+resource id where its request names none. A pin of another value and a memory.set store
+what their request says."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from server.core.errors import ValidationError
+from server.memory.api.models_crud import MemorySetInput
+from server.memory.app import write as write_mod
+from server.memory.app.handlers import handle_memory_pin
+from server.memory.domain.delete_marks import (
+    amend_trace,
+    copy_rule_trace,
+    correction_trace,
+    move_trace,
+    proven_trace,
+    set_aside_trace,
+)
+from server.memory.domain.memory_types import PROVEN_QUERY
+from tests.unit.memory_store import MemoryStore, Recorded, wire_memory_store
+
+KEY, VALUE = "runbook/deploy", "Deploys freeze on Friday."
+RULE = copy_rule_trace("r1", 1)
+PLAN = correction_trace("c1", "price")
+PROVEN = proven_trace("0123456789ab")
+# A rule's copy: the class and the resource its run stored.
+COPY = {"source_class": "imported", "source_resource_id": "doc-1"}
+# The columns a pin that restates an unpinned row writes anew; every other column of the
+# new version holds what the live row held.
+PIN_MOVES = {
+    "version",
+    "updated_at",
+    "pinned",
+    "pinned_by",
+    "reinforcement_count",
+    "last_reinforced_at",
+    "mentioned_at",
+}
+
+
+@pytest.fixture
+def wired(monkeypatch: pytest.MonkeyPatch) -> tuple[MemoryStore, Recorded]:
+    store = MemoryStore()
+    return store, wire_memory_store(monkeypatch, store)
+
+
+@pytest.fixture
+def store(wired: tuple[MemoryStore, Recorded]) -> MemoryStore:
+    return wired[0]
+
+
+def _input(**fields: Any) -> MemorySetInput:
+    identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u"}
+    return MemorySetInput(
+        **{
+            **identity,
+            "memory_key": KEY,
+            "value": VALUE,
+            "classify": False,
+            "wait_for_verdict": True,
+            **fields,
+        }
+    )
+
+
+def _head(store: MemoryStore) -> dict[str, Any]:
+    head = store.head(memory_key=KEY)
+    assert head is not None
+    return dict(head)
+
+
+async def _stored(store: MemoryStore, trace: str, **fields: Any) -> dict[str, Any]:
+    """The live row a write of the server's stores under `trace`, as a copy rule's run, an
+    accepted plan and the live plane store theirs."""
+    write = _input(**fields)
+    write._trace = trace
+    await write_mod.handle_memory_set(write)
+    return _head(store)
+
+
+def _source(row: dict[str, Any]) -> tuple[str, str, str]:
+    return row["source_trace"], row["source_class"], row["source_resource_id"]
+
+
+def _moved(before: dict[str, Any], after: dict[str, Any]) -> set[str]:
+    """The columns whose value differs between two versions of a row."""
+    return {c for c in after if after[c] != before[c]}
+
+
+@pytest.mark.parametrize(
+    ("trace", "declared", "stored"),
+    [
+        (RULE, "imported", "imported"),
+        (RULE, "external", "external"),
+        (PLAN, "derived", "derived"),
+        ("conversation:t1", None, "extracted"),
+        ("observe.record", None, "observed"),
+        ("", None, "asserted"),
+    ],
+)
+async def test_a_pin_of_the_live_value_keeps_the_rows_source(
+    wired: tuple[MemoryStore, Recorded], trace: str, declared: str | None, stored: str
+) -> None:
+    store, recorded = wired
+    before = await _stored(store, trace, source_class=declared, source_resource_id="doc-1")
+    assert _source(before) == (trace, stored, "doc-1")
+    out = await handle_memory_pin(_input())
+    after = _head(store)
+    assert out.pinned and out.version == after["version"] > before["version"]
+    assert _source(after) == (trace, stored, "doc-1")
+    assert _moved(before, after) == PIN_MOVES
+    # The write's receipt names the class the row stores.
+    assert recorded.audit[-1]["subject"]["source_class"] == stored
+
+
+async def test_a_pin_that_names_a_class_stores_it_and_keeps_the_rest(store: MemoryStore) -> None:
+    await _stored(store, RULE, **COPY)
+    await handle_memory_pin(_input(source_class="external"))
+    assert _source(_head(store)) == (RULE, "external", "doc-1")
+
+
+@pytest.mark.parametrize(
+    ("named", "source"),
+    [
+        # A trace the request names is the caller's.
+        ({"source_trace": "conversation:t9"}, ("conversation:t9", "imported", "doc-1")),
+        ({"source_resource_id": "doc-2"}, (RULE, "imported", "doc-2")),
+        (
+            {"source_trace": "t", "source_class": "derived", "source_resource_id": "doc-2"},
+            ("t", "derived", "doc-2"),
+        ),
+    ],
+)
+async def test_a_pin_keeps_each_source_field_it_does_not_name(
+    store: MemoryStore, named: dict[str, str], source: tuple[str, str, str]
+) -> None:
+    await _stored(store, RULE, **COPY)
+    await handle_memory_pin(_input(**named))
+    assert _source(_head(store)) == source
+
+
+async def test_a_pin_may_not_name_a_class_the_server_decides(store: MemoryStore) -> None:
+    before = await _stored(store, RULE, **COPY)
+    with pytest.raises(ValidationError, match="decided by the server"):
+        await handle_memory_pin(_input(source_class="asserted"))
+    assert _head(store) == before
+
+
+async def test_a_pin_of_a_proven_record_keeps_the_live_planes_trace(store: MemoryStore) -> None:
+    record = {
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_type": PROVEN_QUERY,
+        "value": {"statement": "SELECT count() FROM orders WHERE day = {day:Date}"},
+        "tags": ["live:orders"],
+    }
+    before = await _stored(store, PROVEN, source_class="derived", **record)
+    await handle_memory_pin(_input(**record))
+    after = _head(store)
+    assert _source(after) == _source(before) == (PROVEN, "derived", "")
+    assert (after["memory_type"], after["pinned"]) == (PROVEN_QUERY, 1)
+
+
+@pytest.mark.parametrize(
+    ("stored", "kept"),
+    [
+        (set_aside_trace(RULE), RULE),
+        (move_trace(PLAN, "8f14e45f-ceea-467f-a9d3-1f5f2c1b7a10", "old/key"), PLAN),
+        (amend_trace("conversation:t1"), "conversation:t1"),
+    ],
+)
+async def test_the_kept_trace_is_the_one_a_new_version_of_the_row_carries(
+    store: MemoryStore, stored: str, kept: str
+) -> None:
+    """The prefix or marker of the write that stored the version stays on that version."""
+    before = await _stored(store, stored, **COPY)
+    assert before["source_trace"] == stored
+    await handle_memory_pin(_input())
+    assert _source(_head(store)) == (kept, "imported", "doc-1")
+
+
+async def test_a_pin_of_a_row_that_stores_no_class_stores_none(store: MemoryStore) -> None:
+    """A read names such a row `imported`; the pin leaves it one."""
+    await _stored(store, RULE, **COPY)
+    store.versions[-1]["source_class"] = ""
+    await handle_memory_pin(_input())
+    assert _source(_head(store)) == (RULE, "", "doc-1")
+
+
+async def test_a_pin_of_another_value_stores_what_its_request_says(store: MemoryStore) -> None:
+    await _stored(store, RULE, **COPY)
+    await handle_memory_pin(_input(value="Deploys freeze on Thursday."))
+    assert _source(_head(store)) == ("", "asserted", "")
+    await handle_memory_pin(
+        _input(value="No freeze.", source_trace="conversation:t9", source_resource_id="doc-2")
+    )
+    assert _source(_head(store)) == ("conversation:t9", "extracted", "doc-2")
+
+
+@pytest.mark.parametrize("say", [{}, {"pinned": True}], ids=["set", "set-pinned"])
+async def test_a_set_of_the_live_value_stores_what_its_request_says(
+    store: MemoryStore, say: dict[str, Any]
+) -> None:
+    await _stored(store, RULE, **COPY)
+    await write_mod.handle_memory_set(_input(**say))
+    assert _source(_head(store)) == ("", "asserted", "")
+
+
+async def test_a_set_of_a_pinned_rows_value_stores_what_its_request_says(
+    store: MemoryStore,
+) -> None:
+    """The restatement keeps the pin, and is its writer's own statement of the text."""
+    await _stored(store, RULE, **COPY)
+    await handle_memory_pin(_input())
+    await write_mod.handle_memory_set(_input())
+    head = _head(store)
+    assert head["pinned"] == 1 and _source(head) == ("", "asserted", "")

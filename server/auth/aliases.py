@@ -64,8 +64,9 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Awaitable, Callable, Collection, Iterable
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from typing import Any
 
 from server.auth.fail_closed import note_unreadable
@@ -229,6 +230,35 @@ async def _read_and_keep(org: str, subject: str, ch: object | None, generation: 
 
 # The accounts one subject's tie reads: its handle's, and those whose verified email it is.
 TIE_ROWS = 8  # not a setting: a bound on what one subject matches, not a policy
+# Whether a tie read that returns `TIE_ROWS` accounts raises (`whole_ties`).
+_WHOLE_TIES: ContextVar[bool] = ContextVar("aliases_whole_ties", default=False)
+
+
+class TieCut(Exception):
+    """A tie read inside `whole_ties` returned `TIE_ROWS` accounts: the store may hold
+    more, and the read does not say which it left out."""
+
+    def __init__(self) -> None:
+        super().__init__(f"a subject's tie read returned its bound of {TIE_ROWS} accounts")
+
+
+@contextmanager
+def whole_ties() -> Iterator[None]:
+    """Every read of one subject's tie this block sends to the store (`_rows`) raises
+    `TieCut` when it returns `TIE_ROWS` accounts, for a reader that checks a revocation
+    under each spelling it reads: the statement takes any `TIE_ROWS` of the accounts that
+    name the subject, so past the bound a spelling is left out and its key goes unchecked.
+    A read that returns exactly the bound raises too, since it cannot tell a subject of
+    that many accounts from one of more. The read of a list of keys (`verified_ties`)
+    checks no bound. A caller reads with `fresh=True` (`account_spellings`): a cached
+    answer (`aliases_of`) raises nothing, and `subject_aliases` takes a raise for a
+    failed read. Sign-up and sign-in tie a subject to an account or two, and nothing in
+    the store holds the count under the bound."""
+    token = _WHOLE_TIES.set(True)
+    try:
+        yield
+    finally:
+        _WHOLE_TIES.reset(token)
 
 
 async def _rows(
@@ -269,6 +299,9 @@ async def _rows(
             with_aliases=with_aliases,
             active_only=active_only,
         )
+    # Counted before the filter below: a row it drops took a place of the bound too.
+    if _WHOLE_TIES.get() and sum(1 for r in rows if not r.get("alias")) >= TIE_ROWS:
+        raise TieCut
     # A stored address that spells another subject ties nothing: it is that principal's name.
     return [
         r for r in rows if not account_address_refusal(str(r.get("contact_email") or "").strip())
@@ -971,6 +1004,7 @@ async def _account_held(org: str, lowered: str) -> bool:
 
 
 __all__ = [
+    "TieCut",
     "account_grant_spellings",
     "account_grant_subjects",
     "account_handle",
@@ -992,4 +1026,5 @@ __all__ = [
     "verified_spellings",
     "verified_tie",
     "verified_ties",
+    "whole_ties",
 ]

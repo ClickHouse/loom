@@ -34,7 +34,7 @@ from server.core.errors import GovernanceOutboxUnavailable, ValidationError
 from server.knowledge.app import move, writes
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.api.models_declassify import GovernanceDeclassifyInput
-from server.memory.app import declassify, declassify_places, read_receipts
+from server.memory.app import declassify, declassify_places, read_receipts, set_chunks
 from server.memory.app.labels import SUPERSEDED_TRACE
 from server.memory.domain.labels import LabelSet
 from server.memory.store import declassify as store
@@ -158,7 +158,7 @@ async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
     monkeypatch.setattr(repo, "insert_versions_over_heads", refuse)
     monkeypatch.setattr(repo, "reemit_embedding_rows_for_keys", unexpected)
     monkeypatch.setattr(declassify_places, "version_over", lambda head: head.version + 1)
-    monkeypatch.setattr(declassify_places.set_chunks, "relabel_row_chunks", unexpected)
+    monkeypatch.setattr(set_chunks, "relabel_row_chunks", unexpected)
     label = LabelSet(
         entries=("hr#0",), reach_removed=(), writer_rule="person", writer_kind="person"
     )
@@ -245,7 +245,17 @@ def _written(monkeypatch: pytest.MonkeyPatch, head: Any) -> None:
     """The writer's stores, `team~derived`'s row at version 5 and `head` its key's version
     in `team`: each write lands as version 6, and the version stored is the row of its
     columns."""
-    current = SimpleNamespace(version=5, tombstoned_at=None)
+    current = SimpleNamespace(
+        org="acme",
+        namespace="team~derived",
+        agent="-",
+        user_id="-",
+        session_id="-",
+        memory_key="k5",
+        content_sha256="",
+        version=5,
+        tombstoned_at=None,
+    )
 
     async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
         found = {"team~derived": current, "team": head}
@@ -264,7 +274,7 @@ def _written(monkeypatch: pytest.MonkeyPatch, head: Any) -> None:
     monkeypatch.setattr(declassify_places, "version_over", lambda head: 6)
     monkeypatch.setattr(declassify_places.labels, "supersede_other_name", done)
     monkeypatch.setattr(declassify_places, "queue_written", done)
-    monkeypatch.setattr(declassify_places.set_chunks, "relabel_row_chunks", done)
+    monkeypatch.setattr(set_chunks, "relabel_row_chunks", done)
 
 
 _GONE = datetime(2026, 1, 2)

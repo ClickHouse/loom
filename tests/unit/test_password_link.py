@@ -4,6 +4,7 @@ it sets it once, only for the accounts it named, and never while SSO is on."""
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from typing import Any
 
@@ -11,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from server.auth import oauth, sso_links
+from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app import password_link
 from tests.unit import org_connection_fake
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
@@ -85,6 +87,14 @@ def test_a_link_sets_the_password_once_and_links_the_account(world) -> None:
     made, used = world["events"]
     assert (made[0], made[1]["actor"]) == ("auth.password_link_made", "admin:ops")
     assert (used[0], used[1]["subject"]["link_by"]) == ("auth.password_set", "admin:ops")
+    # Both rows list the account's namespace in the field their readers scope: one whose
+    # read of the org shows none of them is told their count.
+    for event, row in (made, used):
+        assert (row["namespace"], row["subject"]["namespaces"]) == ("-", ["u-lee-1a2b3c4d"])
+        answered = json.loads(
+            caller_audit_subject(event, json.dumps(row["subject"]), org=row["org"])
+        )
+        assert (answered["namespaces"], answered["namespaces_hidden"]) == ([], 1)
     assert _set(c, code, "another pass").status_code == 400  # spent
     assert len(world["rows"]) == 1
 

@@ -40,6 +40,7 @@ from server.core.label_scope import (
     PER_ITEM_MIGRATION,
     PER_ITEM_WRITE_MIGRATION,
     QUESTION_READERS_MIGRATION,
+    TURN_PER_ITEM_MIGRATION,
     WRITE_LABELS_MIGRATION,
 )
 from server.identity.app import account_admin
@@ -77,6 +78,7 @@ class FakeCH:
         kept: int = 0,
         disclosure_off: int = 0,
         off_rows: list[dict[str, Any]] | None = None,
+        turns: bool = False,
         broken: str = "",
     ) -> None:
         self.bots, self.ledger, self.audit = bots or [], ledger or [], audit or []
@@ -88,6 +90,8 @@ class FakeCH:
         self.per_item, self.item_sets = per_item, item_sets or bool(per_item)
         # The one table of `doctor_rollback._LINE_TABLES` that holds a line with items.
         self.item_reads, self.line_table = item_reads, line_table
+        # Whether a conversation turn carries a label set.
+        self.turns = turns
         self.line_reads: list[str] = []
         self.question_lines = question_lines
         self.check_removals = check_removals
@@ -107,6 +111,8 @@ class FakeCH:
         self.sent.append(sql)
         if self.broken and self.broken in sql:
             raise ConnectionError("connection refused")
+        if sql.startswith(doctor_rollback._LABELLED_TURN):
+            return [{"1": 1}] if self.turns else []
         if "FROM loom.run_reads" in sql:
             return [{"1": 1}] if self.item_reads else []
         if "kind = 'question'" in sql:
@@ -190,7 +196,7 @@ def test_the_target_line_and_the_upgrade_guide_name_every_release_the_check_cove
         assert f"(migration {migration})" in intro
 
 
-def test_a_target_that_reads_the_disclosure_option_checks_nothing_more() -> None:
+def test_a_target_that_serves_turns_checks_nothing_more() -> None:
     ch = FakeCH(
         bots=[_bot("x")],
         derived=1,
@@ -201,8 +207,9 @@ def test_a_target_that_reads_the_disclosure_option_checks_nothing_more() -> None
         check_removals=1,
         kept=1,
         disclosure_off=1,
+        turns=True,
     )
-    lines = _lines(DISCLOSURE_MIGRATION, ch)
+    lines = _lines(TURN_PER_ITEM_MIGRATION, ch)
     assert list(lines) == ["rollback_target"]
     assert lines["rollback_target"][0] == PASS
     assert ch.sent == []
@@ -219,7 +226,12 @@ def test_a_target_whose_checks_carry_removals_checks_the_kept_versions_and_optio
         check_removals=1,
     )
     lines = _lines(LINK_CHECK_LABELS_MIGRATION, ch)
-    assert list(lines) == ["rollback_target", "rollback_kept_sides", "rollback_disclosure_off"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_kept_sides",
+        "rollback_disclosure_off",
+        "rollback_conversation_turns",
+    ]
     assert lines["rollback_kept_sides"] == (PASS, "no kept version stands beside a shared one")
 
 
@@ -238,6 +250,7 @@ def test_a_target_that_serves_question_lines_checks_the_kept_versions_and_link_c
         "rollback_kept_sides",
         "rollback_link_check_labels",
         "rollback_disclosure_off",
+        "rollback_conversation_turns",
     ]
     assert lines["rollback_link_check_labels"] == (PASS, "no link target check carries removals")
 
@@ -329,6 +342,21 @@ def test_only_a_live_kept_version_beside_a_live_row_under_its_row_key_counts() -
     assert int(row["n"]) == 2
 
 
+@pytest.mark.parametrize("target", [DISCLOSURE_MIGRATION, TURN_PER_ITEM_MIGRATION - 1])
+def test_below_the_turn_release_a_turn_that_carries_items_fails(target: int) -> None:
+    """A build that holds no turn in its thread's derived shadow folds a kept turn into a
+    summary every reader of the thread reads, and leaves it behind with its session."""
+    ch = FakeCH(bots=[_bot("x")], per_item=1, line_table="loom.tasks", turns=True)
+    lines = _lines(target, ch)
+    assert list(lines) == ["rollback_target", "rollback_conversation_turns"]
+    grade, detail = lines["rollback_conversation_turns"]
+    assert grade == FAIL and f"below migration {TURN_PER_ITEM_MIGRATION}" in detail
+    assert _lines(target, FakeCH())["rollback_conversation_turns"][0] == PASS
+    unread = _lines(target, FakeCH(broken="FROM loom.conversations"))
+    grade, detail = unread["rollback_conversation_turns"]
+    assert grade == FAIL and detail.startswith("could not read")
+
+
 def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_rows() -> None:
     ch = FakeCH(bots=[_bot("x")], blocks=[{**_block(1), "total": 1}])
     lines = _lines(LABELLED_BLOCKS_MIGRATION, ch)
@@ -343,6 +371,7 @@ def test_a_target_that_reads_labelled_blocks_checks_the_derived_and_per_item_row
         "rollback_question_lines",
         "rollback_link_check_labels",
         "rollback_disclosure_off",
+        "rollback_conversation_turns",
     ]
     assert lines["rollback_derived_state"] == (PASS, "no derived row carries removals")
     # The link ends are written from the links by their view: each link counted once.
@@ -363,6 +392,7 @@ def test_a_target_that_writes_labels_checks_the_blocks_and_the_carried_rows() ->
         "rollback_question_lines",
         "rollback_link_check_labels",
         "rollback_disclosure_off",
+        "rollback_conversation_turns",
     ]
     assert lines["rollback_labelled_blocks"][0] == PASS
 
@@ -504,6 +534,7 @@ def test_below_the_question_release_a_question_line_fails(target: int) -> None:
         "rollback_question_lines",
         "rollback_link_check_labels",
         "rollback_disclosure_off",
+        "rollback_conversation_turns",
     ]
     grade, detail = lines["rollback_question_lines"]
     assert grade == FAIL and f"below migration {QUESTION_READERS_MIGRATION}" in detail
@@ -559,6 +590,7 @@ def test_below_the_line_release_a_line_that_carries_items_fails(target: int, tab
         "rollback_question_lines",
         "rollback_link_check_labels",
         "rollback_disclosure_off",
+        "rollback_conversation_turns",
     ]
     grade, detail = lines["rollback_task_lines"]
     assert grade == FAIL and f"below migration {LINE_PER_ITEM_MIGRATION}" in detail
@@ -598,7 +630,7 @@ def test_the_outbox_read_matches_an_unsent_event_whose_line_carries_items(
     assert bool(re.search(pattern, text)) is found
 
 
-def test_a_target_that_leaves_kept_versions_beside_checks_only_the_disclosure_option() -> None:
+def test_a_target_that_leaves_kept_versions_beside_checks_the_disclosure_option_and_turns() -> None:
     ch = FakeCH(
         bots=[_bot("x")],
         derived=1,
@@ -610,7 +642,11 @@ def test_a_target_that_leaves_kept_versions_beside_checks_only_the_disclosure_op
         kept=1,
     )
     lines = _lines(KEPT_SIDES_MIGRATION, ch)
-    assert list(lines) == ["rollback_target", "rollback_disclosure_off"]
+    assert list(lines) == [
+        "rollback_target",
+        "rollback_disclosure_off",
+        "rollback_conversation_turns",
+    ]
     assert lines["rollback_disclosure_off"] == (PASS, "no source turned disclosure off")
 
 
@@ -701,6 +737,7 @@ def test_below_the_write_gate_a_row_whose_label_carries_items_fails(target: int)
         "rollback_question_lines",
         "rollback_link_check_labels",
         "rollback_disclosure_off",
+        "rollback_conversation_turns",
     ]
     grade, detail = lines["rollback_per_item_rows"]
     assert grade == FAIL and detail.startswith(f"{len(LABELLED_TABLES)} shadow row(s)")
@@ -722,6 +759,7 @@ def test_a_target_that_checks_items_checks_the_per_item_rows_reads_and_context_f
         "rollback_question_lines",
         "rollback_link_check_labels",
         "rollback_disclosure_off",
+        "rollback_conversation_turns",
     ]
     assert lines["rollback_per_item_rows"][0] == FAIL
     assert lines["rollback_per_item_reads"] == (PASS, "no per-item read is held")
@@ -740,6 +778,7 @@ def test_a_target_at_the_derived_release_checks_the_per_item_rows_reads_and_flag
         "rollback_question_lines",
         "rollback_link_check_labels",
         "rollback_disclosure_off",
+        "rollback_conversation_turns",
     ]
     assert lines["rollback_per_item_rows"][0] == PASS
 

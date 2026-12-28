@@ -727,36 +727,51 @@ def note_unlisted() -> None:
         held.unlisted = True
 
 
-# Marks the count open around this read of what the audience withheld
-# (`counting_uncounted`); None outside one.
-_UNCOUNTED: ContextVar[Callable[[frozenset[str]], None] | None] = ContextVar(
-    "loom_reach_uncounted", default=None
-)
+@dataclass(frozen=True)
+class _OpenCount:
+    """The count open around a read of what the audience withheld (`counting_uncounted`):
+    `mark` marks it uncounted, `label_withheld` notes shadows a count can settle."""
+
+    mark: Callable[[], None]
+    label_withheld: Callable[[frozenset[str]], None]
+
+
+# The count open around this read of what the audience withheld; None outside one.
+_OPEN_COUNT: ContextVar[_OpenCount | None] = ContextVar("loom_reach_open_count", default=None)
 
 
 @contextmanager
-def counting_uncounted(mark: Callable[[frozenset[str]], None]) -> Iterator[None]:
-    """Call `mark` with the shadows of each `note_uncounted` of a read inside the block, in
-    the tasks it starts too: the reads of one answer's leg, which count what the audience
-    withheld from them (`coverage_tally.collect`). An inner block marks its own count
-    alone."""
-    token = _UNCOUNTED.set(mark)
+def counting_uncounted(
+    mark: Callable[[], None], label_withheld: Callable[[frozenset[str]], None]
+) -> Iterator[None]:
+    """Call `mark` on each `note_uncounted` of a read inside the block, and
+    `label_withheld` with the shadows of each `note_label_withheld`, in the tasks it starts
+    too: the reads of one answer's leg, which count what the audience withheld from them
+    (`coverage_tally.collect`). An inner block marks its own count alone."""
+    token = _OPEN_COUNT.set(_OpenCount(mark, label_withheld))
     try:
         yield
     finally:
-        _UNCOUNTED.reset(token)
+        _OPEN_COUNT.reset(token)
 
 
-def note_uncounted(shadows: frozenset[str] = frozenset()) -> None:
-    """Note, on the count open around this read (`counting_uncounted`), labelled rows the
-    audience cut: with no `shadows`, rows no read counts (those of a label set that carries
-    items, or of a shadow whose sets were read short); with `shadows`, the rows of their
-    label sets the caller reads and the audience does not, which stay uncounted until a
-    count of the answer reads them (`coverage_tally.labels_counted`). Nothing outside
-    one."""
-    mark = _UNCOUNTED.get()
-    if mark is not None:
-        mark(shadows)
+def note_uncounted() -> None:
+    """Mark the count open around this read (`counting_uncounted`): the audience cut
+    labelled rows no read counts, those of a label set that carries items or of a shadow
+    whose sets were read short. Nothing outside one."""
+    count = _OPEN_COUNT.get()
+    if count is not None:
+        count.mark()
+
+
+def note_label_withheld(shadows: frozenset[str]) -> None:
+    """Note `shadows` on the count open around this read (`counting_uncounted`): the rows
+    of their label sets the caller reads and the audience does not, which stay uncounted
+    until a count of the answer reads them (`coverage_tally.labels_counted`). Nothing
+    outside one."""
+    count = _OPEN_COUNT.get()
+    if count is not None:
+        count.label_withheld(shadows)
 
 
 def withheld_namespaces(reason: WithheldReason | None = None) -> frozenset[str]:
@@ -812,6 +827,7 @@ __all__ = [
     "header_names_audience",
     "login_handle",
     "narrowed",
+    "note_label_withheld",
     "note_served",
     "note_uncounted",
     "note_unlisted",

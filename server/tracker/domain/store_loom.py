@@ -5,7 +5,8 @@ A binding with `store: loom` names no ClickHouse database. Its `store_spec` says
 namespaces it reads (`read_namespaces`), which source kind's documents are its issues and
 change requests and at which address each lives (`kinds`), which facet field holds each
 item column (`columns`), which link relation holds each edge type (`relations`) and which
-derived tables it builds from item facets (`tables`). The readers' statements name the
+derived tables it builds from item facets or from the links of items to nodes no item is
+stored at, such as a code host's boards (`tables`). The readers' statements name the
 logical tables under `LOOM_STORE_DB`; `rewrite` replaces each with its projection, an
 empty stub for a table the spec does not project, and fails closed on any reference left.
 
@@ -20,9 +21,11 @@ ends equal the items' ids.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
+import operator
 import re
 import time
 from collections.abc import Mapping, Sequence
@@ -36,6 +39,8 @@ from server.core import naming
 from server.core.input_bounds import ClosedModel
 from server.core.ttl_cache import TtlCache
 from server.knowledge.domain import kinds as source_kinds
+from server.knowledge.domain.addresses import canonical, parse_entity
+from server.knowledge.domain.kinds import github_boards
 from server.tracker.domain import item_ids
 from server.tracker.domain.columns import COLUMNS_READ
 from server.tracker.domain.contract import (
@@ -52,11 +57,23 @@ LOOM_STORE_DB: Final = "loom_store"
 # The schema version a replica reads such a binding from: `tracker.source.add` writes one
 # only once every live process runs it (`machines.fleet_at`).
 TRACKER_STORE_MIGRATION: Final = 400
+# The schema version of the first build that reads a link table (`explode_links`): a spec
+# with one is written only once every live process runs it, as an earlier build reads such
+# a spec as one that does not parse.
+LINK_TABLES_MIGRATION: Final = 500
 
 Family = item_ids.Family
 FIELD: Final = r"^[a-z][a-z0-9_.-]{0,63}$"  # a facet field or link relation name
 COLUMN: Final = r"^[a-z][a-z0-9_]{0,63}$"
-SOURCE: Final = r"^(facet:[a-z][a-z0-9_.-]{0,63}|item:[a-z_]{1,64}|explode)(\|(upper|lower))?$"
+# A derived table's column source. A link attribute is a relation's attribute name, or a
+# member of one of its families, `<family>.<key>`, whose key keeps its case.
+SOURCE: Final = (
+    r"^(facet:[a-z][a-z0-9_.-]{0,63}|item:[a-z_]{1,64}|explode|target"
+    r"|link:[a-z][a-z0-9_]{0,63}(\.[A-Za-z0-9_-]{1,128})?)(\|(upper|lower))?$"
+)
+# not a setting: the targets one link table names, and a target's value in characters
+TARGETS_MAX: Final = 256
+TARGET_VALUE_CHARS: Final = 128
 # The item columns a projection derives from the document itself, never from a facet.
 CORE_COLUMNS: Final = frozenset(
     {
@@ -139,21 +156,82 @@ class FamilySpec(ClosedModel):
 
 
 class DerivedTable(ClosedModel):
-    """A contract table built from one family's items, one row per item or per facet value.
+    """A contract table built from one family's items, a row per item, facet value or link.
 
-    With `explode`, an item gives one row per value of that facet."""
+    With `explode`, an item gives one row per value of that facet. With `explode_links`, it
+    gives one row per strong link of that relation from the item to one of `targets`, each
+    a node no item is stored at (`_node`); `target` reads the value `targets` names for the
+    link's target, and `link:<attribute>` an attribute of the link. Both are left out of
+    the stored spec when unset, so a build that reads no link table reads every spec that
+    has none."""
 
     family: Family = Field(description="The family whose items the rows come from.")
     explode: str | None = Field(
         None, pattern=FIELD, description="A facet field: one row per value of it."
     )
+    explode_links: str | None = Field(
+        None,
+        pattern=FIELD,
+        exclude_if=operator.not_,
+        description="A link relation: one row per strong link of it from an item to one of "
+        "targets.",
+    )
+    targets: dict[str, str] = Field(
+        default_factory=dict,
+        max_length=TARGETS_MAX,
+        fail_fast=True,
+        exclude_if=operator.not_,
+        description="With explode_links, link target -> the value the target source reads "
+        "for it, e.g. a board's address github://<owner>/projects/<n> -> its release version.",
+    )
     columns: dict[str, str] = Field(
         default_factory=dict,
         max_length=32,
         fail_fast=True,
-        description="Contract column -> facet:<field>, item:<column> or explode, each "
-        "optionally followed by |upper or |lower.",
+        description="Contract column -> facet:<field>, item:<column>, explode, target or "
+        "link:<attribute>, each optionally followed by |upper or |lower.",
     )
+
+    @field_validator("targets")
+    @classmethod
+    def _targets(cls, v: dict[str, str]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for address, value in v.items():
+            node = _node(address)
+            if node is None:
+                raise ValueError(f"{address!r} is not the address of a board or an entity")
+            if node in out:
+                raise ValueError(f"{address!r} names a target named before it")
+            if not value.strip() or len(value) > TARGET_VALUE_CHARS:
+                raise ValueError(f"{address!r}: a value of 1 to {TARGET_VALUE_CHARS} characters")
+            out[node] = value
+        return out
+
+
+def _node(address: str) -> str | None:
+    """`address` as a link stores it, when it names a node no item is stored at, which a
+    link read keeps whenever it reads the link's owner: an entity, or a code host's board,
+    its owner lower-cased (`github_boards.board_address`). None for any other address."""
+    with contextlib.suppress(ValueError):
+        stored = canonical(address)
+        if parse_entity(stored) is not None:
+            return stored
+        if (board := github_boards.board_at(stored)) is not None:
+            return github_boards.board_address(
+                github_boards.BoardId(board.owner.lower(), board.number)
+            )
+    return None
+
+
+def _base(source: str) -> str:
+    """A column source without its case suffix."""
+    return source.split("|", 1)[0]
+
+
+def _linked(source: str) -> bool:
+    """Whether a column source reads a link: `target` or `link:<attribute>`."""
+    base = _base(source)
+    return base == "target" or base.startswith("link:")
 
 
 class StoreSpec(ClosedModel):
@@ -244,21 +322,7 @@ class StoreSpec(ClosedModel):
                 raise ValueError(f"tables.{name}: not a table a spec derives")
             if self.kinds is not None and table.family not in self.kinds:
                 raise ValueError(f"tables.{name}: the spec reads no {table.family} items")
-            have = COLUMNS_READ[name]
-            sources = list(table.columns.values())
-            for col, source in table.columns.items():
-                if col not in have:
-                    raise ValueError(f"tables.{name}.{col}: not a column of {name}")
-                if not re.fullmatch(SOURCE, source):
-                    raise ValueError(f"tables.{name}.{col}: {source!r} is not a source")
-                base = source.split("|", 1)[0]
-                if base.startswith("item:"):
-                    item = base.removeprefix("item:")
-                    if item != "container" and item not in COLUMNS_READ[ITEM_TABLE[table.family]]:
-                        raise ValueError(f"tables.{name}.{col}: {item!r} is not an item column")
-            explodes = any(s.split("|", 1)[0] == "explode" for s in sources)
-            if explodes != (table.explode is not None):
-                raise ValueError(f"tables.{name}: explode needs an explode source and vice versa")
+            _check_table(name, table)
         return self
 
     @cached_property
@@ -275,6 +339,48 @@ class StoreSpec(ClosedModel):
         return copied
 
 
+def _check_table(name: str, table: DerivedTable) -> None:
+    """Refuse a derived table whose columns read no source of its own: a column of another
+    table, a source outside the form, an item column its family lacks, or a source that
+    reads what the table does not explode, or the other way round."""
+    have = COLUMNS_READ[name]
+    for col, source in table.columns.items():
+        if col not in have:
+            raise ValueError(f"tables.{name}.{col}: not a column of {name}")
+        if not re.fullmatch(SOURCE, source):
+            raise ValueError(f"tables.{name}.{col}: {source!r} is not a source")
+        base = _base(source)
+        if base.startswith("item:"):
+            item = base.removeprefix("item:")
+            if item != "container" and item not in COLUMNS_READ[ITEM_TABLE[table.family]]:
+                raise ValueError(f"tables.{name}.{col}: {item!r} is not an item column")
+    sources = list(table.columns.values())
+    explodes = any(_base(s) == "explode" for s in sources)
+    if explodes != (table.explode is not None):
+        raise ValueError(f"tables.{name}: explode needs an explode source and vice versa")
+    if any(_linked(s) for s in sources) != (table.explode_links is not None):
+        raise ValueError(
+            f"tables.{name}: explode_links needs a target or link source and vice versa"
+        )
+    if table.explode is not None and table.explode_links is not None:
+        raise ValueError(f"tables.{name}: one row per facet value or per link, not both")
+    if bool(table.targets) != (table.explode_links is not None):
+        raise ValueError(f"tables.{name}: explode_links needs targets and vice versa")
+
+
+def link_attributes(table: DerivedTable) -> tuple[str, ...]:
+    """The link attributes a table's columns read, sorted: each one `tracker.source.add`
+    checks a read namespace's registry declares for its relation."""
+    bases = (_base(s) for s in table.columns.values())
+    return tuple(sorted({b.removeprefix("link:") for b in bases if b.startswith("link:")}))
+
+
+def reads_links(spec: StoreSpec) -> bool:
+    """Whether a table of `spec` is a link table, which only a build from
+    `LINK_TABLES_MIGRATION` on reads."""
+    return any(t.explode_links is not None for t in spec.tables.values())
+
+
 def _item_family(column: str) -> str | None:
     """The contract type of an item column in either item table; None for no such column."""
     for table in ITEM_TABLE.values():
@@ -284,7 +390,8 @@ def _item_family(column: str) -> str | None:
 
 
 # The defaults of the code-host kind: a caller names only the read namespaces. There is
-# no default derived table: the kind writes no release facets.
+# no default derived table: the kind writes no release facets, and which of its boards
+# holds which release is the admin's to name (`DerivedTable.targets`).
 GITHUB_FAMILIES: Final[Mapping[Family, FamilySpec]] = {
     "issue": FamilySpec(kind="github", address="github://{container}/issues/{number}"),
     "change": FamilySpec(kind="github", address="github://{container}/pull/{number}"),
@@ -385,7 +492,8 @@ def ref_of_address(spec: StoreSpec, address: str) -> tuple[Family, str] | None:
 
 def read_params(spec: StoreSpec, prefixes: Mapping[str, Sequence[str]]) -> dict[str, Any]:
     """The bound values every projection of `spec` names but the caller's own: each
-    family's address prefixes and pattern, each facet field and the relation arrays."""
+    family's address prefixes and pattern, each facet field, the relation arrays, and
+    each link table's relation, targets and their values, and each link attribute."""
     out: dict[str, Any] = {}
     for family, fs in (spec.kinds or {}).items():
         out[f"lg_{family}_re"] = address_regex(fs.address)
@@ -396,6 +504,13 @@ def read_params(spec: StoreSpec, prefixes: Mapping[str, Sequence[str]]) -> dict[
     relations = spec.relations or {}
     out["lg_rel_types"] = sorted(relations)
     out["lg_rel_names"] = [relations[r] for r in sorted(relations)]
+    for name, t in spec.tables.items():
+        if t.explode_links is not None:
+            out[f"lg_{name}_rel"] = t.explode_links
+            out[f"lg_{name}_tk"] = sorted(t.targets)
+            out[f"lg_{name}_tv"] = [t.targets[k] for k in sorted(t.targets)]
+    for i, attribute in enumerate(_link_attributes(spec)):
+        out[f"lg_a{i}"] = attribute
     return out
 
 
@@ -529,6 +644,11 @@ def _facet_fields(spec: StoreSpec) -> tuple[str, ...]:
 
 def _field_param(spec: StoreSpec, fld: str) -> str:
     return f"{{lg_f{_facet_fields(spec).index(fld)}:String}}"
+
+
+def _link_attributes(spec: StoreSpec) -> tuple[str, ...]:
+    """Every link attribute the spec's link tables read, sorted: `lg_a<i>` binds the i-th."""
+    return tuple(sorted({a for t in spec.tables.values() for a in link_attributes(t)}))
 
 
 def _of_field(spec: StoreSpec, fld: str) -> str:
@@ -692,11 +812,14 @@ def _item_projection(
     bound: _Bound,
     *,
     extra: Sequence[str] = (),
+    keyed: bool = False,
 ) -> str:
     """A family's item table: the referenced columns only, each mapped facet column from
     its facet, each other one at its contract default. `extra` are facet fields read whole,
     each as `x_<i>`, an `Array(String)` of its values (a derived table's sources). A
-    column's facet tells "no value" (`p_<column>`) from a value that is a zero."""
+    column's facet tells "no value" (`p_<column>`) from a value that is a zero. `keyed`
+    adds each item's namespace and address (`k_ns`, `k_uri`), which a link table joins
+    its links on."""
     table = ITEM_TABLE[family]
     facets = _item_columns(spec, table)
     have = COLUMNS_READ[table]
@@ -722,6 +845,8 @@ def _item_projection(
         fields.add(fld)
         values.append(f"groupUniqArrayIf(value, {_of_field(spec, fld)}) AS x_{i}")
         select.append(f"fv.x_{i} AS `x_{i}`")
+    if keyed:
+        select += ["d.namespace AS `k_ns`", "d.source_uri AS `k_uri`"]
     if not select:
         select.append("d.num AS `number`")
     return (
@@ -748,6 +873,12 @@ def _derived_projection(
         base, _, case = source.partition("|")
         if base == "explode":
             value = _one_value("ev", fam)
+        elif base == "target":
+            targets = f"{{lg_{table}_tk:Array(String)}}, {{lg_{table}_tv:Array(String)}}"
+            value = _one_value(f"transform(lk.to_address, {targets}, '')", fam)
+        elif base.startswith("link:"):
+            i = _link_attributes(spec).index(base.removeprefix("link:"))
+            value = _one_value(f"lk.attributes[{{lg_a{i}:String}}]", fam)
         elif base == "item:container":
             item_cols.add("source_id")
             value = "splitByChar('#', it.source_id)[1]"
@@ -762,11 +893,16 @@ def _derived_projection(
             value = f"{case}UTF8({value})"
         select.append(f"CAST({value} AS {concrete_type(fam)}) AS `{col}`")
     explode = ""
-    if derived.explode is not None and any(
-        s.split("|", 1)[0] == "explode" for s in derived.columns.values()
-    ):
+    if derived.explode is not None and any(_base(s) == "explode" for s in derived.columns.values()):
         fields.append(derived.explode)
         explode = f" ARRAY JOIN it.x_{_facet_fields(spec).index(derived.explode)} AS ev"
+    if derived.explode_links is not None:
+        # only the items holding such a link are read, each by its key
+        bound = _Bound(f"{bound.items}{_linked_items(table)}", "loom.document_facet_items")
+        explode = (
+            f" INNER JOIN ({_table_links(table, scope)}) AS lk"
+            " ON lk.namespace = it.k_ns AND lk.from_address = it.k_uri"
+        )
     inner = _item_projection(
         spec,
         scope,
@@ -774,21 +910,67 @@ def _derived_projection(
         frozenset(item_cols),
         bound,
         extra=sorted(set(fields)),
+        keyed=derived.explode_links is not None,
     )
     return f"(SELECT {', '.join(select) or '1 AS `one`'} FROM {inner} AS it{explode})"
 
 
-def _edges_projection(spec: StoreSpec, scope: ReadScope) -> str:
-    """Every strong link between two items the caller reads, asserted by a document the
-    caller reads and by no extractor version the scope serves as a lead, in the contract's
-    form, its ends followed through `moved` aliases. No row stored under a derived rule's
-    name is a link: a rule's links are computed at read. Only unbound list statements read
-    it: a bound reader takes an item's links by its own keys."""
+def _linked_items(table: str) -> str:
+    """The condition that keeps a link table's item reads, of documents and facets, to the
+    items holding a link of its relation to one of its targets. It reads the links without
+    FINAL: a superset, which the join to the live links narrows."""
+    return (
+        " AND (namespace, source_uri) IN (SELECT namespace, from_address FROM loom.item_links"
+        " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"
+        f" AND relation = {{lg_{table}_rel:String}}"
+        f" AND to_address IN {{lg_{table}_tk:Array(String)}})"
+    )
+
+
+def _table_links(table: str, scope: ReadScope) -> str:
+    """A link table's links: the strong links of its relation to one of its targets
+    (`_strong_links`), one row per link of an owner namespace, as a link read joins a
+    link's rows, with the attributes of its first asserter. A target is a node no item is
+    stored at, so the link's owner alone decides whether the caller reads it."""
+    rows = _strong_links(
+        scope,
+        "namespace, from_address, to_address, asserter, attributes",
+        f"relation = {{lg_{table}_rel:String}} AND to_address IN {{lg_{table}_tk:Array(String)}}",
+    )
+    return (
+        "SELECT namespace, from_address, to_address, argMin(attributes, asserter) AS attributes"
+        f" FROM ({rows}) GROUP BY namespace, from_address, to_address"
+    )
+
+
+def _strong_links(scope: ReadScope, columns: str, relation: str) -> str:
+    """`columns` of each live strong link of the read namespaces whose relation the
+    condition `relation` admits, asserted by a document the caller reads and by no
+    extractor version the scope serves as a lead. No row stored under a derived rule's
+    name is a link: a rule's links are computed at read."""
     owners = (
         "SELECT namespace, source_uri FROM loom.documents FINAL"
         f" WHERE org = {{lg_org:String}} AND {scope.label_sql}"
         " AND superseded_at IS NULL AND empty(access_keys)"
     )
+    return (
+        f"SELECT {columns} FROM loom.item_links FINAL"
+        " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"
+        " AND authority = 'strong' AND removed = 0"
+        f" AND {relation}"
+        " AND relation NOT IN {lg_rule_names:Array(String)}"
+        " AND NOT (startsWith(asserter, 'extractor:')"
+        " AND (namespace, asserter) NOT IN {lg_strong_extractors:Array(Tuple(String, String))})"
+        " AND (valid_to = toDateTime64(0, 3, 'UTC') OR valid_to > now64(3))"
+        f" AND (namespace, owner_uri) IN ({owners})"
+    )
+
+
+def _edges_projection(spec: StoreSpec, scope: ReadScope) -> str:
+    """Every strong link (`_strong_links`) between two items the caller reads, of a
+    relation the spec maps to an edge type, in the contract's form, its ends followed
+    through `moved` aliases. Only unbound list statements read it: a bound reader takes an
+    item's links by its own keys."""
     moved = (
         "SELECT alias_address AS a, any(canonical_address) AS c FROM loom.address_aliases FINAL"
         " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"
@@ -801,16 +983,10 @@ def _edges_projection(spec: StoreSpec, scope: ReadScope) -> str:
         f" FROM ({_documents(family, scope, ['id'], _Bound())}) AS d"
         for family in sorted(spec.kinds or {})
     )
-    links = (
-        "SELECT relation, asserted_at, from_address, to_address FROM loom.item_links FINAL"
-        " WHERE org = {lg_org:String} AND namespace IN {lg_ns_all:Array(String)}"
-        " AND authority = 'strong' AND removed = 0"
-        " AND relation IN {lg_rel_names:Array(String)}"
-        " AND relation NOT IN {lg_rule_names:Array(String)}"
-        " AND NOT (startsWith(asserter, 'extractor:')"
-        " AND (namespace, asserter) NOT IN {lg_strong_extractors:Array(Tuple(String, String))})"
-        " AND (valid_to = toDateTime64(0, 3, 'UTC') OR valid_to > now64(3))"
-        f" AND (namespace, owner_uri) IN ({owners})"
+    links = _strong_links(
+        scope,
+        "relation, asserted_at, from_address, to_address",
+        "relation IN {lg_rel_names:Array(String)}",
     )
     return (
         "(SELECT fe.id AS `from_id`, fe.type AS `from_type`, te.id AS `to_id`,"
@@ -990,8 +1166,11 @@ __all__ = [
     "GITHUB_COLUMNS",
     "GITHUB_FAMILIES",
     "ITEM_TABLE",
+    "LINK_TABLES_MIGRATION",
     "LOOM_STORE_DB",
     "NEEDS_READ_NAMESPACES",
+    "TARGETS_MAX",
+    "TARGET_VALUE_CHARS",
     "TRACKER_STORE_MIGRATION",
     "DerivedTable",
     "FamilySpec",
@@ -1005,11 +1184,13 @@ __all__ = [
     "facet_counts_sql",
     "filled",
     "items_sql",
+    "link_attributes",
     "located_sql",
     "lower_cases",
     "parse_spec",
     "projections",
     "read_params",
+    "reads_links",
     "ref_of_address",
     "referenced",
     "report",

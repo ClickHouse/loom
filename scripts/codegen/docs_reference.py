@@ -121,7 +121,8 @@ def _listed_under_all(op: Operation) -> bool:
     `code.*` ops also need `LOOM_MCP_CODE_TOOLS=true`; the legend says so."""
     from server.operations.toolsets import listed_under_all
 
-    return listed_under_all(op)
+    with listing_defaults():
+        return listed_under_all(op)
 
 
 def _mcp_hidden(op: Operation) -> bool:
@@ -204,7 +205,9 @@ def render_operations() -> str:
         "document run again), and an op of "
         "any other kind runs again; **Listed under `all`** says whether an MCP "
         "connection on the `all` toolset lists the op in `tools/list` (`code.*` ops only with "
-        "`LOOM_MCP_CODE_TOOLS=true`); an op marked `no` is still callable by name or "
+        "`LOOM_MCP_CODE_TOOLS=true`). The `insights.query` row assumes SQL is off, "
+        "its default. It is listed and callable only with `LOOM_CH_ANALYSIS_ENABLED=true` "
+        "on a full server. Other ops marked `no` are still callable by name or "
         "through `loom_op`; an op marked `hidden` is not served over MCP, except where "
         "its line on its group's page names the one place that serves it; **Audit** "
         "marks ops that leave an `audit_log` row.\n",
@@ -522,6 +525,8 @@ def render_group(group: str, ops: list[Operation]) -> str:
         # A hidden op's MCP part already says where it is served, or that it is not.
         listed = _mcp_hidden(op) or _listed_under_all(op)
         unlisted = "" if listed else " · not listed under the MCP `all` toolset"
+        if op.name == "insights.query":
+            unlisted = " · listed only with `LOOM_CH_ANALYSIS_ENABLED=true` on a full server"
         out.append(
             f"`POST /v1/{op.name}` · {_mcp_address(op)} · role `{role}` · "
             f"{_kind(op)}{audited}{unlisted} · {contract_words(op.contract, op.maturity)}\n"
@@ -1238,6 +1243,7 @@ FOOTPRINT_VARIANTS: tuple[_Listing, ...] = (
 # loads with, so the page does not follow the environment of the process that renders
 # it; `tests/unit/test_docs_reference.py` fails when a listing reads one more.
 LISTING_SETTINGS = (
+    "ch_analysis_enabled",
     "mcp_toolset",
     "mcp_schema_profile",
     "mcp_code_tools",

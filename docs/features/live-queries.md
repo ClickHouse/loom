@@ -748,7 +748,8 @@ or operation whose credential mode is `connected` or `obo`), from an operation w
 is written. The literals can still come from the question and the earlier messages the
 caller sent. None is kept until every live process runs the migration that indexes the
 records' writers for erasure. The server alone writes the record's `source_trace`,
-`live.proven:<12 hex of the run>`.
+`live.proven:<12 hex of the run>`. A `memory.pin` that restates a record keeps the
+trace, so a pinned record is still offered.
 
 A statement refused as `sql_refused` on a ClickHouse source then offers, in its rewrite's
 `proven_queries`, up to three of the source's proven queries over the tables it names: one

@@ -1425,8 +1425,9 @@ A reader that sets `absence_retires` false, a `column` table's, reports no `abse
 either, whatever its listing named. A reader that says `removal_needs_proof`, a version 2
 mapping's, reports `gone` only when the claim's `proven` names `removal_evidence`, and
 `absent` only when it names `complete_enumeration`: the words the conformance harness
-proved for the spec, less any a qualification the turn ran did not prove. A server that
-names no `proven` proves nothing, and the turn retires nothing on such a reader's word.
+proved for the spec, less any word that a qualification the turn ran did not prove. A
+server that names no `proven` proves nothing, and the turn retires nothing on such a
+reader's word.
 
 What is counted and what ends the turn. A row for a `put` answer holds for a `put_batch`
 entry answered the same way, or answered `failed` with that refusal's code. The word of a
@@ -1630,6 +1631,48 @@ puts `Channel` in each of those states over the recording, and the reader raises
 channel's code unchanged. The package never imports the module.
 
 `source_worker/tests/test_reader_contract.py` holds the rules every reader keeps.
+
+### Recording per person
+
+`person_listing` ([in a qualification](source-contract.md#in-a-qualification)) is judged
+on each person's own walk, so the recorder records one person and epoch at a time under
+that person's connection, raw, into a directory outside the repository: a revocation is
+made by hand between the epochs, and one upstream id keeps one neutral value only when
+the whole tree is neutralized at once.
+
+```bash
+python source_worker/qualification/record_mapped.py \
+  --caller package.module:factory --mapping mapping.json --scope <id> \
+  --person a --epoch e0 --ground-truth ground_truth.json --raw-out /tmp/person-listing
+python source_worker/qualification/record_mapped.py \
+  --neutralize /tmp/person-listing --mapping mapping.json --scope <id> \
+  --out source_worker/tests/fixtures/<set>/fixtures --name "<a workspace or person name>"
+```
+
+`--person` checks the ground truth before its first call: it reads, breaks none of
+`judge`'s rules, names the person among `opens`, and only its revoked person records
+`e1`; `--raw-out` inside the repository, an epoch already recorded, or one of the
+single-credential flags (`--empty-scope`, `--document`, `--missing`, `--truncated`,
+`--denied`) exits 2. It then writes `persons/<name>/<epoch>/`: the mapped tools'
+definitions and one `{name, arguments, result}` file a call, in call order, of every page
+of a full listing, read call after call while the last page says more is left as the
+harness walks it, then in `e0` the ground truth's invariant item for an invariant person,
+and in `e1` the revoked item. An open the upstream refuses is recorded as the refusal it
+is; any other failure stops the run with nothing written, so a transient answer never
+drops an item or reads as a refusal. The ground truth is copied to
+`ground_truth.json` beside the tree.
+
+`--neutralize` replays each person epoch's listing through the mapping and gives one
+neutral value to the scope, each listed id, each cursor, each id of the ground truth and
+each `--name`, across every person and epoch. Each person keeps the name `--person` gave
+its directory, in the tree and in the ground truth, and a tree whose persons are not the
+ground truth's exits 2. It writes the tree under `<out>/persons/` and the neutral ground
+truth into `<out>/manifest.json` as `expect.person_listing`, keeping the rest of that
+manifest, and writes nothing while a file still holds an upstream id or name, or a call
+names a document or cursor the map did not reach. It exits 2 for an `<out>/manifest.json` whose `transport` is not `mcp`,
+since the loader reads the tree in the manifest's transport, and for a tree that would
+take `<out>` past the files or bytes the loader reads, counted with what `<out>`
+already holds. Run `make format` on the written files before committing them.
 
 ## Related
 

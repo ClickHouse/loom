@@ -181,6 +181,17 @@ async def search(
     return _result_page(data, object_type)
 
 
+async def users(token: Credential, *, cursor: str = "") -> ResultPage:
+    """One page of the workspace's users, people and bots, from `cursor` ('' for the first
+    page). A person's `person.email` is answered only to an integration that may read
+    users' emails; one that may read no user information is refused."""
+    params: dict[str, Any] = {"page_size": _PAGE_SIZE}
+    if cursor:
+        params["start_cursor"] = cursor
+    data = await _call("GET", "/users", token, "users", params=params)
+    return _result_page(data, "user")
+
+
 def _incomplete(data: dict[str, Any]) -> bool:
     """Whether an answer says the store did not return everything it matched."""
     status = data.get("request_status")
@@ -390,6 +401,7 @@ __all__ = [
     "query_window",
     "search",
     "title_of",
+    "users",
     "valid_id",
     "valid_token",
 ]

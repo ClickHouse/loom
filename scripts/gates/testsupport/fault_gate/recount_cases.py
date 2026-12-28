@@ -42,7 +42,7 @@ async def recount_killed_midway(shard: int) -> list[str]:
     by a pass killed before it clears the mark, then by a whole pass."""
     org = f"fg-recount-{secrets.token_hex(4)}"
     entry = await directory_cases.place(org, "ns-1", shard)
-    c = await content_directory.client(shard)
+    c = await content_directory.writer_client(shard)
     ns = documents.Ns(org, "ns-1", entry.org_id, entry.ns_id)
     await documents.group(c, ns, "", 0, wide=True)
     live = await documents.write(c, ns, "doc-a", ["alpha beta gamma", "beta delta beta"])

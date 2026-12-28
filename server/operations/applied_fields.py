@@ -126,9 +126,18 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "recall_per_item": "recall_per_item",
         "working_for": "",
     },
+    # A server a release behind stores a turn for every reader of its thread and names
+    # `per_item_outcome` in `ignored_args`.
+    "conversation.append": {**_PER_ITEM_FIELDS},
+    "conversation.import": {**_PER_ITEM_FIELDS},
+    "conversation.save_message": {**_PER_ITEM_FIELDS},
     # A server a release behind runs a fresh search for a `page` and names it in
     # `ignored_args`: the answer is the first page again.
     "conversation.search": {"page": ""},
+    # A server a release behind counts none of the caller's kept rows and names
+    # `kept_count` in `ignored_args`. No answer field proves it: a current server answers
+    # no `kept` either for a count that failed or that the deadline cut.
+    "context.pack": {"kept_count": ""},
     # A server a release behind answers the ledger sums without the measures, and names
     # `measures` in `ignored_args`.
     "cost.summary": {"measures": ""},
@@ -521,9 +530,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         **_PER_ITEM_FIELDS,
         "entries[].valid_to": "valid_to_written",
     },
-    # A server a release behind lists every row the other filters keep, of every type, and
-    # names the decision filters in `ignored_args`.
-    "memory.list": _DECISION_FILTERS,
+    # A server a release behind lists every row the other filters keep, of every type and
+    # label, and names the decision filters and `kept_only` in `ignored_args`.
+    "memory.list": {**_DECISION_FILTERS, "kept_only": ""},
     # A server a release behind answers every hit, whatever its date or the types of its
     # entities, any one of `tags` enough and no tag left out, and names the date window,
     # the entity type and the tag fields in `ignored_args`.
@@ -557,7 +566,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A server a release behind writes the record unconditionally, whatever the key's
     # active record is; `ignored_args` alone tells.
-    "memory.record.write": {"if_record_version": ""},
+    "memory.record.write": {**_RUN_LABEL_FIELDS, "if_record_version": ""},
     "memory.set": {
         **_LABEL_FIELDS,
         **_PER_ITEM_FIELDS,
@@ -576,6 +585,10 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         **_DISCLOSURE_FIELDS,
         "dry_run": "dry_run",
     },
+    # A server a release behind appends a batch per-item reads attribute for every reader
+    # of the namespace, or refuses it whole, and names `per_item_outcome` in
+    # `ignored_args`.
+    "memory.append_batch": {**_PER_ITEM_FIELDS},
     # A release behind drops the entries' label fields and entity types without naming
     # them, stores the entries unlabelled and untyped and answers no `labels_applied` and
     # no `types_resolved`.

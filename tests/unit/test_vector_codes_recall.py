@@ -34,6 +34,7 @@ from server.insights.app.provider_credentials import seal_configuration
 from server.insights.domain.provider_rebuild import REBUILD_TABLES
 from server.insights.domain.provider_rebuild_manifest import RebuildManifest, RebuildTablePlan
 from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
+from server.knowledge.store import vector_copy as copy_repo
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
@@ -1525,6 +1526,25 @@ def test_the_copy_conflict_read_is_the_peer_read_s_alone() -> None:
     )
 
 
+def test_the_mirror_set_read_ranks_only_the_reader_s_sets() -> None:
+    """A mirror's set read ranks only the reader's sets, and is sent only while they cover
+    at most the fallback share of each mirror: `_ranged` alone builds the read that sends
+    it, and the source search alone calls it."""
+    sent = _function_source("server/knowledge/store/vector_copy.py", "set_candidates")
+    assert "WHERE {' AND '.join(terms)}" in sent
+    # At the documents multiplier, as knowledge_copy's probe reads.
+    assert "vector_search_settings(limit=count, table=COPY_TABLE)" in sent
+    assert copy_repo._SET_RANGES.startswith("(namespace, set_id) IN {set_ranges:")
+    searched = "server/knowledge/app/source_search.py"
+    ranged = _function_source(searched, "_ranged")
+    assert "if any(r.fallback for r in ranges.values())" in ranged
+    callers = _named_elsewhere("server.knowledge.store.vector_copy", "set_candidates")
+    assert [f.split(":")[0] for f in callers] == [searched]
+    assert [rel for rel, _tree in _server_files(re.compile(r"\b_Ranged\("))] == [searched]
+    assert (ROOT / searched).read_text().count("_Ranged(") == 1 and "_Ranged(" in ranged
+    assert "copy_repo.set_candidates(" in _function_source(searched, "rows")
+
+
 def test_every_coded_column_is_ranked_or_says_why_not() -> None:
     ranked = {
         (r.table or code_tables.DEFAULT_TABLE).removeprefix("loom.") + "." + r.column
@@ -1552,6 +1572,7 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         "fetch_entity_summaries": "LIMIT 1 BY",
         "edge_rows": "AND entity_text IN (SELECT entity_text FROM top_ents)",
         "level_nearest": "{LEX_SCORE} = {{level:Float64}}",
+        "set_candidates": "terms = [*where, _SET_RANGES, _OF_SOURCES]",
     }
     for site in (*vcr.SKIPPED_SHAPES, *vcr.BOUNDED_READS):
         if site.function != "nearest_sql":
@@ -1584,8 +1605,17 @@ def test_the_unprobed_entries_hold_their_reasons() -> None:
         assert part in scan and part in counted, part
     # The count reads at full precision where the scan of those namespaces does.
     assert 'limit=int(q.top_k), quantized=False if exact else None, table="loom.chunks"' in counted
+    # The cut's scan of the readable shadows and the label count both send that statement;
+    # the label count reads the shadows' rows the audience withheld, under the scan's scope
+    # and at its LIMIT, at full precision where a brute-force request's scans read so.
+    labelled = _function_source(cut.file, "_label_nearest")
+    assert "_common_where(q, withheld=True)" in labelled and "q = _with_cut(q)" in labelled
+    assert "_nearest_keys(q, ch, where, params, exact=q.brute_force)" in labelled
+    assert "_nearest_keys(q, ch, where, params, exact=exact)" in _function_source(
+        cut.file, "_cut_scan"
+    )
     for caller, callee in (
-        (cut.function, "cut_where"),
+        ("_cut_scan", "cut_where"),
         ("cut_where", "_common_where"),
         ("_scan", "_scanned"),
         ("_scanned", "_held_where"),

@@ -344,6 +344,19 @@ async def test_clusters_are_read_wherever_they_serve(world: _World) -> None:
     assert _paths(await _plan(_q("i", "m"))) == {"i": ("ivf", None), "m": ("ivf", None)}
 
 
+async def test_no_clusters_are_read_with_every_index_turned_off(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With every index turned off no router loads, so a namespace whose clusters serve
+    is ranked by the class's scan with no reason, as a graph namespace is, and none is
+    read through its clusters."""
+    world.on("i", _method("ivf"))
+    world.on("h", _method("hnsw"))
+    monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
+
+    assert _paths(await _plan(_q("i", "h"))) == {"i": (SCAN, None), "h": (SCAN, None)}
+
+
 @pytest.mark.parametrize(("kept", "graph"), [(290, False), (300, True), (310, True)])
 async def test_a_filter_share_under_the_cut_takes_the_scan(
     world: _World, kept: int, graph: bool
@@ -777,7 +790,7 @@ async def test_an_exact_fallback_reads_a_graph_that_cannot_serve_at_full_precisi
         "h": ("hnsw", None),
         "c": (SCAN, "building"),
     }
-    assert plan.routed() == {"exact": ("h",)}
+    assert plan.indexed() == ("h",)
     assert _paths(plan.failed({"h": vi.SKIP_FAILED}))["h"] == ("exact", vi.SKIP_FAILED)
     # A brute-force request reads every namespace at full precision, as it names.
     plan = await _plan(_q("b", "c", brute_force=True))

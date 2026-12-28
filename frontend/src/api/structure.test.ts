@@ -273,6 +273,14 @@ describe("structure client", () => {
     await expect(registerOntologyTerm(id, { ...listed, sha256: sha })).resolves.toMatchObject({ registered: true });
   });
 
+  // Fails if the term dialog's org dry run outlives the dialog: its signal ends the request.
+  it("sends a save with the caller's signal", async () => {
+    const signal = new AbortController().signal;
+    post.mockResolvedValue({ registered: true });
+    await registerOntologyTerm(id, listed, {}, { dryRun: true, signal });
+    expect(post.mock.calls[0][2]).toBe(signal);
+  });
+
   // Fails if a save refused while other saves of the namespace held its vocabulary past the
   // server's 5 s wait is shown at once, sent again before the wait it names, with another
   // body or more than once, or if a 503 that waits for an upgrade is sent again.
@@ -399,25 +407,32 @@ describe("structure client", () => {
     expect(post.mock.lastCall?.[1]).not.toHaveProperty("namespace");
   });
 
-  // Fails if a seed term's change lands over a term changed since it was read, or if a
-  // busy answer, which wrote nothing, ends the change.
+  // Fails if a seed term's change lands over a term changed since it was read, if a busy
+  // answer, which wrote nothing, ends the change, or if a dry run's request does not carry
+  // the caller's signal, which ends it as the term dialog goes.
   it("changes a seed term over its digest, as a dry run when asked, and sends it once more when busy", async () => {
     const term = { kind: "relation_verb" as const, name: "caused_by", status: "accepted" as const };
     const answer = { entry: term, previous: term, written: true, consequence: "", folds: ["causes"] };
     post.mockResolvedValueOnce(answer);
-    const got = await setInherited(id, { ...term, sha256: "a".repeat(64) }, "use_for_memory_facts", { dryRun: true });
+    const signal = new AbortController().signal;
+    const asked = { dryRun: true, signal };
+    const got = await setInherited(id, { ...term, sha256: "a".repeat(64) }, "use_for_memory_facts", asked);
     expect(got.folds).toEqual(["causes"]);
     expect(got.entry.code_refs).toEqual([]);
-    expect(post).toHaveBeenLastCalledWith("/v1/namespace.set_inherited_ontology", {
-      ...id,
-      kind: "relation_verb",
-      name: "caused_by",
-      action: "use_for_memory_facts",
-      dry_run: true,
-      if_match_sha256: "a".repeat(64),
-      // the org layer holds no row of it, as the list read it
-      if_match_inherited_sha256: "absent",
-    });
+    expect(post).toHaveBeenLastCalledWith(
+      "/v1/namespace.set_inherited_ontology",
+      {
+        ...id,
+        kind: "relation_verb",
+        name: "caused_by",
+        action: "use_for_memory_facts",
+        dry_run: true,
+        if_match_sha256: "a".repeat(64),
+        // the org layer holds no row of it, as the list read it
+        if_match_inherited_sha256: "absent",
+      },
+      signal,
+    );
     vi.useFakeTimers();
     try {
       post
