@@ -5,7 +5,7 @@ base, and the warnings read from it."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
@@ -210,6 +210,29 @@ def test_each_action_changes_one_state(
     status: str | None, copied: bool, action: Any, moved: Moved | Refused | None
 ) -> None:
     assert layers.transition(_term(status, copied=copied), action) == moved
+
+
+@pytest.mark.parametrize("own", [None, "follows", "accepted", "tombstoned_follows", "pending"])
+@pytest.mark.parametrize("action", get_args(layers.Action))
+def test_a_seed_relation_the_org_hides_refuses_every_action_without_a_copy(
+    own: str | None, action: Any
+) -> None:
+    """Fails when an action changes a seed relation the org hides in a namespace that keeps
+    no copy of it (no row, a follow, a pinned use, its own hide, a pending copy): it
+    applies nowhere there, and only the org's show brings it back."""
+    org = _row("blocks", "tombstoned_unused")
+    term = layers.merge_key("relation_verb", "blocks", org, own and _row("blocks", own))
+    assert term is not None and term.off_at_org == "hidden"
+    assert layers.transition(term, action) == Refused("not_inherited")
+
+
+def test_a_copy_of_a_seed_relation_the_org_hides_still_moves() -> None:
+    """Fails when the refusal reaches the namespace's copy, which keeps applying."""
+    org = _row("blocks", "tombstoned_unused")
+    copy = _row("blocks", "accepted", inverse="unblocked_by")
+    term = layers.merge_key("relation_verb", "blocks", org, copy)
+    assert term is not None and term.org_hidden
+    assert layers.transition(term, "hide") == Moved("tombstoned")
 
 
 @pytest.mark.parametrize("status", [None, "follows", "accepted", "unused", "pending"])

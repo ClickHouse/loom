@@ -33,6 +33,7 @@ from server.knowledge.app.session_reach import session_reach
 from server.knowledge.domain.session_reach import Reach, reach_sql
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.domain.probation import UNHELD_TURN_SQL
+from server.memory.domain.prompt_fence import printed_key
 from server.memory.domain.provenance import fenced_class
 from server.memory.domain.question_literals import question_literals
 from server.memory.domain.sensitivity import without_high
@@ -49,6 +50,11 @@ log = logging.getLogger(__name__)
 LAST_LITERAL_STATEMENTS: contextvars.ContextVar[int] = contextvars.ContextVar(
     "loom_last_literal_statements", default=0
 )
+
+# The characters of a session id a turn hit's key holds. With `turn:`, the minute and a
+# repeat's number the key stays within the 200 characters a printed label keeps
+# (`prompt_fence.fence_label`), so the window prints each turn's key whole.
+_KEY_SESSION_CHARS = 180  # not a setting: derived from the length a printed label keeps
 
 
 async def fetch_turns_with_literal(
@@ -109,8 +115,11 @@ async def fetch_turns_with_literal(
 
 def turn_hits(rows: list[dict[str, Any]], ranked: list[Any], *, max_hits: int) -> list[Any]:
     """A hit for each turn of `rows`, one per distinct text, keyed by its session and
-    minute. A hit names the class its evidence row is read by (`provenance.fenced_class`)
-    and no attestation: an evidence row has none."""
+    minute. A session id is text its writer chose, and the key is printed outside the
+    hit's fence and returned with the answer, so it holds the session id by the fence's
+    label rule (`prompt_fence.fence_label`), cut at `_KEY_SESSION_CHARS`, and nothing for
+    an empty one; the key names no stored row. A hit names the class its evidence row is
+    read by (`provenance.fenced_class`) and no attestation: an evidence row has none."""
     have = {getattr(h, "memory_key", "") for h in ranked}
     seen_text: set[str] = set()
     out: list[Any] = []
@@ -120,7 +129,8 @@ def turn_hits(rows: list[dict[str, Any]], ranked: list[Any], *, max_hits: int) -
             continue
         seen_text.add(content.lower())
         observed = str(r.get("observed_at") or "")[:19].replace("T", " ")
-        sid = str(r.get("session_id") or "")
+        session = str(r.get("session_id") or "")
+        sid = printed_key(session)[:_KEY_SESSION_CHARS]
         key = f"turn:{sid}:{observed[11:16] or i}"
         n = 2
         while key in have:

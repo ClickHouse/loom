@@ -23,6 +23,8 @@ export const ANSWER_SET_READS_DEFAULT = "Reads: default set";
 export const ANSWER_SET_HOME = (title: string, kind: HomeKind): string => `${title} (this ${kind})`;
 export const ANSWER_SET_FILTER = "Filter namespaces";
 export const ANSWER_SET_NO_MATCH = "No namespace matches.";
+/** Under a group cut to its first names (`shownNames`). */
+export const ANSWER_SET_MORE = (more: number): string => `${fmtInt(more)} more not shown. Filter to find them.`;
 export const ANSWER_SET_LOADING = "Loading namespaces…";
 export const ANSWER_SET_READ_FAILED = "Couldn't load namespaces; answering from the default set.";
 /** A person who reads more collections than the list holds (`listed`): a set picked from

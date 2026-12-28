@@ -315,13 +315,15 @@ def test_every_statement_of_a_namespace_whose_rows_expire_runs_on_the_tables(
     expiry = {"days": 7, "grace": 3600}
     memory_upto = ("~", "", "", "", "")
     tails = (False, True)
-    for spec, walks, counts, after, upto in (
+    # A memory build unit is one scope of a namespace.
+    for spec, walks, counts, after, upto, unit in (
         (
             DOCUMENT_INDEX,
             repo.WALK_READS,
             [repo.COUNTS[DOCUMENT_INDEX.index_table, tail, True] for tail in tails],
             "doc://",
             "doc://z",
+            {},
         ),
         (
             MEMORY_INDEX,
@@ -329,9 +331,10 @@ def test_every_statement_of_a_namespace_whose_rows_expire_runs_on_the_tables(
             [memory_repo._COUNTS[tail, True] for tail in tails],
             memory_repo.parse_cursor(""),
             memory_upto,
+            {"scope": "private"},
         ),
     ):
-        span = {**_SCOPE, "dim": 3072, "after": after, "upto": upto, **expiry}
+        span = {**_SCOPE, **unit, "dim": 3072, "after": after, "upto": upto, **expiry}
         for table in (spec.index_table, spec.staging_table):
             reads = walks.of(table, 7)
             run(["USE loom"], reads.missing, span, path=tmp_path)

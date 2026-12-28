@@ -128,6 +128,7 @@ class _Marks:
                 head.session_id,
                 json.dumps(RECORD),
                 T0 - timedelta(days=2),
+                "derived",
             )
 
         async def rewrite_decision(row, writer, payload, *, tags, if_match_sha256, valid_at):
@@ -294,7 +295,7 @@ async def test_a_correction_whose_record_read_finds_the_decision_gone_answers_as
 
 @pytest.mark.parametrize(
     "found",
-    [None, WriterRecord("another-agent", "-", "-", json.dumps(RECORD), T0)],
+    [None, WriterRecord("another-agent", "-", "-", json.dumps(RECORD), T0, "derived")],
     ids=["none", "other-writer"],
 )
 async def test_a_correction_whose_writer_has_no_live_record_answers_its_not_found(

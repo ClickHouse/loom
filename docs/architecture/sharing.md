@@ -1073,26 +1073,30 @@ personal collection: it goes only with its user's erasure). An accept or an invi
 already past its maker check as that step runs can still write their id, as a grant's
 issuer or an invitation's maker, as a `grants.create` in flight can; such a link admits
 nobody, since the step revokes the user's grants first. The request ledger keeps the
-user's calls for cost with their `user:<id>` subject scrubbed. A call answered to the user
-has its audience scrubbed when it names them under any spelling the directory ties to
-them (a read records a person audience by login handle), and keeps its caller's
-identity. A call of another caller whose `subject` or `read_user_id` entry names the user
-and nobody else (by their id, the login handle of their account, active or deactivated, an
-address the directory ties to them that no other account holds, apart from an email their
-account stores unverified where the account is deactivated or another person holds the
-address as a verified alias, or, while their account holds a verified email, a verified
-alias of theirs that no other account holds) has that entry and the digest of its
-arguments scrubbed, and keeps its caller's identity and every other entry. The user's
-newest-call row is deleted. Deleting a SCIM group revokes the grants that named it, so a
-group made later under the same id starts with none. Collections that hold other writers'
-documents stay: Loom deletes only what its writer asked to delete. `collection.delete`
-purges what its collection held (a namespace erasure that takes the rows off disk) before
-the collection leaves the tree. A user-scope `erasure.export` returns the chunks and the
-conversation rows (transcript turns, saved messages and threads) that user owns in the
-collections its caller may read, and in the user's own personal collection. An org admin
-may erase a collection's rows without reading them; a platform admin sees every
-collection. Each section's read leaves out what the caller may not see before its limit,
-so a hidden row never takes a visible row's place on the page.
+user's calls for cost with the subject that names them scrubbed, `user:<id>` or the login
+handle or address a token of theirs carries or a trusted caller acting for them names,
+under a spelling of the list below; a call their token carried for another subject has its
+`impersonated_by` scrubbed and keeps that subject. A call answered to the user has its
+audience scrubbed when it names them under any spelling the directory ties to them that
+names no other account (a read records a person audience by login handle), and keeps its
+caller's identity. A call of another caller whose `subject` or `read_user_id` entry names
+the user and nobody else (by their id, the login handle of their account, active or
+deactivated, an address the directory ties to them that no other account holds, apart from
+an email their account stores unverified where the account is deactivated or another
+person holds the address as a verified alias, or, while their account holds a verified
+email, a verified alias of theirs that no other account holds), whole or as the ledger
+stored it cut, has that entry and the digest of its arguments scrubbed, and keeps its
+caller's identity and every other entry. The newest-call row of `user:<id>` is deleted.
+Deleting a SCIM group revokes the grants that named it, so a group made later under the
+same id starts with none. Collections that hold other writers' documents stay: Loom
+deletes only what its writer asked to delete. `collection.delete` purges what its
+collection held (a namespace erasure that takes the rows off disk) before the collection
+leaves the tree. A user-scope `erasure.export` returns the chunks and the conversation
+rows (transcript turns, saved messages and threads) that user owns in the collections its
+caller may read, and in the user's own personal collection. An org admin may erase a
+collection's rows without reading them; a platform admin sees every collection. Each
+section's read leaves out what the caller may not see before its limit, so a hidden row
+never takes a visible row's place on the page.
 
 ## Namespace guides
 

@@ -481,7 +481,7 @@ def test_a_user_erasure_finds_the_consents_under_each_of_the_users_spellings(
     assert sorted(c.consent_id for c in matched) == ["email", "principal", "revoker"]
 
 
-def test_a_user_erasure_reads_the_consents_under_every_spelling_the_directory_ties(
+def test_a_user_erasure_reads_the_consents_under_each_of_the_users_spellings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the consent step binds the user id alone: a consent the person gave
@@ -491,6 +491,9 @@ def test_a_user_erasure_reads_the_consents_under_every_spelling_the_directory_ti
 
     async def spellings(org: str, user_id: str, **_: Any) -> set[str]:
         return {user_id, "Ada@Example.com"}
+
+    async def holders(org: str, names: list[str], ch: Any) -> dict[str, set[str]]:
+        return {name: {"ada"} for name in names}  # one account holds each spelling
 
     read: list[tuple[str, dict[str, Any]]] = []
 
@@ -502,6 +505,7 @@ def test_a_user_erasure_reads_the_consents_under_every_spelling_the_directory_ti
         return 0
 
     monkeypatch.setattr(aliases, "spellings", spellings)
+    monkeypatch.setattr(saga_steps.alias_rows, "holders_of", holders)
     monkeypatch.setattr(saga_steps.principal_steps, "matched_consents", matched)
     monkeypatch.setattr(saga_steps.principal_steps, "delete_consents", none)
     monkeypatch.setattr(saga_steps.principal_steps, "delete_older_versions", none)

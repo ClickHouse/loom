@@ -1510,10 +1510,12 @@ CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
 #                                       namespace-axis census tables, whose user rows
 #                                       the step counts again itself before the user's
 #                                       rows go.
-#   agent_events.scrub               — identity and what each call addressed
-#                                       rewritten, and the entries that name the
-#                                       user on the rows of other callers of the
-#                                       org, rows kept for cost;
+#   agent_events.scrub               — identity (the `user_id`, `subject`,
+#                                       `impersonated_by` and `audience` that
+#                                       name the user) and what each call
+#                                       addressed rewritten, and the entries
+#                                       that name the user on the rows of other
+#                                       callers of the org, rows kept for cost;
 #                                       the user's rows of the hourly spend
 #                                       rollup deleted and counted by the step
 #                                       itself. Not counted here: a namespace
@@ -1725,8 +1727,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Under the Postgres authority the state is Postgres's (`pg_vector_state.delete`
     # deletes a namespace's) and this step deletes the rows the ClickHouse table holds.
     "chunk_vectors.drop": ("loom.chunk_vector_state",),
-    # The same for the memory index (and its purge and size rows: requests and counts);
-    # its census rows are `loom.memory_vectors` and its staging table.
+    # The same for the memory index (and its purge and size rows: requests and counts); a
+    # user erasure deletes the namespace-wide `build` row of each namespace whose index it
+    # drops, which a build below the scopes' migration or the `ivf` build wrote and no
+    # scope's build rewrites. Its census rows are `loom.memory_vectors` and its staging table.
     "memory_vectors.drop": ("loom.memory_vector_state",),
     # The memory chunk index's `build` and purge rows, in the memory index's table: a
     # user erasure writes its reset requests there, and a namespace erasure leaves its
@@ -2003,6 +2007,10 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_served_daily": "agent reads that returned a memory, per day; counts by memory_id.",
     "loom.memory_exposure_breadth_hourly": "hourly exposure breadth per actor/agent; no keys.",
     "loom.agent_cost_rollup_daily": "cost aggregates per (org, namespace, agent, day, operation).",
+    "loom.decision_mining_spend": (
+        "SummingMergeTree of decision mining's model spend: sums and call counts per (org, "
+        "namespace, source id, day, kind); no address or text; expires after 400 days."
+    ),
     "loom.usage_meter": (
         "the billing record: each process's running request counts, model spend and "
         "published revisions per (org, day, meter), and under the Postgres authority the "

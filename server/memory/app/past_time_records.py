@@ -13,10 +13,10 @@ the read started, is found by the erasure fence, read after the content statemen
 failed read of the ledger fails the request. The head check then reads the current row
 of each record of the page: a record with no current row, or with one tombstoned where
 the history's newest row is not (an erasure stamped it in place), is dropped and counted
-nowhere. Under the Postgres authority so is a record whose head the request may not read
-(`pg_records.hidden_heads`): a head is judged by its writer's memory row, and a version
-published before that row took a removal lacks it. A redaction of a decision deletes its
-record and that record's history, so nothing of it is read and no other record stands in.
+nowhere. So is a record the request may not read by its writer's memory row
+(`record_query.hidden_records`): a version written before that row took a removal lacks
+it. A redaction of a decision deletes its record and that record's history, so nothing of
+it is read and no other record stands in.
 
 The read writes nothing.
 """
@@ -27,7 +27,7 @@ import json
 import time
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import label_scope
 from server.core.ch import caller_shaped, get_client, sequential_reads
 from server.core.ifc import copied_class
 from server.core.past_time import (
@@ -50,9 +50,9 @@ from server.memory.app import past_time
 from server.memory.app.past_time import Fence, HistoryStart
 from server.memory.domain.decision_people import served_record
 from server.memory.domain.provenance import fenced_class
-from server.memory.store import pg_records
 from server.memory.store.record_query import (
     _build_record_query_at,
+    hidden_records,
     record_field_states,
     record_heads,
     record_history_start,
@@ -69,14 +69,6 @@ def _withheld(row: dict[str, Any], fence: Fence, heads: dict[str, bool]) -> bool
     return retired is None or (retired and not bool(row["retired_now"]))
 
 
-async def _hidden_heads(org: str, namespace: str, pairs: list[tuple[str, str]]) -> set[str]:
-    """Under the Postgres authority, the records of `pairs` whose head the request may not
-    read; none under the ClickHouse authority, where a record's rows carry its label."""
-    if not pairs or not pg.enabled():
-        return set()
-    return await pg_records.hidden_heads(org, namespace, [rid for _, rid in pairs])
-
-
 def _item(row: dict[str, Any], states: dict[str, dict[str, str]], schema: str) -> MemoryRecordRow:
     """The version row as the read serves it, named by `schema`, the schema it was read by:
     a decision's maker as every decision read serves it (`served_record`), whatever the
@@ -86,14 +78,14 @@ def _item(row: dict[str, Any], states: dict[str, dict[str, str]], schema: str) -
     except json.JSONDecodeError:
         record = {}
     rid, later = str(row["rid"]), int(row["next_version"])
-    record, held = served_record(schema, record, states.get(rid, {}))
+    record, field_states = served_record(schema, record, states.get(rid, {}))
     return MemoryRecordRow(
         record_id=rid,
         schema_name=schema,
         memory_key=str(row.get("memory_key") or ""),
         memory_id=str(row.get("mid") or ""),
         record=record,
-        field_states=held,
+        field_states=field_states,
         status=row["status"],
         valid_at=row.get("valid_at"),
         valid_to=row.get("valid_to"),
@@ -174,7 +166,7 @@ async def query_at(input: MemoryRecordQueryInput, instants: Instants) -> MemoryR
     pairs = [(str(r["memory_key"]), str(r["rid"])) for r in page]
     with sequential_reads():
         heads = await record_heads(org, namespace, schema, pairs) if pairs else {}
-        hidden = await _hidden_heads(org, namespace, pairs)
+        hidden = await hidden_records(org, namespace, [rid for _, rid in pairs])
         served = [r for r in page if not _withheld(r, fence, heads) and str(r["rid"]) not in hidden]
         kept = [str(r["rid"]) for r in served]
         states = await record_field_states(org, namespace, schema, kept) if kept else {}

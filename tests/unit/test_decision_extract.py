@@ -436,9 +436,12 @@ class _World:
         return r
 
     def record(self, key: str, fields: dict[str, Any], **row: Any) -> None:
-        """A row and the key's active record, written by that row's identity."""
+        """A row and the key's active record, written by that row's identity and stored
+        with the row's class, `derived` for a row that names none: a decision write stores
+        the two alike."""
         r = self.add(key, **row)
-        writer = WriterRecord(r.agent, r.user_id, r.session_id, json.dumps(fields), None)  # type: ignore[arg-type]
+        stored = getattr(r, "source_class", "derived")
+        writer = WriterRecord(r.agent, r.user_id, r.session_id, json.dumps(fields), None, stored)  # type: ignore[arg-type]
         self.records[key] = (writer, fields)
 
     def _patch(self, mp: pytest.MonkeyPatch) -> None:
@@ -1759,6 +1762,25 @@ async def test_a_moved_section_or_a_dropped_constraint_revises_the_row(monkeypat
     world.record(_key(c), _same_fields(c), **row)
     report = await _run()
     assert report.records[0].action == "revised" and len(world.recorded) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_row_recorded_again_stores_the_class_of_its_document(monkeypatch) -> None:
+    """Fails when a run that records its own row again, here for a moved section, stores
+    the words its document still states with the class the row and its record held: they
+    are that document's words, and a first run over it would store them with its class."""
+    c = _candidate()
+    world = _World(monkeypatch, [c])
+    world.record(
+        _key(c),
+        _same_fields(c),
+        files=[HEADER],
+        source_resource_id="knowledge:ns/doc.md#Old heading",
+        source_class="external",
+    )
+    report = await _run()
+    (inp,) = world.recorded
+    assert (report.records[0].action, inp.source_class) == ("revised", "derived")
 
 
 @pytest.mark.asyncio
@@ -5612,7 +5634,8 @@ async def test_a_writer_record_whose_row_is_deleted_between_the_reads_is_a_race(
     world = _World(monkeypatch, [c])
     # The record's writer has no row (deleted between the reads); another identity's row
     # holds the key.
-    writer = WriterRecord(de.EXTRACTOR_AGENT, "-", "-", json.dumps(_same_fields(c)), None)  # type: ignore[arg-type]
+    fields = json.dumps(_same_fields(c))
+    writer = WriterRecord(de.EXTRACTOR_AGENT, "-", "-", fields, None, "derived")  # type: ignore[arg-type]
     world.records[_key(c)] = (writer, _same_fields(c))
     world.add(_key(c), agent="claude")
     report = await _run()

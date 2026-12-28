@@ -83,7 +83,8 @@ OUTCOME = {"changed", "created", "deleted", "removed", "revoked"}
 # The audited ops of the `org` and `person` groups whose row records no outcome: their
 # answer holds no field named in `OUTCOME`. An op leaves the list when its row records one.
 NO_OUTCOME = {
-    # A vocabulary op's row holds the term before and after the call, or an apply's counts.
+    # The three `org.*_ontology` rows say whether the call stored anything as `written`,
+    # beside the term before and after it or an apply's counts.
     "org.apply_ontology",
     "org.create",
     "org.delete",

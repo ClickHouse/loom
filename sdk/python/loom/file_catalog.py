@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any
 
 from loom.file_annotations import names_annotation
+from loom.file_conflicts import diagnostic_names
 from loom.file_endpoints import contextual_names
 from loom.file_headers import response_header
 from loom.file_intent import (
@@ -143,10 +144,10 @@ class FileCatalog:
         return source_paths(self._modules) if len(self._modules) <= _FILES else ()
 
     def source_paths_for(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
-        """Return the full source list only if a local-first lookup can use it.
+        """Return source paths for a possible local lookup or live preview check.
 
-        An empty tuple skips loading source for this question. Use the declaration
-        shortlist first and keep live search available for an unresolved question.
+        An empty tuple skips the local source lookup. A live preview can
+        supply more evidence and let a deferred reader check the source.
         """
         if type(query) is not str or expected_commit != self.commit:
             return ()
@@ -302,7 +303,7 @@ class FileCatalog:
         if self._unresolved_definitions(parts, anchors):
             return ()
         if anchors:
-            if contextual_names(query, anchors):
+            if contextual_names(query, anchors) or diagnostic_names(query):
                 return ()
             named = self._linked(anchors)
             choices = named or connected(query, anchors, self._owners, self._links)

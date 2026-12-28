@@ -70,7 +70,8 @@ async def handle_disclosure_by_id(
         # namespace either.
         request_work.drop_row_namespace()
         return MemoryUpdateByIdOutput(updated=False, dry_run=input.dry_run)
-    await gate_row(OP)
+    # The op's name is written out: tests/unit/test_ledger_row_handler_namespace.py reads it.
+    await gate_row("memory.update_by_id")
     entries = list(row.input_namespaces)
     target = disclosure.own_target(row.namespace, entries)
     if not target:

@@ -26,6 +26,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -70,6 +71,16 @@ def release_build(client: str) -> str:
     from server.core.client_build import PER_ITEM_RELEASE
 
     return f"{client}/{PER_ITEM_RELEASE[client]}"
+
+
+_PREVIOUS_RELEASE = Path(__file__).resolve().parents[2] / "fixtures" / "previous_release.json"
+
+
+def previous_build(client: str) -> str:
+    """The `X-Loom-SDK` value of `client`'s build in the release already out
+    (`tests/fixtures/previous_release.json`), for a case that sends its requests as that
+    release's client does."""
+    return f"{client}/{json.loads(_PREVIOUS_RELEASE.read_text())['clients'][client]}"
 
 
 def sso_user(email: str) -> str:

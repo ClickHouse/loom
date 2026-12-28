@@ -155,8 +155,9 @@ PLANNING_MS_ESTIMATE: Final = 15
 # not a setting: a measured figure, which no deployment tunes
 LOAD_SECONDS_ESTIMATE: Final = 10
 
-# A graph's place in the budget: (index table, org, namespace).
-GraphKey = tuple[str, str, str]
+# A graph's place in the budget: (index table, org, namespace, scope), the scope '' of
+# a namespace's build (`IndexState.scope`).
+GraphKey = tuple[str, str, str, str]
 
 
 def graph_model_bytes(part_rows: Iterable[int], dim: int) -> int:
@@ -229,7 +230,9 @@ def ready_graphs(spec: IndexSpec, states: Iterable[IndexState]) -> dict[GraphKey
     and beside the graph a build keeps serving that build's own graphs once the budget
     admitted them, since both are loaded until the swap."""
     return {
-        (spec.index_table, s.org, s.namespace): s.room_bytes() for s in states if loads_graph(s)
+        (spec.index_table, s.org, s.namespace, s.scope): s.room_bytes()
+        for s in states
+        if loads_graph(s)
     }
 
 
@@ -318,8 +321,8 @@ def flights(states: Iterable[IndexState]) -> Flights:
 
 @dataclass(frozen=True)
 class BuildRequest:
-    """A graph build of `rows` vectors of `dim` dimensions, for a namespace's index of
-    class `cls`."""
+    """A graph build of `rows` vectors of `dim` dimensions, for the index of class `cls`
+    of a namespace."""
 
     org: str
     namespace: str
@@ -329,15 +332,16 @@ class BuildRequest:
 
     @property
     def graph(self) -> GraphKey:
-        """The graph's place in the budget: the class's graph table."""
-        return (CLASS_TABLES[self.cls][0].graph[0], self.org, self.namespace)
+        """The graph's place in the budget: the class's graph table, of the namespace's
+        build (scope '')."""
+        return (CLASS_TABLES[self.cls][0].graph[0], self.org, self.namespace, "")
 
 
 @dataclass(frozen=True)
 class Weight:
     """What a change of one namespace's graph is weighed against: the budget in bytes,
     and the loaded bytes of the graphs a search may load, of the deployment, of the
-    namespace's org and of the namespace's own graph, which the change replaces."""
+    namespace's org and of the namespace's own graphs, which the change replaces."""
 
     limit: int
     deployment: int
@@ -360,25 +364,30 @@ async def weigh(
     own_table: str,
     *,
     specs: Sequence[IndexSpec],
+    scope: str = "",
+    rebuilt: Collection[str] = (),
     ch: _CHClient | None = None,
 ) -> Weight:
     """The budget and the graphs of every index of the deployment (`specs`, as the
-    planes hand them: core imports no plane) a change of `namespace`'s graph in
-    `own_table` is weighed against. Each spec's statement (`state.graph_bytes_held`)
-    answers a fixed-size result, three sums of the graphs a search may load, of the
-    deployment, the org and the namespace, and no namespace's row. Raises when the
-    budget cannot be read."""
+    planes hand them: core imports no plane) a change of the graph in `own_table` of
+    `namespace`, or of its `scope` where that index builds its scopes apart, is weighed
+    against. The namespace's graphs in the `rebuilt` index tables, which the change
+    builds again too, count as its own beside the scope's: the change replaces them.
+    Each spec's statement (`state.graph_bytes_held`) answers a fixed-size result, three
+    sums of the graphs a search may load, of the deployment, the org and the build unit,
+    and no namespace's row. Raises when the budget cannot be read."""
     from server.core.vectors.index import state as index_state  # it imports this module
 
     limit = await limit_bytes(ch=ch)
     deployment = mine = own = 0
     with own_write_reads():
         for spec in specs:
-            held = await index_state.graph_bytes_held(spec, org, namespace, ch=ch)
+            unit = scope if spec.index_table == own_table else ""
+            held = await index_state.graph_bytes_held(spec, org, namespace, scope=unit, ch=ch)
             deployment += held.deployment
             mine += held.org
-            if spec.index_table == own_table:
-                own = held.namespace
+            if spec.index_table == own_table or spec.index_table in rebuilt:
+                own += held.namespace
     return Weight(limit, deployment, mine, own)
 
 
@@ -393,7 +402,7 @@ async def refusal(
     need = graph_model_bytes([build.rows], build.dim)
     if not need:
         return _passed(await limit_bytes(ch=ch), 0, 0) or ""
-    own_table, org, namespace = build.graph
+    own_table, org, namespace, _ = build.graph
     weight = await weigh(org, namespace, own_table, specs=specs, ch=ch)
     return weight.passed(need) or ""
 
@@ -430,7 +439,7 @@ async def admit(
     states: list[IndexState] = []
     with own_write_reads():
         for spec in specs:
-            states += await index_state.build_states(spec, ch=ch)
+            states += await index_state.budget_states(spec, ch=ch)
     wait = flights(s for s in states if org_registry.takes_work(s.org, working)).wait(build.org)
     return Admission(wait is None, wait is not None, wait)
 

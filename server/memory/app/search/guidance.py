@@ -265,11 +265,7 @@ def _shared_evidence(
                 "label_set_id": 0,
                 "reach_removed": (),
             }
-            if (
-                (parked or hits[i]._row_chunk is None)
-                and is_content_hash(digest)
-                and digest == _served_digest(hits[i], parked)
-            ):
+            if is_content_hash(digest) and digest == _served_digest(hits[i], parked):
                 # Recorded here so a parked page can tell a replaced body from the one served.
                 hits[i]._guidance_content_sha256 = digest
                 hits[i]._guidance_head_version = int(row.get("version") or 0)

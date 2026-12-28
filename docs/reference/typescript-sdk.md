@@ -211,22 +211,25 @@ ones past it. Any other value throws a `LoomError` of category `input` when the 
 built. A knowledge reader whose answer left out per-item documents the caller may read
 emits one process warning of type `LoomPerItemWarning` (`PER_ITEM_WARNING`) per reader
 class, or logs a warning where there is no `process`. The LangGraph store and the OpenAI
-Agents session read back at `true` a row kept for the token's person under any user. A
-store or session emits a process warning of type `LoomKeptWriteWarning`
+Agents session read back at `"own"` and `true` a row kept for the token's person under any
+user. A store or session emits a process warning of type `LoomKeptWriteWarning`
 (`KEPT_WRITE_WARNING`) at each save the answer kept where it does not read it back, or
-logs one: in another namespace, or under another user than it reads under, below `true`
-for the LangGraph store and the OpenAI Agents session, and at every setting for the
-Strands store and `Session`'s `resume()`, which recall under a named user, and for
-Mastra, which reads only its resource's user
+logs one. A kept row carries the items it was drawn from, so at `false`, where no read
+serves one, that is every kept save. At `"own"` and `true` it is a save kept in another
+namespace, or under another user than it reads under: the Strands store and `Session`'s
+`resume()` recall under a named user, Mastra reads only its resource's user, and the
+LangGraph store and the OpenAI Agents session compare the namespace alone
 ([stores, sessions and chat memories](../features/integrations/frameworks.md#stores-sessions-and-chat-memories)).
-A store of your own makes the same check with `keptElsewhere(answer, namespace, userId?)`,
-the `withheld` of each row the answer kept outside that scope (typed `Kept`), and words
-it with `keptMessage(writer, kept)`. Pass `userId` for a store whose reads are scoped to
-that user, and for one that reads back through `memory.get`, `memory.list` or
-`memory.bulk_get` under that user below `true`. At `true` an automatic read of those ops
-reads the token's own kept rows whatever user it names, on a server of the SDK's release
-or later. An older server reads them only under the person's user, and against it such a
-store at `true` neither reads such a save back under another user nor warns of it.
+A store of your own makes the same check with
+`keptElsewhere(answer, namespace, setting, userId?)`, the `withheld` of each row the
+answer kept where it does not read it back (typed `Kept`), and words it with
+`keptMessage(writer, kept)`. Pass the `automaticPerItem` its reads send as `setting`,
+and `userId` for a store whose reads are scoped to that user. One that reads back through
+`memory.get`, `memory.list` or `memory.bulk_get` passes no user: at `"own"` and `true` an
+automatic read of those ops reads the token's own kept rows whatever user it names, on a
+server of the SDK's release or later. An older server reads them only under the person's
+user, and against it such a store at `"own"` or `true` neither reads such a save back
+under another user nor warns of it.
 
 `sessionProtection` binds an application-owned handle that observes every answer and
 stops automatic capture once an answer is marked

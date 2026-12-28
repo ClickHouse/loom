@@ -52,7 +52,7 @@ from server.memory.api.models_decision import DecisionRow
 from server.memory.api.models_kinds import KindAssessment, kind_state
 from server.memory.api.models_suggestions import Suggestion
 from server.memory.app import decision_history, link_suggestions
-from server.memory.app.decision import seed_decision
+from server.memory.app.decision import read_class, seed_decision
 from server.memory.app.decision_history import ChainEnd, ChainLink, NodeId, StartSide
 from server.memory.app.kind_records import no_live_row
 from server.memory.app.kind_status import assessing_experiments, edge_assessment
@@ -214,7 +214,7 @@ async def handle_memory_chain(input: MemoryChainInput) -> MemoryChainOutput:
             if h.key not in placed or h.hop < placed[h.key].hop:
                 placed[h.key] = h
     keys = [seed, *sorted(placed, key=lambda k: (placed[k].hop, k))]
-    rows = {k: _newest(heads[k].values()) for k in keys}
+    rows = {k: _shown_rows(heads[k].values()) for k in keys}
 
     async def decision() -> DecisionRow | None:
         if any(h.memory_type == "decision" for h in rows[seed]):
@@ -364,7 +364,7 @@ async def _decision_leg(
     for ns, of_ns in zip(wanted, read, strict=True):
         for h in of_ns:
             at.setdefault((ns, h.memory_key), []).append(h)
-    decided = {e.node: _newest(at.get((e.namespace, e.memory_key), ())) for e in ends}
+    decided = {e.node: _shown_rows(at.get((e.namespace, e.memory_key), ())) for e in ends}
     by_ns: dict[str, dict[str, list[KindHead]]] = defaultdict(dict)
     for e in ends:
         if not e.version_id and decided[e.node]:
@@ -416,15 +416,15 @@ def _linked(name: str, rows: Collection[KindHead]) -> chain_text.NodeFacts:
     """`_named` of a decision a lineage link joins: its mined row, which holds the link,
     else its newest row."""
     mined = next((h for h in rows if _mined(h)), None)
-    return _named(name, mined or _newest(rows)[0])
+    return _named(name, mined or _shown_rows(rows)[0])
 
 
 def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
     """A version of a decision as a row: the decision's mined row, with that version's
     outcome as its text ('' when the row reads high, when the key is `high` in any version
     (`KeyLife.high`), or when `memory.history` serves no statement of the version), the
-    version's class, and its said time (its ingest time when it states none) as when its
-    claim was written."""
+    copied class the version is read by, its record's and that row's (`read_class`), and
+    its said time (its ingest time when it states none) as when its claim was written."""
     said = (end.said.said_at or end.said.ingested_at) if end.said else None
     return ChainRow(
         memory_id=head.memory_id,
@@ -433,7 +433,10 @@ def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
         session_id=head.session_id,
         memory_type=head.memory_type,
         excerpt="" if head.sensitivity == "high" else _one_line(end.title),
-        source_class=copied_of(end.source_class),
+        # The end's class is never '': the links read names `imported` for a record that
+        # stores none (`decision_ends`), so here such a version is not read by its row
+        # alone, and neither is it in `_version_name`.
+        source_class=read_class(end.source_class, head),
         written_at=said,
     )
 
@@ -441,15 +444,15 @@ def _version_row(head: KindHead, end: ChainEnd) -> ChainRow:
 def _version_name(head: KindHead, end: ChainEnd, namespace: str) -> chain_text.NodeFacts:
     """What a sentence names of a version: `<key> as said <day>` by its kind alone, with
     its outcome unless the row reads high, the key is `high` in any version
-    (`KeyLife.high`), `memory.history` serves no statement of it or it was copied from
-    outside Loom."""
+    (`KeyLife.high`), `memory.history` serves no statement of it or it is read as copied
+    from outside Loom (`read_class`)."""
     name = chain_text.node_name(
         end.memory_key,
         namespace=namespace,
         version=end.version_id,
         said=end.said.said_at if end.said else None,
     )
-    if copied_of(end.source_class):
+    if read_class(end.source_class, head):
         return chain_text.NodeFacts(name, chain_text.COPIED_TYPE, None, "")
     excerpt = "" if head.sensitivity == "high" else _one_line(end.title)
     return chain_text.NodeFacts(name, head.memory_type, None, excerpt)
@@ -497,9 +500,13 @@ def _leg_edges(
     return out
 
 
-def _newest(heads: Iterable[KindHead]) -> list[KindHead]:
-    """A node's rows as an answer shows them: newest first, at most ROWS_SHOWN."""
-    return sorted(heads, key=lambda h: (h.created_at, h.memory_id), reverse=True)[:ROWS_SHOWN]
+def _shown_rows(heads: Iterable[KindHead]) -> list[KindHead]:
+    """A node's rows as an answer shows them: newest first, at most ROWS_SHOWN. A mined
+    row older than those takes the last place, since a decision link's sentence names its
+    end by that row (`_linked`) and must name a row its node shows."""
+    ordered = sorted(heads, key=lambda h: (h.created_at, h.memory_id), reverse=True)
+    mined = next((h for h in ordered[ROWS_SHOWN:] if _mined(h)), None)
+    return ordered[:ROWS_SHOWN] if mined is None else [*ordered[: ROWS_SHOWN - 1], mined]
 
 
 class _Facts(NamedTuple):

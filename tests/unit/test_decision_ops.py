@@ -124,6 +124,8 @@ class _CH:
         self.retired: set[str] = set()
         # when each key's decision took effect, as its record's valid_at; absent = unset
         self.valid_at: dict[str, datetime] = {}
+        # the class each key's record stores; absent = none
+        self.classes: dict[str, str] = {}
         # what resting_documents answers for any keys
         from server.knowledge.app.resting_documents import NONE_RESTING
 
@@ -176,6 +178,7 @@ class _CH:
                 "session_id": session_id,
                 "record_json": json.dumps(rec),
                 "created_at": datetime(2026, 1, 1),
+                "source_class": self.classes.get(key, ""),
             }
         return None
 
@@ -210,6 +213,8 @@ def env(monkeypatch):
         calls.setdefault("flags", []).append((retire_unless_live, raise_pending))
         calls.setdefault("removals", []).append(list(removals))
         ch.identities[inp.memory_key] = (inp.agent, inp.user_id, inp.session_id)
+        # As the record write stores it: the declared downgrade, else `asserted`.
+        ch.classes[inp.memory_key] = inp.source_class or "asserted"
         if inp.valid_at is None:
             ch.valid_at.pop(inp.memory_key, None)
         else:
@@ -1326,7 +1331,14 @@ def test_a_rewrite_stores_the_class_its_row_is_read_by(
 ) -> None:
     """Fails when a rewrite over a row that stores no class, or one Loom does not know,
     declares none: the version keeps the row's text, which is read as copied, and would be
-    stored as its writer's own statement. A row written in Loom declares none."""
+    stored as its writer's own statement. A row written in Loom declares none. The record
+    stores no class here, so the decision is read by its row alone."""
+    assert _rewritten_class(monkeypatch, row=stored, record="") == written
+
+
+def _rewritten_class(monkeypatch: pytest.MonkeyPatch, *, row: str, record: str) -> str | None:
+    """The class `rewrite_decision` declares for the next version of a decision whose row
+    stores the class `row` and whose live record stores the class `record`."""
     from server.memory.app import decision
 
     sent: dict[str, Any] = {}
@@ -1336,21 +1348,105 @@ def test_a_rewrite_stores_the_class_its_row_is_read_by(
         return "written"
 
     monkeypatch.setattr(decision, "_write_decision", write)
-    row = SimpleNamespace(
+    held = SimpleNamespace(
         org="o",
         namespace="n",
         memory_key="decision:deploy:x",
         valid_at=None,
         files=[],
-        source_class=stored,
+        source_class=row,
         source_resource_id="",
         pinned=False,
         entities=[],
     )
-    writer = SimpleNamespace(agent="a", user_id="-", session_id="-", record_json="{}")
+    writer = SimpleNamespace(
+        agent="a", user_id="-", session_id="-", record_json="{}", source_class=record
+    )
     payload = {"scenario": "Roll back or hotfix?", "outcome": "rollback"}
-    asyncio.run(decision.rewrite_decision(row, writer, payload, tags=[], if_match_sha256="h"))
-    assert sent["source_class"] == written
+    asyncio.run(decision.rewrite_decision(held, writer, payload, tags=[], if_match_sha256="h"))
+    declared: str | None = sent["source_class"]
+    return declared
+
+
+@pytest.mark.parametrize(
+    ("row", "record", "written"),
+    [
+        ("asserted", "imported", "imported"),
+        ("asserted", "external", "external"),
+        ("extracted", "mirrored", "imported"),
+        ("derived", "external", "external"),
+        ("external", "imported", "imported"),
+    ],
+    ids=[
+        "imported record",
+        "external record",
+        "unknown record",
+        "external record under an inference",
+        "imported record under an external row",
+    ],
+)
+def test_a_rewrite_stores_the_copied_class_its_record_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, row: str, record: str, written: str
+) -> None:
+    """Fails when a rewrite over a record that stores a copied class, or one Loom does not
+    know, takes the class of its writer's row alone: after a write in Loom replaced that
+    row, the next version would keep the copied record's text as its writer's own
+    statement, and no read would name it copied again."""
+    assert _rewritten_class(monkeypatch, row=row, record=record) == written
+
+
+@pytest.mark.parametrize(
+    ("row", "record", "written"),
+    [
+        ("asserted", "asserted", None),
+        ("observed", "asserted", None),
+        ("derived", "asserted", "derived"),
+        ("asserted", "derived", "derived"),
+        ("imported", "asserted", "imported"),
+        ("external", "derived", "external"),
+    ],
+    ids=["asserted", "observed", "derived", "derived record", "imported row", "external row"],
+)
+def test_a_rewrite_of_a_record_written_in_loom_stores_the_stricter_of_its_two_classes(
+    monkeypatch: pytest.MonkeyPatch, row: str, record: str, written: str | None
+) -> None:
+    """Fails when a rewrite over a record written in Loom declares another class than the
+    stricter of its row's and its record's: a copied row's, else `derived` when either is
+    a model's inference, and a row and a record that are both statements declare none."""
+    assert _rewritten_class(monkeypatch, row=row, record=record) == written
+
+
+@pytest.mark.parametrize(
+    ("stored", "declared"),
+    [("imported", "imported"), ("external", "external"), ("asserted", None), ("", None)],
+    ids=["imported", "external", "asserted", "unclassed"],
+)
+def test_an_outcome_keeps_the_class_its_record_is_read_by(
+    env, stored: str, declared: str | None
+) -> None:
+    """Fails when `decision.outcome` over a record that stores a copied class, under a
+    row a write in Loom replaced, declares none for the next version, or declares one for
+    the row and another for its record; a record written in Loom, and one that stores no
+    class, under a row written in Loom declare none."""
+    from server.memory.api.models_decision import DecisionOutcomeInput
+
+    ch, calls, h = env
+    d = asyncio.run(h.handle_decision_record(record_input()))
+    assert (calls["set"][-1].source_class, calls["record"][-1].source_class) == (None, None)
+    if stored:
+        ch.classes[d.memory_key] = stored
+    else:
+        del ch.classes[d.memory_key]
+    asyncio.run(
+        h.handle_decision_outcome(
+            DecisionOutcomeInput(
+                org="o", namespace="n", memory_key=d.memory_key, realized_outcome="done"
+            )
+        )
+    )
+    assert calls["set"][-1].source_class == declared
+    assert calls["record"][-1].source_class == declared
+    assert calls["record"][-1].fields["realized_outcome"].value == "done"
 
 
 def test_record_input_refuses_a_class_the_body_may_not_declare() -> None:

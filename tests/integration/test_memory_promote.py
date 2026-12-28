@@ -85,6 +85,7 @@ async def test_promote_writes_shared_row(detector, ch_client) -> None:
         "lesson_x",
         {"pattern": "always guard nullable Maybe<T> with explicit check"},
         memory_type="semantic",
+        labels=[],
     )
     result = await detector.memory.promote(
         "lesson_x",
@@ -116,6 +117,7 @@ async def test_promote_then_cross_agent_search_finds_it(detector, validator) -> 
         "shared_finding",
         {"text": "race condition in concurrent MergeTree part removal"},
         memory_type="semantic",
+        labels=[],
     )
     await detector.memory.promote("shared_finding", rationale="cross-agent learning")
 
@@ -132,7 +134,7 @@ async def test_promote_then_cross_agent_search_finds_it(detector, validator) -> 
 @pytest.mark.asyncio
 async def test_promote_does_not_affect_private(detector) -> None:
     """The original private memory still exists after promotion."""
-    await detector.memory.set("k1", {"v": 1}, memory_type="semantic")
+    await detector.memory.set("k1", {"v": 1}, memory_type="semantic", labels=[])
     await detector.memory.promote("k1", rationale="x")
 
     private = await detector.memory.get("k1")
@@ -148,7 +150,7 @@ async def test_promote_copies_an_object_whose_rendering_is_not_its_text(
     read serves: a whole float, a null member and an empty object member differ between
     the two, and the promotion answers 503 `ADMISSION_CONTENDED` on every call."""
     value = {"whole": 1.0, "none": None, "empty": {}, "kept": "x"}
-    await detector.memory.set("odd_object", value, memory_type="semantic")
+    await detector.memory.set("odd_object", value, memory_type="semantic", labels=[])
     result = await detector.memory.promote("odd_object", rationale="x")
     assert result["shared_memory_key"] == "odd_object"
     rows = ch_client.query(
@@ -172,7 +174,7 @@ async def test_promote_nonexistent_source_returns_404(detector) -> None:
 @pytest.mark.asyncio
 async def test_promote_with_target_key_rename(detector, ch_client) -> None:
     """target_key overrides the shared memory_key."""
-    await detector.memory.set("private_k", "v1", memory_type="semantic")
+    await detector.memory.set("private_k", "v1", memory_type="semantic", labels=[])
     await detector.memory.promote("private_k", target_key="public_k")
 
     rows = ch_client.query(
@@ -199,6 +201,7 @@ async def test_demote_within_window_tombstones(detector, validator, ch_client) -
         "tmp_lesson",
         {"text": "memory leak in materialized view background merge"},
         memory_type="semantic",
+        labels=[],
     )
     await detector.memory.promote("tmp_lesson", reversible_for_days=7)
 
@@ -240,11 +243,11 @@ async def test_demote_nonexistent_is_noop(detector) -> None:
 @pytest.mark.asyncio
 async def test_demote_then_re_promote_works(detector) -> None:
     """A demoted key can be re-promoted (new version supersedes the tombstone)."""
-    await detector.memory.set("renewable", {"v": 1}, memory_type="semantic")
+    await detector.memory.set("renewable", {"v": 1}, memory_type="semantic", labels=[])
     await detector.memory.promote("renewable")
     await detector.memory.demote("renewable")
     # Re-promote with new content
-    await detector.memory.set("renewable", {"v": 2}, memory_type="semantic")
+    await detector.memory.set("renewable", {"v": 2}, memory_type="semantic", labels=[])
     result = await detector.memory.promote("renewable")
     assert result["shared_memory_key"] == "renewable"
 
@@ -259,7 +262,7 @@ async def test_promote_and_demote_emit_audit_rows(detector, ch_client) -> None:
     """Both memory.promote and memory.demote are flagged audit=True."""
     from tests.integration._eventually import eventually
 
-    await detector.memory.set("audited", {"v": 1}, memory_type="semantic")
+    await detector.memory.set("audited", {"v": 1}, memory_type="semantic", labels=[])
     await detector.memory.promote("audited", rationale="for the audit trail")
     await detector.memory.demote("audited", rationale="rolled back")
 
@@ -294,7 +297,7 @@ async def test_a_definition_is_promoted_with_the_hash_get_serves(
     async with Agent(
         org=org, namespace=ns, agent="detector", base_url=control_plane_url, api_key=tok
     ) as a:
-        await a.memory.set("definition/arr", value, "definition", agent_id="-")
+        await a.memory.set("definition/arr", value, "definition", agent_id="-", labels=[])
         got = await a.memory.get("definition/arr", agent_id="-")
         with pytest.raises(ValidationError) as e:  # no approved hash
             await a.memory.promote("definition/arr", agent_id="-")
@@ -346,7 +349,7 @@ async def test_a_name_is_held_until_its_definition_is_demoted(
     ) as a:
 
         async def promote(key: str, value: dict) -> dict:
-            await a.memory.set(key, value, "definition", agent_id="-")
+            await a.memory.set(key, value, "definition", agent_id="-", labels=[])
             got = await a.memory.get(key, agent_id="-")
             return await a.memory.promote(key, agent_id="-", approved_sha256=got["content_sha256"])
 
@@ -383,7 +386,9 @@ async def test_promotions_racing_for_one_name_leave_one_holder(
     ) as a:
         hashes = {}
         for key in keys:
-            await a.memory.set(key, {"term": "ARR", "body": key}, "definition", agent_id="-")
+            await a.memory.set(
+                key, {"term": "ARR", "body": key}, "definition", agent_id="-", labels=[]
+            )
             hashes[key] = (await a.memory.get(key, agent_id="-"))["content_sha256"]
         results = await asyncio.gather(
             *(a.memory.promote(k, agent_id="-", approved_sha256=hashes[k]) for k in keys),
@@ -416,7 +421,7 @@ async def test_an_mcp_agent_promotes_a_definition_as_its_description_says(
         org=org, namespace=ns, agent="detector", base_url=control_plane_url, api_key=tok
     ) as a:
         await a.memory.set(
-            "definition/arr", {"term": "ARR", "body": "x"}, "definition", agent_id="-"
+            "definition/arr", {"term": "ARR", "body": "x"}, "definition", agent_id="-", labels=[]
         )
 
     async def call(tool: str, arguments: dict) -> dict:
@@ -454,7 +459,9 @@ async def test_a_promotion_racing_a_demote_leaves_the_row_and_its_vector_agreein
     ) as a:
 
         async def approved(body: str) -> str:
-            await a.memory.set(key, {"term": "ARR", "body": body}, "definition", agent_id="-")
+            await a.memory.set(
+                key, {"term": "ARR", "body": body}, "definition", agent_id="-", labels=[]
+            )
             return (await a.memory.get(key, agent_id="-"))["content_sha256"]
 
         first = await approved("Annual recurring revenue.")
@@ -508,13 +515,13 @@ async def test_the_definitions_list_says_which_are_governed(
             (entry,) = (await a.client.memory.definitions_list())["definitions"]
             return entry["verdict"], entry["lapse_reason"]
 
-        await a.memory.set(key, value, "definition", agent_id="-")
+        await a.memory.set(key, value, "definition", agent_id="-", labels=[])
         got = await a.memory.get(key, agent_id="-")
         await a.memory.promote(key, agent_id="-", approved_sha256=got["content_sha256"])
         assert await verdict() == ("governed", None)
-        await a.memory.set(key, {**value, "body": "Edited."}, "definition", agent_id="-")
+        await a.memory.set(key, {**value, "body": "Edited."}, "definition", agent_id="-", labels=[])
         assert await verdict() == ("lapsed", "changed")
-        await a.memory.set(key, value, "definition", agent_id="-")
+        await a.memory.set(key, value, "definition", agent_id="-", labels=[])
         assert await verdict() == ("governed", None)
     async with Agent(
         org=org, namespace=ns, agent="detector", base_url=control_plane_url, api_key=writer
@@ -558,7 +565,7 @@ async def test_the_definitions_list_changes_no_row(
     async with Agent(
         org=org, namespace=ns, agent="detector", base_url=control_plane_url, api_key=tok
     ) as a:
-        await a.memory.set(key, value, "definition", agent_id="-")
+        await a.memory.set(key, value, "definition", agent_id="-", labels=[])
         got = await a.memory.get(key, agent_id="-")
         await a.memory.promote(key, agent_id="-", approved_sha256=got["content_sha256"])
         before = await eventually(one_of_each, description="the definition's rows in ClickHouse")
@@ -614,7 +621,7 @@ async def test_a_promotion_and_a_demotion_move_the_memory_write_mark(
     async with Agent(
         org=org, namespace=ns, agent="bot", base_url=control_plane_url, api_key=tok
     ) as a:
-        await a.memory.set("note", "the build runs on Tuesdays", "semantic")
+        await a.memory.set("note", "the build runs on Tuesdays", "semantic", labels=[])
         # Past the mark's second, so only the shared write can move it to the row's time.
         await asyncio.sleep(1.5)
         await a.memory.promote("note")
@@ -657,14 +664,14 @@ async def test_a_definition_is_searched_only_while_its_source_exists_and_is_not_
             )
 
         async def relabel(level: str) -> None:
-            entry = {"memory_key": key, "value": value, "memory_type": "definition"}
+            entry = {"memory_key": key, "value": value, "memory_type": "definition", "labels": []}
             if op == "memory.set":
                 body = {"namespace": ns, "agent": "-", "sensitivity": level, **entry}
             else:
                 body = {"namespace": ns, "agent": "-", "entries": [{**entry, "sensitivity": level}]}
             await a.call(op, body)
 
-        await a.memory.set(key, value, "definition", agent_id="-")
+        await a.memory.set(key, value, "definition", agent_id="-", labels=[])
         got = await a.memory.get(key, agent_id="-")
         await a.memory.promote(key, agent_id="-", approved_sha256=got["content_sha256"])
         assert await found() == (True, True)
@@ -686,7 +693,9 @@ async def test_under_postgres_a_promotion_commits_a_head_its_projection_follows(
     version, a second promotion keeps the head's memory id, and a demote leaves a tombstone
     head that loom.shared follows."""
     ns = detector.namespace
-    await detector.memory.set("pg_lesson", {"text": "head first"}, memory_type="semantic")
+    await detector.memory.set(
+        "pg_lesson", {"text": "head first"}, memory_type="semantic", labels=[]
+    )
     source = await detector.memory.get("pg_lesson")
     await detector.memory.promote("pg_lesson")
 
