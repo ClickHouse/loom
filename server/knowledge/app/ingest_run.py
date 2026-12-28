@@ -61,6 +61,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import functools
 import json
 import logging
 import time
@@ -74,13 +75,7 @@ from server.clients._vendor import CredentialRefused, TooLarge, VendorError
 from server.core import governance_journal, ifc, leases, org_quota, pg
 from server.core.ch import sequential_reads
 from server.core.datetimes import to_naive_utc
-from server.core.document_formats import (
-    MAIL_FORMAT,
-    MEDIA_FORMATS,
-    TRANSCRIPT_FORMAT,
-    job_declared_format,
-    read_format,
-)
+from server.core.document_formats import MAIL_FORMAT, MEDIA_FORMATS, TRANSCRIPT_FORMAT, read_format
 from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
@@ -150,6 +145,7 @@ from server.knowledge.domain import (
     transcript_upload,
     unfurl,
 )
+from server.knowledge.domain import mail_ingest as mail_rules
 from server.knowledge.domain.attribution_optout import OptOut, relabel
 from server.knowledge.domain.chunking import (
     Chunk,
@@ -861,9 +857,10 @@ async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
 
 def _declared(job: dict[str, Any]) -> str:
     """The format the job's options declare, as the build that queued it read its file
-    (`job_declared_format`): a mail file an older build queued with none reads as text."""
+    (`job_routes.job_declared_format`): a mail file an older build queued with none reads
+    as text."""
     declared = str(json.loads(job["options"] or "{}").get("format") or "")
-    return job_declared_format(job["filename"], job["content_type"], declared)
+    return job_routes.job_declared_format(job["filename"], job["content_type"], declared)
 
 
 def _job_format(job: dict[str, Any]) -> str:
@@ -889,8 +886,9 @@ async def _run_mail(job: dict[str, Any]) -> str:
     bound, its coverage counting threads. A mail source that cannot take the threads now
     leaves the job waiting (`_busy_for`), the attempt refunded, and its next run writes
     again only what changed; a store that asks it to slow down waits as long as asked; a
-    cancel ends it `cancelled` before its next thread, and any other failure ends as a
-    job's does (`_after_failure`)."""
+    cancel (`_cancelled`, read before each thread) ends it `cancelled` with the threads
+    written before it counted, and any other failure ends as a job's does
+    (`_after_failure`)."""
     from server.knowledge.app import mail_ingest  # it builds on the source worker turns
 
     busy_for = _busy_for(job)  # from the wait the job was taken after
@@ -902,7 +900,10 @@ async def _run_mail(job: dict[str, Any]) -> str:
         attempts=int(job["attempts"]) + 1,
     )
     try:
-        counts = await mail_ingest.run_mail_job(job, await _original(job))
+        data = await _original(job)
+        counts = await mail_ingest.run_mail_job(job, data, functools.partial(_cancelled, job))
+    except mail_rules.Cancelled as e:  # the threads written before it stay
+        return await _end(job, "cancelled", e.code, str(e), **_mail_counts(e.counts))
     except media_sources.SourceBusy:
         return await _wait(job, app_media.Wait(media.Waits.SOURCE_BUSY, _now() + busy_for))
     except media_sources.Deferred as e:
@@ -915,14 +916,22 @@ async def _run_mail(job: dict[str, Any]) -> str:
         job,
         state=state,
         stage="",
-        coverage=json.dumps(counts.coverage(), sort_keys=True),
-        warnings=counts.warnings(),
+        **_mail_counts(counts),
         error_code="",
         error_message="",
         failure_class="",
     )
     log.info("knowledge_ingest: mail job %s wrote %d threads", job["ingestion_id"], counts.kept)
     return state
+
+
+def _mail_counts(counts: mail_rules.Counts) -> dict[str, Any]:
+    """The columns that record what a mail job made of its threads, which its status
+    reads: its coverage, in threads, and its warnings."""
+    return {
+        "coverage": json.dumps(counts.coverage(), sort_keys=True),
+        "warnings": counts.warnings(),
+    }
 
 
 def _converted(job: dict[str, Any], data: bytes) -> tuple[transcript_upload.Converted, str]:

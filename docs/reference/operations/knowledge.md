@@ -913,7 +913,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 
 ## `knowledge.ingest_cancel`
 
-A pending job is cancelled at once; a running one stops before it publishes; a finished one, or one that published and waits only to write its turn map, stays as it is.
+A pending job is cancelled at once; a running one stops before it publishes, a mail upload before its next thread, keeping the threads it wrote; a finished or published one stays as it is.
 
 `POST /v1/knowledge.ingest_cancel` · MCP `loom_knowledge_ingest_cancel` · role `writer` · idempotent · not listed under the MCP `all` toolset · experimental
 

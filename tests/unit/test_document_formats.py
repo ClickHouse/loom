@@ -40,16 +40,6 @@ def test_a_mail_file_is_named_by_its_name_or_media_type(name: str, media_type: s
     assert df.names_of(df.MAIL_FORMAT) == (["eml", "mbox"], ["application/mbox", "message/rfc822"])
 
 
-def test_a_mail_files_job_declaring_no_format_reads_it_as_text() -> None:
-    """A build that threads mail declares `mail` on its job, so a mail file's job that
-    declares none is an older build's, which read the file as text."""
-    assert df.job_declared_format("box.mbox", "application/mbox", "") == df.DEFAULT_FORMAT
-    assert df.job_declared_format("thread", "message/rfc822", "") == df.DEFAULT_FORMAT
-    assert df.job_declared_format("box.mbox", "", df.MAIL_FORMAT) == df.MAIL_FORMAT
-    assert df.job_declared_format("box.mbox", "", "markdown") == "markdown"
-    assert df.job_declared_format("notes.md", "", "") == ""
-
-
 def test_other_names_keep_their_formats() -> None:
     assert df.format_of("call.json") == df.DEFAULT_FORMAT
     assert df.format_of("notes.md", "text/vtt") == "markdown"

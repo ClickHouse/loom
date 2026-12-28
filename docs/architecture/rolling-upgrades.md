@@ -27281,7 +27281,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       already queued; an upload of the caller's own threads sends neither, so nothing tells
       its caller, as nothing told one before the gate. Such a job declares no format and
       holds no mail options, and N's worker reads it as N-1 queued it, as text
-      (`document_formats.job_declared_format`), so it ends as one text document whichever
+      (`job_routes.job_declared_format`), so it ends as one text document whichever
       build's worker takes it. N-1 fails a job whose options declare `mail`, a format it
       does not know, `unsupported_format`, so no N-1 worker runs N's job as anything else;
       N fails one declared `mail` with no mail options, which only N-1 queues, the same

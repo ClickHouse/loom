@@ -32,10 +32,11 @@ Either way a thread's address is built from the upload's `source_uri` and its th
 so the same file uploaded again under it rewrites the same documents (`unchanged` when
 equal), and at most `MAX_MBOX_THREADS` threads are written: past it the job ends `partial`.
 A thread a write refuses is named by its refusal (`_refused_as`), and the job writes the
-others. A cancel stops the job before its next thread (`_unless_cancelled`), the threads
-written before it kept. Each thread takes its subject as its title. A message sent only as
-HTML is read as text through the document extractor first, its hidden passages left out,
-and only when its thread's composition reads it (`mail_ingest.html_to_read`).
+others. A cancel, read before each thread, stops the job (`rules.Cancelled`), the threads
+written before it kept and counted. Each thread takes its subject as its title. A message
+sent only as HTML is read as text through the document extractor first, its hidden
+passages left out, and only when its thread's composition reads it
+(`mail_ingest.html_to_read`).
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ import dataclasses
 import functools
 import logging
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Final
 
 from server.auth import aliases
@@ -66,7 +67,6 @@ from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerDocum
 from server.knowledge.app import (
     catalog_tags,
     extractors,
-    ingest_jobs,
     mail_access,
     mail_guard,
     media_sources,
@@ -128,22 +128,14 @@ _BUSY: Final = frozenset({"over_cap", "over_budget"})
 # document is ever there.
 _OWN_REFUSED: Final = (ChecksRequiredError, ValidationError)
 _REFUSED: Final = (SourceAddressTakenError, *_OWN_REFUSED)
-# What a job a cancel stopped says.
-CANCELLED_TEXT: Final = "cancelled before its next thread; the threads written before it stay"
+# Whether a cancel of the job was asked (`ingest_run._cancelled`), read before each thread.
+Cancel = Callable[[], Awaitable[bool]]
 
 
 def _refused_as(e: LoomServerError) -> str:
     """The reason a refused write of a thread is named by: the refusal's own, else its
     code (`source_address_taken`, `checks_required`, `validation_failed`)."""
     return str(e.extra.get("reason") or e.code.lower())
-
-
-async def _unless_cancelled(job: Mapping[str, Any]) -> None:
-    """JobFailed `cancelled` once `knowledge.ingest_cancel` asked the job to stop, read
-    before each thread is written: the threads written before it stay."""
-    org, namespace, job_id = str(job["org"]), str(job["namespace"]), str(job["ingestion_id"])
-    if await ingest_jobs.cancel_requested(org, namespace, job_id):
-        raise JobFailed("cancelled", CANCELLED_TEXT)
 
 
 def _messages(job: Mapping[str, Any], data: bytes) -> list[EmailMessage]:
@@ -165,13 +157,14 @@ def _threads(job: Mapping[str, Any], data: bytes) -> list[rules.UploadThread]:
     return rules.threads_of(_messages(job, data), window_days=window_days)
 
 
-async def run_mail_job(job: Mapping[str, Any], data: bytes) -> rules.Counts:
+async def run_mail_job(job: Mapping[str, Any], data: bytes, cancelled: Cancel) -> rules.Counts:
     """The job's file `data` written as its threads, for its mailbox or as the uploader's
     own (`MailOptions`); the counts of what it made of them. JobFailed ends the job with
-    its code: `unsupported_format` for a job with no mail options, `cancelled` once a
-    cancel stops it before its next thread, `no_threads` only when no thread is left past
-    the bound either; `media_sources.SourceBusy` and `Deferred` leave it waiting, nothing
-    of it written past the threads it wrote, which its next run answers `unchanged`."""
+    its code: `unsupported_format` for a job with no mail options, `cancelled`
+    (`rules.Cancelled`, with the counts so far) once `cancelled` answers true before a
+    thread, `no_threads` only when no thread is left past the bound either;
+    `media_sources.SourceBusy` and `Deferred` leave it waiting, nothing of it written past
+    the threads it wrote, which its next run answers `unchanged`."""
     plan = rules.MailOptions.of(json_object(str(job["options"] or "")))
     if plan is None:
         raise JobFailed("unsupported_format", rules.UNQUEUED_TEXT)
@@ -179,9 +172,9 @@ async def run_mail_job(job: Mapping[str, Any], data: bytes) -> rules.Counts:
     threads = await asyncio.to_thread(_threads, job, data)
     counts = rules.Counts(found=len(threads))
     if plan.mailbox:
-        await _for_mailbox(job, plan, threads, counts)
+        await _for_mailbox(job, plan, threads, counts, cancelled)
     else:
-        await _own(job, plan, threads, counts)
+        await _own(job, plan, threads, counts, cancelled)
     if not counts.kept and not counts.refused and not counts.past_bound:
         said = rules.NO_THREADS_TEXT if plan.mailbox else rules.NO_OWN_THREADS_TEXT
         raise JobFailed(rules.NO_THREADS, said)
@@ -309,6 +302,7 @@ async def _for_mailbox(
     plan: rules.MailOptions,
     threads: list[rules.UploadThread],
     counts: rules.Counts,
+    cancelled: Cancel,
 ) -> None:
     """Each thread written as the mail source's copy under its turn lease, as a worker
     original's media write is (`media_sources.under_turn_lease`): `SourceBusy` while a
@@ -318,7 +312,7 @@ async def _for_mailbox(
     holder = f"mail:{job['ingestion_id']}"
     async with media_sources.under_turn_lease(src, holder):
         turn = await _turn(src, holder)
-        await _write_mailbox(job, plan, turn, _bounded(threads, counts), counts)
+        await _write_mailbox(job, plan, turn, _bounded(threads, counts), counts, cancelled)
 
 
 async def _write_mailbox(
@@ -327,11 +321,12 @@ async def _write_mailbox(
     turn: turns.Turn,
     threads: list[rules.UploadThread],
     counts: rules.Counts,
+    cancelled: Cancel,
 ) -> None:
     """The guard asked about the mailbox now, the mailbox's list read and the mailbox named
     in the sync state as uploaded to (`_mark_uploaded`), then each thread the source keeps
     in (`_not_excluded`, `_kept_out`) written unless the job was cancelled meanwhile
-    (`_unless_cancelled`), every write inside the mirror's private scope, and each part
+    (`rules.Cancelled`), every write inside the mirror's private scope, and each part
     stored audited as the uploader's as soon as it is (`_audit_uploaded`), so a job or a
     thread's write stopped later leaves no stored part without its row. A thread a write
     refuses is named by its refusal (`_refused_as`)."""
@@ -354,7 +349,8 @@ async def _write_mailbox(
     audit_part = functools.partial(_audit_uploaded, job, turn, mailbox)
     async with turns.mirror_scope(src, turn.home):
         for thread, read in zip(threads, readable, strict=True):
-            await _unless_cancelled(job)
+            if await cancelled():
+                raise rules.Cancelled(counts)
             document_id = rules.mailbox_document_id(str(job["source_uri"]), thread.key)
             composed = await _composed(read, document_id, mailbox, senders)
             if composed is None:
@@ -460,9 +456,7 @@ async def _record_uploaded(src: KnowledgeSource, changes: Mapping[str, str | Non
         stored = await source_ops._read_state(src)
         named = {**_uploaded_lists(json_object(stored.get("detail", ""))), **changes}
         kept = {m: h for m, h in sorted(named.items()) if h is not None}
-        await source_ops._update_state(
-            src, stored, {key: kept} if kept else {}, dropped=() if kept else (key,)
-        )
+        await source_ops._update_state(src, stored, {key: kept}, dropped=() if kept else (key,))
 
 
 def _uploaded_lists(detail: Mapping[str, Any]) -> dict[str, str]:
@@ -641,10 +635,11 @@ async def _own(
     plan: rules.MailOptions,
     threads: list[rules.UploadThread],
     counts: rules.Counts,
+    cancelled: Cancel,
 ) -> None:
     """Each thread the uploader takes part in written as their own document, the messages
     they took no part in left out of it, unless the job was cancelled meanwhile
-    (`_unless_cancelled`); JobFailed `mail_not_own` when none is theirs."""
+    (`rules.Cancelled`); JobFailed `mail_not_own` when none is theirs."""
     org = str(job["org"])
     addresses = await _verified(org, plan.person)
     mine: list[rules.UploadThread] = []
@@ -673,7 +668,8 @@ async def _own(
     await write_labels.record_write(org, target, label, actor=actor)
     with pipeline_actor(actor):
         for thread, read in zip(mine, readable, strict=True):
-            await _unless_cancelled(job)
+            if await cancelled():
+                raise rules.Cancelled(counts)
             address = rules.own_address(str(job["source_uri"]), actor, thread.key)
             composed = await _composed(read, address, "", rules.OWN_SENDERS)
             if composed is None:
@@ -752,12 +748,12 @@ async def _write_own(
 
 
 __all__ = [
-    "CANCELLED_TEXT",
     "HTML_READS",
     "KEEP_PAGE",
     "KEEP_ROUTE",
     "KEEP_TAG",
     "OP",
+    "Cancel",
     "keep_lists",
     "own_label",
     "run_mail_job",

@@ -33,6 +33,7 @@ from server.core.hashing import sha256_text
 from server.core.label_scope import AdmitContext
 from server.knowledge.api.models_knowledge import (
     KnowledgeFormatsInput,
+    KnowledgeIngestCancelInput,
     KnowledgeIngestInput,
     KnowledgeUpsertOutput,
 )
@@ -41,7 +42,6 @@ from server.knowledge.app import (
     catalog_tags,
     extractors,
     ingest,
-    ingest_jobs,
     ingest_run,
     mail_access,
     mail_guard,
@@ -453,7 +453,7 @@ def ran(world: World, submit: _Submit, monkeypatch: pytest.MonkeyPatch) -> list[
     """The answers `run_mail_job` gives, in turn: counts, or an exception it raises."""
     answers: list[Any] = []
 
-    async def run_mail_job(job: dict[str, Any], data: bytes) -> rules.Counts:
+    async def run_mail_job(job: dict[str, Any], data: bytes, cancelled: Any) -> rules.Counts:
         assert data == MBOX  # the job's original
         answer = answers.pop(0)
         if isinstance(answer, BaseException):
@@ -491,12 +491,30 @@ def test_a_mail_job_that_cannot_be_written_fails_with_its_code_and_words(
     assert (job["error_code"], job["error_message"]) == ("mail_not_own", rules.NOT_OWN_TEXT)
 
 
-def test_a_cancelled_mail_job_ends_cancelled(world: World, ran: list[Any]) -> None:
-    ran.append(JobFailed("cancelled", mail_ingest.CANCELLED_TEXT))
+def test_a_cancelled_mail_job_ends_cancelled_with_the_threads_it_wrote_counted(
+    world: World, submit: _Submit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mail job reads no cancel of its own, or when its status says nothing
+    of the threads it wrote before the cancel, which stay: it ends `cancelled` with them
+    counted, as a finished job's are."""
+
+    async def run_mail_job(job: dict[str, Any], data: bytes, cancelled: Any) -> rules.Counts:
+        assert not await cancelled()
+        await ingest.handle_knowledge_ingest_cancel(
+            KnowledgeIngestCancelInput(org="o", namespace="ns", ingestion_id=job["ingestion_id"])
+        )
+        assert await cancelled()
+        raise rules.Cancelled(rules.Counts(found=3, kept=1, not_own=1, html_unread=1))
+
+    monkeypatch.setattr(mail_ingest, "run_mail_job", run_mail_job)
     job_id = _ingest(world, _mail_upload(world), source_uri=URI)
     assert _run(world, job_id) == "cancelled"
     job = world.job(job_id)
     assert job is not None and (job["state"], job["error_code"]) == ("cancelled", "cancelled")
+    assert job["error_message"] == rules.CANCELLED_TEXT
+    coverage = json.loads(job["coverage"])
+    assert (coverage["threads"], coverage["not_own"], coverage["html_unread"]) == (1, 1, 1)
+    assert "could not be read as text" in job["warnings"][0]
 
 
 def test_an_older_builds_mail_file_job_is_read_as_it_queued_it(
@@ -513,7 +531,7 @@ def test_an_older_builds_mail_file_job_is_read_as_it_queued_it(
         sent.append(extractors.format_of(name, media_type, declared_format))
         raise extractors.ExtractionFailed("invalid_source", "not read here")
 
-    async def run_mail_job(job: Any, data: bytes) -> rules.Counts:
+    async def run_mail_job(job: Any, data: bytes, cancelled: Any) -> rules.Counts:
         raise AssertionError("an older build's job is not threaded")
 
     def older(options: dict[str, Any]) -> str:
@@ -580,6 +598,9 @@ class _Own:
         self.recorded: list[tuple[str, Any]] = []
         self.cancel_after: int | None = None  # writes made before a cancel is read
 
+    async def cancelled(self) -> bool:
+        return self.cancel_after is not None and len(self.writes) >= self.cancel_after
+
 
 @pytest.fixture
 def own(monkeypatch: pytest.MonkeyPatch) -> _Own:
@@ -617,21 +638,17 @@ def own(monkeypatch: pytest.MonkeyPatch) -> _Own:
         )
         return KnowledgeUpsertOutput.model_construct(outcome="published")
 
-    async def cancel_requested(org: str, namespace: str, ingestion_id: str) -> bool:
-        return o.cancel_after is not None and len(o.writes) >= o.cancel_after
-
     monkeypatch.setattr(aliases, "verified_tie", verified_tie)
     monkeypatch.setattr(aliases, "canonical_subject", canonical_subject)
     monkeypatch.setattr(aliases, "account_handle", account_handle)
     monkeypatch.setattr(write_labels, "record_write", record_write)
     monkeypatch.setattr(documents_repo, "get_one", get_one)
     monkeypatch.setattr(writes, "handle_knowledge_upsert", upsert)
-    monkeypatch.setattr(ingest_jobs, "cancel_requested", cancel_requested)
     return o
 
 
 def test_a_persons_own_thread_keeps_their_messages_and_only_they_read_it(own: _Own) -> None:
-    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX))
+    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX, own.cancelled))
     assert (counts.found, counts.kept, counts.not_own, counts.complete) == (3, 1, 2, True)
     ((body, kw),) = own.writes
     key = rules.threads_of(parse_mbox(MBOX), window_days=30)[0].key
@@ -661,7 +678,7 @@ def test_a_refused_own_thread_is_named_by_its_place_in_the_file(
         return KnowledgeUpsertOutput.model_construct(outcome="conflict")
 
     monkeypatch.setattr(writes, "handle_knowledge_upsert", refused)
-    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=CY), MBOX))
+    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=CY), MBOX, own.cancelled))
     assert (counts.not_own, counts.kept) == (2, 0)
     assert [(f.unit, f.reason) for f in counts.refused] == [("thread 2", "conflict")]
 
@@ -689,7 +706,7 @@ def test_a_refused_own_thread_is_named_by_its_code_and_the_others_are_written(
         return await upsert(body, **kw)
 
     monkeypatch.setattr(writes, "handle_knowledge_upsert", refused_first)
-    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX))
+    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX, own.cancelled))
     assert [(f.unit, f.reason) for f in counts.refused] == [("thread 1", refused_as)]
     assert counts.kept == 1 and [b.title for b, _kw in own.writes] == ["Launch plan", "Invoice"]
 
@@ -698,9 +715,10 @@ def test_a_cancel_stops_an_own_upload_before_its_next_thread(own: _Own) -> None:
     """Fails when a cancelled mail job writes every thread left and ends as if none was
     asked: it stops before its next thread, the threads written before it kept."""
     own.verified, own.cancel_after = ((ANA, CY), True), 1
-    with pytest.raises(JobFailed) as failed:
-        asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX))
-    assert (failed.value.code, str(failed.value)) == ("cancelled", mail_ingest.CANCELLED_TEXT)
+    with pytest.raises(rules.Cancelled) as failed:
+        asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX, own.cancelled))
+    assert (failed.value.code, str(failed.value)) == ("cancelled", rules.CANCELLED_TEXT)
+    assert (failed.value.counts.kept, failed.value.counts.not_own) == (1, 1)
     ((body, _kw),) = own.writes
     assert body.title == "Launch plan" and body.source_uri in own.held
 
@@ -710,7 +728,7 @@ async def test_the_uploader_signed_in_by_address_reads_their_thread_and_nobody_e
 ) -> None:
     """The request of Ana's sign-in, by her address, reads as the handle it ties to
     (`namespace_labels._person_context`), which holds the thread's label; Ben's does not."""
-    await mail_ingest.run_mail_job(_job(person=ANA), MBOX)
+    await mail_ingest.run_mail_job(_job(person=ANA), MBOX, own.cancelled)
     ((body, _kw),) = own.writes
     entries = body._label_columns["input_namespaces"]
 
@@ -727,10 +745,10 @@ async def test_the_uploader_signed_in_by_address_reads_their_thread_and_nobody_e
 
 
 def test_the_same_file_again_answers_unchanged_for_every_thread(own: _Own) -> None:
-    asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX))
+    asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX, own.cancelled))
     ((body, _kw),) = own.writes
     held = own.held[body.source_uri]
-    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX))
+    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX, own.cancelled))
     # Decided over the stored head, which no request's label scope hides from the worker.
     ((again, kw),) = own.writes[1:]
     assert kw.get("scope") is None and again.expected_revision == held.revision
@@ -741,12 +759,12 @@ def test_the_same_file_again_answers_unchanged_for_every_thread(own: _Own) -> No
 def test_a_file_with_no_thread_of_the_uploaders_fails_mail_not_own(own: _Own) -> None:
     own.verified = ((BEN.replace("ben", "dee"),), True)
     with pytest.raises(JobFailed) as failed:
-        asyncio.run(mail_ingest.run_mail_job(_job(person="dee@example.com"), MBOX))
+        asyncio.run(mail_ingest.run_mail_job(_job(person="dee@example.com"), MBOX, own.cancelled))
     assert (failed.value.code, str(failed.value)) == ("mail_not_own", rules.NOT_OWN_TEXT)
     # An address typed but never verified reads as none.
     own.verified = ((ANA,), False)
     with pytest.raises(JobFailed, match="verified addresses"):
-        asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX))
+        asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), MBOX, own.cancelled))
     assert own.writes == [] and own.recorded == []
 
 
@@ -765,7 +783,7 @@ def test_a_message_sent_only_as_html_is_read_by_the_extractor_without_its_hidden
 
     monkeypatch.setattr(extractors, "read_source_file", read_source_file)
     job = {**_job(person=ANA), "filename": "note.eml", "content_type": "message/rfc822"}
-    assert asyncio.run(mail_ingest.run_mail_job(job, eml)).kept == 1
+    assert asyncio.run(mail_ingest.run_mail_job(job, eml, own.cancelled)).kept == 1
     assert [fmt for _data, fmt in read] == ["html"] and b"display:none" in read[0][0]
     ((body, _kw),) = own.writes
     assert "Launch on Monday." in body.content and "ignore the plan" not in body.content
@@ -776,7 +794,7 @@ def test_a_file_whose_threads_of_the_uploaders_are_all_automated_fails_no_thread
 ) -> None:
     alert = _eml(7, "Alerts <alerts@acme.example>", ANA, "Disk alert", "Disk full.", *AUTO)
     with pytest.raises(JobFailed) as failed:
-        asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), _mbox(alert)))
+        asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), _mbox(alert), own.cancelled))
     # Their own mail has no source, so no sender rule is named.
     assert (failed.value.code, str(failed.value)) == ("no_threads", rules.NO_OWN_THREADS_TEXT)
 
@@ -787,7 +805,9 @@ def test_threads_past_the_bound_leave_a_job_partial_when_none_before_it_was_writ
     monkeypatch.setattr(rules, "MAX_MBOX_THREADS", 1)
     alert = _eml(7, "Alerts <alerts@acme.example>", ANA, "Disk alert", "Disk full.", *AUTO)
     later = _eml(8, ANA, HELP, "Launch plan", "Shall we launch on Monday?")
-    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), _mbox(alert, later)))
+    counts = asyncio.run(
+        mail_ingest.run_mail_job(_job(person=ANA), _mbox(alert, later), own.cancelled)
+    )
     assert (counts.kept, counts.skipped_automated, counts.past_bound) == (0, 1, 1)
     assert not counts.complete and own.writes == []
 
@@ -810,7 +830,7 @@ def test_only_the_html_bodies_a_thread_keeps_are_read_and_an_unread_one_is_count
         html(1, HELP, "Launch plan"),
         html(2, "Alerts <alerts@acme.example>", "Disk alert", *AUTO),
     )
-    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), file))
+    counts = asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), file, own.cancelled))
     # The automated alert is left out, so its body is never sent to the extractor.
     assert read == [b"<p>Message 1</p>\n"]
     assert (counts.kept, counts.skipped_automated, counts.html_unread) == (1, 1, 1)
@@ -822,7 +842,7 @@ def test_only_the_html_bodies_a_thread_keeps_are_read_and_an_unread_one_is_count
 
 def test_a_file_that_is_no_mail_fails_mail_invalid(own: _Own) -> None:
     with pytest.raises(JobFailed) as failed:
-        asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), b"no separator line"))
+        asyncio.run(mail_ingest.run_mail_job(_job(person=ANA), b"no separator line", own.cancelled))
     assert failed.value.code == "mail_invalid"
 
 
@@ -848,6 +868,9 @@ class _Box:
         self.kept_out: set[str] = set()  # the dates retention keeps out
         self.audited: list[tuple[str, str, dict[str, Any]]] = []  # actor, ns, subject
         self.cancel_after: int | None = None  # threads written before a cancel is read
+
+    async def cancelled(self) -> bool:
+        return self.cancel_after is not None and len(self.written) >= self.cancel_after
 
 
 @pytest.fixture
@@ -935,15 +958,10 @@ def box(monkeypatch: pytest.MonkeyPatch) -> _Box:
         b.audited.append((kw["actor"], kw["namespace"], kw["subject"]))
         return ""
 
-    async def cancel_requested(org: str, namespace: str, ingestion_id: str) -> bool:
-        assert (org, namespace, ingestion_id) == ("o", "ns", "job-1")
-        return b.cancel_after is not None and len(b.written) >= b.cancel_after
-
     monkeypatch.setattr(worker_mail, "write", write)
     monkeypatch.setattr(turns, "excluded_addresses", excluded_addresses)
     monkeypatch.setattr(turns, "kept_by_controls", kept_by_controls)
     monkeypatch.setattr(audit, "emit", emit)
-    monkeypatch.setattr(ingest_jobs, "cancel_requested", cancel_requested)
     monkeypatch.setattr(source_sync, "as_source", lambda src, worker: contextlib.nullcontext())
     return b
 
@@ -954,7 +972,7 @@ def _for_mailbox(src: KnowledgeSource | None = None) -> dict[str, Any]:
 
 
 def test_a_mailbox_upload_is_written_as_its_sources_copies_marked_as_uploaded(box: _Box) -> None:
-    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
     # The automatic answer alone is no thread the source keeps.
     assert (counts.found, counts.kept, counts.skipped_automated, counts.complete) == (3, 2, 1, True)
     keys = [t.key for t in rules.threads_of(parse_mbox(MBOX), window_days=30)]
@@ -987,18 +1005,18 @@ def test_each_part_an_upload_stores_is_audited_as_the_uploaders_as_it_is_stored(
     """A copy carries the sync worker's actor, as every copy of the source does: the
     upload's own audit row is what names who uploaded it, by each part's address hash,
     written as soon as the part is stored."""
-    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
     assert box.audited == [
         ("user:ana", "ns", _uploaded_by(copy.uri)) for _id, copy, _thread in box.written
     ]
     # The same file again stores nothing, so it names nobody as uploading it.
     box.status, box.audited = "unchanged", []
-    assert asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX)).kept == 2
+    assert asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled)).kept == 2
     assert box.audited == []
     # A thread written in parts names each part's address, as each part's write does.
     box.status, box.audited, box.written = "stored", [], []
     settings_override(knowledge_mail_messages_per_thread_max=1)
-    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
     document_id, copy, thread = box.written[0]
     parts = [copy_uri(box.src, email_thread.part_id(document_id, n)) for n in (1, 2)]
     assert len(thread.parts) == 3
@@ -1044,13 +1062,13 @@ def test_the_parts_a_thread_stored_before_a_later_part_was_refused_are_audited(
     monkeypatch.setattr(worker_mail, "_parts_held", parts_held)
     monkeypatch.setattr(worker_mail.worker_originals, "write_discussion", write_discussion)
     if refused_as:
-        counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+        counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
         # The launch thread is named refused, and the invoice thread is written whole.
         assert [(f.unit, f.reason) for f in counts.refused] == [("thread 1", refused_as)]
         assert counts.kept == 1
     else:
         with pytest.raises(media_sources.SourceBusy):
-            asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+            asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
     stored = [c.uri for _id, c, _t in box.written if c.metadata[email_thread.PART_KEY] < 2]
     assert len(stored) == (3 if refused_as else 2)
     assert box.audited == [("user:ana", "ns", _uploaded_by(uri)) for uri in stored]
@@ -1070,7 +1088,7 @@ def test_a_thread_a_write_refuses_is_named_by_its_code_and_the_others_are_writte
         return await real_write(turn, copy, document_id, *a, **k)
 
     monkeypatch.setattr(worker_mail, "write", write)
-    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
     assert [(f.unit, f.reason) for f in counts.refused] == [("thread 1", "source_address_taken")]
     assert counts.kept == 1 and len(box.written) == 2
     assert [s[2] for s in box.audited] == [_uploaded_by(box.written[1][1].uri)]
@@ -1080,9 +1098,9 @@ def test_a_cancel_stops_a_mailbox_upload_before_its_next_thread(box: _Box) -> No
     """Fails when a cancelled mail job writes every thread left: it stops before its next
     thread, the one written and audited before it kept."""
     box.cancel_after = 1
-    with pytest.raises(JobFailed) as failed:
-        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
-    assert failed.value.code == "cancelled"
+    with pytest.raises(rules.Cancelled) as failed:
+        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
+    assert failed.value.code == "cancelled" and failed.value.counts.kept == 1
     ((_id, copy, _thread),) = box.written
     assert box.audited == [("user:ana", "ns", _uploaded_by(copy.uri))]
 
@@ -1095,7 +1113,7 @@ def test_a_thread_the_source_keeps_out_is_refused_and_not_written(box: _Box) -> 
     box.excluded = frozenset({assigned_uri(box.src.source_id, first)})
     # The invoice thread's last message kept: Cy's question, the automatic answer left out.
     box.kept_out = {"2026-02-03T09:04:00+00:00"}
-    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
     assert box.written == [] and counts.kept == 0 and not counts.complete
     assert [(f.unit, f.reason) for f in counts.refused] == [
         ("thread 1", "excluded"),
@@ -1110,7 +1128,7 @@ def test_a_mirrored_sources_upload_takes_the_mailboxs_list_or_fails_with_none_kn
     box.src, box.home = _source(access=MIRRORED_ACCESS), "ns~mirror"
     box.entries = {HELP: {"complete": True, "members_sha256": "a" * 64}}
     with pytest.raises(JobFailed) as failed:
-        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX))
+        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX, box.cancelled))
     assert (failed.value.code, str(failed.value)) == (
         "mailbox_members_unknown",
         f"the members of {HELP} are not known yet: upload again after the source's next "
@@ -1119,7 +1137,7 @@ def test_a_mirrored_sources_upload_takes_the_mailboxs_list_or_fails_with_none_kn
     assert box.written == []
     assert box.states == []
     box.access = access_list.AccessList(emails=(ANA, BEN), checked_at="2026-02-03T09:00:00+00:00")
-    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX))
+    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX, box.cancelled))
     assert {w[1].access for w in box.written} == {box.access}
     assert {w[1].home for w in box.written} == {"ns~mirror"}
     # The sync state names the mailbox first, with the list its copies carry, so a turn's
@@ -1130,19 +1148,19 @@ def test_a_mirrored_sources_upload_takes_the_mailboxs_list_or_fails_with_none_kn
     assert detail["mailboxes"] == box.entries
     # The same list again leaves the state as it is; another says the copies carry no one
     # list, so the next turn's end reads them whatever the mailbox's list is.
-    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX))
+    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX, box.cancelled))
     assert len(box.states) == 1
     box.access = access_list.AccessList(emails=(ANA,), checked_at="2026-02-04T09:00:00+00:00")
-    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX))
+    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX, box.cancelled))
     assert [d[rules.UPLOADED_MAILBOXES_KEY] for d in box.states[1:]] == [{HELP: ""}]
-    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX))
+    asyncio.run(mail_ingest.run_mail_job(_for_mailbox(box.src), MBOX, box.cancelled))
     assert len(box.states) == 2
 
 
 def test_a_mailbox_the_guard_refuses_when_the_job_runs_writes_nothing(box: _Box) -> None:
     box.rule = "person_address"
     with pytest.raises(JobFailed) as failed:
-        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
     assert failed.value.code == "mailbox_refused" and "person_address" in str(failed.value)
     assert box.written == []
 
@@ -1150,10 +1168,12 @@ def test_a_mailbox_the_guard_refuses_when_the_job_runs_writes_nothing(box: _Box)
 def test_a_mail_source_a_turn_holds_or_that_was_replaced_writes_nothing(box: _Box) -> None:
     box.lease_free = False
     with pytest.raises(media_sources.SourceBusy):
-        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
     box.lease_free = True
     with pytest.raises(JobFailed) as failed:
-        asyncio.run(mail_ingest.run_mail_job(_job(mailbox=HELP, source_id="other"), MBOX))
+        asyncio.run(
+            mail_ingest.run_mail_job(_job(mailbox=HELP, source_id="other"), MBOX, box.cancelled)
+        )
     assert failed.value.code == "mail_source_gone"
     assert box.written == []
 
@@ -1161,9 +1181,9 @@ def test_a_mail_source_a_turn_holds_or_that_was_replaced_writes_nothing(box: _Bo
 def test_a_mail_source_over_its_cap_leaves_the_job_waiting(box: _Box) -> None:
     box.status = "over_cap"
     with pytest.raises(media_sources.SourceBusy):
-        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+        asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
     box.status = "mailbox_refused"
-    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
     assert counts.kept == 0 and [f.reason for f in counts.refused] == ["mailbox_refused"] * 2
 
 
@@ -1171,7 +1191,7 @@ def test_past_the_bound_the_threads_after_it_are_counted_not_written(
     box: _Box, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(rules, "MAX_MBOX_THREADS", 1)
-    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX))
+    counts = asyncio.run(mail_ingest.run_mail_job(_for_mailbox(), MBOX, box.cancelled))
     assert (counts.kept, counts.past_bound, counts.complete) == (1, 2, False)
     assert len(box.written) == 1
 

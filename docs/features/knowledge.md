@@ -13136,11 +13136,11 @@ holds, so the answer names `title`, `description`, `expected_revision` and
 `allow_partial` in `ignored_args` when they are sent. A job writes at most 1,000 threads
 and ends `partial` past them, saying how many it left, and `partial` when a thread is not
 written. `knowledge.ingest_cancel` stops a running job before its next thread: it ends
-`cancelled`, and the threads it wrote stay. Its coverage counts `threads` written,
-`not_own`, `skipped_automated` (threads whose every message is automated mail or from a
-sender the rules leave out) and `html_unread`: a message sent only as HTML is read as text
-by the extractor when its thread keeps it, and one the extractor cannot read is kept with
-no body and named in a warning.
+`cancelled`, and the threads it wrote stay, counted in its coverage. A job's coverage
+counts `threads` written, `not_own`, `skipped_automated` (threads whose every message is
+automated mail or from a sender the rules leave out) and `html_unread`: a message sent
+only as HTML is read as text by the extractor when its thread keeps it, and one the
+extractor cannot read is kept with no body and named in a warning.
 
 - **For a mailbox.** With `mailbox` and `mail_source`, sent together by a namespace admin,
   the threads become the copies of that mail source, read as its own threads are: by the

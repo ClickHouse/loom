@@ -602,13 +602,14 @@ async def handle_knowledge_ingest_status(
 async def handle_knowledge_ingest_cancel(
     input: KnowledgeIngestCancelInput,
 ) -> KnowledgeIngestCancelOutput:
-    """A pending job is cancelled at once; a running one stops before it
-    publishes; a finished one, or one that published and waits only to write its turn
-    map, stays as it is. A running mail upload stops before its next thread, keeping the
-    threads it wrote (`mail_ingest.run_mail_job`). The cancel is recorded apart from the
-    job's versions (`ingest_jobs.request_cancel`), and the job is read again after it is
-    written: still pending then and not published, no worker has started it, and the one
-    that takes it reads the cancel first."""
+    """A pending job is cancelled at once; a running one stops before it publishes, a mail
+    upload before its next thread, keeping the threads it wrote; a finished or published
+    one stays as it is. A job that published and waits only to write its turn map counts
+    as published, and a mail upload's status counts the threads it wrote
+    (`mail_ingest.run_mail_job`). The cancel is recorded apart from the job's versions
+    (`ingest_jobs.request_cancel`), and the job is read again after it is written: still
+    pending then and not published, no worker has started it, and the one that takes it
+    reads the cancel first."""
     from server.core.ch import own_write_reads
     from server.knowledge.app.writes import authorship_of
 

@@ -45,12 +45,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from server.core import pg
-from server.core.document_formats import (
-    MEDIA_FORMATS,
-    format_of_media_type,
-    job_declared_format,
-    read_format,
-)
+from server.core.document_formats import MEDIA_FORMATS, format_of_media_type, read_format
 from server.core.token_counter import TokenCounter
 from server.embedding import Embedder, get_embedder, input_token_limit
 from server.identity.api.models_namespace_tune import (
@@ -69,6 +64,7 @@ from server.knowledge.domain.chunking import TextShape, WindowSpec, chunk_docume
 from server.knowledge.domain.content_class import ContentClass, content_class
 from server.knowledge.domain.extract import Artifact, parse_artifact
 from server.knowledge.domain.extract.structural import chunk_artifact
+from server.knowledge.domain.job_routes import job_declared_format
 from server.knowledge.store import blobs
 from server.knowledge.store import inspect as inspect_store
 from server.knowledge.store import tune as store

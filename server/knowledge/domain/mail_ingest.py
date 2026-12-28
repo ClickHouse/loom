@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 from server.core.hashing import sha256_text
 from server.knowledge.domain.email_thread import MAX_PARTS, SenderRules, apply_senders
 from server.knowledge.domain.extract.artifact import Coverage, Failure
+from server.knowledge.domain.ingest_states import JobFailed
 from server.knowledge.domain.kinds import mail
 from server.knowledge.domain.kinds.mail import EmailMessage
 
@@ -74,6 +75,7 @@ NO_THREADS_TEXT: Final = (
 NO_OWN_THREADS_TEXT: Final = (
     "No thread of yours in this file holds a message Loom keeps: each one is automated mail"
 )
+CANCELLED_TEXT: Final = "cancelled before its next thread; the threads written before it stay"
 
 
 def members_unknown_text(mailbox: str) -> str:
@@ -253,12 +255,22 @@ class Counts:
         return not self.refused and not self.past_bound
 
 
+class Cancelled(JobFailed):
+    """A cancel read before a thread: the job ends `cancelled`, and `counts` says what it
+    made of the threads before it, which stay."""
+
+    def __init__(self, counts: Counts) -> None:
+        super().__init__("cancelled", CANCELLED_TEXT)
+        self.counts = counts
+
+
 def refusal(thread: UploadThread, reason: str) -> Failure:
     """`thread`, which the job did not write, by its place in the file and why."""
     return Failure(unit=f"thread {thread.place}", reason=reason)
 
 
 __all__ = [
+    "CANCELLED_TEXT",
     "INVALID",
     "MAILBOX_SUFFIX_BYTES",
     "MAIL_UPLOAD_KEY",
@@ -275,6 +287,7 @@ __all__ = [
     "SOURCE_GONE",
     "UNQUEUED_TEXT",
     "UPLOADED_MAILBOXES_KEY",
+    "Cancelled",
     "Counts",
     "MailOptions",
     "UploadThread",
