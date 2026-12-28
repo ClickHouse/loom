@@ -35,6 +35,7 @@ AGENT = "extractor"
 DOC = "zoom://acme/meetings/planning"
 K1: MemoryKey = ("eng", AGENT, "-", "-", "decision:k1")
 K2: MemoryKey = ("ops", AGENT, "-", "-", "decision:k2")
+K3: MemoryKey = ("eng", AGENT, "-", "-", "decision:k3")
 GONE: MemoryKey = ("eng", AGENT, "-", "-", "decision:gone")
 
 
@@ -311,20 +312,32 @@ async def test_a_decision_found_for_an_erasure_names_no_class_and_reads_no_recor
 
 async def test_a_listed_outcome_names_the_class_its_decision_is_read_by(store: _Store) -> None:
     """`served_outcomes` names, beside each served row's text, the class
-    `decision.read_class` gives for the row and its writer's active record, from one
-    record read a namespace; a tombstoned decision is in no answer."""
+    `decision.read_class` gives for its writer's row and that writer's active record;
+    another writer's record at the key lends none. One record read a namespace holds
+    every key of it; a tombstoned decision is in no answer."""
     store.rows = {
         K1: _row(K1, source_class="asserted"),
         K2: _row(K2),
+        K3: _row(K3, source_class="external"),
         GONE: _row(GONE, tombstoned_at=datetime(2026, 1, 1)),
     }
-    store.records = {"eng": [_record(K1, "We ship on Friday")._replace(source_class="imported")]}
-    assert await speaker_decisions.served_outcomes("acme", [K2, K1, GONE]) == {
+    store.records = {
+        "eng": [
+            _record(K1, "We ship on Friday")._replace(source_class="imported"),
+            _record(K3, "Another writer's", agent="w")._replace(source_class="imported"),
+        ]
+    }
+    assert await speaker_decisions.served_outcomes("acme", [K2, K3, K1, GONE]) == {
         K1: ("m-decision:k1", "Decided.", "imported"),
         # No class on its row and no active record: read as copied.
         K2: ("m-decision:k2", "Decided.", "imported"),
+        # The record at its key is another writer's: its row's class alone.
+        K3: ("m-decision:k3", "Decided.", "external"),
     }
-    assert store.record_reads == [("eng", ["decision:k1"]), ("ops", ["decision:k2"])]
+    assert store.record_reads == [
+        ("eng", ["decision:k1", "decision:k3"]),
+        ("ops", ["decision:k2"]),
+    ]
 
 
 async def test_a_class_read_that_fails_fails_the_read(

@@ -1585,6 +1585,26 @@ async def test_the_preview_asks_for_the_class_of_the_decisions_it_finds(
     assert asked and all(kw.get("with_class") is True for kw in asked)
 
 
+@pytest.mark.parametrize("read", ["find_decisions", "served_outcomes"])
+async def test_a_class_read_that_fails_fails_the_preview(
+    world: World, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """A read of a decision's class that raises fails the preview with its error, a page's
+    `find_decisions` and `served_outcomes` of a decision found by its people fields alike:
+    no answer is served, and the record marks no namespace answered."""
+
+    async def failing(*_a: Any, **_kw: Any) -> Any:
+        raise RuntimeError("the record read failed")
+
+    monkeypatch.setattr(speaker_decisions, read, failing)
+    world.docs = [_ana()]
+    world.decisions = [_decision("m1", "eng", quoting=True)]
+    world.holding["eng"] = [("eng", "agent", "-", "-", "decision.m5")]
+    with pytest.raises(RuntimeError, match="the record read failed"):
+        await _preview(world)
+    assert _rows(world, speaker_items.PREVIEW_NAMESPACE) == {}
+
+
 async def test_each_decision_is_listed_once_by_its_judgement_over_its_versions(
     world: World,
 ) -> None:
