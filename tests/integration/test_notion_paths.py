@@ -175,10 +175,10 @@ async def wiki(
 ) -> AsyncIterator[Wiki]:
     set_query_tag("test.notion_paths")
 
-    async def every_replica(_migration: int) -> bool:
+    async def every_replica(_migration: int) -> bool | None:
         return True  # this process sends no heartbeat, and keeps no earlier answer
 
-    monkeypatch.setattr(instances, "fleet_at_cached", every_replica)
+    monkeypatch.setattr(instances, "fleet_state_cached", every_replica)
     upstream = _page_store()
     client = httpx.AsyncClient(transport=httpx.MockTransport(upstream.answer))
     monkeypatch.setattr(notion, "get_client", lambda: client)

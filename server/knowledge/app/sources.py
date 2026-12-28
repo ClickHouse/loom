@@ -5987,8 +5987,6 @@ async def _commit_update(
     source's lifecycle options refused on items that read no team, and an acknowledged
     source whose added items name a new root stamped due (`collection_wide_ack.regrown`).
     Returns the source as written and the items added and removed."""
-    from server.knowledge.app import collection_wide_ack  # it imports this module
-
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
