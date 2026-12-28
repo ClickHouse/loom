@@ -105,7 +105,9 @@ class StepSpent(ReaderError):
 class Listed:
     """One listed document. A string the listing does not give is empty. `checkpoint`
     resumes the listing after this document, from a reader whose documents may name a
-    file (`OriginalReader`); any other resumes only after a page, and gives none."""
+    file (`OriginalReader`); any other resumes only after a page, and gives none.
+    `partition` names the container or region the upstream keeps the document in, ''
+    for none."""
 
     id: str
     revision: str
@@ -115,6 +117,7 @@ class Listed:
     created_at: str = ""
     author: str = ""
     checkpoint: str = ""
+    partition: str = ""
 
 
 @dataclass(frozen=True)
@@ -231,7 +234,9 @@ class SyncDocument:
     it derives from, '' for none. `dropped` counts the elements the HTML conversion of its
     text left out, as `(kind, count)` pairs in order of kind (`html_text.DROPPED_KINDS`);
     empty for a document no conversion made. `original` names the file a document is
-    read from, which the turn uploads in place of `text`; None for a document of text."""
+    read from, which the turn uploads in place of `text`; None for a document of text.
+    `partition` names the container or region the upstream keeps it in, as its listing
+    does, '' for none."""
 
     id: str
     title: str
@@ -256,6 +261,7 @@ class SyncDocument:
     dropped: tuple[tuple[str, int], ...] = ()
     original: OriginalRow | None = None
     mailbox: str = ""
+    partition: str = ""
 
 
 class ObjectMissing(Exception):

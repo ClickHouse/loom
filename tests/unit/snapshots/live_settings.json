@@ -187,6 +187,7 @@
  "knowledge_content_recount_range_postings",
  "knowledge_content_recount_settle_s",
  "knowledge_corrections_scan_cap",
+ "knowledge_derived_deleted_share_alert",
  "knowledge_derived_from_max",
  "knowledge_derived_rule_max_path",
  "knowledge_entity_catalog_auto_confirm_runs",
