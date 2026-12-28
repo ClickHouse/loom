@@ -165,7 +165,7 @@ def sites(
         return ()
     found = []
     for path, names in _groups(catalog).items():
-        if path not in sources or "None" not in sources[path]:
+        if "None" not in sources[path]:
             continue
         try:
             if path not in trees:
