@@ -559,7 +559,9 @@ async def enqueue_repair(
 
 async def send_held(job: jobs.Job, send: Callable[[], Awaitable[None]]) -> None:
     """`send`, a writer's send of the job its commit holds (`jobs.enqueue_held`), run under
-    the job's lease, then the job completed. A send that fails or outruns the lease releases
+    the job's lease, then the job deleted (`jobs.finish_held`): once its committed sends
+    returned nothing of it can still land, so a purge or an erasure that follows has no run
+    of it to wait out. A send that fails or outruns the lease releases
     the job to the publish loop (`jobs.fail` with a retry, whose `fenced_until` an erasure
     waits out) and raises: the commit stands. A job an erasure, a redaction or a demote took
     while the send ran is left to them: its fence waited the send out."""
@@ -570,7 +572,7 @@ async def send_held(job: jobs.Job, send: Callable[[], Awaitable[None]]) -> None:
         await _release(job, e)
         raise
     try:
-        await jobs.complete(job)
+        await jobs.finish_held(job)
     except jobs.JobLost:
         pass  # a fence took the job while the send ran, and waited the send out
     except Exception as e:  # noqa: BLE001 — the rows landed; the loop's resend changes nothing

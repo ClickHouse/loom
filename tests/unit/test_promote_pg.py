@@ -571,23 +571,24 @@ async def test_a_shared_tombstone_is_never_sent_through_the_clickhouse_retiremen
 
 @pytest.fixture
 def sends(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """What the held job's send and its completion do, in order."""
+    """What the held job's send and its end do, in order."""
     done: list[str] = []
 
-    async def complete(job: jobs.Job) -> None:
-        done.append("complete")
+    async def finish_held(job: jobs.Job) -> None:
+        done.append("finish")
 
     async def fail(job: jobs.Job, error: str, *, retry_after_s: float) -> None:
         done.append(f"fail {retry_after_s}")
 
-    monkeypatch.setattr(jobs, "complete", complete)
+    monkeypatch.setattr(jobs, "finish_held", finish_held)
     monkeypatch.setattr(jobs, "fail", fail)
     return done
 
 
-async def test_a_held_job_is_sent_under_its_lease_then_completed(
+async def test_a_held_job_is_sent_under_its_lease_then_deleted(
     sends: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Fails when the job is left done: a purge of the head would wait its send out."""
     from server.core import rmt_carry
 
     async def send(batch: Any) -> None:
@@ -596,7 +597,7 @@ async def test_a_held_job_is_sent_under_its_lease_then_completed(
 
     monkeypatch.setattr(shared_publish, "send", send)
     await shared_publish.send_held(_job())
-    assert sends == ["send", "complete"]
+    assert sends == ["send", "finish"]
 
 
 async def test_a_held_send_that_fails_releases_the_job_and_answers_publication_pending(
@@ -622,7 +623,7 @@ async def test_a_held_job_a_fence_took_is_left_to_it(
         raise jobs.JobLost("scrubbed")
 
     monkeypatch.setattr(shared_publish, "send", send)
-    monkeypatch.setattr(jobs, "complete", lost)
+    monkeypatch.setattr(jobs, "finish_held", lost)
     await shared_publish.send_held(_job())
     # Neither released nor failed: the fence that took it waited the send out.
     assert sends == ["send"]
