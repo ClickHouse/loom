@@ -307,7 +307,7 @@ class _Logs(NamedTuple):
     """The batch-log rows of the orgs of a step (`_logs_held`)."""
 
     held: dict[str, int]
-    # The orgs whose rows were not counted, and why; '' when the pass's time ran out.
+    # The orgs whose rows were not counted, and why; '' when other work took the pass's time.
     unread: Collection[str] = ()
     why: str = ""
 
@@ -316,8 +316,9 @@ async def _logs_held(work: _Pass, orgs: list[str]) -> _Logs:
     """The batch-log rows of `orgs`, counted within the pass's time left. Only an org the
     content directory holds an id of has any, so a failed count or replica sync leaves those
     alone unread, and a failed read of the directory all of `orgs`. A count the pass's end
-    cuts fails when it had most of the pass, since a later pass gives it little more;
-    with less, other work took the time, and it waits for the next pass."""
+    cuts fails when it had more than half of the pass's budget, since a later pass gives it
+    less than twice that; with less, other work took the time, and it waits for the next
+    pass."""
     try:
         ids = await org_scope.content_org_ids(orgs)
     except Exception as e:  # noqa: BLE001 — an unread directory holds the batch, not the pass

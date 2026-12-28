@@ -1761,7 +1761,7 @@ async def test_a_batch_log_count_that_hangs_for_most_of_a_pass_costs_a_round(
     clock: ManualClock,
     step: str,
 ) -> None:
-    """Fails when a sync with no limit of its own keeps its org at the step for good, runs
+    """Fails when a sync whose own limit is past the pass keeps its org at the step for good, runs
     past the pass, or charges an org with no batch logs."""
     store, chs = job
     logs = _Unread(monkeypatch, chs)
@@ -1803,6 +1803,30 @@ async def test_a_batch_log_count_other_work_left_little_time_costs_no_round(
         await org_delete.run(600)
         assert logs.counts == passes
         assert (store.records["acme"].step, store.records["acme"].rounds) == (step, 0)
+
+
+@pytest.mark.parametrize(("left_s", "rounds"), [(299, 0), (300, 0), (301, 1)])
+async def test_a_cut_batch_log_count_costs_a_round_past_half_the_passs_budget(
+    job: tuple[_Store, _Tables],
+    monkeypatch: pytest.MonkeyPatch,
+    clock: ManualClock,
+    left_s: int,
+    rounds: int,
+) -> None:
+    store, chs = job
+    logs = _Unread(monkeypatch, chs)
+    logs.fault, logs.statement_s = "hang", 250.0
+
+    async def _slow(table: str, orgs: list[str]) -> dict[str, int]:
+        if table == "loom.memory":
+            clock.advance(600 - left_s)
+        return {}
+
+    monkeypatch.setattr(org_scope, "count_orgs", _slow)
+    _at(store, "count", "acme")
+    await org_delete.run(600)
+    assert logs.counts == 1
+    assert (store.records["acme"].step, store.records["acme"].rounds) == ("count", rounds)
 
 
 @pytest.mark.parametrize("refusal", [RuntimeError("Code: 497"), TimeoutError()])
