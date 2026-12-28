@@ -150,16 +150,12 @@ async def lessons_for_symbol(
         matched = _verified_matches(matched)
         if not matched:
             return []
-    # a memory's state is that of its first matched link, as the ranking below reads it
-    states: dict[str, str] = {}
-    for a, state, _ in matched:
-        states.setdefault(a["memory_id"], state)
     served = await reads.served_excerpts(
         org,
         namespaces,
         [links_store.linked_memory(a) for a, _, _ in matched],
         limit=limit,
-        changed=[mid for mid, state in states.items() if state == "changed"],
+        changed=_changed_memories(matched),
     )
     served, _dropped = await current_file_rows(org, served)
     _note_lessons(served)
@@ -546,6 +542,15 @@ async def _parse_link_source[T](read: Awaitable[T]) -> T:
     if lock_wait.gave_up:
         raise TimeoutError
     return result
+
+
+def _changed_memories(matched: list[tuple[LinkRow, str, str]]) -> list[str]:
+    """The memories whose code changed: a memory's state is that of its first matched
+    link, as the ranking of `lessons_for_symbol` reads it."""
+    states: dict[str, str] = {}
+    for a, state, _ in matched:
+        states.setdefault(a["memory_id"], state)
+    return [mid for mid, state in states.items() if state == "changed"]
 
 
 def _verified_matches(
