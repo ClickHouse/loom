@@ -1633,10 +1633,11 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # both on the cell's service and keyed by the directory's ids. The content drop step
     # must delete a namespace's rows of both by (org_id, ns_id) once its `placement` row
     # left `active` (no refresh writes a slice that is not, and one that wrote it meanwhile
-    # takes its rows back); no saga step runs it yet (see `CONTENT_DROP`). The batch logs
-    # have no `org` column and no org step yet, so their rows leave with the 8-day TTL
-    # (docs/architecture/content-writers.md#the-batch-log); an org's deletion takes the term
-    # statistics by `org` (docs/architecture/content-shards.md#term-statistics).
+    # takes its rows back); no saga step runs it yet (see `CONTENT_DROP`), so a dropped
+    # namespace's batch logs leave with their 8-day TTL
+    # (docs/architecture/content-writers.md#the-batch-log). An org's deletion takes the batch
+    # logs by `org_id` (`org_scope.BATCH_LOGS`) and the term statistics by `org`
+    # (docs/architecture/content-shards.md#term-statistics).
     CONTENT_DROP: ("loom.content_batch_logs", CONTENT_TERM_STATS_TABLE),
     # A `loom authority migrate` pre-copy's Postgres rows: counted, while the copy
     # exists, by `authority_copy.residue` with the Postgres substrates, not by this

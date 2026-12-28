@@ -33,9 +33,8 @@ export async function listConflicts(
   return post("/v1/conflicts.list", body, opts.signal);
 }
 
-/** The conflicted memory keys of a namespace, for the cards' chips
- *  — the same operation with `keys_only`, one FINAL read of the key columns and no value
- *  column. */
+/** A namespace's conflicted keys. Different memories can share a key.
+ *  Read the memory's own status for a specific record. */
 export async function conflictKeys(id: Pick<Identity, "org" | "namespace">, opts: RequestOpts = {}): Promise<string[]> {
   const r = await post<{ keys?: string[] | null }>(
     "/v1/conflicts.list",

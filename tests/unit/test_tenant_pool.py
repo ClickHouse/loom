@@ -9,15 +9,17 @@ from __future__ import annotations
 import ast
 import asyncio
 import random
+import threading
+import time
 import weakref
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager, nullcontext
+from collections.abc import AsyncGenerator, Callable, Iterator
+from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.core import admission, ch, pg, retirement, tenant_pool, tenant_slots
+from server.core import admission, ch, object_store, pg, retirement, tenant_pool, tenant_slots
 from server.core.admission import Admission, PayloadTooLargeError, ServerBusyError
 from server.core.errors import OverloadedError, RateLimitedError
 from server.core.tenant_pool import TenantPool
@@ -48,6 +50,8 @@ def _pools(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(tenant_slots, "_inflight_overrides", {})
     monkeypatch.setattr(pg, "_pool_places_by_loop", weakref.WeakKeyDictionary())
     monkeypatch.setattr(pg, "_class_places_by_loop", weakref.WeakKeyDictionary())
+    for registry in ("_TRANSFERS", "_STREAMS", "_LISTINGS"):
+        monkeypatch.setattr(object_store, registry, weakref.WeakKeyDictionary())
     yield
     # Every request gave back what it held, however it ended.
     assert admission.reading()["in_use"] == dict.fromkeys(admission.POOLS, 0)
@@ -576,6 +580,268 @@ async def test_without_a_reserve_the_noisy_org_fills_the_postgres_pool(
     await asyncio.gather(*noisy)
 
 
+# ---------------------------------------------------------------- the document bucket's slots
+
+DOC = object_store.Location("made-up", "one")
+
+
+def _busy(what: str) -> dict[str, Any]:
+    """What a transfer or a stream that finds no slot answers, whichever org asks."""
+    return {
+        "code": "OVERLOADED",
+        "message": f"every document bucket {what} of this process is busy; retry shortly",
+        "retry_after_s": 1,
+    }
+
+
+class _OneChunk:
+    def __init__(self) -> None:
+        self.left = [b"x"]
+
+    def read(self, n: int = -1) -> bytes:
+        return self.left.pop() if self.left else b""
+
+    def close(self) -> None:
+        return None
+
+
+class _Bucket:
+    """A bucket client. `get_object` counts its calls and answers a body of one chunk once
+    `served` is set, as it is unless a case clears it; `list_objects_v2` blocks its bucket
+    thread until `answer` is set."""
+
+    def __init__(self) -> None:
+        self.served = threading.Event()  # a case clears it to hold the gets
+        self.served.set()
+        self.answer = threading.Event()
+        self.lock = threading.Lock()
+        self.gets = self.getting = self.peak = self.listing = 0
+
+    def get_object(self, **kwargs: object) -> dict[str, object]:
+        with self.lock:
+            self.gets += 1
+            self.getting += 1
+            self.peak = max(self.peak, self.getting)
+        self.served.wait(10)
+        with self.lock:
+            self.getting -= 1
+        return {"Body": _OneChunk()}
+
+    def list_objects_v2(self, **kwargs: object) -> dict[str, object]:
+        with self.lock:
+            self.listing += 1
+        self.answer.wait(10)
+        with self.lock:
+            self.listing -= 1
+        return {}
+
+
+@pytest.fixture
+def bucket(monkeypatch: pytest.MonkeyPatch) -> _Bucket:
+    client = _Bucket()
+    monkeypatch.setattr(object_store, "_client", lambda: client)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 100)
+    return client
+
+
+async def _until(check: Callable[[], bool]) -> None:
+    for _ in range(500):
+        if check():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition never held")
+
+
+async def _open(org: str) -> AsyncGenerator[bytes, None]:
+    """A bucket stream of `org` read to its first chunk: it holds a stream slot until it
+    is closed."""
+    with _as(org):
+        chunks = object_store.stream(DOC)
+        await chunks.__anext__()
+    return chunks
+
+
+async def _transfers(held: AsyncExitStack, org: str, n: int) -> None:
+    """`n` transfer slots of `org`, held until `held` closes."""
+    with _as(org):
+        for _ in range(n):
+            await held.enter_async_context(object_store.transfer())
+
+
+async def _bucket_read(org: str) -> bytes | None:
+    with _as(org):
+        return await object_store.read(DOC)
+
+
+async def _count(org: str) -> int:
+    with _as(org):
+        return await object_store.count_under("made-up", "one/")
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_quiet_org_opens_the_bucket_stream_the_reserve_keeps(bucket: _Bucket) -> None:
+    """A quarter keeps one of the four stream slots. Fails when an org opens a fourth
+    stream, when the refusal is not the 503 of a busy bucket or comes after a bucket call,
+    when an org that holds no stream cannot open the fourth, or when a closed stream leaves
+    its slot counted."""
+    opened = [await _open("org-a") for _ in range(3)]
+    t0 = time.perf_counter()
+    with pytest.raises(OverloadedError) as refused:
+        await _open("org-a")
+    assert time.perf_counter() - t0 >= 0.05  # after its wait
+    assert refused.value.status_code == 503 and refused.value.to_detail() == _busy("stream")
+    assert bucket.gets == 3  # refused before its bucket call
+    opened.append(await _open("org-b"))  # no stream closed meanwhile: its slot was free
+    with pytest.raises(OverloadedError):
+        await _open("org-b")
+    for chunks in opened:
+        await chunks.aclose()
+    streams = object_store._slots(object_store._STREAMS, object_store.STREAM_SLOTS)
+    assert streams.in_use == 0 and streams.held == {}
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_quiet_org_takes_the_bucket_transfers_the_reserve_keeps(bucket: _Bucket) -> None:
+    """A quarter keeps two of the eight transfer slots. Fails when an org holding six
+    takes a seventh, when an org that holds none is refused one of the two, or when a
+    fourth org gets a slot of the full pool."""
+    async with AsyncExitStack() as held:
+        await _transfers(held, "org-a", 6)
+        with pytest.raises(OverloadedError) as refused:
+            await _bucket_read("org-a")
+        assert refused.value.status_code == 503
+        assert refused.value.to_detail() == _busy("transfer")
+        assert bucket.gets == 0  # refused before its bucket call
+        assert await _bucket_read("org-b") == b"x"
+        await _transfers(held, "org-b", 1)
+        await _transfers(held, "org-c", 1)
+        with pytest.raises(OverloadedError):
+            await _bucket_read("org-d")
+        transfers = object_store._slots(object_store._TRANSFERS, object_store._TRANSFER_SLOTS)
+        assert transfers.held == {"org-a": 6, "org-b": 1, "org-c": 1}
+    assert transfers.in_use == 0 and transfers.held == {}
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_freed_bucket_transfer_goes_to_the_waiting_org_that_holds_none(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a freed transfer slot goes to the oldest waiter, an org that holds six,
+    and not to the waiting org that holds none."""
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 300)
+    took: list[str] = []
+    leave = {org: asyncio.Event() for org in ("org-a", "org-b", "org-c", "org-d")}
+
+    async def hold(org: str) -> None:
+        with _as(org):
+            async with object_store.transfer():
+                took.append(org)
+                await leave[org].wait()
+
+    holders = [asyncio.create_task(hold(org)) for org in ["org-a"] * 6 + ["org-b", "org-c"]]
+    await _until(lambda: len(took) == 8)
+    waiting = asyncio.create_task(hold("org-a"))  # the older waiter
+    late = asyncio.create_task(hold("org-d"))
+    await asyncio.sleep(0.01)
+    leave["org-c"].set()
+    await _until(lambda: len(took) == 9)
+    assert took[-1] == "org-d"
+    with pytest.raises(OverloadedError):
+        await asyncio.wait_for(waiting, 2)
+    for left in leave.values():
+        left.set()
+    await asyncio.gather(*holders, late)
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_the_listings_of_one_org_run_three_at_a_time_and_another_orgs_starts(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A quarter keeps one of the four listing and delete slots. Fails when the listings
+    one org asks at once take all four, when another org's listing does not start beside
+    them, or when a listing is refused where it waits."""
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 10)
+    asked = [asyncio.create_task(_count("org-a")) for _ in range(6)]
+    await _until(lambda: bucket.listing >= 3)
+    await asyncio.sleep(0.05)  # a fourth, were it let through, would have started
+    assert bucket.listing == 3
+    asked.append(asyncio.create_task(_count("org-b")))
+    await _until(lambda: bucket.listing == 4)
+    await asyncio.sleep(0.2)  # twenty times the wait a transfer is refused at
+    assert bucket.listing == 4 and not any(task.done() for task in asked)
+    bucket.answer.set()
+    assert await asyncio.wait_for(asyncio.gather(*asked), 5) == [0] * 7
+
+
+@pytest.mark.parametrize(("share", "at_once"), [(0.25, 6), (0.5, 4)])
+async def test_nine_bucket_reads_of_one_org_run_under_its_share(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch, share: float, at_once: int
+) -> None:
+    """Fails when one org's reads run more at once than the transfer slots outside the
+    reserve, or when a read that waits for one of its org's own to end is refused."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: True)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", share)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 5000)
+    bucket.served.clear()
+    reads = [asyncio.create_task(_bucket_read("org-a")) for _ in range(9)]
+    await _until(lambda: bucket.getting >= at_once)
+    await asyncio.sleep(0.05)  # one more, were it let through, would have started
+    assert bucket.getting == at_once
+    bucket.served.set()
+    assert await asyncio.wait_for(asyncio.gather(*reads), 5) == [b"x"] * 9
+    assert bucket.peak == at_once
+
+
+@pytest.mark.parametrize(("share", "serves"), [(0.0, True), (0.25, False)])
+async def test_without_a_reserve_the_bucket_slots_admit_on_room_alone(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch, share: float, serves: bool
+) -> None:
+    """At a reserve of 0, and in a process that serves no request, one org takes every
+    stream and transfer slot. Fails when a pool keeps a slot back there."""
+    monkeypatch.setattr(tenant_pool, "serving", lambda: serves)
+    monkeypatch.setattr(settings, "tenant_pool_reserve", share)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 60)
+    opened = [await _open("org-a") for _ in range(4)]
+    async with AsyncExitStack() as held:
+        await _transfers(held, "org-a", 8)
+        streams = object_store._slots(object_store._STREAMS, object_store.STREAM_SLOTS)
+        transfers = object_store._slots(object_store._TRANSFERS, object_store._TRANSFER_SLOTS)
+        assert streams.held == {"org-a": 4} and transfers.held == {"org-a": 8}
+        with pytest.raises(OverloadedError):
+            await _open("org-b")
+        with pytest.raises(OverloadedError):
+            await _bucket_read("org-b")
+    for chunks in opened:
+        await chunks.aclose()
+    assert bucket.gets == 4
+
+
+async def test_a_bucket_call_outside_a_request_counts_under_the_key_of_such_work(
+    bucket: _Bucket,
+) -> None:
+    """Fails when a slot taken with no tenant key set counts under no key, which the pool
+    could not give back by name."""
+    async with object_store.transfer():
+        transfers = object_store._slots(object_store._TRANSFERS, object_store._TRANSFER_SLOTS)
+        assert transfers.held == {"-": 1}
+    assert transfers.in_use == 0 and transfers.held == {}
+
+
+async def test_a_listing_waits_past_the_wait_a_transfer_is_refused_at(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a listing that finds no slot is refused after `ch_pool_wait_ms`: an
+    erasure step or the sweep waits for its slot."""
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 10)
+    stalled = [asyncio.create_task(_count("org-a")) for _ in range(4)]
+    await _until(lambda: bucket.listing == 4)
+    fifth = asyncio.create_task(_count("org-a"))
+    await asyncio.sleep(0.2)
+    assert bucket.listing == 4 and not fifth.done()
+    bucket.answer.set()
+    assert await asyncio.wait_for(asyncio.gather(*stalled, fifth), 5) == [0] * 5
+
+
 # ---------------------------------------------------------------- census
 
 # The per-process gates outside the reserve, and why each stays outside it.
@@ -595,6 +861,7 @@ OWN_CONNECTIONS = {
 FILES = (
     "server/core/admission.py",
     "server/core/ch.py",
+    "server/core/object_store.py",
     "server/core/pg.py",
     "server/core/tenant_slots.py",
 )
@@ -605,7 +872,10 @@ def _semaphore_lines(path: str) -> list[tuple[int, str]]:
     lines = text.splitlines()
     found = []
     for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.Call) and ast.unparse(node.func).endswith("Semaphore"):
+        # A semaphore built here, or by `slots.loop_semaphore` for each event loop.
+        if isinstance(node, ast.Call) and ast.unparse(node.func).endswith(
+            ("Semaphore", "loop_semaphore")
+        ):
             found.append((node.lineno, lines[node.lineno - 1]))
     return found
 
@@ -627,9 +897,10 @@ def _own_connections() -> list[str]:
 
 def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails on a pool a request takes from that bypasses `TenantPool`: an admission pool,
-    the ClickHouse slots, their share or the stream slots, or the Postgres places, or a new
-    semaphore in the files that hold them, or a new connection beside the Postgres pool,
-    that OUTSIDE_RESERVE or OWN_CONNECTIONS does not name with its reason."""
+    the ClickHouse slots, their share or the stream slots, the Postgres places, or the
+    document bucket's transfer, stream or listing slots, or a new semaphore in the files
+    that hold them, or a new connection beside the Postgres pool, that OUTSIDE_RESERVE or
+    OWN_CONNECTIONS does not name with its reason."""
     monkeypatch.setattr(settings, "ch_pool_maxsize", 8)
     client = ch.CHClient()
     pools: dict[str, Any] = {name: admission._POOLS[name] for name in admission.POOLS}
@@ -637,12 +908,18 @@ def test_every_per_process_pool_keeps_the_reserve(monkeypatch: pytest.MonkeyPatc
     pools["clickhouse share"] = client._share_slots
     pools["clickhouse streams"] = client._stream_slots
 
-    async def postgres() -> None:
+    async def of_a_loop() -> None:
         pools["postgres pool"] = pg._pool_places()
         for name in pg._class_caps():
             pools[f"postgres {name} sessions"] = pg._class_places(name)
+        for name, registry, size in (
+            ("transfers", object_store._TRANSFERS, object_store._TRANSFER_SLOTS),
+            ("streams", object_store._STREAMS, object_store.STREAM_SLOTS),
+            ("listings", object_store._LISTINGS, object_store.LISTING_SLOTS),
+        ):
+            pools[f"bucket {name}"] = object_store._slots(registry, size)
 
-    asyncio.run(postgres())
+    asyncio.run(of_a_loop())
     for name, pool in pools.items():
         assert isinstance(pool, TenantPool), name
     seen = set()

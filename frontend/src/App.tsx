@@ -213,11 +213,17 @@ export default function App() {
   }, [view, authed, identity?.org, identity?.namespace]);
 
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
-  const inspectedNamespace = useStore((s) => s.inspectedScope?.namespace);
+  const inspectedScope = useStore((s) => s.inspectedScope);
   const inspect = useStore((s) => s.inspect);
   // A memory is read in a namespace: with none picked and none named by how it was opened,
   // there is none to read it in (memory.get requires one), and the drawer stays closed.
-  const inspecting = !!inspectedKey && !!identity && !!(inspectedNamespace ?? identity.namespace) && !denied;
+  // An exact ID can name a record stored under an empty key.
+  const inspecting =
+    inspectedKey !== null &&
+    (inspectedKey !== "" || !!inspectedScope?.memoryId) &&
+    !!identity &&
+    !!(inspectedScope?.namespace ?? identity.namespace) &&
+    !denied;
   const setAuthed = useStore((s) => s.setAuthed);
   const gateReason = useStore((s) => s.gateReason);
   const sessionExpired = useStore((s) => s.sessionExpired);

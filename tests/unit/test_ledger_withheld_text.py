@@ -752,6 +752,7 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "duplicate_key": _A_KEY,
     },
     "memory.delete": {"memory_key": _A_KEY},
+    "memory.delete_unreadable": {"memory_id": _A_KEY},
     "memory.delete_version": {"memory_key": _A_KEY, "version": _A_KEY},
     "memory.demote": {"memory_key": _A_KEY},
     "memory.import_curated": {

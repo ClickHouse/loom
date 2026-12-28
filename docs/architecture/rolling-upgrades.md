@@ -232,8 +232,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    writes check the election's token (`LEADER_WRITES`), and no ClickHouse write does. An
    older build leaves the lease to a newer one only when their schema versions differ (each
    build's last migration number): a code-only release never hands over, and the old leader
-   keeps the workers until it stops. Either way the order replicas are replaced in does not
-   matter. Under the Postgres authority every workers pod also runs the code workers that
+   keeps the workers until it stops. When a conflict decision can remove both links
+   between sessions of one key, [drain the old resolver](../operations/upgrades.md#conflict-resolver-handover)
+   before allowing those decisions. The old resolver needs both links to recognise the
+   decision and could retire a memory a reviewer kept. Under the Postgres authority
+   every workers pod also runs the code workers that
    read an entry's mirror over the entries it owns
    ([entry shards](../operations/code-index-operations.md#entry-shards)), and those never
    hand over: a pod of the older build runs its entries beside the newer schema until it is
@@ -25792,20 +25795,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       N's `live.query` answers such a call `skipped` with reason `audience`, naming no
       source and reading no registration; an ad hoc call keeps its `generated` and
       `statement_digest`, and a composite's live part there is skipped as well. Its
-      coverage leg is `skipped` with `audience`, and the reply's leg of a composite call
-      with such a part reads `partial`, or `skipped` when no part answered, with
-      `audience`; the SDK's `asker_note` reads either as live evidence the audience
-      withheld, and the broker's classify step reads a leg there the same way. An N-1
-      build that skips no such call answers the same call or part `not_found`, a call with
-      its close matches, as for an operation that does not exist. An N-1 build that
-      already skips a call sent alone answers an ad hoc call's skip without `generated`
+      coverage leg is `skipped` with `audience`. Each such part counts one in the reply's
+      `withheld.audience`. The reply's leg of its composite call reads `partial`, or
+      `skipped` when no part answered, with `audience` only when the router found that the
+      cut alone kept the call from `ok`. With a part that failed on its own, such as one
+      skipped for a column that a part that answered does not have or a search part read
+      partly for its own timeout, the leg keeps the call's `partial` or `unavailable` with
+      no reason. The SDK's `asker_note` reads a leg with `audience`, or a count under
+      `withheld.audience`, as live evidence the audience withheld, and the broker's
+      classify step reads a leg there the same way. An N-1 build that skips no such call
+      answers the same call or part `not_found`, a call with its close matches, as for an
+      operation that does not exist. An N-1 build that skips a call sent alone but
+      predates the composite part's skip answers an ad hoc call's skip without `generated`
       and `statement_digest`, and a composite's live part `not_found`, so the composite
-      call's leg reads `partial` or `unavailable` with no reason. While both builds serve,
-      the same request reads either way by the replica that answers; neither runs the call
-      or serves a row of a namespace the audience does not read, and both answer a
-      namespace the caller cannot read `not_found`. Nothing is stored, so a rollback needs
-      no step. `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py`
-      and `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
+      call's leg reads `partial` or `unavailable` with no reason. An N-1 build that
+      already skips the composite part answers it `skipped` with `audience` and the ad hoc
+      skip with both fields, but its reply leg of the composite call reads `partial` or
+      `unavailable` with no reason. An N-1 build that gives that leg `audience` whenever a
+      part was cut does so beside a part that failed too. An N-1 build that gives it
+      `audience` whenever every other part answered or was skipped reads the two failures
+      above as the cut's, and keeps the call's own state beside a part that failed in any
+      other way. Neither of these two counts the cut in `withheld`, so on the second the
+      reply to a composite call with a part cut and another part failed gives `asker_note`
+      nothing, where N's counts the cut. While both builds serve, the same request reads
+      either way by the replica that answers; neither runs the call or serves a row of a
+      namespace the audience does not read, and both answer a namespace the caller cannot
+      read `not_found`. Nothing is stored, so a rollback needs no step.
+      `tests/unit/test_live_query_handler.py`, `tests/unit/test_composite_run.py` and
+      `tests/unit/test_live_reach.py` check N's side; the mixed-version gate does not
       check this rule.
 
 1037. **A bot's own read for an audience reads its working namespace through its label**
@@ -25971,7 +25988,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       process runs it, and `tests/unit/test_access_list.py` that a list naming a set and
       anything else reads unread; the mixed-version gate does not check this rule.
 
-1042. **A GitHub source records each selected board as a container, and lists a board at
+1042. **An ingest pass of N-1 under ClickHouse alone writes without the entry's refresh
+      lease** (`code_refresh:<org>/<namespace>`; no migration). N's `code_ingest` pass holds
+      the lease for each entry it runs under either authority, and N's `code.refresh`,
+      `loom code backfill`, `loom code reconcile --heal` and `loom code ship` wait for it. A
+      code-only release leaves the workers with N-1's leader until it stops (rule 6), and
+      under ClickHouse alone that leader's pass takes no lease: until it stops, a backfill
+      or heal of N can write an entry beside it, as with every earlier build, and a
+      `code.refresh` of N runs beside it instead of waiting. `loom code ship` keeps its read
+      slack of twice the pass cap under ClickHouse alone, which covers a row N-1's pass
+      builds before a read and inserts after it. Once a replica of N leads, a `code.refresh`
+      that N-1 serves takes the lease without waiting and answers `already_running` while
+      N's pass holds the entry, and the next poll indexes its push. A `loom code ship` of
+      N-1 tries the lease once, so under ClickHouse alone it exits 75 while N's pass holds
+      the entry, and a later run ships it. Under the Postgres authority every build holds
+      the lease and nothing changes. A rollback needs no step: N-1's pass again takes no
+      lease under ClickHouse alone. `tests/unit/test_code_tier_round_robin.py` checks N's
+      side, and the mixed-version gate does not check this rule.
+
+1043. **A GitHub source records each selected board as a container, and lists a board at
       the sync interval clamped to 300–900 seconds** (no migration; no wire field added or
       removed; a stored container entry keeps its shape). N records each selected board as
       `board:<owner>/<number>` in the source's containers and names it among the source's

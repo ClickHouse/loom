@@ -1944,7 +1944,7 @@ async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await C.revision_rows(ORG, NS, _UUID, peer_id=None, scope=scope, ch=ch)
     await C.mark_active_by_ids(ORG, [_UUID], ch=ch, namespace=NS)
     await C.settle(
-        ORG, namespace=NS, retire=[_UUID], activate=[], audit_note="note", when=_DT, ch=ch
+        ORG, namespace=NS, retire=[_UUID], survivors={}, audit_note="note", when=_DT, ch=ch
     )
     await B.find_active_pattern(_UUID, org=ORG if f else None, ch=ch)
     await B.list_for_scope(ORG, NS, scope="namespace" if f else None, ch=ch)

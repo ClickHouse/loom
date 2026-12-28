@@ -3718,7 +3718,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
             org,
             namespace=ns,
             retire=[],
-            activate=ids,
+            survivors={mid: ("active", []) for mid in ids},
             audit_note="allow",
             when=naive_utc_now_seconds(),
             expected_sha256=expected,
@@ -3744,7 +3744,7 @@ async def test_activation_keeps_reviewed_links_safe_under_postgres(
     after = await lifecycle.heads_by_ids_for_write(org, ns, ids, strong=True)
     for mid, other in (ids, ids[::-1]):
         assert after[mid].status == ("active" if change == "none" else "conflicted")
-        assert after[mid].conflict_with == [other]  # kept, as a resolve leaves it
+        assert after[mid].conflict_with == ([] if change == "none" else [other])
     assert after[ids[1]].content_sha256 == (expected[ids[1]] if change == "none" else changed_hash)
 
 

@@ -23,6 +23,7 @@ from loom import (
     file_cached_filters,
     file_checked_arguments,
     file_class_choices,
+    file_class_handlers,
     file_class_operands,
     file_encoders,
     file_field_writes,
@@ -891,6 +892,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
                 file_scoped_pairs.request(catalog, query, _terms) is not None
                 or file_scoped_pairs.reported_classes(catalog, query, _terms) is not None
                 or file_action_details.request(catalog, query, _terms) is not None
+                or file_class_handlers.request(catalog, query) is not None
                 or file_paired_inputs.request(catalog, query) is not None
                 or reported_owner(catalog, query) is not None
             )
@@ -1200,6 +1202,7 @@ def source_catalog(
     go = go_loader(catalog, scripts)
     library = file_rust_reports.library_root(catalog, verified)
     rust = rust_loader(catalog, verified, library)
+    branch_index = branches(catalog, verified, lambda s: _cached_terms(s, memo), _digest)
     return SourceCatalog(
         catalog=catalog,
         _documents=tuple(documents),
@@ -1217,7 +1220,8 @@ def source_catalog(
         _strings=MappingProxyType(string_sites(catalog, python_files, trees, _digest)),
         _limits=_limit_terms(catalog, verified),
         _escapes=MappingProxyType(escape_sites(catalog, verified)),
-        _branches=branches(catalog, verified, lambda s: _cached_terms(s, memo), _digest),
+        _branches=branch_index,
+        _handlers=file_class_handlers.sites(python_files, trees, branch_index.direct),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
         _encoders=file_encoders.sites(catalog, python_files, trees),
@@ -1770,6 +1774,7 @@ class SourceCatalog:
     _path_builders: Mapping[Link, bytes] = field(repr=False)
     _validators: Mapping[Link, Validation] = field(repr=False)
     _branches: BranchIndex = field(repr=False)
+    _handlers: frozenset[tuple[str, bytes]] = field(repr=False)
     _class_choices: frozenset[tuple[_Declaration, file_class_choices.Choice]] = field(repr=False)
     _bounds: Mapping[bytes, str] = field(repr=False)
     _queries: Mapping[bytes, str] = field(repr=False)
@@ -2182,6 +2187,8 @@ class SourceCatalog:
             ordered := file_sequence_order.paths(self.catalog, query, _terms, self._sequence_orders)
         ) is not None:
             return ordered
+        if handlers := file_class_handlers.request(self.catalog, query):
+            return handlers.paths if all(key in self._handlers for key in handlers.keys) else ()
         if request := file_class_operands.request(self.catalog, query):
             return request.paths if request.actions <= self._class_operands else ()
         if (

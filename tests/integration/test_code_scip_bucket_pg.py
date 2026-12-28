@@ -174,14 +174,12 @@ async def test_a_put_whose_slot_comes_after_the_lease_is_not_sent(
             yield lease
 
     monkeypatch.setattr(object_store, "transfer", asking)
-    slots = object_store.loop_semaphore(object_store._TRANSFERS, object_store._TRANSFER_SLOTS)
-    for _ in range(object_store._TRANSFER_SLOTS):
-        await slots.acquire()
-    upload = asyncio.create_task(_upload(_batch(), 0))
-    await asyncio.wait_for(asked.wait(), 10)
-    await asyncio.sleep(1.2)  # past the 1 s lease, the upload still waiting for a slot
-    for _ in range(object_store._TRANSFER_SLOTS):
-        slots.release()
+    async with contextlib.AsyncExitStack() as held:  # every transfer slot of the loop
+        for _ in range(object_store._TRANSFER_SLOTS):
+            await held.enter_async_context(transfer())
+        upload = asyncio.create_task(_upload(_batch(), 0))
+        await asyncio.wait_for(asked.wait(), 10)
+        await asyncio.sleep(1.2)  # past the 1 s lease, the upload still waiting for a slot
     with pytest.raises(OverloadedError, match="not stored within its upload lease"):
         await upload
     assert bucket.puts == []

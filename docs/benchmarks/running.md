@@ -2081,13 +2081,25 @@ capacity class and can store them ([results](./results.md#class-run)). It spends
 server embeds every probe query with the corpus's model, and the legs beside the load mix
 replay its `assistant.ask` answers, so the run takes a spend cap. A run that will store
 settings needs a listed corpus at its own width, and one for admission the report of a
-passed restore drill ([below](#a-class-runs-restore-drill)):
+passed restore drill ([below](#a-class-runs-restore-drill)). A run that admits its class
+runs every leg with `--leg all`, the failover, labelled and governance legs and their
+flags included ([below](#class-run-failover-labelled-and-governance-legs)), and the
+`cold` leg with its [restart hook](#restart-hook), and names with
+`--other-authority-report` the report of the admission run of the same class against a
+deployment of the other memory authority ([failover leg](#failover-leg)):
 
 ```bash
 PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
     --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
-    --spend-cap-usd <cap> --admission --drill-report drill.json
+    --spend-cap-usd <cap> --admission --drill-report drill.json --leg all \
+    --shape-file shape.json --plan-rates earlier-class-report.json \
+    --restart-command '<hook> {replica}' --replicas <a>,<b>,<c> \
+    --host-memory-gb <gb> --other-authority-report other-authority.json
 ```
+
+Without `--leg all` the run measures every leg but those three, without the hook the
+`cold` rows are withheld, and without `--other-authority-report` its failover row proves
+one memory authority: in each case it admits no class.
 
 Point it at a ClickHouse the run may load, and at a server from source that reads that
 ClickHouse, with auth on, the corpus's embedding model and background workers on
@@ -2100,13 +2112,13 @@ documents scope it loaded through the server, and refuses a server that returns 
 clusters is off or stalled, and the `cold` and `backfill` legs while no process runs it.
 `--tokens` is the load mix's tokens file ([documents load mix](#documents-load-mix));
 its `admin` token is a platform admin's, which the settings ops need. `--leg` runs one
-leg, and may be repeated; a leg that does not run at the class, `ivf-vs-scan` at `10m`,
-is refused. The legs `thresholds`, `metadata-filter`, `concurrency`, `scoped`,
-`stored-bytes`, `lexical`, `literal`, `cold` and `backfill` run beside the load mix, so
-the corpus that `--shape` names (`full` by default) is loaded first. A scope's namespace
-stays for the next run, so a second run of the same class loads nothing. The report is
-written as each row is judged, to `bench/out/documents_scale/class-<class>.json` unless
-`--out` names another file.
+leg, and may be repeated, or every leg of the class with `--leg all`; a leg that does not
+run at the class, `ivf-vs-scan` at `10m`, is refused. The legs `thresholds`,
+`metadata-filter`, `concurrency`, `scoped`, `stored-bytes`, `lexical`, `literal`, `cold`
+and `backfill` run beside the load mix, so the corpus that `--shape` names (`full` by
+default) is loaded first. A scope's namespace stays for the next run, so a second run of
+the same class loads nothing. The report is written as each row is judged, to
+`bench/out/documents_scale/class-<class>.json` unless `--out` names another file.
 
 The `cold` leg restarts ClickHouse replicas through an operator's
 [restart hook](#restart-hook), run once for each replica
@@ -2141,40 +2153,43 @@ graph tables take a new quantization only at the next embedding rebuild, and unt
 the memory budget prices each at the quantization it declares. A column's codec is held
 in its table's definition, so the run reports it and sets nothing for it.
 
-A run that admits a deployment to its class takes `--admission` and every leg on the
-reference shape: the class's scopes loaded from a listed corpus at the sizes the class
-sets ([results](./results.md#class-run)), beside the load mix's `full` corpus
-(`--shape full`, the default). `--admission` with another `--shape` stops the run before
-any leg, with exit status 3. The report's header and its `admission` block record the
-load mix's corpus as `shape`. The block lists each target the class publishes with its
-measured value, and the verdict of each leg that runs at the class
-([overview](./overview.md)). `ivf-vs-scan` runs at `100m` only, so a `10m` run leaves it
-out of its legs, its verdict and its block. The warm vector targets read the documents
-graph's cell at the `ef` and rescore multiplier the `graph` leg chose for every class,
-and the metadata-filtered p95 the slowest filter on either method of the chosen filter
-cell. The lexical and literal targets read those legs' p95 and CPU, the cold vector
-target the slowest method's p95 over the cold leg's restarts, and the sync rate the
-documents an hour the `backfill` leg wrote. The knowledge targets read the load mix's
-`search.plain` p95 and p99, the permission-filtered target its `search.permissioned`
-p95, and the link targets its `links.depth1` and `links.walk3` p95, each the worst over
-every leg the mix ran beside. The report's `mix` keeps, per entry, its worst p95 and p99
-and the count of windows that sent it a call, by its verdict in each. Such a target is
-measured only once a window passed its entry and each other window passed it too or read
-`unresolved`, as a window too short to bound the entry's bar does: a window that failed
-the entry, on a bar or on its errors, or answered none of its calls, leaves the target
-unmeasured. A target nothing measured reads `measured: null` and is not met, and six
-targets are read from nothing yet (`SOURCES` in `bench/documents_scale_class.py`
-reads them as unmeasured): `unfiltered_p95_ms`, `backfill_days`, `memory_search_p95_ms`,
-`code_search_p95_ms`, `conversations_p95_ms` and `other_p95_ms`. So no class run reads
-admissible until legs measure them. A run whose verdict is not `pass`, as when a sweep
-left a setting moved, is not admissible either. Only when a report reads
-`admissible: true` does the run print
-`admit: set capacity_class to <class> through settings.set`; a platform admin of a
+A run that admits a deployment to its class takes `--admission` and every leg
+(`--leg all`) on the reference shape: the class's scopes loaded from a listed corpus at
+the sizes the class sets ([results](./results.md#class-run)), beside the load mix's
+`full` corpus (`--shape full`, the default). `--admission` with another `--shape` stops
+the run before any leg, with exit status 3. The report's header and its `admission`
+block record the load mix's corpus as `shape`. The block lists each target the class
+publishes with its measured value, the verdict of each leg that runs at the class, the
+failover, labelled and governance legs included, and the memory authorities a passing
+failover row proved ([overview](./overview.md)). `ivf-vs-scan` runs at `100m` only, so
+a `10m` run leaves it out of its legs, its verdict and its block. The warm vector targets
+read the documents graph's cell at the `ef` and rescore multiplier the `graph` leg chose
+for every class, and the metadata-filtered p95 the slowest filter on either method of the
+chosen filter cell. The lexical and literal targets read those legs' p95 and CPU, the
+cold vector target the slowest method's p95 over the cold leg's restarts, and the sync
+rate the documents an hour the `backfill` leg wrote. The knowledge targets read the load
+mix's `search.plain` p95 and p99, the permission-filtered target its
+`search.permissioned` p95, and the link targets its `links.depth1` and `links.walk3` p95,
+each the worst over every leg the mix ran beside but the failover leg, whose windows
+beside a stop judge no knowledge read: reads may miss while a component is down. The
+report's `mix` keeps, per entry, its worst p95 and p99 and the count of windows that sent
+it a call, by its verdict in each. Such a target is measured only once a window passed
+its entry and each other window passed it too or read `unresolved`, as a window too short
+to bound the entry's bar does: a window that failed the entry, on a bar or on its errors,
+or answered none of its calls, leaves the target unmeasured. A target nothing measured
+reads `measured: null` and is not met, and six targets are read from nothing yet
+(`SOURCES` in `bench/documents_scale_class.py` reads them as unmeasured):
+`unfiltered_p95_ms`, `backfill_days`, `memory_search_p95_ms`, `code_search_p95_ms`,
+`conversations_p95_ms` and `other_p95_ms`. So no class run reads admissible until legs
+measure them. A run whose verdict is not `pass`, as when a sweep left a setting moved, is
+not admissible either, nor is one without a passing failover row of each memory authority
+([failover leg](#failover-leg)). Only when a report reads `admissible: true` does the run
+print `admit: set capacity_class to <class> through settings.set`; a platform admin of a
 deployment of that release then sets `capacity_class`
 ([capacity class](../operations/monitoring.md#capacity-class)). A report that is not
 admissible names the targets not met or not measured, the legs that did not pass, the
-run's verdict and the drill's verdict, leaves the setting as it is, and exits with
-status 3 even when every row passed.
+memory authorities not proved, the run's verdict and the drill's verdict, leaves the
+setting as it is, and exits with status 3 even when every row passed.
 
 #### A class run's restore drill
 
@@ -2209,9 +2224,251 @@ own, and the other stores the drill lists. Then, in this order:
      --report drill.json
    ```
 
-4. Start the class run with `--admission --drill-report drill.json`.
+4. Start the class run with `--admission --drill-report drill.json --leg all` and the
+   extra legs' flags ([below](#class-run-failover-labelled-and-governance-legs)).
 
-In this order, the drill times the restore of the same corpus the class run measures.
+In this order, the drill times the restore of the same corpus the class run measures. A
+class is admitted by two such runs, one against a deployment of each memory authority,
+so each deployment takes these steps with a drill of its own: the second run reads the
+first's drill from its report ([failover leg](#failover-leg)).
+
+### Class run: failover, labelled and governance legs
+
+The class run runs three more legs only when `--leg` names them or `--leg all` is given,
+after every other leg and in this order. Each runs beside the load mix and puts one row
+under `legs.<leg>.leg` of the class report, and a run without all three admits no class.
+A leg's verdict is:
+
+- `withheld` when a precondition refuses it, the server lacks an op or field it needs, a
+  setting it moves changed during the run, or a mix window reached the spend cap, which
+  stops the leg there with the misses and figures it recorded;
+- `unresolved` when the mix beside one of its parts was withheld (a missed rate, an
+  unread spend or an entry that is not built, each named) or could not bound a knowledge
+  read against its target;
+- `fail` on any miss. An error part-way is one more miss on the leg's own row, beside the
+  misses it already recorded.
+
+A part that a precondition alone refuses is withheld while the others run, and the leg
+then cannot pass.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_class.py --capacity-class 10m \
+    --corpus <name> --corpus-dir <dir> --dim <width> --tokens tokens.json \
+    --spend-cap-usd <cap> --leg failover --shape-file shape.json \
+    --leg labelled --leg governance --plan-rates earlier-class-report.json
+```
+
+Add `--dry-run` to the same command to check it first. It sends no request, prints the
+legs in the order they run, the corpus admission and each precondition it can read
+offline (the legs asked run at the class, the restart hook's flags, the tokens file, the
+server URL, the shape file, the earlier reports, the ops each extra leg needs, and with
+`--admission` the shape and the drill report, all but the drill's build), and exits 0
+when each holds, else 3. A governance leg without `--plan-rates`, or with a report that
+holds no rates, exits 3. With `--admission` it also prints a `cannot admit:` line for
+each thing that keeps the run from admitting its class whatever it measures: a leg of
+the class it would not run, no restart hook, no `--other-authority-report`, or one the
+run would refuse, whose build it compares with the drill's. These leave the exit status
+alone, since the first of a class's two runs has no other report.
+
+Every row the legs write is in the bench org. Every setting a leg changes is set back
+with `expected` when the leg ends, so a crashed run leaves at most one stale override,
+which the next run's `expected` refuses. The tokens the legs mint come from `mint-token`
+under the `--env` file and the process's `LOOM_` variables alone, so they hold the
+deployment's signing key.
+
+#### Failover leg
+
+`failover` needs `--shape-file`, a JSON file that names the deployment's Loom servers,
+source workers, ClickHouse replicas and Keeper nodes by zone, and the argv that stops and
+starts each of them. Without it the leg is withheld and the others run:
+
+```json
+{
+  "name": "acme-three-zone",
+  "kind": "three_zone",
+  "authority": "clickhouse",
+  "servers": [
+    { "name": "loom-a", "zone": "z1", "url": "https://loom-a.example.com" },
+    { "name": "loom-b", "zone": "z2", "url": "https://loom-b.example.com" }
+  ],
+  "source_workers": [{ "name": "worker-a", "zone": "z1" }],
+  "replicas": [
+    {
+      "name": "ch-z1",
+      "zone": "z1",
+      "http": "https://user:pass@ch-z1.example.com:8443",
+      "keeper": "keeper-z1"
+    }
+  ],
+  "keepers": [["keeper-z1", "z1"]],
+  "actions": {
+    "ch-z1": { "stop": ["ops", "stop", "ch-z1"], "start": ["ops", "start", "ch-z1"] },
+    "zone:z1": { "stop": ["ops", "stop-zone", "z1"], "start": ["ops", "start-zone", "z1"] }
+  }
+}
+```
+
+One replica of three is shown; every server, worker, replica, Keeper node and zone needs
+both actions.
+
+- `kind` is `shared` (at least two replicas), `three_zone` (three replicas in three
+  zones, one Keeper node in each) or `two_replica` (two replicas and three Keeper nodes,
+  one in a zone that holds no replica).
+- `authority` is the memory authority the deployment runs. The leg is withheld when the
+  file names another authority than the one the first server's `/v1/health` reports. A
+  class is admitted on both memory authorities, so run an admission run, with its own
+  drill report, against a deployment of each, and pass the first run's report to the
+  second with `--other-authority-report`; the first exits 3, having proved one. The
+  second counts that report only when it holds what the second holds itself to: the same
+  class, a corpus that admits, the reference shape, the build the second's server
+  serves, every leg of the class passed (`class_legs_pass`), every target met, a passing
+  run verdict, a passing failover row on the other authority, and in its `admission`
+  block a passed restore drill by that build other than the one the second read. The
+  second's `needs` and printed line name each authority not proved, then each of these
+  the report lacks, or that it proved the second's own authority. The drill is the other
+  deployment's own because what it restores and times depends on the authority: on a
+  ClickHouse authority deployment it restores the memory authority's own store, and on a
+  Postgres one it restores ClickHouse alone and reconciles it against a copy of the
+  Postgres, which it does not restore.
+- The file names at least two servers, and one outside each zone the leg stops: the first
+  replica's and, on three zones, the second replica's.
+- `http` is a replica's own URL, so a read that must see what that replica holds goes to
+  it alone.
+- An unknown or missing key refuses the file, naming it.
+  `PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_governance.py shape.json`
+  checks a file offline.
+
+Each action runs as its argv with no shell and a 600-second timeout; the action of a
+replica whose host holds a Keeper node stops both. A stop that fails is a miss and is
+followed by the start all the same, since it may have stopped the component. A start
+that fails fails the leg rather than leaving a component down. Every server the file
+names reports its version from `/v1/health` into the row, so a run with builds N-1 and N
+side by side records both.
+
+The leg's parts, in order:
+
+1. Stops: a server, a source worker, a replica and a zone in turn, while probe reads
+   inside a run and probe writes run. The run and its reads go under a writer bot the leg
+   mints on namespace `a` (a read-only bot's reads join no run), each read naming the run
+   in its `X-Loom-Run-Id` header, and the writes go under the load test's `sync` token.
+   The source-worker stop is judged by the sync watermark of a source of the bench org
+   assigned to a worker subject that has synced once. It is read once each such source
+   has synced again, or once `knowledge_source_sync_interval_seconds` and five minutes
+   have passed since the worker came back; with no such source, that stop is
+   `unresolved`.
+2. Zone loss, on the asynchronous shapes: a token revocation and a confirmed grant to
+   `public` on a fresh collection raced against a zone loss three times. Each trial reads
+   the stored grant and its governance journal record where the deployment's memory
+   authority keeps them. A deployment without a governance journal store writes no
+   record, so there the grant is judged by its listing, its row and the public search.
+   The trials need `grants.create` with `dry_run` and `preview_sha256`, and without them
+   they alone are withheld.
+3. Required receipts: `audit_reads_required` set to `all` with the second replica stopped
+   (on three zones, that replica's whole zone, Keeper node included).
+4. Restrictive changes, on two replicas: a revocation, a legal hold and a memory deletion,
+   then a wait for their governance journal records. Without a journal store the wait
+   alone is withheld.
+
+The probe reads and writes, the receipt reads and the restrictive changes all go to
+`--base-url`; only the zone-loss trials read through a server the file names outside the
+stopped zone. So `--base-url` must be the endpoint that balances over the file's servers
+and keeps serving through each stop. Pointed at the first server, or at an endpoint in
+the first replica's zone, the leg reports lost reads and a missed recovery that the
+deployment would not show.
+
+#### Labelled leg
+
+`labelled` writes the bench org's derived shadows straight into ClickHouse: copies of
+each target's own rows at 10% and then 50% of target and shadow, each chunk with its
+vector and its copy row and each copied document with its document row, as the server
+stores a shadow's rows, and their label sets where the server reads them (Postgres under
+its memory authority, which `/v1/health` names). A target is any document namespace of
+the bench org but a mirror, a code store, a shadow or the org layer `_org`, which no
+call may name, and a name starting `lab-` or `col-`, as the label inputs and the
+collections the legs create are. The leg needs the label sets table, free disk for 1.2
+times the corpus, `knowledge.vector_search_report` and the grant preview fields.
+
+- Before the first phase it deletes the chunks, copy rows and document rows an earlier
+  run copied into those shadows, then in one statement every posting in those shadows
+  but the postings of the rows still there, so each phase holds the share it names.
+- It reads each copy back. A shadow that holds other than the rows a phase copies
+  withholds that phase, naming the share it found, and one short of or past the revoke
+  copy withholds that part.
+- To read the vector report it sets `vector_method_clear_share` and then
+  `vector_method_report_share` to the lowest values the settings take, waits for two
+  passes of the threshold watch, and expects every sampled shadow whose rows reach that
+  report share to be listed.
+- Beside each part the mix's bot, answer app and peak readers read under tokens minted
+  again for their own subjects just before each window, each holding a fixed random half
+  of the label inputs, so a shadow's label sets admit part of what each reads. The run's
+  paired reads go under a writer bot minted on `a`, against the load test's read-only bot
+  outside the run.
+
+The revoke parts grant everyone on the collection `col-lab-rev`, since a grant to
+everyone is held on a collection alone. A bot reads a document there and one in a label
+input and writes to each target, and every write must be stored in its target's shadow
+carrying the collection's removal entry. The leg copies rows with that label and entry
+into the shadows of the 100 largest targets until they total 10% of the largest
+collection, one copy for both revokes kept under the label and entry it carries. It then
+revokes the grant with those targets on a graph and again on the compressed scan, and
+puts each target's documents method back as it found it. Searches for the public
+audience meanwhile read a fresh collection granted to `public`. Each revoke checks that:
+
+- a holder of the collection and the label input, who reads the collection by a grant of
+  its own since a token's claim opens no collection, reads the shadows under the label
+  predicate with no removal condition. Its statements are read from `system.query_log`
+  on every replica of the Loom cluster, or the connected server alone when there is none;
+- a reader who holds the label input but not the collection is served the bot's writes
+  before the revoke and not after it.
+
+#### Governance leg
+
+`governance` needs `--plan-rates`, an earlier class report (or a file holding
+`{"rates": {"audit": <rows/s>, "receipts": <rows/s>}}`) whose audit and receipt rates
+seed 92 days of history before the audit chain seals its first window. An earlier
+passing run of the same class also lowers the preview time bound to its own figure. The
+leg is withheld when:
+
+- the chain has sealed a window;
+- `compliance_export_max_bytes` is not its default;
+- the bench org holds fewer namespaces than the class, counted without its mirrors and
+  derived shadows.
+
+It runs last because it erases the largest collection, which the next run loads again.
+Before that erasure it exports the collection into one file, with read receipts seeded
+at the run's measured receipt rate over `retention_read_receipts_days`. Its identifier
+search runs the shell script `loom erasure speaker preview` prints, so the host needs
+`sh` and `jq`.
+
+It also seeds five namespaces of derived memories and documents built from the person's
+items, and of decisions that quote the person and cite one of their meetings, recorded
+with `decision.record` under the decision extractor's identity.
+
+- Such a decision holds no edge of its own. The lineage worker's backfill gives it one
+  to the meeting its citation names, and reaches a new namespace only at the worker's
+  next discovery read. The leg records the decisions as soon as the meetings are stored,
+  waits for their edges for one discovery interval and one pass of the worker from then,
+  and after that until 30 minutes pass with no new one. It stops sooner once every
+  decision has its edge.
+- Only then does it count the extractor's own decisions over the meetings, and fewer
+  than it needs withhold the leg before anything is restricted.
+- A person granted admin there then restricts the namespaces. The requester, the bench's
+  admin token, names none of them, which a restricted namespace requires whatever grant
+  the caller holds (registering them made it their admin), so its org-wide view leaves
+  them out. The receipts must count the derived rows in `derived_outside_scope` and the
+  decisions with an edge in `decisions_outside_scope`.
+- After the previews, it uploads again 100 threads without the person's message, as a
+  sync stores a thread its upstream removed the message from, and waits until every
+  thread's head holds no message of the person. The receipts must count each such
+  thread whose older version still held the message in `copies_purged`.
+
+It spends on top of the load mix's `assistant.ask` answers. Seeding the person uploads
+13,120 meetings and makes about 40,000 embedded derived-row writes (the extractor's
+decisions among them) and 20,000 links: about 8 million embedding tokens at about 200
+tokens a row, besides the extractor's model calls over the seeded meetings. The report
+holds the spend against `--spend-cap-usd`, read before and after each mix window of
+every leg, so a leg stops at the cap, its seeding counted, and is withheld with what it
+measured until then.
 
 ### Web CPU a call
 
