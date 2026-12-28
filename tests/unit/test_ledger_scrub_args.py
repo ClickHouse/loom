@@ -718,8 +718,8 @@ async def test_a_subject_that_starts_with_the_end_user_prefix_is_matched_by_the_
     filed under that id as a row its `user_id` selects, or a row whose `subject` is
     `user:` and that id as the user's own end-user row; when a row its `user_id` selects
     loses a `subject` that starts with `user:` and is not `user:` and that id; when it
-    counts or rewrites the row of the end user whose `subject` is that id as given; or
-    when a second run counts or changes a row."""
+    counts or rewrites a row filed under another id whose `subject` is that id as given;
+    or when a second run counts or changes a row."""
     get = {"memory_key": "notes/one"}
     rows = [
         # The end user `u1`: its `subject` is the id of the erasure as given.
@@ -753,7 +753,8 @@ async def test_a_subject_that_starts_with_the_end_user_prefix_is_matched_by_the_
     assert (row["user_id"], row["subject"], row["memory_key"]) == (ERASED, "ci", ERASED)
     assert row["args"] == pointed_at
     assert _less(row, *columns) == _less(written, *columns)
-    # A row its `user_id` selects keeps a `subject` that starts with `user:` and is not its own.
+    # A row the `user_id` selects keeps a `subject` that starts with `user:` and is not
+    # `user:` and the id.
     row, written = after["filed-as"], before["filed-as"]
     assert (row["user_id"], row["subject"], row["memory_key"]) == (ERASED, "user:u1", ERASED)
     assert row["args"] == pointed_at
@@ -764,7 +765,7 @@ async def test_a_subject_that_starts_with_the_end_user_prefix_is_matched_by_the_
     assert (row["user_id"], row["subject"], row["memory_key"]) == (ERASED, ERASED, ERASED)
     assert row["args"] == pointed_at
     assert _less(row, *columns) == _less(written, *columns)
-    # The row of the end user `u1` reads as written.
+    # The row filed under `u1` reads as written.
     assert after["end-user"] == before["end-user"]
     assert await scrub("org-a", "user:u1", spellings, naming, ch=kept) == 0  # type: ignore[arg-type]
     assert await _rows(kept) == after
