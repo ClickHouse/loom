@@ -352,10 +352,11 @@ def decision_due(derived_at: datetime, window: Rolling) -> datetime:
     return derived_at + window.expire_age - DECISION_LEAD
 
 
-def mined_at(derived_at: datetime | None, since: datetime | None) -> datetime | None:
-    """The derivation time a mined copy is recorded at: its own (`derived_at`), or for a
-    legacy copy, derived before the source began rolling at `since` or naming no time,
-    `since`, from which `Clock.due` counts its age; None when neither is known."""
+def counted_from(derived_at: datetime | None, since: datetime | None) -> datetime | None:
+    """The derivation time a copy's age counts from, which a mined copy's range is recorded
+    at: its own (`derived_at`), or for a legacy copy, derived before the source began
+    rolling at `since` or naming no time, `since`, as `Clock.due` counts it; None when
+    neither is known."""
     return (
         derived_at if derived_at is not None and (since is None or derived_at >= since) else since
     )
@@ -475,11 +476,11 @@ __all__ = [
     "attested",
     "cleared",
     "clock",
+    "counted_from",
     "decision_due",
     "document_rolling",
     "expired_map",
     "may_be_rolling",
-    "mined_at",
     "mined_ranges",
     "record_mined",
     "rolling_kind",

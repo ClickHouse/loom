@@ -317,12 +317,12 @@ def test_the_decision_lead_covers_the_cascade_the_purge_and_a_sweep() -> None:
 
 def test_a_mined_copy_is_recorded_at_its_derivation_time_or_the_clock_start() -> None:
     since = NOW - timedelta(days=3)
-    assert rolling.mined_at(NOW, since) == NOW
+    assert rolling.counted_from(NOW, since) == NOW
     # A legacy copy counts its age from the clock's start, as `Clock.due` does.
-    assert rolling.mined_at(NOW - timedelta(days=9), since) == since
-    assert rolling.mined_at(None, since) == since
-    assert rolling.mined_at(NOW, None) == NOW
-    assert rolling.mined_at(None, None) is None
+    assert rolling.counted_from(NOW - timedelta(days=9), since) == since
+    assert rolling.counted_from(None, since) == since
+    assert rolling.counted_from(NOW, None) == NOW
+    assert rolling.counted_from(None, None) is None
 
 
 def test_mined_revisions_are_kept_in_at_most_four_ranges() -> None:

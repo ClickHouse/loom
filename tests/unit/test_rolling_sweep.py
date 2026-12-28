@@ -23,6 +23,7 @@ import pytest
 
 from server.core import leases
 from server.knowledge.app import (
+    decision_mining,
     document_removals,
     document_state,
     legal_holds,
@@ -1061,6 +1062,68 @@ async def test_an_older_process_between_two_sweeps_has_every_edge_read_again(
     world.calls.clear()
     await world.sweep()
     assert world.calls["edges_of_source"] == []
+
+
+async def test_a_range_recorded_during_a_sweep_is_neither_stamped_nor_dropped(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the step judges the edges against the ranges the sweep read at its start:
+    a copy the mining worker recorded and mined while the sweep removed copies would have
+    its fresh decision stamped at once, or its range erased by the step's write, and the
+    decision then stamped at once by a later read."""
+    src = _mining(world)
+    fresh = NOW - timedelta(hours=1)
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, NOW - timedelta(days=26))])
+    world.edges = [_edge("decision:a", A_URI)]
+    revisions = store.source_revisions
+
+    async def mined_meanwhile(*a: Any, **kw: Any) -> list[dict[str, str]]:
+        # After the sweep read its state: revision 7 of B is recorded, then mined.
+        state = world.state(src)
+        state[rolling.MINED_KEY] = {**state[rolling.MINED_KEY], **_ranges(b=[(7, 7, fresh)])}
+        world.edges.append(_edge("decision:b", B_URI, doc_revision=7))
+        return await revisions(*a, **kw)
+
+    monkeypatch.setattr(store, "source_revisions", mined_meanwhile)
+    await world.sweep()
+    assert _stamped(world) == ["decision:a"]
+    assert world.state(src)[rolling.MINED_KEY] == _ranges(b=[(7, 7, fresh)])
+
+
+async def test_the_step_waits_for_a_mining_turn_and_runs_at_the_next_pass(
+    world: World,
+) -> None:
+    """Fails when the step reads the edges while a mining turn holds the source's mining
+    lease, under which a range is recorded and an edge citing it written, or when such a
+    sweep records its time, which leaves the step until the next interval."""
+    src = _mining(world)
+    world.state(src)[rolling.MINED_KEY] = _ranges(a=[(1, 1, NOW - timedelta(days=26))])
+    world.edges = [_edge("decision:a", A_URI)]
+    world.busy = {decision_mining.lease_name(src.org, src.source_id)}
+    tally = await world.sweep()
+    assert tally.sources == 1 and world.calls["edges_of_source"] == []
+    assert rolling.EXPIRY_SWEPT_KEY not in world.state(src)
+    world.busy = set()
+    world.now += timedelta(minutes=15)
+    await world.sweep()
+    assert _stamped(world) == ["decision:a"]
+
+
+async def test_the_heartbeats_are_read_once_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when each rolling source's step reads the heartbeats again: a pass over N
+    sources would make N identical reads."""
+    world = World(monkeypatch, _src("alpha"), _src("beta"))
+    for s in world.sources:
+        world.rolling_since(s, NOW - FORCED_SWEEP_EVERY)
+    world.terms = True
+    world.edges = [
+        _edge("decision:a", source_name="alpha"),
+        _edge("decision:b", source_name="beta"),
+    ]
+    await world.sweep()
+    assert world.calls["read_below"] == [ROLLING_MINING_MIGRATION]
+    assert _stamped(world) == ["decision:a", "decision:b"]
+    assert world.failures == []
 
 
 async def test_a_held_address_is_left_and_read_alone_once_the_read_is_whole(

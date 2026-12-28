@@ -2180,6 +2180,8 @@ def test_a_rolling_copy_is_mined_only_while_its_decisions_can_live(world: _World
     assert list(_mined_ranges(world)) == ["fresh"]
     for uri in ("old", "legacy"):
         assert (world.table.of(uri).state, world.table.of(uri).reason) == ("waiting", "rolling_due")
+        # Only a new derivation or a new clock moves its due time: no shorter wait.
+        assert world.table.of(uri).ripe_at == NOW + timedelta(seconds=mining.LAST_WAIT_S)
     clock(NOW - timedelta(days=40))
     world.shift = timedelta(hours=1)
     world.run()
@@ -2189,3 +2191,17 @@ def test_a_rolling_copy_is_mined_only_while_its_decisions_can_live(world: _World
     world.run()
     assert sorted(world.uris_mined()) == ["fresh", "legacy", "old"]
     assert sorted(_mined_ranges(world)) == ["fresh", "legacy", "old"]
+
+
+def test_a_rolling_source_records_only_the_copies_its_turn_mines(world: _World) -> None:
+    """Fails when a rolling source records the range of a copy its turn settles unmined, a
+    machine-authored one: the range would come due with no decision to stamp and have the
+    governance pass read every edge of the source for it."""
+    world.sources = [_rolling()]
+    fresh = (NOW - timedelta(days=1)).isoformat()
+    world.write("person", derived_at=fresh)
+    world.write("bot", derived_at=fresh, author_kind="bot")
+    world.run()
+    assert world.uris_mined() == ["person"]
+    assert world.table.of("bot").reason == "machine_authored"
+    assert list(_mined_ranges(world)) == ["person"]

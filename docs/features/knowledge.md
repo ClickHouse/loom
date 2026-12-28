@@ -6020,7 +6020,9 @@ while the switch cannot be read are left the same way, with no try counted. A de
 with no usable model mines nothing. A source left for a later pass shows why in
 `extract_error`: `over_cap`, `switched_off`, `switch_unread`, `no_model` or `held`, and
 a document that waits shows `not_searchable`, `rolling_due` for a rolling copy whose
-decisions would come due at once, `facets_pending` for a source with exclusion rules, `pending_notice` or `no_entry` for a Slack channel that waits for its notice, or
+decisions would come due at once (looked at again every 30 minutes until it is derived
+again), `facets_pending` for a source with exclusion rules, `pending_notice` or
+`no_entry` for a Slack channel that waits for its notice, or
 `label:<reason>` while its decisions' label cannot be derived or kept yet
 ([labels](../architecture/labels.md#mined-decisions)): the label its document gives them,
 or the one the decisions a candidate's placement or link scopes' search found add.
@@ -6235,10 +6237,10 @@ deployment lists, and the entry answers when mining was turned on as
 rows derived from them are then purged with the window: each decision before its copy is
 a day short of the window's end, and one mined before mining was turned on early in the
 window. `loom decisions extract` refuses a copy of one: only the decision mining worker
-mines it, after it records the copy's revision. From the command line it is `loom
-knowledge source update --mining`, which prints that the decisions are purged with the
-window, and `list` says so per source; the dashboard's mining switch on a rolling source
-says it too. During a rolling upgrade turning mining on for a rolling source answers 503
+mines it, after it records the copy's revision. From the command line it is
+`loom knowledge source update --mining`, which prints that the decisions are purged with
+the window, and `list` says so per source; the dashboard's mining switch on a rolling
+source says it too. During a rolling upgrade turning mining on for a rolling source answers 503
 `OVERLOADED` until every Loom process runs the build that keeps none of its decisions
 past the window (rule 1047). A `memory.ask` over a Drive passage is never answered from
 the response cache and stores no precedent, and the curator drafts no answer from a

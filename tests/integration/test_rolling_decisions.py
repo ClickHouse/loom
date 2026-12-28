@@ -87,8 +87,8 @@ async def _pinned_decision(org: str, ns: str, uri: str, outcome: str) -> tuple[s
 
 
 def _mined(**derived: datetime) -> dict[str, Any]:
-    """`rolling.MINED_KEY` as the sync worker records it before mining: revision 1 of each
-    address, derived at its time."""
+    """`rolling.MINED_KEY` as the decision mining worker records it before mining: revision
+    1 of each address, derived at its time."""
     return {
         {"launch": LAUNCH, "pricing": PRICING}[name]: rolling.stored_ranges(
             [rolling.Mined(1, 1, at)]
