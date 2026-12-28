@@ -57,6 +57,8 @@ pytestmark = pytest.mark.asyncio
 
 GONE = "label_item_gone"
 LEFT = "kept_person_inactive"
+# The text of x's second kept row: one that restates `TEXT` is merged into the first.
+OTHER = "The warehouse lease ends in the spring of next year."
 
 
 async def _check(d: Disclosing) -> dict[str, int]:
@@ -71,7 +73,7 @@ async def _listed(d: Disclosing, who: str, kind: str = GONE) -> dict[str, dict[s
     text and not `P`'s address."""
     r = await d.call(who, "namespace.worklist", {"namespace": ENG, "kinds": [kind], "limit": 100})
     assert r.status_code == 200, r.text
-    for named in (TEXT, *ROWS.values(), d.w.item_p.source_uri):
+    for named in (TEXT, OTHER, *ROWS.values(), d.w.item_p.source_uri):
         assert named not in r.text, (who, kind)
     return {e["ref"]: e for e in r.json()["entries"] if e["kind"] == kind}
 
@@ -322,7 +324,11 @@ async def test_the_rows_of_a_person_who_left_are_listed_to_the_admins_who_delete
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     d, w = requesting, requesting.w
-    kept = {await d.kept("kept-plan", w.item_p), await d.kept("kept-other", w.item_p)}
+    kept = {
+        await d.kept("kept-plan", w.item_p),
+        await d.kept("kept-other", w.item_p, value=OTHER),
+    }
+    assert len(kept) == 2
     labelled = await _bot_rows(d)
     assert await _listed(d, "ld", LEFT) == {}
 

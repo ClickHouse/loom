@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import logging
 import math
-import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
@@ -26,6 +25,7 @@ from server.core.ch import query_tag
 from server.core.error_summary import error_summary
 from server.core.logging_config import log_value
 from server.core.naming import is_mirror_name
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import access_sets
 from server.embedding import get_embedder
 from server.knowledge.domain import access_list
@@ -42,8 +42,11 @@ Address = tuple[str, str, str]
 # A mirror's sets are counted at most once in this long by each process, however many
 # sources feed the mirror: each of their turns runs the upkeep, and its audit.
 COUNT_EVERY_S: Final = 600  # not a setting: the count only steers the read, never decides it
-# The monotonic time this process last counted each mirror's sets, by (org, mirror).
-_counted_at: dict[tuple[str, str], float] = {}
+# The mirrors this process counted within `COUNT_EVERY_S`, by (org, mirror). A mirror the
+# bound drops is counted again sooner, which only steers the read.
+_counted: TtlCache[tuple[str, str], bool] = TtlCache(
+    COUNT_EVERY_S, name="knowledge.mirror_set_counts"
+)
 # The margin an audit's moves keep before the lapse of a lease that is never renewed
 # (`upkeep`'s `lapses_at`): each of their statements is bound to end before the margin
 # starts (`store.restamp`'s `until`).
@@ -181,10 +184,9 @@ async def upkeep(org: str, mirror: str, source_id: str, *, lapses_at: float = ma
 def _count_due(org: str, mirror: str) -> bool:
     """Whether this process counts `mirror`'s sets now: not within `COUNT_EVERY_S` of its
     last count, which one that failed is too."""
-    now, last = time.monotonic(), _counted_at.get((org, mirror))
-    if last is not None and now - last < COUNT_EVERY_S:
+    if (org, mirror) in _counted:
         return False
-    _counted_at[(org, mirror)] = now
+    _counted.put((org, mirror), True)
     return True
 
 

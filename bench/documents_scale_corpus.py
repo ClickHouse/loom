@@ -27,6 +27,10 @@ per group it is in:
   independent).
 
 A row's access set is its sorted, distinct list, and its `set_id` is `cityHash64` of it.
+
+The class run writes scopes of every vector class from a staged corpus (`load_scope`):
+documents as documents of five chunks, the other classes straight into their base
+tables, one namespace a scope (`SCOPE_LOADERS`).
 """
 
 from __future__ import annotations
@@ -47,6 +51,9 @@ QUERY_EVERY: Final = 1000  # cityHash64(id) % 1000 = 0 is held out as a query
 FIELDS: Final = ("id", "text", "embedding")
 DOMAIN: Final = "bench.invalid"  # a reserved name: no address of the load reaches anyone
 _SETTINGS = "non_replicated_deduplication_window = 1000"
+# The share of a documents scope's documents under each of its leading sources, `src00/`,
+# `src01/` and `src02/`.
+SOURCE_SHARES: Final = (0.1, 0.01, 0.001)
 
 
 @dataclass(frozen=True)
@@ -217,6 +224,182 @@ def queries(ch: Any, spec: CorpusSpec, n: int) -> list[Query]:
     if len(rows) < n:
         raise SystemExit(f"corpus {spec.name} holds out {len(rows)} queries; the run asks for {n}")
     return [Query(str(i), str(t), [float(x) for x in v]) for i, t, v in rows]
+
+
+# --- scopes of every vector class -----------------------------------------------------------
+
+
+class ScopeRefused(Exception):
+    """A scope the store or the corpus cannot hold as asked: a namespace holding another
+    count of the loader's rows, or a corpus with too few rows."""
+
+
+@dataclass(frozen=True)
+class ScopeLoader:
+    """How a scope of one vector class is written from a staged corpus: the table and
+    vector column a scan of the class reads, the SQL of each column the load sets beside
+    `org`, `namespace`, `embedding_model` and `embedding_dim` (over the corpus row's number
+    `r` and `text`, and the scope's `{agent:String}`), and the SQL of a row's key as text,
+    which a read returns to compare its hits by. `own`, where set, is the condition that
+    keeps the loader's rows apart from rows the server writes into the scope."""
+
+    table: str
+    column: str
+    columns: dict[str, str]
+    key: str
+    own: str = ""
+
+
+# Each class's table as a scan of it reads it (`classes.scanned_columns`): the documents'
+# coded copy, which their loader writes before each chunk, and every other class's base
+# table. A scope is one namespace of the bench org; a row whose class keys by agent takes
+# the scope's agent, and its user and session are '-'.
+SCOPE_LOADERS: Final[dict[str, ScopeLoader]] = {
+    "documents": ScopeLoader(
+        "chunk_ivf",
+        "embedding",
+        {},
+        "concat(source_uri, '#', toString(chunk_idx))",
+    ),
+    "memory": ScopeLoader(
+        "memory_embeddings",
+        "embedding",
+        {
+            "agent": "{agent:String}",
+            "user_id": "'-'",
+            "session_id": "'-'",
+            "memory_key": "concat('scope-', toString(r))",
+            "memory_type": "'fact'",
+            "scope": "'shared'",
+            "content_excerpt": "substring(text, 1, 200)",
+        },
+        "memory_key",
+        # The class run's scoped leg writes memories into the scope through memory.set.
+        "startsWith(memory_key, 'scope-')",
+    ),
+    "code": ScopeLoader(
+        "code_chunks",
+        "embedding",
+        {
+            "path": "concat('src/f', toString(intDiv(r, 8)), '.py')",
+            "chunk_id": "reinterpretAsUUID(MD5(toString(r)))",
+            "content": "text",
+        },
+        "concat(path, '#', toString(chunk_id))",
+    ),
+    "conversations": ScopeLoader(
+        "conversation_embeddings",
+        "embedding",
+        {
+            "agent": "{agent:String}",
+            "user_id": "'-'",
+            "thread_id": "concat('t', toString(intDiv(r, 20)))",
+            "msg_id": "toString(r)",
+            "role": "'user'",
+            "content_excerpt": "substring(text, 1, 200)",
+        },
+        "concat(thread_id, '#', msg_id)",
+    ),
+    "entities": ScopeLoader(
+        "entity_vectors",
+        "entity_embedding",
+        {
+            "agent": "{agent:String}",
+            "user_id": "'-'",
+            "entity_text": "concat('entity ', toString(r))",
+            "memory_key": "concat('scope-', toString(r))",
+        },
+        "concat(entity_text, '#', memory_key)",
+    ),
+    "tracker": ScopeLoader(
+        "qa_item_embeddings",
+        "embedding",
+        {"kind": "'issue'", "number": "r + 1"},
+        "toString(number)",
+    ),
+    "other": ScopeLoader(
+        "categories",
+        "embedding",
+        {
+            "category_id": "toString(r)",
+            "name": "concat('category ', toString(r))",
+            "description": "''",
+            "summary": "substring(text, 1, 200)",
+        },
+        "name",
+    ),
+}
+
+
+def scope_rows(ch: Any, cls: str, org: str, namespace: str, model: str) -> int:
+    """The loader's rows of class `cls` that the scope `namespace` of `org` holds for
+    `model`."""
+    loader = SCOPE_LOADERS[cls]
+    own = f" AND {loader.own}" if loader.own else ""
+    return int(
+        ch.query(
+            f"SELECT count() FROM loom.{loader.table} WHERE org = {{org:String}} "
+            f"AND namespace = {{ns:String}} AND embedding_model = {{em:String}}{own}",
+            parameters={"org": org, "ns": namespace, "em": model},
+        ).result_rows[0][0]
+    )
+
+
+def load_scope(
+    ch: Any, spec: CorpusSpec, cls: str, org: str, namespace: str, rows: int, *, agent: str
+) -> int:
+    """Write corpus rows 0 to `rows - 1` (outside the hold-out) into the scope
+    `namespace` of `org` as rows of class `cls`, unless it holds them already; the rows
+    it holds. Documents go in as documents of five chunks, through the documents
+    harness's loader; every other class straight into its base table in one
+    `INSERT … SELECT` from `spec.numbered`. A scope holding another count of the
+    loader's rows, or a corpus too small for it, is refused (`ScopeRefused`): the bench
+    never deletes rows to make room."""
+    held = scope_rows(ch, cls, org, namespace, spec.model)
+    if held == rows:
+        return held
+    if held:
+        raise ScopeRefused(
+            f"the {cls} scope {org}/{namespace} holds {held:,} rows, the run asks for "
+            f"{rows:,}: load another namespace"
+        )
+    corpus_rows = _count(ch, spec.numbered)
+    if corpus_rows < rows:
+        raise ScopeRefused(
+            f"corpus {spec.name} holds {corpus_rows:,} rows outside the hold-out; a "
+            f"{rows:,}-row {cls} scope needs {rows:,}"
+        )
+    if cls == "documents":
+        # Imported here: the documents harness imports this module.
+        from bench import documents_scale as ds
+
+        if org != ds.ORG:
+            raise ScopeRefused(f"documents scopes load into {ds.ORG} alone, not {org}")
+        docs, rest = divmod(rows, ds.CHUNKS_PER_DOC)
+        if rest:
+            raise ScopeRefused(
+                f"a documents scope holds whole documents of {ds.CHUNKS_PER_DOC} chunks"
+            )
+        # The leading sources hold `SOURCE_SHARES` of the documents: a source filter keeps each.
+        heads = [round(docs * share) for share in SOURCE_SHARES]
+        ds.load_documents(ch, namespace, docs, largest=heads[0], narrow=heads[1:], corpus=spec)
+        return scope_rows(ch, cls, org, namespace, spec.model)
+    loader = SCOPE_LOADERS[cls]
+    columns = {
+        "org": "{org:String}",
+        "namespace": "{ns:String}",
+        "embedding_model": "{em:String}",
+        "embedding_dim": str(spec.dims),
+        **loader.columns,
+        loader.column: "CAST(embedding AS Array(BFloat16))",
+    }
+    ch.command(
+        f"INSERT INTO loom.{loader.table} ({', '.join(columns)}) "
+        f"SELECT {', '.join(columns.values())} FROM {spec.numbered} WHERE r < {{rows:UInt64}}",
+        parameters={"org": org, "ns": namespace, "em": spec.model, "agent": agent, "rows": rows},
+        settings={"max_insert_threads": 2},
+    )
+    return scope_rows(ch, cls, org, namespace, spec.model)
 
 
 # --- access models ------------------------------------------------------------------------

@@ -63,6 +63,7 @@ from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
 from tests.fixtures.composite_decl import composite_decl
 from tests.integration import (
+    _batching_embedder,
     _content_shards,
     _in_process,
     _knowledge_reports,
@@ -2343,9 +2344,11 @@ async def test_a_boards_source_and_its_member_links_reach_no_reader_of_another_n
     """A github source whose item selects a board, synced in this process over the GitHub
     fake: a viewer of another namespace calling `knowledge.source.inspect` on it gets the
     role gate's 403 on the source's namespace, which its token does not name, and the 404
-    of a missing source on its own, and its `knowledge.get` of the board's address names
-    no member link and no member. The control: a viewer of the source's namespace reads
-    the issue's member link."""
+    of a missing source on its own, its `knowledge.get` of the board's address names no
+    member link and no member, and its search by `linked_to` at the board's address, in
+    either namespace or naming the source's from its own, lists no member. The control: a
+    viewer of the source's namespace reads the issue's member link and lists the issue
+    by that search."""
     from server.knowledge.app.source_sync import run_sync
 
     org, ns = unique_org("leak-github-boards"), f"gb-{uuid.uuid4().hex[:8]}"
@@ -2368,6 +2371,21 @@ async def test_a_boards_source_and_its_member_links_reach_no_reader_of_another_n
         asked = {"org": org, "namespace": ns, "source_uri": GITHUB_BOARD_ISSUE, "links": links}
         read = await _ok_in_process(client, viewer, "knowledge.get", asked)
         assert [e["to"] for e in _member_edges(read)] == [GITHUB_BOARD]
+        on_board = {"address": GITHUB_BOARD, "relations": ["member_of"]}
+        listing = {"org": org, "query": "", "order": "recent", "linked_to": on_board}
+        listed = await _ok_in_process(
+            client, viewer, "knowledge.search", {**listing, "namespace": ns}
+        )
+        assert [h["source_uri"] for h in listed["results"]] == [GITHUB_BOARD_ISSUE]
+        searches = [
+            {**listing, "namespace": ns},
+            {**listing, "namespace": other_ns},
+            {**listing, "namespace": other_ns, "linked_to": {**on_board, "namespace": ns}},
+        ]
+        for search in searches:
+            got = await _post_in_process(client, outsider, "knowledge.search", search)
+            assert got.status_code in _OK_STATUSES, got.text[:300]
+            assert GITHUB_BOARD_ISSUE not in got.text
         for at in (ns, other_ns):
             named = {**source, "namespace": at}
             found = await _post_in_process(client, outsider, "knowledge.source.inspect", named)
@@ -28670,6 +28688,82 @@ def test_a_public_clients_refresh_never_continues_under_another_orgs_registratio
     for trace in (org_a, bot_a, ns_a):
         assert trace not in refused.text, trace
     assert _live_consent(org_a, bot_a, pat.email) is None
+
+
+# -- the shared content embedder -----------------------------------------------------------
+# Under the Postgres authority content namespaces may embed with a regional embedder that
+# batches the calls of every org together (tests/integration/_batching_embedder.py). It
+# keeps no state, and Loom's query cache is keyed by org: no org is served a vector another
+# org's call cached or shares its call in flight. Under ClickHouse-only no content embeds.
+
+
+async def _content_query_embed(org: str, text: str) -> tuple[list[float], str]:
+    """`text` embedded by the content embedder for a request of `org`, and the cache tier
+    that served it (`miss`: the endpoint)."""
+    from server.embedding import _cache
+    from server.embedding import content as content_embedding
+    from server.observability import genai
+    from server.settings import settings
+
+    genai.set_identity(org=org, namespace="docs", operation="knowledge.search")
+    vector = await content_embedding.content_embedder(settings.content_model()).embed(text)
+    return vector, _cache.last_tier()
+
+
+async def _shared_cache_holds(*orgs: str) -> bool:
+    """Whether the shared tier of the embedding cache holds a row of each of `orgs`."""
+    from server.core.ch import get_client
+    from server.embedding._cache import SHARED_TABLE
+
+    row = await get_client().query_one(
+        f"SELECT uniqExact(org) AS n FROM {SHARED_TABLE} WHERE org IN {{orgs:Array(String)}}",
+        params={"orgs": list(orgs)},
+    )
+    return bool(row) and row["n"] == len(orgs)
+
+
+async def test_the_shared_content_embedder_serves_each_org_its_own_vectors_and_no_cached_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two orgs' calls sent at once reach the endpoint in one pass, the same text from each
+    included, and each org gets its own text's vector from the endpoint, never from the
+    other's call or cache. A third org, once the shared tier holds the first two orgs' rows,
+    serves the first org's repeat and the process tier is empty, still reaches the endpoint."""
+    from server.core import pg
+    from server.embedding import _cache
+    from server.settings import settings
+
+    if not pg.enabled():
+        return
+    monkeypatch.setattr(settings, "embedding_cache_shared", True)
+    a, b, c = (unique_org(f"leak-embedder-{n}") for n in "abc")
+    same, alpha, beta = (f"{w} {uuid.uuid4().hex}" for w in ("who owns billing", "alpha", "beta"))
+    async with _batching_embedder.serving() as stub, _in_process.stores():
+        _batching_embedder.configure(monkeypatch, stub)
+        answers = await asyncio.gather(_content_query_embed(a, same), _content_query_embed(b, same))
+        assert answers == [(_batching_embedder.vector(same), "miss")] * 2
+        assert stub.passes == [[same, same]]
+        answers = await asyncio.gather(
+            _content_query_embed(a, alpha), _content_query_embed(b, beta)
+        )
+        assert answers == [
+            (_batching_embedder.vector(alpha), "miss"),
+            (_batching_embedder.vector(beta), "miss"),
+        ]
+        assert sorted(stub.passes[-1]) == sorted([alpha, beta])
+        # Org A's own repeat is its process hit, sent nowhere.
+        assert (await _content_query_embed(a, same))[1] == "process"
+        assert len(stub.passes) == 2
+        await eventually(lambda: _shared_cache_holds(a, b), description="shared rows of A and B")
+        # The shared tier is read: with the process tier empty, A's repeat is served from it,
+        # at the tier's float32 precision.
+        _cache._cache.clear()
+        shared, tier = await _content_query_embed(a, same)
+        assert tier == "shared" and len(stub.passes) == 2
+        assert shared == pytest.approx(_batching_embedder.vector(same), rel=1e-5)
+        _cache._cache.clear()
+        assert await _content_query_embed(c, same) == (_batching_embedder.vector(same), "miss")
+        assert stub.passes[-1] == [same]
 
 
 # -- the content shards' keys --------------------------------------------------------------

@@ -394,17 +394,23 @@ settling its conflict leaves it active.
   said time in `waiting_since` (its `valid_at`, else its write time), that decision's
   key, writer agent and id in `target_key`, `agent` and `ref`, and in `label` the
   owner's name as that decision's own active record quotes it, the record of its writer,
-  since a record of the same key from another writer may name another owner. One
-  statement per namespace counts the decisions by person: each row's owner tags are
-  joined to the bound (tag, person) pairs, each list bound in as many parameters as one
-  form field takes, so a decision tagged with two of a person's keys counts once and a
-  directory of many people who left fails no read. The decisions are read under the
-  caller's label condition, so each caller's call reads the kind on its own, and the
-  rows of the namespace's derived shadow the condition lets in count in the namespace's
-  entry. The kind's `total` is the number of entries, a floor (`capped`) when the
-  directory holds more deactivated people than one read takes (10,000). A directory read
-  that fails makes the kind unavailable: no answer claims that an owner left, or that
-  none did.
+  since a record of the same key from another writer may name another owner. The entry
+  names in `source_class` the class that name is read by: the copied class the decision
+  is read by, from the class its record stores and the class of its writer's row, which
+  the count statement reads with the row, and `imported` for an owner a source named (a
+  `stated` or `field` basis, or none stored), whose name is the source's words on a
+  decision of any class. It names none for an owner a writer or a person signed in gave
+  of a decision written in Loom, or for a label that quotes no owner; the MCP fence
+  wraps the label of an entry that names one. One statement per namespace counts the
+  decisions by person: each row's owner tags are joined to the bound (tag, person)
+  pairs, each list bound in as many parameters as one form field takes, so a decision
+  tagged with two of a person's keys counts once and a directory of many people who left
+  fails no read. The decisions are read under the caller's label condition, so each
+  caller's call reads the kind on its own, and the rows of the namespace's derived
+  shadow the condition lets in count in the namespace's entry. The kind's `total` is the
+  number of entries, a floor (`capped`) when the directory holds more deactivated people
+  than one read takes (10,000). A directory read that fails makes the kind unavailable:
+  no answer claims that an owner left, or that none did.
 - **The gauge `loom.decision.owners_inactive`** counts, once each `decision_cascade`
   pass has stored its cursor and counts, the open decisions whose owner's SCIM user last
   changed longer than `memory_decision_owner_inactive_alert_days` ago (14 by default,
@@ -1757,6 +1763,8 @@ stays without its wording, which may be the removed source's, and a version stat
 has no due text: the try writes the four statement texts only. When it is current, the
 memory row takes an empty memory version (`decision_current.retire_versions`), so no
 statement is rendered over the empty texts and no earlier version is served in its place.
+The settle then retires the decision's vectors, so no search finds it by the text it
+stated; a retirement that fails is made again by the decision's next settle.
 The memory versions that held its text are redacted as those of a purged version are. A
 version purged in the pass for want of a notice or past the cap leaves a `purged` row
 with its reason, so the removal's counts hold it. When no version can stay and the
@@ -1984,6 +1992,44 @@ is sent: another document's mining that restates the decision or places a versio
 it, or a cascade act on it, before the document is mined again sends one, and the
 decision is then not compared again. A link counts one `loom.decision.lineage` with
 outcome `linked` once it is in the set sent.
+
+**Asks to compare again.** A namespace whose decisions a candidate is not shown, as not
+every reader of the candidate's namespace reads it, may still be shown the candidate
+from its own side: every reader of it may read the candidate's namespace (a namespace of
+its default label, or one everyone in the org reads). Its decision mined before the
+candidate, and compared then with nothing, would never be linked to the candidate, while
+the opposite order links them. So once a run's writes are done, for each decision it
+leaves standing whose comparison left such a namespace out, the extractor asks for the
+two closest decisions found there (`decision_lineage_write.ask_compare`) whose namespace
+may find and be shown the written decision: its row carries no removal another namespace
+holds, which that mining's search leaves out, and the label derived from it there names
+no namespace. It adds each one's key to the mining row of the document that is its one
+source (`loom.decision_mining.compare_keys`), and a mined row turns pending. The
+document's next mining, within its source's budget, compares the decision again as one
+that runs no `decided_in` from it, as its active version stands, and takes the removals
+the comparison passes on; the one of the two said later owns the link. A decision that
+mining leaves as it is takes no removal, so it would be shown nothing new and is not
+asked for: one with several sources, and one a person or a process stands behind
+(pinned, attested, edited, with a recorded outcome, or restored): such a decision, mined
+first, stays unlinked to a restatement written later on the other side.
+
+An ask costs a whole mining of the asked document at its revision, billed to its
+source's budget: the extraction and support calls of each window, and the placement and
+comparison calls of each decision it states. The ask has no similarity floor, as the
+comparison has none: the model judges whether two decisions are one. So each decision a
+run writes whose comparison left such a namespace out may cost up to two minings there.
+A key is cleared once a mining compares its decision. One the mining leaves on the
+document without comparing it (the model did not state it again, or the run flagged it,
+proposed a change to it or left it to a person) stays for the document's next mining,
+at a new revision or another ask, as a mark of a decision whose set was never sent
+does. A decision compared at an ask asks nothing in turn, so two scopes never
+ask each other again and again. An ask not sent is a refused write of the run, and a
+label it cannot derive or keep yet a label wait: either way the candidate sends neither
+its scope link nor its set, and the next mining compares it and asks again. A document
+no source mines (one `loom decisions extract` ran on), or whose row was skipped or given
+up, takes no ask, and a row given up after an ask keeps its keys until its document is
+mined at a new revision. Before every live build keeps the asks, none is sent
+([rolling upgrades](rolling-upgrades.md), rule 1020).
 
 **Who reads them.** A links read (`knowledge.get` with `links`) serves a decision end
 only where the reader reads the decision: in a namespace of the reader's own whose rows

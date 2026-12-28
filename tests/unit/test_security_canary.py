@@ -618,6 +618,7 @@ class _Server:
                 detail = {"code": "VALIDATION_FAILED", "reason": "forgotten"}
                 return httpx.Response(422, json={"detail": detail})
             self.values.append(sent["value"])
+            read.add(sent["namespace"])  # a write's content reply is recorded as a read
             return httpx.Response(200, json={"memory_id": "m-1"})
         if path == "namespace.list_mine":
             roles_read = "roles_unread" not in self.leaks

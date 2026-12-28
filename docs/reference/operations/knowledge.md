@@ -1344,7 +1344,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 
 ## `knowledge.query`
 
-Calculate over the live snapshots of ingested datasets with a typed plan: filters, inner joins, groups and aggregates, or the rows themselves.
+Use a typed plan to count indexed documents, group items by facet or calculate over ingested datasets.
 
 `POST /v1/knowledge.query` · MCP `loom_knowledge_query` · role `viewer` · read · contract 1 (stable)
 
@@ -1387,7 +1387,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `columns` | `list[QueryResultColumn]` | The result's columns, in order. |
 | `rows` | `list[list[Any]]` | The result's rows; a decimal or an integer JSON cannot hold exactly is its text, and a facets dataset groups a field whose class your access does not include as `masked`, with null for every aggregate of it but `count`. |
 | `row_ids` | `list[list[int]]` | With no aggregates, each returned row's row id in each dataset, in the plan's dataset order. |
-| `complete` | `bool` | False when a dataset read is incomplete or rejected rows, or a facets dataset's count set left readable items out: the result may not cover the source. |
+| `complete` | `bool` | False when an ingested dataset is incomplete or rejected rows, or when a document or facet count left readable indexed items out. |
 | `incomplete` | `list[str]` | Why the result is not complete, one reason per dataset. |
 | `receipt` | `QueryReceipt` | What was read and how. |
 
@@ -1775,7 +1775,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `date` | `Literal['modified', 'created'] \| None` | `None` | The date `since` and `until` compare: unset, each document's own (a recording copy's meeting start, every other document's last change); modified, the source's last change, else the write time; created, when the document was created at its… |
 | `sources` | `list[str]` | *(computed)* | Keep only documents from these sources, by name, their mirrored copies included; a name the caller cannot read is refused (`unknown_source`). |
 | `kinds` | `list[str]` | *(computed)* | Keep only documents from sources of these kinds (a source's `kind`), or the chunks that hold a term of the query as a key (`<kind>:<term>`) of a key kind a source's extractor declares; with `sources`, both must hold. |
-| `linked_to` | `LinkedTo \| None` | `None` | Keep only documents with a visible link to the item at `address`, of `relations` (unset: any), `direction` read from the address's side (default both). |
+| `linked_to` | `LinkedTo \| None` | `None` | Keep only documents with a visible link to the item or board at `address`, of `relations` (unset: any), `direction` read from the address's side (default both), whose `attributes` hold the values named (unset: any). |
 | `not_linked` | `NotLinked \| None` | `None` | Keep only documents with no visible link of `relations`, `direction` read from the document's side. |
 | `top_k` | `int` | `5` | At most this many hits are returned (1 to `search_top_k_max`, 100 by default). |
 | `namespace_scope` | `Literal['this', 'all_mine']` | `'all_mine'` | "this" → input.namespace only, and for a collection the collections inside it the caller reads, up to `knowledge_search_max_namespaces` (with `known_as_of`, the collection alone); "all_mine" → also the caller's own namespaces, up to the… |
@@ -2722,7 +2722,8 @@ Record a claimed turn's progress, and with `done` its outcome, which ends the tu
 | `next_due_s` | `int` | After `done`: seconds until the source's next turn is due; 0 otherwise. |
 | `source_id` | `str` | The registration's id. |
 | `retired` | `int` | Copies this commit retired, each part of an email thread counted: those of the accepted observations the source held a copy of, and with `access_revoked` the copies retired before the answer. |
-| `absent_held` | `int` | The turn's absent total while its `absent` observations are held, over the share of the source's documents, an email thread once, one turn may retire: none of them was retired, and the turn sends no further one. 0 when none is held. |
+| `absent_held` | `int` | The absent total the turn holds, over the share of the documents, an email thread once, one turn may retire (the source's, or with partitions the held partitions'): none of those observations was retired, and the turn sends no further one… |
+| `held_partitions` | `list[KnowledgeSourceWorkerHeldPartition]` | The partitions whose absences are held, by name; empty when none is, and for a source of no partition of 20 documents or more, which `absent_held` names whole. |
 | `qualification` | `Literal['', 'stored', 'stored_revision', 'other_digest', 'not_last_commit']` | For a commit that carried `qualification`: `stored`; `stored_revision` on a turn that qualified a revision of the spec, stored beside the assigned spec's report; `other_digest` when the report judged another spec than the turn's, which is… |
 | `budget` | `KnowledgeSourceWorkerBudget \| None` | With `budget_want_rps`, unless the commit ended the turn: the turn's renewed share; a resend under the same idempotency key answers it again when the budget may no longer hold it, so a worker takes no share from a resend's answer. |
 
@@ -2756,6 +2757,7 @@ Upload one document of a claimed source: its text becomes the source's copy of `
 | `links` | `list[dict[str, Any]]` | *(computed)* | Links the document declares, at most 200: each `{relation, target, attributes}`, with string attributes. |
 | `facets` | `dict[str, Any]` | *(computed)* | The document's facet values by field, at most 32 fields of string lists. |
 | `moved_from` | `str` | `''` | The id the host listed the document at before moving it to `document_id` ('' for none): while the source holds a copy there, the source's first-run window does not keep the document out. |
+| `partition` | `str` | `''` | The partition the document belongs to, a container or region the upstream names; the absent share is judged per partition. '' for none. |
 | `payload_kind` | `Literal['text', 'original', 'transcript']` | `'text'` | What the put carries: `text` (the document's text in `payload`), `original` (a file named by `filename` and `media_type`, uploaded under the claim as `upload_id`; with no `upload_id` the put only says whether its bytes are needed) or… |
 | `upload_id` | `str` | `''` | With `original`: the `upload_id` a claim upload answered; '' asks whether the bytes are needed. |
 | `filename` | `str` | `''` | With `original`: the file's name, which names its format with `media_type`. |
@@ -3494,7 +3496,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `user_id` | `str` | `'-'` | Named user whose synthesis spend is checked; a token's user pin takes precedence. |
 | `source_uris` | `list[str]` | *(computed)* | The documents to read in full (up to 50; this, `datasets` or both); unknown URIs contribute nothing. |
-| `datasets` | `list[QueryDataset]` | *(computed)* | Source datasets to calculate over (up to 4, as knowledge.query takes them, a facets dataset refused); one plan is proposed for the task, checked against their schemas and run over every row. |
+| `datasets` | `list[QueryDataset]` | *(computed)* | Up to four ingested datasets. |
 | `task` | `str` | required | What to do with the documents and datasets: a question to answer or a summary to write. |
 | `window_chars` | `int` | `24000` | Characters of document text per map call; the reduce folds notes into batches of the same size, and a calculation's note is at most half of it. |
 | `max_answer_chars` | `int` | `8000` | Cap on the answer's length in characters; a longer answer is cut and ends with `…`. |

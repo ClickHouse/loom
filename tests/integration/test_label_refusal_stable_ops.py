@@ -196,11 +196,15 @@ async def test_each_undeclared_bulk_entry_is_refused_alone(
         token, "memory.bulk_set", {"namespace": NS, "agent": AGENT, "entries": entries}
     )
     got = [(r["memory_key"], r["version"] > 0, r["conflict_verdict"]) for r in reply["written"]]
-    assert got == [("bulk-declared", True, ""), ("bulk-bare", False, "derivation_required")]
+    # The stored entry is checked against the rows close to it and finds none: `clear`.
+    assert got == [("bulk-declared", True, "clear"), ("bulk-bare", False, "derivation_required")]
     assert all("label_unchecked_reason" not in r for r in reply["written"]), reply
     assert await _namespaces(w, "bulk-declared") == [NS]
     assert await _namespaces(w, "bulk-bare") == []
 
+    # The reply above told the bot what `notes` holds close to its stored entry, a read its
+    # token run records: a bot that read nothing sends the documents.
+    token, _ = _bot(w, "service_account")
     documents = [
         {
             "source_uri": "notes/declared.md",

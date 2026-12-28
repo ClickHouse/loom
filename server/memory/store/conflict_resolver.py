@@ -597,12 +597,17 @@ async def protected_ids(
 # Each row's history, oldest first: (version, holds the asked hash, superseded).
 _HISTORY_SQL = """
         SELECT toString(memory_id) AS memory_id,
-               arraySort(x -> x.1, groupArray((version, held, superseded))) AS run
+               arraySort(x -> x.1, groupArray((version, held, superseded))) AS run,
+               maxIf(version,held AND active AND notEmpty(conflict_with)) AS kept_at,
+               arrayMap(x -> toString(x), arrayIntersect(
+                   argMaxIf(conflict_with, version, held AND active AND notEmpty(conflict_with)),
+                   {ids:Array(UUID)})) AS kept_ids
         FROM (
             SELECT memory_id, version,
                    (toString(memory_id), toString(content_sha256))
                        IN {rows:Array(Tuple(String, String))} AS held,
-                   status = 'superseded' AS superseded
+                   status = 'superseded' AS superseded,
+                   status = 'active' AND requires_review = 0 AS active, conflict_with
             FROM loom.memory_versions
             PREWHERE org = {org:String} AND namespace = {ns:String}
             WHERE memory_id IN {ids:Array(UUID)}
@@ -675,10 +680,12 @@ class Undo(NamedTuple):
 
 class Asserted(NamedTuple):
     """`asserted_versions`' answer: {memory_id: when its current value was asserted, in
-    ns} and the rows' Undos."""
+    ns}, the rows' Undos and the pairs for which both versions have
+    reciprocal links while active."""
 
     asserted: dict[str, int]
     undos: list[Undo]
+    kept: frozenset[tuple[str, str]] = frozenset()
 
 
 def _run_start(run: list[tuple[int, bool, bool]], undo_versions: set[int]) -> int | None:
@@ -732,13 +739,24 @@ async def asserted_versions(
     undone: dict[str, set[int]] = {}
     for u in undos:
         undone.setdefault(u.memory_id, set()).add(u.version)
+    # A settled session can be flagged again against a third record.
+    # Look for the reciprocal active links in both current assertions.
+    active: dict[tuple[str, str], int] = {}
     out: dict[str, int] = {}
     for h in history:
         run = [(int(v), bool(held), bool(sup)) for v, held, sup in h["run"]]
         start = _run_start(run, undone.get(str(h["memory_id"]), set()))
         if start is not None:
-            out[str(h["memory_id"])] = start
-    return Asserted(out, undos)
+            mid = str(h["memory_id"])
+            out[mid] = start
+            for peer in h["kept_ids"]:
+                active[mid, str(peer)] = int(h["kept_at"])
+    kept = frozenset(
+        (a, b)
+        for a, b in active
+        if (b, a) in active and min(active[a, b], active[b, a]) >= max(out[a], out[b])
+    )
+    return Asserted(out, undos, kept)
 
 
 __all__ = [

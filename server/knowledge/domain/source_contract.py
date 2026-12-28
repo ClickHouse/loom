@@ -37,17 +37,33 @@ Word = Literal[
     "live_ops",
     "relations",
     "facets",
+    "person_listing",
 ]
 WORDS: tuple[Word, ...] = get_args(Word)
 # The words a worker's capability read answers, in the order of `WorkerCapabilitiesOutput`'s
 # fields: reordering `Word` changes it, and a unit test pins it.
 WORKER_WORDS: tuple[Word, ...] = WORDS[:8]
+# The word proven per person against a stated ground truth; its proof says whether
+# enumeration is complete.
+PERSON_LISTING: Final[Word] = "person_listing"
+# A source's `access` whose copies every reader of the namespace reads, so a copy rung
+# needs no word saying who may read each one (`sources.NAMESPACE_ACCESS`).
+NAMESPACE_COPIES: Final = "namespace"
+# The word that proves who may read a copy, by each other `access`: an item's own access
+# list for a mirrored source, each person's own listing for an observed one. A copy rung
+# over an `access` named in neither is never provable.
+ACCESS_WORDS: Final[Mapping[str, Word]] = MappingProxyType(
+    {"mirrored": "document_permissions", "observed": PERSON_LISTING}
+)
+# The probes of a `person_listing` verdict, in the order they run; a failed one is stored
+# as the reason `failed:<probe>:<rule>`.
+PERSON_LISTING_PROBES: Final = ("soundness", "revocation", "content_invariance")
 CredentialMode = Literal["service", "connected", "obo", "none"]
 Stage = Literal["offline", "live", "release"]  # release: a native kind proven in CI
 Outcome = Literal["proven", "failed", "not_claimed"]
 _STAGES: tuple[Stage, ...] = get_args(Stage)
 _OUTCOMES: tuple[Outcome, ...] = get_args(Outcome)
-REPORT_RESULTS_MAX = 64  # not a setting: thirteen words, a few fixtures each
+REPORT_RESULTS_MAX = 64  # not a setting: fourteen words, a few fixtures each
 REPORT_TEXT_MAX = 200  # not a setting: a reason, fixture or API version in a stored report
 REASON_MAX = 80  # not a setting: a word's reason in its state, a failed rule's name included
 # A spec digest: the SHA-256 of a spec, as 64 lowercase hex characters.
@@ -64,6 +80,10 @@ class WordState:
     # no_release_proof (a native kind's release does not prove it); partial when proven
     # with a limit
     reason: str = ""
+    # A proven `person_listing` alone: whether every person's listing enumerates all that
+    # person may open, which decides how an item's absence from a listing is read.
+    # Unflagged reads as incomplete, the reading under which absence removes nobody.
+    enumeration_complete: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +92,7 @@ class WordResult:
     outcome: Outcome
     reason: str  # the failed rule for `failed`
     fixture: str
+    enumeration_complete: bool | None = None  # as the stored result flags it; None for none
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,16 +127,20 @@ def _result(raw: object) -> WordResult | None:
     word = _choice(raw.get("word"), WORDS)
     outcome = _choice(raw.get("outcome"), _OUTCOMES)
     reason, fixture = _text(raw.get("reason")), _text(raw.get("fixture"))
+    flag = raw.get("enumeration_complete")
     if word is None or outcome is None or reason is None or fixture is None:
         return None
-    return WordResult(word, outcome, reason, fixture)
+    if flag is not None and type(flag) is not bool:
+        return None
+    return WordResult(word, outcome, reason, fixture, flag)
 
 
 def parse_report(raw: object) -> QualificationReport | None:
     """The stored report, or None for anything else: a missing or mistyped field, an
     unknown word, stage or outcome, more than REPORT_RESULTS_MAX results, a text longer
-    than REPORT_TEXT_MAX, a naive or unparseable `ran_at`, or a digest that is not 64
-    lowercase hex characters. A key it does not know is ignored."""
+    than REPORT_TEXT_MAX, a result's `enumeration_complete` that is neither absent nor a
+    bool, a naive or unparseable `ran_at`, or a digest that is not 64 lowercase hex
+    characters. A key it does not know is ignored."""
     if not isinstance(raw, Mapping):
         return None
     digest, results = raw.get("spec_digest"), raw.get("results")
@@ -154,7 +179,8 @@ def _unproven(reason: str) -> WordState:
 
 def _word_state(word: Word, report: QualificationReport, partial: frozenset[Word]) -> WordState:
     """A declared word's state under a report for the current digest: any failed result
-    fails it, and it is proven only when it has results and every one is `proven`."""
+    fails it, and it is proven only when it has results and every one is `proven`. A
+    proven `person_listing` is enumeration complete only when every result says so."""
     results = [r for r in report.results if r.word == word]
     failed = next((r for r in results if r.outcome == "failed"), None)
     if failed is not None:
@@ -162,7 +188,16 @@ def _word_state(word: Word, report: QualificationReport, partial: frozenset[Word
     if not results or any(r.outcome != "proven" for r in results):
         return _unproven("not_claimed")
     reason = "partial" if word in partial else ""
-    return WordState(declared=True, proven=True, proven_at=report.ran_at, reason=reason)
+    complete = (
+        all(r.enumeration_complete is True for r in results) if word == PERSON_LISTING else None
+    )
+    return WordState(
+        declared=True,
+        proven=True,
+        proven_at=report.ran_at,
+        reason=reason,
+        enumeration_complete=complete,
+    )
 
 
 def capabilities_from(
@@ -190,6 +225,43 @@ def capabilities_from(
         else:
             states[word] = _word_state(word, report, limited)
     return Capabilities(MappingProxyType(states), spec_digest)
+
+
+@dataclass(frozen=True, slots=True)
+class PersonListingProof:
+    """Whether a source or a native kind proved `person_listing`, which observed access
+    relies on. A refusal names `probe` when one failed, else `reason`."""
+
+    proven: bool
+    probe: str  # the probe a `failed:<probe>:<rule>` reason names; '' otherwise
+    # '' when proven; else the word's reason (`no_report`, `other_digest`, `failed:...`,
+    # `no_release_proof` and the rest) or `not_declared`
+    reason: str
+    # Set only when proven, and never None then: a missing flag reads as incomplete, the
+    # reading under which an item's absence from a listing removes nobody.
+    enumeration_complete: bool | None
+
+
+def person_listing_from(
+    proven: bool, reason: str, enumeration_complete: bool | None
+) -> PersonListingProof:
+    """The proof of a `person_listing` proven or not with `reason`: when proven, its flag;
+    else the reason, and the probe it names when it reads `failed:<probe>:<rule>`. Any
+    other failure (`failed:transient_open`, `failed:no_person_fixtures`) names none."""
+    if proven:
+        return PersonListingProof(True, "", "", enumeration_complete is True)
+    head, _, rest = reason.partition(":")
+    probe, _, rule = rest.partition(":")
+    named = head == "failed" and bool(rule) and probe in PERSON_LISTING_PROBES
+    return PersonListingProof(False, probe if named else "", reason, None)
+
+
+def person_listing_of(caps: Capabilities) -> PersonListingProof:
+    """The proof of `person_listing` among `caps`; an undeclared word reads `not_declared`."""
+    state = caps.words.get(PERSON_LISTING)
+    if state is None or not state.declared:
+        return person_listing_from(False, "not_declared", None)
+    return person_listing_from(state.proven, state.reason, state.enumeration_complete)
 
 
 Storage = Literal["allowed", "bounded", "forbidden"]
@@ -307,7 +379,9 @@ class Contract:
 
 # The words each native kind declares, a partially held word among them (PARTIAL_WORDS).
 # `slack` declares what its private channels need; a public channel's items are
-# namespace-wide and need no `document_permissions`. `recording` declares none.
+# namespace-wide and need no `document_permissions`. `recording` declares none. A kind
+# declares `person_listing` exactly when its committed live verdict proves it
+# (`native_proof.NATIVE_PERSON_LISTING`).
 NATIVE_WORDS: Mapping[str, frozenset[Word]] = MappingProxyType(
     {
         "slack": frozenset(

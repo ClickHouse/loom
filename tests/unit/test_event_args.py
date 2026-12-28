@@ -979,7 +979,7 @@ def test_the_vector_legs_reach_the_ledger_whole_and_bounded() -> None:
     assert "out_vector_legs" not in request_work_columns(bag)
     rw.note_vector_leg("acl-0123456789abcdef01234567", "documents", "", "codes_first", None, None)
     rw.note_vector_leg("docs", "documents", "", "codes_first", None, "filtered")
-    rw.note_vector_leg("team", "memory", "private", "hnsw", None, None, stage="conflict")
+    rw.note_vector_leg("team", "memory", "private", "hnsw", None, None, leg_stage="conflict")
     legs = json.loads(request_work_columns(bag)["out_vector_legs"])
     assert legs == [
         "docs|documents||codes_first|-|filtered|search",
@@ -1008,7 +1008,7 @@ def test_a_withheld_or_mirror_marked_row_keeps_its_vector_legs() -> None:
     bag = rw.begin()
     rw.note_vector_leg("docs", "documents", "", "hnsw", None, "permission")
     rw.note_vector_leg("docs~derived", "documents", "", "codes_first", None, None)
-    rw.note_vector_leg("team", "memory", "private", "hnsw", None, None, stage="conflict")
+    rw.note_vector_leg("team", "memory", "private", "hnsw", None, None, leg_stage="conflict")
     legs = [
         "docs|documents||hnsw|-|permission|search",
         "docs|documents|derived|codes_first|-|-|search",

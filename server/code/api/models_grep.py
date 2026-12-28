@@ -30,7 +30,7 @@ from server.code.api.models_common import (
     _trim_namespaces,
 )
 from server.core.content_tag import CONTENT
-from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.core.read_envelope import AudienceEcho, AudienceInput, PerItemEcho
 from server.operations.arguments import PerItemInput
 from server.operations.base import MCP_HIDDEN
 from server.operations.reply_shape import ReplyResume
@@ -260,7 +260,7 @@ class RelatedGrepEvidence(BaseModel):
         return data
 
 
-class CodeGrepOutput(_LessonsOut, AudienceEcho):
+class CodeGrepOutput(_LessonsOut, AudienceEcho, PerItemEcho):
     # File lessons omitted by symbol focus, a token budget, truncation or supersession.
     lessons_left_out: int = 0
     _match_commits: dict[tuple[str, int], str] = PrivateAttr(default_factory=dict)

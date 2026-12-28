@@ -207,6 +207,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.agent_events_private",
             "loom.agent_turn_usage",
             "loom.audit_log",
+            "loom.citation_credits",
             "loom.compliance_exports",
             "loom.consolidation_runs",
             "loom.document_mark_events",

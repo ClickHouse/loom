@@ -228,11 +228,11 @@ def effective_terms(declared: Terms, stored: CardContract) -> Terms:
 
 
 def _alternatives(
-    rung: RungName, held: frozenset[Word], *, team_namespace: bool, permissioned: bool
+    rung: RungName, held: frozenset[Word], *, team_namespace: bool, access: str
 ) -> str:
     """The unproven words of each way the rung can be proven, in WORDS order: `a`, `a and
     b`, or several ways joined by `or`."""
-    ways = modes.required(rung, team_namespace=team_namespace, permissioned=permissioned)
+    ways = modes.required(rung, team_namespace=team_namespace, access=access)
     unproven = dict.fromkeys(
         tuple(word for word in WORDS if word in way - held) for way in ways if way - held
     )
@@ -264,19 +264,21 @@ def _check_rung(
     contract: Contract,
     terms: Terms,
     team_namespace: bool,
-    permissioned: bool,
+    access: str,
     assigned: bool,
     kind: str,
     kept: bool = False,
 ) -> None:
-    """Whether the data set `name` may take `choice`: its words proven and at most what
-    the terms allow. A `kept` rung, one the card keeps through an approval of a revision
-    of the spec, is held to its words alone: the revision's terms cut it in the view
-    (`modes.mode_for`), as any spec's do."""
+    """Whether the data set `name` may take `choice`: its words proven, at most what the
+    terms allow, and no copy over an `access` this build does not know. A `kept` rung,
+    one the card keeps through an approval of a revision of the spec, is held to its
+    words alone: the revision's terms cut it in the view (`modes.mode_for`), as any
+    spec's do."""
     data_set = next(ds for ds in contract.data_sets if ds.name == name)
     caps = contract.capabilities
-    flags = {"team_namespace": team_namespace, "permissioned": permissioned}
+    flags = modes.ModeFlags(team_namespace=team_namespace, access=access)
     by_terms = modes.terms_ceiling(terms)
+    verb = "keep" if kept else "take"
     try:
         modes.check_choice(choice, None if kept else by_terms, caps, data_set, **flags)
     except modes.RungUnproven as e:
@@ -294,7 +296,6 @@ def _check_rung(
                 f"not proven for the {kind} kind in this release; its proven words allow "
                 f"at most {ceiling}"
             )
-        verb = "keep" if kept else "take"
         raise ChoiceRefused(
             "rung_unproven",
             f"data set {name!r} cannot {verb} rung {choice.name!r}: {words} {why}",
@@ -302,7 +303,18 @@ def _check_rung(
             rung=choice.name,
             missing=list(e.missing),
         ) from None
-    except modes.RungAboveCeiling:
+    except modes.RungAboveCeiling as e:
+        if kept or e.ceiling != by_terms:
+            # Bound by the capability ceiling alone: a copy rung over an `access` this
+            # build does not know, which misses no word (`modes.check_choice`).
+            raise ChoiceRefused(
+                "rung_unproven",
+                f"data set {name!r} cannot {verb} rung {choice.name!r}: this build keeps no "
+                f"copy of a source whose access is {access!r}",
+                data_set=name,
+                rung=choice.name,
+                missing=[],
+            ) from None
         raise ChoiceRefused(
             "terms_ceiling",
             f"data set {name!r} cannot take rung {choice.name!r}: the source's terms allow "
@@ -332,7 +344,7 @@ def validate_change(
     stored: CardContract,
     deletion_max_s: int,
     team_namespace: bool,
-    permissioned: bool,
+    access: str,
     assigned: bool,
     kind: str,
     always_withhold: bool,
@@ -412,7 +424,7 @@ def validate_change(
                 contract=contract,
                 terms=terms,
                 team_namespace=team_namespace,
-                permissioned=permissioned,
+                access=access,
                 assigned=assigned,
                 kind=kind,
                 kept=kept,

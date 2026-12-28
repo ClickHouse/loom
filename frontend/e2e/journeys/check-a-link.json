@@ -1,0 +1,36 @@
+{
+  "op": "knowledge.source.locate",
+  "answer": {
+    "entries": [
+      {
+        "entry": "https://acme.slack.com/archives/C0123DSGN/p1733050000000100",
+        "matches": [
+          {
+            "source": "acme-chat",
+            "kind": "slack",
+            "state": "excluded",
+            "address": "https://acme.slack.com/archives/C0123DSGN/p1733050000000100",
+            "reason": "rule",
+            "rule_id": "r_1",
+            "holders": [],
+            "listing_state": "",
+            "seen_at": ""
+          }
+        ],
+        "more": false,
+        "unrecognised": null
+      },
+      {
+        "entry": "https://handbook.example.com/pages/42",
+        "matches": [],
+        "more": false,
+        "unrecognised": {
+          "state": "unrecognised",
+          "message": "link not recognised: no link form or link pattern here reads it",
+          "kinds_not_reading": [],
+          "sources_without_pattern": ["acme-handbook"]
+        }
+      }
+    ]
+  }
+}

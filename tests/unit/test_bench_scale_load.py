@@ -18,6 +18,7 @@ from bench.scale_load import (
     open_loop_at,
     quantile_ci,
     rate_shortfall,
+    saturated_qps,
     schedule,
 )
 
@@ -164,3 +165,42 @@ def test_a_refusal_names_its_tier_or_its_code() -> None:
     assert call_outcome(httpx.Response(429, text="slow down")) == "429:unknown"
     assert call_outcome(_answer(503, {"code": "OVERLOADED"})) == "503:OVERLOADED"
     assert call_outcome(httpx.Response(502, text="bad gateway")) == "502:"
+
+
+def test_the_saturated_rate_is_the_last_before_the_p95_doubles() -> None:
+    """Each rate is sent open loop; the climb stops at the first rate whose p95 passes
+    twice the first rate's, and the rate before it is the answer. Here the first two
+    rates' six sends take 5 ms and every later one 50 ms, on a clock each send moves, so
+    no wait of the event loop is timed."""
+    sent = 0
+    now = 0.0
+
+    async def send() -> None:
+        nonlocal sent, now
+        sent += 1
+        now += 0.005 if sent <= 6 else 0.05
+
+    got = asyncio.run(saturated_qps(send, (10.0, 20.0, 40.0, 80.0), 0.2, clock=lambda: now))
+    assert got["qps"] == 20.0
+    assert [r["rate"] for r in got["rates"]] == [10.0, 20.0, 40.0]
+    assert got["rates"][2]["p95_ms"] > 2 * got["base_p95_ms"]
+    assert got["rates"][0]["p95_ms"] == got["base_p95_ms"]
+
+
+def test_a_rate_that_fails_or_skips_a_send_ends_the_climb() -> None:
+    sent = 0
+
+    async def failing() -> None:
+        nonlocal sent
+        sent += 1
+        if sent > 2:
+            raise httpx.ConnectError("reset")
+
+    got = asyncio.run(saturated_qps(failing, (10.0, 20.0, 40.0), 0.2))
+    assert got["qps"] == 10.0 and len(got["rates"]) == 2 and got["rates"][1]["failed"] > 0
+
+    async def slow() -> None:
+        await asyncio.sleep(0.2)
+
+    got = asyncio.run(saturated_qps(slow, (50.0, 100.0), 0.1, max_in_flight=1))
+    assert got["qps"] == 0.0 and len(got["rates"]) == 1 and got["rates"][0]["skipped"] > 0

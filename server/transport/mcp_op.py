@@ -252,8 +252,8 @@ _EXAMPLES: tuple[tuple[str, str], ...] = (
 def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = False) -> str:
     """`loom_op`'s text for a listing whose tool names are ``listed`` and whose
     `routes_writes` is ``writes``. ``read_surface``: the listing has a `context` part, so
-    the text routes counts of documents matching text to `insights.query` document sets
-    and facet breakdowns to `knowledge.query`, says issues and releases are read with the
+    the text routes document counts and facet breakdowns to `knowledge.query`,
+    says issues and releases are read with the
     typed tools, names the help call and gives a catalogue read as its example, with no
     memory example and no namespace sentence; the empty-result rule follows the example.
     It names no write op on either listing."""
@@ -261,14 +261,9 @@ def loom_op_description(listed: Set[str], *, writes: bool, read_surface: bool = 
     if read_surface:
         # compact keeps about the first 280 characters: the routing, the help call and the
         # example, which a first line past 224 characters pushes out
-        counts = (
-            "Count facet values with knowledge.query."
-            if is_hidden("insights.query")
-            else "Count text matches with insights.query doc_sets, "
-            "facet values with knowledge.query."
-        )
         return (
-            f"Run a Loom {kind} by its dotted name. {counts} Read issues and releases with "
+            f"Run a Loom {kind} by its dotted name. Count text matches and facet values "
+            "with knowledge.query. Read issues and releases with "
             'loom_search and loom_fetch. Help: {"op": "help", "query": "<words>"}.\n'
             'Example: {"op": "knowledge.catalog", "arguments": {}}. Prefer a listed tool when '
             f"one fits. {EMPTY_RESULT_RULE}"

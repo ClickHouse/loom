@@ -30,7 +30,7 @@ def test_the_failing_operations_report_one_value_until_stale(
 
 
 def test_a_process_that_lost_the_lease_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(held=False))
+    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(fresh=lambda: False))
     metrics_gauges.set_live_probe_failing_operations(2, fresh_for=600.0)
     assert metrics_gauges._live_probe_failing_reading(None) == []
 
@@ -77,6 +77,7 @@ def test_the_worker_gauges_are_each_registered_once() -> None:
             "loom.decision.cascade.lag_s",
             "loom.decision.purge.lag_s",
             "loom.decision.owners_inactive",
+            "loom.decision.mining.sources_queued_past_alert",
             "loom.erasure.compaction_overdue_seconds",
             "loom.erasure.sagas",
             "loom.erasure.saga_oldest_in_flight_seconds",

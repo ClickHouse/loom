@@ -37,8 +37,8 @@ REASON_TEXT: Final[Mapping[Failure, str]] = {
         "result returned, comment lines included"
     ),
     "params_ambiguous": (
-        "this statement ran more than once with different parameters, which its text does "
-        "not show; count them in one call"
+        "this statement ran with different parameters. Group facets in one call or explain "
+        "that the separate counts cannot be verified"
     ),
     "live_not_run": "this answer ran no such live operation",
     "live_ambiguous": "the live citation is ambiguous",

@@ -667,7 +667,10 @@ from the tags the search legs already read with each hit:
   takes its room in the budget.
 - A record (`source: "record"`, a row of `loom.memory_records`, which `memory.get` does not
   read) is keyed by its parent fact or `record:<schema>:<id>`; a read of the parent's key in
-  `loom.memory` returns the fact, not the record. Under `unit` a record keeps the text the
+  `loom.memory` returns the fact, not the record. The records leg serves an active record
+  while its `valid_to` has not passed, as `memory.record.query` does; a requirement,
+  hypothesis, experiment or decision record whatever its end
+  ([typed records](writing.md#typed-records)). Under `unit` a record keeps the text the
   records leg renders from its own row, the text `full` serves: up to 12 of its fields, with
   no length clip. It is not marked `body_truncated`.
 - Under `source`, a shared row other than a governed definition, and a record, are

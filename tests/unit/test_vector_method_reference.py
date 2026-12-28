@@ -8,7 +8,8 @@ A defect these fail on: a reference invented for a width the benchmark has no ro
 estimate that leaves out the second copy of the vectors or the graph, a router counted
 past the cluster cap or for a scope read as one cluster, a cadence that ignores the
 plane's dead-row rule or its age, a warning that fires on the wrong side of its
-threshold, and another org's graphs named to a caller who is not a platform admin.
+threshold or rounds its share otherwise than the figure, and another org's graphs named
+to a caller who is not a platform admin.
 """
 
 from __future__ import annotations
@@ -248,6 +249,22 @@ def test_an_unread_budget_answers_no_share() -> None:
     dry = _dry(vi.HNSW, _scope(300_000), platform_admin=True)
     assert dry.org_share is None and dry.deployment_share is None
     assert not {"budget_share", "org_share"} & _codes(dry)
+
+
+def test_a_budget_warning_rounds_a_half_up_as_the_dry_runs_figures_do() -> None:
+    """A share on a half reads one percent in the dry run's figure and in its warning: a
+    format spec would round the warning's half to even, a point below the figure."""
+    need = _dry(vi.HNSW, _scope(300_000)).memory_bytes
+    # 33/40 of the budget and of the org's half of it with this graph.
+    held = reference.Budget(
+        limit=10 * GIB, share=0.5, deployment=33 * GIB // 4 - need, org=33 * GIB // 8 - need, own=0
+    )
+    dry = _dry(vi.HNSW, _scope(300_000), budget=held, platform_admin=True)
+    assert (dry.org_share, dry.deployment_share) == (0.825, 0.825)
+    assert rules.percent(0.825) == 83
+    texts = {w.code: w.text for w in dry.warnings}
+    assert texts["org_share"] == reference.ORG_SHARE.format(percent="83%")
+    assert texts["budget_share"] == reference.BUDGET_SHARE.format(percent="83%")
 
 
 def test_the_part_budget_and_the_cold_load_warn_past_their_bounds() -> None:

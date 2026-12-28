@@ -1575,6 +1575,7 @@ def _decision_row(key: str, agent: str = "claude", **over: Any) -> dict[str, Any
         "verified_sha256": "",
         "sensitivity": "low",
         "files": ["svc/a.py"],
+        "source_class": "asserted",
     }
     return row | over
 
@@ -1627,6 +1628,23 @@ def _in_scope(limit: int = 200) -> Any:
     return asyncio.run(
         code_plane_reads.decisions_in_scope("o", "code-shop", scope=Scope("svc", True), limit=limit)
     )
+
+
+def test_a_scope_decision_is_read_by_the_class_of_the_head_the_authority_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority the current row is the head merged over the row the
+    statement read (`current_file_rows`). Fails when a listed decision names the class of
+    the statement's row where its head stores a copied one."""
+    key = "decision:00000000000000aa"
+    _scope_world(
+        monkeypatch,
+        [_decision_row(key, source_class="asserted")],
+        [_record(key)],
+        heads=lambda rows: [row | {"source_class": "external"} for row in rows],
+    )
+    (listed,) = _in_scope().listed
+    assert listed.source_class == "external"
 
 
 def test_scope_decisions_list_and_count_are_read_apart(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1745,6 +1763,52 @@ def test_the_newest_of_two_active_records_is_shown(monkeypatch: pytest.MonkeyPat
     assert listed.record["scenario"] == "new"
 
 
+@pytest.mark.parametrize(
+    ("row_class", "record_class", "read_by"),
+    [
+        ("external", "external", "external"),
+        ("imported", "imported", "imported"),
+        # A write in Loom replaced the row: the record a copy wrote stays copied.
+        ("asserted", "external", "external"),
+        ("asserted", "imported", "imported"),
+        # A record that stores no class is read by its writer's row, and a row that stores
+        # none either as copied.
+        ("imported", "", "imported"),
+        ("", "", "imported"),
+        ("asserted", "", ""),
+        ("asserted", "asserted", ""),
+        ("extracted", "derived", ""),
+    ],
+)
+def test_a_listed_decision_names_the_copied_class_it_is_read_by(
+    monkeypatch: pytest.MonkeyPatch, row_class: str, record_class: str, read_by: str
+) -> None:
+    """Fails when a decision a draft lists does not name the copied class its text is read
+    by, its record's and its writer's row's (`decision.read_class`), or names one for a
+    decision written in Loom."""
+    key = "decision:00000000000000d0"
+    record = _record(key)._replace(source_class=record_class)
+    _scope_world(monkeypatch, [_decision_row(key, source_class=row_class)], [record])
+    (listed,) = _in_scope().listed
+    assert listed.source_class == read_by
+
+
+def test_a_listed_decision_is_read_by_its_writers_row_not_another_writers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the class of another identity's row at the key, which says nothing of
+    the record's text, decides how the listed decision is read."""
+    key = "decision:00000000000000d0"
+    rows = [
+        _decision_row(key, "agent-b", source_class="asserted"),
+        _decision_row(key, "agent-a", source_class="imported"),
+    ]
+    _scope_world(monkeypatch, rows, [_record(key, "agent-b")])
+    assert [d.source_class for d in _in_scope().listed] == [""]
+    _scope_world(monkeypatch, rows, [_record(key, "agent-a")])
+    assert [d.source_class for d in _in_scope().listed] == ["imported"]
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.asyncio
 async def test_scope_statements_read_files_and_links(tmp_path: Path) -> None:
@@ -1812,3 +1876,29 @@ async def test_scope_statements_read_files_and_links(tmp_path: Path) -> None:
         "under",
     ]
     assert len(await reads.scope_decided("o", "code-shop", **where, limit=2, ch=ch)) == 2
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.asyncio
+async def test_a_scopes_decided_rows_carry_the_class_each_stores(tmp_path: Path) -> None:
+    """Fails when the decided rows of a scope are read without their stored class, which
+    each one's decision is read by."""
+    from server.memory.store import code_plane_reads as reads
+
+    ch = KeptCH(tmp_path, ddl("memory"), ddl("memory_code_links"))
+    stored = {"copied": "external", "brought": "imported", "written": "asserted"}
+    await ch.execute(
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key, "
+        "memory_id, memory_type, value, version, tags, files, sensitivity, status, "
+        "source_class) VALUES "
+        + ", ".join(
+            f"('o', 'code-shop', 'a', '-', '-', '{key}', '00000000-0000-4000-8000-{n:012d}', "
+            f"'decision', 'v', 1, ['decision', 'decision:decided'], ['svc/a.py'], 'low', "
+            f"'active', '{source_class}')"
+            for n, (key, source_class) in enumerate(stored.items(), 1)
+        )
+    )
+    found = await reads.scope_decided(
+        "o", "code-shop", path="svc", exact="", prefix="svc/", limit=50, ch=ch
+    )
+    assert {r["memory_key"]: r["source_class"] for r in found} == stored

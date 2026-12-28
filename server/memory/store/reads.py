@@ -646,7 +646,7 @@ def _live_heads_sql(label: LabelScope, params: dict[str, Any], own_actor: str = 
         entries = "argMax(input_namespaces, version) AS input_namespaces"
         columns = f", {label_scope.newest_label()}, {entries}"
     if own_actor or label.own_only:
-        columns += ", argMax(actor, version) AS actor"
+        columns += f", {label_scope.NEWEST_WRITER}"
     if label.requested:
         columns += ", argMax(content_sha256, version) AS content_sha256"
     return f"""
@@ -1087,10 +1087,11 @@ async def memory_rows_by_identity_keys(
     return {identity_key(r): _hydrate(r) for r in rows}
 
 
-# What a write's label is decided by of a key's head (`label_heads_by_identity_keys`).
+# What a write's label is decided by of a key's head (`label_heads_by_identity_keys`), and
+# its writer, by which a label scope judges a writer's own row (`label_scope.admits`).
 _IDENTITY_LABEL_HEAD_COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_key, version, input_namespaces, "
-    "label_set_id, reach_removed"
+    "label_set_id, reach_removed, actor"
 )
 
 
@@ -1099,10 +1100,12 @@ async def label_heads_by_identity_keys(
 ) -> dict[IdentityKey, dict[str, Any]]:
     """The live head of each of N exact identity keys, as `memory_rows_by_identity_keys`
     reads it with sequential consistency, with only what a write's label is decided by:
-    the identity, `version`, `input_namespaces`, `label_set_id` and `reach_removed`, no
-    value. With `include_tombstoned` the head is the newest row, a deleted one included,
-    and carries `tombstoned_at` too: a datetime under ClickHouse and the stored text under
-    Postgres, which also returns an expiry flag for the publication check.
+    the identity, `version`, `input_namespaces`, `label_set_id` and `reach_removed`, and
+    its writer (`actor`), by which a render on loom.memory judges a writer's own row
+    (`label_scope.admits`), no value. With `include_tombstoned` the head is the newest
+    row, a deleted one included, and carries `tombstoned_at` too: a datetime under
+    ClickHouse and the stored text under Postgres, which also returns an expiry flag for
+    the publication check.
     A caller tests only whether the deletion time is None. Keyed by the six-tuple; a key
     with no such head is absent. Under Postgres, the authority's heads. The heads pick
     the version a write revises and the label it keeps, so each statement is a decision
@@ -3837,9 +3840,17 @@ def _revision_expiry(include_expired: bool) -> str:
 def _revision_order(label: LabelScope) -> str:
     """After an interrupted write both names of a key can hold a live row.
     Select one as a read by key would, before limiting the whole batch."""
-    if len(label_scope.read_names(label)) < 2:
+    if len(label_scope.read_names(label, table="loom.memory")) < 2:
         return ""
     return f"ORDER BY {WILDCARD_KEY_ORDER} LIMIT 1 BY agent, user_id, session_id, memory_key"
+
+
+async def revision_scope(org: str, namespace: str) -> LabelScope:
+    """The label scope `live_revisions` reads `namespace`'s heads under, rendered on
+    loom.memory, which a caller that judges the heads it serves no row for applies too: the
+    request's, with no version an open publication request lets in
+    (`label_scope.without_requested`), since a report cites the namespace's rows."""
+    return label_scope.without_requested(await label_scope.scope(org, [namespace]))
 
 
 async def live_revisions(
@@ -3866,18 +3877,19 @@ async def live_revisions(
     the live head a read by key selects within both scopes, including a row in a
     readable shadow. Its id, version and redaction state must still agree.
     Review excludes expired rows before choosing the head. Findings can cite them.
-    With `noted`, note the served head's label for an audit that names this key."""
+    With `noted`, note the served head's label for an audit that names this key. The rows
+    are read under `revision_scope` on loom.memory."""
     if not memory_ids and not identities:
         return []
     ch = ch or _default_client()
-    label = await label_scope.scope(org, [namespace])
+    label = await revision_scope(org, namespace)
     # Under Postgres the authority picks the winner after this read.
     # Allow a candidate under each readable name until then.
-    names = len(label_scope.read_names(label))
+    names = len(label_scope.read_names(label, table="loom.memory"))
     copies = names if pg.enabled() else 1
     params: dict[str, Any] = {"org": org, "cap": (len(memory_ids) + len(identities)) * copies}
     labels = ", " + ", ".join(_REVISION_LABELS) if noted and not pg.enabled() else ""
-    in_label = label_scope.namespaces_sql(label, params)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
     # A branch is sent only for a list that names a row. Beside an `IN` over an empty
     # list, a server that does not fold it away cannot prune the other branch by the
     # sorting key or the memory_id index, and reads the whole namespace.
@@ -4007,7 +4019,7 @@ async def _served_hashes(
         }
     keys = [_row_key(r) for r in revisions]
     params: dict[str, Any] = {"org": org, "keys": keys, "cap": len(keys), "max": max_bytes}
-    in_label = label_scope.namespaces_sql(label, params)
+    in_label = label_scope.namespaces_sql(label, params, table="loom.memory")
     rows = await ch.query_all(
         f"""
         SELECT namespace, agent, user_id, session_id, memory_key, version, id, redacted, value

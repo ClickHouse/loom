@@ -7,16 +7,17 @@ answer ignored either reported as a success, a body that names the class and sco
 their defaults (which a server a release behind ignores), a method outside the closed
 set sent to the server, a `--json` that prints two documents or words the answer, a
 status that prints a class with no scope, drops a class default, a scope's warning or
-the org's budget line, a progress or cluster count printed where the answer holds none,
-a phase printed for a scope no build waits for, an older server's status read as a
-namespace with no vectors or as the class asked for, a report a server does not serve
-read as a refusal alone, a report text that drops a page's notes, a dry run that drops a
-figure or a warning's setting, a fallback-only set that sends a method (which would queue
-a failed build again), a set that names neither sent at all, a server that ignored the
-fallback sent the change or its apply read as a success, a documents scope line set to
-`hnsw` without its fallback, or one set to another method with it, and a copy line that
-prints figures or a time for a copy in a state other than `backfilling`, or a
-`backfilling` copy's line without its start time or its reason.
+the org's budget line, a progress or cluster count printed where the answer holds none
+or beside a method other than the `ivf` that serves them, a phase printed for a scope no
+build waits for, an older server's status read as a namespace with no vectors or as the
+class asked for, a report a server does not serve read as a refusal alone, a report text
+that drops a page's notes, a dry run that drops a figure or a warning's setting, a
+fallback-only set that sends a method (which would queue a failed build again), a set
+that names neither sent at all, a server that ignored the fallback sent the change or
+its apply read as a success, a documents scope line set to `hnsw` without its fallback,
+or one set to another method with it, and a copy line that prints figures or a time for
+a copy in a state other than `backfilling`, or a `backfilling` copy's line without its
+start time or its reason.
 """
 
 from __future__ import annotations
@@ -408,8 +409,11 @@ def test_a_scope_line_leaves_out_what_the_answer_does_not_hold() -> None:
     for none in (None, 0):
         line = cli.scope_line(clustered | {"clusters": none, "phase": "clustering", "progress": 0})
         assert line == "shared: configured ivf; serving ivf; clustering 0%"
+    # Clusters no search reads, as with every index switched off, are no figure of the line.
+    scanned = clustered | {"serving": "codes_first", "reason": "disabled"}
+    assert cli.scope_line(scanned) == "shared: configured ivf; serving codes_first"
     assert cli.scope_line(_scope(scope="agent:bot", label="One agent")).startswith("One agent:")
-    assert cli.scope_line(_scope(phase="below_minimum")).endswith("; below minimum")
+    assert cli.scope_line(_scope(phase="below_minimum")).endswith("; below the graph minimum")
 
 
 def _ivf_scope(**over: Any) -> dict[str, Any]:
@@ -504,7 +508,7 @@ def test_a_graph_scope_prints_one_line_a_replica(
     server.answers = [(200, status)]
     assert _run("status") == 0
     lines = capsys.readouterr().out.splitlines()
-    at = lines.index("  whole namespace: configured hnsw; serving codes_first; warming")
+    at = lines.index("  whole namespace: configured hnsw; serving codes_first; loading on replicas")
     assert lines[at + 1] == "    Why."
     at = lines.index(
         "    Replica 1: warm since 2026-01-02T03:04:05Z, loaded in 12.5 s after a restart."
@@ -692,6 +696,36 @@ def test_the_dry_run_prints_every_figure_the_answer_holds() -> None:
     )
     assert not any("partitions" in line or "Rebuilt" in line for line in scan)
     assert scan[0].startswith("Loaded memory: ")
+
+
+def test_the_dry_run_rounds_a_half_up_as_the_dashboard_does() -> None:
+    """Python's `round` and format specs round a half to even; the dashboard's dialog
+    rounds it up, and the two print one dry run."""
+    halves = _dry(
+        build_seconds=150,
+        rebuild_seconds=9000,
+        cold_load_seconds=2.5,
+        p95_ms=12.5,
+        cpu_ms_per_search=0.5,
+        org_share=0.125,
+        deployment_share=0.625,
+        warnings=[],
+    )
+    lines = cli.dry_run_lines(halves)
+    assert "Build: 3 min; rebuild: 3 h; cold load: 3 s" in lines
+    assert "Search p95: 13 ms; CPU per search: 1 ms" in lines
+    assert "Organization share of loaded memory: 13%" in lines
+    assert "Deployment share of loaded memory: 63%" in lines
+    cost = {
+        "share": 0.125,
+        "searches_per_second": 1_000.5,
+        "cpu_seconds_per_search": 0.25,
+        "cpu_seconds_per_second": 0.015,
+        "source": "measured",
+    }
+    assert cli.fallback_cost_line("exact", cost).startswith(
+        "When the graph cannot serve, the exact scan: 13% of 1,001 searches a second"
+    )
 
 
 def test_set_default_names_the_method_it_resolves_to(

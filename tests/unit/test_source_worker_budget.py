@@ -125,6 +125,7 @@ def test_every_claim_answers_the_servers_features(world: _World) -> None:
         "put_batch",
         "push_contract",
         "api_version_hold",
+        "partitions",
     )
     world.assign()
     claimed = _claim()

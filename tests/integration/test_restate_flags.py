@@ -163,10 +163,10 @@ async def _write(agent: Any, key: str, value: str, *, session: str | None) -> st
     """`value` under `key`, judged before the answer; memory.bulk_set for a session's
     writes, as a capture does."""
     if session is None:
-        written = await agent.memory.set(key, value, **SEMANTIC, wait_for_verdict=True)
+        written = await agent.memory.set(key, value, labels=[], **SEMANTIC, wait_for_verdict=True)
         return str(written["memory_id"])
     out = await agent.memory.bulk_set(
-        [{"memory_key": key, "value": value, **SEMANTIC}], session_id=session
+        [{"memory_key": key, "value": value, "labels": [], **SEMANTIC}], session_id=session
     )
     (row,) = out["written"]
     return str(row["memory_id"])
@@ -180,10 +180,10 @@ async def _replace(agent: Any, path: str, o_id: str) -> str:
     if path in ("set", "set_retyped"):
         # A retype leaves R, of O's type, the restater to flag.
         typed = {"memory_type": "preference"} if path == "set_retyped" else SEMANTIC
-        return str((await agent.memory.set(O_KEY, S_VALUE, **typed))["memory_id"])
+        return str((await agent.memory.set(O_KEY, S_VALUE, labels=[], **typed))["memory_id"])
     session = "s2" if path == "bulk_set_other_session" else None
     out = await agent.memory.bulk_set(
-        [{"memory_key": O_KEY, "value": S_VALUE, **SEMANTIC}], session_id=session
+        [{"memory_key": O_KEY, "value": S_VALUE, "labels": [], **SEMANTIC}], session_id=session
     )
     (row,) = out["written"]
     return str(row["memory_id"])
@@ -273,6 +273,48 @@ async def test_a_replaced_value_flags_its_restater_and_not_an_unrelated_row(
         assert pair["bound"] is True
 
 
+@pytest.mark.parametrize("path", ["set", "update_by_id", "bulk_set"])
+async def test_a_revision_flags_the_old_limit_and_leaves_the_current_limit_alone(
+    control_plane_url: str, mint_test_token: Any, path: str
+) -> None:
+    """Both notes are close to the original claim. Only the second disputes
+    the revision. Its audit entry tells us when the background check finished."""
+    ns = f"restates-{uuid.uuid4().hex[:6]}"
+    async with _agent(control_plane_url, mint_test_token, ns) as a:
+        await a.namespaces.register(owner_email="itest@loom", conflict_threshold=0.8)
+        ids = []
+        for key, limit in (("policy/a", 19), ("policy/b", 40), ("policy/c", 12)):
+            value = f"The retry limit is {limit}."
+            mid = await _write(a, key, value, session=None)
+            if ids:
+                assert (await a.conflicts.resolve(mid, "allow", reason="both hold"))["resolved"]
+            ids.append(mid)
+            await _indexed(a, key, value)
+        original, agreed, obsolete = ids
+        before = await _stored(ns, *ids)
+        assert {row["status"] for row in before.values()} == {"active"}
+        change = "The retry limit changed from 12 to 40."
+        if path == "update_by_id":
+            assert (await a.memory.update_by_id(original, change))["updated"]
+        elif path == "set":
+            assert await _write(a, "policy/a", change, session=None) == original
+        else:
+            out = await a.memory.bulk_set(
+                [{"memory_key": "policy/a", "value": change, "labels": [], **SEMANTIC}]
+            )
+            assert out["written"][0]["memory_id"] == original
+
+        (audit,) = await _marked(a)
+        assert [row["memory_id"] for row in audit["flagged"]] == [obsolete]
+        after = await _stored(ns, *ids)
+        assert after[original]["status"] == "active"
+        assert after[agreed] == before[agreed]
+        assert after[obsolete]["status"] == "conflicted"
+        assert original in after[obsolete]["conflict_with"]
+        listed = await _post(a, "conflicts.list", fresh=True, limit=50)
+        assert [row["memory_id"] for row in listed["rows"]] == [obsolete]
+
+
 async def test_a_retype_flags_a_restater_of_the_new_type(
     control_plane_url: str, mint_test_token: Any
 ) -> None:
@@ -284,7 +326,9 @@ async def test_a_retype_flags_a_restater_of_the_new_type(
         await a.namespaces.register(owner_email="itest@loom", conflict_threshold=THRESHOLD)
         o_id = await _write(a, O_KEY, O_VALUE, session=None)
         await _indexed(a, O_KEY, O_VALUE)
-        p_id = str((await a.memory.set(R_KEY, R_VALUE, memory_type="preference"))["memory_id"])
+        p_id = str(
+            (await a.memory.set(R_KEY, R_VALUE, memory_type="preference", labels=[]))["memory_id"]
+        )
         await _indexed(a, R_KEY, R_VALUE, memory_type="preference")
         before = await _stored(ns, o_id, p_id)
         assert before[p_id]["status"] == "active", "precondition: P is not compared with O"

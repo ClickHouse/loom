@@ -3,8 +3,9 @@ credential upkeep worker last counted (`server.identity.workers.credential_upkee
 `LoomCredentialRotationDue` reads as `loom_credentials_overdue`.
 
 The reading is reported while it is younger than two of the worker's intervals and only by
-the process that holds the workers' lease, so the alert never holds on a count nobody
-refreshes. It carries a kind label and no org or namespace.
+a process that still runs the workers (`leader.lost_workers_lease`), the workers child by
+default, so the alert never holds on a count nobody refreshes. It carries a kind label and
+no org or namespace.
 """
 
 from __future__ import annotations
@@ -48,8 +49,7 @@ def reading(_options: Any) -> Any:
 
     from server.workers import leader
 
-    lease = leader.current()
-    if lease is not None and not lease.held:
+    if leader.lost_workers_lease():
         return []
     return [Observation(n, attributes={"kind": kind}) for kind, n in sorted(readings().items())]
 

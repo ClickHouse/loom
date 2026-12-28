@@ -1,6 +1,6 @@
 """`insights.query` and `insights.catalog`, and the analyst user's boot step.
 
-A statement runs as the ClickHouse user `loom_analyst`, whose grants, settings
+Loom compiles a scoped report and runs it as `loom_analyst`, whose grants, settings
 profile and signed row policies hold it to the allowlist and to the request's
 org and namespace (`server.insights.domain.analysis`). This module loads the
 user's password and the scope key from `loom.analysis_secrets` (drawing them
@@ -56,8 +56,10 @@ from server.insights.api.models_analysis import (
 )
 from server.insights.app import doc_sets
 from server.insights.domain import analysis as boundary
-from server.insights.domain.doc_sets import DocSetForm, may_read_documents
+from server.insights.domain.doc_sets import DocSetForm
+from server.insights.domain.report import Report, parse
 from server.insights.store import analysis as store
+from server.insights.store import report as reports
 from server.knowledge.app import field_masking
 from server.observability.event_args import text_digest
 from server.observability.store.event_reads import MASKED_EVENT_COLUMNS
@@ -79,6 +81,8 @@ _STATEMENT_CODES = frozenset(
         10,  # NOT_FOUND_COLUMN_IN_BLOCK
         16,  # NO_SUCH_COLUMN_IN_TABLE
         boundary.BAD_ARGUMENTS,
+        38,  # CANNOT_PARSE_DATE
+        41,  # CANNOT_PARSE_DATETIME
         42,  # NUMBER_OF_ARGUMENTS_DOESNT_MATCH
         43,  # ILLEGAL_TYPE_OF_ARGUMENT
         44,  # ILLEGAL_COLUMN
@@ -90,6 +94,7 @@ _STATEMENT_CODES = frozenset(
         62,  # SYNTAX_ERROR
         69,  # ARGUMENT_OUT_OF_BOUND
         70,  # CANNOT_CONVERT_TYPE
+        72,  # CANNOT_PARSE_NUMBER
         81,  # UNKNOWN_DATABASE
         115,  # UNKNOWN_SETTING
         158,  # TOO_MANY_ROWS
@@ -101,9 +106,12 @@ _STATEMENT_CODES = frozenset(
         241,  # MEMORY_LIMIT_EXCEEDED
         291,  # DATABASE_ACCESS_DENIED: a file() path outside user_files
         307,  # TOO_MANY_BYTES
+        321,  # VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE
         352,  # AMBIGUOUS_COLUMN_NAME
+        376,  # CANNOT_PARSE_UUID
         386,  # NO_COMMON_TYPE
         396,  # TOO_MANY_ROWS_OR_BYTES
+        407,  # DECIMAL_OVERFLOW
         452,  # SETTING_CONSTRAINT_VIOLATION
         477,  # INVALID_USAGE_OF_INPUT: input() outside an INSERT
     }
@@ -716,7 +724,7 @@ def _scrubbed(text: str) -> str:
 
 
 def quoted_line(e: BaseException, limit: int = 200) -> str:
-    """ClickHouse's first line as Loom quotes it, in a 422, the log or the CLI: its
+    """ClickHouse's first line as Loom quotes it in the log or the CLI: its
     `unhex('…')` literals cut out before the line is cut to `limit`, so no part of
     one is left."""
     return _scrubbed(error_line(e, None))[:limit]
@@ -801,12 +809,20 @@ async def _probe() -> tuple[str, bool, str]:
             problem = f"{boundary.ANALYST_USER} reads {table} unsigned: it has no scope policy"
             return problem, True, ""
     granted = await store.own_grants(password=_password(), extra={})
-    if extra_grants := sorted(granted - boundary.allowed_columns()):
+    required = boundary.allowed_columns()
+    if extra_grants := sorted(granted - required):
         # The grants can name other databases and tables: they go to the log only.
         return (
             f"{boundary.ANALYST_USER} holds grants outside the allowlist",
             True,
             f"grants: {extra_grants[:5]}",
+        )
+    # A bare count can succeed without the columns used to filter removed rows.
+    if missing := sorted(required - granted):
+        return (
+            f"{boundary.ANALYST_USER} lacks its grants on {missing[0][0]}",
+            True,
+            f"missing grants: {missing[:5]}",
         )
     return "", False, ""
 
@@ -842,43 +858,21 @@ def _json_value(value: Any) -> Any:
 
 
 def _refusal(e: BaseException) -> ValidationError | None:
-    """A 422 quoting ClickHouse for an error the statement caused, else None.
-    A message that names one of Loom's analysis settings (any `<prefix>loom_`
-    name) may quote a row policy, so it is never quoted; any other is quoted
-    without its `unhex('…')` literals. ClickHouse quotes the statement as well,
-    so only a refusal of a setting change that names a scope setting or a
-    profile's stamp says the statement set one of Loom's analysis settings."""
+    """Never quote a database message. It can contain row or policy text."""
     code = error_code(e)
     if code not in _STATEMENT_CODES:
         return None
-    # A 241 here is the statement's own memory cap: the client answers the server's or the
-    # user's memory running short as OverloadedError.
-    text = str(e)
-    if boundary.refused_setting(code, text) in _names().every:
-        cause, _ = shown_cause(e)
-        return ValidationError(
-            f"ClickHouse refused the statement with {cause}: a statement must not set "
-            "Loom's analysis settings"
-        )
-    if any(f"{p}loom_" in text for p in boundary.SETTING_PREFIXES):
-        cause, _ = shown_cause(e)
-        return ValidationError(
-            f"ClickHouse refused the statement with {cause}; Loom does not quote a "
-            "message that names Loom's analysis settings"
-        )
+    cause, _ = shown_cause(e)
     if code in {158, 159, 241, 307, 396}:
         return ValidationError(
-            f"the statement needs more rows, time or memory than one analysis may use "
-            f"({quoted_line(e)}); add a time or key filter, aggregate, or lower the limit"
+            f"The report exceeds the row, time or memory cap ({cause}). "
+            "Add a time or key filter, aggregate, or lower the limit."
         )
-    return ValidationError(f"ClickHouse refused the statement: {quoted_line(e, 400)}")
+    return ValidationError(f"ClickHouse refused the report with {cause}")
 
 
 async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutput:
-    """Run one read-only statement as the analyst user, held to the request's
-    org and namespace by ClickHouse's row policies. A call that names doc_sets, or whose
-    statement may read the documents table, is refused where a field class is hidden
-    from the caller (`field_masking.refuse_hidden`), before the replica's state is read."""
+    """Authorize all sources before resolving any sets or running a report."""
     if not settings.ch_analysis_enabled:
         raise AnalysisUnavailableError(
             "insights.query is switched off on this deployment (LOOM_CH_ANALYSIS_ENABLED)"
@@ -892,7 +886,8 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
         raise ValidationError("the empty org and namespace are reserved for the analysis probe")
     if "," in input.namespace:
         raise ValidationError("a namespace name cannot hold a comma")
-    if input.doc_sets or may_read_documents(input.sql):
+    report = parse(input.sql)
+    if input.doc_sets or report.reads_documents:
         # The documents' titles and tags, which a statement's rows serve unmasked.
         await field_masking.refuse_hidden(
             input.org,
@@ -919,34 +914,35 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
         raise RateLimitedError(_ANALYST_BUSY)
     _running[input.org] = _running.get(input.org, 0) + 1
     try:
-        return await _run(input)
+        return await _run(input, report)
     finally:
         _running[input.org] -= 1
         if not _running[input.org]:
             del _running[input.org]
 
 
-async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
+async def _run(input: InsightsQueryInput, report: Report) -> InsightsQueryOutput:
     limit = min(input.limit, int(settings.ch_analysis_max_result_rows))
-    specs = doc_sets.checked(input)
+    specs = doc_sets.checked(input, report)
     statement = doc_sets.statement_of(input.sql, specs)
     sets = None
     if specs:
         sets = await doc_sets.resolve(
             input.org, input.namespace, specs, form=_doc_set_form_for_call()
         )
-    sql = boundary.wrap_statement(statement, limit, ctes=sets.ctes if sets else ())
+    query, params = reports.statement(report, store.target_database(), input.org, input.namespace)
+    sql = boundary.wrap_statement(query, limit, ctes=sets.ctes if sets else ())
     extra = _scope_extra(input.org, [input.namespace])
     try:
         # The client waits a little past this replica's time cap, so ClickHouse's
         # own timeout answers first. During a roll that raises the stored cap,
         # a statement can outlive its call by the difference.
         with statement_timeout(float(settings.ch_analysis_max_execution_s) + 5):
-            names, types, rows = await store.run_statement(
+            _, types, rows = await store.run_statement(
                 sql,
                 password=_password(),
                 extra=extra,
-                params=sets.params if sets else None,
+                params={**params, **(sets.params if sets and sets.params else {})} or None,
                 external_data=sets.external if sets else None,
             )
     except Exception as e:
@@ -963,8 +959,12 @@ async def _run(input: InsightsQueryInput) -> InsightsQueryOutput:
         raise refusal from None
     truncated = len(rows) > limit
     rows = rows[:limit]
+    # The native driver can return no column metadata for an empty result.
+    fields = report.fields if rows or types else ()
     return InsightsQueryOutput(
-        columns=[AnalysisColumn(name=n, type=t) for n, t in zip(names, types, strict=True)],
+        columns=[
+            AnalysisColumn(name=f.label(), type=t) for f, t in zip(fields, types, strict=True)
+        ],
         rows=[[_json_value(v) for v in row] for row in rows],
         row_count=len(rows),
         truncated=truncated,

@@ -116,6 +116,7 @@ def _bounded(f: FieldInfo, value: float) -> bool:
 # value of that form.
 _VALID = {
     "embedding_max_input_tokens": 8192,  # 0 or at least 64
+    "content_embedding_max_input_tokens": 8192,  # 0 or at least 64
     "admission_share_background": 0.9,  # at least admission_share_batch's sweep value, 0.75
     "cell_router_token": "lcr_" + "0" * 128,
     "router_operator_sha256": "0" * 64,

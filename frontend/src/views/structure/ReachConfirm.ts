@@ -8,7 +8,7 @@ import {
   scopeWords,
 } from "../../api/structure";
 import { confirmAction } from "../../components/ConfirmDialog";
-import { toastErrorLine } from "../../components/Toast";
+import { type ToastOpts, toastErrorLine } from "../../components/Toast";
 import { docsCount, docsText, type DocsTextKey } from "../../lib/docsText";
 import { humanizeError } from "../../lib/errorWords";
 import { refusedAsTheChange } from "../../lib/ontologyRefusals";
@@ -74,11 +74,15 @@ export class ReachUnread extends Error {
   }
 }
 
+/** A failure toast's Retry, and what gives the focus back when the toast leaves otherwise. */
+export type Retry = Pick<ToastOpts, "action" | "onLeave">;
+
 /** The toast of a dry run that failed short of a refusal: `said` names what could not be
  *  checked and says nothing was saved, and the failure follows worded as a read, since a
- *  dry run writes nothing. */
-export function toastDryRunFailed(said: string, err: unknown): void {
-  toastErrorLine(`${said} ${humanizeError(err, { bare: true, read: true })}`, err);
+ *  dry run writes nothing. `retry`, when given, is its Retry and where the focus goes when
+ *  the toast leaves: for a change whose control left with the toast that offered it, an Undo. */
+export function toastDryRunFailed(said: string, err: unknown, retry?: Retry): void {
+  toastErrorLine(`${said} ${humanizeError(err, { bare: true, read: true })}`, err, retry);
 }
 
 /** What a confirm reads of an org-scope dry run's answer. */

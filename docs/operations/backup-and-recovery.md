@@ -1379,6 +1379,7 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   `re-issue`, leaves its Postgres ledger row as it is and writes its restored row,
   where that row would still run, as `failed` with "replay after a restore pending",
   until a run after the hold is placed again leaves the erasure to the recovery worker
+  or until a later erasure of the same scope has completed and ended its wait
   ([replaying the governance journal](#replaying-the-governance-journal)). After a
   ClickHouse restore the open ones are the erasures the Postgres ledger records with no
   terminal state, or as abandoned since the point, that were requested in the last 88
@@ -2022,21 +2023,22 @@ revocations are in force first, each in journal order:
   repositories' mirrors are rebuilt from their heads after;
 - `erasure.request` runs the erasure again in the restored store, under the requester,
   times and mirror mark of its `erasure.receipt`, the record the saga writes once every
-  step ran. An erasure with no receipt did not complete. When its request record was
-  committed in the 88 days before the run started, the five days for a session erasure,
-  the run leaves it to the recovery worker, which runs its saga again once the workers
-  start, under the requester and urgency its `erasure.request` names: those days are a day
-  inside the 89 and six the recovery worker resumes, so a first pass within a day of the
-  run's start still reads the request. Start the workers within that day. The run lists an
-  older one `re-issue`, and skips the record of one the reconcile prints for a new request
-  after a ClickHouse restore. Without the Postgres authority a speaker erasure finds the
-  decisions that quote the person again from the preview record its saga erases by, since
-  the restore took back the items its saga recorded, and its residue census follows, as
-  does every erasure's, counted as the erasure's own census counts it and bounded at the
-  second the erasure was recorded in: what the person wrote after asking is theirs. Under
-  the Postgres authority one store was restored, and a census would count the person's
-  later writes in the other. The evidence records (a checkpoint, a pack's manifest, a
-  receipt, a restore) change nothing and are never made again;
+  step ran. An erasure with no receipt is read as one that did not complete: a later
+  erasure of the same scope that ends its wait writes none for it. When its request record
+  was committed in the 88 days before the run started, the five days for a session
+  erasure, the run leaves it to the recovery worker, which runs its saga again once the
+  workers start, under the requester and urgency its `erasure.request` names: those days
+  are a day inside the 89 and six the recovery worker resumes, so a first pass within a
+  day of the run's start still reads the request. Start the workers within that day. The
+  run lists an older one `re-issue`, and skips the record of one the reconcile prints for
+  a new request after a ClickHouse restore. Without the Postgres authority a speaker
+  erasure finds the decisions that quote the person again from the preview record its saga
+  erases by, since the restore took back the items its saga recorded, and its residue
+  census follows, as does every erasure's, counted as the erasure's own census counts it
+  and bounded at the second the erasure was recorded in: what the person wrote after
+  asking is theirs. Under the Postgres authority one store was restored, and a census
+  would count the person's later writes in the other. The evidence records (a checkpoint,
+  a pack's manifest, a receipt, a restore) change nothing and are never made again;
 - `memory.redact` redacts the version again, and `memory.clear` tombstones the scope's rows
   whose version was stamped by the time the clear recorded, to the microsecond, so a row
   written later in the same second stays; it weighs each lock at that second: a row a lock
@@ -2073,7 +2075,8 @@ The run lists for the operator (`re-issue`):
   refuses none: under the Postgres authority one the Postgres ledger records as completed
   or abandoned, and with no Postgres authority one the restored ledger holds no such row
   of, as one requested after the backup. Such a refusal ends when the erasure completes,
-  once the run after the hold is placed again has replayed or requeued it. While one that
+  once the run after the hold is placed again has replayed or requeued it, or when a later
+  erasure of the same scope completes and ends its wait, as below. While one that
   completed waits, the run publishes no knowledge document it held for publication, and
   says so. Place the hold again, then run `loom reconcile` again before the deployment
   starts: once the hold's record reads `held`, the run runs each completed one again,
@@ -2081,9 +2084,20 @@ The run lists for the operator (`re-issue`):
   record reads `held` when its namespace holds a hold of its number, so place a
   namespace's holds again in the order the run lists them, before any other hold of that
   namespace. An erasure a later run still lists is requested again (`erasure.request` with
-  the same scope) once the deployment runs, and the row of the first request stays
-  `failed`, and such a refusal lasts, until the ledger drops it. A hold covers documents
-  alone, so a redaction or a clear runs;
+  the same scope, a namespace list with its names in the same order and the same
+  `external` flag) once the deployment runs. That request also erases by the person hashes
+  of verified emails that the row of the first request pins, and when it completes the
+  first request reads `completed` and the memory intake of the scope is admitted. The row
+  of the first request stays `failed`, and such a refusal lasts, until a run replays or
+  requeues it or the ledger drops it, when it pins a person hash the later request's row
+  does not pin, holds another label reach plan than the later request's or stands past the
+  first 100 waiting erasures of the scope, oldest first, and under the Postgres authority
+  when its Postgres row lists shared copies for its ClickHouse steps or, for a user
+  erasure, when the row holds no pin of person hashes. Under the Postgres authority the
+  refusal of a first request the ClickHouse ledger holds no waiting row of lasts in the
+  same way: the later request ends the wait of a row of that ledger alone. The row of a
+  speaker erasure, which refuses no memory intake, stays `failed` too. A hold covers
+  documents alone, so a redaction or a clear runs;
 - an erasure with no receipt whose request record was committed 88 days or more before the
   run started, five for a session erasure: a day after the run the recovery worker resumes
   no request that old. Request the erasure again, with the same scope;

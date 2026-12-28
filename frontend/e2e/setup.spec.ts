@@ -91,9 +91,45 @@ test("an empty personal namespace lands on Memories with the getting-started che
   await expect(region.getByRole("listitem")).toHaveCount(2);
   await expect(region.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "0");
   // The token form opens in place, so a first token is made without leaving the page.
-  await region.getByRole("button", { name: "Create a token" }).click();
-  await expect(region.getByRole("button", { name: /Create token/ })).toBeVisible();
+  const order: string[] = [];
+  await page.route("**/mcp?*", async (route) => {
+    expect(route.request().postDataJSON().method).toBe("tools/list");
+    expect(new URL(route.request().url()).searchParams.get("toolset")).toBe("recall");
+    order.push("tools");
+    await route.fulfill({
+      json: { jsonrpc: "2.0", id: 1, result: { tools: [{ name: "loom_memory_get" }, { name: "loom_search" }] } },
+    });
+  });
+  await page.route("**/v1/me/*accounts.create", mint);
+  await page.route("**/v1/me/personal_tokens.create", mint);
+  async function mint(route: import("@playwright/test").Route) {
+    order.push("mint");
+    expect(route.request().postDataJSON().namespaces).toEqual([{ namespace: PERSONAL, role: "viewer" }]);
+    await route.fulfill({
+      json: {
+        org: "dev",
+        name: "sample",
+        token: "sample-only",
+        namespaces: [PERSONAL],
+        ns_roles: { [PERSONAL]: "viewer" },
+        roles: [],
+        saves_to: PERSONAL,
+        live_accounts: false,
+        mcp_url: new URL("/mcp", page.url()).href,
+      },
+    });
+  }
+  await region.getByRole("button", { name: "Choose agent access" }).click();
+  await expect(region.getByRole("radio", { name: "Read only" })).toBeChecked();
+  await expect(region.getByRole("button", { name: "Check tools and create token" })).toBeVisible();
   await expect(region.getByRole("button", { name: "Add a memory yourself" })).toBeVisible();
+  await region.getByRole("button", { name: "Check tools and create token" }).click();
+  const receipt = page.getByRole("dialog", { name: "Connect your agent" });
+  await expect(receipt.getByText("3. Verify a handoff")).toBeVisible();
+  await expect(receipt.getByText(/^\(read -rs/)).not.toContainText("sample-only");
+  expect(order).toEqual(["tools", "mint"]);
+  await receipt.getByRole("button", { name: "Done" }).click();
+  await expect(receipt).toHaveCount(0);
   // Settings holds the tokens, with no checklist of its own.
   await page.goto("/settings");
   await expect(page.getByRole("tab", { name: "Tokens" })).toHaveAttribute("aria-selected", "true");

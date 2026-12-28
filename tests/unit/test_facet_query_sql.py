@@ -141,6 +141,22 @@ def _col(name: str) -> dict[str, Any]:
     return {"column": {"column": name}}
 
 
+def test_document_count_reads_one_item_per_address_in_scope() -> None:
+    other = _chunk("outside").replace("'acme'", "'elsewhere'")
+    sql = store.document_count(SCOPE, mirrors=False)
+    assert run([*SETUP, other], sql, BOUND) == [{"n": 5}]
+
+
+def test_document_prefix_stops_before_a_mirrors_storage_suffix() -> None:
+    sid = "00000000-0000-0000-0000-000000000001"
+    setup = [*SETUP, _chunk(f"manual/a#{sid}", ns="mirror")]
+    where = ["namespace = 'mirror'", "startsWith(source_uri, {pfx0:String})"]
+    params = {"mirrors": ["mirror"], "home_from": [f"mirror#{sid}"], "home_to": ["eng"]}
+    sql = store.document_count(where, mirrors=True, has_prefix=True)
+    assert run(setup, sql, {**params, "pfx0": "manual/a"}) == [{"n": 1}]
+    assert run(setup, sql, {**params, "pfx0": "manual/a#"}) == [{"n": 0}]
+
+
 def test_groups_count_each_item_once_per_value_and_month() -> None:
     _, rows = _plan(
         group_by=[_col("component"), {**_col("created_at"), "bucket": "month"}],

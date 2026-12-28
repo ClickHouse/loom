@@ -27,6 +27,7 @@ import pytest_asyncio
 
 from server.auth.bearer import verify_bearer_header
 from server.auth.context import set_current_auth
+from server.core import request_work
 from server.core.label_scope import KEPT_PRIVATE_TEXT
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.domain.access_list import AccessList
@@ -239,13 +240,16 @@ async def test_a_labelled_task_reaches_no_notice_and_a_cursor_reads_past_its_eve
     # A webhook's receiver: no check runs for it, so no event of the task whose outcome is
     # labelled reaches it, not even its claim; the kept note's event does, with no text in a
     # notice.
-    notice, notice_to = await read(lines.unlabelled)
+    notice, notice_to = await read(functools.partial(lines.unlabelled, w.org))
     assert task_id not in notice and "progress" in notice[kept_id]
     pages: dict[str, tuple[dict[str, set[str]], int]] = {}
     try:
         for who in ("l", "r"):
             set_current_auth(await verify_bearer_header(f"Bearer {w.tokens[who]}"))
-            pages[who] = await read(functools.partial(lines.events_served, w.org))
+            # A request's own work: the check of a labelled line's items marks it, and
+            # admits none where there is none to mark.
+            with request_work.bind(request_work.RequestWork()):
+                pages[who] = await read(functools.partial(lines.events_served, w.org))
     finally:
         set_current_auth(None)
     # The filter of the cursor reads of task.updates and task.watch: l, whom the outcome's
@@ -268,6 +272,11 @@ LINE_CASES: dict[str, str] = {
     # A declared summary needs a repository the code index holds.
     "run.intent": "tests/unit/test_run_intent.py::"
     "test_a_declared_summary_is_stored_with_its_line_on_every_row",
+    # A question and its answer are written in the question world.
+    "question.ask": "tests/integration/test_questions_per_item.py::"
+    "test_a_question_a_reader_is_left_out_of_is_kept_for_its_person",
+    "question.answer": "tests/integration/test_questions_per_item.py::"
+    "test_an_answer_whose_items_its_question_does_not_carry_reads_as_answered_privately",
 }
 
 

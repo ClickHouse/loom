@@ -13,9 +13,8 @@ import {
   type PublicationRequest,
   type PublishRequestAnswer,
 } from "../api/publication";
-import { Skeleton } from "./Skeleton";
 import { toast } from "./Toast";
-import { Alert } from "./ui";
+import { Alert, Loading } from "./ui";
 import { BusyButton } from "./ui/BusyButton";
 import { Modal, ModalFooter } from "./ui/Modal";
 import { humanizeError } from "../lib/errorWords";
@@ -129,7 +128,7 @@ export function PublicationStatus({
         {other && <p className="m-0 text-text-muted">{other}</p>}
       </section>
     );
-  if (answer === null) return <Skeleton className="h-10 w-full" />;
+  if (answer === null) return <Loading layout="inline" label="Loading publication status" />;
   if (!answer.found) return null;
   const { line, offer } = requestLines(answer.request, answer.holders);
   return (
@@ -242,7 +241,7 @@ export function RequestPublicationDialog({
         )}
         {error !== null && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
         {none && target && <p className="m-0 text-sm">{noPublisherLine(target)}</p>}
-        {!none && target && answer === null && error === null && <Skeleton className="h-8 w-full" />}
+        {!none && target && answer === null && error === null && <Loading layout="inline" label="Loading publishers" />}
         {answer !== null && answer.holders.length > 0 && <p className="m-0 text-sm">{whoCanLine(answer.holders)}</p>}
       </div>
       <ModalFooter>

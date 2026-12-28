@@ -3,10 +3,10 @@ and decision. A row of a kind is a memory row whose `memory_type` is the kind; i
 and whether it was set aside are server-owned tags on the row (`kind-status:`,
 `set-aside:` and their companions), so a read that holds the row's tags holds its state.
 
-A leaf: it imports `memory_types`, `decision_schema`, `server.core.datetimes` and the
-standard library only. `state_of` reads a row's state; `state_value` and `cause_value` are
-the Python twins of `state_sql` and `cause_sql`, which a statement selects to read the same
-over stored rows.
+A leaf: it imports `memory_types`, `decision_schema`, `temporal_sql`,
+`server.core.datetimes` and the standard library only. `state_of` reads a row's state;
+`state_value` and `cause_value` are the Python twins of `state_sql` and `cause_sql`, which
+a statement selects to read the same over stored rows.
 
 Only the server writes a reserved tag: every write passes its tags through `carry_state`,
 which drops a caller's reserved tags and keeps the head's, unless the write runs inside a
@@ -29,6 +29,7 @@ from server.core.datetimes import as_aware_utc, end_of_second
 from server.memory.domain.decision_schema import PEOPLE_FAMILY, PROPOSED_TAG
 from server.memory.domain.decision_schema import SCHEMA_FIELDS as DECISION_FIELDS
 from server.memory.domain.memory_types import KIND_TYPES
+from server.memory.domain.temporal_sql import record_holds_sql
 
 Kind = Literal["requirement", "hypothesis", "experiment", "decision"]
 SetAsideReason = Literal["priority", "constraint", "scope", "premise", "other"]
@@ -104,6 +105,8 @@ KINDS: Final[Mapping[str, KindSpec]] = {
 }
 # The kinds whose status only `kind_state` serves; a decision's stage is served as `stage`.
 NON_DECISION_KINDS: Final = KIND_TYPES - {"decision"}
+# The schemas of the kinds' typed records.
+KIND_SCHEMAS: Final = frozenset(spec.schema for spec in KINDS.values())
 # The status each evidence relation from an experiment gives the hypothesis it points at;
 # None for `tests`, which assesses nothing.
 EVIDENCE: Final[Mapping[str, str | None]] = {
@@ -563,6 +566,21 @@ def not_current_sql(alias: str = "") -> str:
 
 
 NOT_CURRENT_SQL: Final = not_current_sql()
+
+
+def ends_at_valid_to(schema: str) -> bool:
+    """Whether a read with no time field stops serving a typed record of `schema` once its
+    `valid_to` passes: every schema's but a kind's, whose reads and ops serve its record
+    whatever its end. `current_record_sql` is the SQL twin, over records of any schema."""
+    return schema not in KIND_SCHEMAS
+
+
+def current_record_sql(alias: str = "") -> str:
+    """A typed record a read with no time field serves by its end, in ClickHouse and
+    Postgres alike: one that holds now (`temporal_sql.record_holds_sql`), or one of a
+    kind's schema (`ends_at_valid_to`)."""
+    kinds = ", ".join(f"'{s}'" for s in sorted(KIND_SCHEMAS))
+    return f"({record_holds_sql('now()', alias)} OR {_prefix(alias)}schema_name IN ({kinds}))"
 
 
 def private_where(asked: str | None, params: dict[str, Any], column: str = "tags") -> list[str]:

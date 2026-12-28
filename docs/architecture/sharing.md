@@ -571,11 +571,13 @@ hidden value:
   replaced document, a mark's source) by that item's own values, under the namespace that
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
-- a link's edge, in a graph and on a search hit, by the values of its two ends and of
-  every item that asserts the link, one of which stored its attributes, taken together,
-  each under the namespace that stores it: an attribute under a name hidden in any of them
-  reads `masked`, and its text is masked in one pass, so a value of one item inside a
-  longer value of another is replaced whole. A derived link's edge carries no attribute;
+- a link's edge, in a graph and on a search hit, by the values of its two ends, of every
+  other item the link found at its other end's address, where an answer shows one item,
+  and of every item that asserts the link, one of which stored its attributes, taken
+  together, each under the namespace that stores it: an attribute under a name hidden in
+  any of them reads `masked`, and its text is masked in one pass, so a value of one item
+  inside a longer value of another is replaced whole. A derived link's edge carries no
+  attribute;
 - a derived link's `projected` values by the item they were read from, the link's end,
   under the namespace that stores it, wherever the path started: a field hidden there
   reads `["masked"]`. A derived link whose end's masking is not known serves no
@@ -617,6 +619,9 @@ value, and every other aggregate of it null. A facet filter that compares a hidd
 values, a search's `facets` condition or a facets dataset's `where`, is refused 403
 `field_class_not_granted` with `field`, as the items it keeps would confirm the value; the
 refusal names a field and a class the caller sees in the namespace's facet rules. A
+search's `linked_to.attributes` is matched against each link's attributes as an edge
+serves them, masked under the item the links are read from, the link's end and each item
+asserting it, so a hidden value matches only as `masked` and confirms nothing. A
 search's condition is refused where the field is hidden in a namespace whose items the
 search keeps: with a source filter, one a selected source is registered in, as a mirrored
 copy is masked by that namespace too. `is_null` and `not_null` in a facets dataset are
@@ -730,8 +735,10 @@ key holds the subject, the pinned end user and each party the call runs through
 Limits, each served as it stands:
 
 - a value the text words otherwise than the stored value, a value shorter than three
-  characters (its cell is masked, its spellings in text are not), and a live leg's item
-  hit, which names no field;
+  characters, holding a line break or of the type datetime, duration or boolean (its cell
+  is masked, its spellings in text are not), a person's handle or an address's key shorter
+  than three characters (the whole value is masked in text, the handle or key alone is
+  not), and a live leg's item hit, which names no field;
 - an address, a link, an entity key or a report id (`knowledge.corrections.list`) that
   spells a value;
 - the item a query names a value of: a class hides the value, not that the item

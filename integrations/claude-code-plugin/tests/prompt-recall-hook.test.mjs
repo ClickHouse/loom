@@ -19,7 +19,7 @@ import { noteCall, recallCounts } from "../lib/recall-gate.mjs";
 import { newRecord } from "../lib/session-lineage.mjs";
 import { readLog } from "../lib/session-log.mjs";
 import { shown } from "../lib/shown-records.mjs";
-import { readJsonFile, sessionStatePath } from "../lib/tmp-state.mjs";
+import { readJsonFile, readSessionState, sessionStatePath } from "../lib/tmp-state.mjs";
 import { writeVocabularyStub } from "../lib/vocabulary.mjs";
 import { hostEnv, withTmpdir } from "./host-env.mjs";
 import { lateLauncher } from "./late-launcher.mjs";
@@ -105,6 +105,164 @@ for (const [name, response] of [
     assert.equal(requests[0].url, "/v1/context.pack");
   });
 }
+
+const CASE_KEY = "cases/OPS-42";
+const CASE_PROMPT = "Investigate case OPS-42. Writes have stopped.";
+const CASE_ROW = {
+  user_id: "-",
+  session_id: "-",
+  found: true,
+  memory_type: "episodic",
+  tags: [],
+  sensitivity: "",
+  stage: "",
+  status: "active",
+  confidence: 1,
+  agent: "reader",
+  value: { topic: "OPS-42", lead: "Check the storage queue.", extra: "unrelated" },
+};
+const CASE_ENV = { LOOM_MODE: "memory", LOOM_CASE_KEY: CASE_KEY };
+
+for (const client of ["claude-code", "codex"]) {
+  test(client + " reads a case window without an offset as UTC", async (t) => {
+    const at = (hours) => new Date(Date.now() + hours * 3600000).toISOString().slice(0, -1);
+    const row = { ...CASE_ROW, valid_at: at(-1), valid_to: at(1), expires_at: at(1) };
+    const { start } = await fixture(t, row, "", { ...CASE_ENV, TZ: "Asia/Kolkata" });
+    const result = await start(HOOK, "UserPromptSubmit", { prompt: CASE_PROMPT }, client);
+    assert.match(result.out, /Check the storage queue/);
+  });
+
+  test(client + " reads the configured case once, without sending the symptom", async (t) => {
+    const { start, requests, tmp } = await fixture(t, CASE_ROW, "", CASE_ENV);
+    const run = (prompt) => start(HOOK, "UserPromptSubmit", { prompt }, client);
+    for (const prompt of [
+      "Investigate why the writes stopped.",
+      "Investigate OPS-420 instead.",
+      "Compare OPS-42 and OPS-43.",
+      "loom: no-recall\n" + CASE_PROMPT,
+    ]) {
+      assert.equal((await run(prompt)).out, "");
+    }
+    assert.equal(requests.length, 0);
+    const first = await run(CASE_PROMPT);
+    assert.deepEqual(
+      requests.map((r) => r.url),
+      ["/v1/memory.get"],
+    );
+    assert.equal(requests[0].body.memory_key, CASE_KEY);
+    for (const name of ["user_id", "session_id", "sensitivity", "fact_scope", "stage", "memory_type", "tags"])
+      assert.ok(requests[0].body.fields.includes(name), name);
+    assert.equal(requests[0].body.namespace, "n");
+    assert.doesNotMatch(JSON.stringify(requests), /Writes have stopped/);
+    const context = JSON.parse(first.out).hookSpecificOutput.additionalContext;
+    assert.match(context, /<loom-recalled-data id=/);
+    assert.match(context, /^Loom recall for this prompt:/);
+    assert.match(context, /OPS-42/);
+    assert.match(context, /Check the storage queue/);
+    assert.doesNotMatch(context, /unrelated/);
+    assert.deepEqual(shownIn(tmp), ["memory:n/cases/OPS-42"]);
+    // The file hook can still deliver the rest of a linked record.
+    assert.deepEqual(
+      withTmpdir(tmp, () => readSessionState("file-context", "session").held ?? {}),
+      {},
+    );
+    assert.equal((await run(CASE_PROMPT)).out, "");
+    assert.equal(requests.length, 1);
+  });
+
+  for (const mode of ["code", "both", "memory"]) {
+    test(client + " keeps ordinary recall in " + mode + " without an active case", async (t) => {
+      const { start, requests } = await fixture(t, PACK, "", {
+        LOOM_MODE: mode,
+        ...(mode !== "memory" ? { LOOM_CASE_KEY: CASE_KEY } : {}),
+      });
+      const { out } = await start(HOOK, "UserPromptSubmit", { prompt: CASE_PROMPT }, client);
+      assert.deepEqual(
+        requests.map((r) => r.url),
+        mode === "code" ? [] : ["/v1/context.pack"],
+      );
+      if (mode === "code") assert.equal(out, "");
+      else assert.match(out, /use the unit suite/);
+    });
+  }
+}
+
+test("case recall stops on a miss or an unusable answer, without a wider search", async (t) => {
+  for (const change of [
+    { found: false },
+    { private: true },
+    { sensitivity: "high" },
+    { sensitivity: "low", value: { ...CASE_ROW.value, lead: "PIN is 4471" } },
+    { sensitivity: "low", value: { ...CASE_ROW.value, lead: "123-45-6789" } },
+    { sensitivity: "low", value: { ...CASE_ROW.value, lead: "4111 1111 1111 1111" } },
+    { sensitivity: "low", tags: [" Sensitivity:HIGH "] },
+    { tags: undefined },
+    { sensitivity: undefined },
+    { stage: "undecided" },
+    { user_id: "another-user" },
+    { session_id: "other-session" },
+    { session_id: undefined },
+    { fact_scope: "session" },
+    { fact_scope: "branch" },
+    { fact_scope: "person" },
+    { memory_type: "reflection" },
+    { status: "superseded" },
+    { confidence: 0.1 },
+    { expires_at: new Date(0).toISOString() },
+    { value: { ...CASE_ROW.value, topic: "OPS-420" } },
+    { value: { ...CASE_ROW.value, lead: "test-token" } },
+    { value: { ...CASE_ROW.value, lead: "x".repeat(500) } },
+  ]) {
+    // memory.get projects the requested fields and always returns the private flag.
+    const project = (_, { fields = [] }) =>
+      Object.fromEntries(
+        Object.entries({ ...CASE_ROW, ...change }).filter(([key]) => ["found", "private", ...fields].includes(key)),
+      );
+    const { run, requests } = await fixture(t, project, "", CASE_ENV);
+    assert.deepEqual(await run(CASE_PROMPT), { code: 0, out: "", err: "" });
+    assert.deepEqual(
+      requests.map((r) => r.url),
+      ["/v1/memory.get"],
+    );
+  }
+});
+
+test("case recall ignores another repository's lead", async (t) => {
+  const { run, requests } = await fixture(t, { ...CASE_ROW, tags: ["repo:aaaaaaaaaa"] }, "", {
+    ...CASE_ENV,
+    LOOM_REPO_REMOTE: "https://git.example/acme/app.git",
+  });
+  assert.equal((await run(CASE_PROMPT)).out, "");
+  assert.deepEqual(
+    requests.map((r) => r.url),
+    ["/v1/memory.get"],
+  );
+});
+
+test("case recall needs a single successful claim before reading", async (t) => {
+  const { run, requests } = await fixture(t, CASE_ROW, "on", CASE_ENV);
+  const answers = await Promise.all([run(CASE_PROMPT), run(CASE_PROMPT)]);
+  assert.equal(answers.filter((v) => v.out).length, 1);
+  assert.equal(requests.length, 1);
+  const missing = path.join(os.tmpdir(), "loom-no-state-" + process.pid, "absent");
+  const unavailable = await fixture(t, CASE_ROW, "", { ...CASE_ENV, TMPDIR: missing });
+  assert.equal((await unavailable.run(CASE_PROMPT)).out, "");
+  assert.equal(unavailable.requests.length, 0);
+});
+
+test("case recall respects prompt switches, pauses and the session key format", async (t) => {
+  for (const settings of [
+    { LOOM_PROMPT_CONTEXT: "off" },
+    { LOOM_PROMPT_RECALL: "off" },
+    { LOOM_CASE_KEY: "../OPS-42" },
+    {},
+  ]) {
+    const { run, requests, tmp } = await fixture(t, CASE_ROW, "", { ...CASE_ENV, ...settings });
+    if (!Object.keys(settings).length) pauseIn(tmp);
+    assert.equal((await run(CASE_PROMPT)).out, "");
+    assert.equal(requests.length, 0);
+  }
+});
 
 test("first-prompt recall emits an accepted answer once", async (t) => {
   const { requests, run } = await fixture(t, PACK);

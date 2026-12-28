@@ -413,7 +413,7 @@ async def run_pass(cfg: ConversationTitlerConfig | None = None) -> ConversationT
             exclude_orgs=await customer.switched_off_orgs() | set(refused),
         )
         candidates = cast(list[TitleCandidate], rows)
-        gated = await derivations.derivation_gated()
+        gated = await derivations.derivation_gated() if candidates else False
         keys = [(str(r["org"]), str(r["namespace"]), str(r["thread_id"])) for r in candidates]
         heads = await pg_threads.fetch_heads(keys) if pg.enabled() else {}
         stored = {} if pg.enabled() else await conversation_repo.thread_rows(keys)

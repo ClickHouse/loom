@@ -138,7 +138,7 @@ async def test_lifespan_starts_the_token_state_and_cancels_it_at_shutdown(monkey
     monkeypatch.setattr(embedder_calibration, "stop_refresh_loop", lambda: None)
     monkeypatch.setattr(boot, "cancel_boot_tasks", lambda: None)
     task = retirement.get_gate().track(asyncio.create_task(asyncio.Event().wait()))
-    await main._stop_background(None)
+    await main._stop_background((None, None))
     await asyncio.gather(task, return_exceptions=True)
     assert task.cancelled() and retirement.get_gate().closed
 

@@ -9,7 +9,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
@@ -63,9 +63,11 @@ from server.memory.domain.record_kinds import (
     KINDS,
     NON_DECISION_KINDS,
     STATED_FIELDS,
+    ends_at_valid_to,
     writer_assessment,
 )
 from server.memory.domain.record_values import FIELD_RE, _check_record_fields, coerce_record_value
+from server.memory.domain.temporal_sql import past_end
 from server.memory.store import (
     ActiveRecord,
     key_write_lock,
@@ -202,9 +204,10 @@ async def target_records(
     """The newest active record of each (namespace, schema_name, memory_key) of `refs`
     that the namespace itself holds and the request's label scope admits, with its writer,
     from whichever store holds record heads (`record_store.scoped_record_rows`). A key
-    with none is absent, and so is one whose record the scope hides or that only the
-    namespace's derived shadow holds. With `for_write`, the namespaces' own records
-    whatever the request's label scope hides."""
+    with none is absent, and so is one whose record the scope hides, whose record is past
+    its end (`record_kinds.current_record_sql`), or that only the namespace's derived
+    shadow holds. With `for_write`, the namespaces' own records whatever the request's
+    label scope hides or their `valid_to`."""
     return {
         (r["namespace"], r["schema_name"], r["memory_key"]): RecordHead(
             r["namespace"],
@@ -753,7 +756,7 @@ async def handle_memory_record_write_op(
     removal entries, and the answer says the label was computed. A stored write is counted
     by what its label rests on (`labels.count_stored`), and the record's removals are noted
     for the request's audit rows that name its key (`audit_label.note`)."""
-    _refuse_server_fields(input)
+    _refuse_kind_fields(input)
     input._label = label = await _write_label(input)
     out = await write_record(input, label_removals=label.reach_removed)
     labels.count_stored(MEMORY_RECORD_WRITE, label)
@@ -767,16 +770,25 @@ async def handle_memory_record_write(
 ) -> MemoryRecordWriteOutput:
     """`memory.record.write` for a write the server makes with no label of its own (the
     record a memory.set_from_messages extraction projects): `write_record`, after the
-    refusals of a field the server sets (`_refuse_server_fields`)."""
-    _refuse_server_fields(input)
+    refusals of what a kind's record does not take (`_refuse_kind_fields`)."""
+    _refuse_kind_fields(input)
     return await write_record(input)
 
 
-def _refuse_server_fields(input: MemoryRecordWriteInput) -> None:
-    """Refuse a field a record op sets: a hypothesis record's stated status, which is
-    `hypothesis.record`'s alone, stamped with the server's time and the caller's actor from
-    its token, and which outranks every earlier experiment (the record keeps the one its
-    writer stated); and an experiment record's assessment id."""
+def _refuse_kind_fields(input: MemoryRecordWriteInput) -> None:
+    """Refuse what memory.record.write does not take for a record of a kind: `ttl_seconds`,
+    since every read serves such a record whatever its end (`record_kinds.ends_at_valid_to`);
+    a hypothesis record's stated status, which is `hypothesis.record`'s alone, stamped with
+    the server's time and the caller's actor from its token, and which outranks every
+    earlier experiment (the record keeps the one its writer stated); and an experiment
+    record's assessment id, which the server sets."""
+    if input.ttl_seconds is not None and not ends_at_valid_to(input.schema_name):
+        raise ValidationError(
+            f"a {input.schema_name} record takes no ttl_seconds: its reads serve it "
+            "whatever its end",
+            reason="field_not_allowed",
+            field="ttl_seconds",
+        )
     if input.schema_name == KINDS["hypothesis"].schema and (
         named := [f for f in STATED_FIELDS if f in input.fields]
     ):
@@ -953,7 +965,7 @@ async def _write_in_clickhouse(
                 identity=_own(input),
                 ch=ch,
             )
-    served = None if pair is None else pair.served
+    served = None if pair is None else _current(input, pair.served)
     _check_record_version(input, None if served is None else served.version)
     # The write folds onto the record it is served under the namespace itself. One
     # served under the derived shadow is superseded unfolded, so none of its fields
@@ -1197,7 +1209,7 @@ async def _write_in_postgres(
     def build(
         prior: pg_records.Prior | None, version: int, own: Mapping[str, Any]
     ) -> pg_records.Written:
-        survivor = _served_head(prior, scope)
+        survivor = _current(input, _served_head(prior, scope))
         _check_record_version(input, None if survivor is None else survivor.version)
         given = _over_prior(input, survivor, field_map)
         # The record is read as its writer's row at the key is (`own`), whatever op wrote
@@ -1308,9 +1320,21 @@ def _served_head(
         namespace=held["namespace"],
         version=int(held["version"]),
         source_class=held["source_class"],
+        valid_to=held["valid_to"],
         **{c: v for c, v in label.items() if c in ActiveRecord._fields},
     )
     return head if label_scope.admits(head, scope) else None
+
+
+def _current(input: MemoryRecordWriteInput, record: ActiveRecord | None) -> ActiveRecord | None:
+    """The key's active record the write `input` is served, `record`, while its `valid_to`
+    has not passed; None once it has, as a read with no time field serves it no more. The
+    write folds nothing of it and `if_record_version` reads the key as holding none, but
+    still supersedes it. A record of a kind stays current whatever its `valid_to`, as every
+    read serves it (`record_kinds.ends_at_valid_to`)."""
+    if record is None or not ends_at_valid_to(input.schema_name):
+        return record
+    return None if past_end(None, record.valid_to) else record
 
 
 def _foreign_label(prior: pg_records.Prior | None, input: MemoryRecordWriteInput) -> bool:
@@ -1338,8 +1362,10 @@ def _record_row(
     now: datetime,
     source_class: str,
 ) -> dict[str, Any]:
-    """The `memory_records` row of a new record of `input`, with its validity and the
-    class its text takes (`_RecordFold.source_class`)."""
+    """The `memory_records` row of a new record of `input`, with its validity, which ends
+    `ttl_seconds` after `now` when the input sends it, and the class its text takes
+    (`_RecordFold.source_class`)."""
+    ttl = input.ttl_seconds
     return {
         "record_id": record_id,
         "org": input.org,
@@ -1354,7 +1380,7 @@ def _record_row(
         "record_json": json.dumps(record_json, sort_keys=True, default=str),
         "status": status,
         "valid_at": input.valid_at,
-        "valid_to": input.valid_to,
+        "valid_to": input.valid_to if ttl is None else now + timedelta(seconds=ttl),
         "version": version,
         "created_at": now,
         "updated_at": now,

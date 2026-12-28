@@ -1,6 +1,6 @@
 """The person listing recorder follows the shapes the server's page store client reads, at
-the rate it documents, and the ground truth the source contract page shows is one the
-probes read.
+the rate it documents, the ground truth the source contract page shows is one the probes
+read, and the server names a failed probe by the probes' own names.
 
 The worker package is not installed beside the server's unit tests: the recorder is read
 as text, and the probes module, which imports nothing outside the standard library, is
@@ -15,10 +15,12 @@ import re
 import sys
 from pathlib import Path
 from types import ModuleType
+from typing import get_args
 
 import pytest
 
 from server.clients import notion
+from server.knowledge.domain.source_contract import PERSON_LISTING_PROBES
 
 ROOT = Path(__file__).resolve().parents[2]
 RECORDER = ROOT / "source_worker" / "qualification" / "record_person_listing.py"
@@ -60,3 +62,9 @@ def test_the_pages_ground_truth_example_is_one_the_probes_read(
     probes = _probes(monkeypatch)
     truth = probes.GroundTruth.from_json(json.loads(example.group(1)))
     assert truth.problems() == []
+
+
+def test_the_server_names_the_probes_the_probes_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a probe is renamed, added or reordered on one side only: a refusal of
+    observed access would then name no probe for that failure."""
+    assert get_args(_probes(monkeypatch).Probe) == PERSON_LISTING_PROBES

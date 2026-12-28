@@ -254,16 +254,21 @@ async def projected(org: str, namespace: str) -> None:
     await pg_admission.wait_searchable(org, namespace, current, deadline=deadline)
 
 
-async def extract(org: str, namespace: str, uri: str) -> ExtractReport:
-    """Mine the document as the source sync worker does; the run's report, with no error
-    or refusal."""
+async def extract(
+    org: str, namespace: str, uri: str, *, compare_again: Sequence[str] = ()
+) -> ExtractReport:
+    """Mine the document as the source sync worker does, comparing the decisions
+    `compare_again` names with the link scopes again, as the decision mining worker does
+    for a row asked to; the run's report, with no error or refusal."""
     from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
     from server.memory.app.decision_extract import extract_document
     from server.memory.domain.provenance import pipeline_actor
 
     await projected(org, namespace)
     with pipeline_actor(SYNC_WORKER_ACTOR):
-        report = await extract_document(org, namespace, uri, dry_run=False)
+        report = await extract_document(
+            org, namespace, uri, dry_run=False, compare_again=compare_again
+        )
     assert report.error == "" and not report.refused, report
     assert not report.edges_unwritten and not report.edges_moved, report
     return report

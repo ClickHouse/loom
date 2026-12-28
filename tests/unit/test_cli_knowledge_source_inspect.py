@@ -438,10 +438,10 @@ def test_a_list_prints_its_first_50_rows_and_counts_the_rest(
 def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when a default the server dumps prints a line or a `sync:` header, when
-    `silent` or a withheld count of 0 is dropped, when `false` outside `sync` prints
-    nothing, when a field a newer server adds is not printed, or when `config` or
-    `mirrored` prints a line."""
+    """Fails when an empty, null or zero default the server dumps prints a line or a
+    `sync:` header, when `silent` or a withheld count of 0 is dropped, when `false`
+    outside `sync` prints nothing, when a field a newer server adds is not printed, or
+    when `config` or `mirrored` prints a line."""
     assert _shown(monkeypatch, capsys, {"name": "decks", "kind": "gdrive"}) == [
         "name: decks",
         "kind: gdrive",

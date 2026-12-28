@@ -176,6 +176,7 @@ def lane(world: ops._World, library: ops._Library, monkeypatch: pytest.MonkeyPat
                 "actor": row["actor"],
                 "title": row["title"],
                 "source_revision": metadata.get("source_revision", ""),
+                "source_partition": metadata.get("source_partition", ""),
                 "bytes_sha256": metadata.get("source_bytes_sha256", ""),
                 "content_sha256": shown["content_sha256"],
                 "searchable": shown["searchable"],

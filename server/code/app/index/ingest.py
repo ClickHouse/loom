@@ -44,6 +44,7 @@ from server.code.app.index.ingest_reconcile import (
     _reconcile_facets,
     _reconcile_registrations,
     _reconcile_symbols,
+    note_risk_moves,
 )
 from server.code.app.index.ingest_resolve import _live_paths, _py_layout
 from server.code.app.index.ingest_stats import (
@@ -373,7 +374,8 @@ async def _refused(
     if reason and not declared_only:
         stats.skipped = True
         stats.excluded = reason
-        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        gone = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        stats.caller_moves, stats.call_sources = gone.caller_moves, gone.call_sources
         return True, declared_only
 
     cap = int(_settings.code_ingest_max_file_bytes)
@@ -425,7 +427,8 @@ async def record_oversize(
     if reason and not _declared_not_searched(reason, stats):
         stats.skipped = True
         stats.excluded = reason
-        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        gone = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
+        stats.caller_moves, stats.call_sources = gone.caller_moves, gone.call_sources
         return stats
     cap = int(_settings.code_ingest_max_file_bytes)
     stats.error = f"{SKIPPED}: {too_large.size} bytes > code_ingest_max_file_bytes ({cap})"
@@ -908,6 +911,7 @@ async def tombstone_file(
     edges = await repo.live_edges_for_path(org, ns, path, "treesitter")
     await repo.insert_rows("code_edges", [CodeRepo.tombstone_of("code_edges", r) for r in edges])
     stats.edges_tombstoned = len(edges)
+    note_risk_moves(stats, edges, [], edges)
     # Caller-guard rows of a deleted file go with its edges (a namespace the writer
     # never ran on has none; one keyed probe)
     try:

@@ -247,6 +247,7 @@ async def write_versions_by_ids(
     strict: bool = False,
     exact: bool = False,
     guard_sha256: Mapping[str, str] | None = None,
+    guard_versions: Mapping[str, int] | None = None,
     whole: bool = False,
     carry: tuple[str, ...] = (),
 ) -> int:
@@ -260,7 +261,8 @@ async def write_versions_by_ids(
     before the call, or it buries a write that lands while the rows are judged. `strong`
     reads read-your-writes, the status mirror's vector rows included.
     `guard_sha256` keeps additional heads at their reviewed hashes through the write
-    fence, without changing those rows.
+    fence, without changing those rows. Use `guard_versions` when the decision
+    also depends on dates, labels or status not covered by the hash.
     `on_written` / `on_unconfirmed` hear what the re-read confirmed or could not (see
     Lifecycle in memory-architecture.md). `judged`: the rows land a verdict reached
     after the write (the conflict resolver's) on the write it judged
@@ -277,7 +279,8 @@ async def write_versions_by_ids(
         return 0
     ch = ch or _default_client()
     ids = [mid for mid in map(str, memory_ids) if mid]
-    all_ids = list(dict.fromkeys([*ids, *(guard_sha256 or {})]))
+    guards = dict.fromkeys([*(guard_sha256 or {}), *(guard_versions or {})])
+    all_ids = list(dict.fromkeys([*ids, *guards]))
     read = await heads_by_ids_for_write(org, namespace, all_ids, ch=ch, strong=strong)
     # Collapse alternate spellings for writes, retaining missing ids for whole writes.
     by_id: dict[str, MemoryRow | None] = {}
@@ -286,9 +289,21 @@ async def write_versions_by_ids(
         by_id.setdefault(str(head.memory_id) if head else mid, head)
     found = list(by_id.values())
     guard_heads: dict[IdentityKey, MemoryRow] = {}
-    for memory_id, expected in (guard_sha256 or {}).items():
+    for memory_id in guards:
         head = read.get(str(memory_id))
-        if head is None or str(head.content_sha256 or "") != expected:
+        if head is None:
+            return 0
+        if (
+            guard_versions
+            and memory_id in guard_versions
+            and head.version != guard_versions[memory_id]
+        ):
+            return 0
+        if (
+            guard_sha256
+            and memory_id in guard_sha256
+            and str(head.content_sha256 or "") != guard_sha256[memory_id]
+        ):
             return 0
         guard_heads[identity_key(head)] = head
     if skip is not None and skip_on is not None:
@@ -809,6 +824,7 @@ async def supersede_duplicates(
     on_written: Callable[[list[dict[str, Any]]], None] | None = None,
     on_unconfirmed: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
     judged: bool = False,
+    guard_versions: Mapping[str, int] | None = None,
 ) -> int:
     """Mark near-duplicate memories status='superseded' in BOTH loom.memory
     and loom.memory_embeddings via version re-emit (never an in-place ALTER,
@@ -829,7 +845,8 @@ async def supersede_duplicates(
     re-read confirmed, `on_unconfirmed` those it could not tell about
     (`write_versions_by_ids`). `judged` (a verdict reached after the write): each
     row is superseded at its read version + 1, so a write drawn after that read stays
-    newer. Returns how many were written; with `on_written`, how many were confirmed."""
+    newer. `guard_versions` holds the winning row at the version the resolver judged.
+    Returns how many were written; with `on_written`, how many were confirmed."""
     if not victims:
         return 0
     ch = ch or _default_client()
@@ -854,6 +871,7 @@ async def supersede_duplicates(
         on_written=on_written,
         on_unconfirmed=on_unconfirmed,
         judged=judged,
+        guard_versions=guard_versions,
     )
 
 

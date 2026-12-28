@@ -479,6 +479,14 @@ def entity_seed(address: str, namespace: str, shown_namespace: str) -> SeedRef:
     return SeedRef(namespace, address, address, shown_namespace, ())
 
 
+def board_seed(org: str, address: str, namespace: str) -> SeedRef:
+    """The seed of the board at the canonical `address` (`github_boards.board_at`), read
+    in `namespace`: linked by its address's key alone, since no item stands for a board
+    to own an alias, and stored at no address, so every row read from it has its owner
+    checked."""
+    return SeedRef(namespace, "", address, namespace, (key(org, address),))
+
+
 # --- Resolving the other ends ----------------------------------------------------------
 
 
@@ -507,7 +515,8 @@ class Resolved:
     stored, a mirror's name and a copy's suffix kept; `address` and `shown_namespace` are
     what its node shows. `copies` are the plan's admissions of the mirrored copies it
     rests on, the proof an answer that serves it retains: the copy found, the copy whose
-    alias named it, and those of the end it stands in for (`_one_item_per_address`)."""
+    alias named it, and those of the end it stands in for (`_one_item_per_address`).
+    `also_found` are the other items its link found at the address."""
 
     address: str
     namespace: str
@@ -526,6 +535,10 @@ class Resolved:
     # true when it stands in for another item at the same address, the one the link's
     # own end found, whose revision the link's `revision` attribute names
     stands_in: bool = False
+    # where the other items are stored that the address forms of this link found at the
+    # address, each by its own end (`_one_item_per_address`): the link's edge is masked
+    # under them too (`_edge`)
+    also_found: tuple[Address, ...] = ()
 
 
 def _alias_rank(r: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -1115,20 +1128,32 @@ def _one_item_per_address(
     live item a link toward it found in key order, else the first deleted one. Every
     other link toward that address names that item too, its own proofs kept beside the
     item's; when its own end found another item there, what it names stands in for that
-    one (`Resolved.stands_in`)."""
+    one (`Resolved.stands_in`). The address forms of one link, the links of one relation
+    and direction toward the address (`merge_forms`), each found an item by its own end:
+    what each names records where the others are stored (`Resolved.also_found`), in
+    sorted order, so the order its rows arrive in never decides. They are gathered from
+    every link of `found`: a form past `through` is joined into a link the read keeps,
+    which carries its owners."""
     held = sorted(link for link in found if through is None or link <= through)
     items: dict[str, Resolved] = {}
     for link in held:
         end = found[link]
         if items.setdefault(end.address, end).state != "live" and end.state == "live":
             items[end.address] = end
+    places: dict[tuple[str, int, str], set[Address]] = {}
+    for link, end in found.items():
+        joined = (link[0], link[1], end.address)
+        places.setdefault(joined, set()).add((end.namespace, end.source_uri))
     out: dict[LinkKey, Resolved] = {}
     for link in held:
         end = found[link]
-        if end != (item := items[end.address]):
-            other = (end.namespace, end.source_uri) != (item.namespace, item.source_uri)
+        item = items[end.address]
+        shown = (item.namespace, item.source_uri)
+        if end != item:
+            other = (end.namespace, end.source_uri) != shown
             end = replace(item, copies=item.copies + end.copies, stands_in=other)
-        out[link] = end
+        also = tuple(sorted(places[link[0], link[1], end.address] - {shown}))
+        out[link] = replace(end, also_found=also) if also else end
     return out
 
 
@@ -1502,10 +1527,8 @@ def _edge(
 ) -> GraphEdge:
     """`link` as the node of `seed` lists it, served at `hop`, `end` what its other end
     names. The edge records where the items whose values mask its attributes are stored
-    (`GraphEdge._masked_under`): the item that lists it, its other end when that is an
-    item, and every item that asserts the link, one of which stored the attributes. The
-    one builder of a stored link's edge records them, so every read that serves the edge
-    masks it under the same items."""
+    (`GraphEdge._masked_under`, from `masked_under`). The one builder of a stored link's
+    edge records them, so every read that serves the edge masks it under the same items."""
     relation, direction = render(link, ix.inverse_of)
     node, other = seed.address, end.address
     ends = (node, other) if link.direction == "out" else (other, node)
@@ -1523,11 +1546,22 @@ def _edge(
             "hop": hop,
         }
     )
-    # An end with no storage namespace (an entity, a board) is no item: `_node` records
-    # none for it either.
-    stored = [(end.namespace, end.source_uri)] if end.namespace else []
-    edge._masked_under = tuple(dict.fromkeys([_at(seed), *stored, *link.owners]))
+    edge._masked_under = masked_under(seed, link, end)
     return edge
+
+
+def masked_under(seed: SeedRef, link: LogicalLink, end: Resolved) -> tuple[Address, ...]:
+    """Where the items whose values mask `link`'s attributes are stored, as the node of
+    `seed` lists it and `end` is what its other end names: the item that lists it, its
+    other end when that is an item, every other item an address form of the link found
+    at that end's address (`Resolved.also_found`), and every item that asserts the link,
+    one of which stored the attributes. A board's seed, stored at no address, and an end
+    with no storage namespace (an entity, a board) are no item: `_node` records none for
+    such an end either."""
+    own = [_at(seed)] if seed.source_uri else []
+    stored = [(end.namespace, end.source_uri)] if end.namespace else []
+    found = [at for at in end.also_found if at[0]]
+    return tuple(dict.fromkeys([*own, *stored, *found, *link.owners]))
 
 
 def _state(end: Resolved, links: Iterable[LogicalLink]) -> NodeState:
@@ -2411,9 +2445,10 @@ async def expand(
     field class hidden from the request (`field_masking.mask_answers`, in one values
     read): the node by its own item, and the edge as a graph's is, once, by the values of
     the items it records (`_edge`): the item the hit was placed at, where that item is
-    stored, its other end and every item that asserts its link, taken together. The
-    answer retains the proof of every mirrored copy the expansion rests on: each seed's
-    and those its served links rest on (`_admitted`)."""
+    stored, its other end, every other item its link found at that end's address and
+    every item that asserts its link, taken together. The answer retains the proof of
+    every mirrored copy the expansion rests on: each seed's and those its served links
+    rest on (`_admitted`)."""
     followed = [i for i, hit in enumerate(hits) if hit.namespace in follows]
     if not followed:
         return [_UNEXPANDED] * len(hits)
