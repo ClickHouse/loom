@@ -201,7 +201,8 @@ async def test_a_publish_that_keeps_a_live_documents_text_keeps_its_class(
     )
     author = drafts_app._author_stamp(held)
     same = writes._plan(live, drafted, author, kind="agent")
-    other = writes._plan(replace(live, content="# src, as it was\n"), drafted, author, kind="agent")
+    changed = live.model_copy(update={"content": "# src, as it was\n"})
+    other = writes._plan(changed, drafted, author, kind="agent")
     assert (same.author["source_class"], other.author["source_class"]) == ("derived", "imported")
 
 
