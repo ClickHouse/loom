@@ -77,7 +77,7 @@ from server.core import (
     rmt_carry,
 )
 from server.core.caller_regex import compile_caller_regex
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import as_aware_utc, naive_utc_now_ms, parse_iso_aware, utc_now
 from server.core.diagnostics import private_work
@@ -8285,7 +8285,8 @@ async def forget_accountable(
         }
     ):
         async with sources_lease(org, namespace):
-            with sequential_reads():
+            # A decision read: a live row it misses keeps the person.
+            with decision_reads(), sequential_reads():
                 fresh = await store.latest_by_id(
                     org, [s.source_id for s in held if s.namespace == namespace]
                 )

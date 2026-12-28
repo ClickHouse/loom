@@ -41,9 +41,9 @@ async def delete_replaced_accountable(
 ) -> int:
     """Delete each version of the org's registry rows below the row's live version whose
     audience admission names one of the user's lower-cased `spellings` as an accountable
-    person, read after the step's rewrite of the live versions. Every version, keyed by
-    (namespace, name, version), so a re-run binds the same values and finds its own
-    pending mutation. How many were deleted."""
+    person, read after the step's rewrite of the live versions. Each version is keyed by
+    (namespace, name, version), so a re-run deletes nothing the first run deleted. How
+    many were deleted."""
     client = ch or _default_client()
     with own_write_reads(), decision_reads():
         rows = await client.query_all(

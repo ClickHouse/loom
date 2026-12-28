@@ -30,6 +30,7 @@ from server.core import request_work
 from server.core.ch import sequential_reads
 from server.core.diagnostics import private_work
 from server.core.errors import BackendUnavailableError, BadConfigError, ValidationError
+from server.core.principals import GROUP
 from server.identity.domain import widening
 from server.knowledge.api.models_audience_admission import (
     BindingWarning,
@@ -47,7 +48,7 @@ from server.knowledge.domain import audience_admission as admission
 from server.knowledge.domain import observed
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.access_list import AccessList, from_json
-from server.knowledge.domain.audience_admission import GROUP_PREFIX, Binding, Enrolment
+from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.document_access import fresh
 from server.knowledge.domain.org_identity import as_declared
 from server.knowledge.domain.refusal_text import shown
@@ -73,6 +74,15 @@ _MEMBER_STATES: Final[Mapping[str, ConversationState]] = {
     "unread": "members_unread",
     "members_over_limit": "members_over_limit",
 }
+# A private chat source's states of a conversation, the most read first: its member list,
+# then a member list that did not read, then a channel it could not read, then none read.
+_MOST_READ: Final[tuple[ConversationState, ...]] = (
+    "private",
+    "members_over_limit",
+    "members_unread",
+    "not_readable",
+    "not_read_yet",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -284,7 +294,7 @@ async def conversation_states(
         chats = [
             s
             for s in await source_store.list_sources(src.org, src.namespace)
-            if s.kind == "slack" and s.active
+            if s.kind == domain.CHAT_KIND and s.active
         ]
     for chat in chats:
         entries = await slack_sources.channel_entries(chat)
@@ -298,20 +308,27 @@ async def conversation_states(
 def _judged(
     held: Sequence[tuple[KnowledgeSource, dict[str, str] | None]],
 ) -> tuple[ConversationState, str]:
+    """A conversation's state in the chat sources that hold it: of the private ones, the
+    one that read most of it (`_MOST_READ`), so a source that has not read it yet never
+    hides another's member list."""
     for chat, entry in held:
         status = entry["status"] if entry is not None else ""
         private_source = domain.private_slack(chat)
         if (private_source and status in _NOT_PRIVATE) or (not private_source and status == "ok"):
             return "not_readable", "conversation_not_private"
-    for chat, entry in held:
-        if not domain.private_slack(chat):
-            continue
-        if entry is None or (entry["status"] == "ok" and not entry["acl_state"]):
-            return "not_read_yet", ""
-        if entry["status"] != "ok":
-            return "not_readable", ""
-        return _MEMBER_STATES.get(entry["acl_state"], "not_read_yet"), ""
-    return "not_readable", "conversation_unverified"
+    states = [_private_state(entry) for chat, entry in held if domain.private_slack(chat)]
+    if not states:
+        return "not_readable", "conversation_unverified"
+    return min(states, key=_MOST_READ.index), ""
+
+
+def _private_state(entry: Mapping[str, str] | None) -> ConversationState:
+    """A conversation's state in one private chat source, from its channel entry."""
+    if entry is None or (entry["status"] == "ok" and not entry["acl_state"]):
+        return "not_read_yet"
+    if entry["status"] != "ok":
+        return "not_readable"
+    return _MEMBER_STATES.get(entry["acl_state"], "not_read_yet")
 
 
 def preview_hash(src: KnowledgeSource, enrolments: tuple[Enrolment, ...]) -> str:
@@ -407,7 +424,7 @@ async def _groups(
     source's for a source that declares `group_evidence: org`, matched as a read matches
     them (`source_access.evidence_asked`). A group with no current row does not
     resolve."""
-    names = {g: g.removeprefix(GROUP_PREFIX) for g in groups}
+    names = {g: g.removeprefix(GROUP) for g in groups}
     if not names or not mirror or bound_s <= 0:
         return {g: _Group(None, None) for g in names}
     key = (mirror, src.source_id)
@@ -485,7 +502,7 @@ async def _counted(
     rows = await access_store.distinct_lists(src.org, mirror, src.source_id, most=LISTS_MAX)
     if rows is None or len(rows) * work > JUDGED_MAX:
         return None
-    lists: list[AccessList] = [from_json(str(r.get("access_json") or "")) for r in rows]
+    lists: list[AccessList] = [from_json(str(r.get("list_json") or "")) for r in rows]
     counts = [int(r["n"]) for r in rows]
     admitted: list[frozenset[str]] | None
     if presence is not None:

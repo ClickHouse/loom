@@ -112,8 +112,9 @@ from server.cli._client import (
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
 from server.core.hashing import sha256_text
+from server.core.principals import GROUP
 from server.knowledge.domain import rate_budget
-from server.knowledge.domain.audience_admission import CONVERSATION_RE, GROUP_PREFIX
+from server.knowledge.domain.audience_admission import CONVERSATION_RE
 from server.knowledge.domain.removals import REASONS
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
@@ -4880,8 +4881,8 @@ def audience_bindings(
                     f"--audience-admission {spec}: name the conversation after the last @, "
                     "or give --host-enforced"
                 )
-        if not group.startswith(GROUP_PREFIX):
-            group = GROUP_PREFIX + group
+        if not group.startswith(GROUP):
+            group = GROUP + group
         binding: dict[str, Any] = {"group": group}
         if host_enforced:
             binding["host_enforced"] = True

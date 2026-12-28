@@ -157,9 +157,9 @@ def world(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> _World:
             }
         ],
         lists=[
-            {"access_json": to_json(AccessList(emails=(ANN, BO, CY))), "n": 4},
-            {"access_json": to_json(AccessList(emails=(BO, CY))), "n": 3},
-            {"access_json": to_json(AccessList(emails=(ANN,))), "n": 2},
+            {"list_json": to_json(AccessList(emails=(ANN, BO, CY))), "n": 4},
+            {"list_json": to_json(AccessList(emails=(BO, CY))), "n": 3},
+            {"list_json": to_json(AccessList(emails=(ANN,))), "n": 2},
         ],
         read=[],
     )
@@ -268,8 +268,8 @@ def test_an_observed_source_counts_the_fresh_presenters_its_sets_name(
     )
     every, two = observed.presenter_set_id([ANN, BO, CY]), observed.presenter_set_id([BO, CY])
     world.lists = [
-        {"access_json": to_json(AccessList(presenters=every)), "n": 4},
-        {"access_json": to_json(AccessList(presenters=two)), "n": 3},
+        {"list_json": to_json(AccessList(presenters=every)), "n": 4},
+        {"list_json": to_json(AccessList(presenters=two)), "n": 3},
     ]
     sets = {every: {ANN, BO, CY}, two: {BO, CY}}
     listed = AT - timedelta(minutes=1)
@@ -547,6 +547,25 @@ def test_a_conversation_whose_members_do_not_read_warns_and_the_confirm_reads_on
     assert read == []
     _run(_admit(dry_run=True))
     assert read == ["team-chat"]
+
+
+def test_a_conversation_two_private_sources_hold_takes_the_state_of_the_one_that_read_it(
+    world: _World,
+) -> None:
+    """Fails when a private chat source that has not read the conversation yet hides the
+    member list another one read: the dry run then says the conversation is not read."""
+    world.store.rows[ORG, NS, "a-chat"] = dataclasses.replace(
+        world.store.rows[CHAT_KEY], name="a-chat", source_id="chat-0"
+    )
+    world.entries["a-chat"] = {"C0ENG": channel_entry()}
+    (binding,) = _run(_admit(dry_run=True)).audience_admission.bindings
+    assert binding.conversation_state == "private"
+    assert "conversation_not_read_yet" not in binding.warnings
+    # Neither has read its members: not read yet.
+    world.entries["team-chat"]["C0ENG"] = channel_entry()
+    (binding,) = _run(_admit(dry_run=True)).audience_admission.bindings
+    assert binding.conversation_state == "not_read_yet"
+    assert "conversation_not_read_yet" in binding.warnings
 
 
 def test_a_binding_whose_accountable_person_was_erased_admits_nothing(world: _World) -> None:

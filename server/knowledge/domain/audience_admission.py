@@ -19,11 +19,12 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final
 
+from server.core.principals import GROUP
+
 AUDIENCE_ADMISSION: Final = "audience_admission"
 # schemas/migrations/516_audience_admission_gate.sql: a source's enrolments are stored only
 # once every live process runs it (`machines.fleet_at`).
 AUDIENCE_ADMISSION_MIGRATION: Final = 516
-GROUP_PREFIX: Final = "group:"
 # not a setting: the update op's wire contract, the bots one source enrols and the
 # bindings one bot holds on it
 MAX_BOTS: Final = 20
@@ -89,7 +90,7 @@ def _binding(raw: object) -> Binding | None:
     host_enforced, accountable = raw.get("host_enforced"), raw.get("accountable")
     if not (
         isinstance(group, str)
-        and group.startswith(GROUP_PREFIX)
+        and group.startswith(GROUP)
         and isinstance(conversation, str)
         and isinstance(host_enforced, bool)
         and isinstance(accountable, str)
@@ -160,7 +161,6 @@ __all__ = [
     "AUDIENCE_ADMISSION_MIGRATION",
     "CONVERSATION_RE",
     "ERASED",
-    "GROUP_PREFIX",
     "MAX_BINDINGS",
     "MAX_BOTS",
     "Binding",

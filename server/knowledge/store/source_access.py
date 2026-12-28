@@ -357,15 +357,17 @@ async def distinct_lists(
     org: str, mirror: str, source_id: str, *, most: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]] | None:
     """The distinct access lists of the source's live copies in `mirror`, each once
-    (`access_json`, one copy's) with how many copies hold it (`n`), the most held first:
+    (`list_json`, one copy's) with how many copies hold it (`n`), the most held first:
     grouped by what decides whom a list admits (its keys, groups, owner and presenter set),
-    never by when it was read. None when there are more than `most`, or when the mirror
+    never by when it was read. The list takes an alias no column has: a SELECT alias holds
+    in the whole statement, so `access_json` would make the GROUP BY read the aggregate
+    (code 184). None when there are more than `most`, or when the mirror
     holds more rows than `knowledge_source_reads_as_count_max_rows_to_read`, which
     ClickHouse refuses from the parts' index before it reads. One statement over the
     mirror's key range, for a binding's dry run: the counts leave it, never a list."""
     try:
         rows = await (ch or _default_client()).query_all(
-            "SELECT any(access_json) AS access_json, count() AS n "
+            "SELECT any(access_json) AS list_json, count() AS n "
             "FROM loom.documents FINAL WHERE org = {org:String} "
             "AND namespace = {mirror:String} AND superseded_at IS NULL "
             f"AND {MIRROR_COPY_SQL} AND {COPY_SOURCE_SQL} = {{source:String}} "
