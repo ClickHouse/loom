@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon, type IconName } from "@clickhouse/click-ui/Icon";
 import { IconButton } from "./IconButton";
@@ -24,9 +24,11 @@ import { isPublicationPending, PUBLICATION_PENDING, writeWarning, errorRequestId
  * either: it says something to read after its surface closed, and leaves the same ways.
  * `onLeave` runs once when a toast leaves by any way but its action: dismissed (its close
  * button or `dismissToast`), pushed off the stack, or replaced under its key. A write held
- * while its Undo is on screen is sent then. An action raised with `focus` (the Retry of an
- * Undo, whose own toast left as it ran) takes the focus as its toast shows, and the caller's
- * `onLeave` gives it back, so a dismissed toast does not drop it to the page.
+ * while its Undo is on screen is sent then. It runs once the card is off the page, so a focus
+ * the card held has dropped to the page's body and one elsewhere is where the person put it.
+ * An action raised with `focus` (the Retry of an Undo, whose own toast left as it ran) takes
+ * the focus as its toast shows, and the caller's `onLeave` gives it back when it dropped, so
+ * a dismissed toast does not leave it on the page's body.
  *
  * Announcement: the viewport is a persistent `aria-live="polite"` region,
  * so success and info toasts inserted into it are read; an error toast
@@ -184,13 +186,20 @@ export function ToastViewport({ pinned = null }: { pinned?: ReactNode }) {
   // The toasts shown, read and changed outside the state updater, so each toast that left
   // has its `onLeave` run once even where React runs an updater twice.
   const shown = useRef<ToastItem[]>([]);
+  // The toasts that left whose `onLeave` waits for their cards to leave the page.
+  const left = useRef<ToastItem[]>([]);
   const change = useCallback((next: (was: ToastItem[]) => ToastItem[], acted?: number) => {
     const was = shown.current;
     const now = next(was);
     shown.current = now;
+    for (const t of was) if (t.id !== acted && !now.includes(t)) left.current.push(t);
     setItems(now);
-    for (const t of was) if (t.id !== acted && !now.includes(t)) t.onLeave?.();
   }, []);
+  // After the commit that removed their cards: a focus a card held is on the page's body now.
+  // `splice(0)` empties the list as it reads it, so each `onLeave` runs once.
+  useLayoutEffect(() => {
+    for (const t of left.current.splice(0)) t.onLeave?.();
+  }, [items]);
 
   // Load the error wording soon after the shell paints, so an error toast never fetches it:
   // in a tab opened before a redeploy that fetch would miss, and the toast would fall back

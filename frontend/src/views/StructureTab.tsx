@@ -883,14 +883,19 @@ const ACTION_STATUS: Record<RowAction, OntologyStatus> = {
 };
 
 /** Whether an Undo that failed with `err` would meet the same answer sent again: a refusal (a
- *  4xx, but a rate limit or a server without the op, which pass in time), or a change stored
- *  without a field the server ignored. Any other failure may pass, a lost connection and a
- *  server error included, and sending the Undo again never writes it twice: it goes over the
- *  term as its action left it, so an Undo that was saved answers unchanged, and one the term
- *  changed after is refused as moved. */
-const undoRefused = (err: unknown): boolean =>
-  err instanceof NotAppliedError ||
-  (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 429 && !isOpAbsent(err));
+ *  4xx) of its write or of its org dry run (`ReachUnread`'s cause), or a change stored without
+ *  a field the server ignored. A rate limit and a server without the op pass in time, and so
+ *  does a 401: it refused the session before any handler ran (ended, or a sign-in in another
+ *  tab), and the dashboard keeps the page across the next sign-in. Any other failure may pass,
+ *  a lost connection and a server error included, and sending the Undo again never writes it
+ *  twice: it goes over the term as its action left it, so an Undo that was saved answers
+ *  unchanged, and one the term changed after is refused as moved. */
+const undoRefused = (err: unknown): boolean => {
+  const cause = err instanceof ReachUnread ? err.cause : err;
+  if (cause instanceof NotAppliedError) return true;
+  if (!(cause instanceof ApiError) || cause.status < 400 || cause.status >= 500) return false;
+  return cause.status !== 401 && cause.status !== 429 && !isOpAbsent(cause);
+};
 
 /**
  * The team vocabulary: every term of every kind, the accepted and pending ones by default,
@@ -1174,9 +1179,8 @@ function Vocabulary({
   // relation's name, which has none; both carry `data-key`. The focus is given back as a
   // closing menu gives it: no tooltip covers the row's inline action. Only a lost focus
   // moves, and, where `free` says so (`focusFree`), one on the toasts: as an Undo starts,
-  // its toast's button holds the focus and leaves, as a dismissed toast's close button
-  // does. Once an Undo's request is sent its toast is gone, so a focus on the toasts is one
-  // the person moved there, and keeps its place.
+  // its toast's button holds the focus and leaves. Once an Undo's request is sent its toast
+  // is gone, so a focus on the toasts is one the person moved there, and keeps its place.
   const focusFree = () => focusLost() || !!document.activeElement?.closest("[data-toast-viewport]");
   const undoTarget = (key: string, index: number) => {
     const name = list.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
@@ -1188,17 +1192,19 @@ function Vocabulary({
     const target = undoTarget(key, index);
     if (target) giveFocusBack(target);
   };
-  // The Retry of an Undo of the row of `key` that failed short of a refusal (`undoRefused`)
-  // or met another write of the row: the same Undo, for the toast that says so, since the
-  // Undo's own toast left as it ran, and for the Undo of Follow the seed no other control
-  // registers the dropped copy again. Retry takes the focus where the Undo left it, nowhere
-  // or on its row (`undoTarget`), never from a control the person moved to while the Undo
-  // ran, a toast's included, and its toast, dismissed, gives the focus back to the row.
-  const undoRetry = (key: string, index: number, undo: () => Promise<void>): Retry => {
+  // The Retry of the Undo `undo` of the row of `key`, for the toast that says it failed with
+  // `err` or, with no `err`, met another write of the row: the same Undo, since the Undo's own
+  // toast left as it ran, and for the Undo of Follow the seed no other control registers the
+  // dropped copy again. None when `err` is a refusal (`undoRefused`). Retry takes the focus
+  // where the Undo left it, nowhere or on its row (`undoTarget`), never from a control the
+  // person moved to while the Undo ran, a toast's included. Its toast, gone without the
+  // Retry, gives the row a focus it dropped to the page.
+  const undoRetry = (key: string, index: number, undo: () => Promise<void>, err?: unknown): Retry | undefined => {
+    if (undoRefused(err)) return undefined;
     const focus = focusLost() || document.activeElement === undoTarget(key, index);
     return {
       action: { label: docsText("ui.structure.undo_retry"), run: () => void undo(), focus },
-      onLeave: () => focusUndone(key, index, focusFree()),
+      onLeave: () => focusUndone(key, index),
     };
   };
   // Whether the Undo `undo` of the row of `key`, drawn at `index` when its action ran, goes
@@ -1379,7 +1385,7 @@ function Vocabulary({
               undoneRow.current = { key, index: at };
               refresh();
             } catch (err) {
-              failed(err, undoRefused(err) ? undefined : undoRetry(key, at, undo));
+              failed(err, undoRetry(key, at, undo, err));
               focusUndone(key, at);
             } finally {
               busy.current.delete(key);
@@ -1678,7 +1684,7 @@ function Vocabulary({
             if (!asked) return;
             done(back, (await send(false)).entry ?? undefined);
           } catch (err) {
-            failed(back, undoRefused(err) ? undefined : undoRetry(key, at, undo))(err);
+            failed(back, undoRetry(key, at, undo, err))(err);
             focusUndone(key, at);
           } finally {
             busy.current.delete(key);

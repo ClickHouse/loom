@@ -2528,10 +2528,18 @@ describe("StructureTab team vocabulary", () => {
 
     // Fails if a namespace's Undo of Follow the seed whose write failed short of a refusal
     // offers no Retry: no other control registers the dropped copy's fields again. The write
-    // of a busy vocabulary (sent twice), a rate limit or an unfinished upgrade saved nothing;
-    // one cut off or answered with a server error may have saved, and its Retry goes over the
-    // same term, which the server answers as unchanged or as moved.
+    // of a busy vocabulary (sent twice), a rate limit, an unfinished upgrade or a 401 saved
+    // nothing, and a 401's session is signed in again with the page kept; one cut off or
+    // answered with a server error may have saved, and its Retry goes over the same term,
+    // which the server answers as unchanged or as moved.
     it.each([
+      ["a sign-in in another tab", new ApiError({ status: 401, code: "SIGNED_IN_ELSEWHERE" })],
+      [
+        "an ended session",
+        Object.assign(new ApiError({ status: 401, code: "UNAUTHENTICATED", message: "session ended" }), {
+          sessionEnded: true,
+        }),
+      ],
       [
         "an unfinished upgrade",
         new ApiError({ status: 503, code: "OVERLOADED", detail: { reason: "rollout_incomplete" } }),
@@ -3240,9 +3248,9 @@ describe("StructureTab team vocabulary", () => {
         ]);
       });
 
-      // Fails if the toast of a failed Undo's Retry, once dismissed, drops the focus to the
-      // page rather than giving it back to the Undo's row.
-      it("gives the focus back to the row when the toast of an Undo's Retry is dismissed", async () => {
+      /** The `onLeave` of the toast of an org Undo of a retire whose dry run lost its
+       *  connection: what runs once that toast's card is off the page, its Retry not pressed. */
+      const retryLeaves = async () => {
         listed(customer());
         vi.mocked(api.registerOntologyTerm)
           .mockResolvedValueOnce({ registered: true, written: false, reach, sha256: "e".repeat(64) })
@@ -3256,8 +3264,102 @@ describe("StructureTab team vocabulary", () => {
         const text = "Could not check where customer reaches. Nothing was saved. Lost connection to Loom.";
         await waitFor(() => expect(toastErrorLine).toHaveBeenCalledWith(text, lost, expect.anything()));
         const opts = vi.mocked(toastErrorLine).mock.calls.find((c) => c[0] === text)?.[2];
-        inToast(must(opts?.onLeave, "the onLeave of the Retry's toast"));
+        return must(opts?.onLeave, "the onLeave of the Retry's toast");
+      };
+
+      // Fails if the toast of a failed Undo's Retry, gone without the Retry, leaves the focus
+      // it held on the page's body rather than giving it back to the Undo's row.
+      it("gives the row the focus the toast of an Undo's Retry dropped as it left", async () => {
+        const onLeave = await retryLeaves();
+        // The toast's card, gone, held the focus: it is on the page's body.
+        (document.activeElement as HTMLElement | null)?.blur();
+        onLeave();
         expect(await rowOf("customer")).toContainElement(document.activeElement as HTMLElement);
+      });
+
+      // Fails if the toast of a failed Undo's Retry takes, as it leaves, a focus the person put
+      // on another toast: pushed off the stack, or dismissed by a click that focuses nothing,
+      // it held no focus.
+      it("leaves a focus on another toast where it is when the toast of an Undo's Retry leaves", async () => {
+        const onLeave = await retryLeaves();
+        const viewport = document.body.appendChild(document.createElement("div"));
+        viewport.setAttribute("data-toast-viewport", "");
+        const other = viewport.appendChild(document.createElement("button"));
+        other.focus();
+        onLeave();
+        expect(other).toHaveFocus();
+        viewport.remove();
+      });
+
+      // Fails if an org Undo whose dry run was refused, such as for a role the person signed in
+      // now lacks, offers a Retry that would meet the same refusal, as the namespace's Undo
+      // refused so offers none. Only the dry run was sent, and its toast says so.
+      it.each([
+        ["not allowed", new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", message: "no" })],
+        ["a bad request", new ApiError({ status: 400, code: "BAD_REQUEST", message: "no" })],
+      ])("offers no Retry when the dry run of an Undo of Follow the seed is %s", async (_, refused) => {
+        const before = causedBy({ copy_of: "seed", inverse: "led_to", sha256: "e".repeat(64) });
+        const after = causedBy({ sha256: "f".repeat(64) });
+        listed(before);
+        vi.mocked(api.setInherited)
+          .mockResolvedValueOnce({ ...answered(after, before, false), reach })
+          .mockResolvedValueOnce(answered(after, before));
+        vi.mocked(api.registerOntologyTerm).mockRejectedValueOnce(refused);
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Follow the seed" }));
+        const said = "caused_by follows the seed again in org acme.";
+        await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
+        pressUndo(said);
+        await waitFor(() =>
+          expect(toastErrorLine).toHaveBeenCalledWith(
+            expect.stringMatching(/^Could not check where caused_by reaches\. Nothing was saved\. /),
+            refused,
+            undefined,
+          ),
+        );
+        expect(dryRuns(api.registerOntologyTerm)).toEqual([true]);
+      });
+
+      // Fails if an org Undo of Follow the seed whose confirmed write meets a 401 offers no
+      // Retry: the session is signed in again with the page kept, and no other control
+      // registers the dropped copy's fields again. The Retry asks with the reach again and
+      // sends the same fields over the term as the follow left it.
+      it("offers Retry when the write of an org Undo of Follow the seed meets a 401, and restores the copy", async () => {
+        const before = causedBy({ copy_of: "seed", inverse: "led_to", sha256: "e".repeat(64) });
+        const after = causedBy({ sha256: "f".repeat(64) });
+        listed(before);
+        vi.mocked(api.setInherited)
+          .mockResolvedValueOnce({ ...answered(after, before, false), reach })
+          .mockResolvedValueOnce(answered(after, before));
+        const signedOut = new ApiError({ status: 401, code: "SIGNED_IN_ELSEWHERE" });
+        vi.mocked(api.registerOntologyTerm)
+          .mockResolvedValueOnce({ registered: true, written: false, reach, sha256: after.sha256 })
+          .mockRejectedValueOnce(signedOut)
+          .mockResolvedValueOnce({ registered: true, written: false, reach, sha256: after.sha256 })
+          .mockResolvedValueOnce({ registered: true, written: true, sha256: "a".repeat(64), entry: before });
+        signInOrgAdmin();
+        render(<StructureTab />);
+        await userEvent.click(within(await menuOf("caused_by")).getByRole("menuitem", { name: "Follow the seed" }));
+        const said = "caused_by follows the seed again in org acme.";
+        await waitFor(() => expect(toast).toHaveBeenCalledWith(said, "ok", expect.anything()));
+        pressUndo(said);
+        await waitFor(() =>
+          expect(vi.mocked(toastError).mock.lastCall?.slice(0, 2)).toEqual(["Couldn't change caused_by", signedOut]),
+        );
+        const retry = must(vi.mocked(toastError).mock.lastCall?.[2]?.action, "the Retry");
+        expect(retry).toMatchObject({ label: "Retry", focus: true });
+        pressInToast(retry);
+        await waitFor(() => expect(toast).toHaveBeenCalledWith("caused_by keeps its copy in org acme again.", "ok"));
+        const copy = { ...api.RELATION_DEFAULTS, inverse: "led_to" };
+        expect(
+          vi.mocked(api.registerOntologyTerm).mock.calls.map((c) => [c[1].sha256, c[2], c[3]?.dryRun ?? false]),
+        ).toEqual([
+          [after.sha256, copy, true],
+          [after.sha256, copy, false],
+          [after.sha256, copy, true],
+          [after.sha256, copy, false],
+        ]);
       });
 
       // Fails if a failed Undo takes the focus, to its Retry or its row, from a control the
