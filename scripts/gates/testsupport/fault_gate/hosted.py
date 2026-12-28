@@ -18,6 +18,8 @@ the workers pod template. F5 and F4's kill delete a pod. The other faults set th
 a sidecar that delays every Postgres request of one pod stands in for SIGSTOP (F3, F6),
 since the Postgres sidecar relays TLS it cannot read. While a fault holds, the web HPA's
 floor is raised to its current count.
+
+`create_orgs` is the local gate's setup too (scripts/gates/fault_gate.py).
 """
 
 from __future__ import annotations
