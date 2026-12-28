@@ -131,6 +131,21 @@ class PrHistoryMixin(CodeRepoBase):
         )
         return [r | {"merge_commit_sha": _hex(r.get("merge_commit_sha"))} for r in rows]
 
+    async def prs_shared_with(self, org: str, ns: str, others: Sequence[str]) -> int:
+        """How many live rows of `ns` have the number and merge commit of one of `others`."""
+        row = await self._ch.query_one(
+            """
+            SELECT count() AS n FROM loom.code_pr_history FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND merge_commit_sha != '' AND (pr_number, merge_commit_sha) IN
+              (SELECT pr_number, merge_commit_sha FROM loom.code_pr_history FINAL
+               WHERE org = {org:String} AND namespace IN {others:Array(String)}
+                 AND tombstoned_at IS NULL)
+            """,
+            {"org": org, "ns": ns, "others": list(others)},
+        )
+        return int(row["n"]) if row else 0
+
     async def pr_merges(
         self, org: str, ns: str, *, prs: Sequence[int], shas: Sequence[str]
     ) -> list[dict[str, Any]]:

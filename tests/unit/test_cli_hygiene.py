@@ -207,6 +207,8 @@ def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doctor, "_doctor_sealing_check", lambda: sealed)
     copies = ("vector_copy", doctor.PASS, "no namespace holds document vectors")
     monkeypatch.setattr(doctor, "_doctor_vector_copy_check", lambda _settings: copies)
+    forks = ("fork_pr_history", doctor.PASS, "")
+    monkeypatch.setattr(doctor, "_doctor_fork_pr_history_check", lambda: forks)
 
 
 def _doctor(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:

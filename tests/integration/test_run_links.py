@@ -15,6 +15,7 @@ Needs LOOM_BASE_URL and the deployment's code repository (LOOM_CODE_ORG).
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -456,3 +457,41 @@ async def test_a_runs_named_pr_takes_none_of_its_commits_made_after_it_merged(
         (early, 40, "explicit"),
         (late, 41, "branch"),
     }
+
+
+@pytest.mark.asyncio
+async def test_a_forks_rows_that_match_its_originals_are_counted(
+    widgets: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The statement behind the doctor line and the line at start, on ClickHouse: number
+    and merge commit both match; a row the fork's own replaces stops counting."""
+    from server.code.app import pr_misattributed
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.base import CodeRepoBase
+    from server.code.store.index.rows import pr_history_row
+    from server.settings import settings
+
+    org, tag = widgets["org"], uuid.uuid4().hex[:6]
+    original, fork = f"code-orig-{tag}", f"code-fork-{tag}"
+    entries = [
+        {"org": org, "namespace": ns, "repo": "acme/widgets", "git_remote": remote, "git_dir": ns}
+        for ns, remote in ((original, REMOTE), (fork, "https://github.com/someone/widgets.git"))
+    ]
+    monkeypatch.setattr(settings, "code_repos_json", json.dumps(entries))
+    monkeypatch.setattr(settings, "code_self_service_enabled", False)
+
+    async def merged(ns: str, number: int, sha: str) -> None:
+        row = pr_history_row(
+            org=org, namespace=ns, pr_number=number, title="t", body_excerpt="", author="a",
+            files=[], merge_commit_sha=sha, merged_at=_ago(1).replace(tzinfo=None),
+        )  # fmt: skip
+        await CodeRepoBase().insert_rows("code_pr_history", [row])
+
+    for number, theirs, held in ((7, "c", "c"), (8, "d", "e"), (9, "", "")):
+        await merged(original, number, theirs * 40)
+        await merged(fork, number, held * 40)
+    assert await CodeRepo().prs_shared_with(org, fork, [original]) == 1
+    [line] = await pr_misattributed.findings(None)
+    assert f"someone/widgets ({fork})" in line and "acme/widgets's: 1;" in line
+    await merged(fork, 7, "f" * 40)
+    assert await pr_misattributed.findings(None) == []

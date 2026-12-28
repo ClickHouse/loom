@@ -223,6 +223,18 @@ async def load_entity_key() -> None:
         logging.getLogger(__name__).warning("the entity hash key did not load: %s", e)
 
 
+async def warn_fork_pr_history() -> None:
+    """Log one WARNING for forks' pull requests that are most likely their original's."""
+    from server.code.app import pr_misattributed
+    from server.core.ch import get_client
+
+    try:
+        if found := await pr_misattributed.findings(get_client()):
+            logging.getLogger(__name__).warning("%s", "; ".join(found))
+    except Exception as e:  # noqa: BLE001 — a boot report, never a boot failure
+        logging.getLogger(__name__).warning("could not check forks' pull requests: %s", e)
+
+
 async def warn_newer_schema() -> list[str]:
     """Log one WARNING naming the ledger's migrations this build does not
     carry: an older build booting on a newer schema (a rolling upgrade's N-1,

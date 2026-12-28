@@ -1595,6 +1595,13 @@ equal generation another value applies only what both values allow, and the
 `code_audience_config_unversioned` problem and `loom doctor` say so. A pod still on the
 older configuration during the rollout writes nothing over a newer one.
 
+## A fork's pull requests under its original's name
+
+An earlier release read the pull requests of a fork configured under its original's `repo`
+name from the original. `loom doctor` (`fork_pr_history`) and a warning at start count the
+rows the fork's namespace shares with the original's by number and merge commit; nothing is
+changed.
+
 ## Document vectors stored in the coded copy
 
 Once every server process of every deployment runs this release, a write to
