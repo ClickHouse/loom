@@ -624,8 +624,8 @@ async def test_stack_procedures_match_on_the_request_line(
     from server.memory.app import stack
 
     asked = _lines_asked(monkeypatch)
-    input = MemoryStackInput(org="o", namespace="ns", agent="a", seed_query="release")
-    await stack._stack_procedures(input, stack._StackFill(budget=1000))
+    input = MemoryStackInput(org="o", namespace="ns", agent="a")
+    await stack._matched_procedures(input, "release")
     assert asked == [(on_line, HERE)]
 
 

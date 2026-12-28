@@ -137,6 +137,7 @@ def _two_procedures(mine: str) -> Any:
             status="authored",
             fail_prone_steps=[],
             actor=actor,
+            use_guidance=None,
         )
 
     return NS(matches=[_p("teammates", "human:mallory@example.com"), _p("mine", mine)])
@@ -188,8 +189,9 @@ def test_the_memory_stack_pulls_only_the_callers_procedures(
 
         monkeypatch.setattr("server.memory.app.procedure.handle_procedure_match", _match)
         fill = stack._StackFill(budget=1000)
-        inp = MemoryStackInput(org="o", namespace="ns", agent="a", seed_query="release")
-        asyncio.run(stack._stack_procedures(inp, fill))
+        inp = MemoryStackInput(org="o", namespace="ns", agent="a")
+        matches = asyncio.run(stack._matched_procedures(inp, "release"))
+        stack._stack_procedures(inp, fill, matches)
 
     assert [e.memory_key for e in fill.entries] == ["procedure_mine"]
     assert fill.entries[0].actor == mine

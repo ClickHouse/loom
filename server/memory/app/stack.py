@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 
 import server.memory.store as memory_repo
 from server.core import label_scope, scan_slots, usage_counters
+from server.core.background import gather_or_cancel
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.core.ifc import copied_class
@@ -22,6 +23,7 @@ from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
+from server.memory.api.models_procedure import ProcedureMatchInput, _ProcedureMatch
 from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.decision_trust import (
@@ -205,7 +207,7 @@ class _StackFill:
         )
     )
     # Each pinned and recent row's entry with its row, for a decision's trust fields; the
-    # procedures read after them add none.
+    # procedures filled after them add none.
     rows: list[tuple[_StackEntry, dict[str, Any]]] = field(default_factory=list)
 
     def fits(self, cost: int) -> bool:
@@ -490,7 +492,7 @@ async def _mark_definitions(input: MemoryStackInput, fill: _StackFill) -> None:
     and carries the bodies one comparison may. A stack whose recent section withholds
     `medium` rows lists no other claim labelled `medium`. Under a pack's deadline the
     comparison takes at most half of what the section has left (`dispute_mark.row_marks`):
-    a late one reads `unknown` and leaves the reads after it the other half."""
+    a late one reads `unknown`."""
     marks = await dispute_mark.row_marks(input.org, input.namespace, [row for _, row in fill.rows])
     if not recent_recall_admits_medium(str(getattr(input, "seed_query", "") or "")):
         marks = [dispute_mark.without_medium_claims(mark) for mark in marks]
@@ -499,15 +501,25 @@ async def _mark_definitions(input: MemoryStackInput, fill: _StackFill) -> None:
             entry.use_guidance = dispute_mark.marked(entry.use_guidance, mark)
 
 
-async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
-    """Section 4 (optional): matched procedures via procedure.match. Only when
-    seed_query is set — the recall-excerpt fallback is too vague for
-    procedural matching to be worth the embed + cosine — and `procedure_limit` is
-    above 0."""
-    if not (input.seed_query and input.procedure_limit > 0):
-        return
+async def _stack_listing(input: MemoryStackInput, fill: _StackFill) -> str:
+    """Sections 1 to 3 and their dispute marks, whose reads count on no scan slot. Returns
+    the first excerpt the recent layer serves (`_stack_recent`)."""
+    ch = get_client()
+    with scan_slots.listing():
+        await _stack_profile(input, fill)
+        await _stack_pinned(ch, input, fill)
+        excerpt = await _stack_recent(ch, input, fill)
+        await _mark_definitions(input, fill)
+    return excerpt
+
+
+async def _matched_procedures(input: MemoryStackInput, seed: str) -> list[_ProcedureMatch]:
+    """Section 4 (optional): the caller's procedures that procedure.match finds for `seed`,
+    the request's stripped `seed_query`. Empty with a `procedure_limit` of 0, or when the
+    match fails."""
+    if input.procedure_limit <= 0:
+        return []
     try:
-        from server.memory.api.models_procedure import ProcedureMatchInput
         from server.memory.app.procedure import handle_procedure_match, own_procedures
 
         match_input = ProcedureMatchInput(
@@ -516,40 +528,46 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
             agent=input.agent,
             user_id=input.user_id or "-",
             session_id=input.session_id or "-",
-            situation=input.seed_query,
+            situation=seed,
             top_k=int(input.procedure_limit),
         )
         match_input._serve_line = await current_serve_line(input.org, input.namespace)
         match_input._repo_tags = current_request_repos()
         pm_out = await handle_procedure_match(match_input)
-        for m in own_procedures(list(pm_out.matches), input.org):
-            steps_text = "\n".join(m.steps) if m.steps else ""
-            val = (f"{m.situation}\n{steps_text}").strip()
-            if not val:
-                continue
-            cost = _est_tokens(val)
-            if not fill.fits(cost):
-                break
-            guidance = getattr(m, "use_guidance", None)
-            fill.add(
-                _StackEntry(
-                    section="procedure",
-                    memory_key=m.memory_key,
-                    memory_type="procedure",
-                    value=val,
-                    tokens=cost,
-                    actor=m.actor,
-                    # a procedure can be matched in another of the caller's namespaces
-                    namespace=m.namespace if m.namespace != input.namespace else "",
-                    use_guidance=guidance,
-                    source_class=copied_class(
-                        fenced_class(guidance.source_class if guidance else "")
-                    ),
-                )
-            )
+        return own_procedures(list(pm_out.matches), input.org)
     except Exception as e:  # noqa: BLE001 — a failed procedure section must not fail the stack
         degradations.partial("memory.stack", "procedures_dropped", e)
         log.warning("memory.stack: procedure.match fan-out failed (non-fatal): %s", e)
+        return []
+
+
+def _stack_procedures(
+    input: MemoryStackInput, fill: _StackFill, matches: list[_ProcedureMatch]
+) -> None:
+    """Fill section 4 with `matches`, in their order, while they fit."""
+    for m in matches:
+        steps_text = "\n".join(m.steps)
+        val = f"{m.situation}\n{steps_text}".strip()
+        if not val:
+            continue
+        cost = _est_tokens(val)
+        if not fill.fits(cost):
+            break
+        guidance = m.use_guidance
+        fill.add(
+            _StackEntry(
+                section="procedure",
+                memory_key=m.memory_key,
+                memory_type="procedure",
+                value=val,
+                tokens=cost,
+                actor=m.actor,
+                # a procedure can be matched in another of the caller's namespaces
+                namespace=m.namespace if m.namespace != input.namespace else "",
+                use_guidance=guidance,
+                source_class=copied_class(fenced_class(guidance.source_class if guidance else "")),
+            )
+        )
 
 
 async def _stack_knowledge(
@@ -680,23 +698,23 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
     with private_work() if plan.marked else nullcontext():
         # a build that raises serves nothing, and takes its notes with it
         with degradations.scoped() as noted:
-            ch = get_client()
             fill = _StackFill(budget=input.token_budget)
-            await _stack_profile(input, fill)
-            await _stack_pinned(ch, input, fill)
-            most_recent_excerpt = await _stack_recent(ch, input, fill)
-            # With the listing's own reads, outside the claim on the org's scan slots.
-            await _mark_definitions(input, fill)
-            seed = (input.seed_query or "").strip() or most_recent_excerpt
-            # The procedures fill the stack and the knowledge is rendered after them; the
-            # two read nothing of each other, so they are collected together. Both search:
-            # under the Postgres authority their reads share one claim on the org's scan
-            # slots, in a pack the pack's.
+            seed = input.seed_query.strip()
+            # Under the Postgres authority the searches count on one claim on the org's scan
+            # slots (in a pack, the pack's); the listing's reads count on none.
             with scan_slots.counting(input.org):
-                _, knowledge = await asyncio.gather(
-                    _stack_procedures(input, fill),
-                    _stack_knowledge(input, seed, plan),
-                )
+                if seed:
+                    listing = asyncio.ensure_future(_stack_listing(input, fill))
+                    matching = asyncio.ensure_future(_matched_procedures(input, seed))
+                    searching = asyncio.ensure_future(_stack_knowledge(input, seed, plan))
+                    await gather_or_cancel(listing, matching, searching)
+                    _stack_procedures(input, fill, matching.result())
+                    knowledge = searching.result()
+                else:
+                    # The recent layer's first excerpt seeds the knowledge; it is too vague
+                    # to match procedures on.
+                    excerpt = await _stack_listing(input, fill)
+                    knowledge = await _stack_knowledge(input, excerpt, plan)
         # held as it stands, with its groups and `unkeepable` mark
         return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))
 

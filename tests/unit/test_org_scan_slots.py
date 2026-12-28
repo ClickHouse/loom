@@ -1316,11 +1316,12 @@ async def test_a_memory_stacks_two_searches_share_one_claim(
     driver.gate, driver.want = driver.reached, 2
     seen: dict[str, Any] = {}
 
-    async def _profile(*_args: Any) -> None:
-        seen["profile"] = scan_slots.current_account()
+    def _listing(name: str) -> Callable[..., Awaitable[str]]:
+        async def _read(*_args: Any) -> str:
+            seen[name] = scan_slots.current_account()
+            return ""
 
-    async def _no_rows(*_args: Any) -> str:
-        return ""
+        return _read
 
     def _stack_search(name: str) -> Callable[..., Awaitable[Any]]:
         async def _search(*_args: Any) -> Any:
@@ -1330,9 +1331,10 @@ async def test_a_memory_stacks_two_searches_share_one_claim(
 
         return _search
 
-    monkeypatch.setattr(stack, "_stack_profile", _profile)
-    monkeypatch.setattr(stack, "_stack_pinned", _no_rows)
-    monkeypatch.setattr(stack, "_stack_recent", _no_rows)
+    monkeypatch.setattr(stack, "_stack_profile", _listing("profile"))
+    monkeypatch.setattr(stack, "_stack_pinned", _listing("pinned"))
+    monkeypatch.setattr(stack, "_stack_recent", _listing("recent"))
+    monkeypatch.setattr(stack, "_mark_definitions", _listing("marks"))
     monkeypatch.setattr(handler, "_memory_search", _stack_search("procedure match"))
     monkeypatch.setattr(stack_knowledge, "collect", _stack_search("knowledge"))
     with tenant_slots.hold("acme"):
@@ -1344,8 +1346,15 @@ async def test_a_memory_stacks_two_searches_share_one_claim(
             )
     account = seen["procedure match"]
     assert account is not None and account.org == "acme"
-    # The procedure match and the knowledge layer count on one claim; the profile on none.
-    assert seen == {"profile": None, "procedure match": account, "knowledge": account}
+    # The procedure match and the knowledge layer count on one claim; the listing on none.
+    assert seen == {
+        "profile": None,
+        "pinned": None,
+        "recent": None,
+        "marks": None,
+        "procedure match": account,
+        "knowledge": account,
+    }
     assert [s.get("readonly") for s in driver.settings] == [2, 2]
     await asyncio.sleep(0.06)
     await _released()
@@ -1371,6 +1380,9 @@ async def test_a_memory_stack_on_a_full_org_drops_its_knowledge_and_serves_the_r
     async def _no_rows(*_args: Any) -> str:
         return ""
 
+    async def _no_matches(*_args: Any) -> list[Any]:
+        return []
+
     async def _knowledge(*_args: Any) -> Any:
         seen["knowledge"] = scan_slots.current_account()
         await client.query_all("SELECT 'knowledge'")
@@ -1378,7 +1390,7 @@ async def test_a_memory_stack_on_a_full_org_drops_its_knowledge_and_serves_the_r
     monkeypatch.setattr(stack, "_stack_profile", _profile)
     monkeypatch.setattr(stack, "_stack_pinned", _no_rows)
     monkeypatch.setattr(stack, "_stack_recent", _no_rows)
-    monkeypatch.setattr(stack, "_stack_procedures", _no_rows)
+    monkeypatch.setattr(stack, "_matched_procedures", _no_matches)
     monkeypatch.setattr(stack_knowledge, "collect", _knowledge)
     with tenant_slots.hold("acme"):
         out = await stack.handle_memory_stack(
