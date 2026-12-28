@@ -2389,8 +2389,8 @@ a source's details → Coverage → **Unresolved references**, read when it open
 
 `loom knowledge source list --unresolved` prints the report in words: a line per source,
 then a line per group with its sample addresses beneath, as the server lists them.
-`--json` prints the answer instead. `--unresolved` goes without `--progress` or
-`--unread`.
+`--json` prints the answer instead. `--unresolved` goes without `--progress`, `--unread`
+or `--presentable`.
 
 ```console
 $ loom knowledge source list --namespace eng --unresolved

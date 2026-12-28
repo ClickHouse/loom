@@ -3535,9 +3535,7 @@ async def _add_shared(
     # upstream list admits, member access for the channel's or the team's current
     # members, and a participants audience each meeting's for its attendees.
     mirrored = per_item or members
-    choice, not_mined = await _add_mining(
-        input, kind, options, mirrored=mirrored or observed_add
-    )
+    choice, not_mined = await _add_mining(input, kind, options, mirrored=mirrored or observed_add)
     if kind == "slack":
         await slack_sources.require_private_allowed(input, options)
     if kind == "linear":
