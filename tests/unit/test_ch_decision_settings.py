@@ -2714,6 +2714,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         [("acme", "00000000-0000-4000-8000-00000000000a")],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether the ledger holds a row of an erasure a reconcile holds back, which then
+    # gets no waiting row from its entry.
+    "erasure held back with a ledger row": lambda c: ledger.live_rows(
+        [("acme", "00000000-0000-4000-8000-00000000000a")],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # Which erasures left waiting for a reconcile a completing erasure of their scope
     # ends, whether the row of each still waits when it is written as completed, and
     # which of them read completed after that write.

@@ -2850,14 +2850,16 @@ older one of either kind is printed for a new request, its ledger row left as it
 unless the run also holds it back for a legal hold, its restored ClickHouse row too. The
 reconcile holds back and lists `re-issue` an erasure of an org whose legal hold the
 journal's replay did not make again, unless it is a session erasure, and writes nothing to
-Postgres for it: it writes the restored ClickHouse row as waiting for a reconcile where
-that row would still run. While the erasure waits, the policy read of a memory write
+Postgres for it: it writes the restored ClickHouse row as waiting for a reconcile where that
+row would still run, and such a row from the erasure's entry where ClickHouse holds no row
+of a user or namespace erasure. While the erasure waits, the policy read of a memory write
 refuses the intake it may reach, of its org for a user erasure and of its namespace for a
 namespace erasure, where it lists a row of the erasure with no terminal state: the ledger
 row, or under the ClickHouse authority the row of `loom.erasure_requests`, which a waiting
 row is. An erasure with no such row refuses none: one whose ledger row reads completed or
-abandoned, or under the ClickHouse authority one the restored ledger holds no such row of,
-as one requested after the backup. Such a refusal ends when the erasure completes, once the
+abandoned, or under the ClickHouse authority one whose restored row reads completed or
+abandoned, one with no restored row that was requested 88 days or more before the run
+started, and a speaker erasure. Such a refusal ends when the erasure completes, once the
 run after the hold is placed again has replayed or requeued it, or when a later erasure of
 the same scope completes. That erasure pins the person hashes the waiting row pins beside
 its own, and before its completed row it writes the waiting row as completed and completes

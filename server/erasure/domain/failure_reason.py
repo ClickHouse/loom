@@ -39,9 +39,11 @@ ABANDONED_REASON_PREFIX = "max_attempts ("
 # since the reconcile owns it and a resumed saga's census would count the user's writes
 # made after the erasure. A completed run replaces it; one that failed leaves it. The
 # reconcile also writes it over the restored row of an erasure it holds back for a legal
-# hold its journal replay did not make again (`ledger.leave_to_reconcile`), which a run
-# after the hold is placed again replays or requeues, or a later erasure of the same
-# scope ends when it completes (`ledger.end_waits`).
+# hold its journal replay did not make again (`ledger.leave_to_reconcile`), and on the
+# row it writes for a user or namespace erasure held back that the ledger holds no row
+# of (`replay.leave_waiting`), which a run after the hold is placed again replays or
+# requeues, or a later erasure of the same scope ends when it completes
+# (`ledger.end_waits`).
 REPLAY_PENDING_REASON = "replay after a restore pending: run loom reconcile again"
 # The failure_reason of a namespace erasure whose only residue is the erased originals'
 # noncurrent versions in a versioned document bucket that no lifecycle rule expires: no
