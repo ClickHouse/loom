@@ -386,15 +386,20 @@ def test_the_reconcile_runs_as_a_job_built_from_the_workers_pod_template(
 async def test_f4_sends_its_erasures_alone_to_named_pods(
     cell: hosted.HostedDeployment, kube: _Kube, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """All to the pod the kill deletes, but the second contended one: a pod runs its sagas one
-    at a time, and that one would start after the kill, on a quiet scope."""
+    """All to the pod the kill deletes, but the second contended one, since a pod runs its
+    sagas one at a time; the quiet ones once both contended sagas are registered."""
     runner = _runner(cell, tmp_path)
     sent: list[tuple[str, str, str | None]] = []
 
     def erase(scope_type: str, org: str, value: str, **kw: Any) -> None:
         sent.append((scope_type, org, kw.get("server")))
 
+    async def registered() -> dict[str, str]:
+        assert [server for _, _, server in sent] == ["eraser", "eraser 2"]
+        return {}
+
     monkeypatch.setattr(runner, "_erase", erase)
+    monkeypatch.setattr(runner, "_registered_sagas", registered)
     try:
         await runner.erase_f4()
         assert runner.eraser == "loom-web-a"

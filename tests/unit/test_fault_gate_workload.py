@@ -404,32 +404,67 @@ async def test_a_burst_is_spread_up_to_the_kill(
 @pytest.mark.parametrize(
     ("deployment", "second"), [(PostgresDeployment, "A"), (ReplicatedDeployment, "B")]
 )
-async def test_both_contended_erasures_run_before_the_kill(
+async def test_f4_sends_the_quiet_erasures_once_both_contended_sagas_are_registered(
     deployment: type, second: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Under the Postgres authority a server runs its sagas one at a time: a second one sent
-    to the holder would start after the kill, on a quiet scope. The rest meet the kill."""
+    """The kill follows the quiet ones and stops the contended scopes' writers. Under the
+    Postgres authority a server runs its sagas one at a time, so the second goes to another."""
     load = Workload(7, {"A": "http://a", "B": "http://b"}, tmp_path)
     d = object.__new__(deployment)
     monkeypatch.setattr(d, "holder", lambda: "B", raising=False)
     runner = Runner(d, load, 7)
-    sent: list[tuple[bool, str]] = []
+    steps: list[tuple[str, str]] = []
     writes: list[tuple[str, str]] = []
 
-    def erase(*_: str, contended: bool, server: str) -> None:
-        sent.append((contended, server))
+    def erase(scope: str, org: str, value: str, *, server: str, contended: bool = False) -> None:
+        steps.append((f"send {scope} {org}", server))
+        load.ledger.erasures.append(Erasure(len(steps), scope, org, value, 1.0, contended))
+
+    async def listed(e: Erasure) -> dict[str, Any] | None:
+        steps.append((f"list {e.scope_type} {e.org}", ""))
+        # Refused once, then without the row, then with it.
+        asks = len([1 for step, _ in steps if step == f"list {e.scope_type} {e.org}"])
+        row = {"status": "in_progress", "requested_at": "2026-01-01T00:00:09Z"}
+        return None if asks == 1 else {} if asks == 2 else row
 
     async def bulk_set(_org: str, ns: str, _keys: list[str], user: str, **_: str) -> None:
         writes.append((user, ns))
 
     monkeypatch.setattr(runner, "_erase", erase)
+    monkeypatch.setattr(load, "listed", listed)
     monkeypatch.setattr(load, "bulk_set", bulk_set)
-    await runner.erase_f4()
-    await asyncio.gather(*runner.background)
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        await runner.erase_f4()
+        await asyncio.gather(*runner.background)
     await load.client.close()
-    assert sent == [(True, "B"), (True, second), *[(False, "B")] * 5]
-    # The user's writes reach the namespace scope last, once the other's have gone.
-    assert [ns for user, ns in writes if user == "u-1"] == ["ns-2", "ns-3", "ns-4", "ns-1"]
+    contended = ["user_id fg-a", "namespace fg-a"]
+    sends = [(f"send {contended[0]}", "B"), (f"send {contended[1]}", second)]
+    lists = [(f"list {scope}", "") for scope in contended] * 3
+    assert steps[:8] == sends + lists
+    assert [server for _, server in steps[8:]] == ["B"] * 5
+    # Each scope gets four writes at least once its saga is registered, and the user's reach
+    # the namespace scope last.
+    users = [ns for user, ns in writes if user == "u-1"]
+    assert users[:4] == ["ns-2", "ns-3", "ns-4", "ns-1"]
+    assert min(len(users), len(writes) - len(users)) >= 4
+
+
+async def test_the_report_tells_a_list_that_did_not_answer_from_no_saga(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    load = Workload(7, {"A": "http://a"}, tmp_path)
+    runner = Runner(cast("Any", SimpleNamespace()), load, 7)
+    for n, scope in enumerate(("user_id", "namespace")):
+        load.ledger.erasures.append(Erasure(n, scope, "fg-a", "x", 1.0, contended=True))
+
+    async def listed(e: Erasure) -> dict[str, Any] | None:
+        return None if e.scope_type == "user_id" else {}
+
+    monkeypatch.setattr(load, "listed", listed)
+    await runner.stop_contended()
+    await load.client.close()
+    facts = runner.report["faults"][runner.phase]
+    assert facts["contended_sagas_at_kill"] == {"user_id": "unknown", "namespace": ""}
 
 
 async def test_a_contended_scopes_bulk_writes_stop_with_its_writers(
@@ -452,7 +487,8 @@ async def test_a_contended_scopes_bulk_writes_stop_with_its_writers(
 
     monkeypatch.setattr(load, "listed", listed)
     monkeypatch.setattr(load, "bulk_set", bulk_set)
-    await runner._contend("namespace", "fg-a", "ns-1")
+    with idle_time(asyncio.get_running_loop(), ManualClock()):
+        await runner._contend("namespace", "fg-a", "ns-1")
     await load.client.close()
     assert sent == 2 and erasure.t_stop is not None and erasure.accepted is not None
 

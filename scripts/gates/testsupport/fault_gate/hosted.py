@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import itertools
 import json
 import os
 import sys
@@ -865,10 +864,7 @@ class HostedRunner(Runner):
         self.eraser = pods[0]
         self.wl.named["eraser"] = await self.blocking(self.d.pod_url, self.eraser)
         self.wl.named["eraser 2"] = await self.blocking(self.d.pod_url, pods[-1])
-        contended_to = itertools.cycle(("eraser", "eraser 2"))
-        for scope_type, org, value, contended in schedule.F4_SCOPES:
-            server = next(contended_to) if contended else "eraser"
-            self._erase(scope_type, self.wl.org(org), value, contended=contended, server=server)
+        await self._send_f4("eraser", "eraser 2")
         self.fact("eraser", self.eraser)
 
     async def cut_erasure_statement(self) -> None:
