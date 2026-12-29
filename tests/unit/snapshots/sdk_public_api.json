@@ -1594,6 +1594,10 @@
               "body",
               "options"
             ],
+            "source_consolidate": [
+              "body",
+              "options"
+            ],
             "source_exclude": [
               "body",
               "options"
@@ -4254,6 +4258,10 @@
         "bulk_delete": [
           "source_uris"
         ],
+        "collections": [
+          "cursor",
+          "include_document_counts"
+        ],
         "dedup_list": [
           "limit",
           "include_chunk_clusters"
@@ -4273,6 +4281,7 @@
         ],
         "get": [
           "source_uri",
+          "namespace",
           "include_superseded",
           "lines",
           "chars",
@@ -4301,6 +4310,7 @@
         ],
         "get_pages": [
           "source_uri",
+          "namespace",
           "chars",
           "lines",
           "reply_chars",
@@ -4353,6 +4363,7 @@
           "ingestion_id"
         ],
         "list": [
+          "namespace",
           "tags",
           "tags_every",
           "include_superseded",
@@ -4432,6 +4443,9 @@
           "machine_authored",
           "recheck_permissions",
           "extra"
+        ],
+        "sources": [
+          "namespace"
         ],
         "synthesize": [
           "source_uris",

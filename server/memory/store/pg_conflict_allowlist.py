@@ -147,18 +147,18 @@ async def pairs_of(
     return [dict(r) for r in rows]
 
 
-async def peers(org: str, namespace: str, memory_key: str) -> list[dict[str, Any]]:
-    """The exceptions that join `memory_key` to another key, through the primary key for
-    the first side and `conflict_allowlist_by_key_b` for the second."""
-    if pg.unstorable((org, namespace, memory_key)):
+async def peers(org: str, namespace: str, keys: Sequence[str]) -> list[dict[str, Any]]:
+    """Live exceptions with at least one side among these keys."""
+    names = [k for k in keys if not pg.unstorable(k)]
+    if not names or pg.unstorable((org, namespace)):
         return []
     rows = await pg.fetch(
         "SELECT memory_key_a, memory_key_b, content_sha256_a, content_sha256_b "
         "FROM loom.conflict_allowlist WHERE org = $1 AND namespace = $2 "
-        f"AND (memory_key_a = $3 OR memory_key_b = $3) AND {_EXEMPTS}",
+        f"AND (memory_key_a = ANY($3::text[]) OR memory_key_b = ANY($3::text[])) AND {_EXEMPTS}",
         org,
         namespace,
-        memory_key,
+        names,
     )
     return [dict(r) for r in rows]
 

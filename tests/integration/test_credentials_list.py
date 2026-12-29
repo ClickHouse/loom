@@ -32,6 +32,7 @@ from server.core import instances
 from server.identity.domain.credentials import Cursor, credential_id, encode_cursor
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
+from tests.unit._fleet import lowest_live
 
 PLAIN = "plain-credential-canary"
 PURPOSE = "knowledge_sources.credential"
@@ -60,10 +61,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "tracker_self_service_enabled", True)
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
 
     async def stop_without_provider(subjects: list[str], **kw: Any) -> None:
         # A revocation stops its subject's accounts here; no provider is called from a test.

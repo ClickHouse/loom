@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 
 from server.core import request_work as rw
+from server.memory.api.models_for_file import MemoryForFileInput
 from server.observability.event_args import project_args, project_result, request_work_columns
 
 
@@ -35,5 +36,5 @@ def test_documents_counts_reach_the_ledger() -> None:
     sections = json.loads(request_work_columns(bag)["out_document_sections"])
     assert len(sections) == 3
     assert sections[0] == f"docs|{long_uri[:160]}#s0" and all("#s" in s for s in sections)
-    args = project_args({"path": "src/a.py", "session_document_tokens": 1200}, None)
+    args = project_args({"path": "src/a.py", "session_document_tokens": 1200}, MemoryForFileInput)
     assert args["session_document_tokens"] == "1200"

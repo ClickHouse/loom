@@ -85,6 +85,15 @@ CHANNEL_PROPOSED = "channel_proposed"
 # The kind of the observed sources whose rate cannot list everyone who presented at their
 # cadence, so people wait, listed by the knowledge plane: one entry a source.
 OBSERVED_WAITING = "observed_waiting"
+# The kind of the audience bindings of a source whose accountable person is no active
+# person of the org, listed by the knowledge plane: one entry a source, bot and group.
+ACCOUNTABLE_PERSON_NEEDED = "accountable_person_needed"
+# The kinds of the sources every reader of their namespace reads that are due an
+# acknowledgement of what they expose (`acknowledgement_due`), or a declaration of their
+# upstream's rights (`declaration_due`), or withheld past the deadline of one, listed by
+# the knowledge plane: one entry a source.
+ACKNOWLEDGEMENT_DUE = "acknowledgement_due"
+DECLARATION_DUE = "declaration_due"
 # The kind of the source extractor versions whose links serve as leads until their audit
 # passes, listed by the knowledge plane: one entry a version.
 EXTRACTOR_AUDIT_DUE = "extractor_audit_due"
@@ -518,6 +527,51 @@ KINDS: tuple[Kind, ...] = (
         listing_role="admin",
     ),
     Kind(
+        kind=ACCOUNTABLE_PERSON_NEEDED,
+        reason=(
+            "A bot enrolled on the source is bound to a group audience whose accountable "
+            "person is no longer an active person of the org, so the bot reads none of the "
+            "source's items under that audience. A namespace admin names a new accountable "
+            "person for the binding with knowledge.source.update audience_admission, after "
+            "its dry run, or removes the binding."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=ACKNOWLEDGEMENT_DUE,
+        reason=(
+            "A source every reader of the namespace reads needs a person's acknowledgement "
+            "of what it exposes and holds none that covers it now. It serves until the "
+            "deadline the entry names and is then withheld: it serves, syncs and mines "
+            "nothing new until a person admin of the namespace acknowledges it over HTTP, "
+            "with knowledge.source.update dry_run and then collection_wide_ack, or Renew on "
+            "its card. The entry's waiting_since is when the source was registered, not "
+            "when it fell due."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
+        kind=DECLARATION_DUE,
+        reason=(
+            "A source assigned to a worker that every reader of the namespace reads has not "
+            "declared whether its upstream restricts items per reader. It serves until the "
+            "deadline the entry names and is then withheld: it serves, syncs and mines "
+            "nothing new until a person admin of the namespace declares upstream_rights "
+            "over HTTP, with knowledge.source.update or in its Edit assignment. The entry's "
+            "waiting_since is when the source was registered, not when it fell due."
+        ),
+        settle_op="knowledge.source.update",
+        settle_role="admin",
+        row=False,
+        listing_role="admin",
+    ),
+    Kind(
         kind="question",
         reason=(
             "An agent asked a person a question and waits for the answer. A writer of the "
@@ -783,7 +837,8 @@ class Entry:
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
+    # `correction`, `task`, `channel` (its key is the Slack source), `binding` (a bot's
+    # audience binding; its key is the source, its ref the bot), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `extractor` (a source extractor
     # version; its key is `<source>/<id>@<version>`), `live_source` (its key is the live
     # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;

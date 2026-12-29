@@ -72,7 +72,7 @@ from server.core.cell_ch import WHOLE_SQL
 from server.core.ch import get_client, heartbeat_slot, query_tag, set_query_tag
 from server.core.datetimes import as_aware_utc, parse_iso_dt
 from server.core.election_fence import Term
-from server.core.ttl_cache import MISS, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -467,40 +467,55 @@ async def read_below_both(ch: Any, migration: int, later: int) -> Below:
     )
 
 
+async def fleet_schema_version(ch: Any) -> int | None:
+    """The lowest schema version a live replica of any deployment runs, a replica
+    without one counted at 0; None when the heartbeats cannot be read or name no live
+    replica. Every rollout gate is a comparison with it."""
+    try:
+        live = await read_live(ch, all_deployments=True)
+        return min(map(_version, live), default=None)
+    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
+        log.warning("fleet read failed: %s", type(e).__name__)
+        return None
+
+
 async def fleet_state(ch: Any, migration: int) -> bool | None:
     """Whether every live replica, in every deployment, runs `migration` or later; None
     when the heartbeats cannot be read or name no live replica. For a caller that must
     tell a fleet that cannot be read from one that is behind: one that decides what to
     retire."""
-    try:
-        live = await read_live(ch, all_deployments=True)
-        return every_row_at(live, migration) if live else None
-    except Exception as e:  # noqa: BLE001 — an unread fleet is an answer, never a failure
-        log.warning("fleet check for migration %d failed: %s", migration, type(e).__name__)
-        return None
+    lowest = await fleet_schema_version(ch)
+    return None if lowest is None else lowest >= migration
 
 
-# How long a process keeps the fleet's answer for one migration: a gate asked on every
-# request reads the heartbeats once per period.
+# How long a process keeps the fleet's lowest schema version (`fleet_schema_version`),
+# counted from the start of its read: every cached gate (`fleet_state_cached`) answers its
+# migration from it, so those gates of a process read the heartbeats once per period
+# between them.
 FLEET_CACHE_S = 30.0  # not a setting: how long a process may lag the end of a rollout
-_fleet: TtlCache[int, bool] = TtlCache(FLEET_CACHE_S, name="core.fleet_at", maxsize=64)
+_fleet: TtlCache[str, int] = TtlCache(FLEET_CACHE_S, name="core.fleet_at", maxsize=1)
 
 
 async def fleet_state_cached(migration: int) -> bool | None:
-    """`fleet_state`, a True or False answer kept `FLEET_CACHE_S` per migration in this
-    process; None, a fleet that cannot be read, is kept for no later call."""
-    ready = _fleet.get(migration, MISS)
-    if ready is MISS:
-        ready = await fleet_state(get_client(), migration)
-        if ready is not None:
-            _fleet.put(migration, ready)
-    return ready
+    """`fleet_state`'s answer from the fleet's lowest schema version, which this process
+    keeps `FLEET_CACHE_S` and answers every migration from; None, a fleet that cannot be
+    read, is kept for no later call."""
+    lowest = _fleet.get("lowest")
+    if lowest is None:
+        started = time.monotonic()
+        lowest = await fleet_schema_version(get_client())
+        if lowest is None:
+            return None
+        # from the read's start: no answer outlives the period, and an older read that
+        # lands after a newer one is kept only until its own period ends
+        _fleet.put("lowest", lowest, started=started)
+    return lowest >= migration
 
 
 async def fleet_at_cached(migration: int) -> bool:
-    """Whether every live replica runs `migration` or later (`fleet_state`), kept
-    `FLEET_CACHE_S` per migration in this process. A fleet that cannot be read answers
-    False and is kept for no later call."""
+    """Whether every live replica runs `migration` or later (`fleet_state`), answered from
+    the lowest schema version this process keeps `FLEET_CACHE_S`. A fleet that cannot be
+    read answers False and is kept for no later call."""
     return await fleet_state_cached(migration) is True
 
 
@@ -523,7 +538,12 @@ def rows_below(rows: Iterable[Mapping[str, Any]], migration: int) -> list[Mappin
 
 
 def _below(row: Mapping[str, Any], migration: int) -> bool:
-    return int(row["schema_version"] or 0) < migration
+    return _version(row) < migration
+
+
+def _version(row: Mapping[str, Any]) -> int:
+    """A live row's schema version; a row without one counts as 0."""
+    return int(row["schema_version"] or 0)
 
 
 def build_started_s() -> float | None:

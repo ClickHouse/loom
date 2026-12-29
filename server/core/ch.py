@@ -2467,6 +2467,7 @@ class CHClient:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
+        external_data: ExternalData | None = None,
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         """A SELECT's output as raw byte chunks (`FORMAT RawBLOB` for one String value), for
         a body too large to buffer. Opening is retried like any read; the stream holds one
@@ -2474,7 +2475,8 @@ class CHClient:
         how long that takes. The slot counts against the tenant key the stream is opened
         under (`current_key`): a request's org where its tenant slot or its route set one,
         else `-`. A stream counts on no scan slot, because it stays open while the rows it
-        yields are checked. `settings` are this statement's own ClickHouse settings."""
+        yields are checked. `settings` are this statement's own ClickHouse settings;
+        `external_data` sends tables in the request's body (`query_all`)."""
 
         if session := _coordination_session.get():
             session.closed = True
@@ -2482,6 +2484,7 @@ class CHClient:
         bound = driver_params(params)  # refused before the schema guard and the stream slot
         settings = await _guard_statement(sql, None, settings)
         held: list[int] = []  # the generation whose client opened the stream
+        tables: dict[str, Any] = {} if external_data is None else {"external_data": external_data}
 
         async def _open() -> Any:
             # The client and generation this attempt runs on, taken together; the
@@ -2491,6 +2494,7 @@ class CHClient:
                 sql,
                 parameters=bound,
                 settings=self._statement_settings(sql, settings, cls="read"),
+                **tables,
                 **_reader_auth(),
             )
             # Held before `_bounded` drops its count, so the client is never
@@ -3286,6 +3290,21 @@ SHARD_KEYED_READ: Final = {
     "filesystem_prefetch_step_marks": 1,
     "allow_asynchronous_read_from_io_pool_for_merge_tree": 1,
     "max_streams_for_merge_tree_reading": 256,
+}
+# The server's defaults of the same settings, which a scan inside a statement that reads by
+# key sets again in its own subquery's `SETTINGS`, so its reads take long ranges in few
+# requests while the statement's keyed reads keep `SHARD_KEYED_READ`.
+SHARD_SCAN_READ: Final = {
+    "filesystem_cache_boundary_alignment": 0,
+    "filesystem_cache_prefer_bigger_buffer_size": 1,
+    "max_read_buffer_size_remote_fs": 0,
+    "remote_read_min_bytes_for_seek": 4194304,
+    "merge_tree_min_bytes_per_task_for_remote_reading": 2097152,
+    "merge_tree_min_read_task_size": 8,
+    "filesystem_prefetch_min_bytes_for_single_read_task": 2097152,
+    "filesystem_prefetch_step_marks": 0,
+    "allow_asynchronous_read_from_io_pool_for_merge_tree": 0,
+    "max_streams_for_merge_tree_reading": 0,
 }
 
 

@@ -1938,7 +1938,8 @@ def test_the_overlay_adds_its_own_reads_once_and_none_without_a_pull_request(
     index = _index()
     answer = _hop(monkeypatch, index, "callees", "pkg.app::run")
     assert [e[1] for e in _ends(answer)] == ["pkg.util::load", "pkg.util::store"]
-    hop = ["symbols_by_name", "edges_for_symbols", "scip_covered_paths", "scip_stale_paths"]
+    # Neither snapshot has a compiler symbol or edge that needs a watermark.
+    hop = ["symbols_by_name", "edges_for_symbols", "scip_covered_paths"]
     hop += ["live_call_misses_for_paths", "registrations_of"]  # the last: the events it sends
     assert Counter(index.reads) == Counter([*hop, "live_call_misses_for_path"])
 

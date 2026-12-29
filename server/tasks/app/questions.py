@@ -68,10 +68,11 @@ from server.memory.app.decision import (
     handle_decision_record,
 )
 from server.memory.app.decision_trust import apply_trust
-from server.memory.app.decisions import decision_key, fields_without_key_text
+from server.memory.app.decisions import fields_without_key_text
 from server.memory.app.labels import Line
 from server.memory.app.provenance import label_actor
 from server.memory.domain.decision_provenance import DecisionProvenance
+from server.memory.domain.decision_scope import decision_key
 from server.memory.domain.trust import HUMAN_PREFIX
 from server.memory.domain.worklist import Caller, Entry
 from server.observability import degradations, invocation

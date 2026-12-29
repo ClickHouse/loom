@@ -183,6 +183,7 @@ from server.knowledge.app import (
     assigned_sources,
     catalog_probe,
     catalog_tags,
+    collection_wide_ack,
     conformance,
     copy_freshness,
     coverage_sources,
@@ -3259,14 +3260,18 @@ async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
 async def kept_by_controls(
     turn: Turn, date: str, *, copy_held: Callable[[], Awaitable[bool]]
 ) -> bool:
-    """Whether the source's retention or first-run window keeps out an upload whose stored
-    source date is `date` ('' for none): its item time is past retention, or before the
+    """Whether the source's controls keep out an upload whose stored source date is
+    `date` ('' for none): the source is withheld for an acknowledgement or a declaration
+    past its deadline (`collection_wide_ack.withheld`), so it stores nothing new while its
+    deletions still apply; or its item time is past retention, or before the first-run
     window with no copy stored (`copy_held` answers false). `copy_held` is awaited only
     for an upload before the window and within retention, so a put inside the window
-    reads no copy here. An upload with no item time, or one of a source that takes no
-    retention (a mirrored one, whatever controls row it kept from before an access
-    switch), is never kept out. PreconditionFailedError `retention_unreadable` when the
-    controls cannot be read (`turn_controls`)."""
+    reads no copy here. Otherwise an upload with no item time, or one of a source that
+    takes no retention (a mirrored one, whatever controls row it kept from before an
+    access switch), is never kept out. PreconditionFailedError `retention_unreadable` when
+    the controls cannot be read (`turn_controls`)."""
+    if collection_wide_ack.withheld(turn.src):
+        return True
     if not domain.retention_governed(turn.src):
         return False
     controls = (await turn_controls(turn)).controls

@@ -140,6 +140,15 @@ READS = {
         "call memory.get_by_id memory_id=REF",
         "; its names_replaced says what was replaced",
     ),
+    # The source's stored bindings, which a new accountable person is named in.
+    "accountable_person_needed": (
+        "call knowledge.source.inspect name=SOURCE --namespace team",
+        "SOURCE: a row's target key, listed with `--kind accountable_person_needed`; its"
+        " audience_admission lists each bot's bindings (null while sign-in is off), and a"
+        " namespace admin names a new"
+        " accountable person with `knowledge.source.update` audience_admission after its"
+        " dry run",
+    ),
     # The close takes the run and the labeler; the list reads the run's labels and notes.
     "answer_report": (
         "call assistant.feedback.list run_id=RUN include_notes:=true --namespace team",
@@ -156,7 +165,7 @@ SETTLES = {
         "knowledge source update --namespace team --name SOURCE --confirm-channel REF",
         "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
         " channel and the command that confirms it. It is the server CLI's command (the"
-        " server package or image); without it, confirm in the dashboard: Document sources"
+        " server package or image); without it, open Documents → Sources"
         " → the source → Channels waiting for their notice. Not to be read? Remove the app"
         " from the channel (it leaves this list after two syncs, nothing read), or add an"
         " exclude pattern; a channel waiting for the mining notice also leaves it when the"
@@ -167,7 +176,7 @@ SETTLES = {
         "; SOURCE: its target key, the Slack source. It prints the notice to post in the"
         " channel and the command that confirms it; after confirming, add the app to the"
         " channel: Loom never joins. It is the server CLI's command (the server package or"
-        " image); without it, confirm in the dashboard: Document sources → the source →"
+        " image); without it, open Documents → Sources → the source →"
         " Channels waiting for their notice. Not to be read? Add an exclude pattern to the"
         " propose item",
     ),
@@ -875,8 +884,8 @@ def test_each_kind_names_the_command_that_reads_or_settles_it(
         " row's first cell, listed with `--kind extractor_audit_due`; label its samples on"
         " Review queue → Link audits in the dashboard)"
     )
-    # Twenty-one kinds have a command that reads one row, each a kind the server declares.
-    assert len(READS) == 21
+    # Twenty-two kinds have a command that reads one row, each a kind the server declares.
+    assert len(READS) == 22
     assert set(cli_worklist.READ_COMMANDS) == set(READS) <= set(BY_NAME)
     # A settle command is the server CLI's, for a kind no command reads.
     assert set(cli_worklist.SETTLE_COMMANDS) == set(SETTLES) <= set(BY_NAME) - set(READS)
@@ -930,6 +939,8 @@ SETTLED_BY_CALL = frozenset(
         "publication_requested",
         "publication_declined",
         "observed_waiting",
+        "acknowledgement_due",
+        "declaration_due",
         # Each row prints its own call (`ENTRY_CALLS`), and the header the call's form.
         "label_item_gone",
         "kept_person_inactive",

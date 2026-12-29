@@ -15,6 +15,7 @@ import { docsText } from "../lib/docsText";
 import { DEFAULT_EVENT_FIELDS } from "../lib/discussion";
 import {
   addedNotMined,
+  addedPerItem,
   addFileType,
   ATTENDEES_NO_RETENTION,
   ATTENDEES_ONLY_TEXT,
@@ -30,6 +31,7 @@ import {
   FILE_TYPES_SUPPORTED,
   fileTypesProblem,
   historyKind,
+  isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
   LINEAR_CREDENTIAL_OPTIONS,
@@ -46,6 +48,7 @@ import {
   NOTION_WORKSPACE_WORDS,
   notionWorkspace,
   parseFileTypes,
+  PER_ITEM_MINING_LINE,
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
@@ -53,6 +56,7 @@ import {
   RECORDING_WHO_READS,
   recordingPathWord,
   retentionNotReady,
+  ROLLING_MINING_HELP,
   sharedOnlyKind,
   STORE_WORDS,
   SUMMARIES_LABEL,
@@ -470,8 +474,10 @@ export function SourceRegistrationFields({
   const whoami = useStore((s) => s.whoami);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
-  // Why the new shared source is never mined: rolling, or kept in the namespace's mirror.
+  // Why the new shared source is never mined: rolling, with copies that each have their own
+  // readers. Any other rolling one is mined only once its own switch is on.
   const notMined = addedNotMined(form);
+  const rolling = isRolling({ kind: form.kind });
   // The tracker kind whose issue history the source reads; null for any other source.
   const history = historyKind(form);
   // Where the place is picked, a shared credential, a recording and a slack source, which its admins alone
@@ -624,6 +630,8 @@ export function SourceRegistrationFields({
                 />
                 <p id="ksrc-notion-workspace-help" className="mt-1 text-xs text-text-muted">
                   {NOTION_WORKSPACE_WORDS.help}
+                  {form.notionWorkspace &&
+                    " With collection-wide access, every collection reader can read every imported page. Use a separate integration and collection for restricted pages."}
                 </p>
               </div>
             )}
@@ -671,16 +679,30 @@ export function SourceRegistrationFields({
               />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}
-            {/* A connected account's copies are mirrored, which are never mined: no control.
-                A shared source never mined, rolling or mirrored by its audience, shows the
-                reason alone. The default sends nothing, as the form cannot know the origin's
-                default before the answer. */}
+            {/* A connected account is never mined: no control. A rolling shared source whose
+                copies each have their own readers shows the reason alone, any other rolling
+                one has its own switch, off until turned on, since it takes no default, and
+                one whose copies each have their own readers (mirrored, observed, or kept for
+                its members or attendees) says who reads its decisions. The default sends
+                nothing, as the form cannot know the origin's default before the answer. */}
             {form.credentialMode === "shared" && (
               <div>
                 {notMined ? (
                   <p className="text-sm">
                     {MINE_DECISIONS_LABEL}: {notMined}
                   </p>
+                ) : rolling ? (
+                  <>
+                    <Switch
+                      label={MINE_DECISIONS_LABEL}
+                      checked={form.mineRolling}
+                      onCheckedChange={(on) => set("mineRolling", on === true)}
+                      aria-describedby="ksrc-mining-help"
+                    />
+                    <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
+                      {ROLLING_MINING_HELP}
+                    </p>
+                  </>
                 ) : (
                   <>
                     <Select
@@ -692,6 +714,7 @@ export function SourceRegistrationFields({
                     />
                     <p id="ksrc-mining-help" className="mt-1 text-xs text-text-muted">
                       {MINING_CHOICE_HELP}
+                      {addedPerItem(form) && ` ${PER_ITEM_MINING_LINE}`}
                     </p>
                   </>
                 )}

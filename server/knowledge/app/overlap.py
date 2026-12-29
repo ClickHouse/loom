@@ -108,7 +108,7 @@ async def _counted(
     central registrations of `tenant`, the first MAX_REGISTRATIONS by namespace and name:
     `found`, those a connected turn's cover read, else read here; no statement when there
     are none. None while `src` keeps its copies in the mirror and `mirror` is unknown."""
-    own = _copies(src, mirror)
+    own = copy_set(src, mirror)
     if own is None:
         return None
     from server.knowledge.app import mirrors  # it imports this module through sources
@@ -121,13 +121,13 @@ async def _counted(
     )
     counts: dict[str, int] = {}
     for other in others:
-        theirs = _copies(other, homes.get(other.namespace, ""))
+        theirs = copy_set(other, homes.get(other.namespace, ""))
         if theirs is not None:
             counts[other.source_id] = await documents.shared_items(src.org, own, theirs)
     return counts
 
 
-def _copies(src: KnowledgeSource, mirror: str) -> documents.CopySet | None:
+def copy_set(src: KnowledgeSource, mirror: str) -> documents.CopySet | None:
     """Where `src`'s live copies are and how its addresses end: its namespace, or for a
     source whose copies live in the mirror (`MIRROR_ACCESS`) `mirror`, its namespace's
     mirror; None for such a source whose mirror is not known."""

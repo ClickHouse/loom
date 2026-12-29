@@ -20,8 +20,11 @@ older build writes a decision's record without the removals its row carries, so 
 carries removals only once every live server keeps them on its record (`removals_ready`).
 A removal strips a version for its remaining sources to state again only once every live
 server holds the re-derivation table and serves a stripped version as one being updated
-(`rederive_ready`); before, such a version is purged. Each answer is the cached fleet
-read (`instances.fleet_at_cached`): an unread fleet answers no.
+(`rederive_ready`); before, such a version is purged. A per-item document is mined into
+its namespace's mirror only once every live server reads a decision there through its
+item's list, and keeps one record per mined decision with its people fields
+(`per_item_ready`), since an older build reads no decision in a mirror. Each answer is the
+cached fleet read (`instances.fleet_at_cached`): an unread fleet answers no.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ from server.memory.domain.decision_schema import (
     DECISION_REMOVALS_MIGRATION,
     DECISION_REVISION_MIGRATION,
 )
+from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.memory.domain.decision_versions import DECISION_VERSIONS_MIGRATION
 
 
@@ -87,3 +91,17 @@ async def rederive_ready() -> bool:
     version as one being updated and refuses its review, so a removal may strip a version
     for its remaining sources to state again."""
     return await instances.fleet_at_cached(DECISION_REDERIVE_MIGRATION)
+
+
+async def per_item_ready() -> bool:
+    """Whether every live server keeps one record per mined decision with its people
+    fields and reads a per-item decision in a mirror through its item's list, so a
+    per-item document may be mined into its namespace's mirror: the versions marks and
+    the scope mark."""
+    return await versions_ready() and await scope_ready()
+
+
+async def scope_ready() -> bool:
+    """Whether every live server reads a decision key that carries a scope (an item's or a
+    disambiguated one) and the scope fields of its record: the scope mark."""
+    return await instances.fleet_at_cached(DECISION_SCOPE_MIGRATION)

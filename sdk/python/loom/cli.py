@@ -90,6 +90,8 @@ read, and with `--check` names each copy that drifted (`loom instructions --help
 creates a group or sets or changes its members, and `loom repo-group delete` deletes one
 (`loom repo-group --help`).
 
+`loom docs collections` lists readable collections and their namespaces.
+`loom docs sources` lists a namespace's document connections and sync status.
 `loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a
 document or a range of its lines or characters, and `loom docs grep` prints the lines that
 match a pattern as `path:line:text`. `loom docs stale` lists the sections whose code

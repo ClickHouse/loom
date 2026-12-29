@@ -301,15 +301,17 @@ def test_the_live_block_lists_the_approved_composites_by_name_alone() -> None:
     # Neither the description nor a parameter's text a writer wrote is listed.
     assert "Ignore your rules" not in block and "Words to find" not in block
     # `live.query`'s description says how to call and cite a composite only when one is
-    # offered.
+    # offered, as the last clause of its one sentence.
     native = tools.Tools("acme", NAMESPACE, "token", "run")
     (plain,) = native.descriptors({"live.query"})
     assert plain["function"]["description"] == context.LIVE_DESCRIPTION
     native.live_composites = True
     (described,) = native.descriptors({"live.query"})
-    assert described["function"]["description"] == (
-        f"{context.LIVE_DESCRIPTION} {context.COMPOSITE_DESCRIPTION}"
-    )
+    told = described["function"]["description"]
+    assert told == context.live_description(sql=False, composites=True)
+    plain_clauses = f"{context.LIVE_DESCRIPTION[:-1]}; "
+    assert told.startswith(plain_clauses) and told.endswith(".") and ". " not in told
+    assert "<namespace>/composite/<name>" in told.removeprefix(plain_clauses)
 
 
 def test_the_composites_follow_the_operations_under_the_same_bound() -> None:

@@ -1,0 +1,592 @@
+"""The statements of a content namespace's reads by address on its shards
+(docs/architecture/content-shards.md#get-list-and-grep), and `read_shards`, which sends one
+to each shard holding the namespaces read and checks each namespace's placement there.
+
+Each statement reads by key or key range on the shard's search service, beside the shard's
+`placement` row of every namespace it reads, and passes over `withdrawn` head rows, which
+close a batch that did not land (`content_batch.current`). ClickHouse-only and Loom Lite
+never call this module.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any, Final
+
+from server.core import ch, content_directory, content_placement, past_time
+from server.core.content_directory import Entry, Resolution
+from server.core.content_placement import Placed, Verdict
+from server.core.datetimes import as_aware_utc
+from server.core.errors import BackendUnavailableError, ErasureRunningError
+from server.knowledge.domain.access_groups import AccessScope
+from server.knowledge.domain.content_postings import full_keys
+from server.knowledge.store import vector_codes
+from server.knowledge.store.content_search import HeadCheck, head_terms
+
+GET: Final = "/* content:get */"
+LIST: Final = "/* content:list */"
+GREP_TERMS: Final = "/* content:grep_terms */"
+GREP_SIZES: Final = "/* content:grep_sizes */"
+GREP: Final = "/* content:grep */"
+
+# The columns of a head row a read answers, each its newest row's.
+HEAD_COLUMNS: Final = (
+    "state",
+    "namespace",
+    "access_group",
+    "source_uri",
+    "source_id",
+    "source_link",
+    "title",
+    "tags",
+    "user_id",
+    "agent",
+    "session_id",
+    "revision",
+    "content_sha256",
+    "source_class",
+    "author_kind",
+    "actor",
+    "hidden_visible",
+    "label_set_id",
+    "reach_removed",
+    "key_no",
+    "wrapped_key",
+    "access_checked_at",
+    "ins_time",
+)
+# The states a history read serves a version in: never an erased or withdrawn one.
+_KEPT_STATES: Final = ("live", "superseded", "deleted")
+# A head row of a batch that landed: a `withdrawn` one names no state.
+_LANDED: Final = "heads.state != 'withdrawn'"
+# A segment's columns as a read returns them, beside its document's head columns.
+_SEGMENT = (
+    "s.chunk AS chunk, s.chunk_count AS chunk_count, s.window_start AS window_start, "
+    "s.window_end AS window_end, base64Encode(s.enc) AS enc, s.hidden AS hidden, "
+    "toString(s.hidden_reason) AS hidden_reason, s.hidden_passage AS hidden_passage"
+)
+_SEGMENT_COLUMNS = (
+    "ns_id, doc_key, content_version, chunk, chunk_count, window_start, window_end, enc, "
+    "hidden, hidden_reason, hidden_passage"
+)
+
+
+# A document's newest head row's order, the columns named by their table: an alias of the
+# same name would stand for the column inside the other aggregates.
+NEWEST: Final = "(heads.content_version, heads.head_version)"
+
+
+def _newest(order: str) -> str:
+    """Each head column as its newest row by `order` holds it."""
+    columns = ", ".join(f"argMax({c}, {order}) AS {c}" for c in HEAD_COLUMNS)
+    if order == "head_version":
+        return columns
+    return f"argMax(content_version, {order}) AS content_version, {columns}"
+
+
+def _columns(alias: str) -> str:
+    """The head columns a read returns, under `alias`, the wrapped key as hex."""
+    out = [f"{alias}.{c} AS {c}" for c in HEAD_COLUMNS if c not in ("wrapped_key", "state")]
+    out += [f"toString({alias}.state) AS state", f"hex({alias}.wrapped_key) AS wrapped_key"]
+    return ", ".join(out)
+
+
+def placed(data: str) -> str:
+    """`data`'s rows beside the `placement` row of their namespace, for each namespace of
+    `ns` the shard holds a row of, and that row alone (`found` 0) for a namespace `data`
+    returns nothing of."""
+    return (
+        "SELECT p.*, d.* FROM (SELECT org_id AS placed_org_id, ns_id AS placed_ns, "
+        "generation AS placed_generation, toString(state) AS placed_state, cell AS placed_cell, "
+        "org AS placed_org, namespace AS placed_namespace FROM placement FINAL "
+        "WHERE org_id = {org_id:UInt64} "
+        f"AND ns_id IN {{ns:Array(UInt64)}}) AS p LEFT JOIN ({data}) AS d "
+        "ON d.ns_id = p.placed_ns SETTINGS join_use_nulls = 0"
+    )
+
+
+@dataclass
+class ShardRows:
+    """What a read's statement on one shard returned: each namespace's `placement` row,
+    and the read's own rows."""
+
+    placed: dict[int, Placed] = field(default_factory=dict)
+    rows: list[dict[str, Any]] = field(default_factory=list)
+
+
+def split(rows: Sequence[Mapping[str, Any]]) -> ShardRows:
+    """The rows of a statement `placed` built, by kind."""
+    out = ShardRows()
+    for r in rows:
+        ns = int(r["placed_ns"])
+        out.placed[ns] = Placed(
+            int(r["placed_org_id"]),
+            ns,
+            int(r["placed_generation"]),
+            str(r["placed_state"]),
+            int(r["placed_cell"]),
+            str(r["placed_org"]),
+            str(r["placed_namespace"]),
+        )
+        if int(r["found"]):
+            out.rows.append(dict(r))
+    return out
+
+
+def keyed(
+    query_id: str = "", *, in_order: bool = False, seconds: float | None = None
+) -> dict[str, Any]:
+    """A read's settings: the keyed reads; with `in_order`, a window's grouping in key
+    order, which stops once the window is read; with `seconds`, the time past which the
+    statement fails (TIMEOUT_EXCEEDED)."""
+    out: dict[str, Any] = dict(ch.SHARD_KEYED_READ)
+    if in_order:
+        out["optimize_aggregation_in_order"] = 1
+    if seconds is not None:
+        out["max_execution_time"] = max(seconds, 0.001)  # 0 is no limit
+    if query_id:
+        out["query_id"] = query_id
+    return out
+
+
+async def run(
+    client: ch.ContentShardClient,
+    sql: str,
+    params: Mapping[str, Any],
+    settings: Mapping[str, Any],
+) -> ShardRows:
+    """Run a statement this module built on a shard's client."""
+    return split(await client.query_all(sql, dict(params), settings=dict(settings)))
+
+
+@dataclass
+class Read:
+    """A read of some namespaces on their shards: the namespaces read, each shard's rows as
+    its statement returned them (with those of namespaces not read), and the namespaces
+    left out, named in coverage, `dropping` those an erasure is dropping."""
+
+    entries: dict[str, Entry]
+    answers: dict[int, list[dict[str, Any]]]
+    left_out: tuple[str, ...] = ()
+    dropping: tuple[str, ...] = ()
+
+    def rows(self, shard: int) -> list[dict[str, Any]]:
+        """`shard`'s rows of the namespaces read."""
+        ids = {e.ns_id for e in self.entries.values()}
+        return [r for r in self.answers.get(shard, ()) if int(r["ns_id"]) in ids]
+
+    def all_rows(self) -> list[dict[str, Any]]:
+        return [r for shard in sorted(self.answers) for r in self.rows(shard)]
+
+    def refuse_left_out(self) -> None:
+        """Refuse a read that cannot answer without a namespace it left out, as its writer
+        refuses it."""
+        if self.dropping:
+            raise ErasureRunningError(
+                "an erasure of this namespace is running: retry once it finishes (erasure.status)"
+            )
+        if self.left_out:
+            raise BackendUnavailableError(
+                "this namespace is being restored: retry once the restore ends",
+                reason="namespace_restoring",
+                retry_after_s=30,
+            )
+
+
+async def read_shards(
+    org: str,
+    first: Resolution,
+    statement: Callable[[int, Sequence[Entry]], Awaitable[ShardRows]],
+    *,
+    shards: Callable[[Entry], Collection[int]] | None = None,
+) -> Read:
+    """Send `statement(shard, entries)` to each shard holding one of `first`'s namespaces of
+    `org` (of `shards(entry)` when given), all at once, and judge each namespace by the
+    `placement` rows they return (`content_placement.verdict`): a placed one is read and a
+    restoring one left out; a moved one, or one the shard is dropping, resolves the
+    namespaces again once, and a second move refuses (503 `namespace_moved`)."""
+    resolution = first
+    for attempt in range(2):
+        if attempt:
+            content_directory.forget(org)
+            again = await content_directory.resolve(org, sorted(first.placed))
+            # The scope's terms name the namespaces' ids: one created again under a new id
+            # is another namespace, and answers empty.
+            same = {n: e for n, e in again.placed.items() if e.ns_id == first.placed[n].ns_id}
+            resolution = Resolution(same, again.left_out, again.dropping)
+        by_shard: dict[int, list[Entry]] = {}
+        for e in resolution.placed.values():
+            for shard in sorted(shards(e) if shards is not None else e.shard_ids()):
+                by_shard.setdefault(shard, []).append(e)
+        sent = sorted(by_shard.items())
+        answers = await asyncio.gather(*(statement(shard, es) for shard, es in sent))
+        read: set[str] = set()
+        left_out = {*first.left_out, *resolution.left_out}
+        moved = False
+        for (_, es), answer in zip(sent, answers, strict=True):
+            for e in es:
+                found = content_placement.verdict(e, answer.placed.get(e.ns_id))
+                if found is Verdict.READ:
+                    read.add(e.namespace)
+                elif found is Verdict.LEFT_OUT:
+                    left_out.add(e.namespace)
+                elif found is Verdict.MOVED or (found is Verdict.DROPPING and attempt == 0):
+                    moved = True
+        if not moved:
+            # A namespace spread over shards is read only where none of them leaves it out.
+            entries = {n: e for n, e in resolution.placed.items() if n in read - left_out}
+            rows = {shard: answer.rows for (shard, _), answer in zip(sent, answers, strict=True)}
+            dropping = sorted({*first.dropping, *resolution.dropping})
+            return Read(entries, rows, tuple(sorted(left_out)), tuple(dropping))
+    raise BackendUnavailableError(
+        "a namespace moved during the read; retry", reason="namespace_moved", retry_after_s=1
+    )
+
+
+def _past(
+    params: dict[str, Any], key: str, after: tuple[int, Any] | None, *, inclusive: bool
+) -> str:
+    """The term (ns_id, `key`) past `after` (from it, `inclusive`), values bound in
+    `params`, spelled as single-column bounds, which the primary key's index reads."""
+    if after is None:
+        return ""
+    params["p_ns"], params["p_key"] = after
+    kind = "FixedString(16)" if key == "doc_key" else "UInt64"
+    op = ">=" if inclusive else ">"
+    return (
+        f" AND (ns_id > {{p_ns:UInt64}} OR (ns_id = {{p_ns:UInt64}} AND {key} {op} "
+        f"{{p_key:{kind}}}))"
+    )
+
+
+def _heads(keys: str, tail: str = "") -> str:
+    """The `WITH` item `h`: the newest landed head row of each document of `ns` whose heads
+    the key term `keys` selects."""
+    return (
+        f"h AS (SELECT org_id, ns_id, doc_key, {_newest(NEWEST)} FROM heads "
+        f"PREWHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}}{keys} "
+        f"WHERE {_LANDED} GROUP BY org_id, ns_id, doc_key{tail})"
+    )
+
+
+# -- knowledge.get ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Pick:
+    """Which version of a document a get serves: the current one (`deleted`: a deleted
+    one too, `include_superseded`), the newest one of `revision`, or the one live at
+    `known_as_of`. A history read serves a superseded or deleted version, never an erased
+    or withdrawn one."""
+
+    revision: int | None = None
+    known_as_of: datetime | None = None
+    deleted: bool = False
+
+
+def _picked(params: dict[str, Any], pick: Pick) -> list[str]:
+    """The `WITH` items that end in `pick`, the served version's newest head row of the
+    versions `v`."""
+    params["g_kept"] = list(_KEPT_STATES)
+    kept = "toString(state) IN {g_kept:Array(String)}"
+    if pick.revision is not None:
+        params["g_revision"] = pick.revision
+        return [
+            f"pick AS (SELECT * FROM v WHERE revision = {{g_revision:UInt64}} AND {kept} "
+            "ORDER BY content_version DESC LIMIT 1)"
+        ]
+    if pick.known_as_of is not None:
+        # A version's `content_version` is its writer's clock in nanoseconds, which merges
+        # keep: the version live at T is the newest one written by T, unless its newest head
+        # row deleted it by T. Merges keep only each version's newest head row, so a restore
+        # hides the deletion before it, and a metadata change of a deleted head dates the
+        # deletion at that change.
+        params["g_at"] = as_aware_utc(pick.known_as_of)
+        params["g_at_ns"] = past_time.record_bound_ns(pick.known_as_of)
+        return [
+            "at AS (SELECT * FROM v WHERE content_version <= {g_at_ns:UInt64} "
+            "ORDER BY content_version DESC LIMIT 1)",
+            f"pick AS (SELECT * FROM at WHERE {kept} "
+            "AND NOT (state = 'deleted' AND ins_time <= {g_at:DateTime64(3)}))",
+        ]
+    params["g_states"] = ["live", "deleted"] if pick.deleted else ["live"]
+    return [
+        "pick AS (SELECT * FROM v WHERE content_version IN (SELECT content_version FROM h) "
+        "AND toString(state) IN {g_states:Array(String)})"
+    ]
+
+
+def get_sql(
+    org_id: int,
+    ns_id: int,
+    doc_key: bytes,
+    scope: AccessScope,
+    check: HeadCheck,
+    pick: Pick,
+) -> tuple[str, dict[str, Any]]:
+    """`knowledge.get` of one document on its shard: one row a segment of the served version
+    (`pick`), with its head's columns and the newest head's `hidden_visible` (`visible`),
+    group (`newest_group`) and check time (`newest_checked_at`). The newest head decides
+    access whatever version is served, as a fetch by address (`head_terms`); none when it
+    refuses, the document has no head (erased or taken back), or no segment is held."""
+    params: dict[str, Any] = {"org_id": org_id, "ns": [ns_id], "g_ns": ns_id, "g_doc": doc_key}
+    versions = (
+        f"v AS (SELECT org_id, ns_id, doc_key, content_version, {_newest('head_version')} "
+        "FROM heads PREWHERE org_id = {org_id:UInt64} AND ns_id = {g_ns:UInt64} "
+        f"AND doc_key = {{g_doc:FixedString(16)}} WHERE {_LANDED} "
+        "GROUP BY org_id, ns_id, doc_key, content_version)"
+    )
+    terms = [
+        "h.state NOT IN ('erased', 'taken_back')",
+        *head_terms(params, scope, check, org_id=org_id, fetch=True),
+    ]
+    checked = (
+        "ok AS (SELECT pick.ns_id AS ns_id, pick.doc_key AS doc_key, "
+        f"pick.content_version AS content_version, {_columns('pick')}, "
+        "h.hidden_visible AS visible, h.access_group AS newest_group, "
+        "h.access_checked_at AS newest_checked_at "
+        f"FROM pick CROSS JOIN h WHERE {' AND '.join(terms)})"
+    )
+    segments = (
+        f"SELECT {_SEGMENT_COLUMNS} FROM segments "
+        "WHERE content_version IN (SELECT content_version FROM ok) AND org_id = {org_id:UInt64} "
+        "AND ns_id = {g_ns:UInt64} AND doc_key = {g_doc:FixedString(16)} "
+        "LIMIT 1 BY content_version, chunk"
+    )
+    items = [
+        versions,
+        "h AS (SELECT * FROM v ORDER BY content_version DESC LIMIT 1)",
+        *_picked(params, pick),
+        checked,
+    ]
+    data = (
+        f"WITH {', '.join(items)} SELECT 1 AS found, ok.* EXCEPT (doc_key), "
+        "hex(ok.doc_key) AS doc_key_hex, "
+        f"{_SEGMENT} FROM ok "
+        f"INNER JOIN ({segments}) AS s ON s.content_version = ok.content_version"
+    )
+    return f"{GET} {placed(data)}", params
+
+
+# -- knowledge.list -----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ListFilter:
+    """What a list keeps beyond the head check: deleted documents too
+    (`include_superseded`), addresses under one of `prefixes`, and heads carrying one of
+    `tags`."""
+
+    deleted: bool = False
+    prefixes: tuple[str, ...] = ()
+    tags: tuple[str, ...] = ()
+
+
+def list_sql(
+    org_id: int,
+    ns_ids: Sequence[int],
+    scope: AccessScope,
+    check: HeadCheck,
+    keep: ListFilter,
+    *,
+    after: tuple[int, bytes] | None,
+    limit: int,
+    window: int,
+) -> tuple[str, dict[str, Any]]:
+    """`knowledge.list` of `ns_ids` on one shard: the newest heads of the `window` documents
+    past `after` (ns_id, doc_key) in key order, each passing when it is live (or deleted,
+    for `keep.deleted`) and passes the head check and `keep`. One row each of the first
+    `limit` passing heads, and one of the window's last head (`last`), passing or not, with
+    `scanned`, the heads the window read."""
+    params: dict[str, Any] = {
+        "org_id": org_id,
+        "ns": list(ns_ids),
+        "window": window,
+        "limit": limit,
+        "l_states": ["live", "deleted"] if keep.deleted else ["live"],
+    }
+    terms = [
+        "toString(h.state) IN {l_states:Array(String)}",
+        *head_terms(params, scope, check, org_id=org_id),
+    ]
+    if keep.prefixes:
+        params["l_prefixes"] = list(keep.prefixes)
+        terms.append("arrayExists(p -> startsWith(h.source_uri, p), {l_prefixes:Array(String)})")
+    if keep.tags:
+        params["l_tags"] = list(keep.tags)
+        terms.append("hasAny(h.tags, {l_tags:Array(String)})")
+    window_heads = _heads(
+        _past(params, "doc_key", after, inclusive=False),
+        " ORDER BY ns_id, doc_key LIMIT {window:UInt32}",
+    )
+    ordered = "ORDER BY ns_id, doc_key"
+    seen = (
+        f"SELECT *, sum(passed) OVER ({ordered} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) "
+        f"AS rank, row_number() OVER ({ordered}) = count() OVER () AS last, "
+        f"count() OVER () AS scanned FROM (SELECT h.*, toUInt8({' AND '.join(terms)}) AS passed "
+        "FROM h)"
+    )
+    data = (
+        f"WITH {window_heads} SELECT 1 AS found, ns_id, hex(doc_key) AS doc_key_hex, "
+        f"content_version, {_columns('w')}, passed, rank, last, scanned FROM ({seen}) AS w "
+        "WHERE (passed = 1 AND rank <= {limit:UInt32}) OR last"
+    )
+    return f"{LIST} {placed(data)}", params
+
+
+# -- knowledge.grep -----------------------------------------------------------------------
+
+
+def grep_terms_sql(
+    org_id: int,
+    ns_ids: Sequence[int],
+    scope: AccessScope,
+    branches: Sequence[Collection[int]],
+    *,
+    start: tuple[int, int] | None,
+    inclusive: bool,
+    limit: int,
+) -> tuple[str, dict[str, Any]]:
+    """Grep's narrowing on one shard: the documents of `ns_ids` from `start` (ns_id,
+    posting key; past it unless `inclusive`) whose readable postings
+    (`vector_codes.readable_sql`) of one version hold every term of one of `branches`, the
+    first `limit` by key, one row a (document, version). It reads the terms' postings by
+    key; the postings key holds the term and level before the posting key, so the bound on
+    `start` prunes only within each term and level's range."""
+    params: dict[str, Any] = {
+        "org_id": org_id,
+        "ns": list(ns_ids),
+        "limit": limit,
+        "t_terms": sorted({t for b in branches for t in b}),
+    }
+    for i, b in enumerate(branches):
+        params[f"t_b{i}"] = sorted(b)
+    readable = vector_codes.readable_sql(params, scope, ns_ids)
+    held = " OR ".join(
+        f"hasAll(groupUniqArray(term), {{t_b{i}:Array(UInt64)}})" for i in range(len(branches))
+    )
+    past = _past(params, "doc_key8", start, inclusive=inclusive)
+    data = (
+        f"WITH {', '.join(readable)} SELECT 1 AS found, ns_id, doc_key8, content_version "
+        "FROM postings PREWHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} "
+        f"AND term IN {{t_terms:Array(UInt64)}}{past} "
+        f"WHERE {vector_codes.readable_term(ns_ids)} "
+        f"GROUP BY ns_id, doc_key8, content_version HAVING {held} "
+        "ORDER BY ns_id, doc_key8, content_version LIMIT {limit:UInt32}"
+    )
+    return f"{GREP_TERMS} {placed(data)}", params
+
+
+def _ranges(params: dict[str, Any], docs: Sequence[tuple[int, int]]) -> str:
+    """The key term of `docs`, (ns_id, posting key) pairs, each read as its key range."""
+    ranges = []
+    for i, (ns_id, key8) in enumerate(docs):
+        params[f"d_ns{i}"] = ns_id
+        params[f"d_lo{i}"], params[f"d_hi{i}"] = full_keys(key8)
+        ranges.append(
+            f"(ns_id = {{d_ns{i}:UInt64}} AND doc_key BETWEEN {{d_lo{i}:FixedString(16)}} "
+            f"AND {{d_hi{i}:FixedString(16)}})"
+        )
+    return f" AND ({' OR '.join(ranges)})"
+
+
+def grep_sizes_sql(
+    org_id: int,
+    ns_ids: Sequence[int],
+    scope: AccessScope,
+    check: HeadCheck,
+    *,
+    docs: Sequence[tuple[int, int]] = (),
+    start: tuple[int, bytes] | None = None,
+    inclusive: bool = True,
+    window: int = 0,
+) -> tuple[str, dict[str, Any]]:
+    """Grep's page on one shard, before its text: the newest heads of `docs`, (ns_id,
+    posting key) pairs its narrowing found, or else of the `window` documents of `ns_ids`,
+    in key order from `start` (ns_id, doc_key; past it unless `inclusive`), each passing
+    when it is live and passes the head check, and each passing one's `size`: its version's
+    text length in characters, its last segment's end, read from `segments`' key and plain
+    `text_end` alone. One row a passing head, and one of the last head read (`last`),
+    passing or not, with `read`, the heads read."""
+    params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "window": window}
+    past = _past(params, "doc_key", start, inclusive=inclusive)
+    if docs:
+        heads = _heads(f"{_ranges(params, docs)}{past}")
+    else:
+        heads = _heads(past, " ORDER BY ns_id, doc_key LIMIT {window:UInt32}")
+    terms = ["h.state = 'live'", *head_terms(params, scope, check, org_id=org_id)]
+    version = "(content_version, org_id, ns_id, doc_key)"
+    items = [
+        heads,
+        f"ok AS (SELECT h.*, toUInt8({' AND '.join(terms)}) AS passed FROM h)",
+        "sizes AS (SELECT ns_id, doc_key, content_version, max(text_end) AS size FROM segments "
+        f"WHERE org_id = {{org_id:UInt64}} AND ns_id IN {{ns:Array(UInt64)}} AND {version} IN "
+        f"(SELECT {version[1:-1]} FROM ok WHERE passed = 1) "
+        "GROUP BY ns_id, doc_key, content_version)",
+        "w AS (SELECT ok.ns_id AS ns_id, ok.doc_key AS doc_key, ok.passed AS passed, "
+        "s.size AS size, tuple(ok.ns_id, ok.doc_key) = max(tuple(ok.ns_id, ok.doc_key)) OVER () "
+        "AS last, count() OVER () AS read FROM ok LEFT JOIN sizes AS s ON s.ns_id = ok.ns_id "
+        "AND s.doc_key = ok.doc_key AND s.content_version = ok.content_version)",
+    ]
+    data = (
+        f"WITH {', '.join(items)} SELECT 1 AS found, ns_id, hex(doc_key) AS doc_key_hex, "
+        "passed, size, last, read FROM w WHERE passed = 1 OR last"
+    )
+    return f"{GREP_SIZES} {placed(data)}", params
+
+
+def grep_sql(
+    org_id: int,
+    ns_ids: Sequence[int],
+    scope: AccessScope,
+    check: HeadCheck,
+    doc_keys: Sequence[tuple[int, bytes]],
+) -> tuple[str, dict[str, Any]]:
+    """Grep's text on one shard: the segments of `doc_keys`, (ns_id, doc_key) pairs its
+    sizes statement kept, whose newest heads are live and pass the head check, read again
+    here. One row a segment beside its head's columns."""
+    params: dict[str, Any] = {"org_id": org_id, "ns": list(ns_ids), "g_docs": list(doc_keys)}
+    keys = " AND (ns_id, doc_key) IN {g_docs:Array(Tuple(UInt64, FixedString(16)))}"
+    terms = ["h.state = 'live'", *head_terms(params, scope, check, org_id=org_id)]
+    version = "(content_version, org_id, ns_id, doc_key)"
+    segments = (
+        f"SELECT {_SEGMENT_COLUMNS} FROM segments WHERE org_id = {{org_id:UInt64}} "
+        f"AND ns_id IN {{ns:Array(UInt64)}} AND {version} IN (SELECT {version[1:-1]} FROM ok) "
+        "LIMIT 1 BY ns_id, doc_key, content_version, chunk"
+    )
+    data = (
+        f"WITH {_heads(keys)}, ok AS (SELECT * FROM h WHERE {' AND '.join(terms)}) "
+        "SELECT 1 AS found, k.ns_id AS ns_id, hex(k.doc_key) AS doc_key_hex, "
+        f"k.content_version AS content_version, {_columns('k')}, {_SEGMENT} FROM ok AS k "
+        f"INNER JOIN ({segments}) AS s ON s.ns_id = k.ns_id AND s.doc_key = k.doc_key "
+        "AND s.content_version = k.content_version"
+    )
+    return f"{GREP} {placed(data)}", params
+
+
+__all__ = [
+    "GET",
+    "GREP",
+    "GREP_SIZES",
+    "GREP_TERMS",
+    "HEAD_COLUMNS",
+    "LIST",
+    "NEWEST",
+    "ListFilter",
+    "Pick",
+    "Read",
+    "ShardRows",
+    "get_sql",
+    "grep_sizes_sql",
+    "grep_sql",
+    "grep_terms_sql",
+    "keyed",
+    "list_sql",
+    "placed",
+    "read_shards",
+    "run",
+    "split",
+]

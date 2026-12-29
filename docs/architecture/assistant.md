@@ -139,9 +139,11 @@ Admission checks the caller's viewer role, narrowed reads, expiry, org model-cal
 switch, namespace budget share and concurrency. Org-wide callers and answer tokens
 or their descendants cannot start an answer. A viewer token is delegated from the
 asker's own subject, for the answer's set and lifetime, ending with the caller's
-session or revocation. No global service account authorizes a tool call. Either
-answer token, delegated or minted with auth off, carries the answer's traffic class, so
-its tool calls run in the class the answer was classed in.
+session or revocation. No global service account authorizes a tool call. An answer a
+trusted bot asks for a person (`X-Loom-On-Behalf-Of`) keeps that bot on its token as the
+signed `impersonated_by` claim, so each tool call names the bot and the person as the
+call it answers did. Either answer token, delegated or minted with auth off, carries the
+answer's traffic class, so its tool calls run in the class the answer was classed in.
 
 With auth off, a request without a token asks as the server's single user, in the
 org it names (the chat route's is the sign-up org). The user has no token to delegate
@@ -156,8 +158,10 @@ but it refuses a bearer it cannot check yet, and an answer token or one delegate
 one: served with no token, a tool call would read any namespace it names.
 
 The active mirrored-source registrations of every namespace of the answer's set mark the
-answer before budget, context or model work; an answer under a narrowed audience reads
-no mirror and is never marked. Marked responses send the marker first and use private
+answer before budget, context or model work, under an audience as for the asker alone.
+Under a narrowed audience each tool call's read plan admits only the copies an
+[audience admission](security.md#per-item-content-under-an-audience-bound-to-a-bot)
+admits for the bot that asks. Marked responses send the marker first and use private
 accounting. The delegated token retains session protection and the answer's fixed
 mirror-admission bit. Current source ACLs still decide each returned item. A source
 becoming active later cannot widen an unmarked answer. Unknown admission refuses.
@@ -168,7 +172,7 @@ revocation, namespace and row-reach checks, role gates, idempotency and operatio
 accounting. The existing assistant roster and forced arguments prevent writes,
 reinforcement, arbitrary run ids and recursive assistant calls. An answer offers the
 model one of two fixed rosters of read operations, whatever its question: `ROSTER` in
-`server/assistant/domain/context.py` (20 operations), or in [corpus mode](#corpus-mode)
+`server/assistant/domain/context.py` (21 operations), or in [corpus mode](#corpus-mode)
 `ROSTER` in `server/assistant/domain/corpus.py` (14 operations), each with the SQL tool
 only where `insights.query` is switched on and each statement runs as its own database
 user. Each comes with a bounded schema, without provider overrides, and with one sentence
@@ -1466,17 +1470,20 @@ with no rows that is over the bound, or over the reply budget of its call, carri
 as their counts until it fits, the kinds with nothing waiting (a `total` of 0 that no scan
 cap cut) from the last, then the others from the last, so the text it keeps is first that
 of the kinds that wait. The built-in assistant sends each call with a reply budget of the
-bound less 512 characters, and the reply fit cuts an answer over that budget in its
-`kinds`, to a page of them. A row can still outgrow the bound: an `upstream_changed` entry
-carries the upstream change and a ready keep call, and a `stale_section` entry its
-document's open drafts. So the connection then drops listed rows from the end until the
-answer fits, and marks their kind `truncated`; every kind's total still says how many
-wait. A kind whose first row alone is over the bound comes back with no rows, the other
-kinds still as their counts. The tool's one input is `kinds`, an array of at most one
-name. A call that names no kind is sent with an empty list and answers every kind's total,
-the text of each kind the bound has room for, and no rows, which is what the host's first
-call of a "what waits" question reads; the model lists a kind with a second call that
-names it. A call that names two kinds is refused before the handler: over MCP with
+bound less 512 characters. Kinds carried as their counts keep every kind's total in one
+reply under that budget, where the reply fit would cut an answer left over it in its
+`kinds`, to a page of them. Where every kind as its counts is still over the budget, the
+reply fit does page `kinds`, each kind as its counts, and each page's `cut.next` names the
+call for the next. A row can still outgrow the bound: an `upstream_changed` entry carries
+the upstream change and a ready keep call, and a `stale_section` entry its document's open
+drafts. So the connection then drops listed rows from the end until the answer fits, and
+marks their kind `truncated`; every kind's total still says how many wait. A kind whose
+first row alone is over the bound comes back with no rows, the other kinds still as their
+counts. The tool's one input is `kinds`, an array of at most one name. A call that names
+no kind is sent with an empty list and answers every kind's total, the text of each kind
+the bound and the call's reply budget have room for, and no rows, which is what the host's
+first call of a "what waits" question reads; the model lists a kind with a second call
+that names it. A call that names two kinds is refused before the handler: over MCP with
 `VALIDATION_FAILED`, ledgered under the assistant's consumer, and in the built-in chat as
 outside the answer's plan, which ends it with `tool_outside_plan` before the call is sent.
 The worklist tool is offered on every question, so one the rule misses can still read it,

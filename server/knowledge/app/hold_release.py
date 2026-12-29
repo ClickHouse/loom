@@ -10,12 +10,18 @@ a cause with no evaluator on this build keeps its records, never deletes by gues
 mirror holds no registry row: its records of a cause judged by the source's own state
 (`credential_revoked`) are judged by the row of the namespace it serves, and the others
 with none. A record the retirement queue owns (`change_id` `QUEUE`) is cancelled: the
-queue deletes the copy once nothing holds it.
+queue deletes the copy once nothing holds it. The leg reads the namespace a mirror serves
+and the source's row as decision statements at sequential consistency (each a Postgres
+statement under the Postgres authority) and calls each evaluator inside
+`ch.decision_reads()`.
 
 A restorable removal deletes only the sync worker's unchanged write: the head must be live,
 written by the sync worker with the source's tag, and older than the deferral; anything
 else (a person's rewrite, a new sync write, a restore) cancels the record. A privacy removal
-goes through `document_removals.privacy_remove`, which reuses the open record. Every delete
+goes through `document_removals.privacy_remove`, which reuses the open record. A group's
+records answered remove for privacy are judged a second time, the source's row read again,
+right before they are removed, after the page's cancels and retirements: only a record
+both judgements answer remove is removed, and any other stays `deferred`. Every delete
 goes through the document funnel, so a hold placed since refuses it and the record stays
 `deferred`.
 
@@ -50,7 +56,7 @@ from itertools import groupby
 from typing import Any, Final, Literal
 
 from server.core import pg
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.errors import HoldsUnreadableError, LegalHoldError, OverloadedError
 from server.core.logging_config import log_value
 from server.core.naming import is_mirror_name
@@ -139,7 +145,9 @@ def use_past_batches(reader: legal_holds_boot.PastBatches | None) -> None:
 def register(kind: str, cause: str, fn: Evaluator) -> None:
     """Register the evaluator of the records of `cause` of a source of `kind` ("*": every
     kind without its own). ValueError for a key another function holds, or a cause that is
-    not a removal cause. The same function from its module run again replaces its entry."""
+    not a removal cause. The same function from its module run again replaces its entry.
+    The leg calls the evaluator inside `ch.decision_reads()`, and an evaluator asks for the
+    consistency of its own reads."""
     if cause not in PRIVACY_CAUSES and cause not in RESTORABLE_CAUSES:
         raise ValueError(f"{cause!r} is not a removal cause")
     held = _EVALUATORS.get((kind, cause))
@@ -174,7 +182,9 @@ class LegResult:
 
     released: int = 0  # records run: retired, removed for privacy
     cancelled: int = 0  # records cancelled: the document changed, or another owner deletes it
-    kept: int = 0  # left deferred: no evaluator, a `keep`, a failed evaluator
+    # Left deferred: no evaluator, a `keep`, a failed evaluator, or a second judgement
+    # that did not answer remove.
+    kept: int = 0
     held_unreadable: int = 0  # namespaces whose holds could not be read
     holds_scrubbed: int = 0  # older versions of scrubbed holds deleted
     erasures_finished: int = 0
@@ -359,9 +369,9 @@ async def _walk_key(
     released holds (`hold_waits.run_released`), each whatever the other did: True when a
     record left `deferred` or a wait finished (more may run now: the pass is behind), None
     when neither did and the namespace could not finish (its holds could not be read, a
-    write stayed busy, a statement failed, or free waits were left), False when it has
-    nothing left. A True or None key keeps the round dirty, so the next round walks it
-    again."""
+    write stayed busy, a statement failed, a second judgement kept a record, or free waits
+    were left), False when it has nothing left. A True or None key keeps the round dirty,
+    so the next round walks it again."""
     org, namespace = key
     set_worker_identity(WORKER, org=org, namespace=namespace)
     result.namespaces += 1
@@ -505,9 +515,12 @@ async def _free_page(org: str, namespace: str, start: str) -> list[Removal]:
 
 async def run_namespace(
     org: str, namespace: str, held: HeldSet, *, start: str, pass_id: str, result: LegResult
-) -> bool:
+) -> bool | None:
     """Run a page of the namespace's free records from the random hash `start`. True when a
-    record of the page left `deferred`."""
+    record of the page left `deferred`; None when none did and a second judgement kept a
+    record the first answered remove for privacy; else False. The namespace a mirror
+    serves and the row of a group's source are read inside `sequential_reads()` and
+    `decision_reads()`."""
     page = await _free_page(org, namespace, start)
     free = [r for r in page if not held.covers(r.source_name or None, r.source_uri)]
     verdicts: dict[Verdict, list[Removal]] = defaultdict(list)
@@ -518,43 +531,50 @@ async def run_namespace(
         else:
             groups[(r.source_name, r.cause)].append(r)
     rows: dict[tuple[str, str], KnowledgeSource | None] = {}  # (namespace, name) -> row
-    judged_by: dict[tuple[str, str], KnowledgeSource | None] = {}  # (name, cause) -> row
+    judged_in: dict[tuple[str, str], str] = {}  # (name, cause) -> the namespace of its row
     registry: str | None = None  # the namespace a mirror serves, once read
     for (name, cause), records in groups.items():
         where = namespace
-        if cause in _BY_REGISTRY_ROW and is_mirror_name(namespace):
-            if registry is None:
-                served = await mirrors_store.owners_of([(org, namespace)])
-                registry = served.get((org, namespace), "")
-            where = registry
-        if (where, name) not in rows:
-            rows[(where, name)] = (
-                await sources_store.latest_source(org, where, name) if name and where else None
-            )
-        src = judged_by[(name, cause)] = rows[(where, name)]
-        for verdict, rs in (await _judge(src, cause, records, result)).items():
+        # The registry rows the group is judged by: under the ClickHouse authority, decision
+        # statements at sequential consistency, one Keeper check a row on replicas.
+        with sequential_reads(), decision_reads():
+            if cause in _BY_REGISTRY_ROW and is_mirror_name(namespace):
+                if registry is None:
+                    served = await mirrors_store.owners_of([(org, namespace)])
+                    registry = served.get((org, namespace), "")
+                where = registry
+            if (where, name) not in rows:
+                rows[(where, name)] = (
+                    await sources_store.latest_source(org, where, name) if name and where else None
+                )
+        judged_in[(name, cause)] = where
+        for verdict, rs in (await _judge(rows[(where, name)], cause, records, result)).items():
             verdicts[verdict].extend(rs)
     before = result.released + result.cancelled
     await _cancel(org, namespace, verdicts["cancel"], pass_id, result)
     removing = verdicts["remove"]
     await _retire(org, namespace, [r for r in removing if r.kind == "restorable"], pass_id, result)
-    await _remove_for_privacy(
+    unconfirmed = await _remove_judged_again(
         org,
         namespace,
         [r for r in removing if r.kind == "privacy"],
-        judged_by,
+        judged_in,
         held,
         pass_id,
         result,
     )
-    result.kept += len(verdicts["keep"])
-    return result.released + result.cancelled > before
+    result.kept += len(verdicts["keep"]) + unconfirmed
+    if result.released + result.cancelled > before:
+        return True
+    return None if unconfirmed else False
 
 
 async def _judge(
     src: KnowledgeSource | None, cause: str, records: list[Removal], result: LegResult
 ) -> dict[Verdict, list[Removal]]:
-    """One group's records by verdict; all `keep` when no evaluator answers for them."""
+    """One group's records by verdict; all `keep` when no evaluator answers for them. The
+    evaluator is called inside `decision_reads()`, so each ClickHouse statement it sends is
+    a decision statement at the consistency the evaluator asks for."""
     ev = evaluator_for(src, cause)
     if ev is None:
         kind = src.kind if src is not None else ""
@@ -563,7 +583,8 @@ async def _judge(
             log.info("%s: no evaluator for (%r, %r) on this build; kept", WORKER, kind, cause)
         return {"keep": records}
     try:
-        answered = await ev(src, records)
+        with decision_reads():  # every statement of an evaluator decides a verdict
+            answered = await ev(src, records)
     except Exception as e:  # noqa: BLE001 — one cause's evaluator must not stop the others
         pass_context.note_failure(e, f"release evaluator {cause}")
         return {"keep": records}
@@ -572,6 +593,42 @@ async def _judge(
         verdict = answered.get(r.removal_id, "keep")
         out[verdict if verdict in ("remove", "cancel") else "keep"].append(r)
     return out
+
+
+async def _judged_again(
+    org: str, where: str, name: str, cause: str, records: list[Removal], result: LegResult
+) -> tuple[KnowledgeSource | None, list[Removal]]:
+    """The second judgement of one group's records answered remove for privacy, made right
+    before they are removed: the source's row read again in `where`, and the records its
+    evaluator answers remove again."""
+    with sequential_reads(), decision_reads():
+        src = await sources_store.latest_source(org, where, name) if name and where else None
+    return src, (await _judge(src, cause, records, result)).get("remove", [])
+
+
+async def _remove_judged_again(
+    org: str,
+    namespace: str,
+    records: Sequence[Removal],
+    judged_in: Mapping[tuple[str, str], str],
+    held: HeldSet,
+    pass_id: str,
+    result: LegResult,
+) -> int:
+    """Remove `records` for privacy a group of one source and cause at a time, each judged
+    again first (`_judged_again`) and removed with the row that judgement read. Answers how
+    many records the second judgement left `deferred`."""
+    groups: dict[tuple[str, str], list[Removal]] = defaultdict(list)
+    for r in records:
+        groups[(r.source_name, r.cause)].append(r)
+    unconfirmed = 0
+    for (name, cause), asked in groups.items():
+        src, again = await _judged_again(org, judged_in[(name, cause)], name, cause, asked, result)
+        unconfirmed += len(asked) - len(again)
+        await _remove_for_privacy(
+            org, namespace, again, {(name, cause): src}, held, pass_id, result
+        )
+    return unconfirmed
 
 
 async def _cancel(

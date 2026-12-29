@@ -3,9 +3,16 @@ sign-in against one: discovery, an authorize endpoint that signs in `email`
 without a form, the token endpoint (authorization code with PKCE, refresh
 with rotation), JWKS and revocation.
 
-Set `email` to choose who signs in next, and `deactivate(email)` to make the
-IdP refuse that user's refresh tokens, as a real one does for a user disabled
-there.
+Set `email` to choose who signs in next, `expect(state, email)` to sign in
+`email` for the one sign-in that carries `state` (so concurrent sign-ins each get
+their own person), and `deactivate(email)` to make the IdP refuse that user's
+refresh tokens, as a real one does for a user disabled there.
+
+`host` is the address it listens on and names in its URLs. With `port` given it
+binds that port itself before its server thread starts, so a port in use raises
+`OSError` from `running()` rather than leaving another process on it to answer;
+with none it takes a free port. Each instance's key id comes from its key, so a
+server that cached an earlier instance's key fetches the new one.
 """
 
 from __future__ import annotations
@@ -14,6 +21,7 @@ import base64
 import hashlib
 import json
 import secrets
+import socket
 import threading
 import time
 import urllib.parse
@@ -25,6 +33,7 @@ import httpx
 import jwt as pyjwt
 import uvicorn
 from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from jwt.algorithms import RSAAlgorithm
@@ -34,7 +43,6 @@ from tests.integration._ports import free_port
 
 CLIENT_ID = "loom-oidc-client"
 CLIENT_SECRET = "oidc-client-secret"
-_KID = "fake-idp-key"
 
 
 def _s256(verifier: str) -> str:
@@ -44,18 +52,27 @@ def _s256(verifier: str) -> str:
 
 
 class FakeIdP:
-    def __init__(self, email: str) -> None:
+    def __init__(self, email: str, host: str = "127.0.0.1", port: int | None = None) -> None:
         self.email = email
-        self.port = free_port()
-        self.url = f"http://127.0.0.1:{self.port}"
+        self.host = host
+        self._binds = port is not None
+        self.port = free_port() if port is None else port
+        self.url = f"http://{host}:{self.port}"
         self.deactivated: set[str] = set()
         self.revoked: list[str] = []
         self._codes: dict[str, dict[str, str]] = {}
         self._refresh: dict[str, str] = {}  # refresh token -> email
+        self._expected: dict[str, str] = {}  # a sign-in's state -> the email it signs in
         self._key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        der = self._key.public_key().public_bytes(Encoding.DER, PublicFormat.SubjectPublicKeyInfo)
+        self.kid = f"fake-idp-{hashlib.sha256(der).hexdigest()[:8]}"
 
     def deactivate(self, email: str) -> None:
         self.deactivated.add(email)
+
+    def expect(self, state: str, email: str) -> None:
+        """The sign-in whose authorize request carries `state` signs in `email`, once."""
+        self._expected[state] = email
 
     def _id_token(self, email: str, nonce: str) -> str:
         now = int(time.time())
@@ -72,7 +89,7 @@ class FakeIdP:
             },
             self._key,
             algorithm="RS256",
-            headers={"kid": _KID},
+            headers={"kid": self.kid},
         )
 
     def _new_refresh(self, email: str) -> str:
@@ -83,7 +100,7 @@ class FakeIdP:
     def app(self) -> FastAPI:
         app = FastAPI()
         jwk = json.loads(RSAAlgorithm.to_jwk(self._key.public_key()))
-        jwk.update(kid=_KID, use="sig", alg="RS256")
+        jwk.update(kid=self.kid, use="sig", alg="RS256")
 
         @app.get("/.well-known/openid-configuration")
         async def discovery() -> JSONResponse:
@@ -110,7 +127,7 @@ class FakeIdP:
                 "nonce": q.get("nonce", ""),
                 "challenge": q.get("code_challenge", ""),
                 "scope": q.get("scope", ""),
-                "email": self.email,
+                "email": self._expected.pop(q.get("state", ""), self.email),
             }
             params = {"code": code, "state": q.get("state", ""), "iss": self.url}
             return RedirectResponse(
@@ -160,10 +177,14 @@ class FakeIdP:
 
     @contextmanager
     def running(self) -> Iterator[FakeIdP]:
+        # A port given is bound here, before the thread starts: one in use raises now.
+        sock = socket.create_server((self.host, self.port)) if self._binds else None
         server = uvicorn.Server(
-            uvicorn.Config(self.app(), host="127.0.0.1", port=self.port, log_level="warning")
+            uvicorn.Config(self.app(), host=self.host, port=self.port, log_level="warning")
         )
-        thread = threading.Thread(target=server.run, daemon=True)
+        thread = threading.Thread(
+            target=server.run, kwargs={"sockets": [sock]} if sock else {}, daemon=True
+        )
         thread.start()
         try:
             wait_until(
@@ -176,3 +197,5 @@ class FakeIdP:
         finally:
             server.should_exit = True
             thread.join(timeout=5)
+            if sock is not None:
+                sock.close()

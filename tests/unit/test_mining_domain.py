@@ -48,10 +48,14 @@ def test_a_native_source_mines_by_its_row_switch() -> None:
     assert not mining.mines(_native(active=False), "")
 
 
-def test_a_rolling_source_is_refused_with_why() -> None:
+def test_a_rolling_source_mines_only_once_an_admin_turned_mining_on() -> None:
+    """Fails when a rolling source is refused, or mines by its stored switch alone."""
     rolling = _native(kind_options={})
-    assert mining.refusal(rolling) == mining.ROLLING_NOT_MINED
-    assert not mining.eligible(rolling) and not mining.mines(rolling, ON)
+    assert mining.refusal(rolling) == "" and mining.eligible(rolling)
+    assert not mining.mines(rolling, "") and not mining.served_mines(rolling)
+    turned_on = dataclasses.replace(rolling, mining_enabled_at=T0.isoformat())
+    assert mining.mines(turned_on, "") and mining.served_mines(turned_on)
+    assert not mining.mines(dataclasses.replace(turned_on, mine_decisions=False), "")
 
 
 def test_an_assigned_source_mines_by_its_controls_switch_alone() -> None:
@@ -76,9 +80,35 @@ def test_an_assigned_source_mines_by_its_controls_switch_alone() -> None:
     ],
     ids=["assigned", "native"],
 )
-def test_a_mirrored_source_never_mines(src: KnowledgeSource) -> None:
-    assert mining.refusal(src) == mining.NOT_SHOWN_TO_ALL
-    assert not mining.mines(src, ON)
+def test_a_mirrored_source_mines_per_item_by_its_controls_switch(src: KnowledgeSource) -> None:
+    """Fails when a mirrored source may not mine, or mines by the switch its row stores,
+    which every mirrored source added before it could mine holds on."""
+    assert mining.mines_per_item(src) and mining.switch_in_controls(src)
+    assert mining.eligible(src) and mining.refusal(src) == ""
+    assert mining.mines(src, ON)
+    assert not mining.mines(dataclasses.replace(src, mine_decisions=True), "")
+    assert not mining.served_mines(dataclasses.replace(src, mine_decisions=True))
+
+
+@pytest.mark.parametrize(
+    ("changes", "per_item", "why"),
+    [
+        ({"access": domain.OBSERVED_ACCESS}, True, ""),
+        ({"access": domain.MIRRORED_ACCESS, "credential_mode": "crawl"}, True, ""),
+        ({"access": domain.MIRRORED_ACCESS, "credential_mode": "connected"}, False, None),
+        ({"access": domain.NAMESPACE_ACCESS}, False, ""),
+    ],
+    ids=["observed", "crawl", "connected", "namespace"],
+)
+def test_per_item_mining_takes_every_mirrored_or_observed_source_but_a_connected_account(
+    changes: dict[str, str], per_item: bool, why: str | None
+) -> None:
+    """Fails when an observed or crawl source may not mine per item, or a person's
+    connected account may, or a namespace source's switch moves into its controls."""
+    src = _native(**changes)
+    assert mining.mines_per_item(src) is per_item
+    assert mining.refusal(src) == (mining.CONNECTED_NOT_MINED if why is None else why)
+    assert mining.mines(src, ON) is (why is not None)
 
 
 @pytest.mark.parametrize(

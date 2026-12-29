@@ -720,12 +720,11 @@ def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:
 
 
 def _add_source(args: dict[str, str]) -> None:
-    """The source the request proved (`source_context.note`), unless its arguments
-    already name one."""
+    """The source the request proved (`source_context.note`): the ledger's own entry,
+    which no argument of the call fills (`event_args._copied`)."""
     from server.core import source_context
 
-    if "source_id" not in args:
-        args.update(source_context.ledger_args())
+    args.update(source_context.ledger_args())
 
 
 def _record_cost_metrics(op_name: str, acc: Any, success: bool) -> None:

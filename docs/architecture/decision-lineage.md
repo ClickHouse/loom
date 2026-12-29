@@ -96,7 +96,9 @@ hundred long addresses never exceed a field.
   touched. Before it deletes its own row it drops the row's `live` edge, unless an
   erasure stamped it (`drop_edges` keeps the stamp): a tombstone under a `live` edge
   naming the row reads as a person's delete
-  ([pull request descriptions](#pull-request-descriptions)). A drop that
+  ([pull request descriptions](#pull-request-descriptions)). A row resting on a rolling
+  copy has its edge stamped instead
+  ([retiring one source](#retiring-one-source-of-a-decision)). A drop that
   fails leaves the row, reported as refused. A tombstone that does not land, because the
   row was deleted or rewritten since the read, puts the dropped edge back at the version
   read only when the key's newest version is a principal's delete of the row
@@ -118,7 +120,8 @@ hundred long addresses never exceed a field.
   changed since the run read it (an erasure stamp, or another writer's rewrite) lists its
   key in `edges_moved`: the edge stays as stored, since nothing rewrites a stamped edge and
   the lineage worker never rewrites a row's own edge, so only another run on the document
-  updates it. Neither is a refusal, so the sync does not mine the document again for it.
+  updates it. Neither is a refusal, so the decision mining worker does not mine the
+  document again for it.
 - **The lineage worker** (`decision_cascade`, below) writes the edge of each standing
   extractor row that has none of its own.
 
@@ -465,8 +468,9 @@ A mined decision answers for its document: once the document leaves every read, 
 decisions mined from it alone go too, and a document restored within 14 days brings
 them back. This is the extractor contracting its own rows (the belief-revision lens:
 Contract), so the cascade touches only extractor decisions, and never a row a person
-stood behind, except that for a provider's terms it also purges, one hop, the rows any
-writer derived from such a decision ([terms causes](#terms-causes)). It runs in the
+stood behind, except under a provider's terms, which keep no decision a person stood
+behind and also purge, one hop, the rows any writer derived from such a decision
+([terms causes](#terms-causes)). It runs in the
 `decision_cascade` worker after the backfill, as a sweep over the edges rather than a
 hook in each removal path: a document leaves through `knowledge.delete`, `bulk_delete`,
 `move`, a sync's retirement, a source's removal, a TTL, an N-1 replica's delete or a
@@ -487,8 +491,9 @@ PR's description reads live), and selects a key when:
   edge of a standing row that is not served, or an earlier edge in any state;
 - an edge carries a privacy cause it has not acted on (the mark, below): one the cascade's
   own phase 1 stamped, an erasure's, or the governance pass's rolling leg's, which stamps
-  `rolling_expired` once a window on each markable edge citing a rolling source, state and
-  keeper kept, since every such decision was mined before the window
+  `rolling_expired` on each markable edge citing a rolling source once the copy revision
+  it cites comes due, state and keeper kept, and turns `live` an edge kept under that
+  cause, and with that cause a due edge kept for another one
   ([rolling sources](source-governance.md#rolling-sources));
 - a `kept` edge's document is live again, or the row changed since it was judged;
 - an own `retired` edge's row is standing again, or its document is live again within
@@ -505,22 +510,23 @@ frozen reason (the frozen rule above), and each edge with whether its document i
 and the cause of a gone one, and answers one verdict: `retire`, `delete`, `keep`,
 `revive`, `release`, `judge`, `drop` or `none`. Its rules, first match:
 
-| Rule     | When                                                                                                 | Verdict                                                                     |
-| -------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| R0       | An own edge is `refused`, or the row is marked wrong (`rejected`).                                   | `delete` under a privacy removal, else `judge`                              |
-| R1, R2   | No row is left.                                                                                      | `delete` under a privacy removal, else `drop`                               |
-| R2p      | The row is tombstoned and the mark reaches it.                                                       | `delete`                                                                    |
-| R3       | The cascade tombstoned it, every own document is live again, an own edge was retired within 14 days. | `revive`; `none` while another writer holds the key (R3r)                   |
-| R3p      | The row is tombstoned and every own document was removed, one for privacy.                           | `delete`                                                                    |
-| R4       | Another hand tombstoned it.                                                                          | `drop` (own `live` edges only; a PR edge stays)                             |
-| R5       | The cascade's tombstone is in, every own document is gone and an own edge is still `live`.           | `retire` with no memory write                                               |
-| R6p, R6  | A standing row that is not served (superseded, duplicate).                                           | `delete` under privacy; `release` once its documents are back; else `judge` |
-| R7       | Served, every own document gone, an own edge `retired`: a person restored the row.                   | `keep` (`restored`)                                                         |
-| R8       | Served and frozen, every own document gone or the mark reaches it.                                   | `keep` with the frozen reason                                               |
-| R9       | Served, not frozen, every own document gone with one removed for privacy, or the mark reaches it.    | `delete`                                                                    |
-| R10      | Served, every own document gone.                                                                     | `retire`                                                                    |
-| R11      | Served, every own document live, an own edge `kept` or `retired`.                                    | `release`                                                                   |
-| R12, R13 | Otherwise.                                                                                           | `none`                                                                      |
+| Rule     | When                                                                                                                          | Verdict                                                                     |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| R0       | An own edge is `refused`, or the row is marked wrong (`rejected`).                                                            | `delete` under a privacy removal, else `judge`                              |
+| R1, R2   | No row is left.                                                                                                               | `delete` under a privacy removal, else `drop`                               |
+| R2p      | The row is tombstoned and the mark reaches it.                                                                                | `delete`                                                                    |
+| R3       | The cascade tombstoned it, every own document is live again, an own edge was retired within 14 days.                          | `revive`; `none` while another writer holds the key (R3r)                   |
+| R3p      | The row is tombstoned and every own document was removed, one for privacy.                                                    | `delete`                                                                    |
+| R4w      | Another hand tombstoned a row resting on a rolling copy (its window tag), an own edge `live`.                                 | `retire` with no memory write                                               |
+| R4       | Another hand tombstoned it.                                                                                                   | `drop` (own `live` edges only; a PR edge stays)                             |
+| R5       | The cascade's tombstone is in, every own document is gone and an own edge is still `live`.                                    | `retire` with no memory write                                               |
+| R6p, R6  | A standing row that is not served (superseded, duplicate).                                                                    | `delete` under privacy; `release` once its documents are back; else `judge` |
+| R7       | Served, every own document gone, an own edge `retired`: a person restored the row. Not under a provider's terms.              | `keep` (`restored`)                                                         |
+| R8       | Served and frozen, every own document gone or the mark reaches it. Not under a provider's terms.                              | `keep` with the frozen reason                                               |
+| R9       | Served, not frozen or under a provider's terms, every own document gone with one removed for privacy, or the mark reaches it. | `delete`                                                                    |
+| R10      | Served, every own document gone.                                                                                              | `retire`                                                                    |
+| R11      | Served, every own document live, an own edge `kept` or `retired`.                                                             | `release`                                                                   |
+| R12, R13 | Otherwise.                                                                                                                    | `none`                                                                      |
 
 A decision that still has one live own document stays. Only own edges decide the
 document set: an earlier incarnation's edge is a record, and counts only through the
@@ -582,7 +588,8 @@ decisions retire like any deleted document's.
 Every edge write passes the edges as read, versions included, and lands only over that
 version; a short answer leaves the key for the next pass. Each action writes one audit
 subject (`decision.cascade`) with the memory id, the action, `reason:
-source_removed:<cause>` or `source_restored`, and the address's hash, never the address.
+source_removed:<cause>` or `source_restored` (`deleted_in_window` for R4w, which follows a
+person's delete, not a source's removal), and the address's hash, never the address.
 A terms delete also writes one subject per derived row it purged, with
 `reason: derived_from:<cause>` and the memory id only when one was read
 ([terms causes](#terms-causes)). A worker pass writes the subjects under the actor
@@ -596,11 +603,28 @@ with its edges `retired`, and is tried again only while the restore window lasts
 ### Terms causes
 
 A provider's terms (`removals.TERMS_CAUSES`: `rolling_expired`) bound everything the
-source's text produced, not only the extractor's decisions. So before phase 2 purges a
-decision deleted for such a cause, `decision_cascade_acts.purge_derived_of` purges the
-rows any writer derived from it, one hop. This is an exception to the rule that Loom
-deletes only what its writer asked to delete, and it holds for these causes alone: every
-other privacy cause purges the extractor's decisions only.
+source's text produced, not only the extractor's decisions. Two rules follow, and they are
+the exceptions to the rule that Loom deletes only what its writer asked to delete and to
+keeping every decision a person stood behind; they hold for these causes alone.
+
+- **A confirmation keeps nothing.** A person's confirmation, pin or restore is not the
+  content owner's permission, so under a terms cause the keeps R7 and R8 do not apply
+  (`lineage.decide` passes `terms` to `_served`): a decision a person confirmed, pinned or
+  restored is deleted like any other (R9). A terms cause on any of a key's edges decides
+  it, whatever other privacy cause an edge before it names (`lineage.privacy_cause`), and
+  the delete is the terms cause's, so the derived rows go first. Every other privacy
+  cause, a person's own removal included, still lets a confirmation keep the row, but only
+  until the terms reach it: once the copy revision a kept edge cites comes due, the rolling
+  leg writes the edge `live` with `rolling_expired`. A rolling source is mined only once
+  an admin turned mining on for it, and its admin is told that its decisions purge with
+  its window, confirmed or not ([rolling sources](source-governance.md#rolling-sources)).
+  A source with an org admin's terms attestation is not rolling, so its decisions follow
+  every other source's rules.
+- **One hop of derived rows.** Before phase 2 purges a decision deleted for such a cause,
+  `decision_cascade_acts.purge_derived_of` purges the rows any writer derived from it,
+  one hop. Every other privacy cause purges the extractor's decisions only.
+
+The derived rows are read and purged as follows.
 
 - **Which edges.** The live edges into the decision's key (`operator_edges.edges_into`)
   are read, and each counted `derived_from` edge is followed (`upstream.counted`: not
@@ -677,8 +701,11 @@ other privacy cause purges the extractor's decisions only.
   is not yet marked is purged as a plain derived row, so the rows derived from it are
   left to their writers, and its own edges, which quote its own document, to its own
   cascade, which drops them once that document goes.
-- **Rolling upgrades.** The step writes no new shape, so it needs no fleet gate and runs
-  from the build that ships it. A build without it purges a terms decision's own rows
+- **Rolling upgrades.** The step, like the rule that keeps no confirmed decision, writes
+  no new shape, so it needs no fleet gate and runs from the build that ships it. An older
+  build's cascade keeps a confirmed decision under a terms cause; once every live process
+  runs the build, the rolling leg writes each such kept edge `live` again, and the
+  cascade purges its decision. A build without the step purges a terms decision's own rows
   only, and nothing looks for the rows derived from a decision purged that way: the
   `deleted` edges it leaves name no writer, and a later decision can be mined at the
   same key. A derived row a build with the step took out of reads but had not purged
@@ -1221,12 +1248,13 @@ They are ordered by said time, the write time standing in for a version with non
 by write time, as the record history orders a key's records. The current version is the
 active record, the one the record history answers as the key's newest.
 
-| Store                                                        | What it holds                                                                                                                                                                                                                                                                                                           |
-| ------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Record keys (`SCHEMA_FIELDS`, optional)                      | `decision_maker_basis`, `decision_maker_ref`, `owner`, `owner_basis`, `owner_ref`, `due`, `due_basis`, `due_text`; `scope`, `origin_item`, `source_gone`, `rederived_from`, `scrubbed`, `revision`. A namespace's schema gains them on its next decision write.                                                         |
-| `loom.decision_sources` columns                              | `said_at` (when the source said the decision: its outcome quote's time, else its item time), `speaker` and `speaker_keys` (the outcome quote's speaker as the source holds it, and the speaker's person keys), `record_ids` (the versions it supports), `scope`, `stance`. Each quote may name the version it supports. |
-| `loom.decision_proposals`                                    | A version a source stated that waits for a reviewer: the record it would supersede, the proposed record and the class its statement declared, the source and its quotes, its state. A key holds at most one pending proposal.                                                                                           |
-| People tags (`decision:owner:<key>`, `decision:maker:<key>`) | One per person key of the current record's owner and decision maker, on the decision's memory row. Reserved tags: a caller's are dropped in any case and the stored row's kept.                                                                                                                                         |
+| Store                                                        | What it holds                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Record keys (`SCHEMA_FIELDS`, optional)                      | `decision_maker_basis`, `decision_maker_ref`, `owner`, `owner_basis`, `owner_ref`, `due`, `due_basis`, `due_text`; `scope`, `origin_item`, `source_gone`, `rederived_from`, `scrubbed`, `revision`. A namespace's schema gains them on its next decision write.                                                                                                                       |
+| `loom.decision_sources` columns                              | `said_at` (when the source said the decision: its outcome quote's time, else its item time), `speaker` and `speaker_keys` (the outcome quote's speaker as the source holds it, and the speaker's person keys), `record_ids` (the versions it supports), `scope`, `stance`. Each quote may name the version it supports.                                                               |
+| `loom.decision_proposals`                                    | A version a source stated that waits for a reviewer: the record it would supersede, the proposed record and the class its statement declared, the source and its quotes, its state. A key holds at most one pending proposal.                                                                                                                                                         |
+| People tags (`decision:owner:<key>`, `decision:maker:<key>`) | One per person key of the current record's owner and decision maker, on the decision's memory row. Reserved tags: a caller's are dropped in any case and the stored row's kept.                                                                                                                                                                                                       |
+| Window tag (`window-expires:<UTC time>`)                     | On a decision mined from a copy of a rolling source, on its memory row: the earliest end of the windows of the rolling copies it rests on, which the governance pass purges it before ([rolling sources](source-governance.md#rolling-sources)). Written only by the extractor (`decision_schema.window_tag`); reserved: a caller's is dropped in any case and the stored row's kept. |
 
 A person is stored as a name in the plain field and as a compact JSON string
 `{name, keys, group}` in its `*_ref` field: the person keys (keyed hashes, never an
@@ -1428,7 +1456,8 @@ left, as it does after a confirm made before `decision_gates.people_ready` held.
 
 ## Versions and scopes
 
-A mined decision is one record per scope: today a scope is the namespace its rows live in,
+A mined decision is one record per scope: the namespace its rows live in, or a per-item
+document's list origin in the namespace's mirror ([per-item decisions](#per-item-decisions)),
 and a decision record names it in its `scope` key ('' for the namespace). Before the
 extractor writes a candidate under its own key, it places it among its own decisions of
 that scope (`server/memory/app/decision_lineage_write.py`). Another writer's decision is
@@ -1547,6 +1576,122 @@ writes (a version retired, the active record moved or the memory row moved), lea
 hash-only `decision.version` audit row: the key, the action, the records and, for a
 placement, the source's namespace, its address's hash and whether its edge landed.
 
+## Per-item decisions
+
+A mirrored or observed source that is no person's connected account mines too
+(`mining.mines_per_item`). Its switch is read from its controls (`mining_json`), as a
+worker assignment's is, and never from its registration row's option. An add stores its
+origin's default there, and controls that hold no switch read off. Its documents live in
+the namespace's mirror, which opens to no token, and so do the decisions mined from them.
+
+- **Scope and key.** A per-item document's scope is its list origin: the `origin` its
+  stored access list names (the channel or team whose list the item carries), else the
+  item's own address, which merges nothing across items (`decision_scope.item_scope`). The
+  record stores it as `scope`, and the address of the item the decision was mined from as
+  `origin_item`. The key adds the first 16 hex of the list origin's SHA-256 to the
+  namespace key (`item_key`), derived at the first write and kept, so two list origins
+  stating one decision keep two decisions, each read through its own list. Placement
+  searches only the extractor's decisions of the same scope in the mirror, so a per-item
+  decision never merges into a decision of the whole namespace or of another list origin.
+  It is joined to no decision of another scope by a link either (`link_scopes`): a link
+  would name it to readers its list does not admit.
+- **Collisions.** A decision moved between the namespace and its mirror keeps its key. A
+  new decision whose key the namespace's other store holds (the mirror for a decision of
+  the whole namespace, the namespace for a per-item one) takes the key with `~s` and 8 hex
+  of its scope's digest, from the extractor and from `decision.record` alike, so the
+  namespace and the key name one decision. The extractor reports, links and later
+  reconciles the decision under the key it was recorded at. A key that holds the writer's
+  live decision is a revision of it and keeps its key, and so is a `~s` key that holds
+  one, even once the other store no longer holds the plain key, so one statement of one
+  scope stays one decision. With no live decision at the plain key,
+  `decision_scope_keys.recorded_key` reads, side by side, the `~s` key in the decision's
+  own store and the plain key in each other store (`other_stores`): every mirror the
+  namespace has had, written `deleted` or not, for a decision of the whole namespace,
+  after one read of the mirror registry, and the namespace for a per-item one. A
+  namespace that never had a mirror holds no `~s` key, and its keys are read no further.
+  The extractor finds such a decision before it places a candidate
+  (`decision_scope_keys.revised_keys`): one keyed read per window of both keys of each
+  candidate the support check keeps whose key the document holds no row at and no
+  earlier window read, whatever the run may read, as that record write reads them, and
+  none in a namespace that never had a mirror, which a run reads once. A
+  candidate whose `~s` key holds a live decision of its scope, and whose plain key holds
+  none, is placed and reconciled at the `~s` key, so a frozen or another writer's
+  decision there is compared as a stored row, never revised blind. A run that cannot
+  read the keys stops before it keeps the window's candidates, and writes and retires
+  nothing. A `~s` key in a `decision.record` answer tells its writer that the namespace's
+  other store holds a decision at the plain key. No path moves a decision between the
+  namespace and its mirror, and every key in a mirror carries its list origin's digest,
+  so no mirror holds a key of the whole namespace and no wire record is answered a `~s`
+  key. A path that moves decisions into a mirror must not let that answer tell a writer
+  what the mirror holds.
+- **Labels.** The decision is written under the mining identity and labelled for the
+  mirror (`labels.derive_label` with the mirror as its target), with no item entry and no
+  item set: the leg answers no request. Who reads it is the current list of its item, at
+  each read, not its label.
+- **Reads.** `decision.precedents` and the `search.query` memory section fold in the
+  per-item decisions of the namespace's one live mirror (`decision_mirror`), and only for
+  a caller's own read, under no audience, that may be served a mirrored copy at all
+  (`source_access.serves_copies`): a request of no per-item scope and every audience read
+  no mirror, a bot's group audience included, though its read is served copies through
+  its bindings. A service token's read is planned as any caller's: the mirror is ranked
+  for it, and it is admitted only a decision whose item's list is open to anyone or, for
+  a bot, admits what its mappings name. Each read plans the namespace's per-item reads
+  once (`source_access.prepare`), whatever the mirror's ranking found, since the plan
+  marks the answer `mirrored`, and serves a decision only while the copy of the item it
+  governs from (`origin_item`) is admitted for the caller. Admission comes before the
+  answer's `top_k`: the mirror's ranking is read at the answer's search pool (`top_k` for
+  `search.query`, twice `top_k` and at least 10 for `decision.precedents`, which leaves
+  room for records with no outcome), then widened fourfold up to the search bound while
+  fewer are admitted and the ranking filled it (`first_admitted`). It is not read while
+  the plan admits none, or while the mirror holds no decision record
+  (`Admission.holds_decisions`, one read that stops at the first row), which is read only
+  once the plan is prepared, so the plan's mark tells no caller whether the mirror holds
+  one. Each decision is judged once per read, and `decision.precedents` serves it from
+  the record its admission read. It is served under the namespace's name with
+  `access: "per_item"` (and, in `search.query`, the audience label `item_access`); a
+  refused one answers as missing and is never counted, and a failed check admits none of
+  the read's. The mirror is never named: a hit cites its governing item under the address
+  the namespace serves the copy at, and no other document; its outcome quote, and its
+  check flags with it, are kept only when said in that item, whose copy its admission
+  checked, and a `search.query` hit names the quote's read in the namespace, through its
+  per-item check; and it names no `memory.get` call, which reads no mirror. The mirror's
+  search runs merged into the read, so it writes no trace or exposure row of its own,
+  which would name the decisions it ranked that the caller may not read; the decisions
+  served are recorded as exposed under the namespace, and credited no recall. The
+  `search.query` fold runs beside the home search and reads the addressed namespace's
+  mirror alone, on a first page. It takes the mirror's decisions whatever that search's
+  own verdict, which weighs refused decisions too, and admitted decisions answer a
+  section whose home search abstained on their own calibration. Either read that fails to
+  fold them in serves its own answer alone and names `item_decisions_dropped` in
+  `degraded`. A page of parked precedents serves none of them.
+- **Writes drawn from them.** Each decision a read serves is noted as a read of its
+  governing item (`Admission.note_served`, through `request_work.note_served_item`), as a
+  read of the item's copy is: on `decision.precedents` once the answer is cut to its
+  `top_k`, and on the `search.query` memory section for each decision the fold admits. A
+  later write of the reader is then attributed to that item (`labels.item_evidence`), so
+  it is kept for its writer or stored for the readers every item's list admits, never for
+  a reader of the namespace that list leaves out. The item alone is noted: noted as a
+  namespace, the mirror would stand in place of the namespaces a `decision.precedents`
+  answer names in the run's record (`run_reads.served_names`).
+- **Item gone.** When the item a decision governs from leaves every read (its head in the
+  mirror is deleted, a worker's copy included), the cascade hands the decision to the
+  newest live item of its lineage with the same list origin, by said time, and rewrites
+  the active record's `origin_item` in place under the decision's review lease, a
+  tombstoned row's included, never waited for (`decision_governing.reassign`), after the
+  batch's audit rows: no new version, no memory row written. Each handoff that lands
+  leaves a hash-only `decision.cascade` row (`handed_off`, or `orphaned` with no item
+  left) naming the old and new item by their addresses' SHA-256. A key whose lease is held
+  is left for the next pass. With none left, `origin_item` is emptied and the decision is
+  orphaned: no reader is admitted to it. A later version carries `origin_item` forward.
+- **Chat notices.** A per-item chat source's channels are held to the notice its
+  members were told as any chat source's are: its notice names mining by the switch in
+  its controls, and turning that switch on holds each read channel told a notice without
+  it unmined until an admin confirms the new notice there
+  ([document sources](document-sources.md#the-mining-notice)).
+- **Rollout.** Mining a per-item document, turning a per-item source's mining on, a
+  disambiguated key and the reads all wait for every live server to run migration 519
+  (rule 1059); before then a per-item document waits as `waiting/rollout`.
+
 ## Retiring one source of a decision
 
 When the support check finds that a document no longer states one of the extractor's
@@ -1572,6 +1717,29 @@ proposals turn `superseded`. The step settles the versions even when none is to 
 retired, and a settle moves the memory row whenever it states another version than the
 active record, so a row write that failed after its restamp is made by the next run; a
 row a person or process stands behind keeps its text.
+
+The rolling leg finds the decisions resting on a rolling copy by their edges alone
+([rolling sources](source-governance.md#rolling-sources)), so the step never drops such
+an edge: dropped, it would leave the versions holding the copy's text with nothing that
+purges them when the copy's range comes due. When the run mines a copy the decision mining
+worker recorded, or the row carries a window tag, each `live` edge the step would drop is
+written `retired` with `rolling_expired` instead (`decision_extract._stamp_window`), unless
+it carries a privacy cause already, which the cascade purges by, or a legal hold covers
+its document (a namespace whose holds cannot be read holds every document). A held edge
+of a row the step deletes is written `retired` with no cause (`decision_extract._let_go`),
+and one of a row that stays is left `live`; the rolling leg stamps both once the hold is
+released. An edge rewritten since its read is missed, and the step leaves the row to the
+next run. The cascade then purges at its next pass what rested on the copy, early rather
+than when its range comes due: a deleted decision whole (R2p), a standing one version by
+version. A run on such a copy retires no version itself when another document supports
+one: a retired version's record is no longer one the version-by-version purge reads. So
+when the run placed a change onto such a decision and a version its edge named before is
+left with no source, it stamps its edge, which now names the change: an address holds one
+edge, so the change goes with the earlier version, and the copy's next mining places it
+again. `retired` rather than `live`, so the tombstone does not read as a person's delete.
+A person's delete of such a row keeps its edges for the same reason: where R4 would drop
+them, R4w turns them `retired`, whether or not a document is gone, for the rolling leg to
+stamp when the range comes due.
 
 A document that is one of several sources (its edge names the versions it supports) never
 revises the decision in place. One that still states it keeps its edge, refreshed with the
@@ -2173,4 +2341,5 @@ are N's (rule 537); placement, folding, the `email` and `issue` origins and the 
 judgment version by version wait for every live server to keep one record per mined
 decision (rule 923). The class a proposal stores is N's: a proposal N-1 stores holds
 none, and N accepts it with the decision's class alone, reading a pull request's
-statement as `external` (rule 1017).
+statement as `external` (rule 1017). Per-item decisions, their keys and their reads are
+N's (rule 1059).

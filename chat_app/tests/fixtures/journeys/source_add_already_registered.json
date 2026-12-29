@@ -1,0 +1,22 @@
+{
+  "op": "knowledge.source.add",
+  "answer": {
+    "name": "wiki-again",
+    "kind": "notion",
+    "namespace": "platform-team",
+    "dry_run": true,
+    "warnings": [
+      {
+        "code": "already_registered",
+        "message": "This workspace is already registered as handbook in handbook.",
+        "registrations": [
+          {
+            "namespace": "handbook",
+            "name": "handbook"
+          }
+        ],
+        "hidden": 0
+      }
+    ]
+  }
+}

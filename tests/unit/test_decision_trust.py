@@ -16,11 +16,12 @@ from typing import Any, get_args
 
 import pytest
 
+from server.core.ifc import copied_class
 from server.knowledge.app import discussion_reads
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.knowledge.app.document_state import HeadFacts
 from server.memory.api import models_trust
-from server.memory.api.models_crud import _MemoryListEntry
+from server.memory.api.models_crud import MemoryGetOutput, _MemoryListEntry
 from server.memory.api.models_graph import _MemoryRelatedHit
 from server.memory.api.models_temporal import _MemoryTimelineEntry
 from server.memory.app import decision_trust
@@ -34,6 +35,7 @@ from server.memory.app.decision_trust import (
 )
 from server.memory.domain import lineage
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, Quote
+from server.memory.domain.provenance import SOURCE_CLASSES, fenced_class
 from server.memory.store import decision_reviews
 from server.observability import degradations
 from tests.unit.clock_fake import ManualClock, idle_time
@@ -1062,6 +1064,214 @@ def test_a_decision_read_alone_serves_the_people_fields_its_record_holds():
     apply_trust(unread, TrustFields(origin="recorded"))
     assert served(unread) == {}
     assert served(MemoryGetByIdOutput.model_construct()) == {}
+
+
+# ------------------------------------------------- the class the people are read by
+
+# Every class a row or a record can store: Loom's, none, and one Loom does not know.
+_STORED = (*sorted(SOURCE_CLASSES), "", "mirrored")
+
+
+def _classed_record(row: dict[str, Any], source_class: str) -> Any:
+    """The active record of `row`'s writer, stored with `source_class`, whose people its
+    writer sent or a person set: bases the fence reads by the row's class alone."""
+    people = {"decision_maker": "Ana Ruiz", "decision_maker_basis": "asserted"}
+    people |= {"owner": "Ben Lee", "owner_basis": "reviewed"}
+    return _people_record(row, **people)._replace(source_class=source_class)
+
+
+def _decision_row(source_class: str) -> Any:
+    """The live decision row `beta-date` of the agent `claude`, stored with `source_class`."""
+    from server.memory.store import MemoryRow
+
+    return MemoryRow(
+        org=ORG,
+        namespace=NS,
+        agent="claude",
+        user_id="-",
+        session_id="-",
+        memory_key="beta-date",
+        memory_type="decision",
+        pinned=False,
+        expires_at=None,
+        value=json.dumps("Ship the beta on Friday"),
+        confidence=1,
+        version=1,
+        created_at=SAID,
+        memory_id="00000000-0000-4000-8000-000000000001",
+        source_class=source_class,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("want", [None, frozenset({"owner"})], ids=["every field", "people"])
+async def test_the_people_a_read_attaches_come_with_the_class_their_record_stores(
+    reads, records, want
+):
+    """Fails when a read that attaches a record's people drops the class that record
+    stores, or names one for a record that stores none."""
+    copied, plain = _row("beta-date", agent="claude"), _row("launch", agent="claude")
+    records.by_ns = {NS: [_classed_record(copied, "external"), _classed_record(plain, "")]}
+    found = await trust_fields(ORG, [copied, plain], want=want)
+    assert [found[r["memory_id"]].people_class for r in (copied, plain)] == ["external", ""]
+
+
+@pytest.mark.asyncio
+async def test_a_row_that_carries_a_records_people_names_the_class_a_decision_read_names(
+    reads, records
+):
+    """Every pair of a row's class and its record's. A read that names the class its row
+    is read by (`memory.get`), one that names the row's copied class alone
+    (`memory.related`) and one that names the class its row stores, '' for a row that
+    stores none (`memory.inspect`, `namespace.worklist`), all name, once they carry the
+    record's people, the copied class a decision read names (`decision.read_class`), and
+    keep their own where that is none; under a record that stores no class the last
+    keeps the class its row stores. Fails when the people of a record a copy wrote are
+    served under the class of a row written in Loom, a decision written in Loom is named
+    copied, or a row that stores no class is named `external` under a record that
+    stores it."""
+    from server.identity.api.models_worklist import WorklistItem
+    from server.memory.api.models_inspect import InspectRow
+    from server.memory.app.decision import read_class
+
+    row = _row("beta-date", agent="claude")
+    for record_class in _STORED:
+        records.by_ns = {NS: [_classed_record(row, record_class)]}
+        t = await _one(row, want=frozenset({"owner", "decision_maker"}))
+        for row_class in _STORED:
+            copied = read_class(record_class, SimpleNamespace(source_class=row_class))
+            stored = MemoryGetOutput(found=True, source_class=fenced_class(row_class))
+            apply_trust(stored, t)
+            assert stored.source_class == (copied or fenced_class(row_class)), (
+                row_class,
+                record_class,
+            )
+            related = _MemoryRelatedHit(
+                memory_key="beta-date",
+                memory_type="decision",
+                content_excerpt="x",
+                overlap_count=1,
+                shared_entities=["beta"],
+                source_class=copied_class(fenced_class(row_class)),
+            )
+            apply_trust(related, t)
+            assert related.source_class == copied, (row_class, record_class)
+            assert (related.decision_maker, related.owner) == ("Ana Ruiz", "Ben Lee")
+            for model in (InspectRow, WorklistItem):
+                listed = model.model_construct(source_class=row_class)
+                apply_trust(listed, t)
+                named = (copied or row_class) if record_class else row_class
+                assert listed.source_class == named, (model.__name__, row_class, record_class)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fields", "served"),
+    [
+        (None, "external"),
+        (["owner"], "external"),
+        (["due"], "external"),
+        (["value"], "derived"),
+        # The review actions read the same record, and attach none of its people.
+        (["origin", "review_actions"], "derived"),
+    ],
+)
+async def test_a_read_alone_names_the_records_class_only_where_it_serves_a_people_field(
+    reads, records, fields, served
+):
+    """`memory.get` of a decision whose record a copy wrote, under a row a model's
+    inference replaced. Fails when a read whose `fields` take no people field names
+    another class than the row's, or one that takes a people field names the row's
+    alone."""
+    row = _decision_row("derived")
+    records.by_ns = {NS: [_classed_record(_row("beta-date", agent="claude"), "external")]}
+    out = MemoryGetOutput(found=True, source_class=fenced_class(row.source_class))
+    read = await decision_trust.row_trust(ORG, row, fields)
+    decision_trust.apply_row_trust(out, read, upstream_state="not_applicable")
+    assert out.source_class == served
+    assert (out.owner is not None) == (served == "external")
+
+
+@pytest.mark.asyncio
+async def test_a_people_read_that_fails_names_the_rows_class(reads, records):
+    """Fails when a read whose records could not be read names another class than the
+    row's, or attaches people it did not read."""
+    row = _row("beta-date", agent="claude")
+    records.by_ns = {NS: [_classed_record(row, "external")]}
+    records.error = ConnectionError("records")
+    entry = _list_entry("beta-date")
+    entry.source_class = "derived"
+    with degradations.scoped():
+        await apply_page_trust(ORG, [(entry, row)], want=frozenset({"owner"}))
+        notes = degradations.current()
+    assert (entry.source_class, entry.owner, entry.decision_maker) == ("derived", None, None)
+    assert notes == ["decision_trust: people_unread (ConnectionError)"]
+
+
+@pytest.mark.asyncio
+async def test_related_and_timeline_decisions_name_the_class_their_record_is_read_by(
+    reads, records
+):
+    """`memory.related` and `memory.timeline` read a decision's head, then its trust
+    fields with its record's people (`apply_head_trust`). Fails when a hit or an entry
+    serves the people of a record a copy wrote and names no copied class, or names one
+    under a record written in Loom."""
+    copied, plain = _row("beta-date", agent="claude"), _row("launch", agent="claude")
+    reads.head_rows = {
+        (ORG, *_key(r)): {
+            "memory_id": r["memory_id"],
+            "source_resource_id": r["source_resource_id"],
+            **_HEAD_COLUMNS,
+        }
+        for r in (copied, plain)
+    }
+    records.by_ns = {NS: [_classed_record(copied, "external"), _classed_record(plain, "derived")]}
+    no_ids = [
+        {k: v for k, v in r.items() if k not in ("memory_id", "source_resource_id")}
+        for r in (copied, plain)
+    ]
+    related = [
+        _MemoryRelatedHit(
+            memory_key=r["memory_key"],
+            memory_type="decision",
+            content_excerpt="x",
+            overlap_count=1,
+            shared_entities=["beta"],
+        )
+        for r in (copied, plain)
+    ]
+    timeline = [
+        _MemoryTimelineEntry(
+            memory_key=r["memory_key"],
+            memory_type="decision",
+            content_excerpt="x",
+            created_at=SAID,
+            namespace=NS,
+        )
+        for r in (copied, plain)
+    ]
+    for served in (related, timeline):
+        await apply_head_trust(ORG, list(zip(served, no_ids, strict=True)))
+        assert [(m.source_class, m.owner) for m in served] == [
+            ("external", "Ben Lee"),
+            ("", "Ben Lee"),
+        ]
+
+
+@pytest.mark.asyncio
+async def test_a_read_of_a_copied_record_that_names_no_one_names_the_records_class(reads, records):
+    """A record a copy wrote that names no decision maker, owner or due date, under a row
+    a model's inference replaced. The read reads the record's people, so the row names
+    the class that record is read by, as a decision row does, and sets no people field.
+    Fails when such a row keeps its own class, or carries a people field."""
+    row = _row("beta-date", agent="claude")
+    records.by_ns = {NS: [_people_record(row)._replace(source_class="external")]}
+    entry = _list_entry("beta-date")
+    entry.source_class = "derived"
+    await apply_page_trust(ORG, [(entry, row)], want=frozenset({"owner"}))
+    assert entry.source_class == "external"
+    assert (entry.decision_maker, entry.owner, entry.due) == (None, None, None)
+    assert not decision_trust.PEOPLE_WIRE & entry.model_dump(mode="json").keys()
 
 
 # ------------------------------------------------------------------ the latest quote

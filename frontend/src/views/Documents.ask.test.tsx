@@ -211,7 +211,7 @@ describe("Ask about this in the document preview", () => {
     api.listKnowledge.mockResolvedValue({ rows: [], total: 0, next_cursor: null });
     render(<Documents />);
     await settle();
-    expect(screen.queryByText(/Its members who write can add documents/)).toBeNull();
+    expect(screen.queryByText(/A writer or admin can add documents here/)).toBeNull();
     const adds = screen.getAllByRole("button", { name: "Add document" });
     for (const add of adds) expect(add).toHaveAccessibleDescription("Your role on this namespace is still loading.");
     fireEvent.click(adds[0]);
@@ -222,7 +222,7 @@ describe("Ask about this in the document preview", () => {
     api.listKnowledge.mockResolvedValue({ rows: [], total: 0, next_cursor: null });
     render(<Documents />);
     await settle();
-    expect(screen.getByText(/Its members who write can add documents/)).toBeInTheDocument();
+    expect(screen.getByText(/A writer or admin can add documents here/)).toBeInTheDocument();
     const add = screen.getByRole("button", { name: "Add document" });
     expect(add).toHaveAccessibleDescription("Needs writer on team. An admin of it can grant that.");
     fireEvent.click(add);

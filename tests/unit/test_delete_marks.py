@@ -9,7 +9,9 @@ from datetime import datetime
 
 import pytest
 
+from scripts.codegen.docs_reference import _class_comments
 from server.identity.app import namespace_validate
+from server.memory.api.models_crud import MemorySetInput
 from server.memory.app.curator_draft_review import TRACE as DRAFT_TRACE
 from server.memory.app.curator_draft_review import candidate_of
 from server.memory.app.get_output import row_output
@@ -154,6 +156,21 @@ def test_a_caller_trace_under_each_reserved_prefix_is_refused_by_its_name() -> N
         with pytest.raises(ValueError) as refused:
             dm.caller_trace(f"{prefix}t1")
         assert str(refused.value) == f"`source_trace` may not start with {prefix!r}"
+
+
+def test_the_field_comment_and_the_page_name_every_reserved_prefix() -> None:
+    """The comment of `memory.set`'s `source_trace`, which is also its row in the
+    reference, and the provenance page name in prose the prefixes a caller's trace may
+    not start with. Fails when either is short of a member of `RESERVED_TRACES`."""
+    comment = _class_comments(MemorySetInput)["source_trace"]
+    page = (ROOT / "docs/features/memory/history-and-provenance.md").read_text(encoding="utf-8")
+    refused = re.search(
+        r"The server alone writes a `source_trace` that starts with (.*?) is refused with 422",
+        " ".join(page.split()),
+    )
+    assert refused, "the sentence on the server's traces is not in the page"
+    for text in (comment, refused.group(1)):
+        assert [p for p in dm.RESERVED_TRACES if f"`{p}`" not in text] == [], text
 
 
 def test_a_served_row_answers_the_trace_without_the_marker() -> None:

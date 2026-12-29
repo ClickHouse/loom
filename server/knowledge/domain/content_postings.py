@@ -441,7 +441,7 @@ def plan(
 class Hit(NamedTuple):
     """A row of the lexical leg: a chunk version, named by its posting key (`doc_key8`), its
     content version and its chunk, under one access-group index, with its BM25 score over
-    the terms read."""
+    the terms read, and whether the glossary leg's names alone found it (`named`)."""
 
     ns_id: int
     doc_key8: int
@@ -451,21 +451,7 @@ class Hit(NamedTuple):
     hidden: int
     hidden_passage: int
     score: float
-
-
-def one_per_chunk(hits: Iterable[Hit]) -> list[Hit]:
-    """The leg's rows with one per chunk version, the first of each, in order. Between a
-    permission change and the deletion of the old group's postings a chunk holds postings
-    under both indexes, and a caller who reads both groups gets its row twice with one
-    score; the page's head check then refuses a row whose group is not the head's."""
-    seen: set[tuple[int, int, int, int]] = set()
-    out: list[Hit] = []
-    for h in hits:
-        key = (h.ns_id, h.doc_key8, h.content_version, h.chunk)
-        if key not in seen:
-            seen.add(key)
-            out.append(h)
-    return out
+    named: int = 0
 
 
 # -- the daily recount --------------------------------------------------------------------
@@ -534,7 +520,6 @@ __all__ = [
     "key_slices",
     "level",
     "merged",
-    "one_per_chunk",
     "passage_id",
     "plan",
     "postings",

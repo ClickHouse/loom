@@ -1136,22 +1136,29 @@ describe("the add-source dialog from a person's own My files", () => {
     expect(toast).not.toHaveBeenCalled();
   });
 
-  it("shows the parent's readers before Create", async () => {
+  it("previews inherited readers without the parent's public grant", async () => {
+    grantsAt["col-research"].push(grant("public"));
     await openOwn();
     const dialog = await typeCollection("Plans");
     const inside = within(dialog).getByRole("button", { name: /Inside/ });
     const hint = () => document.getElementById("create-collection-parent-hint");
     const line = () => document.getElementById("create-collection-parent-audience");
     // The top level has no parent: the hint says who reads it, and no grants are read.
-    expect(hint()).toHaveTextContent("only the members you add read it");
+    expect(hint()).toHaveTextContent(
+      "A new top-level collection starts with one admin grant for you. Existing collections keep their readers",
+    );
     expect(line()).toBeNull();
     expect(api.listGrants).not.toHaveBeenCalled();
     await userEvent.click(inside);
     await waitFor(() => expect(items().map((i) => i.textContent)).toContain("Research"));
     await userEvent.click(items().find((i) => i.textContent === "Research") as HTMLElement);
     await waitFor(() => expect(line()).toHaveTextContent("You and bob"));
-    expect(line()).toHaveTextContent("Everyone who can see Research will see it.");
-    expect(hint()).toHaveTextContent("A collection inside another inherits its grants.");
+    expect(line()).toHaveTextContent("Access inherited from Research.");
+    expect(line()).not.toHaveTextContent("inherit all grants");
+    expect(line()).toHaveTextContent("2 people granted here");
+    expect(hint()).toHaveTextContent(
+      "Nested collections inherit all grants except public access. Existing collections may have additional readers.",
+    );
     expect(inside.getAttribute("aria-describedby")?.split(" ")).toEqual([hint()?.id, line()?.id]);
     expect(await axeViolations(dialog)).toEqual([]);
     // Said before anything exists.
@@ -1282,7 +1289,7 @@ describe("the add-source dialog from a person's own My files", () => {
     expect(within(described()).getByRole("alert")).toHaveTextContent(/^Couldn't read who can see it: /);
     expect(described()).toHaveTextContent("Couldn't read whether Plans takes document sources: ");
     // A failed read: neither refused for good, nor closed, nor an audience.
-    for (const never of ["isn't shown to you", "takes no new document sources", "No one is named on it", "Only you"]) {
+    for (const never of ["isn't shown to you", "takes no new document sources", "No members listed", "Only you"]) {
       expect(described()).not.toHaveTextContent(never);
     }
     expect(checkButton()).toBeDisabled();
@@ -1307,7 +1314,7 @@ describe("the add-source dialog from a person's own My files", () => {
       await create("Plans", PLANS);
       await waitFor(() => expect(described()).toHaveTextContent("Reading who can see it…"));
       // No grant read is not an audience: no check can answer for it.
-      expect(described()).not.toHaveTextContent("No one is named on it");
+      expect(described()).not.toHaveTextContent("No members listed");
       expect(checkButton()).toBeDisabled();
       await act(() => vi.advanceTimersByTimeAsync(REFRESH_WAIT_MS + 100));
       await waitFor(() => expect(described()).toHaveTextContent("Only you"));

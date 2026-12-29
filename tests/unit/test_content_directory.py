@@ -500,15 +500,25 @@ WRITER = "writer.internal:8443"
 SEARCH = "search.internal:8443"
 
 
+def _warehouse_row(services: list[str], replicas: tuple[int, int] = (1, 1)) -> dict[str, Any]:
+    least, most = replicas
+    return {
+        "warehouse": "w1",
+        "services": services,
+        "search_replicas_min": least,
+        "search_replicas_max": most,
+    }
+
+
 async def test_register_warehouse_writes_the_writer_service_then_the_search_service() -> None:
     conn = _Conn()
     row = await content_directory.register_warehouse(
-        content_directory.Writing(conn), "w1", WRITER, SEARCH
+        content_directory.Writing(conn), "w1", WRITER, SEARCH, search_replicas=(2, 8)
     )
-    assert row == Warehouse("w1", WRITER, SEARCH)
-    assert conn.inserted[0] == ("w1", [WRITER, SEARCH])
+    assert row == Warehouse("w1", WRITER, SEARCH, (2, 8))
+    assert conn.inserted[0] == ("w1", [WRITER, SEARCH], 2, 8)
     # The registry reads the row back as written.
-    assert content_directory._warehouse({"warehouse": "w1", "services": [WRITER, SEARCH]}) == row
+    assert content_directory._warehouse(_warehouse_row([WRITER, SEARCH], (2, 8))) == row
 
 
 async def test_a_single_service_warehouse_registers_its_one_endpoint_in_both_roles() -> None:
@@ -516,25 +526,27 @@ async def test_a_single_service_warehouse_registers_its_one_endpoint_in_both_rol
     row = await content_directory.register_warehouse(
         content_directory.Writing(conn), "w1", WRITER, WRITER
     )
-    assert row == Warehouse("w1", WRITER, WRITER)
-    assert conn.inserted[0] == ("w1", [WRITER, WRITER])
+    assert row == Warehouse("w1", WRITER, WRITER, (1, 1))
+    assert conn.inserted[0] == ("w1", [WRITER, WRITER], 1, 1)
 
 
 @pytest.mark.parametrize(
-    ("name", "writer", "search", "refusal"),
+    ("name", "writer", "search", "replicas", "refusal"),
     [
-        ("", WRITER, SEARCH, "a name"),
-        ("w1", "no-port", SEARCH, "host:port"),
-        ("w1", WRITER, "no-port", "host:port"),
+        ("", WRITER, SEARCH, (1, 1), "a name"),
+        ("w1", "no-port", SEARCH, (1, 1), "host:port"),
+        ("w1", WRITER, "no-port", (1, 1), "host:port"),
+        ("w1", WRITER, SEARCH, (0, 4), "replicas"),
+        ("w1", WRITER, SEARCH, (3, 2), "replicas"),
     ],
 )
 async def test_register_warehouse_refuses(
-    name: str, writer: str, search: str, refusal: str
+    name: str, writer: str, search: str, replicas: tuple[int, int], refusal: str
 ) -> None:
     conn = _Conn()
     with pytest.raises(ShardRefused, match=refusal):
         await content_directory.register_warehouse(
-            content_directory.Writing(conn), name, writer, search
+            content_directory.Writing(conn), name, writer, search, search_replicas=replicas
         )
     assert conn.inserted == []
 
@@ -542,7 +554,7 @@ async def test_register_warehouse_refuses(
 @pytest.mark.parametrize("services", [[], [WRITER], [WRITER, SEARCH, "other.internal:8443"]])
 def test_a_registry_row_without_exactly_two_services_raises(services: list[str]) -> None:
     with pytest.raises(ValueError):
-        content_directory._warehouse({"warehouse": "w1", "services": services})
+        content_directory._warehouse(_warehouse_row(services))
 
 
 # -- routing ----------------------------------------------------------------------------
@@ -638,7 +650,7 @@ async def test_the_held_id_check_of_a_placement_reaches_the_writer_service(
     class _Warehouses(_Conn):
         async def fetchrow(self, sql: str, *args: Any) -> dict[str, Any] | None:
             assert "FROM loom.content_warehouses" in sql
-            return {"warehouse": "w1", "services": [WRITER, SEARCH]}
+            return _warehouse_row([WRITER, SEARCH])
 
     await content_directory._refuse_held(_Warehouses(), SHARDS[1], 0, [5])
     assert endpoints == [("writer.internal", 8443, "db2", "read")]
@@ -821,6 +833,16 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_writer.py", "_shard"): "writer",
     ("server/knowledge/app/model_switch.py", "_covered"): "writer",
     ("server/knowledge/app/model_switch.py", "_retire"): "writer",
+    ("server/knowledge/app/vector_codes_merge.py", "forced_merge"): "writer",
+    ("server/knowledge/app/recall_check.py", "_adjust_shard"): "writer",
+    ("server/knowledge/app/recall_check.py", "_count"): "writer",
+    ("server/knowledge/app/recall_check.py", "_truth"): "search",
+    ("server/knowledge/app/content_search.py", "_fresh_client"): "search",
+    ("server/knowledge/app/content_search.py", "hedged"): "search",
+    ("server/knowledge/app/content_search.py", "_read_plans"): "search",
+    ("server/knowledge/app/content_search.py", "admitted"): "search",
+    ("server/knowledge/app/shard_reads.py", "_mirror_kept"): "search",
+    ("server/knowledge/store/shard_heads.py", "statement"): "search",
     ("server/knowledge/store/shard_segments.py", "_rows"): "search",
 }
 _RESOLVERS = {
@@ -840,6 +862,7 @@ RAW_CLIENTS = {
     ("server/core/content_directory.py", "search_client"),
     ("server/core/schema/content_migrate.py", "apply_at"),
     ("server/core/schema/content_migrate.py", "apply_shard"),
+    ("server/knowledge/app/content_search.py", "_fresh_client"),
 }
 
 

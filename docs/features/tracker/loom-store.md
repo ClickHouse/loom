@@ -260,7 +260,8 @@ write the run makes afterwards is labelled from them.
 ## What it does not serve
 
 - **Computed link candidates.** `tracker.links` answers its candidates `not_computed`;
-  its record's `fixes` come from the binding's strong links.
+  its record's `fixes` come from the binding's strong links. A bisect and a backport gap
+  read no link candidate, so neither names one as its `fix_candidate`.
 - **The tracker's own similarity legs.** No worker embeds a binding on Loom's store, and a
   search of item text by the tracker's own legs would scan every item's body: no lexical,
   frame, mention or vector leg reads it, and `tracker.similar` answers from Loom's search.
@@ -313,7 +314,10 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   spec. Switching back needs only `store`. A switch deletes neither the vectors the tracker
   computed over the external database nor the embedding worker's cursors: no duplicate
   check reads them while the binding reads Loom's store, and the worker goes on from its
-  cursors once the binding reads the database again. On Loom's store the row holds the
+  cursors once the binding reads the database again. The link candidates and the review
+  briefs stored over the external database are kept the same way: no bisect, backport gap
+  or review brief reads them while the binding reads Loom's store, and each reads them
+  again once the binding reads the external database. On Loom's store the row holds the
   `repos` and audience containers as Loom's addresses spell them, lower-cased where the
   kind lower-cases its addresses, as an add on Loom's store does, and keeps the external
   database's spelling beside them for the switch back. An audience set meanwhile is kept in
@@ -403,8 +407,15 @@ keeps what a read of the binding answers, as it follows each caller's reach: a r
 brief that read it is served and not stored, a pull request's context pack leaves its
 tracker section out without reading it, and a duplicate check that read it is not
 replayed. A review brief's tracker, history and blame sections all read the binding, so a
-code namespace bound to it has no stored brief: the ingest builds none, and each
-`code.review_brief` call runs the full build, whose time the answer's `build_ms` reports.
+code namespace bound to it is served no stored brief: the ingest builds none, no
+`code.review_brief` call reads one, and each runs the full build, whose time the answer's
+`build_ms` reports. A process that holds no read of the repositories' tracker links
+cannot tell which tracker a code namespace is bound to. Until a read of them lands, a
+`code.review_brief` call there reads no stored brief and builds, a pull request's context
+pack leaves its tracker section out, the ingest builds no brief and the nightly backport
+report leaves the code namespace out. While the repository registry is unread, a
+`code.review_brief` call reads no stored brief either, and its build answers the
+registry's retryable 503.
 The binding keeps no copy of the documents, facets or links it reads; its registry row
 holds namespace names, kinds, facet fields, relation names, link attribute names and the
 targets of its link tables with the values an admin set for them, and no content.

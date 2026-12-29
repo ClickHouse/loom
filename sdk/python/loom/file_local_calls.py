@@ -6,7 +6,7 @@ import ast
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from functools import cache
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from loom.file_flow_roles import module_import, package_names
 from loom.file_links import Link
@@ -188,7 +188,8 @@ def _writes(tree: ast.Module) -> set[str]:
     fields = {
         cls.name + "::*"
         for cls in _visible_items(tree)
-        if isinstance(cls, ast.ClassDef) and (cls.keywords or cls.decorator_list)
+        if isinstance(cls, ast.ClassDef)
+        and (cls.keywords or cls.decorator_list or _bindings(cls)["__getattribute__"])
     }
     instances = _instances(tree)
     names = _bindings(tree)
@@ -301,34 +302,68 @@ def _bases(
                 remember(name, value)
 
 
-def _hidden(
-    caller: _Declaration,
-    parents: Mapping[str, set[str]],
-    providers: Mapping[str, set[str]],
-    packages: Mapping[str, set[str]],
-) -> bool:
-    """An inherited initializer can hide a method on the new instance."""
-    parts = caller.qualified.split("::")
-    pending = [parts[1]] if len(parts) == 3 else []
-    seen = set()
-    budget = 128
-    while pending:
-        name = pending.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        roots = providers.get(name, ())
-        bases = parents.get(name, ())
-        budget -= 1 + len(roots) + len(bases)
-        if name == "*" or budget < 0:
-            return True
-        # A decorated initializer or alias may hide the receiver. Check unresolved
-        # writes in the packages defining the bases as well as class-specific ones.
-        possible = {"*", caller.name, name + "::*", name + "::" + caller.name}
-        if any(not possible.isdisjoint(packages[root]) for root in roots):
-            return True
-        pending.extend(bases)
-    return False
+class MethodScope(NamedTuple):
+    parents: Mapping[str, set[str]]
+    providers: Mapping[str, set[str]]
+    packages: Mapping[str, set[str]]
+
+    def replaced(self, link: Link, module: str = "") -> bool:
+        """Either package can replace a helper or its caller during import."""
+        names = {"*", link.target.name, module, *link.caller.qualified.split("::")[1:]}
+        roots = {_package(link.caller.path), _package(link.target.path)}
+        return any(not names.isdisjoint(self.packages[root]) for root in roots)
+
+    def hidden(self, caller: _Declaration) -> bool:
+        """An inherited initializer can hide a method on the new instance."""
+        parts = caller.qualified.split("::")
+        pending = [parts[1]] if len(parts) == 3 else []
+        seen = set()
+        budget = 128
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            roots = self.providers.get(name, ())
+            bases = self.parents.get(name, ())
+            budget -= 1 + len(roots) + len(bases)
+            if name == "*" or budget < 0:
+                return True
+            # A decorated initializer or alias may hide the receiver. Check unresolved
+            # writes in the packages defining the bases as well as class-specific ones.
+            possible = {"*", caller.name, name + "::*", name + "::" + caller.name}
+            if any(not possible.isdisjoint(self.packages[root]) for root in roots):
+                return True
+            pending.extend(bases)
+        return False
+
+
+def source_tree(path: str, sources: Mapping[str, str], trees: dict[str, ast.Module]) -> ast.Module:
+    if path not in trees:
+        trees[path] = ast.parse(sources[path])
+    return trees[path]
+
+
+def method_scope(sources: Mapping[str, str], trees: dict[str, ast.Module]) -> MethodScope | None:
+    """Account for visible writes even when the catalog supplies the call link."""
+    if sum(map(len, sources.values())) > 1024 * 1024:
+        return None
+    packages: dict[str, set[str]] = {}
+    parents: dict[str, set[str]] = {}
+    providers: dict[str, set[str]] = {}
+    try:
+        # An imported sibling can patch a helper without declaring any symbols.
+        for path in sorted(sources):
+            tree = source_tree(path, sources, trees)
+            root = _package(path)
+            packages.setdefault(root, set()).update(_writes(tree))
+            _bases(tree, root, parents, providers)
+        for root in packages:
+            if root in sources:
+                packages[root].update(_scope(trees[root]).redirected)
+    except (SyntaxError, ValueError, OverflowError, RecursionError):
+        return None
+    return MethodScope(parents, providers, packages)
 
 
 def candidates(
@@ -340,21 +375,8 @@ def candidates(
     functions = {}
     targets = {}
     paths = {r.path for r in rows.values()}
-    roots = {_package(p) for p in paths}
-    packages: dict[str, set[str]] = {}
-    parents: dict[str, set[str]] = {}
-    providers: dict[str, set[str]] = {}
-    try:
-        # An imported sibling can patch a helper without declaring any symbols.
-        for path in sorted(sources):
-            if path not in trees:
-                trees[path] = ast.parse(sources[path])
-            root = _package(path)
-            packages.setdefault(root, set()).update(_writes(trees[path]))
-            _bases(trees[path], root, parents, providers)
-        for root in roots:
-            packages[root].update(_scope(trees[root]).redirected)
-    except (SyntaxError, ValueError, OverflowError, RecursionError):
+    scope = method_scope(sources, trees)
+    if scope is None:
         return ()
     for path in sorted(paths):
         for row, fn in _functions(path, trees[path], rows):
@@ -370,7 +392,7 @@ def candidates(
     result = []
     for caller, body in functions.items():
         root = _package(caller.path)
-        if _hidden(caller, parents, providers, packages):
+        if scope.hidden(caller):
             continue
         for module, name in _calls(body):
             target = targets.get((root, module, name))
@@ -383,13 +405,7 @@ def candidates(
             if len(seen) > 256:
                 return ()
             tree = trees[caller.path]
-            protected = {
-                "*",
-                target.name,
-                module,
-                *caller.qualified.split("::")[1:],
-            }
-            if not protected.isdisjoint(packages[root]):
+            if scope.replaced(link, module):
                 continue
             if module:
                 if module_import(tree, link, sources) != module or {

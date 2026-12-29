@@ -2,14 +2,20 @@
 (docs/features/knowledge.md#mining-decisions). Pure: no I/O.
 
 A source mines when it is eligible and its switch is on. Eligible: an active source whose
-documents are stored in its namespace and shown to every reader of it, native
+documents Loom stores: one shown to every reader of its namespace, native
 (`sources.served`) or assigned to a worker subject (a mapped, table or push source
-included), and not rolling, since a decision would outlive a rolling source's copy. A
-mirrored copy is shown only to the readers its list admits and a decision row to every
-reader of the namespace, so no mirrored source mines. A native source's switch is its
-row's `mine_decisions`; an assigned source's is `mine_decisions` in its controls row's
-mining options, since every assignment rewrites its registration row's options: absent
-reads off.
+included), or a per-item source (`mines_per_item`), whose copies live in the namespace's
+mirror, each read by the people its own list admits, and not rolling, since a decision
+would outlive a rolling source's copy there. A per-item document's decisions live in the
+mirror too and are read only by the people the list of the item they were mined from
+admits. A person's connected account is never mined: its person connected it for their
+own reads. A source this build serves keeps its switch in its row's `mine_decisions`, and
+a rolling one also needs an admin's act that turned mining on for it
+(`mining_enabled_at`): a stored switch alone never mines a rolling source, whose
+decisions, confirmed or not, are purged with its window. An assigned or per-item source
+keeps its switch in `mine_decisions` of its controls row's mining options: every
+assignment rewrites its registration row's options, and a mirrored source's row holds a
+switch no admin chose for it. Absent reads off.
 
 A namespace whose `mine_uploads` is on also mines its uploads: the documents no source
 wrote (no `source:` tag) and no other writer of its own documents (`SOURCE_ACTORS`), as one
@@ -46,10 +52,12 @@ from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.source_controls import MiningOptions, mining_switch
 from server.knowledge.domain.sources import (
     CHAT_KIND,
+    MIRROR_ACCESS,
     NAMESPACE_ACCESS,
     SOURCE_ACTORS,
     KnowledgeSource,
     is_assigned,
+    is_worker_source,
     served,
     source_tags,
 )
@@ -85,12 +93,12 @@ THREAD_ORIGINS: Final = frozenset({"chat", "email", "issue"})
 # The `ingested_format` of a document the store wrote from another one: a meeting's
 # summary is a machine-written account of a transcript that is mined itself.
 MACHINE_FORMATS: Final = frozenset({SUMMARY_FORMAT})
-NOT_SHOWN_TO_ALL: Final = (
-    "Decisions are mined only from a source shown to every reader of its namespace."
-)
+CONNECTED_NOT_MINED: Final = "A person's connected account is never mined for decisions."
+NOT_STORED: Final = "Decisions are mined only from a source whose documents Loom stores."
 ROLLING_NOT_MINED: Final = (
-    "A rolling Drive source's copies are derived again within its rolling_days window and "
-    "a decision would outlive them, so its documents are not mined."
+    "A per-item rolling Drive source's copies are derived again within its rolling_days "
+    "window and a decision in its namespace's mirror would outlive them, so its documents "
+    "are not mined."
 )
 # A document that waits at its revision (its chunks are not searchable yet, its channel's
 # notice is pending, or its own label cannot be stored or read yet) is chosen again after
@@ -119,14 +127,34 @@ SELECT_FIELDS: Final[Mapping[str, Mapping[str, str]]] = {
 }
 
 
+def mines_per_item(src: KnowledgeSource) -> bool:
+    """Whether `src` is a per-item source whose mining switch lives in its controls: its
+    copies live in its namespace's mirror, each read by the people its own list admits (a
+    mirrored source with a shared or crawl credential, a worker assignment with mirrored
+    access, an observed source), and no person connected it for their own reads. Whether
+    such a source may mine is `refusal`'s: a rolling one never does."""
+    return (
+        src.access in MIRROR_ACCESS
+        and src.credential_mode != "connected"
+        and (is_assigned(src) or not is_worker_source(src))
+    )
+
+
+def switch_in_controls(src: KnowledgeSource) -> bool:
+    """Whether `src` keeps its mining switch in its controls row's mining options: an
+    assigned or a per-item source."""
+    return is_assigned(src) or mines_per_item(src)
+
+
 def refusal(src: KnowledgeSource) -> str:
     """Why `src`'s documents are never mined, as an update that turns mining on is refused;
-    '' when they may be. Judged on the source's kind and access, whatever its switch."""
-    if served(src):
+    '' when they may be. Judged on the source's kind, access and credential, whatever its
+    switch."""
+    if mines_per_item(src):
         return ROLLING_NOT_MINED if rolling.rolling_of(src) is not None else ""
-    if is_assigned(src) and src.access == NAMESPACE_ACCESS:
+    if served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS):
         return ""
-    return NOT_SHOWN_TO_ALL
+    return CONNECTED_NOT_MINED if src.credential_mode == "connected" else NOT_STORED
 
 
 def refuse(why: str, mine_decisions: bool | None, options_sent: bool = False) -> None:
@@ -143,12 +171,16 @@ def eligible(src: KnowledgeSource) -> bool:
 
 
 def switch_of(src: KnowledgeSource, mining_json: str) -> bool:
-    """Whether mining is turned on for `src`: a native source's row option, an assigned
-    source's controls option (`mining_json`, as stored; off when absent or unreadable).
+    """Whether mining is turned on for `src`: a source this build serves, its row option,
+    for a rolling one only once an admin turned mining on for it (`mining_enabled_at`); an
+    assigned or a per-item source, its controls option (`mining_json`, as stored; off when
+    absent or unreadable), never the row option a mirrored source was stored with.
     Off for any other source."""
     if served(src):
-        return src.mine_decisions
-    if is_assigned(src):
+        return src.mine_decisions and (
+            rolling.rolling_of(src) is None or bool(src.mining_enabled_at)
+        )
+    if switch_in_controls(src):
         return mining_switch(mining_json)
     return False
 
@@ -156,14 +188,15 @@ def switch_of(src: KnowledgeSource, mining_json: str) -> bool:
 def mines(src: KnowledgeSource, mining_json: str) -> bool:
     """Whether the mining worker mines `src`'s documents: eligible, and switched on.
     `mining_json` is the source's stored mining options (`Controls.mining_json`), which
-    only an assigned source reads."""
+    only an assigned or a per-item source reads."""
     return eligible(src) and switch_of(src, mining_json)
 
 
 def served_mines(src: KnowledgeSource) -> bool:
     """`mines` for a caller that reads no controls: whether `src` is a source this build
-    serves (`sources.served`) that mines, by its row's switch. False for an assigned
-    source, whose switch is in its controls: a caller that may hold one calls `mines`."""
+    serves (`sources.served`) that mines, by its row's switch. False for an assigned or a
+    per-item source, whose switch is in its controls: a caller that may hold one calls
+    `mines`."""
     return mines(src, "")
 
 

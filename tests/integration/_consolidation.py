@@ -79,6 +79,21 @@ async def process_stores(control_plane_url: str) -> AsyncIterator[Any]:
         yield ch
 
 
+async def merge_namespace(admin: Call, namespace: str) -> None:
+    """The seasons in VALUES differ by only one word. Let them reach the
+    merge without opening a conflict, which would exclude the sources."""
+    r = await admin(
+        "namespace.register",
+        {
+            "namespace": namespace,
+            "agent": AGENT,
+            "owner_email": "",
+            "conflict_threshold": 1.0,
+        },
+    )
+    assert r.status_code == 200, r.text
+
+
 async def written(call: Call, namespace: str, values: dict[str, str]) -> dict[str, str]:
     """`values` written through `memory.set`: the id of each key."""
     ids: dict[str, str] = {}
@@ -91,6 +106,7 @@ async def written(call: Call, namespace: str, values: dict[str, str]) -> dict[st
                 "memory_key": key,
                 "memory_type": "semantic",
                 "value": value,
+                "labels": [],
             },
         )
         assert r.status_code == 200, r.text

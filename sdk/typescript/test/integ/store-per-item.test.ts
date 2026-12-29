@@ -16,16 +16,18 @@
  * whose list leaves out another reader of the namespace, and passes the person's token
  * (`LOOM_KEPT_TOKEN`), the namespace (`LOOM_KEPT_NAMESPACE`) and the user Loom keeps the
  * person's saves under (`LOOM_KEPT_USER`): a save the server keeps for the person comes back
- * at `"own"` and `true`, not at `false`, and warns at `false` alone.
+ * at `"own"` and `true`, not at `false`, and warns at `false` alone. That deployment holds a
+ * mirror, so it refuses a save from a client that declares no session protection: the kept
+ * saves' clients declare it.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { Agent } from "../../src/agent.js";
 import { LoomStore } from "../../src/integrations/langgraph.js";
 import { LoomMemoryStorage } from "../../src/integrations/mastra-memory.js";
 import { LoomMemoryStore } from "../../src/integrations/strands.js";
 import { type AutomaticPerItem, KEPT_WRITE_WARNING } from "../../src/per-item.js";
-import { apiKey, baseUrl, recorded, type Sent } from "./recorded.js";
+import { apiKey, baseUrl, protection, recorded, type Sent } from "./recorded.js";
 
 const org = process.env.LOOM_ORG ?? "dev";
 const namespace = process.env.LOOM_NAMESPACE ?? "store-per-item-test";
@@ -75,9 +77,12 @@ describe.skipIf(!baseUrl || !apiKey)("framework stores read back their own rows 
     const store = new LoomMemoryStore(agent, { honourAbstain: false, tags: [`case:${randomUUID()}`] });
     const fact = `Alice prefers aisle seats on the ${randomUUID().slice(0, 8)} flight`;
     await store.add(fact);
+    // A hit's content is its excerpt as Loom stores it: the fact as a JSON string, then the key
+    // the store added it under, which the fact's digest names.
+    const key = `strands/${createHash("sha256").update(fact).digest("hex").slice(0, 20)}`;
     await expect
       .poll(async () => (await store.search("Alice aisle seats flight")).map((e) => e.content), { timeout: 15_000 })
-      .toContain(fact);
+      .toContain(`${JSON.stringify(fact)} (#${key})`);
     expectMarked(sent, setting, ["memory.search"]);
   });
 
@@ -123,6 +128,8 @@ describe.skipIf(!baseUrl || !keptToken || !keptNamespace || !keptUser)(
         apiKey: keptToken,
         consumer: "ts-sdk-integ",
         automaticPerItem: setting,
+        sessionProtection: protection(),
+        declareSessionProtection: true,
       });
 
     /** The kept-write warnings `save` emits. */

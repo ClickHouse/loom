@@ -8,13 +8,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import calendar
+import contextlib
 import json
 import re
 import subprocess
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,9 +26,11 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from bench import documents_scale as ds
+from bench import documents_scale_arms as arms
 from bench import documents_scale_class as dsc
 from bench import documents_scale_corpus as cf
 from bench import documents_scale_load as dsl
+from bench import documents_scale_per_item as dpi
 from bench._gate import Verdict
 from bench.scale_load import LoopResult, bounded_samples
 from server.cli.restore_drill import DrillReport, DrillTimings, IndexRebuild
@@ -44,6 +47,8 @@ from server.core.vectors.search_settings import shortlist_multiplier_at
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.settings import Settings, settings
 from server.settings._live import is_live
+from tests.integration._fake_idp import FakeIdP
+from tests.integration._ports import free_port
 from tests.unit import clickhouse_local
 from tests.unit.test_bench_documents_scale_governance import _shape
 
@@ -214,6 +219,113 @@ def test_a_leg_that_does_not_run_at_the_class_refuses_the_setup(
 ) -> None:
     assert dsc.main(_argv("--leg", "graph", "--leg", "ivf-vs-scan")) == 2
     assert "not run at class 10m: ivf-vs-scan" in capsys.readouterr().err
+
+
+def test_the_per_item_leg_runs_only_when_named_and_before_the_governance_leg() -> None:
+    assert dpi.NAME not in dsc.ordered_legs([dsc.EVERY_LEG], "10m")
+    assert dsc.ordered_legs(["governance", dpi.NAME, "graph"], "10m") == [
+        "graph",
+        dpi.NAME,
+        "governance",
+    ]
+    assert dsc.ordered_legs([dsc.EVERY_LEG, dpi.NAME], "100m")[-2:] == [dpi.NAME, "governance"]
+
+
+@pytest.mark.parametrize("legs", [[dpi.NAME], ["graph", dpi.NAME]])
+def test_the_per_item_leg_is_refused_under_the_postgres_authority_before_any_leg(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], legs: list[str]
+) -> None:
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "authority", lambda: "postgres")
+    monkeypatch.setattr(dsc.ds, "free_server", pytest.fail)
+    monkeypatch.setattr(dsc, "harness_env", pytest.fail)
+    for leg in dsc.RUNNERS:
+        monkeypatch.setitem(dsc.RUNNERS, leg, pytest.fail)
+    argv = _argv(*(x for leg in legs for x in ("--leg", leg)))
+    assert dsc.main(argv) == 2
+    assert f"setup refused: {dpi.AUTHORITY_REFUSAL}" in capsys.readouterr().err
+    assert dsc.main([*argv, "--dry-run"]) == 3
+    assert f"not ready: {dpi.AUTHORITY_REFUSAL}" in capsys.readouterr().err
+
+
+def _recording_idp(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """What `serving_idp` yields to the run, each time it is entered."""
+    served: list[Any] = []
+    real = arms.serving_idp
+
+    @contextlib.contextmanager
+    def recording(args: argparse.Namespace, *, wanted: bool) -> Iterator[Any]:
+        with real(args, wanted=wanted) as idp:
+            served.append(idp)
+            yield idp
+
+    monkeypatch.setattr(arms, "serving_idp", recording)
+    return served
+
+
+def _per_item_argv(out: Path, *extra: str) -> list[str]:
+    return _argv("--dim", str(LISTED.dims), "--out", str(out), *extra, corpus=LISTED.name)
+
+
+def test_the_per_item_leg_signs_in_through_the_served_provider_and_stores_the_arms_row(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from server.core import pg
+
+    _ran, out = _passing_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(pg, "authority", lambda: "clickhouse")
+    order: list[Any] = []
+    row = arms.ArmResult(measured={"phases": {}}).row()
+
+    async def signs_in(run: Any) -> None:
+        order.append("people")
+
+    async def preflight(run: Any, args: argparse.Namespace) -> None:
+        order.append(("preflight", type(run.idp).__name__, args.per_item_rows))
+
+    async def measure(run: Any, args: argparse.Namespace) -> dict[str, Any]:
+        order.append("measure")
+        return dict(row)
+
+    monkeypatch.setattr(arms, "people_preflight", signs_in)
+    monkeypatch.setattr(dpi, "ARM", arms.Arm(preflight, measure, lambda args: 1.0))
+    served = _recording_idp(monkeypatch)
+    port = free_port()
+    argv = _per_item_argv(
+        out, "--leg", dpi.NAME, "--idp-port", str(port), "--per-item-rows", "5000"
+    )
+    assert dsc.main(argv) == 0
+    assert order == ["people", ("preflight", "FakeIdP", 5000), "measure"]
+    assert json.loads(out.read_text())["legs"][dpi.NAME] == {"leg": row}
+    assert isinstance(served[0], FakeIdP) and served[0].port == port
+    # A run that does not name the leg serves no provider.
+    served.clear()
+    assert dsc.main(_per_item_argv(out, "--leg", "graph")) == 0
+    assert served == [None]
+
+
+def test_a_deployment_naming_another_issuer_withholds_the_per_item_leg_before_any_write(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from server.core import pg
+
+    _ran, out = _passing_run(monkeypatch, tmp_path)
+    monkeypatch.setattr(pg, "authority", lambda: "clickhouse")
+    monkeypatch.setattr(settings, "oidc_issuer", "https://idp.example.com")
+
+    async def reached(run: Any, args: argparse.Namespace) -> None:
+        pytest.fail("the arm ran past the people's checks")
+
+    monkeypatch.setattr(dpi, "ARM", arms.Arm(reached, reached, lambda args: 1.0))  # type: ignore[arg-type]
+    port = free_port()
+    assert dsc.main(_per_item_argv(out, "--leg", dpi.NAME, "--idp-port", str(port))) == 3
+    leg = json.loads(out.read_text())["legs"][dpi.NAME]["leg"]
+    assert leg["verdict"] == "withheld"
+    assert leg["reason"] == (
+        "the deployment's oidc_issuer is https://idp.example.com, the bench serves "
+        f"http://127.0.0.1:{port}"
+    )
 
 
 # The version the class run's server answers on /v1/health.
@@ -776,6 +888,34 @@ def test_a_leg_stopped_at_the_spend_cap_keeps_the_misses_and_figures_it_saved(
     assert run.result["legs"]["failover"]["leg"] == {**saved, **dsc.row("withheld", dsc.SPEND_CAP)}
 
 
+def test_the_per_item_leg_stopped_at_the_spend_cap_keeps_the_row_the_arm_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = _run(_Ch(usd=[1.0, 50.0]))
+    miss = "per-item-10 admitted search.query p95 1501 ms > 1500 ms"
+
+    async def signs_in(_run: Any) -> None:
+        return None
+
+    async def preflight(r: Any, args: argparse.Namespace) -> None:
+        r.held[dpi.NAME] = dpi.Held(64, {}, 0.0)
+
+    async def measure(r: Any, args: argparse.Namespace) -> dict[str, Any]:
+        result = r.held[dpi.NAME].result
+        result.measured["phases"] = {"per-item-10": {"share": 0.1}}
+        result.miss(miss)
+        r.charge()  # the next phase's mix window reaches the cap
+        pytest.fail("the arm went on past the spend cap")
+
+    monkeypatch.setattr(arms, "people_preflight", signs_in)
+    monkeypatch.setattr(dpi, "ARM", arms.Arm(preflight, measure, lambda args: 1.0))
+    assert dsc.run_legs(run, [dpi.NAME], admitted=True) == "withheld"
+    leg = run.result["legs"][dpi.NAME]["leg"]
+    assert (leg["verdict"], leg["reason"]) == ("withheld", dsc.SPEND_CAP)
+    assert leg["misses"] == [miss]
+    assert leg["measured"] == {"phases": {"per-item-10": {"share": 0.1}}}
+
+
 def test_a_run_that_does_not_admit_marks_every_row_not_evidence(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -817,8 +957,9 @@ def test_a_run_in_which_no_row_counts_is_withheld() -> None:
 
 
 def test_every_leg_has_a_runner() -> None:
-    assert tuple(dsc.RUNNERS) == dsc.ALL_LEGS == (*dsc.LEGS, *dsc.EXTRA_LEGS)
-    assert dsc.MIXED <= set(dsc.ALL_LEGS)
+    assert dsc.ALL_LEGS == (*dsc.LEGS, *dsc.EXTRA_LEGS)
+    assert tuple(dsc.RUNNERS) == (*dsc.ALL_LEGS, *dsc.ARM_LEGS)
+    assert dsc.MIXED <= set(dsc.RUNNERS)
 
 
 # --- the codes grid -----------------------------------------------------------------------

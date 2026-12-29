@@ -19,6 +19,7 @@ from server.core.schema.journal import split_statements
 from server.erasure.store import census
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.store import content_postings as postings_store
+from server.knowledge.store import shard_writes
 from tests.unit.schema_ddl import columns as cell_columns
 from tests.unit.schema_ddl import tables as cell_tables
 
@@ -226,6 +227,10 @@ def test_segments_postings_and_vectors() -> None:
     assert _key("segments") == ("content_version", "org_id", "ns_id", "doc_key", "chunk")
     assert _setting("segments", "index_granularity") == "256"
     assert TABLES["segments"].indexes == {}
+    # A segment's span and its version's chunk count are plain, so a read sizes and picks
+    # segments without opening them.
+    for column in ("window_start", "window_end", "text_end", "chunk_count"):
+        assert TABLES["segments"].columns[column] == "UInt32"
     postings = TABLES["postings"]
     # A term's postings by 10-bit impact level, 0 the heaviest, then by the first 8 bytes of
     # the document key.
@@ -505,6 +510,14 @@ def test_term_changes_hold_each_hours_changed_terms_from_a_view_on_term_df() -> 
             "AS SELECT org_id, ns_id, term, toStartOfHour(now()) AS hour FROM term_df;\n"
         )
     }
+
+
+def test_every_table_a_view_reads_is_a_view_source_of_the_shard_inserts() -> None:
+    """An insert into a table a view reads pins the view's deduplication
+    (`shard_writes.insert`): a new view on another table adds it to `VIEW_SOURCES`."""
+    found = [re.search(r"\bFROM\s+(\w+)", sql) for sql in content_schema.views().values()]
+    assert found and all(found)
+    assert shard_writes.VIEW_SOURCES == {m[1] for m in found if m} == {"term_df"}
 
 
 def test_document_blobs_hold_an_original_in_parts() -> None:
