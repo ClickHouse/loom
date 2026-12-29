@@ -282,7 +282,7 @@ async def test_a_hold_placed_between_the_held_steps_reads_deletes_nothing(
     with pytest.raises(BackendUnavailableError) as e:
         await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
     assert e.value.extra["reason"] == "holds_changed"
-    assert not [c for c in fakes.calls if c.startswith(("rewrap", "mark", "keys", "rule"))]
+    assert not [c for c in fakes.calls if c.startswith(("rewrap", "mark", "feeds", "keys", "rule"))]
     assert fakes.calls[-4:] == _CLEARED
 
 
