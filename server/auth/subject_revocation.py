@@ -232,12 +232,19 @@ async def revoke_in_org(
     (and its lower case) reaches the login handle of the account naming it, a
     handle its email. Raises, revoking nothing, when the directory cannot be read.
     A subject that more pairs name than that read takes is revoked as written, an
-    email under its lower case too, and under each spelling, as stored, of the
-    accounts that hold it as their handle or verified email (the same read of the
-    verified pairs alone; past its bound too, as written alone), as any spelling
-    is, and under no other spelling the directory pairs with it: the call then
-    raises `aliases.TooManySpellings`, which names what it revoked."""
-    from server.auth.aliases import TooManySpellings, spellings, written_spellings
+    email under its lower case too, under each spelling, as stored, of the accounts
+    that hold it as their handle or verified email (the same read of the verified
+    pairs alone; past its bound too, under none of them) and under each stored
+    handle that is the subject in another case (`aliases.account_handles`), as any
+    spelling is, and under no other spelling the directory pairs with it: the call
+    then raises `aliases.TooManySpellings`, which names what it revoked."""
+    from server.auth.aliases import (
+        TooManySpellings,
+        account_handles,
+        spellings,
+        written_spellings,
+    )
+    from server.core.ch import decision_reads
 
     subject = subject.strip()
     over: TooManySpellings | None = None
@@ -249,6 +256,10 @@ async def revoke_in_org(
             reached = await spellings(org, subject, verified_only=True)
         except TooManySpellings:
             reached = written_spellings(subject)
+        # The verified pairs leave out a handle whose every pair is unverified.
+        with decision_reads():
+            handles = await account_handles(org, subject)
+        reached += [h for h in handles if h not in reached]
     recorded = []
     errors = []
     for s in reached:

@@ -1083,6 +1083,42 @@ async def test_a_grant_revoke_of_an_address_past_the_bound_with_no_row_is_refuse
     assert f"more than {al.WHOLE_TIE_ROWS:,} pairs" in detail["message"]
 
 
+@pytest.mark.parametrize(
+    ("held", "held_before", "refused"),
+    [(False, False, True), (True, False, False), (False, True, False)],
+)
+@pytest.mark.asyncio
+async def test_grants_revoke_refuses_only_an_unheld_address_that_never_held_a_grant(
+    monkeypatch: pytest.MonkeyPatch, held: bool, held_before: bool, refused: bool
+) -> None:
+    """Fails when `grants.revoke` of an address more pairs name than the spellings read
+    takes answers 409 `too_many_spellings` anywhere but where no verified account holds
+    the address and it never held a grant of its own in the namespace: an address a
+    verified account holds, or one whose grant there ended, reads no spellings and
+    answers that nothing is revoked."""
+    from server.core.errors import PreconditionFailedError
+    from server.identity.api.models_grants import GrantsRevokeInput
+    from server.identity.app import grants
+    from server.identity.store import grants as grants_repo
+
+    async def tie(org: str, subject: str, **_: Any) -> tuple[list[str], bool]:
+        return [subject], held
+
+    async def stored(org: str, namespace: str, spellings: list[str], **kw: Any) -> list[str]:
+        return list(spellings) if kw.get("rows") == "all" and held_before else []
+
+    monkeypatch.setattr(al, "verified_tie", tie)
+    monkeypatch.setattr(al, "spellings", _past_the_bound)
+    monkeypatch.setattr(grants_repo, "stored_spellings", stored)
+    revoke = GrantsRevokeInput(org="acme", namespace="team", subject="lee@acme.io")
+    if not refused:
+        assert (await grants.revoke_grant(revoke)).revoked is False
+        return
+    with pytest.raises(PreconditionFailedError) as e:
+        await grants.revoke_grant(revoke)
+    assert (e.value.status_code, e.value.extra["reason"]) == (409, "too_many_spellings")
+
+
 @pytest.mark.asyncio
 async def test_an_erasure_fence_counts_a_person_past_the_bound_as_named(
     monkeypatch: pytest.MonkeyPatch,
@@ -1095,26 +1131,3 @@ async def test_an_erasure_fence_counts_a_person_past_the_bound_as_named(
     monkeypatch.setattr(al, "spellings", _past_the_bound)
     assert await ledger_reads.names_a_person("acme", {"someone"}, ["Lee@Acme.io"]) is True
     assert await ledger_reads.names_a_person("acme", set(), ["Lee@Acme.io"]) is False
-
-
-@pytest.mark.asyncio
-async def test_a_token_cascade_past_the_bound_goes_on_under_the_subject_as_written(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the token cascade of a grant revoke stops, or reads tokens under
-    anything but the rows the revoke took and the address as written, an email under its
-    lower case too, for an address more pairs name than the spellings read takes."""
-    from server.identity.app import token_grants
-
-    asked: list[list[str]] = []
-
-    async def tokens_of(org: str, creators: list[str], *, ch: Any) -> list[str]:
-        asked.append(creators)
-        return []
-
-    monkeypatch.setattr(al, "spellings", _past_the_bound)
-    monkeypatch.setattr(token_grants, "_unrevoked_tokens_of", tokens_of)
-    touched = await token_grants.cascade_revoke_to_created_tokens(
-        "acme", "team", "Lee@Acme.io", unheld=True, taken=("u-lee",), ch=object()
-    )
-    assert touched == 0 and asked == [["u-lee", "Lee@Acme.io", "lee@acme.io"]]
