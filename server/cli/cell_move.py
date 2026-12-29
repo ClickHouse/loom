@@ -77,9 +77,9 @@ class Refused(Exception):
 
 
 class Lifted(Exception):
-    """`apply` lifted its window before the flip: the source serves the org again, the
-    target keeps its verified units (exit 3). The text ends with what the operator does
-    next; `reason` is the text before it."""
+    """`apply` lifted its window before the flip, or stopped before the window began: the
+    source serves the org, the target keeps its verified units (exit 3). The text ends with
+    what the operator does next; `reason` is the text before it."""
 
     def __init__(self, reason: str, then: str = "run it again") -> None:
         super().__init__(f"{reason}; {then}")
@@ -106,8 +106,9 @@ class StoreUnopened(Exception):
 
 
 class LiftFailed(Exception):
-    """`apply` stopped before the flip and its lift failed: the source's row stays under
-    the move, and the same command lifts first (exit 4). The text names the stop in full."""
+    """`apply` stopped between the drain and the flip and its lift failed: the source's row
+    stays under the move, and the same command lifts first (exit 4). The text gives the
+    stop's cause in full."""
 
 
 @dataclass

@@ -13,9 +13,10 @@ C2's registry is written; a failed flip call lifting only when the router refuse
 refusal after the router's flip exiting as unfinished; a re-run past the router's flip
 skipping the copy's checks; a flip that writes nothing at C2 unless C1 is sealed; C1's row
 `moved` checked after the flip; the seq lock before C2's row lock; database names quoted;
-the write pause, stopped at C2's switch; a read of C1's row whose reply is lost lifting the
-run, before the drain as before the seal; a stop whose lift fails exiting 4; and the
-command's limits, exit codes and lift advice."""
+the write pause, stopped at C2's switch; a read of C1's row whose reply is lost exiting as a
+lift, before the drain as before the seal; a stop before the drain lifting nothing, and one
+after it whose lift fails exiting 4; and the command's limits, exit codes and lift
+advice."""
 
 from __future__ import annotations
 
@@ -582,7 +583,8 @@ async def test_what_stops_a_run_before_the_flip_and_whether_it_changed_c1(
     said: str,
     drained: bool,
 ) -> None:
-    # A refusal comes before the drain, the first step that changes C1's row.
+    # A refusal comes before the drain, the first step that changes C1's row, so it lifts
+    # nothing.
     done: list[str] = []
     run = _run()
     run.directory = router = _Router()  # type: ignore[assignment]
@@ -591,7 +593,7 @@ async def test_what_stops_a_run_before_the_flip_and_whether_it_changed_c1(
 
     with pytest.raises(error, match=said):
         await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
-    assert ("drain" in done) is drained and done[-1] == "lift"
+    assert ("drain" in done) is drained and ("lift" in done) is drained
 
 
 @pytest.mark.asyncio
@@ -630,8 +632,9 @@ async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
     """C1's configuration naming the org, or an end-user issuer C1 trusts for it that this
     cell does not, refuses before the drain. An update pending at C1 found only after the
     drain, or the router refusing that read of C1's row, lifts the run before the seal. A
-    read of C1's row whose reply is lost lifts the run, before the drain as before the seal.
-    The issuers, read from this command's `--source-env` and settings, are checked once."""
+    read of C1's row whose reply is lost exits as a lift, before the drain (with nothing to
+    lift) as before the seal. The issuers, read from this command's `--source-env` and
+    settings, are checked once."""
     done: list[str] = []
     run = _run()
     configured = from_check if cause == "configured" else 0
@@ -664,8 +667,8 @@ async def test_what_keeps_the_org_at_c1_refuses_the_drain_or_lifts_at_the_seal(
         await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
     # Cell control's "stop and rerun" is not the move's next step.
     assert "stop and rerun" not in str(raised.value)
-    assert ("drain" in done) is (from_check == 2)
-    assert "seal" not in done and done[-1] == "lift"
+    assert ("drain" in done) is ("lift" in done) is (from_check == 2)
+    assert "seal" not in done
     assert checks == ["x"]
 
 
@@ -1126,7 +1129,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch) -> None:
         (cell_move.Blocked("parked"), 5),
         (cell_move_copy.CopyFailed("unit"), 5),
         (cell_move.Unfinished("after the router's flip: refused"), 4),
-        (cell_move.LiftFailed("lifting failed after Blocked: parked"), 4),
+        (cell_move.LiftFailed("lifting failed after the run stopped: parked"), 4),
         (RuntimeError("lost"), 4),
         # SIGTERM, which `apply` lifts on before it stops.
         (Terminated("terminated by SIGTERM"), 4),
@@ -1164,12 +1167,13 @@ _PARKED = "C1 holds parked deliveries of the org: " + "; ".join(f"hook {n}" for 
 
 @pytest.mark.parametrize("lifts", [True, False])
 @pytest.mark.parametrize(
-    ("lost", "answers", "code", "stop", "cause"),
+    ("lost", "answers", "code", "word", "cause", "drained"),
     [
-        (2, {}, 3, "Lifted", "before the seal: the router did not answer the read of C1's row"),
-        (0, {}, 3, "Lifted", "the flip was refused: org 'x' is suspended"),
-        (0, {"blockers": [_PARKED]}, 5, "Blocked", _PARKED),
-        (0, {"switch_waits": "an earlier build"}, 2, "Refused", "an earlier build"),
+        (2, {}, 3, "lifted", "before the seal: the router did not answer the read", True),
+        (0, {}, 3, "lifted", "the flip was refused: org 'x' is suspended", True),
+        (0, {"blockers": [_PARKED]}, 5, "stopped", _PARKED, True),
+        (0, {"switch_waits": "an earlier build"}, 2, "refused", "an earlier build", False),
+        (1, {}, 3, "lifted", "before the drain: the router did not answer the read", False),
     ],
 )
 def test_a_run_exits_by_its_stop_only_when_its_lift_held(
@@ -1178,13 +1182,15 @@ def test_a_run_exits_by_its_stop_only_when_its_lift_held(
     lost: int,
     answers: dict[str, Any],
     code: int,
-    stop: str,
+    word: str,
     cause: str,
+    drained: bool,
     lifts: bool,
 ) -> None:
-    """A stop before the flip lifts and exits by its cause: C1 serves the org again. A lift
-    that fails leaves C1's row under the move, so the same stop exits 4, named in full, and
-    the re-run lifts first."""
+    """A stop from the drain to the flip lifts and exits by its cause: C1 serves the org
+    again. A lift that fails leaves C1's row under the move, so the same stop exits 4, its
+    cause named in full, and the re-run lifts first. A stop before the drain lifts nothing,
+    so it exits by its cause either way."""
     _wire(monkeypatch)
     done: list[str] = []
     run = _run()
@@ -1193,6 +1199,7 @@ def test_a_run_exits_by_its_stop_only_when_its_lift_held(
     _steps_to_the_flip(monkeypatch, run, done, **answers)
 
     async def _unlifted(*args: Any) -> None:
+        done.append("lift")
         raise OSError("C1's Postgres is unreachable")
 
     if not lifts:
@@ -1202,15 +1209,38 @@ def test_a_run_exits_by_its_stop_only_when_its_lift_held(
         return await apply.apply(run.cells, router, "x", run.limits, threads=1)  # type: ignore[arg-type]
 
     args = argparse.Namespace(move_cmd="apply", source_env="s.env", org="x", to="eu-2")
-    assert cell_move._run(args, _apply) == (code if lifts else 4)
+    assert cell_move._run(args, _apply) == (code if lifts or not drained else 4)
+    assert ("drain" in done) is ("lift" in done) is drained
     err = capsys.readouterr().err
     assert "stop and rerun" not in err
-    if lifts:
-        said = {"Lifted": "lifted", "Blocked": "stopped", "Refused": "refused"}[stop]
-        assert err.startswith(f"loom cell move apply: {said}: {cause}")
+    if lifts or not drained:
+        assert err.startswith(f"loom cell move apply: {word}: {cause}")
+        assert "lifting failed" not in err
     else:
         assert "lifting failed too (C1's Postgres is unreachable)" in err
-        assert f"stopped: lifting failed after {stop}: {cause}" in err
+        assert f"stopped: lifting failed after the run stopped: {cause}" in err
         # A lift's own next step, "run it again", comes after the re-run's lift.
         assert "run it again" not in err
         assert err.endswith("; run the same command again\n")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "said"),
+    [
+        (cell_move.Lifted("before the seal: X", "run `precopy` again"), "before the seal: X"),
+        (cell_move.Refused("C1's row changed under the run"), "C1's row changed under the run"),
+        (cell_move_copy.CopyFailed("unit loom.memories"), "unit loom.memories"),
+        (RuntimeError("the router answered 502"), "RuntimeError: the router answered 502"),
+    ],
+)
+async def test_a_failed_lift_names_a_stops_type_only_when_the_move_does_not_own_it(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, said: str
+) -> None:
+    async def _unlifted(*args: Any) -> None:
+        raise OSError("C1's Postgres is unreachable")
+
+    monkeypatch.setattr(apply, "lift", _unlifted)
+    with pytest.raises(cell_move.LiftFailed) as raised:
+        await apply._lift_after_failure(_run(), failure)
+    assert str(raised.value) == f"lifting failed after the run stopped: {said}"
