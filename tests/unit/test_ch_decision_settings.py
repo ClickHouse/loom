@@ -298,6 +298,7 @@ from server.memory.store import (
     Identity,
     MemoryRow,
     WriterKey,
+    conflict_resolver,
     conflicts,
     decision_sources,
     entity_records,
@@ -2270,8 +2271,9 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
 
 
 async def _withheld_sources(client: _SettingsRecorder) -> None:
-    """The withhold cards of a namespace, which decide whether a native source's documents
-    are left out of every read."""
+    """The withhold cards of a namespace and its native sources past their
+    acknowledgement's deadline, which decide whether a native source's documents are left
+    out of every read."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(catalog_store, "withholding_cards", _WITHHOLDING_CARDS)
         await copy_freshness._read_withholding("acme", ["team"], client)
@@ -3287,6 +3289,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The statements a purge or a hold release picks its rows by, each a decision
     # statement in the store function that sends it, and the head tags a document purge's
     # hold check reads.
+    "kept memory sessions": _sequential(
+        lambda c: conflict_resolver.kept_session_ids(
+            "org-a",
+            "a",
+            {"00000000-0000-0000-0000-000000000001": "a" * 64},
+            ch=c,  # type: ignore[arg-type]
+        ),
+    ),
     "allowed memory pairs": _sequential(
         lambda c: conflicts.allowlisted_peers("org-a", "a", "limit", ch=c),  # type: ignore[arg-type]
     ),
@@ -4661,6 +4671,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
 # The funnels whose store the unit suite stands in for in every other test
 # (`tests/unit/conftest.py`), by the marker that keeps the real one.
 _STOOD_IN = {
+    "withheld sources": pytest.mark.ack_due,
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,
     "disclosure rights": pytest.mark.source_controls,

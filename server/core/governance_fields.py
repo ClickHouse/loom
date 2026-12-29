@@ -490,8 +490,9 @@ GOVERNED_FIELDS: Final[Mapping[tuple[str, str], FieldRule]] = {
         default="",
         since=_SOURCE_ACK_SINCE,
     ),
-    # When the source fell due an acknowledgement it lacks (`sources.ACK_DUE_AT`): a
-    # stamp holds its copies once its grace ends, and clearing it lets them be read.
+    # The deadline from which a source due an acknowledgement or a declaration it lacks
+    # is withheld, '' while it has none yet (`sources.ACK_DUE_AT`): a stamp holds its
+    # copies once its grace ends, and clearing it lets them be read.
     ("loom.knowledge_sources", "ack_due_at"): FieldRule(
         "presence",
         "namespace",
@@ -768,6 +769,11 @@ GOVERNED_SETTINGS: Final[Mapping[str, FieldRule]] = {
     # higher cap lets a source trust a copy's list for longer.
     "knowledge_source_permission_lag_max_seconds": FieldRule(
         "limit", "deployment", _SETTINGS_REDO, default=21_600
+    ),
+    # The days a source due an acknowledgement or a declaration serves before it is
+    # withheld: a longer grace serves it for longer.
+    "knowledge_collection_wide_ack_grace_days": FieldRule(
+        "limit", "deployment", _SETTINGS_REDO, default=14
     ),
     # The window a token's writes are attributed to the per-item reads of its run: a longer
     # one attributes more writes, so raising it restricts.

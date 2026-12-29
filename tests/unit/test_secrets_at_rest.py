@@ -258,10 +258,10 @@ def _calls(node: ast.AST, function: str) -> bool:
 
 def _purposes_passed(path: Path, function: str) -> dict[str, object]:
     """The first argument of each `function(...)` call in the module at `path`, as
-    written and as the module holds it (`_purpose`). A bare call in a module that
-    defines a function of that name is of its own."""
+    written and as the module holds it (`_purpose`). A bare call in another
+    module that defines a function of that name is of its own."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    own = any(
+    own = path.name != "secrets_at_rest.py" and any(
         isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == function
         for n in tree.body
     )

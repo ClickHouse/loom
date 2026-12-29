@@ -14741,7 +14741,11 @@ export interface KnowledgeSourceAccessRule {
   recheck_after_s?: number | null;
   acknowledged_at?: string | null;
   reader_count?: number | null;
-  acknowledgement?: "ok" | "ack_due" | "declaration_due" | null;
+  acknowledgement?: "ok" | "ack_due" | "declaration_due" | "withheld" | null;
+  acknowledgement_due_at?: string | null;
+  upstream_rights?: "per_item" | "none" | null;
+  upstream_rights_at?: string | null;
+  upstream_rights_by?: string | null;
   public_grant?: boolean;
 }
 
@@ -16150,7 +16154,7 @@ export interface KnowledgeSourceInspectOutput {
   reads_as_unchecked?: string[] | null;
   /** Where the source's group entries find their members, with the org's identity source and its freshness when they read its; null for a source whose copies carry n */
   group_evidence?: KnowledgeSourceGroupEvidenceShown | null;
-  /** To a namespace admin: the bots enrolled on the source and the group audiences each reads its per-item copies under, [] for none; null to anyone else, and on a s */
+  /** To a namespace admin, with sign-in on: the bots enrolled on the source and the group audiences each reads its per-item copies under, [] for none. Else null, as  */
   audience_admission?: KnowledgeSourceAudienceEnrolmentStored[] | null;
   identity_stream?: boolean;
   identity_kind?: string;

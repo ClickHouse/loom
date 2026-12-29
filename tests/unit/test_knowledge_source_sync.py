@@ -2840,6 +2840,69 @@ def test_a_source_over_a_lowered_bound_still_retires_and_writes_nothing_new(
     assert detail["error"].startswith("too_many_documents: 1 new files past 2")
 
 
+def test_a_withheld_source_still_retires_and_fetches_and_writes_nothing_new(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source withheld for an acknowledgement past its deadline keeps the
+    copy of a file deleted upstream, or fetches, writes or derives links for a file added
+    or changed upstream, or when its turn does not count the files it left, so the stamp
+    moves past them unrecorded."""
+    _three_docs(world)
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    monkeypatch.setattr(source_sync.collection_wide_ack, "utc_now", lambda: now)
+    withheld = dataclasses.replace(
+        world.sources[0], ack_due_at=(now - timedelta(days=1)).isoformat()
+    )
+    assert source_sync.collection_wide_ack.withheld(withheld)
+    # A pass turns it, unlike a source its admin paused.
+    off = dataclasses.replace(withheld, name="off", paused=True)
+    assert asyncio.run(source_sync._usable([withheld, off])) == [withheld]
+    world.sources = [withheld]
+    derived: list[Any] = []
+
+    async def catch_up(*args: Any) -> None:
+        derived.append(args)
+
+    monkeypatch.setattr(source_sync.item_links_write, "catch_up", catch_up)
+    stored = {uri: dict(doc) for uri, doc in world.docs.items()}
+    # doc1 deleted upstream, doc2 changed, doc4 added, doc3 as it was.
+    world.files = [
+        _file("doc2", DOCS, "2026-01-05T00:00:00.000Z"),
+        world.files[2],
+        _file("doc4", DOCS, "2026-01-06T00:00:00.000Z"),
+    ]
+    world.requests.clear()
+    result = asyncio.run(source_sync.run_sync(full=True))
+    assert result.removed == 1 and sorted(world.docs) == [_uri("doc2"), _uri("doc3")]
+    assert world.docs[_uri("doc2")] == stored[_uri("doc2")]
+    assert not [r for r in world.requests if r.url.path.endswith("/export")]
+    assert derived == [] and _detail(world)["status"] == "ok"
+    assert world.passes[-1].withheld == 2
+
+
+def test_a_withheld_source_writes_no_document_whichever_path_asks(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the write a turn's other paths share (a prompt turn's, a chat
+    source's) stores a copy for a source withheld for an acknowledgement past its
+    deadline, or reads anything before it refuses."""
+    _three_docs(world)
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    monkeypatch.setattr(source_sync.collection_wide_ack, "utc_now", lambda: now)
+    src = dataclasses.replace(world.sources[0], ack_due_at=(now - timedelta(days=1)).isoformat())
+
+    async def unread(*_: Any) -> None:
+        raise AssertionError("a withheld write reads the source's profile")
+
+    monkeypatch.setattr(source_sync.source_profile, "strip_for", unread)
+    stored = {uri: dict(doc) for uri, doc in world.docs.items()}
+    f = _file("doc9", DOCS, "2026-01-06T00:00:00.000Z")
+    wrote = asyncio.run(
+        source_sync.write_document(src, f, _uri("doc9"), "text", ingested_format="md")
+    )
+    assert wrote is False and world.docs == stored
+
+
 def test_a_new_file_another_writer_holds_takes_no_room_under_the_bound(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

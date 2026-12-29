@@ -833,6 +833,8 @@ def _rerun_refusal(held: Mapping[str, Any], reg: Registration) -> str:
             "replica's LOOM_ROUTER_UPSTREAM_URL to it"
         )
     if not reg.is_first:
+        if reason := fingerprints.pending_org_change(held["current_fp"], held["next_fp"]):
+            return f"cell {cell!r}: {reason}"
         if fingerprints.later_pair_refusal(held):
             return (
                 "the later cell has no readable registered fingerprint pair; "
@@ -997,7 +999,7 @@ async def _refuse_registration(conn: Any, reg: Registration) -> None:
                 raise OperatorRefused(f"cell {other['cell']!r}: {reason}")
         # Attach (`_later_batch`) refuses these, so a pair naming one would register and
         # then never attach. The new cell holds no placement yet.
-        configured = _reserved(accepted)
+        configured = fingerprints.configured_orgs(accepted)
         placed, variants = await _spellings(conn, sorted(configured))
         if placed:
             raise OperatorRefused(
@@ -1652,7 +1654,7 @@ async def configuration_placements(
             raise OperatorRefused(
                 "configured placement proof needs readable directory reservations"
             )
-        if not set(orgs) <= _reserved(accepted):
+        if not set(orgs) <= fingerprints.configured_orgs(accepted):
             raise OperatorRefused("placement proof names an org outside the reserved configuration")
         rows = await conn.fetch(
             "SELECT org, cell FROM loom_router.placements WHERE org=ANY($1::text[]) ORDER BY org",
@@ -1678,19 +1680,17 @@ def _later_configuration_refusal(
     pending: dict[str, Any] | None,
 ) -> str:
     """A later cell's pair keeps registration's bound, so a prepare rerun's body can
-    carry it, and the configured-org set it registered; checked before the placements
-    read, as `loom cell update` checks it first. A first cell has neither."""
+    carry it, and, while the cell is attaching, the configured-org set it registered;
+    checked before the placements read, as `loom cell update` checks it first. A first
+    cell has neither."""
     if row.is_first:
         return ""
     if json_exceeds((current, pending), MAX_PAIR_BYTES):
         return f"a later cell's configuration pair exceeds {MAX_PAIR_BYTES // 1024} KiB"
     held = (expected.values["current_fp"], expected.values["next_fp"])
-    return fingerprints.org_change_refusal([*held, current, pending])
-
-
-def _reserved(pair: list[dict[str, Any]]) -> set[str]:
-    """The configured orgs of `pair`'s values."""
-    return {org for value in pair for org in value["fields"].get("configured_orgs", [])}
+    return fingerprints.org_change_refusal(
+        [*held, current, pending], serving=row.state == "serving"
+    )
 
 
 def _refuse_placed_elsewhere(cell_name: str, placed: list[Any]) -> None:
@@ -1698,6 +1698,25 @@ def _refuse_placed_elsewhere(cell_name: str, placed: list[Any]) -> None:
     elsewhere = next((row for row in placed if row["cell"] != cell_name), None)
     if elsewhere is not None:
         raise OperatorRefused(f"org {elsewhere['org']!r} is placed in cell {elsewhere['cell']!r}")
+
+
+async def _refuse_moving_out(conn: Any, cell_name: str, newly: set[str]) -> None:
+    """Refuse a configuration that newly names an org an unfinished move takes out of this
+    cell: the move's flip places it elsewhere, and the cell's later updates would then
+    refuse it as placed in another cell."""
+    if not newly:
+        return
+    moving = await conn.fetchval(
+        "SELECT min(org) FROM loom_router.moves WHERE org = ANY($1::text[]) "
+        "AND from_cell = $2 AND state IN ('open', 'flipping', 'flipped')",
+        sorted(newly),
+        cell_name,
+    )
+    if moving is not None:
+        raise OperatorRefused(
+            f"org {quoted_name(moving)} is moving out of cell {cell_name!r}: name it in the "
+            "target cell's configuration once the move flipped"
+        )
 
 
 async def _refuse_retired(conn: Any, newly: set[str]) -> None:
@@ -1733,8 +1752,8 @@ async def update_configuration(
         accepted, cell_state.normalise_host(settings.org_host_suffix), held=held_pair
     ):
         raise OperatorRefused(reason)
-    desired_orgs = _reserved(accepted)
-    prior_orgs = _reserved([value for value in held_pair if value is not None])
+    desired_orgs = fingerprints.configured_orgs(accepted)
+    prior_orgs = fingerprints.configured_orgs(held_pair)
     named = sorted({*desired_orgs, *prior_orgs})
     _refuse_long(named)
 
@@ -1781,6 +1800,7 @@ async def update_configuration(
         placed, variants = await _spellings(conn, named)
         _refuse_placed_elsewhere(cell_name, placed)
         await _refuse_retired(conn, desired_orgs - prior_orgs)
+        await _refuse_moving_out(conn, cell_name, desired_orgs - prior_orgs)
         held = {row["org"] for row in placed}
         new = sorted((desired_orgs | prior_orgs) - held)
         if set(new) & prior_orgs:
@@ -1843,7 +1863,19 @@ def _refuse_new_placements(
 ) -> None:
     """Refuse a configuration update whose new placements the cell may not take now, whose
     new configured orgs break the name rule (`taken`: the reserved names), or whose new
-    configured orgs spell a placed org another way (`variants`)."""
+    configured orgs spell a placed org another way (`variants`). A later cell's
+    configuration places nothing: it names only orgs already placed on it."""
+    for org in new:
+        if variant := variants.get(org):
+            raise OperatorRefused(
+                f"configured org {quoted_name(org)} is another spelling of org "
+                f"{quoted_name(variant)}"
+            )
+    if not row.is_first:
+        raise OperatorRefused(
+            f"org {quoted_name(new[0])} is placed on no cell: a later cell's configuration "
+            "names only orgs placed on it"
+        )
     if reason := refusal(row):
         raise OperatorRefused(reason)
     if reason := _quota_refusal(row, len(new)):
@@ -1851,8 +1883,6 @@ def _refuse_new_placements(
     for org in new:
         if reason := org_names.chosen_refusal(org, taken):
             raise OperatorRefused(f"a configured org: {reason}")
-        if variant := variants.get(org):
-            raise OperatorRefused(f"configured org {org!r} is another spelling of org {variant!r}")
 
 
 async def _configuration_commit(
@@ -2066,8 +2096,7 @@ async def _later_batch(conn: Any, row: Cell, batch: list[str]) -> list[str]:
     first batch refuses before anything is placed and the cell can still be removed. A
     configured org is placed past the closed mark and quota, since `loom cell update`
     refuses a cell that does not hold all of them. The orgs placed now."""
-    pair = [value for value in (row.current_fp, row.next_fp) if value is not None]
-    configured = _reserved(pair)
+    configured = fingerprints.configured_orgs([row.current_fp, row.next_fp])
     if outside := sorted(set(batch) - configured):
         raise OperatorRefused(f"org {outside[0]!r} is not a configured org of cell {row.cell!r}")
     placed, variants = await _spellings(conn, sorted(configured))
@@ -2184,6 +2213,85 @@ async def remove(cell_name: str, *, expected: Control) -> Cell:
         return row
 
     return await _attach_change(cell_name, expected, change_locked)
+
+
+def retire_refusal(cell_name: str, row: Mapping[str, Any]) -> str:
+    """Why a cell may not be retired, judged on its row alone ('' when it may): only a
+    serving later cell, closed, with no org counted on it and no configured org; each reason
+    names what clears it. `retire` also reads the moves and placements that name the cell,
+    and `loom cell retire` judges the row it read the same way first. `row` holds
+    `is_first`, `state`, `closed`, `placed`, `current_fp` and `next_fp`."""
+    if row["is_first"]:
+        return (
+            f"cell {cell_name!r} is the first cell: it keeps the shared host and its "
+            "configured orgs, and is never retired"
+        )
+    if row["state"] == RETIRED:
+        return f"cell {cell_name!r} is retired already"
+    if row["state"] != "serving":
+        return (
+            f"cell {cell_name!r} is {row['state']}: only a serving cell retires (one attaching "
+            "with no placement is removed with `loom cell remove`)"
+        )
+    if not row["closed"]:
+        return (
+            f"cell {cell_name!r} takes new orgs: run `loom cell limit --cell {cell_name} --closed`"
+        )
+    if row["placed"]:
+        return (
+            f"cell {cell_name!r} counts {row['placed']} org(s) placed on it: move each out "
+            "(`loom cell move`) or delete it"
+        )
+    if named := sorted(fingerprints.configured_orgs([row["current_fp"], row["next_fp"]])):
+        shown = ", ".join(quoted_name(org) for org in named[:3])
+        return (
+            f"the configuration of cell {cell_name!r} names org(s) {shown}: run "
+            f"`loom cell update --cell {cell_name} --config` without them, then `--finish`"
+        )
+    return ""
+
+
+async def retire(cell_name: str, *, expected: Control) -> Cell:
+    """`POST /cells/v1/operator/cells/<cell>/retire` (`loom cell retire`): take an emptied
+    later cell out of service, audited: its row reads `retired`, so its hosts and issuers
+    leave the routing table, no placement, move or attach names it again and its
+    fingerprints reserve nothing. Refused unless `retire_refusal` passes, no move holds the
+    cell and every placement left on it is a deleted org's. The router cannot read the
+    cell's stores, which `loom cell retire` reads first and a direct call skips."""
+
+    async def change(conn: Any, row: Cell) -> dict[str, Any]:
+        if reason := retire_refusal(cell_name, vars(row)):
+            raise OperatorRefused(reason)
+        # An unfinished move holds its cells, and so does an aborted one until `release`,
+        # which refuses an aborted move a restore stopped until `recover` settles it.
+        move = await conn.fetchval(
+            "SELECT move_id FROM loom_router.move_cells WHERE cell = $1", cell_name
+        )
+        if move is not None:
+            raise OperatorRefused(
+                f"move {move} names cell {cell_name!r}: end it first (`loom cell move remove`, "
+                "`abort` before its flip, or `recover` once a restore stopped it)"
+            )
+        live = await conn.fetchval(
+            "SELECT min(p.org) FROM loom_router.placements p "
+            "LEFT JOIN loom_router.org_directory d ON d.org = p.org "
+            "WHERE p.cell = $1 AND d.state IS DISTINCT FROM $2",
+            cell_name,
+            org_names.DELETED,
+        )
+        if live is not None:
+            raise OperatorRefused(
+                f"org {quoted_name(live)} is placed on cell {cell_name!r} and not deleted: "
+                "move it out or delete it"
+            )
+        await conn.execute(
+            "UPDATE loom_router.cells SET state = $2, updated_at = now() WHERE cell = $1",
+            cell_name,
+            RETIRED,
+        )
+        return {"state": RETIRED, "host": row.host, "deployment_id": row.deployment_id}
+
+    return await _operator_change(cell_name, "retire", change, expected)
 
 
 async def lookup(org: str) -> tuple[str, str] | None:

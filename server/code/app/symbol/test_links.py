@@ -13,7 +13,7 @@ from typing import Any
 
 from server.code.app.coverage_freshness import measured_definitions, partition_coverage_rows
 from server.code.app.symbol.diff import DEFINITION_KINDS
-from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
+from server.code.app.symbol.edges import CallerReads, _caller_rows
 from server.code.app.symbol.resolve import lent_definitions, owning, walk_ids
 from server.code.domain.index import coverage_runs as cr
 from server.code.domain.index import test_conventions as tcv
@@ -24,7 +24,6 @@ from server.code.domain.index.test_gate import (
     is_test_path,
 )
 from server.code.store.index import CodeRepo
-from server.code.store.index import prefer_scip_edges as _prefer_scip_edges
 from server.settings import settings
 
 # A Python class call ends at the class symbol: a test that builds the object runs these.
@@ -165,6 +164,7 @@ async def _walk(
     stands: dict[str, str],
     *,
     depth: int,
+    callers: CallerReads | None,
     read_limit: int,
 ) -> tuple[dict[str, dict[str, Any]], bool]:
     """Reverse edges from the seeds, depth <= 3. Every reached node remembers which touched
@@ -182,17 +182,13 @@ async def _walk(
     for hop in range(max(1, min(depth, 3))):
         if not frontier:
             break
-        rows = await repo.edges_for_symbols(
-            org,
-            ns,
-            frontier,
-            direction="callers",
-            edge_kinds=_GRAPH_EDGE_KINDS,
-            limit=read_limit,
-        )
-        capped = capped or len(rows) >= read_limit
+        if callers is None:
+            rows, full = await _caller_rows(repo, org, ns, frontier, read_limit=read_limit)
+        else:
+            rows, full = await callers.read(frontier, read_limit)
+        capped = capped or full
         nxt: list[str] = []
-        for r in _prefer_scip_edges(rows):
+        for r in rows:
             sid, to = str(r["from_symbol_id"]), str(r["to_symbol_id"])
             if sid in roots and sid not in impacted:
                 continue  # a seed calling a seed
@@ -288,6 +284,7 @@ async def link_tests(
     neighbors: int,
     walk_only: bool = False,
     others: list[dict[str, Any]] | None = None,
+    callers: CallerReads | None = None,
 ) -> Links:
     """The test links of `touched` (rows of `symbol_rows`, the definitions of the edited
     source files): the walk, at most `neighbors` file neighbours, the measured status and
@@ -299,7 +296,7 @@ async def link_tests(
     if not symbol_rows:
         return Links()
     roots, stands = _seed_roots(touched, symbol_rows)
-    walk = _walk(repo, org, ns, roots, stands, depth=depth, read_limit=read_limit)
+    walk = _walk(repo, org, ns, roots, stands, depth=depth, read_limit=read_limit, callers=callers)
     if walk_only:
         impacted, capped = await walk
         return Links(impacted=impacted, capped=capped)
@@ -378,6 +375,7 @@ async def definition_links(
     *,
     depth: int,
     walk_only: bool = False,
+    callers: CallerReads | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], Links]:
     """(the definitions of `rows` as the gate touches them, their source paths, their test
     links): the links a diff that edits exactly these definitions has. `rows` are resolved
@@ -419,6 +417,7 @@ async def definition_links(
         neighbors=settings.code_test_neighbor_rows,
         walk_only=walk_only,
         others=every,
+        callers=callers,
     )
     return found, paths, links
 

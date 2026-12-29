@@ -36,7 +36,7 @@ class _NamespaceCH:
         return [
             {
                 "memory_key_a": "a",
-                "memory_key_b": params["k"],
+                "memory_key_b": params["keys"][0],
                 "content_sha256_a": "1" * 64,
                 "content_sha256_b": "2" * 64,
             }

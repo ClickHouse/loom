@@ -22,9 +22,14 @@ from server.auth import authz
 from server.clients import recording
 from server.core.errors import BadConfigError
 from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
-from server.knowledge.app import conformance, mirrors, source_covering, source_probes
+from server.knowledge.app import (
+    collection_wide_ack,
+    conformance,
+    mirrors,
+    source_covering,
+    source_probes,
+)
 from server.knowledge.app import sources as app
-from server.knowledge.app.collection_wide_ack import caps_of, card_state
 from server.knowledge.domain import exposure, modes, recording_scope
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import recording as recording_kind
@@ -333,8 +338,8 @@ def test_a_second_add_of_one_account_is_warned_of_naming_what_the_caller_reads(
 @pytest.mark.parametrize("config", [USERS, IDS], ids=["users", "ids"])
 def test_no_recording_source_needs_an_acknowledgement(config: dict[str, Any]) -> None:
     src = _source(config)
-    assert not exposure.needs_ack(src, caps_of("recording"))
-    assert card_state(src) is None
+    assert not exposure.needs_ack(src, exposure.caps_of("recording"))
+    assert collection_wide_ack.state(src) is None
 
 
 def test_a_namespace_audience_add_is_stored_serving_with_no_acknowledgement(
@@ -346,5 +351,5 @@ def test_a_namespace_audience_add_is_stored_serving_with_no_acknowledgement(
     src = meeting_store.rows[(ORG, NS, "calls")]
     assert src.access == domain.NAMESPACE_ACCESS and domain.served(src)
     assert not src.collection_wide_ack and not src.ack_due_at
-    assert card_state(src) is None
+    assert collection_wide_ack.state(src) is None
     assert "collection_wide_ack" not in {a.field for a in out.applied or []}

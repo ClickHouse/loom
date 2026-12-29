@@ -397,8 +397,6 @@ def repo(monkeypatch):
         monkeypatch.setattr(m, "_dispatch_seeds", _none_rows)
         monkeypatch.setattr(m, "_declined_safe", _zero_pair)
         monkeypatch.setattr(m, "_dispatch_missing", _false)
-    # graph reads coverage by its own name; impact through `_coverage_and_marks`
-    monkeypatch.setattr(graph, "_scip_coverage", _empty_set)
     monkeypatch.setattr(coverage, "_scip_coverage", _empty_set)
     monkeypatch.setattr(graph, "_candidate_block", _none)
     # the walk stays on resolved edges: dispatch widening is not this file's subject

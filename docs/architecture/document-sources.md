@@ -1049,6 +1049,46 @@ address that is no copy address in a namespace whose card read failed with no la
 or whose registry, clocks or tags read failed. Copy stamps that cannot be read leave out
 copy addresses alone, as they always do.
 
+### A source past its acknowledgement deadline
+
+A source read by every reader of its collection that lacks the acknowledgement or the
+declaration it needs ([acknowledging a collection-wide
+source](../features/knowledge.md#acknowledging-a-collection-wide-source)) holds its
+deadline in its options (`ack_due_at`), and from it is withheld the same way. The deadline
+is stored, never computed by a process, so every replica and every restart judge one
+value: a source stored due before every live process kept acknowledgements holds none
+until the first pass of the always-on retirement worker after that stamps it at now plus
+`knowledge_collection_wide_ack_grace_days`, under one cluster lease and the source's
+sources lease, rereading the row first, so two replicas' passes store one deadline and a
+second pass changes nothing. Every source a pass reads moves its place past it, stamped,
+not due or of an org the registry refuses alike, and a pass checks its budget only once
+it has moved past one, so every pass moves on however slow its reads. A pass its budget
+cuts leaves its place in the worker's stored cursor, beside the queue's and the copy age
+scan's, and the next pass reads on from it. Every pass then counts the sources due soon
+and those withheld within a share of its own, however far its stamps went. The withhold
+read above also reads a namespace's native
+sources holding a deadline, kept and shared with the cards and failing the same way, and
+each request compares the deadline with its clock: a native source past it is left out by
+its `source:` tag, and a source assigned to a worker by its copy addresses, read from the
+copy stamps, whose failure rule it shares. So a withhold read that fails judges native
+sources from the namespace's last answer, up to 600 s old: a deadline it holds still
+withholds on time, but a source stamped due at once since it was read, by a grant or an
+update, serves on that process until a read succeeds or the answer expires, while copy
+stamps that cannot be read leave a worker source's copies out. Neither is counted in a coverage total; a read
+names each withheld source by its name and collection in `coverage.source_withheld`, and
+nothing it holds. The same reads give a search each source due with a deadline still
+ahead (`Withheld.due`), which it names in `applied` by its collection, name and deadline,
+so a reader learns a source is about to stop serving at no read of its own. A withheld
+source's deletions still apply and nothing new is stored or
+mined: a native source's sync turns still list it and retire what its upstream dropped,
+but leave each new or changed item unfetched (`sync_item`) and write nothing
+(`write_document`), and derive no links; a worker's uploads of it are kept out while its
+deletions apply; decision mining starts nothing. A withheld source's cursor still moves
+on, so the write that ends the withhold (an acknowledgement, a declaration, an assignment
+or a grant's renewal) asks first, under the same sources lease, for a full sync that only
+a turn started after it answers (`collection_wide_ack.resume`): a native source fetches
+what changed meanwhile, and a worker's next full turn sends again each item it kept out.
+
 ### A paused source
 
 A namespace admin pauses a native source with `knowledge.source.update` (`paused: true`)
@@ -5473,14 +5513,24 @@ acknowledgement its readers outgrew. An add starts its index first.
 The acknowledged hash binds the roots, so a change that adds one outgrows the
 acknowledgement (`outgrown`, by `exposure.adds_root` over the roots the source's items
 name). An assignment that does registers again, as a new one would, and its preview
-states the acknowledgement `ack_due`, as the row is stored until a person sends the
-hash. An update that does (a native source's item change, a chat source's channels)
-stamps the source due in the same row (`regrown`), since an update takes no
-acknowledgement beside another change. Removing roots keeps the acknowledgement.
+states the acknowledgement the row is stored with until a person sends the hash, from
+the same decision (`assigned_sources._asks`). An update that does (a native source's
+item change, a chat source's channels) stamps the source due in the same row
+(`regrown`), since an update takes no acknowledgement beside another change. Removing
+roots keeps the acknowledgement. Every such stamp, a registration's and a grant's too,
+goes through `stored_due`: once every live process keeps acknowledgements it stores
+`ack_due_at` now, which withholds the source at once; before that it stores no deadline
+and drops the acknowledgement the source outgrew, since one held with no deadline reads
+`ok`, so no replica withholds a source an older one serves, and the first stamp pass
+after the mark gives it the grace deadline.
 
-`access_rule.acknowledgement` (`collection_wide_ack.card_state`) states, from the stored
-row, whether a collection-wide source takes an acknowledgement and whether it is due;
-list and inspect add `public_grant` from one read of the namespace's own grants
+`access_rule.acknowledgement` (`collection_wide_ack.state`) states, from the stored row
+alone, whether a collection-wide source takes an acknowledgement and where it stands:
+`ok` while it holds one and no stamp since; `ack_due` or `declaration_due` while it
+lacks one, serving until the deadline its options hold (`ack_due_at`, answered as
+`acknowledgement_due_at`), or until the next stamp pass sets one while it has none; and
+`withheld` from that deadline on, or at once when the deadline does not parse. List and
+inspect add `public_grant` from one read of the namespace's own grants
 (`collection_readers.opened_publicly`), since a `public` grant opens only the collection
 it names. A grant's renewal lists each source with its two counts and no exposure, since
 a root's title is the upstream's content and the person accepts the count.

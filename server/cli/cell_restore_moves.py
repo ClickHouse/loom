@@ -63,7 +63,7 @@ def cell_store(conn: Any, ch: Any) -> remove.Store:
         ch_names.SCHEMA: ch_names.database(),
         ch_names.TELEMETRY: ch_names.telemetry_database(),
     }
-    return remove.Store(conn, ch, databases, str(settings.ch_cluster or ""))
+    return remove.Store(conn, ch, databases, settings.ch_cluster)
 
 
 async def stop(

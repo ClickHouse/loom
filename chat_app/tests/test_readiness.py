@@ -18,11 +18,13 @@ import pytest
 from conftest import Backend, Clock, ask, eventually
 from core.turns import audience_pass, passed
 from fake_loom import ABSENT, FakeLoom
+from loom.session_protection import SessionProtection, SessionProtectionUnavailable
 from loom_chat_app import adapters, alerts, app, audience, metrics, readiness
 from loom_chat_app.adapters.base import ConversationInfo, ConversationRef, PlatformError, Target
 from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.audience import GroupState
 from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.delegation import DelegationState
 from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import CHECKS, Readiness
 from loom_chat_app.store.base import Store, StoreUnavailable
@@ -967,3 +969,134 @@ async def test_a_public_workspace_audience_warns(
 ) -> None:
     state = await make_readiness(None, {"workspace": "public"}).check_once()
     assert state.ready and [w.name for w in state.warnings] == ["audience_workspace_public"]
+
+
+@pytest.fixture
+def warning_gauge(monkeypatch: pytest.MonkeyPatch) -> dict[str, int]:
+    """`loom.chat_app.readiness_warnings` by warning, as the last pass set it."""
+    seen: dict[str, int] = {}
+
+    class Warnings:
+        def set(self, value: int, attributes: dict[str, str]) -> None:
+            seen[attributes["warning"]] = value
+
+    monkeypatch.setattr(metrics, "READINESS_WARNINGS", Warnings())
+    return seen
+
+
+@pytest.fixture
+async def delegating(delegation_config: ChatAppConfig, world: World) -> AsyncIterator[Readiness]:
+    """Readiness of a replica configured for consented delegation, on the bot's key."""
+    world.platform.people = {"member-1": member("member-1")}
+    client = LoomClient(delegation_config)
+    yield Readiness(delegation_config, client, world.store, world.platform, clock=world.clock)
+    await client.close()
+
+
+REGISTRATIONS = {
+    "server_too_old": {"delegation": ABSENT},
+    "unread": {"delegation": {"registered": False, "deployment_enabled": True, "unread": True}},
+    "disabled": {"delegation": {"registered": False, "deployment_enabled": False, "unread": False}},
+    "not_registered": {
+        "delegation": {
+            "registered": False,
+            "deployment_enabled": True,
+            "redirect_uris": [],
+            "unread": False,
+        }
+    },
+    "return_url_not_registered": {
+        "delegation": {
+            "registered": True,
+            "deployment_enabled": True,
+            "redirect_uris": ["https://chat.example.com/other/callback"],
+            "unread": False,
+        }
+    },
+}
+
+
+@pytest.mark.parametrize(("detail", "who"), REGISTRATIONS.items(), ids=REGISTRATIONS.keys())
+async def test_delegation_loom_will_not_honour_warns_with_why_and_the_replica_stays_ready(
+    delegating: Readiness,
+    world: World,
+    warning_gauge: dict[str, int],
+    detail: str,
+    who: dict[str, Any],
+) -> None:
+    world.loom.who = who
+    state = await delegating.check_once()
+    assert state.ready
+    assert state.delegation == DelegationState(False, detail)  # type: ignore[arg-type]
+    assert [(w.name, w.detail) for w in state.warnings] == [("delegation_unregistered", detail)]
+    assert warning_gauge["delegation_unregistered"] == 1
+    # The app's own whoami asks for the registration; the canary's does not.
+    own = [a for a in world.loom.who_asked if not a["X-Loom-On-Behalf-Of"]]
+    assert {a["delegation"] for a in own} == {"true"}
+    world.loom.who = {}
+    cleared = await delegating.check_once()
+    assert (cleared.delegation, cleared.warnings) == (DelegationState(True, ""), ())
+    assert warning_gauge["delegation_unregistered"] == 0
+
+
+async def test_a_replica_whose_config_leaves_delegation_off_is_not_ready_for_it_and_not_warned(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    world.platform.people = {"member-1": member("member-1")}
+    state = await make_readiness().check_once()
+    assert (state.ready, state.warnings) == (True, ())
+    assert state.delegation == DelegationState(False, "not_configured")
+    assert {a["delegation"] for a in world.loom.who_asked} == {"false"}
+
+
+async def test_a_capsule_that_could_not_be_made_warns_every_pass_and_is_logged_once_a_day(
+    make_config: Callable[..., ChatAppConfig],
+    world: World,
+    warning_gauge: dict[str, int],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def refused(*, base: object = None) -> SessionProtection:
+        raise SessionProtectionUnavailable()
+
+    monkeypatch.setattr(SessionProtection, "create", refused)
+    world.platform.people = {"member-1": member("member-1")}
+    cfg = make_config()
+    client = LoomClient(cfg)
+    try:
+        assert not client.capsule_ready
+        check = Readiness(cfg, client, world.store, world.platform, clock=world.clock)
+        directory = str(cfg.loom.session_protection_dir)
+        for _ in range(3):
+            state = await check.check_once()
+            assert state.ready
+            assert [(w.name, w.detail) for w in state.warnings] == [
+                ("session_protection_unavailable", directory)
+            ]
+            assert warning_gauge["session_protection_unavailable"] == 1
+            world.clock.now += 60
+        world.clock.now += 86_400
+        await check.check_once()
+    finally:
+        await client.close()
+    lines = logged(capsys)
+    made = [line for line in lines if line["event"] == "session_protection_unavailable"]
+    warned = {"level": "warning", "event": "session_protection_unavailable", "detail": directory}
+    # One error when the client could not make it, then the warning once in each UTC day.
+    assert made == [
+        {
+            "level": "error",
+            "event": "session_protection_unavailable",
+            "error": "SessionProtectionUnavailable",
+        },
+        warned,
+        warned,
+    ]
+
+
+async def test_a_capsule_made_at_start_warns_nothing(
+    make_readiness: Callable[..., Readiness], world: World, warning_gauge: dict[str, int]
+) -> None:
+    world.platform.people = {"member-1": member("member-1")}
+    state = await make_readiness().check_once()
+    assert state.warnings == () and warning_gauge["session_protection_unavailable"] == 0

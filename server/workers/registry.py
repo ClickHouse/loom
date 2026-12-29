@@ -1696,9 +1696,6 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
-    "knowledge_source_retire": (
-        "finishes queued source deletions and retires a removed org identity source's evidence"
-    ),
     "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
     "knowledge_retired_purge": (
         "deletes replaced versions of imported-class documents and old tombstones of what"
@@ -1732,6 +1729,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "identity_index_reconcile": _picks(
         "server.identity.workers.identity_index_reconcile.run_pass",
         "server.identity.workers.identity_index_reconcile._round",
+    ),
+    # Its queued source deletions, copy age retirements and a removed org identity source's
+    # retired evidence are deletions; the grace deadlines it stamps are each org's rows.
+    "knowledge_source_retire": _picks(
+        "server.knowledge.app.collection_wide_ack.stamp_due",
+        "server.knowledge.app.collection_wide_ack._stamp_unstamped",
     ),
     # Its masks are deletions; the receipts it stamps are each org's rows.
     "erasure_reclaim": _picks(
