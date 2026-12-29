@@ -135,6 +135,7 @@ async def test_an_assignment_refuses_an_unproven_rung_alike_over_http_and_mcp(
         "namespace": HOME,
         "name": "notes",
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "notes-1",
         "generation": 1,

@@ -265,7 +265,11 @@ def _bound() -> timedelta:
 
 
 def _host(mint_test_token: Any, org: str) -> str:
-    return str(mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST))
+    return str(
+        mint_test_token(
+            org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+        )
+    )
 
 
 def _assign(base: str, host: str, org: str, name: str, **fields: Any) -> None:
@@ -275,6 +279,7 @@ def _assign(base: str, host: str, org: str, name: str, **fields: Any) -> None:
         "namespace": HOME,
         "name": name,
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "notes-1",
         "generation": 1,

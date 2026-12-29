@@ -127,12 +127,15 @@ async def test_a_long_tail_upstream_is_enabled_from_its_spec(
     ledger = longtail.Ledger()
     backend = _backend(ledger, raw)
     assert backend.digests == [digest]
-    administrator = mint_test_token(org=org, namespaces=[DOCS], roles=["admin"], subject=HOST)
+    administrator = mint_test_token(
+        org=org, namespaces=[DOCS], roles=["admin"], subject=HOST, is_service_account=False
+    )
     assignment = {
         "org": org,
         "namespace": DOCS,
         "name": NAME,
         "worker_subject": SERVICE,
+        "upstream_rights": "none",
         "reader": "http_mapped",
         "ref": "ledger",
         "generation": 1,

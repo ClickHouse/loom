@@ -389,6 +389,7 @@ async def _assigned(
             "namespace": HOME,
             "name": "notes",
             "worker_subject": WORKER,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": "notes-1",
             "generation": 1,

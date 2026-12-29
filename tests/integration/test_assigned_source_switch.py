@@ -49,6 +49,7 @@ def _body(org: str, **fields: Any) -> dict[str, Any]:
         "namespace": HOME,
         "name": "notes",
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "notes-1",
         "generation": 1,

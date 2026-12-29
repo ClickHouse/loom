@@ -686,6 +686,7 @@ def test_held_puts_and_commits_of_two_sources_lose_no_checkpoint(
         "namespace": WORKER_HOME,
         "name": "wiki",
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "wiki-1",
         "generation": 1,

@@ -140,7 +140,9 @@ def _assigned_in(base: str, mint_test_token: Any, ch_client: Any, org: str) -> t
     )
     grant = dict(zip(GRANT_COLUMNS, (org, HOME, WORKER, "admin", WORKER, 1), strict=True))
     asyncio.run(_connected(lambda: grant_rows(get_client(), [grant])))
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     made = _post(
         base,
         host,
@@ -150,6 +152,7 @@ def _assigned_in(base: str, mint_test_token: Any, ch_client: Any, org: str) -> t
             "namespace": HOME,
             "name": "notes",
             "worker_subject": WORKER,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": "notes-1",
             "generation": 3,

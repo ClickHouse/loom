@@ -500,7 +500,9 @@ async def test_a_pause_after_the_revocation_still_purges(
         base, mint_test_token, ch_client, worker_source_org, "revpause"
     )
     _access_revoked(base, mint_test_token, worker, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     paused = _post(
         base,
         host,
@@ -528,7 +530,9 @@ async def test_a_source_read_again_cancels_its_purge(
     _access_revoked(base, mint_test_token, worker, org)
     entry = await _entry(src)
     assert entry is not None
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     at = {"org": org, "namespace": HOME, "name": "notes"}
     moved = _post(
         base,
@@ -537,6 +541,7 @@ async def test_a_source_read_again_cancels_its_purge(
         {
             **at,
             "worker_subject": WORKER,
+            "upstream_rights": "none",
             "reader": "pages",
             "ref": "notes-1",
             "generation": 1,

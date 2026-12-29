@@ -201,12 +201,15 @@ def test_an_administrator_assigns_a_source_and_a_reader_is_shown_it(
         [[org, HOME, WORKER, "admin", WORKER, 1]],
         column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
     )
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     body = {
         "org": org,
         "namespace": HOME,
         "name": "notes",
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "notes-1",
         "generation": 1,
@@ -221,7 +224,9 @@ def test_an_administrator_assigns_a_source_and_a_reader_is_shown_it(
     refused = _post(control_plane_url, worker, op, body)
     assert refused.status_code == 403, refused.text[:300]
     assert refused.json()["detail"]["code"] == "SOURCE_WORKER_SELF_ASSIGNED"
-    elsewhere = mint_test_token(org=org, namespaces=["team-docs"], roles=["admin"], subject=HOST)
+    elsewhere = mint_test_token(
+        org=org, namespaces=["team-docs"], roles=["admin"], subject=HOST, is_service_account=False
+    )
     refused = _post(control_plane_url, elsewhere, op, {**body, "namespace": "team-docs"})
     assert refused.status_code == 422, refused.text[:300]
     assert refused.json()["detail"]["code"] == "SOURCE_WORKER_NAMESPACE"
@@ -313,11 +318,14 @@ def test_a_namespace_claimed_at_sign_up_is_refused_as_a_persons_own_place(
             {"org": org, "namespace": claimed, "owner_email": claimed, "tags": [CLAIMED_TAG]},
         ],
     )
-    host = mint_test_token(org=org, namespaces=[HOME, claimed], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME, claimed], roles=["admin"], subject=HOST, is_service_account=False
+    )
     body = {
         "org": org,
         "name": "guide",
         "worker_subject": "sa:docs-sync",
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "docs-1",
         "generation": 1,
@@ -356,6 +364,7 @@ def _assignment(org: str) -> dict[str, Any]:
         "namespace": HOME,
         "name": "notes",
         "worker_subject": WORKER,
+        "upstream_rights": "none",
         "reader": "pages",
         "ref": "notes-1",
         "generation": 1,
@@ -416,7 +425,9 @@ async def test_removal_leaves_no_live_copy_and_no_hit(
     org = worker_source_org(unique_org("assigned-removal"))
     _agent_home(ch_client, org)
     at = {"org": org, "namespace": HOME}
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     reader = mint_test_token(org=org, namespaces=[HOME], roles=["viewer"], subject="vera")
     writer = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject="wes")
     op = "knowledge.source.worker_assign"
@@ -648,7 +659,9 @@ def test_an_erasure_during_a_turn_ends_it_and_leaves_no_row(
     org = worker_source_org(unique_org("assigned-erasure"))
     _agent_home(ch_client, org)
     at = {"org": org, "namespace": HOME}
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     worker = mint_test_token(org=org, namespaces=[HOME], roles=["writer"], subject=WORKER)
     admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin", "writer"])
     made = _post(control_plane_url, host, "knowledge.source.worker_assign", _assignment(org))
@@ -798,7 +811,9 @@ def test_a_preview_writes_no_row_no_state_and_no_audit_entry(
     takes a row from this caller, and that the query log shows a lease being taken."""
     org = worker_source_org(unique_org("assigned-preview-rows"))
     _agent_home(ch_client, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     run = uuid.uuid4().hex[:8]
     body = _assignment(org)
 
@@ -872,7 +887,9 @@ def test_a_preview_answers_the_rule_the_stored_source_then_shows(
     disagrees with that rule and the items the source then shows."""
     org = worker_source_org(unique_org("assigned-preview-rule"))
     _agent_home(ch_client, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     body = {**_assignment(org), "selection": selection, "items": [{"id": i} for i in items]}
     seen = _send(control_plane_url, host, PREVIEW, body)
     assert seen.status_code == 200, seen.text[:300]
@@ -899,7 +916,9 @@ def test_a_preview_of_a_change_says_what_would_change(
     again reads as a change."""
     org = worker_source_org(unique_org("assigned-preview-change"))
     _agent_home(ch_client, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     body = _assignment(org)
 
     def preview(sent: dict[str, Any]) -> tuple[Any, ...]:
@@ -933,7 +952,9 @@ def test_the_assignment_answer_is_unchanged(
     contract field."""
     org = worker_source_org(unique_org("assigned-answer"))
     _agent_home(ch_client, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     for created in (True, False):
         made = _send(control_plane_url, host, ASSIGN, _assignment(org))
         assert made.status_code == 200, made.text[:300]
@@ -1145,7 +1166,9 @@ async def test_previews_beside_assignments_write_only_the_assignments(
     or when a preview's statement is a write or names the lease table."""
     org = worker_source_org(unique_org("assigned-preview-load"))
     _agent_home(ch_client, org)
-    host = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    host = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     run = uuid.uuid4().hex[:8]
     # Ten lists that differ, so each assignment writes a row; and one no assignment sends.
     lists = [[{"id": f"page-{n}"} for n in range(size)] for size in range(1, 11)]

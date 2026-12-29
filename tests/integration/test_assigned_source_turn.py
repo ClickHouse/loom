@@ -219,7 +219,9 @@ def _assigned(
     mappings = tmp_path / "mappings"
     mappings.mkdir()
     (mappings / "docs.json").write_bytes(_MAPPING)
-    administrator = mint_test_token(org=org, namespaces=[HOME], roles=["admin"], subject=HOST)
+    administrator = mint_test_token(
+        org=org, namespaces=[HOME], roles=["admin"], subject=HOST, is_service_account=False
+    )
     if access == "mirrored":
         require_mirrored_sources(base, administrator)
     made = _post(
@@ -231,6 +233,7 @@ def _assigned(
             "namespace": HOME,
             "name": NAME,
             "worker_subject": WORKER,
+            "upstream_rights": "none",
             "reader": READER,
             "ref": REF,
             "generation": 1,
