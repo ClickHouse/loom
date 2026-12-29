@@ -893,6 +893,8 @@ def _report_question(query: str) -> str:
 
 
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if file_passages.restricted_report(query):
+        return False
     if (decode := file_decoder_pairs.paths(catalog, query)) is not None:
         return bool(decode)
     if values := file_call_values.request(query):
@@ -973,11 +975,9 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
-    if file_passages.restricted_report(query):
-        return False
     # A live pair can use source even when a single-file hint cannot.
     if len(paths) >= 2 and _stage_terms(query, allow_report=True) and _locations(query, paths[:2]):
-        return True
+        return not file_passages.restricted_report(query)
     return _can_use_local(query, paths, catalog)
 
 
@@ -1689,6 +1689,7 @@ def _preview_request(
         len(query) > 256
         or org != catalog.org
         or namespace != catalog.namespace
+        or file_passages.restricted_report(query)
         or comparing_runs(query)
     ):
         return None
@@ -2416,6 +2417,8 @@ class SourceCatalog:
         if paths:
             return paths
         query = source_command(query, self.catalog._owners)
+        if file_passages.restricted_report(query):
+            return ()
         if (specific := self._specific_paths(query)) is not None:
             return specific
         if needs_recovery(query, self.catalog):

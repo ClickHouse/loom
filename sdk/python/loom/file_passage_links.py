@@ -319,7 +319,15 @@ def _state(path: str, name: str, prefix: str, tail: str) -> bool:
             and tail.lstrip().startswith("]")
         ):
             return True
-        return bool(_READ_VALUE.search(prefix)) and _language(path) in ("py", "script")
+        if not _READ_VALUE.search(prefix):
+            return False
+        if _language(path) == "py":
+            return True
+        # The name can bind the argument of a single-parameter arrow.
+        # Require the end of the statement inside the lookahead.
+        return _language(path) == "script" and (
+            bool(re.match(r"[ \t]*[;\r\n]", tail)) or len(tail) < 64 and not tail.strip()
+        )
     if _language(path) == "py":
         return not prefix
     return _language(path) == "script" and bool(_CONST.search(prefix))

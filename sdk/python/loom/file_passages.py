@@ -99,36 +99,38 @@ _DIRECTIVE = re.compile(
 )
 
 
-def _directive(context: str) -> bool:
-    return bool(
-        _DIRECTIVE.search(context)
-        or re.search(
-            r"(?:^|[.?!;] )(?:please )?only\b|"
-            r"\b(?:scope|leave out|restrict (?:the )?search|please omit)\b",
-            context,
-            re.I,
-        )
-        or re.search(r"\b\w+\.(?:py|java|go|rs|[cm]?[jt]sx?)\b", context, re.I)
-    )
+_LIMITED = re.compile(
+    r"(?:^|[.?!;] )(?:please )?(?:only|just|limit|restrict|focus|confine|narrow|"
+    r"stick|stay|leave out|rule out|disregard|skip|omit|ignore|avoid)\b|"
+    r"\b(?:scope|leave out|restrict (?:the )?search|"
+    r"(?:only|just) (?:want|need|request|interested)|"
+    r"only (?:in|on|the|my|our|this|that)|"
+    r"(?:search|inspect|cover|use|read|check|include|want|need|request) (?:just|only)|"
+    r"(?:only|alone)(?=[.?!;,]|$)|"
+    r"without (?:opening|using|mentioning|checking|searching|reading|inspecting)"
+    r" (?:the|this|that|your|my|our|their|an?)|"
+    r"\w+\.(?:py|java|go|rs|[cm]?[jt]sx?))\b",
+    re.I,
+)
 
 
 def restricted_report(query: str) -> bool:
     """The live pair lookup must also respect an explicit limit on the report."""
     asks = list(_ASK.finditer(query))
-    return len(asks) == 2 and _directive(query[: asks[0].start(1)])
+    return len(asks) == 2 and bool(_LIMITED.search(query[: asks[0].start(1)].strip()))
 
 
 def _observed(context: str) -> bool:
     if not context:
         return True
-    if len(context.split()) < 4 or _directive(context):
+    if len(context.split()) < 4 or _DIRECTIVE.search(context) or _LIMITED.search(context):
         return False
     # Keep first-person symptom descriptions. An arbitrary gerund may
     # instead narrow the search ("without opening the second file").
     text = re.sub(r"\bused to (?:omit|skip|ignore)\b", "", context, flags=re.I)
     if re.search(r"\b(?:we|i|my|our)\b", text, re.I):
         text = re.sub(
-            r"(?<=\w) without (?=(?:[a-z]+ing (?:it|them)|calling (?:my|our)\b|an? [a-z]+\b))",
+            r"(?<=\w) without (?=(?:[a-z]+ing (?:it|them)\b|calling (?:my|our)\b|an? [a-z]+\b))",
             " ",
             text,
             flags=re.I,

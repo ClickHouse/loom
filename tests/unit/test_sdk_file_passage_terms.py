@@ -163,6 +163,12 @@ def test_an_unsupported_competitor_blocks_the_comparison() -> None:
         "Work without reading the ledger.",
         "Reply without mentioning the wallet.",
         "Only the wallet is in scope.",
+        "I only want the wallet.",
+        "I want the wallet only.",
+        "Focus only on the wallet.",
+        "I need an answer without inspecting my wallet.",
+        "I want only the wallet.",
+        "The search should cover just the ledger.",
         "The wallet is the only thing in scope.",
         "Answer without an explanation of the checkout.",
         "Only search ledger.py.",
@@ -252,3 +258,38 @@ def test_an_unusable_action_index_does_not_charge_a_reader(ext: str, mixed: bool
         lambda *_: pytest.fail("unnecessary read"), expected_commit=_COMMIT
     )
     assert view and not view.shortlist(_REPORT, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "limit",
+    [
+        "Only the jobs module is in scope.",
+        "Leave out the checkout layer.",
+        "I only want the first module.",
+        "Use just the jobs module.",
+        "Limit this to jobs.",
+        "I want an answer without opening my worker.",
+    ],
+)
+async def test_a_live_preview_cannot_override_the_requested_scope(limit: str) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from loom.code import CodeClient
+
+    from tests.unit.test_sdk_file_sources import _QUEUE, _TWO_STEPS, _preview
+
+    q = limit + " " + _TWO_STEPS
+    catalog = _catalog(_QUEUE)
+    read = Mock(return_value=_QUEUE)
+    deferred = catalog.defer_sources(read, expected_commit=_COMMIT)
+    eager = catalog.with_sources(_QUEUE, expected_commit=_COMMIT)
+    assert eager and deferred
+    for local in deferred, eager:
+        agent = Mock(org="org")
+        preview = _preview()
+        agent.transport.post = AsyncMock(return_value=preview)
+        result = await CodeClient(agent).file_selection(q, namespace="code-a", sources=local)
+        assert result.preview is preview
+        assert not result.shortlist
+        read.assert_not_called()
+    assert not catalog.source_paths_for(q, expected_commit=_COMMIT)

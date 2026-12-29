@@ -388,6 +388,9 @@ def test_a_wrapped_import_ends_before_the_first_read() -> None:
         ("ts", "const RETRY_LIMIT = 3;", 'export { RETRY_LIMIT } from "./a";'),
         ("js", "const RETRY_LIMIT = 3;", 'export {\n RETRY_LIMIT as delay\n} from "./a";'),
         ("js", "const RETRY_LIMIT = 3;", "const choose = (RETRY_LIMIT) => 0;"),
+        ("js", "const RETRY_LIMIT = 3;", "const choose = RETRY_LIMIT => 0;"),
+        ("ts", "const RETRY_LIMIT = 3;", "const choose = RETRY_LIMIT /* msg */ => 0;"),
+        ("ts", "const RETRY_LIMIT = 3;", "const choose = RETRY_LIMIT" + " " * 67 + "=> 0;"),
         ("js", "const RETRY_LIMIT = 3;", "function pause(RETRY_LIMIT) {}"),
     ],
 )
