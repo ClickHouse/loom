@@ -2075,21 +2075,22 @@ inserts its namespace's `documents` delta with its other rows, before its heads 
 the batch's deduplication token: +1 for a new document or a restore, -1 for a deletion, a
 take-back or an erasure of a live version, 0 for a new version or a metadata change. A
 batch retried past the table's deduplication window, or one whose outcome is unknown, marks
-its namespace for the recount, which brings the count back to the namespace's live heads.
+its namespace for the recount, which brings the count back to the namespace's live heads,
+and a [restore](#restore) moves the count of each namespace it brings back to them too.
 
 The `content_metering` worker runs under the Postgres authority every
-`content_metering_interval_seconds` (`server/knowledge/app/content_metering.py`), on each
-shard's writer service. For each full hour of the search service's query log once it is
-`content_metering_log_lag_seconds` old, it writes the ClickHouse CPU of the selects that
-read the shard's database, the candidate statements' vector legs included, to the org of
-their quota key, which carries `<org>:<subject>`. A content statement's query tag names the
-namespaces it reads after the operation and the request id (`ns=<id>,<id>`,
-`ch.namespaces_tag`); a statement over several is split over them in proportion to their
-chunks on the shard (their `segments` rows), and one that names none of the org's
-namespaces there, such as one run under the private-work rule, whose tag is empty, is split
-so over every one of them. While the chunks cannot be read the split is even. A writer's
-batch sends no quota key, so a shard whose search service is its writer's meters none of
-the writer's statements as a caller's. A first pass reads the last
+`content_metering_interval_seconds` (`server/knowledge/app/content_metering.py`), on the
+writer service of each shard no [restore](#restore) replaced. For each full hour of the
+search service's query log once it is `content_metering_log_lag_seconds` old, it writes the
+ClickHouse CPU of the selects that read the shard's database, the candidate statements'
+vector legs included, to the org of their quota key, which carries `<org>:<subject>`. A
+content statement's query tag names the namespaces it reads after the operation and the
+request id (`ns=<id>,<id>`, `ch.namespaces_tag`); a statement over several is split over
+them in proportion to their chunks on the shard (their `segments` rows), and one that names
+none of the org's namespaces there, such as one run under the private-work rule, whose tag
+is empty, is split so over every one of them. While the chunks cannot be read the split is
+even. A writer's batch sends no quota key, so a shard whose search service is its writer's
+meters none of the writer's statements as a caller's. A first pass reads the last
 `content_metering_backfill_hours` hours of the log, and a pass at most that many.
 
 Then, once an hour, it reads every table of the shard that holds namespaces' rows (a
@@ -2389,8 +2390,10 @@ Each namespace, under its writer leases:
   of `content_restore_queue_page_rows` at a time, so the drain sends no chunk again and
   takes no count off twice. Its count of chunks without a vector under each model it
   queues under is then moved to an exact read of its chunks, as a change of model moves it
-  ([unembedded chunks](#unembedded-chunks)). The tokens the drain sent since the backup
-  are not counted again, so its org's daily budget counts that day's spend from the backup.
+  ([unembedded chunks](#unembedded-chunks)), and its count of live documents to an exact
+  read of its heads, as the daily recount moves it ([metering](#metering)). The tokens the
+  drain sent since the backup are not counted again, so its org's daily budget counts that
+  day's spend from the backup.
 - A user erasure that ran after a batch of unknown outcome may have found none of its heads.
   For each such bucket the run reads the org's user erasures that are not failed and did not
   complete more than an hour before the batch was logged, the margin of the writer's clock

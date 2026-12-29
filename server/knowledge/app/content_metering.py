@@ -1,8 +1,8 @@
 """The hourly metering of content shards (docs/architecture/content-shards.md#metering).
 Postgres authority only: only content shards hold `metering` rows.
 
-A pass meters each registered shard, writing `metering` rows per namespace of an org that
-takes work and whose `placement` row is not dropping or dropped:
+A pass meters each shard no restore replaced, writing `metering` rows per namespace of an
+org that takes work and whose `placement` row is not dropping or dropped:
 
 - each full hour the search service's query log holds, once it is
   `content_metering_log_lag_seconds` old: the CPU of its selects that read the shard's
@@ -294,15 +294,15 @@ async def meter_shard(shard: int, refused: Collection[str], result: Result) -> b
 
 
 async def meter(shards: Sequence[int] | None = None) -> Result:
-    """One pass over `shards`, every registered content shard by default, from the one after
-    the shard the last cut pass ran out of time on: a shard whose stored bytes take longer
-    than a pass leaves the others theirs, and is metered over several passes."""
+    """One pass over `shards`, every content shard no restore replaced by default, from the
+    one after the shard the last cut pass ran out of time on: a shard whose stored bytes
+    take longer than a pass leaves the others theirs, and is metered over several passes."""
     result = Result()
     refused = await org_registry.work_refused()
     if refused is None:
         return result
     if shards is None:
-        shards = sorted((await content_directory.registry()).shards)
+        shards = await content_directory.serving_shards()
     cut = pass_context.resume_key(_CUT)
     if isinstance(cut, int):
         shards = [s for s in shards if s > cut] + [s for s in shards if s <= cut]

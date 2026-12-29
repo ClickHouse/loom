@@ -46,7 +46,7 @@ from server.knowledge.domain.access_groups import namespace_group
 from server.knowledge.domain.content_batch import Entry, Op, Read, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, doc_address
 from server.knowledge.domain.segments import Segment
-from server.knowledge.store import batch_logs, embed_queue, mirrors, shard_writes
+from server.knowledge.store import batch_logs, content_postings, embed_queue, mirrors, shard_writes
 from server.knowledge.store import content_backups as backup_store
 from server.knowledge.store import content_restores as restore_store
 from server.knowledge.store import content_term_stats as term_stats_store
@@ -450,6 +450,7 @@ async def test_a_batch_the_backup_holds_in_part_comes_back_whole_and_term_df_is_
     assert served["postings"] and served["term_df"] and served["embed_queue"]
     model = entry.models[0]
     assert await vector_store.unembedded(old, entry.org_id, entry.ns_id, model) == 1
+    assert await content_postings.documents(old, entry.org_id, entry.ns_id) == (1, 1)
     # The backup copied the batch's heads and none of its text, terms, queue rows or counts,
     # as a backup that copied those tables before the batch and `heads` after it does.
     lexical = ("segments", "chunk_terms", "postings", "term_df", "embed_queue", "metering")
@@ -462,9 +463,11 @@ async def test_a_batch_the_backup_holds_in_part_comes_back_whole_and_term_df_is_
     try:
         new = await content_directory.writer_client(report.target)
         # The text, terms and queue rows from the batch log; `term_df` recounted from the
-        # postings, and the count of chunks without a vector from the chunks.
+        # postings, the count of chunks without a vector from the chunks, and the count of
+        # live documents from the heads.
         assert await _rows(new, entry, tables) == served
         assert await vector_store.unembedded(new, entry.org_id, entry.ns_id, model) == 1
+        assert await content_postings.documents(new, entry.org_id, entry.ns_id) == (1, 1)
         assert report.rows >= len(served["segments"]) + len(served["postings"])
     finally:
         await cw.shut_down()

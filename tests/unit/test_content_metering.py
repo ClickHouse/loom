@@ -633,6 +633,26 @@ async def test_a_pass_starts_after_the_shard_the_last_one_ran_out_of_time_on(
     assert seen == [3, 4, 1, 2] and ctx.cursor == ""
 
 
+async def test_a_pass_with_no_shards_named_walks_the_shards_no_restore_replaced(
+    shard: Shard, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A shard a whole shard's restore replaced is never metered: its namespaces serve from
+    the shard it was restored into, which meters them."""
+    seen: list[int] = []
+
+    async def serving_shards() -> list[int]:
+        return [1, 4]
+
+    async def meter_shard(s: int, refused: Any, result: app.Result) -> bool:
+        seen.append(s)
+        return True
+
+    monkeypatch.setattr(app.content_directory, "serving_shards", serving_shards)
+    monkeypatch.setattr(app, "meter_shard", meter_shard)
+    assert (await app.meter()).shards == 2
+    assert seen == [1, 4]
+
+
 def test_a_pass_has_time_for_the_longest_table_read() -> None:
     """The largest scan bound is below the deadline of a pass at the shortest interval, so a
     pass that meters stored bytes first always starts its reads."""
