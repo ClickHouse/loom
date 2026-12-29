@@ -408,8 +408,17 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     # A recheck answers a job like an upload's ingest. A server a release behind ingests an
     # audio or video upload as text and names `transcription` in `ignored_args`, as a
-    # current one does for a file that is not audio or video.
-    "knowledge.ingest": {"recheck_hidden": "", "transcription": ""},
+    # current one does for a file that is not audio or video, and a `.eml` or `.mbox`
+    # upload as one text document every reader of the namespace reads, naming `mailbox`
+    # and `mail_source`, or `own_mail`, one of which a current one requires of a mail
+    # file, there, as a current one does for a file that is not mail.
+    "knowledge.ingest": {
+        "mail_source": "",
+        "mailbox": "",
+        "own_mail": "",
+        "recheck_hidden": "",
+        "transcription": "",
+    },
     "knowledge.outline": {"include_hidden": ""},
     # A meeting's or chat's hit answers its first and last cited turns with or without
     # `include_turns`: `ignored_args` alone tells. A server that does not match whole

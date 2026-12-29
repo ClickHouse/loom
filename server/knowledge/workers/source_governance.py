@@ -66,7 +66,7 @@ CATALOG_SHARE = 0.95  # not a setting: the catalogue leg starts no owner past it
 async def run_pass() -> dict[str, int]:
     set_worker_identity(WORKER)
     started = time.monotonic()
-    reads = source_governance.PassReads()  # deployment-wide reads, made once for both legs
+    reads = source_governance.PassReads()  # deployment-wide reads, made once for its legs
     with record_pass(WORKER) as rec:
         revoked = await _revocation_leg(stop_at=started + MAX_PASS_SECONDS * REVOCATION_SHARE)
         set_worker_identity(WORKER)
