@@ -243,10 +243,11 @@ def _record_read_exposure(operation: str, input: Any, keys: list[str]) -> None:
 # (`_Watermark`), and by the newest version of the namespace's whole derived shadow for a
 # listing that counts rows of it (`_shadow_version`): a write stored in the shadow for
 # other readers, which can still take a row out of the listing, moves the last, and a grant
-# change the label scope. An entry outlives a change that moves none of them, until the
-# bound drops it: a write stored under a version below the newest of the name it is stored
-# in (a write draws its version before its insert), and a delete that writes no version
-# (an erasure, the retention window).
+# change the label scope. A change that moves none of them leaves an entry served for the
+# rest of its UTC day, the key's last part, or until the bound drops it: a write stored
+# under a version below the newest of the name it is stored in (a write draws its version
+# before its insert), and a delete that writes no version (an erasure, the retention
+# window).
 # The scopes and the filters are one digest in the key, so a key does not follow the filters
 # and arguments a request sent; the org and the namespace stay as text.
 _list_counts_cache: TtlCache[tuple[Any, ...], tuple[int, int]] = TtlCache(
