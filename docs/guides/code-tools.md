@@ -735,6 +735,12 @@ write the field or the result of a method on that field under the same
 configured key. The method must take no arguments. Inspect the files
 to confirm which settings apply at runtime.
 
+For flat output, you can ask where a conflicting value moves and where
+the writer reuses its key. Name the format and field in the report.
+An abbreviated key can match a field when a method on the record assigns
+a parameter with that abbreviation directly to the field on the record
+or a copy. Competing assignments to other fields rule out that match.
+
 A Go question such as “Where does the worker catch and report shutdown
 callback panics?” can identify the file that protects each callback.
 With `include_links=True` and the Python SDK's `scip` extra, the catalog checks

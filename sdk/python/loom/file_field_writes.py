@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_intent import paired_locations, sentences, simple_report
+from loom.file_intent import IDENTIFIER_PART, paired_locations, sentences, simple_report
 from loom.file_options import (
     _body,
     _child,
@@ -29,7 +30,8 @@ if TYPE_CHECKING:
     from loom.file_links import Link
     from loom.file_options import _Decl
 
-_OUTPUT = re.compile(r"\b([a-z]+) (?:logs?|records?|output|events?|messages?)\b")
+_UNIT = r"(?:log|record|output|event|message)"
+_OUTPUT = re.compile(rf"\b(?P<format>[a-z]+) (?P<unit>{_UNIT})s?\b")
 _WRITER = re.compile(r"([A-Za-z]+?)(?:Writer|Formatter|Renderer|Encoder|Serializer)")
 _CUSTOM = r"(?:custom|extra|user|user-provided|supplied|provided|existing|original)"
 _STANDARD = r"(?:built[- ]in|standard|reserved|default|actual)"
@@ -43,8 +45,9 @@ _MOVE = re.compile(
     r"(?:renamed|moved(?: aside)?|prefixed|relocated)"
 )
 _WRITE = re.compile(
-    rf"where is (?:the )?(?:{_STANDARD} )?([a-z]+)(?: field)? (?:stored|written|set|added)"
-    r"(?: under (?:the|its) (?:configured|chosen|custom) (?:name|key))?"
+    rf"where is (?:the )?(?:{_STANDARD} )?(?:(?P<unit>{_UNIT}) )?"
+    r"(?P<field>(?!field\b)[a-z]+)(?: field)? (?:stored|written|set|added)"
+    r"(?: under (?:(?:the|its) (?:configured|chosen|custom)|(?P<same>that|the same)) (?:name|key))?"
 )
 _EXCLUDE = re.compile(
     r"\b(?:no|not|never|neither|without|except|unless|or|instead|before|after|only|exclude|"
@@ -60,6 +63,12 @@ class _Request(NamedTuple):
 
 
 _FORMAT = re.compile(r"(?:in|for) (?:the |our |my )?" + _OUTPUT.pattern + r",? ")
+_CONFLICT = r"(?:collides|clashes|conflicts)"
+_COLLISION = re.compile(
+    rf"(?:in|for) (?:the |our |my )?(?:flat )?{_OUTPUT.pattern},? "
+    rf"(?:a|an|the|our|my) {_CUSTOM} field {_CONFLICT} "
+    rf"with (?:the |our |my )?(?:configured|chosen|{_STANDARD}) (?P<field>[a-z]+) (?:key|name)"
+)
 
 
 def _observation(sentence: str) -> bool:
@@ -73,9 +82,10 @@ def _observation(sentence: str) -> bool:
 
 def _request(query: str) -> _Request | None:
     parts = sentences(query)
+    collision = _COLLISION.fullmatch(parts[0].lower) if len(parts) == 2 else None
     if (
         not parts
-        or any(s.asked or not _observation(s.lower) for s in parts[:-1])
+        or any(s.asked or (not collision and not _observation(s.lower)) for s in parts[:-1])
         or _OTHER_INTENT.search(query)
         or _ordered_anchors(query)
         or not re.fullmatch(r"[a-zA-Z ,.?-]+", query)
@@ -83,12 +93,16 @@ def _request(query: str) -> _Request | None:
     ):
         return None
     text = query.lower()
-    formats = set(_OUTPUT.findall(text))
+    # A field such as "message" also looks like an output noun. Only the
+    # introduction names the format when both requests refer to its key.
+    formats = {collision["format"]} if collision else {m["format"] for m in _OUTPUT.finditer(text)}
     if len(formats) != 1 or not re.search(rf"\b{_CUSTOM} (?:[a-z]+ )?fields?\b", text):
         return None
     report = " ".join(s.lower for s in parts[:-1])
     question = parts[-1].lower
     if intro := _FORMAT.match(question):
+        if collision:
+            return None
         question = question[intro.end() :]
     if not (pair := paired_locations(question)):
         return None
@@ -96,17 +110,37 @@ def _request(query: str) -> _Request | None:
         if not (action := _MOVE.fullmatch(move)):
             continue
         write = _WRITE.fullmatch(other)
-        if not write and not _GROUP.fullmatch(other):
+        if write:
+            if write["unit"] and (not collision or write["unit"] != collision["unit"]):
+                continue
+            if write["same"] and not collision:
+                continue
+        elif collision or not _GROUP.fullmatch(other):
             continue
         # A field mentioned in the report cannot override a different request.
         names = set(re.findall(rf"\b{_STANDARD} ([a-z]+)\b", report))
         names.update(re.findall(rf"\b{_CUSTOM} ([a-z]+) field\b", report))
         names.update(name for name in action.groups() if name)
+        if collision:
+            names.add(collision["field"])
         if write:
-            names.add(write[1])
+            names.add(write["field"])
         if len(names) == 1:
             return _Request(formats.pop(), names.pop(), not write, move == pair.first)
     return None
+
+
+def requested(catalog: FileCatalog, query: str) -> bool:
+    """Two locations for a collision need the same key, even when names match."""
+    text = query.lower()
+    return bool(
+        len(text) <= 256
+        and "field" in text
+        and _OUTPUT.search(text)
+        and len(re.findall(r"\bwhere\b", text)) == 2
+        and (_MOVE.search(text) or re.search(rf"\b{_CONFLICT}\b", text))
+        and any(m.path.endswith(".go") for m in catalog._modules)
+    )
 
 
 def _candidates(catalog: FileCatalog) -> Iterator[tuple[Link, str]]:
@@ -369,6 +403,95 @@ def _aliases(record: _Decl, field: str) -> Iterator[str]:
         return
 
 
+def _new_record(fn: Node, owner: str) -> bool:
+    """A pointer result alone could be nil or point to an unrelated record."""
+    body = _body(fn)
+    if (
+        _child(fn, "parameters") != "()"
+        or _child(fn, "result") != "*" + owner
+        or len(body) != 1
+        or body[0].type != "return_statement"
+        or len(parts := _items(body[0])) != 1
+        or len(values := _items(parts[0])) != 1
+        or _child(values[0], "operator") != "&"
+        or not (value := values[0].child_by_field_name("operand"))
+    ):
+        return False
+    return value.type == "composite_literal" and _child(value, "type") == owner
+
+
+def _parameter_keys(record: _Decl, decls: Mapping[str, _Decl], keys: set[str]) -> dict[str, str]:
+    """Tie a shorter key to a typed parameter assigned to one field of this record."""
+    fields = _fields(record)
+    names = {field.lower() for field in fields}
+    wanted: dict[str, str] = {}
+    for key in keys:
+        words = IDENTIFIER_PART.findall(key)
+        if not words or not key.endswith(words[-1]) or len(words[-1]) < 3:
+            continue
+        word = words[-1].lower()
+        if word in names:
+            continue
+        if word in wanted:
+            return {}
+        wanted[word] = key
+    if not wanted:
+        return {}
+    found: dict[str, str] = {}
+    budget = 8192
+    owner = record.row.name
+    for name, method in decls.items():
+        if not name.startswith(owner + "::"):
+            continue
+        fn = method.node
+        budget -= fn.descendant_count
+        if budget < 0:
+            return {}
+        recv, typ = _receiver(fn)
+        params = {
+            _child(p, "name"): _child(p, "type")
+            for p in _items(fn.child_by_field_name("parameters"))
+            if len(p.children_by_field_name("name")) == 1 and _child(p, "name") in wanted
+        }
+        body = fn.child_by_field_name("body")
+        if not params or typ != owner or recv == "_" or not body:
+            continue
+        uses = Counter(_text(ref) for ref in _nodes(body, "identifier"))
+        copy = ""
+        for step in _body(fn):
+            if (
+                step.type not in ("short_var_declaration", "assignment_statement", "if_statement")
+                or _rebound(step, recv, copy, *params)
+                or any(_nodes(step, "return_statement", "goto_statement"))
+            ):
+                break
+            left, right = _child(step, "left"), _child(step, "right")
+            if (
+                step.type == "short_var_declaration"
+                and left.isidentifier()
+                and left != "_"
+                and (call := re.fullmatch(rf"{recv}\.(\w+)\(\)", right))
+                and (clone := decls.get(owner + "::" + call[1]))
+                and _new_record(clone.node, owner)
+            ):
+                copy = left
+                continue
+            if _child(step, "operator") != "=" or right not in params:
+                continue
+            obj, _, field = left.partition(".")
+            if obj in (recv, copy) and fields.get(field) == params[right]:
+                key = wanted[right]
+                letters = iter(field.lower())
+                if (
+                    uses[right] != 1
+                    or not field.lower().startswith(right[0])
+                    or not all(c in letters for c in right)
+                ):
+                    field = ""
+                found[key] = field if found.get(key, field) == field else ""
+    return found
+
+
 def _writes(
     steps: list[Node],
     data: str,
@@ -376,6 +499,7 @@ def _writes(
     row: str,
     moves: set[tuple[str, str]],
     string_fields: set[str],
+    parameter_keys: Mapping[str, str],
 ) -> Iterator[str]:
     """Stop at the first statement that might replace the map or its keys."""
     seen = set()
@@ -410,7 +534,11 @@ def _writes(
         if value[2] and value[2] not in formats:
             break
         seen.add(write[2])
-        if not optional and write[2].endswith(value[1]) and not value[2]:
+        if optional or value[2]:
+            continue
+        if write[2].endswith(value[1]) or (
+            right == f"{row}.{value[1]}" and parameter_keys.get(write[2]) == value[1]
+        ):
             yield value[1]
 
 
@@ -466,7 +594,10 @@ def _fields_written(
     if not resolver or not _resolves(resolver.node):
         return
     string_fields = {f"{recv}.{n}" for n, t in _fields(writer).items() if t == "string"}
-    for field in _writes(steps[at + 1 :], data, _text(args[1]), param[1], moves, string_fields):
+    parameter_keys = _parameter_keys(record, decls, keys)
+    for field in _writes(
+        steps[at + 1 :], data, _text(args[1]), param[1], moves, string_fields, parameter_keys
+    ):
         for alias in _aliases(record, field):
             yield alias, grouped
 

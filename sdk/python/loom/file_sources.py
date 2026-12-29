@@ -921,6 +921,8 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         return bool(order)
     if needs_recovery(query, catalog):
         return recovery_call(query, catalog, cold=True) is not None
+    if file_field_writes.requested(catalog, query):
+        return file_field_writes.can_locate(catalog, query)
     if writer := file_writer_flags.request(catalog, query):
         return file_writer_flags.can_read(catalog, query, writer[0])
     if len(paths) >= 2 and default_request(query, catalog) and _locations(query, paths[:2]):
@@ -960,7 +962,6 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             and (question.choice is not None or _available(catalog) is not None)
         )
         or can_pair_operations(catalog, query)
-        or file_field_writes.can_locate(catalog, query)
         or can_follow(catalog, query)
         or can_trace(catalog, query, paths)
         or can_retry(catalog, query, paths)
@@ -985,7 +986,11 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
-    if needs_recovery(query, catalog) or file_dispatch.needs_order(query):
+    if (
+        needs_recovery(query, catalog)
+        or file_dispatch.needs_order(query)
+        or file_field_writes.requested(catalog, query)
+    ):
         return _can_use_local(query, paths, catalog)
     # A live pair can use source even when a single-file hint cannot.
     if (
@@ -1711,6 +1716,7 @@ def _preview_request(
         or comparing_runs(query)
         or needs_recovery(query, catalog)
         or file_composition.requested(catalog, query)
+        or file_field_writes.requested(catalog, query)
     ):
         return None
     files = _checked_files(namespace, preview)
@@ -2454,6 +2460,8 @@ class SourceCatalog:
         if needs_recovery(query, self.catalog):
             recovery = recovery_call(query, self.catalog)
             return recovery.paths(query) if recovery and recovery in self._recoveries else ()
+        if file_field_writes.requested(self.catalog, query):
+            return file_field_writes.paths(query, self._field_writes, _digest)
         if response_header(query, self.catalog):
             return header_paths(query, self._headers, _digest)
         if needs_copy(query, self.catalog):
@@ -2481,10 +2489,6 @@ class SourceCatalog:
         if (classes := self._class_paths(query)) is not None:
             return classes
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
-            return pair
-        if self._field_writes and (
-            pair := file_field_writes.paths(query, self._field_writes, _digest)
-        ):
             return pair
         if self._queries and (lookup := query_request(query, self.catalog)):
             path = self._queries.get(_digest(lookup))
