@@ -50,6 +50,12 @@ _KEEP = re.compile(
 )
 
 
+class Retained(NamedTuple):
+    owner: str
+    field: bytes
+    unique_names: bool
+
+
 class Request(NamedTuple):
     caller: str
     owner: str
@@ -67,10 +73,12 @@ class Request(NamedTuple):
         parts = link.target.qualified.split("::")
         return len(parts) == 3 and parts[1] == self.owner
 
-    def matches(self, name: str, retained: tuple[str, bytes] | None) -> bool:
-        if not retained or retained[1] != self.field:
+    def matches(self, name: str, retained: Retained | None) -> bool:
+        if not retained or retained.field != self.field:
             return False
-        return name == self.caller if self.caller else retained[0] == self.owner
+        if self.caller:
+            return retained.unique_names and name == self.caller
+        return retained.owner == self.owner
 
 
 def _reduced(before: str, after: str) -> bool:
@@ -94,8 +102,8 @@ def _owner(query: str) -> Request | None:
 def tail_request(query: str) -> Request | None:
     if len(query) > 256 or "trailing " not in query:
         return None
-    if "loop" not in query:
-        return _owner(query)
+    if owner := _owner(query):
+        return owner
     parts = sentences(query)
     if len(parts) not in (1, 2):
         return None
@@ -284,9 +292,9 @@ def _retained_field(fn: ast.FunctionDef, cls: ast.ClassDef) -> str:
     return ""
 
 
-def _may_replace(tree: ast.Module, method: str) -> bool:
+def _may_replace(writes: set[str], method: str) -> bool:
     # Either module can replace the method on its class or on an instance.
-    return not _writes(tree).isdisjoint(
+    return not writes.isdisjoint(
         {
             method,
             "*",
@@ -305,8 +313,8 @@ class TailIndex:
 
     def __init__(self, catalog: FileCatalog) -> None:
         self._owners = catalog._owners
-        self._targets: dict[_Declaration, str] = {}
-        self._fields: dict[_Declaration, bytes] = {}
+        self._targets: dict[_Declaration, tuple[str, set[str]]] = {}
+        self._fields: dict[_Declaration, str] = {}
 
     def record(
         self, row: _Declaration, node: ast.FunctionDef, tree: ast.Module, cls: ast.ClassDef | None
@@ -314,7 +322,7 @@ class TailIndex:
         if (
             row.tier != "treesitter"
             or row.kind not in ("method", "function")
-            or len(self._owners.get(row.name, ())) != 1
+            or self._owners.get(row.name, ()).count(row) != 1
         ):
             return
         module = row.path[:-3].replace("/", ".")
@@ -323,11 +331,12 @@ class TailIndex:
                 return
             owner, method = choice
             names = _bindings(tree)
+            writes = _writes(tree)
             if (
                 names[row.name] != 1
                 or names[owner] != 1
                 or any(names[k] for k in ("*", "isinstance", "str", method))
-                or _may_replace(tree, method)
+                or _may_replace(writes, method)
             ):
                 return
             # Only a direct import identifies the type of the string conversion.
@@ -340,7 +349,10 @@ class TailIndex:
                     continue
                 if any(a.name == owner and not a.asname for a in statement.names):
                     package = module.rpartition(".")[0]
-                    self._targets[row] = f"{package}.{statement.module}::{owner}::{method}"
+                    self._targets[row] = (
+                        f"{package}.{statement.module}::{owner}::{method}",
+                        writes,
+                    )
             return
         if row.qualified != f"{module}::{cls.name}::{row.name}" or not (
             field := _retained_field(node, cls)
@@ -355,7 +367,7 @@ class TailIndex:
             return
         if (classes[0].start, classes[0].end) != (cls.lineno, cls.end_lineno):
             return
-        if _may_replace(tree, row.name):
+        if _may_replace(_writes(tree), row.name):
             return
         names = _bindings(tree)
         if (
@@ -363,9 +375,19 @@ class TailIndex:
             and not any(names[k] for k in ("*", "len", row.name))
             and _plain_fields(tree, cls.name, {field}, names)
         ):
-            self._fields[row] = _key(field.lstrip("_"))
+            # Ignore the instance stores on the class itself, including the verified copy.
+            external = ast.Module(
+                body=[stmt for stmt in tree.body if stmt is not cls], type_ignores=[]
+            )
+            if field not in _writes(external):
+                self._fields[row] = field
 
-    def field(self, caller: _Declaration, target: _Declaration) -> tuple[str, bytes] | None:
-        if self._targets.get(caller) != target.qualified or not (field := self._fields.get(target)):
+    def field(self, caller: _Declaration, target: _Declaration) -> Retained | None:
+        binding = self._targets.get(caller)
+        field = self._fields.get(target)
+        if not binding or binding[0] != target.qualified or not field or field in binding[1]:
             return None
-        return target.qualified.split("::")[-2], field
+        # A class identifies the operand even when a different file reuses the
+        # caller's name. Count every verified caller before deciding uniqueness.
+        unique = len(self._owners[caller.name]) == len(self._owners[target.name]) == 1
+        return Retained(target.qualified.split("::")[-2], _key(field.lstrip("_")), unique)

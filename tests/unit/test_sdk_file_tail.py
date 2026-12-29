@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.unit.test_sdk_file_handoffs import _EDGE, _FILES, _NUMBER, _check
+from tests.unit.test_sdk_file_handoffs import _EDGE, _FILES, _NUMBER, _SWITCH, _check
 
 _PAIR = (_FILES[0], _FILES[1])
 _CHOICE = "Where does the formatter decide whether to remove trailing zeros"
@@ -67,7 +67,39 @@ def test_missing_or_ambiguous_edges_cannot_bind_the_operand() -> None:
     _check(_NUMBER, _QUESTION, (), links=())
     _check(_NUMBER, _QUESTION, (), links=((0, 0, 1, 0),))
     another = _NUMBER[_FILES[0]].replace("format_number", "normalize")
-    _check({**_NUMBER, "lib/rival.py": another}, _QUESTION, (), links=(*_EDGE, (3, 0, 1, 1)))
+    callers = {**_NUMBER, "lib/rival.py": another}
+    for decoy in ("unrelated", "normalize", "format_number"):
+        sources = {**callers, "lib/extra.py": f"def {decoy}(data): return data\n"}
+        _check(sources, _QUESTION, (), links=(*_EDGE, (3, 0, 1, 1)))
+
+
+def test_a_bare_name_must_be_unique_only_when_the_request_names_the_caller() -> None:
+    sources = {**_NUMBER, "lib/extra.py": "def format_number(data): return data\n"}
+    _check(sources, _QUESTION, _PAIR, links=_EDGE)
+    _check(sources, _SWITCH, (), links=_EDGE)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"), [("series", "loop"), ("Number", "Sloop"), ("service", "loop")]
+)
+def test_the_word_loop_does_not_change_the_question(old: str, new: str) -> None:
+    sources = {p: t.replace(old, new) for p, t in _NUMBER.items()}
+    query = (_REPORT + _QUESTION).replace(old, new).replace(old.lower(), new.lower())
+    _check(sources, query, _PAIR, links=_EDGE)
+
+
+@pytest.mark.parametrize("path", _PAIR)
+@pytest.mark.parametrize(
+    "write",
+    [
+        "Number._series = property(lambda s: (1, 0, 0), lambda s, v: None)",
+        "setattr(Number, '_series', trap)",
+    ],
+)
+def test_neither_module_can_replace_the_returned_field(path: str, write: str) -> None:
+    sources = {**_NUMBER, path: _NUMBER[path] + write + "\n"}
+    for query in (_REPORT + _QUESTION, _SWITCH):
+        _check(sources, query, (), links=_EDGE)
 
 
 def test_another_type_and_another_field_are_independent() -> None:

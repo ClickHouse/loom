@@ -20,7 +20,7 @@ from loom import (
 )
 from loom.file_intent import paired_locations
 from loom.file_selection import _EXCLUSION, _OTHER_INTENT, _locations, _ordered_anchors
-from loom.file_tail import TailIndex, tail_request
+from loom.file_tail import Retained, TailIndex, tail_request
 
 if TYPE_CHECKING:
     from loom.file_catalog import FileCatalog
@@ -192,7 +192,7 @@ class _Span(NamedTuple):
 class Handoff(NamedTuple):
     caller: _Span
     target: _Span
-    retained: tuple[str, bytes] | None = None
+    retained: Retained | None = None
     conflicts: tuple[bytes, ...] = ()
 
 
