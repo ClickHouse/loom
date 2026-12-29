@@ -99,7 +99,8 @@ def _never(_row: directory.Cell) -> str:
 async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
     import asyncpg
 
-    # The database names another zone, so the zone read below is the one a session names.
+    # The database's default zone is Europe/Berlin, which a session that names none takes,
+    # so the zone read below is the one the directory's session names.
     admin = await asyncpg.connect(dsn)
     try:
         await admin.execute(
@@ -108,6 +109,11 @@ async def test_the_directory_places_once_and_holds_the_quota(dsn: str) -> None:
         )
     finally:
         await admin.close()
+    plain = await asyncpg.connect(dsn)
+    try:
+        assert await plain.fetchval("SHOW TimeZone") == "Europe/Berlin"
+    finally:
+        await plain.close()
     assert isinstance(await directory.migrate(), list)
     assert await directory.migrate() == []  # applied once
     # Every pool connection commits synchronously under read committed and counts time in

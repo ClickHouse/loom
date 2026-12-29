@@ -505,7 +505,7 @@ async def test_every_session_counts_and_renders_time_in_utc(monkeypatch, sent) -
     """The pool, a dedicated session and the retirement proof each start with `TimeZone`
     set to `UTC`, so a day of an interval is 24 hours whatever zone the server, the
     database or the role names; a cell's pool sends the tenancy marker beside it, and
-    the text format settings a move's copy adds to its session name the same zone."""
+    a move's copy sessions add text format settings that name the same zone."""
     monkeypatch.setattr(settings, "pg_dsn", "postgres://u@h/d")
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(pg, "_pools", weakref.WeakKeyDictionary())
