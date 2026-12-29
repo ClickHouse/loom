@@ -88,20 +88,6 @@ def served_content_sha256(value: Any) -> str:
     return "" if value is None else sha256_value_json(json.dumps(value, default=str))
 
 
-def text_content_sha256(text: str) -> str:
-    """The content hash of the value a row's stored `text` holds, which is the hash its
-    write took of the value; '' for no text. A ClickHouse read serves an object as its
-    JSON column renders it, so the hash of the served value is another one where the
-    column does not render the object as written: a null member, an empty object, a whole
-    float, a dotted key. A text nested past what the encoder writes has no hash here."""
-    if not text:
-        return ""
-    try:
-        return served_content_sha256(clickhouse_row_value({"value": text}))
-    except RecursionError:
-        return ""
-
-
 def served_row_value(row: Mapping[str, Any]) -> Any:
     """The value the row serves, never a display excerpt or stored hash. Under Postgres a
     head serves its stored text, whatever its JSON column holds: a row restored from a

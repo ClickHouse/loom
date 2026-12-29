@@ -2049,6 +2049,7 @@ def test_the_memory_check_serves_nothing_and_skips_chunk_keys(
     class _Row:
         version = 4
         value = {"text": "x"}
+        value_text = '{"text": "x"}'
         agent, user_id, session_id = "mcp", "-", "-"
         status, requires_review = "proposed", True
         source_trace = ""

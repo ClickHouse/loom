@@ -927,6 +927,7 @@ def test_an_add_target_is_the_plans_own_write_as_a_clickhouse_read_serves_it(
     head = asyncio.run(handlers.readable_version(key, exact=True))
     assert head is not None and head.content_sha256 == served_content_sha256(rendered)
     assert head.content_sha256 != served_content_sha256(value)
+    assert head.written_sha256 == served_content_sha256(value)
     assert plans.own_write("c1", stored, head)
     row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
     assert asyncio.run(plans._existing(row, stored)) == (None, False)
@@ -940,7 +941,7 @@ def test_the_resume_read_finds_the_row_published_for_an_object_the_column_render
     value for another writer's, which ends the accept stale over the plan's own write;
     when a row that holds another text under the item's trace counts as published; or
     when a row without the item's trace is read a second time."""
-    from server.core.hashing import served_content_sha256, text_content_sha256
+    from server.core.hashing import served_content_sha256
     from server.knowledge.app import corrections_apply
     from server.memory.app.handlers import ReadableRow
 
@@ -948,13 +949,13 @@ def test_the_resume_read_finds_the_row_published_for_an_object_the_column_render
     stored = _stored({**_add("a", "pricing/new"), "value": value})
     row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
     served = served_content_sha256(rendered)
-    texts = [json.dumps(value)]
+    held = [value]  # the value the row's stored text holds
     asked: list[tuple[str, bool]] = []
 
     async def readable(key: Any, *, exact: bool = False) -> Any:
         asked.append((key.memory_key, exact))
-        text = text_content_sha256(texts[-1])
-        return ReadableRow(8, served, "-", "-", "-", "active", False, "correction:c1:a", text)
+        took = served_content_sha256(held[-1])
+        return ReadableRow(8, served, "-", "-", "-", "active", False, "correction:c1:a", took)
 
     monkeypatch.setattr("server.memory.app.handlers.readable_version", readable)
     head = _served(value=rendered, content_sha256=served, source_trace="correction:c1:a")
@@ -967,7 +968,7 @@ def test_the_resume_read_finds_the_row_published_for_an_object_the_column_render
     )
     assert asked == [("pricing/new", True)]
     # The same served object over another text, as a later writer's row holds one.
-    texts.append(json.dumps(rendered))
+    held.append(rendered)
     assert asyncio.run(corrections_apply._found_again(row, stored, head)) == (None, False)
     other = _served(value=rendered, content_sha256=served, source_trace="session:42")
     assert asyncio.run(corrections_apply._found_again(row, stored, other)) == (None, False)
@@ -977,16 +978,171 @@ def test_the_resume_read_finds_the_row_published_for_an_object_the_column_render
 def test_a_row_read_without_its_text_is_the_plans_own_write_by_its_served_hash_alone() -> None:
     """Fails when a row whose read carries no stored text matches a value by an empty
     hash, or no longer matches the value it serves."""
-    from server.core.hashing import served_content_sha256, text_content_sha256
-
     value, rendered = _RENDERED["a null member"]
-    assert text_content_sha256("") == ""
-    assert text_content_sha256(json.dumps(value)) == served_content_sha256(value)
-    assert text_content_sha256('"a lesson"') == served_content_sha256("a lesson")
     stored = _stored({**_add("a", "pricing/new"), "value": value})
     assert not plans.own_write("c1", stored, _held("correction:c1:a", rendered))
     as_served = _stored({**_add("a", "pricing/new"), "value": rendered})
     assert plans.own_write("c1", as_served, _held("correction:c1:a", rendered))
+
+
+def _read(value: Any, rendered: Any, trace: str, **columns: Any) -> Any:
+    """The row a write of `value` under `trace` stores, as a ClickHouse read hydrates
+    it: it serves `rendered` and holds the text of `value`."""
+    import server.memory.store as memory_repo
+    from tests.unit.memory_rows import projection_row
+
+    stored = {"value": json.dumps(value), "source_trace": trace, "version": 8, **columns}
+    row = projection_row(org="o", namespace="ns", **stored)
+    return memory_repo._hydrate({**row, "value": json.dumps(rendered)})
+
+
+@pytest.mark.parametrize("shape", _RENDERED)
+def test_a_revise_target_is_the_plans_own_write_as_a_clickhouse_read_serves_it(
+    monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """Fails when the read of a row by its id carries no hash of the value its stored
+    text holds: the plan read then takes the row an accept published for a `revise` to
+    a value the column renders otherwise for another writer's, and serves
+    `target_changed` over the plan's own write."""
+    import server.memory.store as memory_repo
+    from server.core.hashing import served_content_sha256
+    from server.memory.app import handlers
+
+    value, rendered = _RENDERED[shape]
+    stored = _stored({**_item("price"), "value": value})
+    published = _read(value, rendered, "correction:c1:price")
+    assert _canonical(published.value) == _canonical(rendered)
+
+    async def get_by_id(memory_id: str, **_: Any) -> Any:
+        assert memory_id == MEMORY_ID
+        return published
+
+    async def by_id(_: Any, *, in_namespace: str) -> SimpleNamespace:
+        return _served(content_sha256=served_content_sha256(rendered), value=rendered)
+
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(handlers, "handle_memory_get_by_id", by_id)
+    now = asyncio.run(handlers.readable_by_id("o", "ns", MEMORY_ID))
+    assert now is not None
+    assert (now.content_sha256, now.written_sha256) == (
+        served_content_sha256(rendered),
+        served_content_sha256(value),
+    )
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    current, changed = asyncio.run(plans._existing(row, stored))
+    assert changed is False
+    assert current is not None and _canonical(current["value"]) == _canonical(rendered)
+
+
+@pytest.mark.parametrize(
+    ("trace", "text", "hashed"),
+    [
+        ("correction:c1:a", True, True),
+        ("memory.set_aside:correction:c1:a", True, True),
+        ("session:42", True, False),
+        ("", True, False),
+        ("correction:c1:a", False, False),
+    ],
+)
+def test_only_a_row_a_plan_published_carries_the_hash_its_write_took(
+    monkeypatch: pytest.MonkeyPatch, trace: str, text: bool, hashed: bool
+) -> None:
+    """Fails when a point read hashes the stored text of a row no plan published, which
+    no reader compares; gives a hash for a row read without its text; or gives another
+    hash than the write's for a string, whose stored text is its JSON form."""
+    from server.core.hashing import served_content_sha256
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers
+
+    found = _read("a lesson", "a lesson", trace)
+    assert found.value_text == '"a lesson"'
+    if not text:
+        found = found.model_copy(update={"value_text": ""})
+
+    async def lookup(*_: Any, **__: Any) -> Any:
+        return found
+
+    monkeypatch.setattr(handlers, "_point_lookup", lookup)
+    key = MemoryGetInput(org="o", namespace="ns", memory_key="k")
+    head = asyncio.run(handlers.readable_version(key, exact=True))
+    assert head is not None and head.content_sha256 == served_content_sha256("a lesson")
+    assert head.written_sha256 == (served_content_sha256("a lesson") if hashed else "")
+
+
+def test_a_published_decision_that_was_set_aside_is_the_plans_own_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`memory.set_aside` writes a decision's next version with its text, and its trace
+    behind the op's prefix. Fails when the plan read takes that row for another
+    writer's, so the page says the target changed or the key is taken, while the
+    accept's resume read, which reads the trace as `memory.get` serves it, counts the
+    row as published."""
+    import server.memory.store as memory_repo
+    from server.core.hashing import served_content_sha256
+    from server.memory.api.models_crud import MemoryGetInput
+    from server.memory.app import handlers
+    from server.memory.domain.delete_marks import set_aside_trace
+
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    revised, added = _stored(_item("price")), _stored(_add("a", "pricing/new"))
+    held = {
+        name: _read(
+            item["value"],
+            item["value"],
+            set_aside_trace(f"correction:c1:{name}"),
+            memory_type="decision",
+        )
+        for name, item in (("price", revised), ("a", added))
+    }
+
+    async def get_by_id(memory_id: str, **_: Any) -> Any:
+        return held["price"]
+
+    async def lookup(*_: Any, **__: Any) -> Any:
+        return held["a"]
+
+    async def by_id(_: Any, *, in_namespace: str) -> SimpleNamespace:
+        value = revised["value"]
+        return _served(content_sha256=served_content_sha256(value), value=value)
+
+    monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
+    monkeypatch.setattr(handlers, "_point_lookup", lookup)
+    monkeypatch.setattr(handlers, "handle_memory_get_by_id", by_id)
+    by_key = MemoryGetInput(org="o", namespace="ns", memory_key="pricing/new")
+    reads = (
+        asyncio.run(handlers.readable_by_id("o", "ns", MEMORY_ID)),
+        asyncio.run(handlers.readable_version(by_key, exact=True)),
+    )
+    assert [read.source_trace for read in reads if read is not None] == [
+        "correction:c1:price",
+        "correction:c1:a",
+    ]
+    assert asyncio.run(plans._existing(row, revised))[1] is False
+    assert asyncio.run(plans._existing(row, added)) == (None, False)
+
+
+def test_the_resume_read_of_a_row_gone_by_its_second_read_finds_no_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the accept's resume read raises, or records the item as published,
+    for a head that carries the item's trace, serves another hash than the value's and
+    is gone when its own read is made."""
+    from server.core.hashing import served_content_sha256
+    from server.knowledge.app import corrections_apply
+
+    value, rendered = _RENDERED["a null member"]
+    stored = _stored({**_add("a", "pricing/new"), "value": value})
+    row = {"org": "o", "namespace": "ns", "correction_id": "c1"}
+    asked: list[tuple[str, bool]] = []
+
+    async def gone(key: Any, *, exact: bool = False) -> None:
+        asked.append((key.memory_key, exact))
+
+    monkeypatch.setattr("server.memory.app.handlers.readable_version", gone)
+    served = served_content_sha256(rendered)
+    head = _served(value=rendered, content_sha256=served, source_trace="correction:c1:a")
+    assert asyncio.run(corrections_apply._found_again(row, stored, head)) == (None, False)
+    assert asked == [("pricing/new", True)]
 
 
 @pytest.mark.parametrize("proposed", [True, False])
