@@ -61,6 +61,7 @@ SAMPLES: dict[str, Any] = {
     "namespaces": NAMESPACES,
     "narrow": ["x"],
     "nearest": ["x"],
+    "paths": [{"access": "namespace", "needs_ack": True, "word": ""}],
     "smallest_s": 60,
     "targets": ["user:person@example.com"],
 }

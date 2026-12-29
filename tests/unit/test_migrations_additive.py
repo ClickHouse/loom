@@ -302,6 +302,10 @@ def test_detector_reads_statements_not_comments() -> None:
 # key is also the ReplacingMergeTree's merge key: a reordered key merges the
 # same rows, a key with other columns does not, and needs the reason here.
 REVIEWED_KEY_CHANGES = {
+    "memory_chunks": "a named user's import replaces only that user's copy of the same "
+    "passage. The empty suffix keeps earlier rows with their tombstones",
+    "memory_chunk_sources": "each named import keeps its links by user and content hash. "
+    "The empty suffix keeps all other links in their existing replacement groups",
     "code_pr_reviews": "path joins the key: a review comment's path is fixed on the forge, "
     "so one comment is still one row",
     "operator_edges": "author joins the key: each author's edge between two keys is its own "

@@ -52,6 +52,7 @@ from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
+from server.core.principals import subject_in
 from server.core.read_envelope import (
     Applied,
     BudgetCutReason,
@@ -85,9 +86,15 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.source_access import Admitted, ReadPlan
 from server.knowledge.app.source_corpus import Proofs
-from server.knowledge.domain.addresses import key, parse_entity, strip_mirror
+from server.knowledge.domain.addresses import (
+    key,
+    parse_decision_address,
+    parse_entity,
+    strip_mirror,
+)
 from server.knowledge.domain.document_access import source_id
 from server.knowledge.domain.entity_options import ENTITY_REFUSED
+from server.knowledge.domain.findings import parse_finding_address
 from server.knowledge.domain.item_links import (
     CHECKS,
     CURSOR_CHARS_MAX,
@@ -351,7 +358,9 @@ async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
     asserts whose canonical address is its stored one or, for a mirrored copy, its
     `address` without the suffix. One alias read serves every item a form field holds; an
     item at an address no link can name keeps no key."""
-    own = [_keys(org, (r.address, *document_addresses(r.address))) for r in refs]
+    own = [
+        _keys(org, (r.address, *document_addresses(r.address), *_stored_decision(r))) for r in refs
+    ]
     names: dict[Address, set[str]] = {}
     for r, keys in zip(refs, own, strict=True):
         if keys:
@@ -369,6 +378,14 @@ async def with_keys(org: str, refs: Sequence[SeedRef]) -> list[SeedRef]:
 
 def _at(ref: SeedRef) -> Address:
     return (ref.namespace, ref.source_uri)
+
+
+def _stored_decision(ref: SeedRef) -> tuple[str, ...]:
+    """The stored address of a per-item decision, which its links name, where its node shows
+    its collection's (`_decision_end`); none for any other item."""
+    if ref.source_uri != ref.address and parse_decision_address(ref.source_uri) is not None:
+        return (ref.source_uri,)
+    return ()
 
 
 def stored_pairs(
@@ -495,12 +512,18 @@ class EndRef:
     """A link's other end as stored, by its address key, with the items whose rows assert
     that link, by namespace and address: its item is looked for by its own address in
     the namespace of each of them the reader may read, in that order, then in the
-    seed's."""
+    seed's. `listed` is the side that lists the link, where each asserting namespace's
+    item is looked for too."""
 
     key: int
     address: str
     owners: tuple[Address, ...]
     seed_namespace: str
+    # the side that lists the link, by key and address, each once, as its rows name it:
+    # those of each asserting item other than the seed, and the seed's own where a row
+    # of the link carries an attribute. The item each asserting namespace stores there
+    # is looked for too (`resolve`)
+    listed: tuple[tuple[int, str], ...] = ()
 
     def namespaces(self, readable: Container[Address] | None = None) -> list[str]:
         """The namespace of each owner (each one in `readable`, when given), then the
@@ -516,7 +539,7 @@ class Resolved:
     what its node shows. `copies` are the plan's admissions of the mirrored copies it
     rests on, the proof an answer that serves it retains: the copy found, the copy whose
     alias named it, and those of the end it stands in for (`_one_item_per_address`).
-    `also_found` are the other items its link found at the address."""
+    `also_found` are the other items its link found at the address of either end."""
 
     address: str
     namespace: str
@@ -535,10 +558,14 @@ class Resolved:
     # true when it stands in for another item at the same address, the one the link's
     # own end found, whose revision the link's `revision` attribute names
     stands_in: bool = False
-    # where the other items are stored that the address forms of this link found at the
-    # address, each by its own end (`_one_item_per_address`): the link's edge is masked
-    # under them too (`_edge`)
+    # where the other items are stored that this link found at the address of either
+    # end: the item each of its address forms found by its own end
+    # (`_one_item_per_address`), and the item each namespace asserting it stores at that
+    # address or names by an alias of it (`resolve`). The link's edge is masked under
+    # them too (`masked_under`)
     also_found: tuple[Address, ...] = ()
+    # `per_item` for a per-item decision, which its node names (`GraphNode.access`)
+    access: str = ""
 
 
 def _alias_rank(r: Mapping[str, Any]) -> tuple[Any, ...]:
@@ -575,19 +602,54 @@ def _named(scope: LinkScope, alias: Mapping[str, Any]) -> list[Address]:
     return [(ns, uri) for uri in _copies(scope, ns, str(alias["canonical_address"]))]
 
 
+def _stored_in(scope: LinkScope, address: str, namespaces: Iterable[str]) -> list[Address]:
+    """Where an item may be stored by `address` in each of `namespaces`: each stored
+    form of it, in a mirror the copy of each admitted source."""
+    forms = document_addresses(address) or [address]
+    return [(ns, uri) for ns in namespaces for form in forms for uri in _copies(scope, ns, form)]
+
+
 def _forms(
     scope: LinkScope, end: EndRef, readable: Container[Address] | None = None
 ) -> list[Address]:
     """Where `end`'s item may be stored by its own address: each stored form of it in the
     namespace of each item asserting it (each `readable` one, when given), then in the
     seed's."""
-    forms = document_addresses(end.address) or [end.address]
-    return [
-        (ns, uri)
-        for ns in end.namespaces(readable)
-        for form in forms
-        for uri in _copies(scope, ns, form)
-    ]
+    return _stored_in(scope, end.address, end.namespaces(readable))
+
+
+def _listed_forms(scope: LinkScope, ends: Iterable[EndRef]) -> set[Address]:
+    """Where the side that lists each of `ends` may be stored in the namespace of each
+    item asserting its link."""
+    return {
+        at
+        for end in ends
+        for _, address in end.listed
+        for at in _stored_in(scope, address, sorted({ns for ns, _ in end.owners}))
+    }
+
+
+def _places(
+    scope: LinkScope,
+    end: EndRef,
+    named: Iterable[tuple[int, str]],
+    aliases: Mapping[int, Sequence[Mapping[str, Any]]],
+    live: Container[Address],
+    asserting: Container[Address],
+) -> set[Address]:
+    """Where the namespaces asserting `end`'s link may store an item at each key and
+    address of `named`: by its stored forms, and where an alias of the key in one of
+    them names it, counted as `resolve` counts an alias. Only the namespace of an
+    asserting item the reader may read (one of `asserting`) is looked in."""
+    namespaces = sorted({ns for ns, uri in end.owners if (ns, uri) in asserting})
+    at: set[Address] = set()
+    for at_key, address in named:
+        at.update(_stored_in(scope, address, namespaces))
+        for alias in aliases.get(at_key, ()):
+            owner = _alias_owner(alias)
+            if alias["namespace"] in namespaces and (owner is None or owner in live):
+                at.update(_named(scope, alias))
+    return at
 
 
 async def head_rows(org: str, wanted: Iterable[Address]) -> dict[Address, HeadRow]:
@@ -741,7 +803,10 @@ async def resolve[K: Hashable](
     mapping of a source's own, whose access list could be checked). A finding resolves to
     its record (`findings.resolve_records`) and a decision or version to the mined
     decision (`decision_ends.resolve`), as an end and as the owner of its links, or to
-    nothing, so a link that names one the reader cannot read is left out."""
+    nothing, so a link that names one the reader cannot read is left out. An end records,
+    beside the item it names, the other items the namespaces asserting its link store at
+    the address of either end (`_with_places`), the side that lists the link where its
+    rows list it (`_ends`), from the same heads, so only an item the reader may read."""
     org = scope.org
     out: dict[K, Resolved] = {}
     items: dict[K, EndRef] = {}
@@ -751,9 +816,11 @@ async def resolve[K: Hashable](
     # its decisions.
     decision_namespaces = [ns for ns in scope.namespaces if not scope.labels.leaves_out(ns)]
     named = [*(e.address for e in ends.values()), *(u for _, u in owners)]
+    # A per-item decision lives in the mirror of the collection whose copies admit it.
+    homes = {m: ns for (m, _), ns in scope.plan.sources.items() if m in scope.mirrors}
     records, decisions = await asyncio.gather(
         findings.resolve_records(org, scope.namespaces, named),
-        decision_ends.resolve(org, decision_namespaces, named),
+        decision_ends.resolve(org, decision_namespaces, named, mirrors=homes),
     )
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:
@@ -762,10 +829,10 @@ async def resolve[K: Hashable](
             out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
         elif end.address in records:
             if (node := records[end.address]) is not None:
-                out[k] = _node_end(end.address, node, "record")
+                out[k] = _record_end(end.address, node)
         elif end.address in decisions:
             if (decision := decisions[end.address]) is not None:
-                out[k] = _node_end(end.address, decision, "decision")
+                out[k] = _decision_end(end.address, decision)
         else:
             items[k] = end
     # A finding's links are owned by its record, and a decision's lineage by the decision:
@@ -779,14 +846,17 @@ async def resolve[K: Hashable](
         (ns, uri): None for ns, uri in owners if held.get(uri) == ns
     }
     owners = {(ns, uri) for ns, uri in owners if uri not in records and uri not in decisions}
-    if not items and not owners:
+    listing = [end for end in ends.values() if end.listed]
+    if not items and not owners and not listing:
         return out, record_owners
     aliases: dict[int, list[Mapping[str, Any]]] = {}
-    keys = sorted({end.key for end in items.values()})
+    keys = sorted(
+        {end.key for end in items.values()} | {k for end in listing for k, _ in end.listed}
+    )
     for r in await store.alias_rows(org, keys, scope.owner_namespaces()):
         if r["owner_uri"] or r["namespace"] not in scope.mirrors:
             aliases.setdefault(int(r["alias_key"]), []).append(r)
-    wanted = {*owners}
+    wanted = {*owners, *_listed_forms(scope, listing)}
     for end in items.values():
         wanted.update(_forms(scope, end))
     for of_key in aliases.values():
@@ -807,15 +877,39 @@ async def resolve[K: Hashable](
     for k, end in items.items():
         if (hit := _found(scope, end, alias_of.get(end.key), heads, seen, asserting)) is not None:
             out[k] = hit
+    for k, hit in list(out.items()):
+        out[k] = _with_places(scope, ends[k], hit, k in items, aliases, seen, live, asserting)
     return out, record_owners | {a: seen[a] for a in owners if a in live}
 
 
-def _node_end(
-    address: str, node: findings.RecordNode | decision_ends.DecisionEnd, kind: str
+def _with_places(
+    scope: LinkScope,
+    end: EndRef,
+    hit: Resolved,
+    item: bool,
+    aliases: Mapping[int, Sequence[Mapping[str, Any]]],
+    seen: Container[Address],
+    live: Container[Address],
+    asserting: Container[Address],
 ) -> Resolved:
-    """A finding's record (`record`), or a decision or one of its versions (`decision`),
-    as a link end: live in the namespace that stores it, titled with its own text, of its
-    class."""
+    """`hit`, what `end` names, recording where the namespaces asserting its link store
+    another item at the address of either end (`Resolved.also_found`): the side that
+    lists the link, and the end's own address when it names an item (`item`). A place is
+    a head the reader may read (one in `seen`), in the order of namespace, then address.
+    The item found and the asserting items the reader may read are left out: an edge
+    lists the first before these places and the others after them (`masked_under`)."""
+    named = [*end.listed, *([(end.key, end.address)] if item else [])]
+    at = _places(scope, end, named, aliases, live, asserting)
+    shown = (hit.namespace, hit.source_uri)
+    also = sorted(
+        a for a in at if a in seen and a != shown and not (a in end.owners and a in asserting)
+    )
+    return replace(hit, also_found=tuple(also)) if also else hit
+
+
+def _record_end(address: str, node: findings.RecordNode) -> Resolved:
+    """A finding's record as a link end: live in the namespace that stores it, titled with
+    its own text, of its class."""
     return Resolved(
         address,
         node.namespace,
@@ -823,8 +917,26 @@ def _node_end(
         address,
         "live",
         node.title,
-        kind=kind,
+        kind="record",
         source_class=node.source_class,
+    )
+
+
+def _decision_end(address: str, node: decision_ends.DecisionEnd) -> Resolved:
+    """A decision or one of its versions, stored at `address`, as a link end: live in the
+    namespace that stores it, titled with its outcome, of its class. A per-item decision
+    is shown under its collection at its address there, never its mirror's, and its links
+    are read at the stored address (`with_keys`)."""
+    return Resolved(
+        node.shown_address or address,
+        node.namespace,
+        node.shown or node.namespace,
+        address,
+        "live",
+        node.title,
+        kind="decision",
+        source_class=node.source_class,
+        access=node.access,
     )
 
 
@@ -1101,23 +1213,51 @@ async def node_links(
     }
 
 
-def _ends(rows: Iterable[EndRow], seed: SeedRef) -> dict[LinkKey, EndRef]:
+def _ends(rows: Sequence[EndRow], seed: SeedRef) -> dict[LinkKey, EndRef]:
     """The other end of each link of `rows` that does not name the seed, with the items
     whose rows assert that link by namespace and address, as one key's rows hold them. A
     link's rows are all at hand once it is whole, so its end is looked for in the same
     namespaces in the same order whatever shares its page, and whichever key or
-    statement its rows came from first."""
+    statement its rows came from first. Each end also lists the side its rows are read
+    from (`EndRef.listed`), where it may name a document: as the rows of each asserting
+    item other than the seed name it, and as the seed's own rows name it where a row of
+    the link carries an attribute. The seed's rows of a link with none list nothing, as
+    its rows hold no text to mask (`masked_under`)."""
     own = frozenset(seed.keys)
+    # the links that hold text to mask: a row of each carries an attribute
+    noted = {r.link for r in rows if r.attributes}
     owners: dict[LinkKey, set[Address]] = {}
     addresses: dict[LinkKey, str] = {}
+    listed: dict[LinkKey, set[tuple[int, str]]] = {}
     for r in rows:
         if r.other_key not in own:
-            owners.setdefault(r.link, set()).add((r.namespace, r.owner_uri))
+            owner = (r.namespace, r.owner_uri)
+            owners.setdefault(r.link, set()).add(owner)
             addresses.setdefault(r.link, r.other_address)
+            if (owner != _at(seed) or r.link in noted) and _names_document(r.end_address):
+                listed.setdefault(r.link, set()).add((r.end_key, r.end_address))
     return {
-        link: EndRef(link[2], addresses[link], tuple(sorted(o)), seed.namespace)
+        link: EndRef(
+            link[2],
+            addresses[link],
+            tuple(sorted(o)),
+            seed.namespace,
+            tuple(sorted(listed.get(link, ()))),
+        )
         for link, o in owners.items()
     }
+
+
+def _names_document(address: str) -> bool:
+    """Whether `address` may name a stored document, by its syntax alone: none of the
+    addresses `resolve` reads as no item, an entity, a board, a finding's record or a
+    decision."""
+    return (
+        parse_entity(address) is None
+        and github_boards.board_at(address) is None
+        and parse_finding_address(address) is None
+        and parse_decision_address(address) is None
+    )
 
 
 def _one_item_per_address(
@@ -1133,20 +1273,23 @@ def _one_item_per_address(
     what each names records where the others are stored (`Resolved.also_found`), in
     sorted order, so the order its rows arrive in never decides. They are gathered from
     every link of `found`: a form past `through` is joined into a link the read keeps,
-    which carries its owners."""
+    which carries its owners. The places each end recorded (`resolve`) are joined with
+    what the forms found, and ends are compared without them: two links that found one
+    item may record different places."""
     held = sorted(link for link in found if through is None or link <= through)
+    bare = {link: replace(end, also_found=()) for link, end in found.items()}
     items: dict[str, Resolved] = {}
     for link in held:
-        end = found[link]
+        end = bare[link]
         if items.setdefault(end.address, end).state != "live" and end.state == "live":
             items[end.address] = end
     places: dict[tuple[str, int, str], set[Address]] = {}
     for link, end in found.items():
         joined = (link[0], link[1], end.address)
-        places.setdefault(joined, set()).add((end.namespace, end.source_uri))
+        places.setdefault(joined, set()).update({(end.namespace, end.source_uri), *end.also_found})
     out: dict[LinkKey, Resolved] = {}
     for link in held:
-        end = found[link]
+        end = bare[link]
         item = items[end.address]
         shown = (item.namespace, item.source_uri)
         if end != item:
@@ -1441,7 +1584,7 @@ def _cursor_scope(org: str, namespace: str) -> tuple[str, ...]:
     """The scope a links cursor is bound to: the op, the org and namespace it read, and
     the caller, so another caller's cursor reads back as not issued."""
     auth = current_auth()
-    return ("knowledge.get", org, namespace, (auth.subject or "") if auth is not None else "")
+    return ("knowledge.get", org, namespace, subject_in(auth, org) if auth is not None else "")
 
 
 def _digest(seeds: Sequence[str], req: LinksRequest) -> str:
@@ -1553,11 +1696,11 @@ def _edge(
 def masked_under(seed: SeedRef, link: LogicalLink, end: Resolved) -> tuple[Address, ...]:
     """Where the items whose values mask `link`'s attributes are stored, as the node of
     `seed` lists it and `end` is what its other end names: the item that lists it, its
-    other end when that is an item, every other item an address form of the link found
-    at that end's address (`Resolved.also_found`), and every item that asserts the link,
-    one of which stored the attributes. A board's seed, stored at no address, and an end
-    with no storage namespace (an entity, a board) are no item: `_node` records none for
-    such an end either."""
+    other end when that is an item, every other item the link found at the address of
+    either end (`Resolved.also_found`), and every item that asserts the link, one of
+    which stored the attributes. A board's seed, stored at no address, and an end with
+    no storage namespace (an entity, a board) are no item: `_node` records none for such
+    an end either."""
     own = [_at(seed)] if seed.source_uri else []
     stored = [(end.namespace, end.source_uri)] if end.namespace else []
     found = [at for at in end.also_found if at[0]]
@@ -1606,6 +1749,7 @@ def _node(end: Resolved, found: Iterable[LogicalLink], hop: int) -> GraphNode:
         state=_state(end, found),
         hop=hop,
         moved_from=end.moved_from,
+        access=end.access or None,
     )
     if end.namespace:
         node._stored_at = (end.namespace, end.source_uri)
@@ -2445,10 +2589,10 @@ async def expand(
     field class hidden from the request (`field_masking.mask_answers`, in one values
     read): the node by its own item, and the edge as a graph's is, once, by the values of
     the items it records (`_edge`): the item the hit was placed at, where that item is
-    stored, its other end, every other item its link found at that end's address and
-    every item that asserts its link, taken together. The answer retains the proof of
-    every mirrored copy the expansion rests on: each seed's and those its served links
-    rest on (`_admitted`)."""
+    stored, its other end, every other item its link found at the address of either end
+    and every item that asserts its link, taken together. The answer retains the proof
+    of every mirrored copy the expansion rests on: each seed's and those its served
+    links rest on (`_admitted`)."""
     followed = [i for i, hit in enumerate(hits) if hit.namespace in follows]
     if not followed:
         return [_UNEXPANDED] * len(hits)
@@ -2596,8 +2740,9 @@ async def owned_ends(
 async def lineage_holders(org: str, address: str) -> list[Address]:
     """Where each decision whose lineage holds a `restates` or `revises` link to the
     decision `address` stores it, and its address, in every namespace and with no reach
-    check: only the lineage writer reads it, to send each such decision's set without the
-    link once `address` is purged. At most `LINEAGE_HOLDERS_MAX`; one keyed read."""
+    check: only the lineage writer reads it, to send each such decision's set once
+    `address` is purged, without the link, or with it naming where a move put the
+    decision. At most `LINEAGE_HOLDERS_MAX`; one keyed read."""
     with query_step_tag("knowledge.links.lineage_holders"), decision_reads():
         return await store.holders_at(
             org,

@@ -33,7 +33,7 @@ from server.core import instances
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_links import LinksRequest
-from server.knowledge.app import item_links_read, item_links_write, links_expand, source_profile
+from server.knowledge.app import item_links_write, source_profile
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.app.document_reads import handle_knowledge_get
 from server.knowledge.domain.kinds import github
@@ -47,6 +47,7 @@ from tests.integration._in_process import stores
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
 from tests.integration._sources import put_source
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
@@ -68,16 +69,7 @@ RULE = {
 def gate_open(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every live replica runs the link writers, reads the link tables, derives a github
     item's links and keeps backport rules; this process sends no heartbeat."""
-
-    async def opened(*_: Any) -> bool:
-        return True
-
-    monkeypatch.setattr(item_links_write, "links_open", opened)
-    monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
-    monkeypatch.setattr(item_links_read, "fleet_at_cached", opened)
-    monkeypatch.setattr(links_expand, "fleet_at_cached", opened)
-    monkeypatch.setattr(source_profile.instances, "fleet_state_cached", opened)
-    monkeypatch.setattr(instances, "fleet_state", opened)
+    lowest_live(monkeypatch, instances.schema_version())
 
 
 def _caller(org: str, subject: str, role: Role) -> AuthInfo:

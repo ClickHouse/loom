@@ -608,15 +608,24 @@ def _captures_landed(ch: Any, unfinished: Unfinished) -> Step:
     return capture_boot.mode_step(ch)
 
 
-async def start_model_switches() -> None:
-    """Under the Postgres authority, the content namespaces that serve another embedding
-    model than `content_embedding_model` names switch to it, a few at a time, and those
-    switching to another model switch to it instead (`model_switch.start_at_boot`). A
-    previous model the settings refuse stops the boot, and so does a content model they
-    refuse in a cell with content namespaces; a namespace serving a model this process
-    cannot embed with switches too, and is logged. Under ClickHouse-only, nothing."""
-    from server.knowledge.app import model_switch
+async def start_content_plane() -> None:
+    """Under the Postgres authority, refuse to start while a content warehouse Loom backs up
+    has no `content_backup_destination` to back its shards up to, or a ClickHouse Cloud one
+    no API key to read its backup configuration with, and log a Cloud configuration that
+    falls short (`content_backups.check_at_boot`). Then the content namespaces that serve
+    another embedding model than `content_embedding_model` names switch to it, a few at a
+    time, and those switching to another model switch to it instead
+    (`model_switch.start_at_boot`). A previous model the settings refuse stops the boot, and
+    so does a content model they refuse in a cell with content namespaces; a namespace
+    serving a model this process cannot embed with switches too, and is logged. Under
+    ClickHouse-only, nothing, and no backup setting is read."""
+    from server.core import pg
 
+    if not pg.enabled():
+        return
+    from server.knowledge.app import content_backups, model_switch
+
+    await content_backups.check_at_boot()
     await model_switch.start_at_boot()
 
 
@@ -1093,11 +1102,12 @@ MODE_STEPS: dict[str, Callable[[Any, Unfinished], Step | Split]] = {
     "queue_carried:delete_version_checks": _carry_delete_version_checks,
     # The run-id claims Keeper holds, then the KeeperMap emptied.
     "run_claims_copied": _run_claims_copied,
-    # These three before the task copy, which reads from their heads the spellings of the
-    # users of unfinished erasures: the registry, every single sign-on link, unlinked ones
-    # too, and every person's email alias, removed ones too. An open erasure deletes its
-    # person's aliases from the head when it resumes (pg_person_aliases.delete). The links'
-    # and the aliases' ClickHouse rows stay.
+    # These three before the task copy, which reads the spellings of the users of
+    # unfinished erasures from the heads of the first two, in a read that requires the
+    # third's copy: the registry, every single sign-on link, unlinked ones too, and every
+    # person's email alias, removed ones too. An open erasure deletes its person's aliases
+    # from the head when it resumes (pg_person_aliases.delete). The links' and the aliases'
+    # ClickHouse rows stay.
     COPY_NAMESPACES: _copy_namespaces,
     "table_copied:sso_links": _copy_sso_links,
     "table_copied:person_aliases": _copy_person_aliases,
@@ -1884,8 +1894,14 @@ _OVERRIDES_ADOPTED = False
 
 async def adopt_runtime_overrides() -> None:
     """Read loom.runtime_overrides once and apply it: the rate-limit, latency-budget,
-    setting, org-limit and org in-flight overrides."""
-    from server.core import org_quota, runtime_overrides, settings_overrides, tenant_slots
+    setting, org-limit, org in-flight and org embedding overrides."""
+    from server.core import (
+        embed_controls,
+        org_quota,
+        runtime_overrides,
+        settings_overrides,
+        tenant_slots,
+    )
     from server.core.ratelimit import get_limiter
     from server.observability.budgets import get_overrides
 
@@ -1895,6 +1911,7 @@ async def adopt_runtime_overrides() -> None:
     settings_overrides.adopt(snapshot)
     org_quota.adopt(snapshot)
     tenant_slots.adopt(snapshot)
+    embed_controls.adopt(snapshot)
 
 
 def start_health_snapshots() -> list[asyncio.Task[None]]:
@@ -2130,6 +2147,17 @@ async def _disconnect(ch: Any) -> None:
     await disconnect_content_shard_clients()
 
 
+def _clickhouse_check(ch: Any) -> Callable[[], Awaitable[Any]]:
+    """The `clickhouse` startup gate: `SELECT 1` answers 1."""
+    from server.core import readiness
+
+    async def check() -> readiness.CheckResult:
+        row = await ch.query_one("SELECT 1 AS one")
+        return readiness.result(bool(row and row.get("one") == 1), "SELECT 1 did not answer 1")
+
+    return check
+
+
 def _clickhouse_floor_check(ch: Any) -> Callable[[], Awaitable[Any]]:
     """The `clickhouse_floor` readiness check: unready while a replica below the floor
     serves, one downgraded or one that joined after boot. A read that fails or is slow
@@ -2200,12 +2228,9 @@ def register_readiness_checks(ch: Any) -> None:
         readiness,
         restore_state,
     )
+    from server.insights.app import capacity_class as capacity_class_app
     from server.memory.app import embedder_calibration
     from server.tracker.app import registry_sources
-
-    async def _clickhouse() -> readiness.CheckResult:
-        row = await ch.query_one("SELECT 1 AS one")
-        return readiness.result(bool(row and row.get("one") == 1), "SELECT 1 did not answer 1")
 
     async def _migrations() -> readiness.CheckResult:
         from server.core.schema.status import schema_status
@@ -2227,7 +2252,7 @@ def register_readiness_checks(ch: Any) -> None:
         pending += SKIPPED_PG_MIGRATIONS
         return readiness.result(not pending, "pending: " + ", ".join(map(str, pending)))
 
-    readiness.register("clickhouse", _clickhouse, ttl_s=2.0, startup=True)
+    readiness.register("clickhouse", _clickhouse_check(ch), ttl_s=2.0, startup=True)
     readiness.register("migrations", _migrations, ttl_s=5.0, startup=True)
     readiness.register("clickhouse_floor", _clickhouse_floor_check(ch), ttl_s=300.0)
     readiness.register("revocation", revocation.readiness_check)
@@ -2235,6 +2260,11 @@ def register_readiness_checks(ch: Any) -> None:
     readiness.register("sealing_root", sealing.readiness_check, startup=True)
     readiness.register("label_scope", label_scope.readiness_check)
     readiness.register("grant_watermark", grant_cache.readiness_check, required=False)
+    # Reported, not required: a deployment past its capacity class still serves, and
+    # ops.incidents lists the failing check as the class-bound incident.
+    readiness.register(
+        "capacity_class", capacity_class_app.readiness_check, required=False, ttl_s=300.0
+    )
     readiness.register("tracker_registry", registry_sources.readiness_check)
     readiness.register("code_registry", repo_registry.readiness_check, required=False)
     readiness.register("code_audience_config", audience_config.readiness_check, required=False)

@@ -609,6 +609,9 @@ class MemorySearchHit:
     # name's own spellings (another name of its cluster in the namespace's identity);
     # None otherwise.
     entity_via: str | None = field(default=None, kw_only=True)
+    # When the query names something only a replaced memory mentions and this hit replaced
+    # it, that memory's key; None otherwise.
+    matched_via_superseded: str | None = field(default=None, kw_only=True)
     version: int = 0
     # The exact decimal revision, when the server sent one; "" otherwise.
     version_text: str = field(default="", kw_only=True)
@@ -624,6 +627,9 @@ class MemorySearchHit:
     # server that labels no memory hit. `loom.audience.within` says whether an audience
     # may see it.
     audience_label: str = field(default="unknown", kw_only=True)
+    # `per_item` on a decision mined from a per-item source, which only the people its
+    # item's list admits read; `namespace` then names the collection it was mined in.
+    access: str = field(default="", kw_only=True)
     use_guidance: UseGuidance | None = field(default=None, kw_only=True)
     # The merged or closed PR, issue or branch that makes the served revision out of
     # date; None when none does.
@@ -701,12 +707,12 @@ class MemorySearchHit:
     status_dated: bool | None = field(default=None, kw_only=True)
     withheld: str = field(default="", kw_only=True)
     kind_state: KindState | None = field(default=None, kw_only=True)
-    # On a decision: where it came from (`meeting`, `chat`, `document`, `recorded`),
-    # whether a person stands behind it at its current content (`confirmation`, with its
-    # `state`: `confirmed`, `corrected`, `unconfirmed`, ...) and the words to check against
-    # its recording. A meeting or chat decision whose state is `unconfirmed` is a lead to
-    # check, not a decision to follow. None on any other row, or from a server that
-    # predates them.
+    # On a decision: where it came from (`meeting`, `chat`, `email`, `issue`, `document`,
+    # `recorded`), whether a person stands behind it at its current content
+    # (`confirmation`, with its `state`: `confirmed`, `corrected`, `unconfirmed`, ...) and
+    # the words to check against its recording. A decision from a meeting or a chat, email
+    # or issue thread whose state is `unconfirmed` is a lead to check, not a decision to
+    # follow. None on any other row, or from a server that predates them.
     origin: str | None = field(default=None, kw_only=True)
     confirmation: dict[str, Any] | None = field(default=None, kw_only=True)
     check_flags: list[dict[str, Any]] | None = field(default=None, kw_only=True)
@@ -996,6 +1002,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         superseded_at=_opt_str(r.get("superseded_at")),
         resolved_from=_opt_str(r.get("resolved_from")),
         entity_via=_opt_str(r.get("entity_via")),
+        matched_via_superseded=_opt_str(r.get("matched_via_superseded")),
         version=int(r.get("version") or 0),
         version_text=str(r.get("version_text") or ""),
         created_at=str(r.get("created_at") or ""),
@@ -1003,6 +1010,7 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
         source_resource_id=str(r.get("source_resource_id") or ""),
         verified=bool(r.get("verified") or False),
         audience_label=str(r.get("audience_label") or "unknown"),
+        access=str(r.get("access") or ""),
         use_guidance=r.get("use_guidance"),
         event=r.get("event"),
         upstream_changed=r.get("upstream_changed"),

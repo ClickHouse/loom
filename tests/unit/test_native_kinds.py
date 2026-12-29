@@ -41,6 +41,8 @@ STORED_SAMPLES: dict[str, Any] = {
     "private_teams_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
     "issue_event_fields": ["status", "assignee"],
     "terms_attestation": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
+    "listing_cadence_s": 1800,
+    "single_presenter_offer": False,
 }
 
 MINUTE, HOUR = 60, 3600
@@ -85,8 +87,8 @@ def test_a_spec_states_every_capability_word(kind: str) -> None:
 @pytest.mark.parametrize("kind", sorted(set(KINDS) - {"recording"}))
 def test_a_held_word_is_one_the_source_contract_declares(kind: str) -> None:
     """Fails when a spec holds a word the source contract does not declare for its kind,
-    or leaves one out (`recording`, for which it declares none, states what its reader
-    does)."""
+    or leaves one out (`recording` declares the word its participants audience needs, which
+    its spec leaves out because a namespace audience's copies need none)."""
     words = SPECS[kind].capabilities
     assert {w for w, s in words.items() if s in ("Y", "P")} == source_contract.NATIVE_WORDS[kind]
     partial = source_contract.PARTIAL_WORDS.get(kind, frozenset())
@@ -171,6 +173,30 @@ def test_entry_options_answer_declared_options_alone() -> None:
     assert kinds.entry_options(_source("gdrive", "connected")) is None
     with pytest.raises(KeyError):
         kinds.option(src, "later_option")
+
+
+def test_the_listing_cadence_is_an_option_of_an_observed_source_alone() -> None:
+    """Fails when a source that lists no presenter is shown a listing cadence."""
+    observed = _source("notion", access="observed", kind_options={"listing_cadence_s": 3600})
+    assert kinds.entry_options(observed)["listing_cadence_s"] == 3600  # type: ignore[index]
+    assert kinds.entry_options(_source("notion", access="observed"))["listing_cadence_s"] == 1800  # type: ignore[index]
+    assert "listing_cadence_s" not in (kinds.entry_options(_source("notion")) or {})
+    with pytest.raises(BadConfigError, match=r"listing_cadence_s"):
+        kinds.parse_kind_options("notion", {"listing_cadence_s": 600}, prior={})
+    with pytest.raises(BadConfigError, match=r"listing_cadence_s"):
+        kinds.parse_kind_options("notion", {"listing_cadence_s": True}, prior={})
+
+
+def test_the_single_presenter_offer_is_an_option_of_an_observed_source_alone() -> None:
+    """Fails when the offer defaults off, takes a value that is no boolean, or is shown on
+    a source that lists no presenter."""
+    observed = _source("notion", access="observed")
+    assert kinds.entry_options(observed)["single_presenter_offer"] is True  # type: ignore[index]
+    off = _source("notion", access="observed", kind_options={"single_presenter_offer": False})
+    assert kinds.entry_options(off)["single_presenter_offer"] is False  # type: ignore[index]
+    assert "single_presenter_offer" not in (kinds.entry_options(_source("notion")) or {})
+    with pytest.raises(BadConfigError, match=r"single_presenter_offer"):
+        kinds.parse_kind_options("notion", {"single_presenter_offer": "maybe"}, prior={})
 
 
 @pytest.mark.parametrize("kind", KINDS)

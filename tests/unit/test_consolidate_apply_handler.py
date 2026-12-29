@@ -36,7 +36,7 @@ from server.memory.app.consolidate_apply import (
 )
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.delete_marks import set_aside_trace
-from server.memory.store import MemoryRow, protection_gate
+from server.memory.store import MemoryRow, _hydrate, protection_gate
 from server.observability import degradations
 from tests.unit.clock_fake import ManualClock
 from tests.unit.test_memory_consolidate_handler import (
@@ -88,11 +88,16 @@ class _World:
             str(r["memory_id"]): _existing(str(r["memory_id"]), str(r["memory_key"])).model_copy(
                 update={
                     "content_sha256": r["content_sha256"],
+                    "tags": r["tags"],
+                    "files": r["files"],
                     "source_trace": "memory.consolidate" if r["memory_id"] in summaries else "",
                 }
             )
             for r in rows
         }
+        # The write fence reads the same initial rows as the preview, including
+        # the hash and source of a summary saved by an earlier merge.
+        self.ch.start = self.start
         self.held = True
         self.claims: list[tuple[str, float]] = []
         # The name and ids of each read of members by id.
@@ -143,16 +148,7 @@ class _World:
         if not sent:
             return None
         row = max(sent, key=lambda r: int(r["version"]))
-        return _existing(str(row["memory_id"]), str(row["memory_key"])).model_copy(
-            update={
-                "content_sha256": row["content_sha256"],
-                "source_trace": row["source_trace"],
-                "tags": row["tags"],
-                "files": row["files"],
-                "tombstoned_at": row["tombstoned_at"],
-                "version": row["version"],
-            }
-        )
+        return _hydrate(row)
 
     async def _get_by_key(
         self, identity: Any, *, memory_key: str, include_tombstoned: bool = False, **_: Any
@@ -524,6 +520,159 @@ async def test_a_replay_after_an_interrupted_retirement_retires_the_rest_and_wri
 
 
 @pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "conflicted", "conflict_with": [_NAME_ID]},
+        {"requires_review": True},
+        {"pinned": True},
+        {"content_sha256": "b" * 64},
+        {"files": ["team.py"]},
+    ],
+    ids=["conflict", "pending", "pin", "rewrite", "scope"],
+)
+@pytest.mark.asyncio
+async def test_a_change_at_the_same_version_during_embedding_skips_the_cluster(
+    monkeypatch: pytest.MonkeyPatch, change: dict[str, Any]
+) -> None:
+    """Two copies drawn above the same head can tie before the first guard read."""
+    world = _World(monkeypatch, _two_row_cluster())
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+    embed = consolidate.document_vector
+
+    async def change_source(*args: Any, **kwargs: Any) -> Any:
+        world.start[_FOOD_ID] = world.start[_FOOD_ID].model_copy(update=change)
+        return await embed(*args, **kwargs)
+
+    monkeypatch.setattr(consolidate, "document_vector", change_source)
+    (answer,) = (await _apply([cluster])).clusters
+    assert world.embedder.calls == 1
+    assert (answer.status, answer.reason) == ("skipped", "changed")
+    assert not world.summaries() and not world.tombstoned() and not world.runs()
+
+
+@pytest.mark.parametrize("advance", [0, 1], ids=["same-version", "newer"])
+@pytest.mark.asyncio
+async def test_a_dispute_at_the_summary_insert_fence_skips_the_cluster(
+    monkeypatch: pytest.MonkeyPatch, advance: int
+) -> None:
+    """A change after finding the heads, before admission, still refuses the write."""
+    from server.memory.store import lifecycle
+
+    world = _World(monkeypatch, _two_row_cluster())
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+    insert = lifecycle.insert_memory_versions
+    moved = False
+
+    async def dispute(*args: Any, **kwargs: Any) -> int:
+        nonlocal moved
+        member = world.start[_FOOD_ID]
+        world.start[_FOOD_ID] = member.model_copy(
+            update={"status": "conflicted", "version": member.version + advance}
+        )
+        moved = True
+        return await insert(*args, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "insert_memory_versions", dispute)
+    (answer,) = (await _apply([cluster])).clusters
+    assert moved
+    assert (answer.status, answer.reason) == ("skipped", "changed")
+    assert not world.summaries() and not world.tombstoned() and not world.runs()
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["write", "resume"])
+@pytest.mark.parametrize("member_moved", [False, True], ids=["summary", "summary-and-source"])
+@pytest.mark.asyncio
+async def test_a_summary_disputed_at_the_retirement_fence_keeps_every_source(
+    monkeypatch: pytest.MonkeyPatch, resume: bool, member_moved: bool
+) -> None:
+    """A dispute can reach the summary after the checks and before the tombstones.
+    Even an unrelated source must survive a retry against the changed summary."""
+    from server.memory.store import lifecycle
+
+    world = _World(monkeypatch, _two_row_cluster())
+    (cluster,) = await _previewed(world, _LLM(_DOG))
+
+    if resume:
+
+        async def cut_off(*_a: Any, **_k: Any) -> None:
+            raise RuntimeError("after writing the summary")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(consolidate, "_retire_merged", cut_off)
+            with pytest.raises(RuntimeError, match="after writing the summary"):
+                await _apply([cluster])
+        world.settle()
+
+    insert = lifecycle.insert_versions_over_heads
+    moved = False
+
+    async def dispute(rows: list[dict[str, Any]], *args: Any, **kwargs: Any) -> int:
+        nonlocal moved
+        if not moved and rows[0]["tombstoned_at"] is not None:
+            moved = True
+            (summary,) = world.summaries()
+            # A new version of the summary is now the head. Keep the originally
+            # written row intact, as the real insert does.
+            world.ch.inserts.append(
+                (
+                    "loom.memory",
+                    [{**summary, "status": "conflicted", "version": summary["version"] + 1}],
+                )
+            )
+            if member_moved:
+                member = world.start[_NAME_ID]
+                world.start[_NAME_ID] = member.model_copy(
+                    update={"status": "conflicted", "version": member.version + 1}
+                )
+        return await insert(rows, *args, **kwargs)
+
+    monkeypatch.setattr(lifecycle, "insert_versions_over_heads", dispute)
+    out = await _apply([cluster])
+    assert moved
+    assert world.tombstoned() == []
+    assert out.clusters[0].retired_keys == []
+    assert out.clusters[0].reason == "members_left_live"
+    assert world.runs()[-1]["source_memory_ids"] == []
+
+
+@pytest.mark.parametrize("review", ["conflicted", "allowed", "pending"])
+@pytest.mark.parametrize("over", [False, True], ids=["new", "member"])
+@pytest.mark.asyncio
+async def test_a_replay_cannot_retire_members_while_the_summary_is_under_review(
+    monkeypatch: pytest.MonkeyPatch, over: bool, review: str
+) -> None:
+    world = _World(monkeypatch, _two_row_cluster())
+    answer = json.dumps(
+        {"canonical_key": "dog_food" if over else "dog", "canonical_value": _SUMMARY}
+    )
+    (cluster,) = await _previewed(world, _LLM(answer))
+
+    async def _cut_off(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the process ended after writing the summary")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(consolidate, "_retire_merged", _cut_off)
+        with pytest.raises(RuntimeError, match="after writing the summary"):
+            await _apply([cluster])
+    (summary,) = world.summaries()
+    if review == "allowed":
+        from server.core.hashing import sha256_value_json
+
+        async def _allowed(*_a: Any, **_k: Any) -> set[tuple[str, str]]:
+            return {(summary["memory_key"], sha256_value_json(_SUMMARY))}
+
+        monkeypatch.setattr(consolidate.conflicts, "allowlisted_values", _allowed)
+    elif review == "pending":
+        summary["requires_review"] = 1
+    else:
+        summary["status"] = "conflicted"
+    world.settle()
+    before = len(world.ch.inserts)
+    assert _outcomes(await _apply([cluster])) == [("skipped", "changed")]
+    assert not world.tombstoned() and len(world.ch.inserts) == before
+
+
+@pytest.mark.parametrize(
     "change", ["text", "disjoint repos", "different file", "added file", "added repo"]
 )
 @pytest.mark.asyncio
@@ -627,6 +776,31 @@ async def test_a_summary_written_over_a_members_key_replays_as_already_applied(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("allow", [True, False])
+async def test_reviewing_a_previous_summary_cannot_apply_a_new_preview(
+    monkeypatch: pytest.MonkeyPatch, allow: bool
+) -> None:
+    rows = _two_row_cluster()
+    rows[0].update(value=_SUMMARY, content_sha256=sha256_value(_SUMMARY))
+    world = _World(monkeypatch, rows, summaries=frozenset({_FOOD_ID}))
+    answer = json.dumps({"canonical_key": "dog_food", "canonical_value": _SUMMARY})
+    (cluster,) = await _previewed(world, _LLM(answer))
+    if allow:
+        from server.core.hashing import sha256_value_json
+
+        async def _allowed(*a: Any, **k: Any) -> set[tuple[str, str]]:
+            return {("dog_food", sha256_value_json(_SUMMARY))}
+
+        monkeypatch.setattr("server.memory.store.conflicts.allowlisted_values", _allowed)
+    else:
+        world.ch.rows[:] = world.ch.rows[1:]  # The candidate read skips the flagged summary.
+        world.start[_FOOD_ID] = world.start[_FOOD_ID].model_copy(update={"status": "conflicted"})
+    out = await _apply([cluster])
+    assert _outcomes(out) == [("skipped", "changed")]
+    assert world.ch.inserts == []
+
+
+@pytest.mark.asyncio
 async def test_a_member_that_is_an_earlier_summary_holding_the_previewed_text_is_written_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -694,6 +868,49 @@ async def test_a_held_claim_answers_503_with_a_retry_time(
     # The words `loom memory consolidate` tells a held claim from a busy server by.
     assert CLAIM_HELD in refused.value.message
     assert world.ch.inserts == [] and len(world.ch.reads) == reads
+
+
+@pytest.mark.parametrize("phase", ["summary", "retirement"])
+@pytest.mark.parametrize("elapsed", [0.0, 29.75, 31.0])
+@pytest.mark.asyncio
+async def test_a_busy_review_cannot_take_the_rest_of_the_apply_claim(
+    monkeypatch: pytest.MonkeyPatch, phase: str, elapsed: float
+) -> None:
+    from server.memory.store import write_fence
+
+    world = _World(monkeypatch, _dog_and_cat_rows())
+    dog, cat = await _previewed(world, _PerCluster())
+    clock = ManualClock(t=100.0)
+    source = SimpleNamespace(monotonic=clock.monotonic)
+    monkeypatch.setattr(consolidate_apply, "time", source)
+    monkeypatch.setattr(write_fence, "time", source)
+    monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 60.0)
+    vector = consolidate.document_vector
+    waited: list[float] = []
+
+    async def embed(*a: Any, **kw: Any) -> Any:
+        if not waited:
+            clock.advance(elapsed)
+        return await vector(*a, **kw)
+
+    @asynccontextmanager
+    async def busy(names: list[str], *, wait_s: float, **kw: Any) -> AsyncIterator[bool]:
+        if not waited and (phase == "summary" or world.summaries()):
+            waited.append(wait_s)
+            clock.advance(wait_s)
+            yield False
+        else:
+            yield True
+
+    monkeypatch.setattr(consolidate, "document_vector", embed)
+    monkeypatch.setattr(write_fence.leases, "holding_all", busy)
+    out = await _apply([dog, cat])
+    assert waited == [min(2.0, max(0.0, 30.0 - elapsed))]
+    assert _outcomes(out) == [
+        ("skipped", "changed") if phase == "summary" else ("applied", "members_left_live"),
+        ("applied", "") if elapsed == 0 else ("skipped", "not_reached"),
+    ]
+    assert not out.clusters[0].retired_keys
 
 
 @pytest.mark.asyncio
@@ -802,6 +1019,8 @@ async def test_a_member_rescoped_at_retirement_is_left_live(
                 await _apply([cluster])
 
     async def _heads(*_a: Any, **_k: Any) -> dict[str, MemoryRow]:
+        if not world.summaries():
+            return world.start
         # Only the retirement read sees the new scope. Both text hashes still match.
         assert len(world.summaries()) == 1
         return {

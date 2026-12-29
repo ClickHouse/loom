@@ -24,6 +24,7 @@ from loom.file_selection import (
     _locations,
     _ordered_anchors,
     class_report,
+    class_request,
 )
 
 if TYPE_CHECKING:
@@ -71,6 +72,14 @@ class _Location(NamedTuple):
     verb: bytes
     words: _Words
     operands: Split | None
+
+
+def supports_class_operands(catalog: FileCatalog) -> bool:
+    return (
+        len(catalog._modules) >= 2
+        and all(m.path.endswith(".py") for m in catalog._modules)
+        and sum(m.size_bytes or 0 for m in catalog._modules) <= 1024 * 1024
+    )
 
 
 def indexed_class(catalog: FileCatalog, name: str) -> _Declaration | None:
@@ -473,11 +482,14 @@ class SharedFile(NamedTuple):
         return bool(left & right)
 
 
-_MORE_ACTIONS = re.compile(
+_ALSO = re.compile(
     r"\b(?:along|together|paired|combined|coupled|joined) with\b"
     r"|\b(?:followed|besides|additionally|separately)\b"
-    r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to)\b"
-    r"|\b(?:method|function|handlers?|routines?|callbacks?|branches)\b"
+    r"|\b(?:as well as|in (?:tandem|conjunction) with|in addition to)\b",
+    re.I,
+)
+_MORE_ACTIONS = re.compile(
+    _ALSO.pattern + r"|\b(?:method|function|handlers?|routines?|callbacks?|branches)\b"
     r"|\b(?:part|code|logic|source|implementation) (?:that|for|of|in|which)\b",
     re.I,
 )
@@ -563,6 +575,85 @@ def restricted_location(text: str) -> bool:
 def unscoped_report(text: str) -> bool:
     """A location attached to the class in the report still restricts the answer."""
     return class_report(text) and not restricted_location(text)
+
+
+def confirmed_paths(
+    catalog: FileCatalog,
+    query: str,
+    paths: tuple[str, ...],
+    anchors: set[str],
+    methods: tuple[Method, ...],
+) -> tuple[str, ...]:
+    """Narrow an already confirmed pair when both classes live in one file."""
+    if len(anchors) != 2 or not methods or not (roles := class_roles(query)):
+        return paths
+    pair = paired_locations(query)
+    if not pair:
+        return paths
+    if pair.report:
+        # A number or an acronym can name an input. "The next" modifies
+        # that input. It introduces no further request.
+        report = re.sub(r"\b(?:[0-9]+|[A-Z]{2,})\b", "value", pair.report)
+        report = re.sub(r"\bthe next ", "the following ", report, flags=re.I)
+        if class_request(pair.report) or not simple_report(report):
+            return paths
+    # A class such as User can start with the same letters as a caller
+    # request. Check the report and the actions without their subjects.
+    context = " ".join(f"{pair.report} {roles[0].action} {roles[1].action}".split())
+    if (
+        anchors != {role.name for role in roles}
+        # A decision about whether to act still belongs to its named
+        # class. Other targets can require the second file.
+        or any(hit[0].lower() != "whether" for hit in OTHER_CLASS_TARGET.finditer(context))
+        or _ALSO.search(context)
+        or re.search(
+            r"\b(?:call\w*|invok\w*|invocations?|usages?|use\w*|using|refer\w*|consum\w*|"
+            r"includ\w*|sites?|dependen\w*|together|with|"
+            r"roots?|top[ -]?level|parents?|siblings?|directly)\b",
+            context,
+            re.I,
+        )
+        or _SCOPE.search(re.sub(r"\bin (?:an?|the) ", " ", query, flags=re.I))
+        or _SEPARATE.search(context)
+        or _OTHER_OWNER.search(query)
+        or _OTHER_INTENT.search(query)
+    ):
+        return paths
+    first, second = (indexed_class(catalog, role.name) for role in roles)
+    if (
+        not first
+        or not second
+        or first.path != second.path
+        or not directories_agree(catalog, query, first.path)
+    ):
+        return paths
+
+    # Compare whole components. A filename can contain a verb from
+    # the question without the question naming that file.
+    def phrase(text: str) -> str:
+        return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
+
+    owner = first.path.split("/")[:-1]
+    question = f" {phrase(query)} "
+    for path in paths:
+        if path == first.path:
+            continue
+        *dirs, file = path.split("/")
+        common = 0
+        for part, other in zip(owner, dirs, strict=False):
+            if part != other:
+                break
+            common += 1
+        competing = dirs[common:]
+        competing.append(file.rsplit(".", 1)[0])
+        if any(f" {phrase(name)} " in question for name in competing):
+            return paths
+    # Each direct method has already passed both source range checks.
+    # A matching word in a second preview file does not make it an owner.
+    owners = {
+        m.declaration.qualified.rpartition("::")[0] for m in methods if m.declaration.path in paths
+    }
+    return (first.path,) if {first.qualified, second.qualified} <= owners else paths
 
 
 def reported_classes(

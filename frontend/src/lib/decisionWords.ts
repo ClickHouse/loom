@@ -25,6 +25,11 @@ export interface OriginWords {
 
 const CONFIRM_RIGHT = "Confirm this decision is right, as written.";
 
+/** The most orphaned decisions one decision.purge_orphaned takes and a worklist entry
+ *  counts; past it the answer is `capped`. Here, not with the purge's call, so the
+ *  assistant's worklist card names it without loading the Review queue's chunk. */
+export const ORPHANS_MAX = 10_000;
+
 /** What Mark as wrong… asks of a decision mined from `place`: the quote is never mined from
  *  that item again. */
 function markWrong(place: string): string {

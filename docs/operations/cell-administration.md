@@ -259,6 +259,28 @@ During a rolling upgrade a server of the previous release answers 404 and keeps 
 for the org, so set the cap once every server runs the new release. Moving an org to
 another cell or importing it does not carry its cap: set it again there.
 
+### Set one org's content embedding
+
+Under the Postgres authority, `POST /v1/admin/content_embedding.set` with `{"org": "acme",
+"weight": 2, "daily_tokens": 50000000}` gives one org twice the default share of each
+content shard's embedding drain and a daily budget of 50 million tokens; `{"org": "acme",
+"clear": true}` removes its controls. `window_days` and `sources` (source ids; the zero id
+for direct writes and uploads) cap the documents whose chunks are embedded at all: a writer
+queues no chunk of a document outside them, which stays searchable by its words alone. Each
+control left out takes its default: weight 1 (from 0.01 to 1,000), no budget, no cap; a
+field the route does not take answers 422. The route stores them as a `content.embedding`
+row of `loom.runtime_overrides`, applies them in the process that answered, and every other
+process adopts them within `LOOM_RUNTIME_OVERRIDES_REFRESH_SECONDS`. Run it on the cell that
+holds the org, with that cell's platform-admin token. A wider cap applies to later writes.
+The drain reads an org's spend at most once a minute by default
+(`LOOM_CONTENT_EMBED_BUDGET_READ_SECONDS`) and sees another process's sends only at its next
+read, so each process draining the org's shards can send what the budget had left at its
+read: with P of them at once the org can pass its budget by up to P - 1 times that, plus a
+batch each. Lower the setting for a tighter budget ([the embedding
+drain](../architecture/content-shards.md#fair-shares-and-budgets)). During a rolling upgrade
+a server of the previous release answers 404 and its writers queue every chunk, so set the
+controls once every server runs the new release.
+
 ### Size a cell's search scan slots
 
 Under the Postgres authority every ClickHouse read of an org's memory, document and
@@ -430,6 +452,21 @@ read-only service loads a new part when a query first reads it, so the first sea
 a write read the new part from object storage. Searches scale by the search service's
 replicas; while the whole service is down, the warehouse's searches fail, and none goes to
 the writer.
+
+Set the search service's autoscaling bounds on the service itself. The warehouse's row in
+the content directory records the same bounds when the warehouse is registered, as a record
+beside its endpoints: no Loom process reads them, and Loom runs no scaler of its own. A
+replica that scaling adds answers from object storage until its cache fills, slower and with
+the same answers, so nothing needs warming first.
+
+Each content service needs two settings that Loom's statements do not send:
+
+- `enable_filesystem_cache_on_write_operations = 1` in the service's default profile, so the
+  writer service's merges, which take the server's settings rather than an insert's, write
+  their parts through its cache.
+- ClickHouse Cloud's distributed cache off (`enable_read_through_distributed_cache` and
+  `enable_write_through_distributed_cache`, set by support): it can be cleared only whole,
+  so an erasure could not clear an erased document's parts from it.
 
 A small deployment, or a self-managed shard on one server, may run one service in both
 roles: the content directory names its one endpoint as the writer and the search service,

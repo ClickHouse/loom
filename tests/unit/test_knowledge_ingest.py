@@ -2523,6 +2523,46 @@ def test_a_publish_stores_no_name_an_erasure_replaced_after_it_read_the_source(
     assert (published["revision"], published["hidden_visible_by"]) == (2, ERASED)
 
 
+@pytest.mark.parametrize(
+    ("held", "declared", "stored"),
+    [
+        ("imported", None, "imported"),
+        ("external", None, "external"),
+        ("imported", "external", "imported"),
+        # A document that stores no class is read as copied text and stays as stored,
+        # and takes the copied class a job declares.
+        ("", None, ""),
+        ("", "external", "external"),
+        # Neither class is copied: the job's.
+        ("derived", None, "asserted"),
+    ],
+)
+def test_an_ingest_of_the_text_a_live_document_holds_stores_no_weaker_class(
+    world: World, held: str, declared: str | None, stored: str
+) -> None:
+    """Fails when a job whose parsed text is the text the live document at its address
+    holds as copied publishes it under the job's weaker class, on the row or on a chunk
+    row, so a read no longer fences that text; or when a job of other text stores
+    another class than its own."""
+    _run(world, _ingest(world, _upload(world)))
+    world.documents[-1]["source_class"] = held
+    job_id = _ingest(world, _upload(world), source_class=declared)
+    assert _run(world, job_id) == "ready"
+    kept = world.documents[-1]
+    assert (kept["revision"], kept["source_class"]) == (2, stored)
+    chunks = [c for c in world.chunks if c["doc_version"] == kept["version"]]
+    assert chunks and {c["source_class"] for c in chunks} == {stored}
+    # Other text is the job's own.
+    edited = _upload(world, SQL + b"\n-- kept for a year\n")
+    assert _run(world, _ingest(world, edited, source_class=declared)) == "ready"
+    changed = world.documents[-1]
+    own = declared or "asserted"
+    assert (changed["revision"], changed["source_class"]) == (3, own)
+    assert {c["source_class"] for c in world.chunks if c["doc_version"] == changed["version"]} == {
+        own
+    }
+
+
 def test_the_publish_reads_the_source_under_its_claim_as_an_own_write(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

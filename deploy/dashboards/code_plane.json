@@ -47,14 +47,14 @@
     },
     {
       "id": "entries_with_stale_files",
-      "title": "Entries whose stale paths outnumber one reconcile pass's heal: share of the indexed entries (0 under the floor)",
+      "title": "Entries with more stale paths than one reconcile ingests: share of the indexed entries (0 under the floor)",
       "chart": "line",
       "source": "metrics",
       "sql": "SELECT t, if(stale >= 5, round(stale / greatest(entries, 1), 4), 0) AS stale_share FROM (SELECT t, maxIf(v, MetricName = 'loom.code.entries_with_stale_files') AS stale, maxIf(v, MetricName = 'loom.code.tier_entries' AND tier = 'ingest') AS entries FROM (SELECT t, tier, MetricName, max(v) AS v FROM (SELECT t, tier, MetricName, inst, sum(last) AS v FROM (SELECT toStartOfInterval(TimeUnix, INTERVAL 5 MINUTE) AS t, Attributes['tier'] AS tier, MetricName, ResourceAttributes['service.instance.id'] AS inst, argMax(Value, TimeUnix) AS last FROM default.otel_metrics_gauge WHERE MetricName IN ('loom.code.entries_with_stale_files', 'loom.code.tier_entries') AND TimeUnix > now() - INTERVAL 24 HOUR GROUP BY t, tier, MetricName, inst, Attributes) GROUP BY t, tier, MetricName, inst) GROUP BY t, tier, MetricName) GROUP BY t) ORDER BY t",
       "alert": {
         "name": "code index content drift",
         "condition": "max(stale_share) > 0.05 for 3h",
-        "why": "Watermarks count commits walked, not rows refreshed: every lag can read 0 while function rows carry stale line numbers. The ingest worker reconciles hourly and heals up to LOOM_CODE_RECONCILE_HEAL_PER_PASS paths per pass, so an entry above that count for 3 h is drifting faster than repair (or the heal is failing), and positional answers (code.symbol lines, code.enclosing, grep shim) are wrong for those files. LoomCodeContentDrift fires at the chart's codeTierMinEntries entries and codeTierBehindRatio of the indexed entries."
+        "why": "Watermarks count commits walked, not rows refreshed: every lag can read 0 while function rows carry stale line numbers. The ingest worker reconciles hourly and ingests up to LOOM_CODE_RECONCILE_HEAL_PER_PASS missing and stale paths a run, missing first, so an entry left with more stale paths than that for 3 h is drifting faster than repair (or the heal is failing, or files missing from the index take the reconcile's budget first), and positional answers (code.symbol lines, code.enclosing, grep shim) are wrong for those files. LoomCodeContentDrift fires at the chart's codeTierMinEntries entries and codeTierBehindRatio of the indexed entries."
       }
     },
     {

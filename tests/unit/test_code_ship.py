@@ -267,7 +267,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     )
 
     @contextlib.asynccontextmanager
-    async def lease(name: str, *, ttl_s: float) -> AsyncIterator[None]:
+    async def lease(name: str, *, ttl_s: float, **_: Any) -> AsyncIterator[None]:
         assert name.startswith("code_refresh:")
         yield None
 
@@ -445,7 +445,7 @@ async def test_an_entry_that_is_not_settled_here_waits(
     if why == "lease held":
 
         @contextlib.asynccontextmanager
-        async def held(name: str, *, ttl_s: float) -> AsyncIterator[None]:
+        async def held(name: str, *, ttl_s: float, **_: Any) -> AsyncIterator[None]:
             raise leases.LeaseBusy(name)
             yield None
 
@@ -459,6 +459,47 @@ async def test_an_entry_that_is_not_settled_here_waits(
     assert await code_ship.ship(world.run) == code_ship.RETRY
     assert world.serving.batches == {}
     assert "loom code ship:" in capsys.readouterr().err
+
+
+async def test_the_read_waits_for_the_refresh_lease_as_long_as_an_ingest_pass_may_hold_it(
+    world: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ingest pass holds an entry's refresh lease until its last leg: the read waits for
+    it, says so with the holder, and names the holder when the lease stays held. The run
+    holds the lease as `loom code ship`, so a writer that waits on it can say so."""
+    from server.code.app.ingest import refresh_lease_name
+    from server.workers.registry import pass_deadline_seconds
+
+    waits: list[float] = []
+    holders: list[str] = []
+    stays_held = False
+
+    @contextlib.asynccontextmanager
+    async def lease(
+        name: str, *, ttl_s: float, wait_s: float, holder: str, on_wait: Any
+    ) -> AsyncIterator[None]:
+        waits.append(wait_s)
+        holders.append(holder)
+        on_wait("the code_ingest pass on workers-1")
+        if stays_held:
+            raise leases.LeaseBusy(name, "the code_ingest pass on workers-1")
+        yield None
+
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    world.serving.entry["git_head"] = world.commits.third
+    assert await code_ship.ship(world.run) == code_ship.SENT
+    events = _events(capsys.readouterr().out)
+    assert events[0] == {
+        "event": "waiting",
+        "lease": refresh_lease_name(world.run.cfg.org, world.run.cfg.namespace),
+        "holder": "the code_ingest pass on workers-1",
+    }
+    assert waits == [pass_deadline_seconds("code_ingest")]
+    assert [h.partition(" on ")[0] for h in holders] == ["loom code ship"]
+    stays_held = True
+    assert await code_ship.ship(world.run) == code_ship.RETRY
+    err = capsys.readouterr().err
+    assert "stayed held by the code_ingest pass on workers-1" in err
 
 
 async def test_a_head_that_moves_while_it_is_read_is_read_again_once(
@@ -621,10 +662,10 @@ async def test_a_delta_sends_the_paths_rewritten_since_the_last_applied_batch(
 async def test_under_clickhouse_alone_a_path_written_before_a_read_is_sent_again(
     world: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A row's version is taken when the pass builds it, and under ClickHouse alone its
-    round may insert it after a read, up to two ingest pass caps after the build: what was
-    written that long before a read may not have been read, so the next delta sends it
-    again."""
+    """A row's version is taken when a pass builds it, and under ClickHouse alone a pass of
+    an earlier build, which takes no lease, may insert it after a read, up to two ingest
+    pass caps after the build: what was written that long before a read may not have been
+    read, so the next delta sends it again."""
     monkeypatch.setattr(pg, "enabled", lambda: False)
     world.serving.entry["git_head"] = world.commits.third
     world.indexer.written["src/a.py"] = time.time_ns() - 400 * 10**9
@@ -662,8 +703,9 @@ def test_the_ingest_pass_deadline_that_sizes_the_read_slack_is_at_least_a_minute
 async def test_in_postgres_mode_a_path_is_sent_again_only_within_the_clock_slack(
     world: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """In Postgres mode the read takes the refresh lease the pass holds from a row's build
-    to its insert, so a path written before the clock slack is sent once."""
+    """The read takes the refresh lease every pass of this build holds from a row's build
+    to its insert, and in Postgres mode a pass of an earlier build does too, so a path
+    written before the clock slack is sent once."""
     monkeypatch.setattr(pg, "enabled", lambda: True)
     world.serving.entry["git_head"] = world.commits.third
     world.indexer.written["src/a.py"] = time.time_ns() - 400 * 10**9

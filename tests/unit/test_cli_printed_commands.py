@@ -81,16 +81,23 @@ def parsed(line: str) -> argparse.Namespace:
 _SENTENCE = "names a command in a sentence: what wrote a file, a refusal, where to run it"
 _HELP = "a parser's help, passed by name"
 _LABEL = "the label stored with a status row"
+_HOLDER = "the name a refresh lease is held under, which a waiter prints"
 _FILE = "the text of a file `loom install` writes"
 _OTHER_PROGRAM = "the words of another program's command"
 _PROG = "a parser's `prog`: the words its usage line opens with"
 _NO_OPTIONS = {
     "_client.<module>": _SENTENCE,
     "authority_switch.check_erasures_ended": _SENTENCE,
+    "code_backfill._backfill_run": _HOLDER,
     "code_backfill._record_manual_pass": _LABEL,
+    "code_maintenance._reconcile": _HOLDER,
     "code_run._repo_cfg": _SENTENCE,
+    "code_ship._build": _HOLDER,
     "compliance_chain.main": _PROG,
     "demo._cmd_demo": _SENTENCE,
+    "doctor._doctor_collection_wide_ack_check": "a worklist named in a sentence with its namespace left "
+    "open; the check reads the deployment's store, and the doctor's `--server-url` names the "
+    "client's server, not that store",
     "evaluate.<module>": "a walkthrough step's claim: what the command it ran is expected to do",
     "evaluate._erased": "the requester stored with an erasure",
     "init._cmd_init": _SENTENCE,

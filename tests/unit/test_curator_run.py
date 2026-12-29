@@ -257,18 +257,25 @@ async def test_distinct_session_and_monthly_run_windows() -> None:
 
 
 # Fails when a pin sends back a trace the op refuses from a caller (422), or drops the
-# class and resource of text that is not the caller's own, which the op then stores as
-# asserted.
+# class and resource of text that is not the caller's own, which a server that decides a
+# pin's class from its body then stores as asserted.
 @pytest.mark.parametrize(
-    ("trace", "sent"),
-    [("copy_rule:r1", None), ("correction:c1", None), ("notes/a.md", "notes/a.md")],
+    ("trace", "sent", "source_class"),
+    [
+        ("copy_rule:r1", None, "imported"),
+        ("correction:c1", None, "imported"),
+        # The row an accepted correction published: `derived`, under the first document
+        # its item cites.
+        ("correction:c1:item-1", None, "derived"),
+        ("notes/a.md", "notes/a.md", "imported"),
+    ],
 )
 async def test_a_pin_leaves_out_a_reserved_trace_and_keeps_the_row_s_source(
-    trace: str, sent: str | None
+    trace: str, sent: str | None, source_class: str
 ) -> None:
     item = {"agent": "a", "memory_key": "k", "memory_id": "m", "content_sha256": "h"}
     head = {"value": "v", "memory_type": "semantic", "source_trace": trace}
-    source = {"source_class": "imported", "source_resource_id": "res-1"}
+    source = {"source_class": source_class, "source_resource_id": "res-1"}
     agent = SimpleNamespace(call=AsyncMock(return_value={"memory_id": "m", "pinned": True}))
     await review._set_pin(agent, item, {**head, **source}, preview=False)
     op, body = agent.call.await_args.args

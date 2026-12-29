@@ -543,6 +543,15 @@ class ReadsThreads(Protocol):
 
 
 @runtime_checkable
+class ReadsMailboxMembers(Protocol):
+    """A reader that reads each mapped mailbox's delegates or members with its evidence:
+    by address, the addresses its last `mailbox_evidence` found, or None for a listing
+    that was not complete."""
+
+    def mailbox_members(self) -> dict[str, tuple[str, ...] | None]: ...
+
+
+@runtime_checkable
 class FollowsMoves(Protocol):
     """A reader whose `fetch` may answer a document under another id than the one it
     was listed at, when `follows_moves` answers True. A listing names where a document

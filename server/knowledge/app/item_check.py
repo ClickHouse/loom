@@ -10,7 +10,9 @@ document still serves it, its source's listing is current, and its list admits t
 reader. A copy shared with the whole org or by link is admitted to every reader its entry
 admits, though search and listing show it only to a reader its list names
 (`ReadPlan.discoverable`): a row derived from it is read by whoever may fetch it. An
-audience-narrowed request gets a plain plan, which admits no item. The plan takes no
+audience-narrowed request gets a plain plan, which admits no item, unless a bot reads
+under a group audience the item's source binds it to: then the item is admitted only when
+its list admits every person the bindings name (`audience_admission`). The plan takes no
 collection limit: of the items it admits, those whose collection sets a limit the
 request's clamp refuses are answered apart with the limit's name
 (`label_scope.ItemsChecked.clamped`), so the reader's own rows that carry them are still
@@ -40,16 +42,19 @@ reads them again, and a plain read never answers a decision's.
 
 Which items left Loom (`gone`) depends on no reader: a mirror removed, a document deleted, or
 a source removed. Both it and the evidence a check reads (`_evidence`) take these facts from
-one read of the items (`_facts`). A check for readers also refuses an item whose listing is
-stale, which the next sync may freshen, and one whose source reads under a credential other
-than a shared one, whose copies a read may still admit to some reader (its owner, its
-worker's readers): neither is gone. The label item upkeep lists the rows that carry a gone
-item for the people who may delete them, and that delete asks again; neither decides a
-read.
+one read of the items (`_facts`), whose sources are the registrations a read's plan binds,
+observed ones included. A check for readers also refuses an item whose listing is stale,
+which the next sync may freshen, one whose source reads under a credential other than a
+shared one, whose copies a read may still admit to some reader (its owner, its worker's
+readers), and one of an observed source, which no source listing vouches for and which its
+presenters read: none of them is gone. The label item upkeep lists the rows that carry a
+gone item for the people who may delete them, and that delete asks again; neither decides
+a read.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -199,9 +204,9 @@ async def gone(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef]:
     retired marker of a set that loads short (an erasure or a privacy removal took an item
     of it), and each item `_Facts.key` holds no key for. An item whose listing is stale, or
     whose list admits nobody, is not gone: the next sync may admit readers again; nor is
-    one whose source reads under a credential other than a shared one, which a read may
-    admit to some reader though a check for readers refuses it. Reads no reader and decides
-    no read (`check` does); raises what a read raises."""
+    one whose source reads under a credential other than a shared one, or is observed,
+    which a read may admit to some reader though a check for readers refuses it. Reads no
+    reader and decides no read (`check` does); raises what a read raises."""
     left = {i for i in items if i == label_scope.RETIRED_ITEM}
     rest = [i for i in dict.fromkeys(items) if i not in left]
     if rest:
@@ -213,9 +218,9 @@ async def gone(org: str, items: Sequence[ItemRef]) -> frozenset[ItemRef]:
 @dataclass(frozen=True, slots=True)
 class _Facts:
     """What a read of some items found, whoever reads them: the namespace each live mirror
-    copies, the active mirrored registrations of those namespaces a read joins, by
-    (namespace, source id), and the current document at each item's address that still
-    serves it."""
+    copies, the active mirrored and observed registrations of those namespaces a read
+    joins, by (namespace, source id), and the current document at each item's address that
+    still serves it."""
 
     owner_of: Mapping[str, str]
     sources: Mapping[tuple[str, str], Mapping[str, Any]]
@@ -224,7 +229,7 @@ class _Facts:
     def key(self, item: ItemRef) -> SourceKey | None:
         """The (mirror, source id) `item` is read under; None when it left Loom: its mirror
         is not live, its document no longer serves it, or its source is no longer an active
-        mirrored registration of the namespace its mirror copies."""
+        mirrored or observed registration of the namespace its mirror copies."""
         namespace = self.owner_of.get(item.mirror)
         doc = self.docs.get((item.mirror, item.source_uri))
         if namespace is None or doc is None:
@@ -250,11 +255,13 @@ async def _facts(org: str, items: Sequence[ItemRef]) -> _Facts:
     if not live:
         return _Facts(owner_of, {}, {})
     # The registrations a read's plan joins (`source_access.prepare`), whatever their
-    # credential mode: some reader may still read an item of any of them.
+    # credential mode, observed ones included: some reader may still read an item of any
+    # of them.
     sources = await store.active_sources(
         org,
         sorted(set(owner_of.values())),
         workers=settings.knowledge_source_worker_copies_enabled,
+        observed=True,
     )
     registered = {(r["namespace"], r["source_id"]): r for r in sources}
     return _Facts(owner_of, registered, await _documents(org, live))
@@ -333,7 +340,8 @@ async def _evidence(
     """Each item's list with the (mirror, source id) it is read under, and the group
     evidence of each of those sources that declares `group_evidence: org`; None when some
     item admits nobody: it left Loom (`_Facts.key`), its source reads under a credential
-    other than a shared one, or its source's listing is stale."""
+    other than a shared one, or its source's listing is stale or, for an observed source,
+    which its presenters' own listings list, absent."""
     facts = await _facts(org, items)
     keys = [facts.key(i) for i in items]
     held = [k for k in keys if k is not None]
@@ -436,21 +444,103 @@ class _Membership:
         )
 
     def admitting(
-        self, reader: ReaderIdentity, at: datetime
+        self, reader: ReaderIdentity, at: datetime, bound_s: int | None = None
     ) -> dict[SourceKey, dict[str, datetime]]:
         """The groups that admit `reader`, by source: a group whose row names one of their
-        emails and was read within `knowledge_source_acl_stale_seconds` of `at`, of a
-        source whose over-cap row neither names them nor every reader
-        (`group_cap.admission`). A row that names none of their emails and is no over-cap
-        row admits nothing, so it is not judged; the rest keep their read order."""
+        emails and was read within `bound_s` (by default
+        `knowledge_source_acl_stale_seconds`) of `at`, of a source whose over-cap row
+        neither names them nor every reader (`group_cap.admission`). A row that names none
+        of their emails and is no over-cap row admits nothing, so it is not judged; the
+        rest keep their read order."""
         holding = {i for email in reader.emails for i in self.by_email.get(email, ())}
         mine = [
             self.held[i] if i in holding else self.unheld_caps[i]
             for i in sorted(holding.union(self.unheld_caps))
         ]
-        bound = int(settings.knowledge_source_acl_stale_seconds)
+        bound = int(settings.knowledge_source_acl_stale_seconds) if bound_s is None else bound_s
         judged = group_cap.admission(mine, requested=self.asked, bound_s=lambda _key: bound, now=at)
         return judged.admitting()
+
+
+async def lists_admitting(
+    org: str,
+    key: SourceKey,
+    lists: Sequence[AccessList],
+    people: Iterable[str],
+    *,
+    evidence: GroupEvidence,
+    bound_s: int,
+    most: int,
+    identities: dict[str, ReaderIdentity | None] | None = None,
+) -> list[frozenset[str]] | None:
+    """For each of `lists`, access lists of one source's copies (`key`: its mirror and
+    source id, `evidence` its group evidence declaration), which of `people` (subjects or
+    verified addresses) it admits, as a fetch of a copy under it admits a reader: by
+    owner, email, domain, or a group whose membership was read within `bound_s` (the
+    source's, `source_access.membership_bound_s`; 0 trusts none) and that the source's
+    over-cap row does not hold back. Every person and owner is resolved in one batch, and
+    `identities`, when given, holds those a caller resolved and takes those this
+    resolves; the groups are read once for every person (`_group_rows`); the judging,
+    which grows as the people times the lists and the group rows, runs on a worker
+    thread. It decides a dry run's counts and which copies a bot's read under a group
+    audience serves (`audience_admission.people_admitted`, which runs it as decision
+    reads), and records nothing. None when the evidence could not be read, or when the
+    judging would pass `most` steps, which admits no one: a dry run counts nothing and a
+    read refuses."""
+    wanted = list(dict.fromkeys(people))
+    if not lists or not wanted:
+        return [frozenset() for _ in lists]
+    evidence_of = [(access, key) for access in lists]
+    named = sorted({a.owner for a in lists if a.owner})
+    known = {} if identities is None else identities
+    try:
+        # A dry run's count, which no confirm reads, is no decision read.
+        with ch.sequential_reads(), private_work():
+            if asked_for := [s for s in dict.fromkeys([*wanted, *named]) if s not in known]:
+                known.update(await reader_identity.resolve_readers(org, asked_for))
+            emails = frozenset(e for p in wanted if (r := known.get(p)) for e in r.emails)
+            declared = {key: evidence} if evidence.org else {}
+            rows, asked = (
+                await _group_rows(org, evidence_of, declared, emails) if bound_s > 0 else ([], [])
+            )
+    except Exception as e:  # noqa: BLE001 — unreadable evidence admits no one: None
+        log.warning("list check of org %s unread: %s", log_value(org), error_summary(e))
+        return None
+    if len(wanted) * (len(lists) + len(rows)) > most:
+        return None
+    owners = {o: r.subject for o in named if (r := known.get(o)) is not None}
+    at = source_access.now()
+    return await asyncio.to_thread(
+        _lists_judged, key, lists, wanted, known, (rows, asked, owners), at, bound_s
+    )
+
+
+def _lists_judged(
+    key: SourceKey,
+    lists: Sequence[AccessList],
+    people: Sequence[str],
+    identities: Mapping[str, ReaderIdentity | None],
+    read: tuple[list[dict[str, Any]], list[_Group], Mapping[str, str]],
+    at: datetime,
+    bound_s: int,
+) -> list[frozenset[str]]:
+    """`lists_admitting`'s judging, pure: for each of `lists`, all under the one source
+    `key`, which of `people` it admits, from the membership rows, the groups asked and
+    the owners `read` holds. A person's groups are judged once, for every list."""
+    rows, asked, owners = read
+    members = _Membership.of(rows, asked)
+    admitted: list[set[str]] = [set() for _ in lists]
+    for person in people:
+        reader = identities.get(person)
+        groups = (
+            frozenset(members.admitting(reader, at, bound_s).get(key, {}))
+            if reader is not None
+            else frozenset()
+        )
+        for i, access in enumerate(lists):
+            if _admits(access, reader, groups, owners):
+                admitted[i].add(person)
+    return [frozenset(a) for a in admitted]
 
 
 def _admits_all(
@@ -459,22 +549,32 @@ def _admits_all(
     held: Mapping[SourceKey, Mapping[str, datetime]],
     owners: Mapping[str, str],
 ) -> bool:
-    """Whether every item's list admits `reader` (None: a person not resolved, whom only a
-    list open to anyone admits), each group counted when it admits the reader under the
-    item's own source (`_Membership.admitting`)."""
+    """Whether every item's list admits `reader`, each group counted when it admits the
+    reader under the item's own source (`_Membership.admitting`)."""
+    return all(
+        _admits(access, reader, frozenset(held.get(key, {})), owners) for access, key in evidence
+    )
+
+
+def _admits(
+    access: AccessList,
+    reader: ReaderIdentity | None,
+    groups: frozenset[str],
+    owners: Mapping[str, str],
+) -> bool:
+    """Whether `access` admits `reader` (None: a person not resolved, whom only a list open
+    to anyone admits) by subject, owner (`owners` maps a list's owner to its subject),
+    email, domain, or one of the `groups` that admit them under the list's source."""
     if reader is None:
-        return all(allows(access, subject="") for access, _ in evidence)
-    for access, key in evidence:
-        if not allows(
-            access,
-            subject=reader.subject,
-            canonical_owner=owners.get(access.owner, ""),
-            emails=reader.emails,
-            domains=reader.domains,
-            groups=frozenset(held.get(key, {})),
-        ):
-            return False
-    return True
+        return allows(access, subject="")
+    return allows(
+        access,
+        subject=reader.subject,
+        canonical_owner=owners.get(access.owner, ""),
+        emails=reader.emails,
+        domains=reader.domains,
+        groups=groups,
+    )
 
 
 # --- What a disclosure reads of its items -------------------------------------------

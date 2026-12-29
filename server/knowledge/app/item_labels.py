@@ -4,7 +4,9 @@ row, never the name the reply shows, so a mirrored copy is labelled from its mir
 derived shadow's row from the shadow; and whether a program wrote its text, as the stored
 author kind of the passage or document says (`ifc.machine_authored`) or its meeting's or
 chat's turn map stores the author of a turn (`TurnMap.author_of`). One label lookup per
-reply, from caches; nothing is read from the item's text.
+reply, from caches; nothing is read from the item's text. An item served from a per-item
+copy the read admitted for a group audience is noted as its label names it, for a caller
+that checks the labels again (`audience_label.note_labelled_item`).
 """
 
 from __future__ import annotations
@@ -27,13 +29,20 @@ async def label_hits(org: str, hits: Sequence[_SearchHit]) -> None:
     for h in hits:
         h.audience_label = labels[stored_at(h)[0]]
         h.machine_authored = h.machine_authored or ifc.machine_authored(h.author_kind)
+        audience_label.note_labelled_item(stored_at(h), h.namespace, h.ref)
 
 
-async def label_answer(org: str, output: KnowledgeGetOutput, stored: str) -> None:
+async def label_answer(
+    org: str, output: KnowledgeGetOutput, stored: str, address: str = ""
+) -> None:
     """Set the audience label of `output`, the answer of a read of the row `stored`
-    holds; an answer that found no document carries none."""
+    holds, at `address` for a row that may be a mirrored copy; an answer that found no
+    document carries none."""
     if output.found:
         output.audience_label = await audience_label.audience_label(org, stored)
+        audience_label.note_labelled_item(
+            (stored, address), output.namespace or "", output.source_uri
+        )
 
 
 def served_by_machine(output: KnowledgeGetOutput) -> bool:

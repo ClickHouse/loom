@@ -92,10 +92,19 @@ to that deployment's type.
   your own. An apply that stopped part way resumes from the same bundle when run again
   ([running it again](#running-it-again)).
 
-To merge several installations, run the command once for each. What a merge brings and
-what stays behind is the import's ([what moves](#what-moves)): to keep every row of one
-installation, memory history, conversations and tasks included, move it onto stores of
-its own instead ([deployment moves](deployment-moves.md)).
+To merge several installations, run the command once for each. Review
+[what moves](#what-moves) before applying the plan. Even when it lists no omitted
+rows, a merge leaves memory history on the source.
+
+To bring history, conversations and tasks to the central deployment, use
+[`loom instance absorb`](#absorb-a-whole-installation). Each org must keep its name.
+On ClickHouse alone, select the orgs whose names are free with `--org`. With auth
+off, keep the source stopped until all its orgs have moved. Under the Postgres
+authority, an absorb takes every org together, so every name must be free.
+
+For names that collide, a merge can bring current data into an existing org or
+rename the incoming org. Keep the source or a
+[restorable backup](backup-and-recovery.md) if you need its history.
 
 ## Absorb a whole installation
 
@@ -910,15 +919,17 @@ and a map naming more than 10,000 orgs, counting those prefixes.
   spelling but `public`, whose rows are the public principal's. No grant lands under the
   reserved subject `public`: a source grant to it, or to an email the target ties to an
   account whose login handle is `public`, is counted as `grants_public_reserved` on its
-  namespace. A grant keeps its expiry and reason: one past its expiry is left out
-  (`grants_expired`), and so is one that would replace a live grant there that ends
-  later or never (`grants_outlasted_on_target`). An expiry before 1970 or from 2100 on,
-  or a reason with a NUL character, refuses the plan. A person is matched as the gate
-  matches them, with the ASCII letters of a stored subject folded to lower case and
-  other letters left as they are. As with `grants.create`, a request to raise a grant
-  the person holds there past the new role stays pending, and the grant answers any
-  other request on its row, a request to join included; one under another spelling stays
-  for the target's admins.
+  namespace. No platform grant (`platform:<subject>`) lands either: it admits an
+  operator of the source deployment, and is counted as `grants_platform_dropped`. A
+  grant keeps its expiry and reason: one past its expiry is left out (`grants_expired`),
+  and so is one that would replace a live grant there that ends later or never
+  (`grants_outlasted_on_target`). An expiry before 1970 or from 2100 on, or a reason
+  with a NUL character, refuses the plan. A person is matched as the gate matches them,
+  with the ASCII letters of a stored subject folded to lower case and other letters left
+  as they are. As with `grants.create`, a request to raise a grant the person holds
+  there past the new role stays pending, and the grant answers any other request on its
+  row, a request to join included; one under another spelling stays for the target's
+  admins.
 - A map entry that names no org, namespace or subject of the bundle refuses the plan.
 
 ## Running it again

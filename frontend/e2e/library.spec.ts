@@ -39,8 +39,175 @@ test("a library row's More menu shows without a hover, with a pointer or a touch
   }
 });
 
+test("the phone layout keeps focus on Add and hands removed controls to the picker", async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 900 });
+  await installApi(page, { knowledgeRows: 4 });
+  const collections = [
+    { namespace: "col-notes", title: "Notes", parent: "", description: "", role: "writer", personal: false },
+  ];
+  await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
+  await page.goto("/documents?collection=col-notes");
+  await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
+  const add = page.getByRole("button", { name: "Add document", exact: true });
+  await add.focus();
+  for (const width of [375, 700]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(add).toHaveText(width === 375 ? "Add" : "Add document");
+    await expect(add).toBeFocused();
+    const bounds = await boxOf(add);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+  }
+  const picker = page.getByRole("button", { name: "Show the documents of" });
+  for (const name of ["New collection", "See who"]) {
+    const action = page.getByRole("button", { name, exact: true });
+    await action.focus();
+    await expect(action).toBeFocused();
+    await page.setViewportSize({ width: 375, height: 900 });
+    await expect(picker).toBeFocused();
+    await page.setViewportSize({ width: 700, height: 900 });
+    await expect(add).toHaveText("Add document");
+  }
+});
+
+test.describe("phone header", () => {
+  test.use({ hasTouch: true, isMobile: true });
+  test("a member can pass a collection document to an agent without sharing its contents", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "clipboard", {
+        value: { writeText: async (text: string) => sessionStorage.setItem("copied", text) },
+      });
+    });
+    await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
+    const collections = [
+      { namespace: "col-notes", title: "Field notes", role: "writer", parent: "", personal: false, description: "" },
+    ];
+    await page.route("**/v1/collection.list", (r) => r.fulfill({ json: { collections, next_cursor: null } }));
+    await page.goto("/documents?collection=col-notes");
+    const first = page.locator("main [data-doc-row]").first();
+    await expect(first).toBeVisible();
+    await expect(page.getByRole("button", { name: "See who" })).toHaveText("See who");
+    await first.getByRole("button", { name: /^Actions for / }).click();
+    await page.getByRole("menuitem", { name: "Copy for agent" }).click();
+    await expect(page.getByText(/Document reference copied/).first()).toBeVisible();
+    expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("copied") ?? "null"))).toEqual({
+      name: "loom_fetch",
+      arguments: { namespace: "col-notes", source_uri: "docs/runbooks/handbook-000.md" },
+    });
+  });
+
+  test("a source date and chunk count wrap before they hide the filename", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 812 });
+    await installApi(page, { knowledgeRows: 1 });
+    await page.route("**/v1/knowledge.list", (r) =>
+      r.fulfill({
+        json: {
+          total: 1,
+          next_cursor: null,
+          rows: [
+            {
+              title: "Team handbook",
+              source_uri: "docs/guide.md",
+              original_filename: "guide.md",
+              description: "Guide for the team",
+              tags: [],
+              chunk_count: 6,
+              has_blob: true,
+              superseded: false,
+              ingested_at: "2026-09-19T00:00:00Z",
+              source_modified_at: "2024-09-19T00:00:00Z",
+            },
+          ],
+        },
+      }),
+    );
+    await page.goto("/documents");
+    const row = page.locator("main [data-doc-row]").first();
+    await expect(row.getByText(/Source date/)).toBeVisible();
+    const file = row.getByText("guide.md", { exact: true });
+    const fits = () =>
+      file.evaluate((el) => el.getBoundingClientRect().right <= el.parentElement!.getBoundingClientRect().right);
+    expect(await fits()).toBe(true);
+    await page.setViewportSize({ width: 390, height: 812 });
+    await page.getByRole("button", { name: "View", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Most chunks" }).click();
+    await expect(row.getByText("6 chunks", { exact: true })).toBeVisible();
+    expect(await fits()).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
+  for (const width of [320, 375, 430]) {
+    test(`the first document and source controls are reachable at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 812 });
+      await installApi(page, { knowledgeRows: 10, knowledgeSources: knowledgeSourcesFixture() });
+      await page.goto("/documents");
+      const sources = page.getByRole("button", { name: "Sources (1)" });
+      const add = page.getByRole("button", { name: "Add document", exact: true });
+      const first = page.locator("main [data-doc-row]").first();
+      await expect(sources).toBeVisible();
+      await expect(first).toBeVisible();
+      const heading = await boxOf(page.getByRole("heading", { name: "Documents", exact: true }));
+      for (const action of [sources, add]) {
+        const box = await boxOf(action);
+        expect(box.height).toBeGreaterThanOrEqual(MIN_TARGET_PX);
+        expect(box.y).toBeLessThan(heading.y + heading.height);
+        expect(box.x + box.width).toBeLessThanOrEqual(width);
+      }
+      expect((await boxOf(first)).y).toBeLessThanOrEqual(290);
+      const title = first.getByText("Runbook 0: lane 0 recovery", { exact: true });
+      expect(await title.evaluate((el) => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)).toBe(
+        true,
+      );
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+      if (width === 375) {
+        const tools = page.getByRole("button", { name: "Tools", exact: true });
+        await tools.click();
+        const dates = page.getByRole("button", { name: "Dates", exact: true });
+        await expect(page.getByRole("button", { name: "Checks", exact: true })).toBeVisible();
+        await expect(page.getByRole("button", { name: "Query history", exact: true })).toBeVisible();
+        await dates.click();
+        await expect(page.getByLabel("As recorded at", { exact: true })).toBeVisible();
+        await dates.click();
+        await tools.click();
+        await expect(dates).toBeHidden();
+        await expect(tools).toHaveAttribute("aria-expanded", "false");
+      }
+      await sources.click();
+      await expect(page.getByRole("tab", { name: "Sources", exact: true })).toBeVisible();
+      await sources.click();
+      await first.getByRole("button", { name: /^Preview / }).click();
+      await expect(page.getByRole("dialog", { name: "Runbook 0: lane 0 recovery" })).toBeVisible();
+    });
+  }
+});
+
 test.describe("375 px", () => {
   test.use({ viewport: { width: 375, height: 812 } });
+
+  test("a date filter stays in the accessible names of collapsed Dates and Tools", async ({ page }) => {
+    await open(page, "/documents");
+    const tools = page.getByRole("button", { name: /^Tools\b/ });
+    const dates = page.getByRole("button", { name: /^Dates\b/ });
+    await tools.click();
+    await dates.click();
+    const from = page.getByRole("group", { name: "Document dates" }).getByLabel("From", { exact: true });
+    await from.fill("2020-01-01");
+    await expect(page).toHaveURL(/from=2020-01-01/);
+    await dates.click();
+    await expect(dates).toHaveAttribute("aria-expanded", "false");
+    await expect(dates).toHaveAccessibleName("Dates, some in force");
+    await tools.click();
+    await expect(tools).toHaveAttribute("aria-expanded", "false");
+    await expect(tools).toHaveAccessibleName("Tools, date filter active");
+    await expect(page.locator("main [data-doc-row]").first()).toBeVisible();
+
+    await tools.click();
+    await dates.click();
+    await from.clear();
+    await expect(dates).toHaveAccessibleName("Dates");
+    await tools.click();
+    await expect(tools).toHaveAccessibleName("Tools");
+  });
 
   test("a library card keeps its metadata and tags inside the card", async ({ page }) => {
     await open(page, "/documents");
@@ -344,14 +511,15 @@ test.describe("a collection's path at 1400 px", () => {
 
 // The keyboard alone reaches the Library's Sources panel from the rail and moves between
 // its tabs with the arrow keys, each tab in the address.
-test("the rail's Document sources opens the Sources panel, whose tabs the arrow keys move", async ({ page }) => {
+test("Documents opens sources in place and the arrow keys move through the tabs", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await installApi(page, { knowledgeRows: 4, knowledgeSources: knowledgeSourcesFixture() });
   await page.goto("/memories");
   await expect(page.locator("main h1").first()).toBeVisible();
-  const entry = page.getByRole("link", { name: "Document sources" });
-  await entry.focus();
-  await page.keyboard.press("Enter");
+  const entry = page.getByRole("link", { name: "Documents", exact: true });
+  await entry.press("Enter");
+  const toggle = page.getByRole("button", { name: "Sources (1)" });
+  await toggle.press("Enter");
   await expect(page).toHaveURL(/[?&]sources=open/);
   await expect(entry).toHaveAttribute("aria-current", "page");
   const sources = page.getByRole("tab", { name: "Sources", exact: true });

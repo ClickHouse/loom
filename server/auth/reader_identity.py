@@ -16,7 +16,7 @@ from server.auth.jwt import AuthInfo
 from server.core import ch_params, pg
 from server.core.background import bounded_gather
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
-from server.core.principals import SERVICE_ACCOUNT
+from server.core.principals import SERVICE_ACCOUNT, in_org
 from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
@@ -50,6 +50,13 @@ def reader_subject(auth: AuthInfo | None) -> str:
     if auth.session_id and not auth.creator and not auth.is_service_account:
         return auth.subject
     return ""
+
+
+def reader_in(auth: AuthInfo | None, org: str) -> str:
+    """`reader_subject` as the token reads in `org`: an operator in another org reads as
+    `platform:<subject>` (`in_org`), which no verified identity of a member who shares
+    its handle resolves to, so it reads what is open to anyone."""
+    return in_org(auth, org, reader_subject(auth))
 
 
 def signed_in_subject(auth: AuthInfo | None) -> str:

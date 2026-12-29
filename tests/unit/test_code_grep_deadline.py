@@ -166,6 +166,7 @@ def test_no_deadline_in_files_and_message_mode_is_unbounded_too() -> None:
 
 
 def test_call_prefix_span_read_obeys_the_remaining_deadline() -> None:
+    clock = ManualClock(t=time.monotonic())
     exact = _chunk("src/a.py", 1, "run", "def run():\n    return process(row.value, 0)\n")
     first_window = _chunk("src/b.py", 5, "other", "def other():\n    value = row.value\n")
     first_window["symbol_ids"] = ["other-id"]
@@ -178,16 +179,20 @@ def test_call_prefix_span_read_obeys_the_remaining_deadline() -> None:
             return [exact]
 
         async def symbol_spans_by_ids(self, org, ns, ids):
-            await asyncio.sleep(0.8)
+            clock.advance(1)
+            # Yield for the event loop to run the expired timer and deliver cancellation.
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
             return []
 
-    out, _ = _grep(
-        SlowSpans(),
-        pattern="process(row.value",
-        related_on_prefix=True,
-        deadline_ms=500,
-        include_body=False,
-    )
+    with patch.object(time, "monotonic", new=clock.monotonic):
+        out, _ = _grep(
+            SlowSpans(),
+            pattern="process(row.value",
+            related_on_prefix=True,
+            deadline_ms=500,
+            include_body=False,
+        )
     assert [hit["path"] for hit in out.matches] == ["src/a.py"]
     assert out.related is None
     assert out.partial and out.partial_reason == "related call prefix scan timed out"

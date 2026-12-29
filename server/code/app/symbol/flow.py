@@ -20,7 +20,7 @@ from server.code.app.index.denylist import under_prefixes
 from server.code.app.index.gitrepo import SOURCE_BYTES_PER_REQUEST
 from server.code.app.read import fill_verified_ranges
 from server.code.app.spans import code_span, set_code_span_attributes
-from server.code.app.symbol.coverage import repair_state
+from server.code.app.symbol.coverage import repair_state, shipment_publication
 from server.code.app.symbol.edit_budget import _price, _too_small
 from server.code.app.symbol.edit_calls import CALLEE_MIN_CONFIDENCE
 from server.code.app.symbol.edit_reads import _revision
@@ -50,7 +50,8 @@ from server.code.domain.units import symbol_signature
 from server.code.store.index import CodeRepo
 from server.code.store.index.edges import EDGE_READ_IDS_MAX
 from server.code.store.index.symbols import FUNCTION_KINDS
-from server.core import request_work
+from server.core import ch, request_work
+from server.core.background import gather_pair_or_cancel
 from server.core.ch import sequential_reads
 from server.core.errors import ValidationError
 from server.observability.budgets import effective_budget_ms
@@ -94,6 +95,7 @@ class _Read:
         self.blob_bytes_left = SOURCE_BYTES_PER_REQUEST
         self.seen: set[str] = set()
         self.files: dict[str, Row] = {}
+        self.absent_files: set[str] = set()
         self.facts: dict[str, Facts] = {}
         self.gaps: dict[str, list[Row]] = defaultdict(list)
         self.edges_read = 0
@@ -310,13 +312,19 @@ class _Read:
             if span.status == "complete" and span.indexed_commit == pins[span.path]:
                 bodies[sid] = span.windows[0].text
 
-    async def sources(self, owners: list[str]) -> None:
+    async def sources(self, owners: list[str], fetched: dict[str, str] | None = None) -> None:
         missing = list(dict.fromkeys(s for s in owners if s not in self.facts))
         room = _MAX_BODIES - len(self.facts)
         if len(missing) > room:
             self.stop = self.stop or "source_limit"
             missing = missing[:room]
-        retained = await gather_edit_reads(missing, self.retained)
+
+        async def fetch(sid: str) -> str:
+            if fetched is not None and sid in fetched:
+                return fetched[sid]
+            return await self.retained(sid)
+
+        retained = await gather_edit_reads(missing, fetch)
         bodies = dict(zip(missing, retained, strict=True))
         await self.verify_missing(bodies)
 
@@ -329,8 +337,35 @@ class _Read:
         answers = await gather_edit_reads(missing, parse)
         self.facts.update(zip(missing, answers, strict=True))
 
+    def mandatory_caller(self, ids: list[str], rows: list[Row]) -> str:
+        # Loading the target can join compiler IDs to parser spans. Only a
+        # current parser caller with its own body slot is already certain.
+        if len(ids) != 1 or len(rows) != 1:
+            return ""
+        sid, row = ids[0], rows[0]
+        if (
+            row["from_symbol_id"] == sid
+            and sid not in self.aliases
+            and sid not in self.facts
+            and len(self.facts) < _MAX_BODIES
+            and row["tier"] == "treesitter"
+            and self.owns(row)
+            and self.nodes[sid]["tier"] == "treesitter"
+            and row["to_symbol_id"]
+            and row["to_symbol_id"] not in self.seen
+            and len(self.seen) < MAX_NODES
+        ):
+            return sid
+        return ""
+
     async def edges(
-        self, frontier: set[str], side: int, kind: str, *, expand: bool = True
+        self,
+        frontier: set[str],
+        side: int,
+        kind: str,
+        *,
+        expand: bool = True,
+        fetched: dict[str, str] | None = None,
     ) -> list[Row]:
         ids = sorted(frontier | {sid for sid, owner in self.aliases.items() if owner in frontier})
         room = self.remaining_edges
@@ -367,10 +402,16 @@ class _Read:
         if expand:
             # The bindings in this very layer can introduce the two IDs of
             # one definition. Resolve them before selecting the compiler edge.
-            await self.load(
+            caller = self.mandatory_caller(ids, scoped) if kind == "calls" and not side else ""
+            load = self.load(
                 [r["from_symbol_id" if side else "to_symbol_id"] for r in scoped],
                 intermediate=kind == "calls",
             )
+            if caller and fetched is not None and ch.pool_has_room(2):
+                with ch.stops_when_cut():
+                    _, fetched[caller] = await gather_pair_or_cancel(load, self.retained(caller))
+            else:
+                await load
         if not self.aliases:
             return scoped
         return [self.joined_edge(row) for row in scoped]
@@ -386,8 +427,14 @@ class _Read:
                 result[name] = self.nodes[owner]["qualified_name"]
         return result
 
-    async def current_compiler_paths(self, rows: list[Row]) -> None:
-        paths = {row["path"] for row in rows if row["tier"] == "scip"} - self.checked
+    async def current_compiler_paths(
+        self, rows: list[Row], *, bases: set[str] | None = None
+    ) -> None:
+        paths = {row["path"] for row in rows if row["tier"] == "scip"}
+        if bases:
+            # The compiler edge also depends on a base with only a parser span.
+            paths.update(self.nodes[sid]["path"] for sid in bases)
+        paths -= self.checked
         if paths:
             self.stale.update(await self.repo.scip_stale_paths(self.org, self.ns, sorted(paths)))
             self.checked.update(paths)
@@ -403,7 +450,8 @@ class _Read:
         )
 
     async def layer(self, walk: Walk, side: int) -> list[Row]:
-        rows = await self.edges(walk.front[side], side, "calls")
+        fetched: dict[str, str] = {}
+        rows = await self.edges(walk.front[side], side, "calls", fetched=fetched)
         if side:
             # Incoming rows alone hide another target at this same call site.
             # Inspect the caller's bindings before admitting a reverse hop.
@@ -411,7 +459,7 @@ class _Read:
             rows = await self.edges(owners, 0, "calls", expand=False)
         await self.current_compiler_paths(rows)
         current = [r for r in rows if self.owns(r)]
-        await self.sources([r["from_symbol_id"] for r in current])
+        await self.sources([r["from_symbol_id"] for r in current], fetched)
         sites: dict[tuple[str, int, str], list[Row]] = defaultdict(list)
         for row in current:
             key = row["from_symbol_id"], row["line"], bare_name(row["to_qualified_name"])
@@ -461,24 +509,36 @@ class _Read:
             return "source_unverified"
         return "" if witnessed else "invocation_unverified"
 
+    def span(self, sid: str) -> tuple[str, int, int]:
+        node = self.nodes[sid]
+        return node["path"], node["start_line"], node["end_line"]
+
     async def siblings(self, ids: list[str]) -> list[Row]:
         """One family per exact base declaration. Never traverse overrides as calls."""
         bases = set(ids)
-        rows = await self.edges(bases, 1, "overrides")
-        await self.current_compiler_paths(rows)
-        families: dict[str, set[str]] = defaultdict(set)
-        for row in rows:
-            base = row["to_symbol_id"]
+        rows = [
+            row
+            for row in await self.edges(bases, 1, "overrides")
+            if row["tier"] == "scip"
+            and row["confidence"] == 1
+            and row["to_symbol_id"] in bases
+            and row["from_symbol_id"] != row["to_symbol_id"]
+        ]
+        await self.current_compiler_paths(rows, bases={r["to_symbol_id"] for r in rows})
+        families: dict[str, dict[tuple[str, int, int], str]] = defaultdict(dict)
+        for row in sorted(rows, key=lambda r: r["from_symbol_id"]):
+            sid, base = row["from_symbol_id"], row["to_symbol_id"]
             if (
-                base in bases
-                and row["tier"] == "scip"
-                and self.owns(row)
+                self.owns(row)
+                and self.nodes[base]["path"] not in self.stale
                 and self.nodes[base]["qualified_name"] == row["to_qualified_name"]
+                and self.span(sid) != self.span(base)
             ):
-                families[base].add(row["from_symbol_id"])
+                families[base].setdefault(self.span(sid), sid)
+        spine = {self.span(sid) for sid in ids}
         siblings: list[Row] = []
         for base, members in sorted(families.items()):
-            for sid in sorted(members - set(ids)):
+            for sid in sorted(members[span] for span in members.keys() - spine):
                 if len(siblings) >= MAX_SITES:
                     self.stop = "sibling_limit"
                     return siblings
@@ -486,7 +546,7 @@ class _Read:
                     dict(
                         self.outline(sid),
                         overrides=base,
-                        outline_only=len(members) >= 3 or self.stop == "edge_limit",
+                        outline_only=len(members) >= 3,
                     )
                 )
         return siblings
@@ -503,7 +563,7 @@ class _Read:
             signature=symbol_signature(row),
         )
 
-    async def result(self, walk: Walk) -> Row:
+    async def result(self, walk: Walk, *, preview_siblings: bool) -> Row:
         ids = [walk.start, *(hop["callee"] for hop in walk.chain)]
         if not walk.chain and walk.start != walk.end:
             ids.append(walk.end)
@@ -528,9 +588,8 @@ class _Read:
             if self.stop:
                 flow["status"] = "limit"
         # The preview shares the source cap. It cannot change a completed walk.
-        await self.sources(
-            [*ids, *(r["id"] for r in flow.get("siblings", []) if not r["outline_only"])]
-        )
+        siblings = flow.get("siblings", []) if preview_siblings else []
+        await self.sources([*ids, *(r["id"] for r in siblings if not r["outline_only"])])
         scoped = ids if walk.chain else list(walk.paths[0])
         boundaries = [
             dict(b, owner=sid)
@@ -567,7 +626,10 @@ class _Read:
         ):
             side = walk.side()
             walk.advance(side, await self.layer(walk, side))
-        return await self.result(walk)
+        return await self.result(
+            walk,
+            preview_siblings=input.include_related_source and input.source_mode != "local_read",
+        )
 
 
 def _show(entry: Row, facts: Facts, focus: int, radius: int) -> Row:
@@ -589,6 +651,8 @@ def _pack(answer: CodeSymbolOutput, read: _Read, budget: int, related: bool) -> 
             continue
         facts = read.facts.get(entry["id"])
         entry["omitted_lines"] = [[entry["start_line"], entry["end_line"]]]
+        if "overrides" in entry and (not related or flow.get("source_mode") == "local_read"):
+            continue
         if not facts or not facts.lines:
             entry["source_unavailable"] = True
     for block in ("siblings", "frontier", "boundaries"):
@@ -625,46 +689,74 @@ def _pack(answer: CodeSymbolOutput, read: _Read, budget: int, related: bool) -> 
     _price(answer)
 
 
-async def _snapshot(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row:
+async def _snapshot(read: _Read, operation: Callable[[], Awaitable[Row | None]]) -> Row:
     repo, org, ns = read.repo, read.org, read.ns
     async with shipments.fan_out_round(repo, org, [ns]) as shipment:
         if shipment is None:
             with sequential_reads():
-                return await _stable_read(read, operation)
+                return await _stable_read(read, operation, None)
         before = shipment.watch(ns)
         if before.unread or before.unfinished:
             return dict(status="drift", stop="shipment_unfinished")
         with sequential_reads():
-            flow = await _stable_read(read, operation)
-        await shipment.settle([ns])
+            flow = await _stable_read(read, operation, shipment)
+        if not flow:
+            return {}
+        # An early stop can precede the final generation check.
+        if ns not in shipment.after:
+            await shipment.settle([ns])
         after = shipments.watch_of(shipment.latest(ns))
         if after.unread or before.moved(after) or ("head" in flow and flow["head"] != after.head):
             return dict(status="drift", stop="shipment_changed")
         return flow
 
 
-async def _stable_read(read: _Read, operation: Callable[[], Awaitable[Row]]) -> Row:
+async def _publication(
+    read: _Read, shipment: shipments.Round | None, *, final: bool
+) -> tuple[int, str, str]:
     repo, org, ns = read.repo, read.org, read.ns
-    generation, (head, gap) = await asyncio.gather(
-        repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
-    )
+    if shipment is None:
+        generation, (head, gap) = await asyncio.gather(
+            repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
+        )
+        return generation, head, gap
+    # The shipment watch spans both generation reads. Its state includes the repair
+    # queues but omits per-file stale marks, so it cannot supply the generation.
+    generation = await repo.state_generation(org, ns)
+    if final:
+        await shipment.settle([ns])
+    state = shipment.latest(ns)
+    if state is None:
+        return 0, "", "shipment_changed"
+    head, gap = shipment_publication(state)
+    return generation, head, gap
+
+
+async def _stable_read(
+    read: _Read, operation: Callable[[], Awaitable[Row | None]], shipment: shipments.Round | None
+) -> Row:
+    repo, org, ns = read.repo, read.org, read.ns
+    generation, head, gap = await _publication(read, shipment, final=False)
     if gap:
         return dict(status="drift", stop=gap)
     if not generation or not head:
         return dict(status="drift", stop="unpublished")
     flow = await operation()
+    # An optional scan can explicitly discard its result. Every published
+    # answer, including a missing path, still needs a stable snapshot.
+    if flow is None:
+        return {}
     stop = await read.evidence.check(
         flow, read.aliases, read.checked, read.stale, read.remaining_edges
     )
     if stop:
         return dict(status="drift" if stop == "index_changed" else "limit", stop=stop)
-    files = await repo.file_rows_for_paths(org, ns, sorted(read.files))
+    paths = sorted(read.files.keys() | read.absent_files)
+    files = await repo.file_rows_for_paths(org, ns, paths)
     if files != read.files:
         return dict(status="drift", stop="index_changed")
     # Two replicas can hold different head or queue values at the same version sum.
-    settled, (latest, gap) = await asyncio.gather(
-        repo.state_generation(org, ns), repair_state(repo, org, ns, with_head=True)
-    )
+    settled, latest, gap = await _publication(read, shipment, final=True)
     if gap:
         return dict(status="drift", stop=gap)
     if settled != generation or latest != head:

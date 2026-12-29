@@ -398,26 +398,31 @@ after the rollout started, the pods already carry the token and the retry does n
 every upgrade's `post-upgrade` Job reseals what is left, and `loom secrets reseal` does it
 by hand.
 
-Every upgrade first runs a `pre-upgrade` Job, before every other hook:
-`loom secrets reseal --check-open` from the new image. When a stored value does not open
+Helm runs `loom secrets reseal --check-open` from the new image in a `pre-upgrade`
+Job before every other hook. When a stored value does not open
 under the sealing root or `LOOM_SEALING_SECRET_PREVIOUS`, the upgrade stops there with
-nothing changed, and the Job's log names each value. From a release older than 1.5.0,
-upgrade to 1.5.0 first: its `post-upgrade` reseal moves the values sealed under
-`LOOM_JWT_SECRET` to the sealing root. From 1.5.0 on, set the root that sealed them as
-`secrets.sealingSecretPrevious`, run `loom secrets reseal` in a pod of the running release,
-which moves those it opens, or enter each value again. When the check cannot run (no
+nothing changed, and the Job's log names each value. From 1.4 on ClickHouse alone,
+complete the [offline credential import](./upgrades.md#clickhouse-docker-deployments-on-14)
+in the destination image during the full stop, before this Job. The import does
+not support the Postgres authority. With a separate sealing root, set the root
+that sealed the values as `secrets.sealingSecretPrevious`, run `loom secrets reseal`
+in a pod of the running release to move the values it opens, or enter each value
+again. When the check cannot run (no
 sealing root set, a key manager or a store that does not answer), the upgrade stops the
 same way and the log says why. The check reads every stored value, a row per span a
 document's screening holds included, and verifies each in turn, tens of thousands a second
 on the Job's one CPU. Past `sealingCheck.activeDeadlineSeconds` (600 by default) Kubernetes
 stops the Job and the upgrade fails with nothing changed: for a deployment that holds tens
 of millions, raise it, and the upgrade's `--timeout` above it. After the upgrade from 1.5.0,
-run the check once more in a pod of this release. Argo CD would run that Job before every
-sync, the first one too, while the release's ClickHouse may not exist yet, so the Job
-carries `argocd.argoproj.io/hook: Skip` and Argo CD never runs it. There, before the sync
-that moves to this release, see
-`kubectl exec deploy/loom -- loom secrets reseal --check-open` exit 0 on the running
-release, Loom 1.5.0 or later ([upgrades](./upgrades.md#the-sealing-root)).
+run the check once more in a pod of this release.
+
+Argo CD skips the Job (`argocd.argoproj.io/hook: Skip`) because the first sync
+can precede ClickHouse creation. Before syncing an upgrade from 1.4 on ClickHouse
+alone, complete the [offline import](./upgrades.md#clickhouse-docker-deployments-on-14)
+with Loom stopped. Its final `loom secrets reseal --check-open` must exit 0 in
+the destination image. For a deployment already using a separate sealing root
+on Loom 1.5.0 or later, run `kubectl exec deploy/loom -- loom secrets reseal --check-open`
+on the running release and check that it exits 0 before syncing the upgrade.
 
 Every `helm rollback` first runs `loom deployment publish --check` with the target
 revision's env, and refuses a rollback whose root secret or embedding settings are not the
@@ -992,9 +997,12 @@ embeddings wire format, as a Deployment, a Service and a NetworkPolicy named
 `<release>-content-embedder`. It is off by default, and content then embeds with the
 embedding provider's 1,024-dimension prefix; it becomes the default at scale only once the
 answer-quality gate and the cost gate pass ([the cost
-check](../benchmarks/running.md#self-hosted-embedder-cost)). It needs `postgres.host`:
-content embeds only under the Postgres authority, so the render refuses the embedder without
-it.
+check](../benchmarks/running.md#self-hosted-embedder-cost)). It needs the Postgres
+authority: `postgres.host`, or `LOOM_STORAGE_AUTHORITY=postgres` in `env`, `extraEnv`,
+`settingsFile` or, without `secrets.existingSecret`, `secrets.extra`. Content embeds only
+under it, so the render refuses the embedder otherwise. The render cannot read
+`secrets.existingSecret`, `envFrom` or an `extraEnv` `valueFrom`, so a release setting the
+authority only there sets it in `env` too.
 
 ```yaml
 contentEmbedder:

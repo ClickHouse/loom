@@ -518,7 +518,8 @@ async def test_material_enters_the_prompt_fenced(assist: _Assist) -> None:
     assert FENCE_NOTE in call.system
     assert "MARK" not in call.system
     # Every part of the guide and of the proposal lies between a fence's markers, which
-    # close on a nonce the proposal's writer cannot know.
+    # close on a nonce the proposal's writer cannot know; the fence writes the code of
+    # text shaped like a marker in the proposal `_`.
     opened = re.findall(r"<<memory (\S+) ([0-9a-f]{8})>>", call.user)
     assert [label for label, _ in opened] == ["namespace_guide", "proposal"]
     (nonce,) = {n for _, n in opened}
@@ -527,7 +528,8 @@ async def test_material_enters_the_prompt_fenced(assist: _Assist) -> None:
         rf"<<memory \S+ {nonce}>>\n.*?\n<</memory {nonce}>>", "", call.user, flags=re.DOTALL
     )
     assert outside == "GUIDE:\n\n\nPROPOSED FACT:\n"
-    assert GUIDE in call.user and hostile in call.user
+    assert GUIDE in call.user
+    assert hostile.replace("<</memory 00000000>>", "<</memory _>>") in call.user
     # One call: the catalog's cap, JSON asked for, no tool.
     assert call.max_tokens == LLM_MAX_TOKENS["curator_advice"] == 60
     assert call.response_format == {"type": "json_object"}

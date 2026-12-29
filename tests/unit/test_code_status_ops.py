@@ -683,6 +683,7 @@ async def test_code_repos_refuses_the_whole_listing_before_it_builds_a_row(
     from server.code.api.models_status import CodeIndexStatusInput
     from server.core import ttl_cache
     from server.core.errors import OverloadedError
+    from server.core.tenant_pool import TenantPool
     from tests.unit.clock_fake import ManualClock, idle_time
 
     clock = ManualClock(t=1000.0)
@@ -704,7 +705,9 @@ async def test_code_repos_refuses_the_whole_listing_before_it_builds_a_row(
     monkeypatch.setattr(actx, "current_auth", lambda: None)
     # the first entry's status is kept, so only the second one's is computed
     await index_status.handle_code_index_status(CodeIndexStatusInput())
-    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(0))  # no free slot
+    busy = TenantPool(lambda: 1)
+    assert busy.take("held")  # no free slot
+    monkeypatch.setattr(index_status, "_status_slots", busy)
     ask = CodeReposInput(org="clickhouse")
     with idle_time(asyncio.get_running_loop(), clock):
         with pytest.raises(OverloadedError) as refused:
@@ -712,7 +715,7 @@ async def test_code_repos_refuses_the_whole_listing_before_it_builds_a_row(
     assert refused.value.status_code == 503
     assert refused.value.extra == {"retry_after_s": 1, "reason": "status_busy"}
     assert rows == []
-    monkeypatch.setattr(index_status, "_status_sem", asyncio.Semaphore(2))
+    monkeypatch.setattr(index_status, "_status_slots", TenantPool(lambda: 2))
     await repos.handle_code_repos(ask)
     assert rows == ["code-clickhouse", "code-clickhouse-25-8"]
     index_status.reset_repo_status_cache()  # statuses dated on this test's clock
@@ -1161,6 +1164,7 @@ async def test_refresh_writes_last_refresh_breadcrumb(monkeypatch: pytest.Monkey
     from server.code.api.models_ingest import CodeRefreshInput
     from server.code.app.index import ingest_pass as worker_mod
     from server.code.app.index.pass_budget import CodeIngestResult
+    from tests.unit.claims_fake import held_leases
 
     written: list[tuple[str, str, str]] = []
 
@@ -1174,15 +1178,12 @@ async def test_refresh_writes_last_refresh_breadcrumb(monkeypatch: pytest.Monkey
     async def _pass(org: str = "", namespace: str = "") -> CodeIngestResult:
         return CodeIngestResult()
 
-    async def _no_lease(org: str, ns: str) -> None:
-        return None
-
     async def _no_links(org: str, ns: str, by: float) -> None:
         return None
 
     monkeypatch.setattr(refresh_mod, "CodeRepo", _R)
     monkeypatch.setattr(refresh_mod, "_settle_links", _no_links)
-    monkeypatch.setattr(refresh_mod, "_take_lease", _no_lease)
+    held_leases(monkeypatch)
     monkeypatch.setattr(worker_mod, "run_pass", _pass)
     out = await refresh_mod.handle_code_refresh(
         CodeRefreshInput(agent="ci-bot", expected_head="d" * 40, wait=True)

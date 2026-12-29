@@ -24,8 +24,9 @@ import random
 import sys
 import time
 from collections.abc import Awaitable, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn
+from typing import Any, NoReturn
 
 from bench import beir_knowledge, prefix_dims
 from bench.knowledge_retrieval import digest
@@ -49,14 +50,16 @@ PROVIDER_SMALL = "text-embedding-3-small"
 PROGRESS = 1000  # batches between two progress lines
 
 
-class Load(NamedTuple):
+@dataclass(frozen=True, kw_only=True)
+class Load:
     concurrency: int  # batch calls in flight
     batch: int  # window inputs a batch call
     queries: int  # single-text embeds timed
     queries_a_second: float
 
 
-class Run(NamedTuple):
+@dataclass(frozen=True, kw_only=True)
+class Run:
     seconds: float  # the batch calls' wall time
     inputs: int  # window inputs embedded
     tokens: int  # Loom's count of every window sent
@@ -118,6 +121,15 @@ async def phase[T](work: Awaitable[T]) -> tuple[T, float, float]:
     return result, seconds, (time.process_time() - cpu) / seconds
 
 
+async def settle(tasks: Sequence[asyncio.Task[None]]) -> None:
+    """Cancel whichever of `tasks` still run and wait until every one has ended, so no call
+    of a failed phase outlives it. Their errors are dropped here: the phase's own gather has
+    already raised the first."""
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def ingest(embedder: CompatibleEmbedder, inputs: Sequence[str], load: Load) -> None:
     """Send `inputs` once in batch calls, `load.concurrency` in flight and no query beside
     them, so the server's queue stays full."""
@@ -130,7 +142,11 @@ async def ingest(embedder: CompatibleEmbedder, inputs: Sequence[str], load: Load
             if n % PROGRESS == 0:
                 print(f"embedded {n} of {len(batches)} batches", file=sys.stderr)
 
-    await asyncio.gather(*(call() for _ in range(load.concurrency)))
+    callers = [asyncio.create_task(call()) for _ in range(load.concurrency)]
+    try:
+        await asyncio.gather(*callers)
+    finally:
+        await settle(callers)
 
 
 async def ask(
@@ -153,14 +169,17 @@ async def ask(
     loop = asyncio.get_running_loop()
     began = due = loop.time()
     asked: list[asyncio.Task[None]] = []
-    for gap, text in zip(gaps, itertools.cycle(queries), strict=False):
-        # Each query is due at a time counted from the start, so a late wakeup delays that
-        # query alone rather than every one after it.
-        due += gap * scale
-        await asyncio.sleep(max(0.0, due - loop.time()))
-        asked.append(asyncio.create_task(one(text)))
-    offered = load.queries / (loop.time() - began)
-    await asyncio.gather(*asked)
+    try:
+        for gap, text in zip(gaps, itertools.cycle(queries), strict=False):
+            # Each query is due at a time counted from the start, so a late wakeup delays
+            # that query alone rather than every one after it.
+            due += gap * scale
+            await asyncio.sleep(max(0.0, due - loop.time()))
+            asked.append(asyncio.create_task(one(text)))
+        offered = load.queries / (loop.time() - began)
+        await asyncio.gather(*asked)
+    finally:
+        await settle(asked)
     return query_ms, offered
 
 
@@ -176,14 +195,14 @@ async def measure(
         (query_ms, offered), _, query_cpu = await phase(ask(embedder, queries, load))
     tokens = sum(embedder.count_tokens(text) for text in inputs)
     return Run(
-        seconds,
-        len(inputs),
-        tokens,
-        spent.embed_tokens,
-        query_ms,
-        offered,
-        ingest_cpu,
-        query_cpu,
+        seconds=seconds,
+        inputs=len(inputs),
+        tokens=tokens,
+        endpoint_tokens=spent.embed_tokens,
+        query_ms=query_ms,
+        offered=offered,
+        ingest_cpu_share=ingest_cpu,
+        query_cpu_share=query_cpu,
     )
 
 
@@ -366,10 +385,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             "content embeds with the embedding provider's prefix: set "
             "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible and the endpoint's URL and model"
         )
-    docs, queries, _ = beir_knowledge.load(args.data)
+    try:
+        docs, queries, _ = beir_knowledge.load(args.data)
+    except SystemExit as e:  # the shared loader refuses a dataset with no judged test query
+        refuse(str(e.code))
     windows = prefix_dims.windows(docs, embedder)[: args.windows]
     inputs = [w["input"] for w in windows]
-    load = Load(args.concurrency, args.batch, args.queries, args.queries_a_second)
+    if not inputs:
+        refuse(
+            f"{args.data}: no passage in corpus.jsonl has a title or text, so the run has no "
+            "window to send"
+        )
+    load = Load(
+        concurrency=args.concurrency,
+        batch=args.batch,
+        queries=args.queries,
+        queries_a_second=args.queries_a_second,
+    )
 
     async def run() -> Run:
         try:

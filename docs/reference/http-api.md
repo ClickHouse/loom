@@ -96,6 +96,19 @@ does not return it.
 `sender_constrained` is true for a token bound to a proof key (its `cnf.jkt` claim), which
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
+With `?delegation=true` a bot's own token (an `sa:` subject, not minted from another token,
+not acting for anyone and not an agent of a workload trust) also gets `delegation`,
+whether the bot can ask people for consent to read as them: `deployment_enabled`, whether
+the deployment can issue consent links, that is `LOOM_AUTH_DELEGATION_ENABLED` is on and a
+public address names the consent page (`LOOM_OAUTH_ISSUER` or `LOOM_PUBLIC_BASE_URL`, or
+the org's own host); `registered`, true when it can and the bot is registered with
+`delegation: consented`; `redirect_uris`, the registration's redirect URIs when it is
+registered and otherwise empty; and `unread`, true when the registration could not be
+read, which answers `registered: false`. While `deployment_enabled` is false the
+registration is not read, so `registered` is false whatever the bot holds and the fix is a
+deployment setting. Any other bearer gets no such key, and a server that predates it
+returns none
+([bots that read as a person](../architecture/delegation.md#the-consent)).
 
 The whoami answer is a [stable route](./operations.md#stable-contracts) at contract 1: a
 field it answers is neither removed nor retyped without a new contract number.
@@ -295,6 +308,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/cell.subject_revoke` | `platform_admin automation bot` | Revoke one exact global subject through the ordinary subject revocation owner. |
 | `POST /v1/admin/claim_release` | `org_admin` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it; the name stays reserved. |
 | `POST /v1/admin/consumers` | `platform_admin` | Per-consumer calls, error rate, p50, spend and outcome feedback over each requested window — read-only aggregates over agent_events and code_search_outcome, joined by consumer name, of the orgs and namespaces the caller may read. |
+| `POST /v1/admin/content_embedding.set` | `platform_admin` | Set or clear an org's content embedding controls on every server process. |
 | `POST /v1/admin/events.tail` | `platform_admin` | Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read. |
 | `POST /v1/admin/fleet.cost` | `platform_admin` | Top-N tenants by attributed cost over a window, over the orgs the caller may read and, grouped by namespace or agent, the namespaces the caller may read. |
 | `GET /v1/admin/models` | `platform_admin` | The LLM and embedding settings in force and any change pending, without the saved credentials. |
@@ -873,6 +887,11 @@ however often it is sent with its key:
 - A call of `knowledge.source.update` sent with `dry_run: true` stores no answer and
   takes no claim: it changes nothing and answers what its caller may read then, so a
   retry with the same key runs it again and a key sent again is never a conflict.
+- A dry run of `skill.decide`, and a `memory.set` or `memory.update_by_id` that names
+  `disclosure`, store no answer and take no claim either: the handler alone decides such
+  a call, so a retry with the same key is decided again and a key sent again is never a
+  conflict. A disclosure sent again is checked on the row as it is then, and a confirm
+  sent again after it landed writes what the same call sent with no key writes.
 - The answer is stored once the call has run. When that store fails, a retry runs the
   call again, except for the writes that record their key with what they write:
   `memory.update` and `memory.update_by_id` (on the revision they write, or in its
@@ -962,6 +981,23 @@ Three shapes; each op's schema says which it takes.
 
 Cursors are opaque; pass them back unchanged. The TypeScript SDK's
 `paginate` walks a cursor-paginated op for you.
+
+`memory.list` with `include_per_item: true` folds a collection's per-item decisions into
+its pages only when it also sends `mirror_cursor`: `""` on the first page, then the
+previous answer's `next_mirror_cursor`, beside `offset` plus its `rows_read`. The cursor
+is sealed and reads back only for the caller and the filters it was issued for. A page
+first reads twice its `limit` of those decisions (1,000 at most). When that read comes
+back full and holds a decision you are admitted to, the page stops before the
+collection's rows older than the last decision it read, so it may hold fewer entries
+than `limit` with `truncated` set; keep paging. When it comes back full with none you
+are admitted to and the page takes all of them, or would end the list short of them,
+the page reads on, up to 1,000 a page.
+A decision you are admitted to behind more than 1,000 you are not comes on a later page
+after older collection rows, or not at all once the collection's rows end first; a
+narrower filter, such as `prefix` or `contains`, reaches it. `total`
+and `today` count the collection's own rows and leave the folded decisions out. Without
+`mirror_cursor` none is folded in, and in a collection with per-item sources `applied`
+names `mirror_cursor` with reason `per_item_not_folded`.
 
 ## Rate limits
 

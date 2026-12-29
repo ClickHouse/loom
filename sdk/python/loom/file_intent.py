@@ -75,11 +75,47 @@ _REPORT_REQUEST = re.compile(
     r"(?:am|are|i'm|we're) after|interested in)\b",
     re.I,
 )
+_DETERMINER = r"an?|the|this|that|these|those|my|our|its"
 _REPORT_START = re.compile(
-    r"^(?:a|an|the|this|that|these|those|my|our|its|it(?:'s)?|"
+    rf"^(?:{_DETERMINER}|it(?:'s)?|"
     r"i(?:'m|'ve)?|(?:we|they)(?:'re|'ve)?) ",
     re.I,
 )
+
+
+_PREDICATE = re.compile(
+    rf"([a-z]+s) +(?:{_DETERMINER}|their|your|her|his) +([a-z0-9][a-z0-9' -]*)", re.I
+)
+_QUALIFIER = re.compile(
+    r" +(?:on|from|by|of|in|at|for|to|into|with|without|during|after|before|when|if|as|while) +",
+    re.I,
+)
+
+
+def coordinated_actions(query: str, *, report: bool = False) -> tuple[str, str] | None:
+    """Keep the verb and object of each predicate with a shared subject."""
+    if len(query) > 256 or " and " not in query.lower():
+        return None
+    text = _PREFACE.sub("", query.replace("’", "'").strip().removesuffix("?"), count=1)
+    asks = list(_REQUEST.finditer(text))
+    if len(asks) != 1 or asks[0][0].lower() not in ("who", "what"):
+        return None
+    if report and not text[: asks[0].start()].strip(" .!,;"):
+        return None
+    rest = text[asks[0].end() :].lstrip()
+    predicates = re.split(r",? +and +(?:then +)?", rest, flags=re.I)
+    if len(predicates) != 2:
+        return None
+    actions = []
+    for predicate in predicates:
+        match = _PREDICATE.fullmatch(predicate)
+        if not match:
+            return None
+        # Neither the owner nor a trailing qualifier identifies the object.
+        obj = _QUALIFIER.split(match[2], maxsplit=1)[0]
+        obj = re.split(r"'s +", obj, flags=re.I)[-1]
+        actions.append(f"{match[1]} {obj}")
+    return actions[0], actions[1]
 
 
 def simple_report(text: str) -> bool:
@@ -203,6 +239,8 @@ _PAIR_JOIN = re.compile(r",? and (?=(?:where|which|what|how) )", re.I)
 _PAIR_HEAD = re.compile(r"(?:where|which|what|how) ", re.I)
 _FILE_ROLE = re.compile(r"which (file|module|function|method|helper) ", re.I)
 _REFERENCE = re.compile(r"which one ", re.I)
+# One character of a question that neither ends it nor starts the next one.
+WITHIN_QUESTION = r"(?:(?! (?:where|which|what|how)\b)[^.?!])"
 
 
 def paired_locations(query: str) -> LocationPair | None:
@@ -332,3 +370,30 @@ def cached_filter(action: str) -> tuple[str, str] | None:
     store = _STORE.fullmatch(first)
     by = _FILTER.fullmatch(second) or re.fullmatch(r"filtering by ([a-z]+)", second)
     return (store[1], by[1]) if store and by else None
+
+
+def registration_order(query: str) -> bool:
+    """A registration statement cannot establish the invocation order."""
+    if type(query) is not str or len(query) > 256:
+        return False
+    parts = sentences(query)
+    if not parts:
+        return False
+    action = " ".join(
+        p.action for p in parts if p.asked or _PAIR_HEAD.match(p.action) or _COMMAND.match(p.action)
+    )
+    return bool(
+        re.search(r"\b(?:registered|stored|added|appended|registers?)\b", action, re.I)
+        and re.search(
+            r"\b(?:(?:invocation|execution|call|callback|handler|hook|filter|listener) order"
+            r"|order of (?:the |their )?(?:(?:callback|handler|hook|filter|listener|call)s?"
+            r"|execution|invocation)"
+            r"|order (?:in which|decided|determined|set|controlled|configured|reversed|"
+            r"defined|chosen|selected)"
+            r"|(?:decide|determine|control|set)s? (?:the |their )?order"
+            r"|(?:what|which) order|(?:what|where|how) is (?:the|their) order(?= of\b|[?.!]|$)"
+            r"|(?:runs?|executes?|called|invoked) (?:first|last))\b",
+            action,
+            re.I,
+        )
+    )

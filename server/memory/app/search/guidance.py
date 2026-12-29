@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Coroutine, Sequence
+from collections.abc import Awaitable, Coroutine, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -723,6 +723,16 @@ async def _guidance_states(
     return {}, {}, {}, await marking
 
 
+def _apply_hit_trust(hit: _MemorySearchHit, trust: TrustFields | None) -> None:
+    """Set a fact hit's trust fields (`apply_trust`). A hit whose people come from a copied
+    record is served under that record's class and keeps its row's in process
+    (`_served_class`)."""
+    own = hit.source_class
+    apply_trust(hit, trust)
+    if hit.source_class != own:
+        hit._served_class, hit.source_class = hit.source_class, own
+
+
 async def attach_search_guidance(
     input: MemorySearchInput,
     hits: list[_MemorySearchHit],
@@ -733,6 +743,7 @@ async def attach_search_guidance(
     same_parked_scope: bool = False,
     reviewed_only: bool = False,
     replacing_name: bool = False,
+    upstream: Awaitable[None] | None = None,
 ) -> list[_MemorySearchHit]:
     """Project authorization-scoped evidence for the served window.
 
@@ -740,6 +751,9 @@ async def attach_search_guidance(
     The caller has already checked namespace membership and governed definitions.
     `reviewed_only` is set for a parked page of a search that kept reviewed rows only:
     its dispute marks carry no unreviewed claim's body (`read_marks`).
+    `upstream` is the rows' upstream read (`output.flag_upstream`), run beside these reads
+    and awaited before the rows' loop, the first step that reads what it sets. A
+    `snapshot_only` call returns without awaiting it.
     """
     denied = {
         i
@@ -826,13 +840,15 @@ async def attach_search_guidance(
         input, hits, keys, usable, marking, code_rows=code_rows, timeout_s=timeout_s
     )
     trust, _ = await asyncio.gather(trusting, protecting)
+    if upstream is not None:
+        await upstream
     kept = []
     for i, hit in enumerate(hits):
         if i in denied or (parked and _fact_row(hit) and not hit.governed and i not in authorized):
             continue
         if _fact_row(hit):
             hit_trust = trust.get(i)
-            apply_trust(hit, hit_trust)
+            _apply_hit_trust(hit, hit_trust)
             row = usable.get(i, {"status": hit.status, "source_class": hit.source_class})
             # The stage is the row's, whatever passage of it the hit shows.
             attach_stage(hit, evidence.get(i, row))

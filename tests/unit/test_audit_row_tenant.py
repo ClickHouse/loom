@@ -15,9 +15,12 @@ from typing import Any
 
 import pytest
 
+from server.auth.jwt import AuthInfo
+from server.operations.base import Role
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import gates
+from server.transport._common import op_audit_actor
 
 
 @pytest.fixture
@@ -102,3 +105,56 @@ def test_mcp_audit_row_takes_the_plane_the_gate_authorized(
     out = op.output_model(previous_head="", new_head="a" * 40)
     asyncio.run(mcp_outcome._success_response(call, out, 0, ("", None), None))
     assert seen == [("acme", "code-acme")]
+
+
+# A platform admin of org `ops`, acting in acme through its platform grant.
+OPERATOR = AuthInfo(
+    subject="kim@example.com",
+    org="ops",
+    namespaces=("*",),
+    roles=(Role.PLATFORM_ADMIN,),
+    is_service_account=False,
+)
+
+
+@pytest.mark.parametrize(
+    ("org", "actor"),
+    [("acme", "platform:kim@example.com"), ("ops", "kim@example.com"), ("-", "kim@example.com")],
+)
+def test_an_op_audit_row_names_an_operator_as_it_is_in_the_rows_org(org: str, actor: str) -> None:
+    """Fails when an operator's op audit row in another org names the member of that org who
+    shares its handle; in its own org, and on a row of no org, it is itself."""
+    assert op_audit_actor(OPERATOR, org) == actor
+
+
+def test_both_transports_name_an_operator_in_another_org_on_its_op_audit_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the HTTP or MCP transport writes an operator's audit row of an op in acme
+    with its bare subject, the acme member who shares its handle."""
+    from server.transport import http, mcp_call, mcp_outcome, post_rows
+
+    seen: list[tuple[str, str]] = []
+
+    class _Written(Exception):
+        """The rows were asked for: the rest of the HTTP finish is not under test."""
+
+    async def _rows(op: Any, **kw: Any) -> None:
+        seen.append((kw["org"], kw["actor"]))
+        if kw["transport"] == "http":
+            raise _Written
+
+    monkeypatch.setattr(http, "post_handler_rows", _rows)
+    monkeypatch.setattr(post_rows, "post_handler_rows", _rows)
+    op = OPERATIONS_BY_NAME["memory.delete"]
+    args = {"org": "acme", "namespace": "n", "agent": "a", "memory_key": "k"}
+    inp, out = op.input_model(**args), op.output_model(tombstoned=True, version=1)
+    sent = http._HttpCall(
+        request_id="r", raw_body=args, auth=OPERATOR, identity={"org": "acme", "namespace": "n"}
+    )
+    with pytest.raises(_Written):
+        asyncio.run(http._finish_success(op, sent, inp, out, 0, (None, None)))
+    target = gates.authz_target(op, org="acme", namespace="n", auth=OPERATOR)
+    call = mcp_call._AdmittedCall(1, op, inp, args, OPERATOR, "r", "", "n", "acme", target)
+    asyncio.run(mcp_outcome._success_response(call, out, 0, ("", None), None))
+    assert seen == [("acme", "platform:kim@example.com")] * 2

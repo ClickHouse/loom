@@ -22,7 +22,11 @@ from server.core.ch import CHClient
 from server.core.ch_errors import error_code
 from server.core.ch_writes import committed_insert_settings, mirrored_insert_settings
 from server.memory import store as M
-from tests.integration._resources import unique_org
+from tests.integration._resources import (
+    LEVEL_WITH_THE_VIEW_SETTING_OFF,
+    add_insert_settings,
+    unique_org,
+)
 from tests.integration.test_erasure_ledger_actor_ch import ch as ch
 
 pytestmark = pytest.mark.usefixtures("ch_target_required")
@@ -30,8 +34,6 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 NS = "mirror-retry"
 # The source table, then the targets of its two views.
 TABLES = ("memory", "memory_versions", "memory_code_link_queue")
-# The newest level at which the server's default for the view setting is 0.
-LEVEL_WITH_THE_SETTING_OFF = "26.1"
 # ClickHouse's VIOLATED_CONSTRAINT.
 VIOLATED_CONSTRAINT = 469
 
@@ -40,26 +42,17 @@ def _one_batch(ch: CHClient, monkeypatch: pytest.MonkeyPatch, level: str = "") -
     """`ch` with its `loom.memory` inserts made attempts of one batch: each names the
     same deduplication token, as the retries of one insert do. With `level`, each also
     names that `compatibility` level."""
-    token = uuid.uuid4().hex
-    send = ch.insert
-
-    async def insert(
-        table: str, rows: list[dict[str, Any]], settings: Any = None, **kw: Any
-    ) -> None:
-        if table == "loom.memory":
-            settings = {**(settings or {}), "insert_deduplication_token": token}
-            if level:
-                settings["compatibility"] = level
-        await send(table, rows, settings, **kw)
-
-    monkeypatch.setattr(ch, "insert", insert)
+    added = {"insert_deduplication_token": uuid.uuid4().hex}
+    if level:
+        added["compatibility"] = level
+    add_insert_settings(ch, monkeypatch, added, into="loom.memory")
     return ch
 
 
 @pytest.fixture
 def setting_off(ch: CHClient, monkeypatch: pytest.MonkeyPatch) -> CHClient:
     """A client on which the server's default for the view setting is 0."""
-    return _one_batch(ch, monkeypatch, LEVEL_WITH_THE_SETTING_OFF)
+    return _one_batch(ch, monkeypatch, LEVEL_WITH_THE_VIEW_SETTING_OFF)
 
 
 @pytest.fixture

@@ -1898,7 +1898,9 @@ calls ready meanwhile. The next pass of each counts those graphs and holds every
 build until there is room.
 
 The builds in flight are counted over the deployment's `build` rows: a `building` row of
-an index that has never been ready holds a slot. A build that begins with nothing to
+an index that has never been ready holds a slot, and so does a `clustering` or
+`verifying` row of a clustered copy's build, a derived shadow's under its target among
+them (`IndexSpec.side_builds`). A build that begins with nothing to
 drop (no row, `off` or `queued`) waits `queued` past `vector_index_builds_in_flight`, or
 `vector_index_builds_in_flight_per_org` for its org, and the pass takes queued builds
 oldest first by `queued_at`, after the ready, catching up, building and held ones. A
@@ -2500,7 +2502,10 @@ chunks alone. A namespace whose method is `ivf` is read through its clusters
 of another width (code 190), so a chunk whose write carried no vector (a stub,
 `embedding_dim` 0) has no copy row. A derived shadow's chunks have copy rows too, which a
 search reads by the reader's label sets once the shadow's copy is filled, and scans the
-chunks before ([the shadow's copy](vector-index-methods.md#the-shadows-copy)).
+chunks before ([the shadow's copy](vector-index-methods.md#the-shadows-copy)). A
+documents shadow whose scope `derived` says `ivf` is read through clusters trained within
+each label set, in the same key ranges
+([the shadow's clusters](vector-index-methods.md#the-shadows-clusters)).
 
 The table sorts by `(org, namespace, embedding_model, set_id, cid, source_uri,
 chunk_idx, doc_version)` in granules of 256 rows, and bloom indexes on `user_id`,
@@ -2863,6 +2868,12 @@ does the same for each namespace whose `ivf` build is under way and where the us
 a document, though it holds no copy row of the user, and the generation delete is sent
 only to a namespace that holds a generation other than the serving one. A step that
 stops anywhere finds the erased rows again and runs the same sequence, or finds none.
+A derived shadow's clusters, trained within its label sets, are dropped instead, under
+the shadow's lease, before its rows go: the step first waits out the newest start its
+clusters build recorded on the target's `build/documents/derived` row, which the build
+stamps under that lease before each batch that moves copy rows and each write of
+centroids, so no statement of it is still in flight
+([the shadow's clusters](vector-index-methods.md#the-shadows-clusters)).
 Each centroid a generation serves with is a mean of rows its id holds: a training's last
 mean step takes each sample row by the centroids before it while a copy row takes its
 nearest final one, so the build moves a training's centroids to the means of their
@@ -2973,7 +2984,8 @@ under one class, whose writes read the band from the cached state's values, whic
 no detail, so each memory copy keeps a `band` row whose value is the band. A namespace
 below the scan threshold never trains and keeps its shared bucket. A write reads the
 band from its org's cached state (`copy_writes.ivf_bands`) and files its fresh-tier rows
-under it, and so does the build's fill. The rewrite and the moves of the fresh tier take
+under it, and so does the build's fill; a derived shadow has no `band` row, so its rows
+are filed in the shared bucket, band 0. The rewrite and the moves of the fresh tier take
 every row of the namespace into the band, and read a row of another band as a row of no
 cluster: one filed before the band, by a writer whose cached state is older, or by a
 build that writes `band` 0, is inserted again in the band, and its former row is deleted
@@ -2991,7 +3003,11 @@ again. A band no row names is taken again once its partitions hold no active par
 **Only `ivf` namespaces have copy rows.** The document copy holds the rows of every
 namespace, a derived shadow's by label set; a memory copy holds those of the namespaces
 where a memory scope's method, its own row or with none the namespace-wide one, is
-`ivf` (`domain.asks_clusters`), and the chunk copy those whose chunk method is `ivf`.
+`ivf` (`domain.asks_clusters`), and `memory_ivf` also the derived shadow's of each
+namespace whose `method/memory/derived` row says `ivf`, each row in its memory's label
+set (`set_id`), which its own build clusters within each set
+([the shadow's memory clusters](vector-index-methods.md#the-shadows-memory-clusters)),
+every other row in set 0; the chunk copy holds those whose chunk method is `ivf`.
 A write sends the copy rows of a batch first, before its index rows and the batch, at
 the same sites (`vector_index.write_index_rows`, `chunk_vector_index.write_index_rows`),
 whatever the memory budget, always into the fresh tier, so no write files a row under a
@@ -3053,14 +3069,21 @@ passes from a cursor the build row keeps
   namespaces' builds and every clustered read of them. After `SEARCH_HOLD_SECONDS` and a
   second wait for the fills, it deletes every copy row and memory centroid of those
   namespaces, then writes the second reset, which begins each build again from the rows
-  the erasure left. The namespace step waits out the fills and deletes the namespace's
+  the erasure left. A derived shadow is erased with its target: the resets and the
+  waits are the target's, which holds the shadow's build, the copy rows of both go, and
+  so does the target's `build/memory/derived` row before the second reset, whose recall
+  reference and cursor are keys of the shadow's memories.
+  The namespace step waits out the fills and deletes the namespace's
   copy rows and memory centroids before `memory_chunk_vectors.drop` and
   `memory_vectors.drop`.
 - A redaction, a decision purge and a label erasure write the memory index's or the
   chunk index's `purge` row after their delete, as for the graphs, and for an `ivf`
   namespace with every index turned off too, since its copies keep taking rows at a
-  budget of `0`: its build answers the row once the budget returns. The `ivf` build that
-  reads one newer than its start empties its `generation` row, deletes its centroids,
+  budget of `0`: its build answers the row once the budget returns. A derived shadow's
+  is its target's `purge/memory/derived` row, or `purge_due/memory/derived` for a
+  windowed request, while the target's derived method is `ivf`. The `ivf` build that
+  reads one newer than its start, a windowed one once its window closed, empties its
+  `generation` row, deletes its centroids,
   since a mean may hold a removed vector, and begins again; its fill deletes the dead
   rows before it trains, and reads scan the base table until it is `ready` again. It
   clusters the whole copy again rather than re-centring the clusters the purge touched,
@@ -3070,7 +3093,9 @@ passes from a cursor the build row keeps
   replaced, and empties its `band` row. It walks in order the namespaces that hold the
   copy's rows or a band of it inside the pass's budget, so a band whose rows went
   another way is freed too, and a sweep the budget cut goes on at the next pass from the
-  namespace it stopped at.
+  namespace it stopped at. A derived shadow's copy is its build's to retire while its
+  target holds a `build/memory/derived` row, and swept so, with the target's centroids
+  of the scope `derived`, once none is left.
 - A provider rebuild publishes both copies empty (`derive_copy`), empties the memory
   `generation` rows and resets every `ivf` namespace, whose builds fill the copies again
   from the new vectors.
@@ -4072,11 +4097,12 @@ adapter, with their memory links, that `facts.expire_by_adapter` expires.
 
 - **Centroids** (`vector_centroids`) leave by lightweight deletes: the `ivf` build
   and a split delete the generations below the one they serve once no search routes by
-  them, the `vector_centroids.delete` step deletes every generation of a namespace, and
-  the `chunk_ivf.recentre` step every document generation but the serving one of each
-  namespace it re-centres that holds another (only the one it replaced, where it erases
-  no row), and every one of the namespaces whose
-  unserved clusters of an earlier release's copy back-fill it reaches
+  them, the `vector_centroids.delete` step deletes every generation of a namespace and
+  of each derived shadow the erasure names, which its target holds under the scope
+  `derived`, as its census counts them, and the `chunk_ivf.recentre` step every
+  document generation but the serving one of each namespace it re-centres that holds
+  another (only the one it replaced, where it erases no row), and every one of the
+  namespaces whose unserved clusters of an earlier release's copy back-fill it reaches
   ([clusters of the coded copy](#clusters-of-the-coded-copy)).
 
 - **Access sets** (`vector_access_sets`) and an access mirror's copy rows leave by
@@ -4914,6 +4940,11 @@ adds `select_sequential_consistency = 1` where it matters:
   window run under `sequential_reads()`
   ([conversation state](storage-layout.md#conversation-state)); `conversation.compact`
   reads its window that way always.
+- **A list of a namespace's sources** (`knowledge.source.list`) reads the source rows and
+  their sync states under `sequential_reads()` on ClickHouse alone (under the Postgres
+  authority both are read from Postgres): the dashboard reads a list right after each change
+  of a source's items or channels and draws what it answers, so a replica behind that change
+  would show it undone.
 
 The scope is a context variable, so spawned tasks inherit it.
 
@@ -4926,18 +4957,20 @@ another replica acknowledged a moment ago. Guarantees built on it include the si
 attempt recounts and the single signing-key retire (both ClickHouse-only), `task.create`'s
 idempotency key (a retry finds the task the first call stored), the retirement of a
 deleted memory's vector by whichever of the deletion and the vector's insert lands last
-([lifecycle](memory-architecture.md#lifecycle)), the single
-`code.coverage.ready` event, the document bucket's walk and user erasure, a skill save's
-compare-and-set and per-namespace bounds ([skill packages](skills.md#a-save)), the archive
-gate of a skill fetch (an archive or a newer publish another replica acknowledged decides
-what `skill.get` serves; [skill packages](skills.md#reading-team-skills)), the order of a
-namespace's vector index resets and the state read of a write an erasure overtook
-([the state table](#the-index-row-is-written-first); under the Postgres authority that
-state is Postgres's, and the boot's copy is the one sequential read of the ClickHouse
-table left), the audit verifier's walk (a window it closes holds every row Postgres
-published before the pass;
-[audit](../features/observability/audit.md#the-verifier-worker)), the facet read of a
-`knowledge.get` that explains its facets or may leave text out (the item's derivation
+([lifecycle](memory-architecture.md#lifecycle)), the single `code.coverage.ready` event,
+the one decision that rejects of a change request sent together record (the reject that
+waited reads the other's decision row; [change
+requests](memory-architecture.md#change-requests)), the document bucket's walk and user
+erasure, a skill save's compare-and-set and per-namespace bounds ([skill
+packages](skills.md#a-save)), the archive gate of a skill fetch (an archive or a newer
+publish another replica acknowledged decides what `skill.get` serves; [skill
+packages](skills.md#reading-team-skills)), the order of a namespace's vector index resets
+and the state read of a write an erasure overtook ([the state
+table](#the-index-row-is-written-first); under the Postgres authority that state is
+Postgres's, and the boot's copy is the one sequential read of the ClickHouse table left),
+the audit verifier's walk (a window it closes holds every row Postgres published before
+the pass; [audit](../features/observability/audit.md#the-verifier-worker)), the facet read
+of a `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
 [links](links.md#facets)), a knowledge delete's read after a restore and, under the
 Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
@@ -4953,12 +4986,28 @@ read-your-writes window
 Cloud and a single server. A self-hosted replicated cluster must send every Loom
 process to one replica, which covers each of them, the facet read included;
 `loom doctor`'s `replica_consistency` line warns while `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills` or
-`loom.audit_log`, under the ClickHouse authority
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
+`loom.memory_change_requests` or `loom.audit_log`, under the ClickHouse authority
 `loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
 when one does not answer.
+
+**A delete that empties the last quorum part.** On ReplicatedMergeTree, Keeper names the
+last part an insert with `insert_quorum_parallel = 0` wrote to each partition, and a
+sequentially consistent read needs that part, or one that covers it. An erasure, an org's
+deletion or a TTL can take every row of it. ClickHouse then removes the empty part by
+default while Keeper still names it, and every such read of the table fails on every
+replica with code 289 (`REPLICA_IS_NOT_IN_QUORUM`) until the next quorum insert into the
+partition. So `loom migrate` turns `remove_empty_parts` off on the replicated tables that
+take these inserts (`server/core/schema/quorum_parts.py`): the empty part stays until a
+merge takes it in. A table partitioned by org keeps the default, since its empty part would
+hold a deleted org's name. That is `loom.namespaces` where the ClickHouse authority's
+migrations made it, and it takes no such insert under that authority. A deployment that
+changed to the Postgres authority over that table takes them: there the deletion of an org
+whose rows were written since leaves the table's sequentially consistent reads failing, and
+an operator repairs it as [troubleshooting](../operations/troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)
+says. SharedMergeTree and a single server need no change and get none.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write
 keys, graph projections and writes, claims and leases) are read through each replica's own
@@ -5133,6 +5182,18 @@ old-tombstone purge, a page of the deferred removal records and the waiting eras
 active hold covers), each a decision statement at sequential consistency in the store
 function that sends it (the two purge statements also when the statement reads none, with
 no active hold to read), and the head tags a document purge reads for its hold check, the
+statements a hold update or release counts what it lets run by (the deferred removal
+records and the waiting erasure rows that the targets it lets go cover and no target or
+hold left covers, each a decision statement at sequential consistency in the store function
+that sends it, and the row of each source those records name, read in the app's
+`legal_holds._runnable`, which says whether this build runs them, a Postgres statement
+under the Postgres authority), whose answers say whether the change needs its confirm, the
+reads a hold release judges a group of its free records by (the namespace a mirror serves
+and the row of the group's source, read in the leg's `hold_release.run_namespace` and, the
+row a second time, in `hold_release._judged_again`, at sequential consistency, each a
+Postgres statement under the Postgres authority, and every ClickHouse statement the group's
+evaluator sends, at the consistency the evaluator asks for), whose answers give each record
+its verdict of remove, cancel or keep, the
 directory read of a person's spellings, the revocation snapshot and the keyed and outright
 revocation reads, the grant load, the namespace rules that decide a shared write
 (`review_gate._read_or_refuse`), the reads of the restricted or closed directory rows of
@@ -5202,12 +5263,13 @@ reads of legal holds that only fill an answer, those with a statement of their o
 (the holds an admin's document and source reads show, a hold's counts by source and by
 repository, the pages of the hold ops, the head tags of the document targets in the answer
 of a get, a list or a release that writes no hold row, the count of a source's held
-documents that a source removal reports), and so does the version of a namespace's holds,
-which only tells a leg where to look again; the head tags of the document targets in the
-answer of a place, an update or a release that writes one, the title of the one document
-an admin's refusal names and, for the documents a hold lists, the erasures waiting on them
-and the other holds that keep them are read through the reads above and are decision
-statements with them.
+documents that a source removal reports, the documents an update or a release lets go), and
+so do the first addresses whose decisions such a change counts, the addresses another hold
+or a target left still keeps and the version of a namespace's holds, which only tells a leg
+where to look again; the head tags of the document targets in the answer of a place, an
+update or a release that writes one, the title of the one document an admin's refusal names
+and, for the documents a hold lists, the erasures waiting on them and the other holds that
+keep them are read through the reads above and are decision statements with them.
 No statement under
 `server/` turns the query cache or the condition cache on, in SQL text, a settings mapping
 or the JSON default of `LOOM_CH_SETTINGS_BY_TRAFFIC_CLASS`

@@ -479,8 +479,14 @@ def test_a_wildcard_token_s_mcp_refusal_names_no_org_but_the_one_it_was_authoriz
         return False, False
 
     monkeypatch.setattr(mcp_auth, "_may_read", _no)
+    # A `*` token acting for a subject: the one `*` token that acts in an org.
     ops = AuthInfo(
-        subject="ops", org="*", namespaces=(), roles=(Role.WRITER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=(),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:relay",
     )
     call = {"name": "loom_memory_set", "arguments": {"org": "acme", "namespace": "n"}}
     asyncio.run(mcp_auth._screen_tool_call({"id": 1, "method": "tools/call", "params": call}, ops))
@@ -496,8 +502,9 @@ def test_a_wildcard_token_s_mcp_refusal_names_no_org_but_the_one_it_was_authoriz
 def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypatch) -> None:
     """Fails when the row of an HTTP refusal before authorization, or the trace row of a
     refused code call, names an org the token may not act in, or the namespace named with
-    it: the row is in the token's org with no namespace. A token of every org (`*`) has no
-    org of its own, and with no token the row names what the body declares."""
+    it: the row is in the token's org with no namespace. A token of every org (`*`), here
+    acting for a subject, has no org of its own, and with no token the row names what the
+    body declares."""
     from server.auth import org_host
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
@@ -517,7 +524,12 @@ def test_an_http_refusal_naming_another_org_is_ledgered_in_the_token_s(monkeypat
         subject="eve", org="eve-org", namespaces=(), roles=(Role.WRITER,), is_service_account=False
     )
     every_org = AuthInfo(
-        subject="ops", org="*", namespaces=(), roles=(Role.WRITER,), is_service_account=True
+        subject="ops",
+        org="*",
+        namespaces=(),
+        roles=(Role.WRITER,),
+        is_service_account=True,
+        impersonated_by="sa:relay",
     )
     op = OPERATIONS_BY_NAME["memory.get"]
 
@@ -1468,9 +1480,17 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
                         unmarked.add((rel, fn.name, "never"))  # True and None mark
     never, cond = "never", "conditional"
     assert unmarked == {
+        # The observed sources the caller may present to, listed over the org's: a
+        # collection whose grant cannot be read is left out, and `degraded` notes
+        # `identity: presentable sources`, naming no collection.
+        ("server/knowledge/app/presenters.py", "list_presentable", never),
         # A live leg whose reach cannot be read is listed `unavailable: reach_unverified`
         # in coverage, and the other legs answer.
         ("server/live/app/reach.py", "_read", never),
+        # (whether the request's audience alone cut a namespace the audience gate refused: an
+        # unread caller grant answers `not_found` instead of `skipped: audience`, and the call
+        # reads nothing there either way)
+        ("server/live/app/reach.py", "_read_cut", never),
         # A cited statement's proven-query record, kept after the answer: an unread writer
         # check keeps none, and the answer is served whole either way.
         ("server/live/app/proven.py", "_record", never),
@@ -1497,6 +1517,10 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # `identity: source_overlaps_unverified`)
         ("server/knowledge/app/source_covering.py", "warning_for", never),
         ("server/knowledge/app/overlap.py", "shown", never),
+        # (the other sources a consolidation's dry run lists under an offered grant, in the
+        # collections at and under the survivor's that the caller reads:
+        # `identity: source_opens_unverified`)
+        ("server/knowledge/app/consolidate.py", "_opened", never),
         # (the namespaces a coding session's rows lie in, that a listing names or else the
         # caller's runs', or the one a lookup of a request's receipts names:
         # `identity: session_reach_unverified`; a receipt, listing or lookup an unverified

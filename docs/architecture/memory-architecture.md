@@ -158,15 +158,23 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
    written or as a read serves it (`_restating_pin`), keeps each of the trace, the class
    and the resource id its request does not change, as the version it is served holds
    them (`_stored_source`): the trace as a new version of the row carries it
-   (`delete_marks.carried_trace`), and the class as stored. A trace or a resource id sent
-   back as that version holds it is kept, not named: a caller that pins a row it read
-   sends both back. Reinforce restates a belief; it is not evidence of a new origin. A
-   class the request names, or another trace, decides the class as on any write. The pin
-   keeps the version's `grounding` and `evidence` (`_stored_support`) when it names no
-   other trace and no other resource id; a pin that names one sets neither, and any other
-   revision resets them. For the rest of the write a value sent as a read serves it is a
-   changed value: a `read_only` lock refuses it, the reinforcement count restarts, and
-   the tags and `evidence_class` are the request's.
+   (`delete_marks.carried_trace`), and the class as stored. A trace a request may carry,
+   or a resource id, sent back as that version holds it is kept, not named: a caller that
+   pins a row it read sends both back. So is a class sent back as a read of that version
+   names it, which can differ from the one the row stores: `imported` for a row that
+   stores none, and on a decision the class a read names with the people of its record
+   (`_class_as_read`). A pin that names `imported` for a decision's row that stores
+   `external` keeps `external` with no record read: a read names `imported` there under a
+   record that stores it, and stored it would end the row's hold. A caller that means
+   `imported` sends a `memory.set`, or a pin that names another trace. A pin that cannot
+   read the record stores any other class it names. Reinforce restates a belief; it is
+   not evidence of a new origin. Another class the request names, or another trace,
+   decides the class as on any write. The pin keeps the version's `grounding` and
+   `evidence` (`_stored_support`) when it names no other trace and no other resource id;
+   a pin that names one sets neither, and any other revision resets them. For the rest of
+   the write a value sent as a read serves it is a changed value: a `read_only` lock
+   refuses it, the reinforcement count restarts, and the tags and `evidence_class` are
+   the request's.
 8. **Non-embedded rows stop here.** A type in `NON_SEARCHABLE_TYPES` (`episodic`,
    `profile`) or a `high`-sensitivity row gets one insert and no embedding row
    (`server/memory/domain/memory_types.py`, `is_embedded`). No embedding row means no search leg sees
@@ -706,11 +714,12 @@ through the exception write. On ClickHouse the resolver renews
 the existing write lease. On Postgres the key lock still covers one commit.
 A separate review lease keeps other resolvers out between commits. An exception
 write that fails leaves the active rows available for another comparison.
-For two sessions of the same key, **Allow both** keeps the links and returns
-both rows to active status. If a third memory puts both back in conflict,
-the resolver checks their version histories. Active links in both directions
-within the current assertions preserve the decision about that pair. A
-change to either claim starts a new comparison.
+When two sessions of the same key disagree, **Allow both** removes the
+links between them. The resolver checks the version history before
+comparing those sessions again. Earlier flags in both directions, since
+each session last asserted its value, show that the missing links are a
+decision. This also protects a pair that has active links in both
+directions. A change to either claim starts a new comparison.
 
 The resolver selects peers using the current memory type. If a change to the
 scope invalidates the selection, it tries again even when the search found no
@@ -892,6 +901,22 @@ Other fields, status and the stored row's end among them, are not compared: a re
 extraction batch must not revive a superseded, rejected or proposed row over the write that
 retired it, nor bring an ended one back. An entry that does change the level, the pin or the
 expiry writes the row as active, as `memory.set` does.
+
+`memory.import_evidence` binds chunks and digests to the user on a pinned token.
+A request naming another user fails. A namespace writer can restore each chunk under the
+user its file names. A digest still needs the current source rows under its full identity.
+
+The replacement keys of `memory_chunks` and `memory_chunk_sources` include
+`import_user_id`. A named user's import sets it on the chunk and every link. Two users
+can restore the same passage at the same session and index, and a retry replaces only
+the importing user's copy. An export pages by that user and the content hash.
+The link key also includes the hash for a named import, so edits keep their own links.
+An import checks both the whole session and each user's sequence for sensitive text
+split between chunks. A named import skips failed embeddings, so an empty vector there
+records a hold. A rebuild keeps it even if a pin combined several users' texts.
+User erasure reaches those links even when the target has no parent row. Captures,
+anonymous imports and rows written without this column keep an empty suffix. Splitting
+those rows by their writer could separate a tombstone from the version it retires.
 
 `memory.import` (`handle_memory_import` in `memory/app/memory_import.py`) writes through
 `handle_memory_bulk_set`, so an imported item meets every check above. The bulk write's
@@ -2163,9 +2188,16 @@ ready and vouched for is ranked from its graph in
    not noted in `degraded`, and the next search reads the graph again. A read clamped
    to the ceiling whose keys leave the page short falls back the same way.
 
+A request that reads a readable shadow beside its namespace takes the same path where
+its shadow's scope `derived` serves its clusters: the shadow's copy rows propose keys
+beside the graph's or the copy's, within the label sets the reader holds there, and the
+fact statement ranks every key's rows of both namespaces
+([the shadow's memory clusters](vector-index-methods.md#the-shadows-memory-clusters)).
+
 The scan serves instead, and coverage names the leg's reason (`coverage.legs[].vector`),
 when the request's mode ranks by more than the vector distance, it widens the statuses
-or types, or it reads a readable shadow (`filtered`); when the graph is not built
+or types, or it reads a readable shadow whose scope `derived` does not serve its
+clusters (`filtered`); when the graph is not built
 (`building`), nothing vouches for it (`unverified`) or a read of it failed in the last
 30 seconds (`failed`); when the statement's rows pass half
 `vector_index_candidate_ceiling`, which a read whose candidates are half key rows cannot
@@ -3478,7 +3510,7 @@ names the missing rule, and the run after an operator adds it passes. The regist
 
 | List                     | Holds                                                                                                                                                                                    |
 | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `_CENSUS`                | One `Substrate(table, user_pred, ns_step, user_step, ...)` per table that can hold content in scope. Any row in scope fails the saga.                                                    |
+| `_CENSUS`                | One `Substrate(table, user_pred, ns_step, user_step, ...)` per table that can hold content in scope. Any row it counts fails the saga.                                                   |
 | `STEP_ONLY_TABLES`       | Tables a step clears that the census does not count (the shared embeddings a user erasure deletes, consolidated tombstones, term aggregates, session outcomes, the code index purge, …). |
 | `CANONICAL_OWNER_TABLES` | Authentication registries keyed by canonical sign-in subject, erased by their owning lifecycle rather than a memory `user_id` or namespace saga.                                         |
 | `NO_MEMORY_CONTENT`      | Every other table, each with the reason it holds no content in scope.                                                                                                                    |
@@ -3589,8 +3621,10 @@ rewrites the user's name on other writers' documents.
 Every step deletes, none tombstones: lightweight
 `DELETE FROM` on the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the
 rest, each mutation tagged and polled to completion, and the census counts every row of the
-scope. `tests/unit/test_every_table_is_classified.py` fails on a table in none of the four
-lists. A lightweight delete leaves its rows masked in their parts until the compaction pass
+scope, or in some tables that activity in the scope goes on adding rows to, those up to
+the second the erasure was recorded in (the `*_UP_TO` predicates in `server/erasure/store/predicates.py`).
+`tests/unit/test_every_table_is_classified.py` fails on a table in none of the four lists.
+A lightweight delete leaves its rows masked in their parts until the compaction pass
 rewrites them. The first pass that started after the saga completed, by which every table
 the saga deletes had been rewritten since, stamps its `storage_clear_at` ([the compaction
 pass](../features/memory/retention-and-erasure.md#the-compaction-pass)).
@@ -4304,6 +4338,17 @@ person's own call, writes the memory from it.
 - **The accept** writes through the revision of the row it read, inside the person's own
   call, so the pin guard, a lock and the refusal list judge it as that person's edit. The
   decision row follows it: when that insert fails, the memory's own text settles the change.
+- **The reject** writes the decision row alone. A reject of a change that waits takes a
+  claim on the change (`server.core.leases`), named from the stored row whichever way the
+  call spells the memory's id, and reads the change again with sequential consistency ([what
+  it covers](clickhouse.md#read-your-writes)) before it records, so of two rejects in flight
+  together the second reads the first one's decision and answers its state: they leave one
+  decision row and one `memory.change_request` audit row. An accept takes no claim, since
+  the key's write lock serialises the revision it writes. An accept and a reject in flight
+  together can both record when the reject's second read finds neither the accept's revision
+  nor its decision row: the memory then takes the accepted text, each call writes a
+  `memory.change_request` audit row, and the table keeps the decision row with the later
+  `version`.
 - **The fleet.** No row is written until every live replica runs the table's migration
   ([rolling upgrades](rolling-upgrades.md#the-rules)).
 
@@ -4526,7 +4571,7 @@ both tables (`server/memory/app/webhook_boot.py`).
   assigned source ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:
-  `trust.actor_for` yields only `human:` or `process:`. `profile.structured` and the
+  `principals.actor_for` yields only `human:` or `process:`. `profile.structured` and the
   worker's `users_behind` trust a profile row only when its `actor` is
   `worker:structured-profile`, so a caller who writes the profile key with `memory.set`
   cannot forge a served profile or mark a user current.

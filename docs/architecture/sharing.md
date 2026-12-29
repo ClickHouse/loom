@@ -353,13 +353,18 @@ The gate decides the audience after the caller, in every form it takes
 caller reads and the audience does not is refused in the words of a namespace that does
 not exist, and a read over many namespaces drops it. `live.query` names a namespace in
 each call's address rather than in a field and checks each against the caller and the
-audience (`LiveReach.admits`): a call to an operation in a namespace the audience does
-not read answers `not_found`, as an operation that does not exist does, and runs nothing.
-So does an operation its spec keeps to a role or a subject (`LiveReach.audience_admits`):
-the audience reads as a viewer and is no subject, whatever the caller holds. A live
-source's rows carry no user, so a token pinned to one user is refused `live.query`, while
-a read for an audience, which serves the rows of no one user, is served
-(`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
+audience (`LiveReach.admits`): a call in a namespace the caller reads and the audience
+does not answers `skipped` with reason `audience`, names no source, reads no registration
+and runs nothing, so its coverage leg tells the asker that the audience withheld live
+evidence, as the other reads' coverage does. `LiveReach.cut_for_audience` asks the whole
+gate for the caller alone, the namespace's default label included, so a call is skipped
+only where the caller reads the namespace, and the skip tells it nothing it could not
+read. A call in a namespace the caller cannot read answers `not_found`, as an operation
+that does not exist does. So does an operation its spec keeps to a role or a subject
+(`LiveReach.audience_admits`): the audience reads as a viewer and is no subject, whatever
+the caller holds. A live source's rows carry no user, so a token pinned to one user is
+refused `live.query`, while a read for an audience, which serves the rows of no one user,
+is served (`read_scope.AUDIENCE_SCOPED_OPS`). So are `memory.record.query` and
 `memory.record.history`, whose records are keyed without a user: for an audience they
 serve the records, and versions, written for no one user that both the caller and the
 audience read, and refuse a query with a time field, whose past-time block counts nothing
@@ -579,7 +584,9 @@ hidden value:
   stores it, and one that names the answer's own address by the values of the item the
   answer serves, a mirrored copy's for a copy;
 - a link's edge, in a graph and on a search hit, by the values of its two ends, of every
-  other item the link found at its other end's address, where an answer shows one item,
+  other item the request may read that the link found at the address of either end, where
+  an answer shows one item (the item each address form of the link found, and the item
+  each namespace that asserts the link stores at that address or names by an alias of it),
   and of every item that asserts the link, one of which stored its attributes, taken
   together, each under the namespace that stores it: an attribute under a name hidden in
   any of them reads `masked`, and its text is masked in one pass, so a value of one item
@@ -627,8 +634,8 @@ values, a search's `facets` condition or a facets dataset's `where`, is refused 
 `field_class_not_granted` with `field`, as the items it keeps would confirm the value; the
 refusal names a field and a class the caller sees in the namespace's facet rules. A
 search's `linked_to.attributes` is matched against each link's attributes as an edge
-serves them, masked under the item the links are read from, the link's end and each item
-asserting it, so a hidden value matches only as `masked` and confirms nothing. A
+serves them, masked under the items the link's edge is masked under, which the list
+above names, so a hidden value matches only as `masked` and confirms nothing. A
 search's condition is refused where the field is hidden in a namespace whose items the
 search keeps: with a source filter, one a selected source is registered in, as a mirrored
 copy is masked by that namespace too. `is_null` and `not_null` in a facets dataset are
@@ -1094,7 +1101,10 @@ content's class. Access never reads them; a write declares the agent, the sessio
 downgraded class (`derived`, `external`, `imported`), the end user comes from the token,
 and `knowledge.search` returns all of them on each hit and filters on the session and the
 class. A rewrite of the same text keeps them; new text, or a new original, takes the
-writer's.
+writer's. The class has one more rule: no write that keeps the text stores an `imported`
+or `external` document under a weaker class, and one that declares the text copied stores
+the stricter of that class and the document's, so `external` declared over `imported`
+stores `imported` ([provenance](../features/provenance.md#fields)).
 
 A user erasure (`scope_type = user_id`) deletes every version of the documents and chunks
 that user wrote in any namespace of the org (an end-user token, or a token minted with
@@ -1116,25 +1126,24 @@ handle or address a token of theirs carries or a trusted caller acting for them 
 under a spelling of the list below; a call their token carried for another subject has its
 `impersonated_by` scrubbed and keeps that subject. A call answered to the user has its
 audience scrubbed when it names them under any spelling the directory ties to them that
-names no other account (a read records a person audience by login handle), and keeps its
-caller's identity. A call of another caller whose `subject` or `read_user_id` entry names
-the user and nobody else (by their id, the login handle of their account, active or
-deactivated, an address the directory ties to them that no other account holds, apart from
-an email their account stores unverified where the account is deactivated or another
-person holds the address as a verified alias, or, while their account holds a verified
-email, a verified alias of theirs that no other account holds), whole or as the ledger
-stored it cut, has that entry and the digest of its arguments scrubbed, and keeps its
-caller's identity and every other entry. The newest-call row of `user:<id>` is deleted.
-Deleting a SCIM group revokes the grants that named it, so a group made later under the
-same id starts with none. Collections that hold other writers' documents stay: Loom
-deletes only what its writer asked to delete. `collection.delete` purges what its
-collection held (a namespace erasure that takes the rows off disk) before the collection
-leaves the tree. A user-scope `erasure.export` returns the chunks and the conversation
-rows (transcript turns, saved messages and threads) that user owns in the collections its
-caller may read, and in the user's own personal collection. An org admin may erase a
-collection's rows without reading them; a platform admin sees every collection. Each
-section's read leaves out what the caller may not see before its limit, so a hidden row
-never takes a visible row's place on the page.
+their account alone holds (a read records a person audience by login handle), and keeps
+its caller's identity. A call of another caller whose `subject` or `read_user_id` entry
+names the user and nobody else (by their id, the login handle of their account, active or
+deactivated, or, where their id is that handle, a verified email of that account that no
+other account holds, or, while their account holds a verified email, a verified alias of
+theirs that no other account holds; an email their account stores unverified names them
+only as such an alias), whole or as the ledger stored it cut, has that entry and the
+digest of its arguments scrubbed, and keeps its caller's identity and every other entry.
+The newest-call row of `user:<id>` is deleted. Deleting a SCIM group revokes the grants
+that named it, so a group made later under the same id starts with none. Collections that
+hold other writers' documents stay: Loom deletes only what its writer asked to delete.
+`collection.delete` purges what its collection held (a namespace erasure that takes the
+rows off disk) before the collection leaves the tree. A user-scope `erasure.export`
+returns the chunks and the conversation rows (transcript turns, saved messages and
+threads) that user owns in the collections its caller may read, and in the user's own
+personal collection. An org admin may erase a collection's rows without reading them; a
+platform admin sees every collection. Each section's read leaves out what the caller may
+not see before its limit, so a hidden row never takes a visible row's place on the page.
 
 ## Namespace guides
 

@@ -1,6 +1,7 @@
 """A definition is identified by its key: nothing judges it against a row under another
 key, and its namespace-wide row is revised only by its own write. A requirement,
-hypothesis, experiment or proven query is judged alone the same way (`JUDGED_ALONE_TYPES`)."""
+hypothesis, experiment or proven query is judged alone the same way
+(`JUDGED_ALONE_TYPES`)."""
 
 from __future__ import annotations
 

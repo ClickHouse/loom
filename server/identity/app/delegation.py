@@ -10,10 +10,10 @@ answers only the person's own first-party session, and approves through `consent
 the one path the authorization page takes too, with the namespaces `consent.offered` cuts:
 what the person was shown is what the consent records.
 
-`list` and `revoke` answer the person a sign-in session of theirs names (`reader_subject`),
-a third-party client's session included, so an MCP client the person signed in to manages
-them too; never a token that reads as them: a bot holding the person's delegation token
-neither lists nor revokes their consents. Both cut every consent to the caller's org-wide view
+`list` and `revoke` answer the person a sign-in session of theirs names (`reader_in`), a
+third-party client's session included, so an MCP client the person signed in to manages them
+too; never a token that reads as them: a bot holding the person's delegation token neither
+lists nor revokes their consents. Both cut every consent to the caller's org-wide view
 (`org_view.admits_org_wide`): the person's own, so a namespace they can no longer read is
 never named to them, or an org admin's. A consent the view reaches none of is not read, and
 a revoke of one answers as for an unknown id.
@@ -52,7 +52,7 @@ from server.auth.authz import Role
 from server.auth.context import current_auth
 from server.auth.grant_claims import bot_change
 from server.auth.jwt import AuthInfo
-from server.auth.reader_identity import reader_subject
+from server.auth.reader_identity import reader_in
 from server.auth.sessions import is_primary_session
 from server.core import admission, ch
 from server.core.datetimes import as_aware_utc
@@ -67,6 +67,7 @@ from server.core.errors import (
 )
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
+from server.core.principals import is_platform, subject_in
 from server.identity.api.models_delegation import (
     AdminConsent,
     AdminConsentListInput,
@@ -106,22 +107,6 @@ _OWN_ORG = "the bots that read as you are listed and revoked in your own org"
 _CONSENT_AUDIENCE_KINDS = ("group", "everyone", "public")
 
 
-def _root_bot(auth: AuthInfo | None) -> str:
-    """The bot whose own token `auth` is, else '': no token a person or another bot minted
-    from it, no agent of a workload trust, no call acting for anyone."""
-    if (
-        auth is None
-        or not auth.is_service_account
-        or not auth.subject.startswith("sa:")
-        or auth.creator
-        or auth.parents
-        or auth.impersonated_by
-        or agents.parse(auth.subject) is not None
-    ):
-        return ""
-    return auth.subject.removeprefix("sa:")
-
-
 def _disabled() -> AuthInsufficientError:
     return AuthInsufficientError(_DISABLED, reason="delegation_disabled")
 
@@ -139,7 +124,7 @@ def _not_registered(e: Exception) -> AuthInsufficientError:
 
 async def handle_consent_link(input: DelegationConsentLinkInput) -> DelegationConsentLinkOutput:
     auth = current_auth()
-    bot = _root_bot(auth)
+    bot = agents.root_bot(auth)
     if not bot or auth is None:
         raise AuthInsufficientError(_NOT_THE_BOT)
     if (input.org or auth.org) != auth.org:
@@ -319,14 +304,21 @@ def _no_delegation_token(auth: AuthInfo | None) -> None:
         raise AuthInsufficientError(_NOT_FOR_BOTS)
 
 
-async def _person(auth: AuthInfo | None) -> list[str]:
-    """The spellings of the person a sign-in session of theirs names, a third-party
+async def _person(auth: AuthInfo | None, org: str) -> list[str]:
+    """The spellings in `org` of the person a sign-in session of theirs names, a third-party
     client's included; 403 for a token that reads as its creator (every delegation token
-    does), a service account or no person."""
-    subject = reader_subject(auth)
-    if auth is None or not subject or auth.reads_as_creator or auth.is_service_account:
+    does), a service account, no person, or an operator from another org, whose `platform:`
+    spelling (`reader_in`) no consent names."""
+    subject = reader_in(auth, org)
+    if (
+        auth is None
+        or not subject
+        or is_platform(subject)
+        or auth.reads_as_creator
+        or auth.is_service_account
+    ):
         raise AuthInsufficientError(_NOT_A_PERSON)
-    return await _spellings(auth.org, subject)
+    return await _spellings(org, subject)
 
 
 def _seen(namespaces: tuple[str, ...], view: org_view.OrgWideView | None) -> list[str]:
@@ -367,7 +359,7 @@ async def handle_delegation_list(input: DelegationListInput) -> DelegationListOu
             raise ValidationError("bot and person filter the org scope", field="scope")
         if auth is not None and auth.org != input.org:
             raise AuthInsufficientError(_OWN_ORG)
-        persons = await _person(auth)
+        persons = await _person(auth, input.org)
     else:
         if auth is not None and not authz.org_wide_admin(auth, input.org):
             raise AuthInsufficientError("an org admin lists every person's consents")
@@ -466,7 +458,7 @@ async def _revoker(auth: AuthInfo | None, c: consent.Consent) -> str:
         return "" if settings.auth_actually_required() else "org_admin"
     unread = False
     try:
-        if c.person in await _person(auth):
+        if c.person in await _person(auth, c.org):
             return "person"
     except AuthInsufficientError:
         pass  # no person: the other checks decide
@@ -499,7 +491,7 @@ async def handle_delegation_revoke(input: DelegationRevokeInput) -> DelegationRe
     revoked = not found.revoked and await consent.revoke(
         input.org,
         consent.ConsentKey(found.bot, found.person, found.consent_id),
-        by=auth.subject if auth is not None else "-",
+        by=subject_in(auth, input.org) if auth is not None else "-",
         reason="delegation_revoked",
     )
     if revoked:
@@ -522,7 +514,7 @@ async def _held_person(auth: AuthInfo | None, found: consent.Consent) -> str:
     none; BackendUnavailableError when the directory, their groups or the consents cannot
     be read."""
     try:
-        persons = await _person(auth)
+        persons = await _person(auth, found.org)
     except AuthInsufficientError:
         return ""  # no person
     person = persons[0]
@@ -587,7 +579,8 @@ _GROUP_ADMIN = "an org admin of this org manages its group consents"
 def _org_admin_person(auth: AuthInfo | None, org: str) -> str:
     """The org admin of `org` managing its group consents, on a token they use themselves:
     no bot reading as a person, no token another minted for them, no impersonation and no
-    service account. 403 otherwise. With auth off there is no caller to check."""
+    service account. 403 otherwise. With auth off there is no caller to check. Named as
+    they are in `org` (`subject_in`)."""
     org_admin.one_org(org)
     if auth is None:
         if settings.auth_actually_required():
@@ -597,7 +590,7 @@ def _org_admin_person(auth: AuthInfo | None, org: str) -> str:
         raise AuthInsufficientError(_IN_OWN_NAME, reason="person_required")
     if not authz.org_wide_admin(auth, org):
         raise AuthInsufficientError(_GROUP_ADMIN)
-    return auth.subject
+    return subject_in(auth, org)
 
 
 def _admin_consent(c: consent.Consent, view: org_view.OrgWideView | None) -> AdminConsent:

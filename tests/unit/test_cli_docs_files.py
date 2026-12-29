@@ -1415,3 +1415,128 @@ def test_cat_fresh_on_a_server_without_it_exits_2(
         "",
         "this server does not support fresh; nothing was printed\n",
     )
+
+
+def test_find_a_collection_without_a_default_namespace(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    page = {
+        "collections": [
+            {
+                "namespace": "col-runbooks",
+                "title": "Runbooks",
+                "personal": False,
+                "role": "viewer",
+                "document_count": 0,
+                "parent": "col-team",
+            }
+        ],
+        "next_cursor": "more",
+        **NOTED,
+    }
+    server = wired(ScriptedServer(collection_list=[page, page]))
+    code, out, err = docs(capsys, "collections", "--org", "acme")
+    assert "--cursor more --org acme" in err and err.endswith(NOTES)
+    assert code == 0 and "col-runbooks" in out and "Runbooks" in out
+    assert "viewer" in out and "col-team" in out and "0" in out
+    assert "Direct documents" in out
+    assert "exclude child collections and mirrored copies" in err
+    assert "even when the count is zero" in err
+    assert "--cursor more" in err and "--namespace" in err
+    code, out, err = docs(capsys, "collections", "--cursor", "more", "--json")
+    assert (code, json.loads(out), err) == (0, page, "")
+    identity = {"agent": "loom-cli", "user_id": "-", "session_id": "-", "run_id": "-"}
+    assert server.sent("collection.list") == [
+        {**identity, "org": "acme", "include_document_counts": True},
+        {**identity, "org": "acme", "include_document_counts": True, "cursor": "more"},
+    ]
+
+
+def test_collection_and_source_hints_keep_an_explicit_empty_audience(
+    wired: Wire, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOOM_AUDIENCE", "public")
+    wired(
+        ScriptedServer(
+            collection_list=[{"collections": [], "next_cursor": "more"}],
+            knowledge_source_list=[{"sources": [], "enabled": True}],
+        )
+    )
+    _, _, hints = docs(capsys, "collections", "--audience", "")
+    assert "loom docs collections --cursor more --org acme --audience ''" in hints
+    _, _, hints = docs(capsys, "sources", "--namespace", "col-team", "--audience", "")
+    assert "loom docs ls --namespace col-team --order recent --org acme --audience ''" in hints
+
+
+def test_sources_in_a_collection(wired: Wire, capsys: pytest.CaptureFixture[str]) -> None:
+    page = {
+        "sources": [
+            {"name": "manuals", "kind": "gdrive", "paused": True, "sync": {"status": "ok"}},
+            {"name": "wiki", "kind": "notion", "sync": {"status": "ok"}},
+            {"name": "assigned", "kind": "mcp", "worker": None, "sync": {"status": "failed"}},
+            {
+                "name": "manual",
+                "kind": "mcp",
+                "worker": {"mode": "selected_refresh", "status": "denied"},
+            },
+            {"name": "inbox", "kind": "mcp", "worker": {"mode": "live"}},
+            {"name": "tickets", "kind": "mcp", "worker": {"mode": "live", "status": "unavailable"}},
+            {"name": "hidden", "kind": "mcp", "worker": {"mode": "snapshot", "status": None}},
+        ],
+        "enabled": True,
+        **NOTED,
+    }
+    server = wired(ScriptedServer(knowledge_source_list=[page, page]))
+    args = ("sources", "--namespace", "col-team", "--org", "acme")
+    code, out, err = docs(capsys, *args)
+    assert code == 0
+    assert out.splitlines()[1:] == [
+        "manuals\tgdrive\tpaused",
+        "wiki\tnotion\tok",
+        "assigned\tmcp\tfailed",
+        "manual\tmcp\tdenied",
+        "inbox\tmcp\tlive",
+        "tickets\tmcp\tunavailable",
+        "hidden\tmcp\t-",
+    ]
+    assert "loom docs ls" in err and "--org acme" in err and err.endswith(NOTES)
+    code, out, err = docs(capsys, *args, "--json")
+    assert (code, json.loads(out), err) == (0, page, "")
+    assert (
+        server.sent("knowledge.source.list")
+        == [
+            {
+                "org": "acme",
+                "namespace": "col-team",
+                "agent": "loom-cli",
+                "user_id": "-",
+                "session_id": "-",
+                "run_id": "-",
+            }
+        ]
+        * 2
+    )
+
+
+def test_empty_collection_and_source_lists_give_a_next_step(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    wired(
+        ScriptedServer(
+            collection_list=[{"collections": []}],
+            knowledge_source_list=[{"sources": [], "enabled": False}],
+        )
+    )
+    code, out, err = docs(capsys, "collections")
+    assert (code, out) == (1, "") and "loom docs ls" in err
+    code, out, err = docs(capsys, "sources", "--namespace", "team")
+    assert (code, out) == (1, "") and "turned off" in err and "--namespace team" in err
+
+
+@pytest.mark.parametrize("flag", ["cursor", "include_document_counts"])
+def test_collections_refuses_an_ignored_listing_option(
+    wired: Wire, capsys: pytest.CaptureFixture[str], flag: str
+) -> None:
+    wired(ScriptedServer(collection_list=[{"collections": [], "ignored_args": [flag]}]))
+    code, out, err = docs(capsys, "collections", "--cursor", "more", "--json")
+    assert (code, out) == (2, "") and flag in err

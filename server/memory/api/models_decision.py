@@ -294,12 +294,17 @@ class DecisionRow(DecisionTrustOut):
     # that version is the current one its texts are empty and `quote` is a remaining
     # source's; left out when false.
     rederiving: bool = False
+    # `per_item` for a decision mined from a per-item source: only the people the list of
+    # the item it governs from admits read it, and `namespace` names the collection it
+    # was mined in. Left out for a decision every reader of its namespace reads.
+    access: Literal["", "per_item"] = ""
 
     def _left_out(self) -> list[str]:
         return [
             *super()._left_out(),
             *(() if self.lineage_folded else ("lineage_folded",)),
             *(() if self.rederiving else ("rederiving",)),
+            *(() if self.access else ("access",)),
         ]
 
 
@@ -641,3 +646,36 @@ class DecisionReviewQueueOutput(AudienceEcho):
     next_cursor: str = ""
     # Reads that failed and what they left out, as "<plane>: <effect>" notes.
     degraded: list[str] = Field(default_factory=list)
+
+
+class DecisionPurgeOrphanedInput(BaseModel):
+    """Delete a collection's orphaned decisions by the hash a dry run counted.
+
+    The orphaned decisions are the per-item decisions no one can read, since no live item
+    of their list origin is left. A call without `preview_sha256` is the dry run: it
+    answers the count, whether it was capped and the hash of the set, and deletes nothing.
+    A call with that hash hands the set to the decision cascade, which deletes each
+    decision with every version and copy across its passes; a set changed since the dry
+    run is refused `preview_changed`. Every call is refused `cascade_off` before anything
+    is read when no decision cascade runs. No answer names a decision, its key or its
+    source."""
+
+    org: str
+    # The collection whose orphaned decisions are purged: per-item decisions no list admits
+    # anyone to, since no live item of their list origin is left.
+    namespace: str
+    # The hash the dry run answered; '' asks for the dry run, which deletes nothing.
+    preview_sha256: str = Field("", pattern=r"^([0-9a-f]{64})?$")
+
+
+class DecisionPurgeOrphanedOutput(BaseModel):
+    # The orphaned decisions of the collection, the first 10,000 by memory id.
+    count: int = Field(ge=0)
+    # True when more than 10,000 are orphaned: a purge takes the first 10,000.
+    capped: bool = False
+    # The hash of the counted set: send it back as `preview_sha256` to purge that set.
+    preview_sha256: str
+    # The decisions handed to the decision cascade, which deletes each with every version
+    # and copy across its passes; 0 on a dry run. Below `count` when a decision's lineage
+    # changed since it was read: it stays orphaned for the next call.
+    queued: int = Field(default=0, ge=0)

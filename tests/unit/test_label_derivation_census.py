@@ -314,6 +314,7 @@ NOT_STORING: dict[str, str] = {
         "stores an ontology file's terms in the org layer and its applied version, no "
         "labelled table"
     ),
+    "org.create": _ORG,
     "org.domain.add": _ORG,
     "org.domain.remove": _ORG,
     "org.domain.verify": _ORG,
@@ -323,6 +324,7 @@ NOT_STORING: dict[str, str] = {
     "org.list": _READS,
     "org.list_ontology": _READS,
     "org.model_calls": _READS,
+    "org.owner.set": _ORG,
     "org.plan_ontology": _READS,
     "org.register_ontology": "stores an org layer's term in loom.namespace_ontology",
     "org.set_inherited_ontology": (

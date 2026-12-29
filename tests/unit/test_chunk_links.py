@@ -63,13 +63,30 @@ def test_rows_without_parents_or_evidence_keep_the_placeholders() -> None:
 
 
 def test_import_rows_are_one_per_chunk_per_non_empty_key() -> None:
-    specs = [
-        ("s1", 0, "a" * 64, 1, 10, ["k1", "k2"]),
-        ("s1", 1, "b" * 64, 8, 20, ["k2", ""]),
-        ("s2", 0, "c" * 64, 0, 0, ["k3"]),
+    chunk = dict(
+        org="o",
+        namespace="n",
+        agent="ag",
+        session_id="s1",
+        chunk_index=0,
+        content_sha256="a" * 64,
+        line_start=1,
+        line_end=10,
+        created_at=NOW,
+    )
+    rows = cl.import_link_rows(
+        [
+            ({**chunk, "import_user_id": "a"}, ["k1", "k2", "k1"]),
+            ({**chunk, "import_user_id": "b", "chunk_index": 1}, ["k2", ""]),
+            ({**chunk, "import_user_id": "", "session_id": "s2"}, ["k3"]),
+        ]
+    )
+    assert [(r["import_user_id"], r["memory_key"]) for r in rows] == [
+        ("a", "k1"),
+        ("a", "k2"),
+        ("b", "k2"),
+        ("", "k3"),
     ]
-    rows = cl.import_link_rows(org="o", namespace="n", agent="ag", chunks=specs, now=NOW)
-    assert len(rows) == 4
     assert all(r_["evidence_id"] is None for r_ in rows)
 
 
@@ -84,11 +101,23 @@ class _CH:
 
 
 def test_export_keys_read_per_chunk() -> None:
-    ch = _CH([{"session_id": "s1", "chunk_index": 1, "memory_keys": ["k2", "k1"]}])
-    links = asyncio.run(
-        cl.chunk_memory_keys(ch, org="o", namespace="n", chunks=[("s1", 0), ("s1", 1)])
+    ch = _CH(
+        [
+            {
+                "session_id": "s1",
+                "chunk_index": 1,
+                "import_user_id": "u",
+                "link_hash": "sha",
+                "memory_keys": ["k2", "k1"],
+            }
+        ]
     )
-    assert links == {("s1", 1): ["k1", "k2"]}
+    links = asyncio.run(
+        cl.chunk_memory_keys(
+            ch, org="o", namespace="n", chunks=[("s1", 0, "u", "sha"), ("s1", 1, "u", "sha")]
+        )
+    )
+    assert links == {("s1", 1, "u", "sha"): ["k1", "k2"]}
     sql, params = ch.calls[0]
     assert f"FROM {cl.SOURCES_TABLE} FINAL" in sql and "GROUP BY session_id, chunk_index" in sql
     assert "PREWHERE" not in sql and params["sessions"] == ["s1"]
@@ -109,18 +138,22 @@ def test_retry_builds_what_the_write_path_would_have() -> None:
 def test_a_chunk_retry_links_its_chunks_to_the_turns_it_writes_them_from(monkeypatch) -> None:
     """The retry of a failed chunk write reads the request's turns from their evidence
     rows and hands the chunk writer each turn's evidence id, so the links it writes name
-    the turns each chunk copies, as the first write's do: memory.ask's probation reads a
-    chunk with no live parent through them. A turn with no text is no message and gives no
-    id. Fails when the retry hands over no ids, and its links name no turn."""
+    the turns each chunk copies, as the first write's do, and the class those turns
+    store, which its chunk rows take: memory.ask's probation reads a chunk by it. A turn
+    with no text is no message and gives no id or class. Fails when the retry hands over
+    no ids, and its links name no turn."""
     from types import SimpleNamespace
 
     from server.memory.app import chunk_projection, projection_failures
 
     ch = _CH(
         [
-            {"role": "user", "content": "first", "user_id": "u1", "evidence_id": "e1"},
-            {"role": "user", "content": "  ", "user_id": "u1", "evidence_id": "e2"},
-            {"role": "assistant", "content": "second", "user_id": "u1", "evidence_id": "e3"},
+            {**turn, "user_id": "u1", "evidence_id": evidence_id, "source_class": stored}
+            for turn, evidence_id, stored in [
+                ({"role": "user", "content": "first"}, "e1", "extracted"),
+                ({"role": "user", "content": "  "}, "e2", "external"),
+                ({"role": "assistant", "content": "second"}, "e3", "derived"),
+            ]
         ]
     )
     written: dict[str, Any] = {}
@@ -140,6 +173,7 @@ def test_a_chunk_retry_links_its_chunks_to_the_turns_it_writes_them_from(monkeyp
     asyncio.run(projection_failures._retry_memory_chunks(failure, ch=ch))
     assert [m["content"] for m in written["msgs"]] == ["first", "second"]
     assert written["evidence_ids"] == ["e1", "e3"]
+    assert written["source_class"] == "derived"
     refs = chunk_projection.message_line_evidence_refs(written["msgs"], written["evidence_ids"])
     assert refs == [(1, 1, "e1"), (2, 2, "e3")]
     assert "toString(evidence_id) AS evidence_id" in ch.calls[0][0]

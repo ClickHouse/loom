@@ -161,6 +161,15 @@ def test_the_shadow_gate_names_its_migration() -> None:
     assert "SHADOW_COPY_MIGRATION" in migration.read_text(encoding="utf-8")
 
 
+def test_the_shadow_clusters_gate_names_its_migration() -> None:
+    """A set of `ivf` on a shadow, and the build that clusters it, wait for the fleet at
+    this constant: an older build's erasure leaves a shadow's centroids."""
+    pattern = f"{vector_copy.SHADOW_CLUSTERS_MIGRATION}_*.sql"
+    [migration] = (ROOT / "schemas/migrations").glob(pattern)
+    assert migration.name.endswith("_shadow_clusters_gate.sql")
+    assert "SHADOW_CLUSTERS_MIGRATION" in migration.read_text(encoding="utf-8")
+
+
 def test_a_shadow_keeps_its_chunks_vectors_and_its_state_is_its_targets() -> None:
     """Every write copies a shadow's chunks, but the copy holds them all only once its
     fill ran, so its chunks keep their vectors and it keeps no copy row of its own."""

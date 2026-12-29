@@ -24,7 +24,7 @@ class _Client:
         self.rows = rows
         self.queries: list[str] = []
 
-    def query(self, sql: str) -> _Rows:
+    def query(self, sql: str, **_k: Any) -> _Rows:
         self.queries.append(sql)
         return _Rows(self.rows)
 

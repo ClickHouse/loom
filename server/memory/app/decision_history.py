@@ -7,7 +7,9 @@ key whose current row the page does not list, because the head check, the erasur
 or the retention window hides it or the caller's history does not read its writer, has
 none; a key deleted and written again lists the versions of its current life alone; a
 version an expiry anonymized, or whose statement matches a deletion, serves no statement.
-A source's title, address and link are served only to a caller who reads its namespace.
+A source's title, address and link are served only to a caller who reads its namespace,
+and of a per-item decision only for a source in the item it governs from, whose speaker
+and place in a recording are served there alone (`decision_mirror.said_in_item`).
 
 `chain_ends` answers `memory.chain`'s decision leg: on the why side the decisions of
 other scopes a decision restates or revises, its current version and the versions that
@@ -43,7 +45,7 @@ from server.knowledge.domain.addresses import (
 )
 from server.knowledge.domain.item_links import LINK_STORE_MIGRATION
 from server.memory.api.models_temporal import DecisionVersionOut, LineageOut
-from server.memory.app import decision_versions_read, past_time
+from server.memory.app import decision_mirror, decision_versions_read, past_time
 from server.memory.app.decision_trust import CitedDocs, cited_documents
 from server.memory.domain.decision_lineage_links import CHAIN_RELATIONS
 from server.memory.domain.decision_schema import DECISION_TAG
@@ -82,6 +84,8 @@ async def versions(
     key: str,
     listed: Sequence[HistoryVersion],
     guard: past_time.HistoryGuard,
+    *,
+    item: str = "",
 ) -> DecisionHistory:
     """The versions of the decision at `key`, oldest said first, when the newest of the
     rows `listed` holds of the writer whose records they are is a decision row; `listed` is
@@ -91,7 +95,8 @@ async def versions(
     A key deleted and written again has a new memory id and keeps the closed records of its
     earlier lives, which no version of its current life is: only the records written since
     its head's life began are listed, so a life a delete ended, or the retention window
-    removed, lists none."""
+    removed, lists none. `item`: the item of `namespace`, a mirror, a per-item decision
+    governs from, the one document it names its sources by (`_Sources`)."""
     # Newest first, so a writer's first row is of its key's current life and names its id.
     newest: dict[tuple[str, str, str], HistoryVersion] = {}
     for r in listed:
@@ -117,9 +122,10 @@ async def versions(
     if not read:
         return NO_HISTORY
     statements = [v.statement for v in read]
+    named = _Sources(namespace, item)
     refused, docs, rederiving = await asyncio.gather(
         past_time.refused_texts(org, namespace, user_id, statements, erasure_only=False),
-        _cited(org, namespace, read),
+        _cited(org, namespace, read, named),
         _rederiving(org, (namespace, *writer, key)),
     )
     mark = guard.anonymized.get((agent, user_id, session_id, key))
@@ -131,7 +137,7 @@ async def versions(
     return DecisionHistory(
         str(shown[writer]),
         tuple(
-            _version_out(v, statement, docs, rederiving=v.version_id in rederiving)
+            _version_out(v, statement, docs, named, rederiving=v.version_id in rederiving)
             for v, statement in served
         ),
         tuple((v.version_id, v.memory_versions) for v, statement in served if statement),
@@ -167,9 +173,27 @@ def _anonymized(v: VersionRead, through: int | None) -> bool:
     return as_aware_utc(v.ingested_at) <= bound_time(through)
 
 
-async def _cited(org: str, namespace: str, read: Iterable[VersionRead]) -> CitedDocs:
+class _Sources(NamedTuple):
+    """Which sources of a decision of `namespace` are named: every one, or of a per-item
+    decision only those in `item`, the item of that mirror it governs from, whose list
+    admitted the caller (`decision_mirror.said_in_item`)."""
+
+    namespace: str
+    item: str = ""
+
+    def names(self, e: EdgeRead) -> bool:
+        """Whether the source `e` is named."""
+        return not self.item or decision_mirror.said_in_item(
+            (e.doc_namespace, e.source_uri), self.namespace, self.item
+        )
+
+
+async def _cited(
+    org: str, namespace: str, read: Iterable[VersionRead], named: _Sources
+) -> CitedDocs:
     """The documents the versions' served sources cite that the caller may read, with their
-    facts; a folded source is never served, so it is not read. A failed facts read of a
+    facts; a folded source is never served, and one `named` leaves out is named by no
+    title or link, so neither is read. A failed facts read of a
     namespace leaves its sources their address and chat link, with no title or document
     link (`decision_trust: item_facts_unread`). Unread is unreadable: a failed read of the
     namespaces the caller reads serves no title, address or link for any source
@@ -177,7 +201,7 @@ async def _cited(org: str, namespace: str, read: Iterable[VersionRead]) -> Cited
     cited: dict[str, set[str]] = {}
     for v in read:
         for e in v.edges:
-            if e.stance != "folded":
+            if e.stance != "folded" and named.names(e):
                 cited.setdefault(e.doc_namespace, set()).add(e.source_uri)
     if not cited:
         return CitedDocs(set(), {}, set())
@@ -199,12 +223,18 @@ async def _rederiving(org: str, key: MemoryKey) -> set[str]:
 
 
 def _version_out(
-    v: VersionRead, statement: str, docs: CitedDocs, *, rederiving: bool = False
+    v: VersionRead,
+    statement: str,
+    docs: CitedDocs,
+    named: _Sources,
+    *,
+    rederiving: bool = False,
 ) -> DecisionVersionOut:
-    """A version as `memory.history` serves it, with its sources by said time; a source
-    folded past the lineage limit is left out, as the decision's `lineage_folded` counts
-    it. A version that holds no memory version names no writer: its record stores none.
-    `rederiving`: its remaining sources are stating it again."""
+    """A version as `memory.history` serves it, with its sources by said time, each named
+    as `named` names it; a source folded past the lineage limit is left out, as the
+    decision's `lineage_folded` counts it. A version that holds no memory version names no
+    writer: its record stores none. `rederiving`: its remaining sources are stating it
+    again."""
     edges = sorted(
         (e for e in v.edges if e.stance != "folded"),
         key=lambda e: (
@@ -220,26 +250,29 @@ def _version_out(
         superseded=v.status == "superseded",
         statement=statement,
         changed_by=v.changed_by,
-        lineage=[_lineage_out(e, v, docs) for e in edges],
+        lineage=[_lineage_out(e, v, docs, named.names(e)) for e in edges],
         memory_versions=[str(m) for m in v.memory_versions],
         source_gone=v.source_gone,
         rederiving=rederiving,
     )
 
 
-def _lineage_out(e: EdgeRead, v: VersionRead, docs: CitedDocs) -> LineageOut:
+def _lineage_out(e: EdgeRead, v: VersionRead, docs: CitedDocs, named: bool) -> LineageOut:
     """One source of `v`. Its title, address and link are served only when the caller
-    reads its namespace; the speaker of a version a person erasure scrubbed is left out."""
-    readable = e.doc_namespace in docs.readable
+    reads its namespace; the speaker of a version a person erasure scrubbed is left out.
+    A source not `named` (`_Sources.names`) serves its origin, said time and stance
+    alone."""
+    readable = named and e.doc_namespace in docs.readable
     facts = docs.facts.get((e.doc_namespace, e.source_uri)) if readable else None
-    quote = _quote_of(e, v.version_id)
+    quote = _quote_of(e, v.version_id) if named else None
     link, _kind = quote_link(
         e.origin,
         permalink=quote.permalink if quote is not None and readable else "",
         recording_link=facts.recording_link if facts is not None else "",
         source_link=facts.source_link if facts is not None else "",
     )
-    speaker = "" if v.scrubbed else (quote.speaker if quote is not None else "") or e.speaker
+    spoken = (quote.speaker if quote is not None else "") or e.speaker
+    speaker = "" if v.scrubbed or not named else spoken
     return LineageOut(
         origin=e.origin,
         source_title=facts.title if facts is not None else "",

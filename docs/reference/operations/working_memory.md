@@ -29,9 +29,9 @@ Append text to a working-memory block, creating it when missing.
 | `block_key` | `str` | `'scratchpad'` | The block to append to; a missing block is created with the default size cap. |
 | `addition` | `str` | required | Text added at the end of the block. |
 | `separator` | `str` | `'\n'` | Put between the existing text and `addition`; unused when either is empty. |
-| `on_overflow` | `Literal['error', 'compact']` | `'error'` | Behavior when appending would exceed `char_limit`: `"error"` (default) refuses with 422 `WORKING_MEMORY_LIMIT_EXCEEDED`; `"compact"` archives the oldest prefix to `context.offload`, prepends its pointer bookmark, and appends atomically. |
-| `compact_summary` | `str` | `''` | Optional one-line summary for the archived prefix when `on_overflow="compact"` triggers. |
-| `ttl_seconds` | `int` | `604800` | How long the archived blob stays fetchable when `on_overflow="compact"` triggers, in seconds (1 minute to 90 days). |
+| `on_overflow` | `Literal['error', 'compact']` | `'error'` | What an append past `char_limit` does: `compact` archives the block's oldest text, leaves a pointer to it and appends; `error` (the default) refuses it with 422 `WORKING_MEMORY_LIMIT_EXCEEDED`. |
+| `compact_summary` | `str` | `''` | One line on the text an overflowing append archives under `on_overflow: compact`, written after its pointer; empty (the default) takes the start of that text. |
+| `ttl_seconds` | `int` | `604800` | How long the text an overflowing append archives under `on_overflow: compact` stays fetchable, in seconds: 60 to 7,776,000 (90 days), 604,800 (7 days) by default. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

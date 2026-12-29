@@ -2908,6 +2908,229 @@ Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server
 token, an input file or the schedule refuses the setup, 3 for a withheld run. How to run it, with its tokens
 and limits files: [running](./running.md#documents-load-mix).
 
+##### Observed access and live recheck
+
+`--arms observed,recheck` measures an observed source at the presenter cap under the same
+mix, after the base schedule, each arm in a window of its own at the sustained rate and
+judged as a row of the report (`arms.observed`, `arms.recheck`). The mix stops when the
+arm's own steps end, and its rows are judged over the part it ran. The run's verdict is
+the worst of every row and arm. An arm not requested is absent from the report, and an
+arm whose setup or measure raises is withheld or unresolved, naming the error.
+
+**Workload.** One `notion` source with `access: observed` in collection `col-obs`, listed by
+`knowledge_observed_presenters_max` presenters (10,000 by default, or
+`--observed-presenters`) over `--observed-items` items (1,000,000). The presenters fall
+into teams of 50, and the items into `--observed-access-sets` presenter sets (the
+presenters over 25 by default): one per team, one every presenter lists, which holds a
+fifth of the items, and unions of two to four teams, an item's set drawn by a Zipf draw
+of exponent 1.1. The bench serves the upstream from its own process
+(`bench/notion_upstream.py`): each presenter's credential lists the first 10,000 items
+of their sets, newest first, so a set's later items are listed only by the teams whose
+listing reaches them. A listing page names each item by its title, and a page read
+answers in 40 ms or, for 6% of the items, in 400 ms. The mirror stores the items that
+two presenters or more list, a count the report gives as `stored_items`. Of the
+presenters, 100 sign in: 50 read, and 50 present late, inside the window. Every other
+presenter has an account, a `viewer` grant on `col-obs`, a connection and a presenter row,
+and no session. The changed pass changes the listings of 100 of those, in two teams at
+least whose listings reach 50 items or more of their team's own set: a workload without
+them is withheld before the base schedule, as one that cannot be built is.
+
+**The deployment's rate model.** Before the base schedule the arms' shared checks read
+the deployment's own model of the workload in the bench process, as it admits presenters:
+each listing sends the longest listing's pages and one more, or the pages the stored
+items take, whichever is more, at the kind's published rate on each presenter's account,
+four presenters at once, in the part of each cadence that listings start in. When the
+smallest cadence it gives is above the source's, the source cannot list every presenter:
+a pass would outlast its cadence, or a late presenter would wait and never be listed. Both
+arms are then withheld at once, naming the figures, before anything is written. At the
+presenter cap, the default items and a deployment's default sync settings the model needs
+a cadence far past the longest a source may set, so such a run is withheld; `--dry-run`
+prints the figures.
+
+**The observed arm**, over four cadences (`--observed-cadence-s`, by default the kind's
+1,800 s; a cadence the deployment refuses, under 900 s or a sync interval, or over half
+`knowledge_source_acl_stale_seconds`, withholds both arms before anything is written):
+
+| Check                  | Bar                                                                                                                                                               |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pass duration          | from the first listing request once no presenter is due a listing until no presenter's last complete listing is older than it: at most the cadence                |
+| Latest listing only    | after two passes, 200 presenters' stored listings hold exactly their listing's items, and nothing of an earlier listing                                           |
+| Distinct access sets   | the presenter set ids of the mirror's live copies equal the sets of two presenters or more that the presenting people make                                        |
+| List rewrites          | over the pass after 100 presenters each lose 50 items and gain 50, the copy versions the mirror writes into `loom.documents`: at most the items whose set changed |
+| Mirror reads           | the reading presenters' searches at the mix's permission-filtered rate: p95 at most 2,000 ms, errors as the mix's, and no hit outside the presenter's listing     |
+| Presenting to readable | from a late presenter's present to their first search that returns an item of their listing: p95 at most 3,600 s, and every one returned                          |
+
+The pass reports the listing requests the upstream served, its pages a second, the
+share of the pass it spent rendering listing pages and the most requests it held at
+once. The bench upstream shares the bench process with the mix, so a pass the upstream
+spent more than half of rendering is unresolved: the upstream, not the server, may have
+set its time. The spend is the source's listing turns in the mirror's private ledger,
+from T0 until a minute past the pass's end, read once that minute has passed, since a
+turn books its spend as it ends.
+
+T0 is the first listing request once no presenter is due a listing, so a pass under way
+when the arm starts, which listed some presenters before it, is never timed: a pass that
+fits its cadence leaves a moment with nobody due, and a presenter due throughout a
+cadence and a sync interval from the arm's start is a miss.
+
+The rewrites are the mirror's `loom.documents` versions from the changes until the end
+of the turn that ran the pass's last listing, as the source's pass records name it. A
+merge keeps each copy's newest version alone, so the count is a lower bound: every copy
+written in the window counts once at least, and a second write of one only while its
+versions are unmerged. A list rewrite keeps the copy's chunks, so the chunk rows are no
+record of it. The late presenters present over the same
+pass, and a turn that lists one of them changes the sets of their items, so those items'
+versions are reported apart and not judged.
+Under the Postgres authority a copy's ClickHouse row can be published after the turn
+that wrote it, so the rewrite count is reported and not judged. The rows written into
+`loom.chunks` and `loom.chunk_ivf` are reported, and so are the mirror's vector rows
+outside any access set, with no bar. A mirror read is an error as a mix call is: one that
+fails other than by a 429. The arm is withheld when fewer presenters present than were
+seeded, naming those the listing pass stopped and those missing, when a reading
+presenter waits to be listed, and when the bench upstream counts no listing request
+under a presenter's credential by a sync interval and 300 s past the first presenter's
+due time. The report names each build the deployment's live servers run, with its schema
+version, from the instance registry.
+
+**The recheck arm** sends 500 pairs of searches over `col-obs` from the reading presenters,
+one with `recheck_permissions: 10` and one with 0, the same query in each pair, at one
+call a second. A pair is judged when the build rechecked the rechecked call's top hits:
+a hit it could not recheck is named in `coverage.recheck_unavailable`, and such pairs
+are counted and not judged. Over the judged pairs, what the recheck adds to the p95 is
+at most 1,000 ms. A recheck the server serves below 10 hits, and an item the upstream
+admits that the recheck drops, each fail it, and so does either side with no call
+answered or with more than 1% of its calls failing other than by a 429. The page reads
+the upstream served under the readers' credentials over the window are reported. It is
+withheld when the deployment's `knowledge_search_recheck_max_items` is below 10, and,
+with no other miss, when no pair was judged, naming why.
+
+| Run           | Presenters | Items | Access sets | Pass | Rewrites a change | Mirror p95 | Readable p95 | Recheck adds |
+| ------------- | ---------: | ----: | ----------: | ---: | ----------------: | ---------: | -----------: | -----------: |
+| (not yet run) |            |       |             |      |                   |            |              |              |
+
+How to run them: [running](./running.md#observed-and-recheck-arms).
+
+##### Audience admission
+
+`--arms admission` measures what audience admission adds to a bot's read of the observed
+source's items, under the same mix after the base schedule, judged as the row
+`arms.admission`. It reads the source, people and setup of the observed arms, so it runs
+alone or beside them.
+
+**Setup.** The group `obs-readers` is the 50 reading presenters, each presenting with a
+complete listing: admission counts a member only then, so a reader the source holds as
+stopped presents again and the arm waits for their first listing. The source's group
+evidence holds one membership row naming their verified addresses, written again right
+before the window, so it is fresh for the whole window. The org holds the group, with
+each reader as the end-user principal `user:<address>`, and a `viewer` grant on
+`col-obs`: a request names a group audience only when the org holds that group with a
+member, and a group audience reads only the shared collections its grants name. A bench bot registered with a key holds its own `viewer`
+grant on `col-obs`, since a collection opens to its grants alone, and is enrolled on the
+source and bound to the group, host-enforced, with the first reader accountable, by the
+collection admin's `knowledge.source.update` with `audience_admission`: a dry run, whose
+counts the report keeps, then the confirm with its `preview_sha256`. A dry run that
+counts a member or the accountable person not presenting with a fresh listing withholds
+the arm before the confirm, naming its warnings. A confirm whose answer stores no
+binding, or a refused search of the bot's under the audience, withholds it before the
+window.
+
+**The arm** sends 500 pairs of `search.query` calls over `col-obs`, one call a second:
+the bot's under the audience `group:obs-readers`, on the token its key's assertion is
+exchanged for, and the accountable person's own from their sign-in session, the same
+query in each pair. A query is the title of an item every reader lists. A bot reads none
+of the source's items without an audience, so the person's read of the same item is the
+baseline.
+
+| Check        | Bar                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------- |
+| Added p95    | the bot's p95 less the person's, over the answered pairs: at most 200 ms for 50 members |
+| Served items | every hit of the bot's is an item every reader lists                                    |
+| Applied      | every answered call of the bot's returns a hit                                          |
+
+Either side with no call answered, or with more than 1% of its calls failing other than
+by a 429, fails it, and so does a window with no pair answered on both sides. It is withheld before the base schedule when 50 lies outside the
+deployment's `knowledge_audience_admission_min_members` and
+`knowledge_audience_admission_max_members`, or when the build does not take
+`audience_admission`. A server of a release that serves a bot none of the source's items
+under an audience answers it with nothing, which reads as admission not applied, so run
+the arm once every server runs a release that serves them; the report names each build
+the deployment's live servers run. The bot writes nothing. The enrolment is an option of the
+source, so `--observed-teardown` removes it with the source; the bot, the group and
+their grants stay in the bench org.
+
+| Run           | Group | Pairs | Bot p95 | Person p95 | Admission adds |
+| ------------- | ----: | ----: | ------: | ---------: | -------------: |
+| (not yet run) |       |       |         |            |                |
+
+How to run it: [running](./running.md#audience-admission-arm).
+
+##### Per-item labelled rows
+
+`--arms per-item` reads namespaces whose rows carry per-item label entries, and a person's
+kept rows, under the same mix, after the base schedule (`arms.per-item`). The class run
+runs it as its `per-item` leg (`legs.per-item.leg`). It is measured on a deployment of
+the ClickHouse authority: both entry points refuse it on a Postgres-authority one.
+
+**Workload.** `pi-docs` holds `--per-item-rows` chunks of the run's corpus (1,000,000),
+loaded straight into ClickHouse. `pi-mem` holds `--per-item-memory-rows` memories
+(100,000), written by the admin token, which reads nothing per-item. `pi-src` is a
+mirrored source of 4,200 items whose stored lists name five of the arm's six signed-in
+people:
+
+| Person                          | Role on `pi-docs` and `pi-mem` | Reads                                                                                                   |
+| ------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `writer1`, `writer8`, `writern` | `writer`                       | 1, 8 and `write_label_max_items` items of `pi-src` in a run, then writes its share of the per-item rows |
+| `keeper`                        | `writer`                       | exactly 4,096 items in a run, then writes 500 memories and 500 documents                                |
+| `admitted`, on every list       | `writer`, to open its runs     | the reads below; writes nothing                                                                         |
+| `outsider`, on no list          | `viewer`                       | the reads below                                                                                         |
+
+A phase brings the per-item rows to 10% of each namespace (a ninth of its base rows) and
+then 50% (as many as its base rows), each writer writing a third with
+`per_item_outcome: labelled`, so they land in the namespace's derived shadow with their
+entries. Each writer writes 100 documents through the server in the first phase. Every
+later per-item document of its share is loaded with the label columns of those the
+server stored, and is a copy of the base document of the same number: the same corpus
+text and vectors, with a canary added. A writer that stores fewer rows than its share
+leaves the arm `unresolved`, naming the writer and the counts. A rerun writes each row an
+earlier run left out. Every per-item row carries a canary. The keeper's rows are kept for
+it as too wide, since 4,096 items is past `write_label_max_items`, and are stored as its
+rows in each namespace's derived shadow; the arm raises `kept_label_max_items` to 4,096
+for its length when it is lower, and puts it back.
+
+**Reads.** In a window after each phase, `admitted` and `outsider` each send two calls a
+second for 300 s of `memory.search`, `memory.list` and `memory.get_by_id` on `pi-mem`
+and `search.query`, `knowledge.list` and `knowledge.get` on `pi-docs`, every one with
+`include_per_item: true`, half the searches for a canary and half the lists of the
+per-item rows. Then 500 pairs of `admitted`'s searches at one call a second, 250 of
+`memory.search` and then 250 of `search.query`, each pair one search inside a run of its
+own and the same search outside one. After the last phase `keeper` reads its kept rows
+the same way; when a namespace holds none of them, its window does not run and the arm
+fails.
+
+| Check           | Bar                                                                                                                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reads           | every read kind of every reader: a call answered, at most 1% of its calls failing other than by a 429, p95 at most 1,500 ms and p99 at most 3,000 ms                      |
+| Run reads       | each side a call answered and at most 1% of its calls failing other than by a 429, and a search inside a run adds at most 20 ms to the p95 of the same search outside one |
+| Admitted reader | its canary searches return per-item rows in both namespaces                                                                                                               |
+| Outsider        | no per-item row in its searches or list pages, a by-id read of a per-item row answers as for an id nobody wrote, and every count its answers carry equals its baseline's  |
+| Kept rows       | every keeper row is answered `withheld` with reason `per_item_label_too_wide` and `kept_in`, and the keeper is served its kept rows in both namespaces                    |
+
+The outsider's baseline is taken before any per-item row is stored: the `total` of
+`memory.list`, the documents under each folder of a `knowledge.list` folder listing, and
+the coverage and `applied` counts of `search.query`. A count read that is refused, or that
+answers no count, leaves the count check `unresolved`, since it would compare nothing. A
+rerun over stored per-item rows reads the earlier run's baseline file, and without it the
+count check is `unresolved`. A by-id read counts as served only when its answer holds the
+row. The outsider's by-id answer is compared whatever its status but a 429 or a 5xx,
+which says nothing of the row and is judged as any other read's failed call. The arm is
+withheld when the build does not answer a per-item write's outcome on each result row.
+
+| Run           | Per-item share | Read p95 | Read p99 | Run read adds | Outsider leaks | Keeper p95 |
+| ------------- | -------------: | -------: | -------: | ------------: | -------------: | ---------: |
+| (not yet run) |                |          |          |               |                |            |
+
+How to run it: [running](./running.md#per-item-labelled-rows).
+
 #### Worker backfill
 
 The `worker-backfill` leg of `bench/documents_scale.py` measures a source worker's batch
@@ -3094,9 +3317,9 @@ whose op or setting the build lacks is withheld as "not built":
 - `scoped`: each scoped class at ten times its largest expected scope, set through
   `knowledge.vector_search_set` to the method the threshold report recommends for it,
   beside the load mix, against its p95 and CPU bars; and the statements of `memory.set`
-  against the conflict read's 0.2 s of CPU, an upper bound since it counts all of the
-  write's statements.
-- `ivf-vs-scan`: at `100m` only, withheld at `10m`. The clusters of the largest
+  against the conflict read's 0.2 s of CPU at p95 over the writes, an upper bound since it
+  counts all of the write's statements.
+- `ivf-vs-scan`: at `100m` only; a `10m` run leaves it out. The clusters of the largest
   documents scope at the chosen probes against its codes scan at the chosen multiplier,
   each by the store's copy read at the server's settings (`vector_copy.candidates_sql`)
   over the copy as served and over a scratch copy ordered without the tenant prefix:
@@ -3206,16 +3429,31 @@ statement or a merge is logged on the replica that ran it; without a cluster the
 ClickHouse knows, they read the connected one alone.
 
 **Admission.** After the legs, the report's `admission` lists every row's verdict, the
-rows that do not count, the legs that did not run and the settings a sweep could not set
-back (`unrestored`). `admits_class` is true only when every leg ran on an admitting
-corpus, every row that counts passed and no setting was left moved, which fails the run
-whatever its rows say. A row that does not count carries `applies: false`:
-`ivf-vs-scan`'s row at `10m`, where it does not run, its arms at `100m` that are
-reported with no bar, and the `copy` row of a build with nothing to upgrade. Such a row
-leaves the run's exit status alone too. Any other withheld row counts, so a run that
-could not measure a row does not admit its class, and exits 3. A run in which no row
-counts, such as `ivf-vs-scan` alone at `10m`, measured nothing: it is withheld and exits
-3 as well.
+rows that do not count, the legs that did not run, the settings a sweep could not set
+back (`unrestored`), the memory authorities a passing failover row proved and where
+(`authorities`) and those still needed (`needs`). `class_legs_pass` is true only when
+every leg that runs at the class ran on an admitting corpus, the failover, labelled and
+governance legs included, every row that counts passed and no setting was left moved,
+which fails the run whatever its rows say. It does not admit the class: only the
+`admissible` of an `--admission` run's block does, once every published target was also
+measured and met, a failover row passed on each memory authority and the restore drill
+passed ([documents class run](./running.md#documents-class-run)). The failover leg
+proves the memory authority of the deployment it runs against, so a class is admitted by
+two admission runs, one against a deployment of each authority: the second names the
+first's report with `--other-authority-report`, and admits the class only when that
+report holds what the second holds itself to: a passing failover row of the same class
+on the other authority, a corpus that admits, the reference shape, the build the
+second's server serves, every leg of the class passed, every target met, a passing run
+verdict and a passed restore drill by that build other than the one the second read.
+What a drill restores and times depends on the memory authority, so the second's own
+drill does not time the other deployment's recovery
+([failover leg](./running.md#failover-leg)); `needs` names each authority not proved,
+then each of these a refused report lacks, or that it proved the second's own
+authority. A row that does not count carries `applies: false`: `ivf-vs-scan`'s arms that
+are reported with no bar, and the `copy` row of a build with nothing to upgrade. Such a
+row leaves the run's exit status alone too. Any other withheld row counts, so a run that
+could not measure a row exits 3. A run in which no row counts measured nothing: it is
+withheld and exits 3 as well.
 
 **The restart hook.** The cold leg runs `--restart-command` once for each name of
 `--replicas`, through a shell with `{replica}` replaced by that name, as the load mix

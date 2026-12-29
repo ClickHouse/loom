@@ -20,7 +20,6 @@ from server.knowledge.app import drafts as drafts_app
 from server.knowledge.domain import code_doc_meta, document_review, drafts
 from server.knowledge.domain.code_doc_meta import CodeDocMeta
 from server.knowledge.domain.drafts import DraftRow, Live
-from server.knowledge.domain.sources import json_object
 from server.knowledge.store import document_drafts as draft_store
 from server.knowledge.store import documents as documents_repo
 
@@ -58,6 +57,29 @@ class CodeDraftState:
 
 
 @dataclass(frozen=True, slots=True)
+class PurposeLine:
+    """A module's line on an index page (`purpose_lines`)."""
+
+    text: str  # its first purpose sentence; "" when its draft or document states none
+    # The class `text` is read by, which joins the class of the page that prints it: the
+    # one stored on the caller's own open draft that records a model wrote its purpose
+    # ("" for a row that stores none, read as copied text), `UNPROVEN_CLASS` for any
+    # other row; "" with no text.
+    source_class: str
+
+
+# A module that is drafted and whose line prints no purpose.
+NO_PURPOSE: Final = PurposeLine("", "")
+# The class a purpose is read by when the row that states it does not prove a model
+# wrote it for the caller: an open draft of another actor, whose agent name a request can
+# send; a live document, whose metadata a later write that keeps its text and its author
+# can change; and the caller's own open draft that records its purpose as quoted from
+# a docstring or a README paragraph or records no origin (`CodeDocMeta.purpose_from`).
+# The page that prints it is stored as copied text, so a read fences it.
+UNPROVEN_CLASS: Final = "imported"
+
+
+@dataclass(frozen=True, slots=True)
 class CodeDraftResult:
     outcome: CodeDraftOutcome
     draft_id: str  # "" with no draft
@@ -83,10 +105,11 @@ async def write_code_draft(
     (`drafts.CODE_DRAFT_AGENT`, author kind `agent`), the first version too: only a person
     publishes it. `source_class` is the class it is stored with: `derived`, or the copied
     class (`imported`, `external`) of text it quotes. The document published from it
-    stores that class too, unless the publish leaves a live document's text as it is: that
-    document keeps its author and class (`writes._keeps_author`). The shared limits count
-    it on the caller (DraftLimitError 409), and an agent's write on a protected address is
-    refused (423), as for any write."""
+    stores that class too. A publish that leaves a live document's text as it is keeps
+    that document's author, and its class unless the draft's or the document's is a
+    copied one: the document then stores the stricter of the two
+    (`writes._stored_class`). The shared limits count it on the caller (DraftLimitError
+    409), and an agent's write on a protected address is refused (423), as for any write."""
     out = await writes.handle_knowledge_upsert(
         KnowledgeUpsertInput(
             org=org,
@@ -157,15 +180,20 @@ async def code_draft_states(
 
 
 async def purpose_lines(
-    org: str, namespace: str, source_uris: Sequence[str]
-) -> dict[str, str | None]:
+    org: str, namespace: str, source_uris: Sequence[str], *, requester: str
+) -> dict[str, PurposeLine | None]:
     """Each address's purpose line for an index page: the newest effective-open code
     draft's, else the live document's ('' when it states none); None when the address has
-    neither (not drafted yet). An address whose newest row the label condition leaves out
-    (`documents.label_hidden`) reads as not drafted yet, none of its drafts read, as
-    `knowledge.get` answers it. Reads without text, at most PURPOSE_LINES_MAX addresses,
-    each seeing the caller's own writes: a tree writes its index page in the call that
-    drafted its last modules."""
+    neither (not drafted yet). The text is the same for every caller, so every caller
+    computes the same page. Its class is the row's own only for an open draft whose
+    `actor` is `requester` (`write_code_draft` writes as the caller, read from its
+    credential) and whose metadata records that a model wrote the purpose
+    (`CodeDocMeta.purpose_from` is `model`), and `UNPROVEN_CLASS` for every other row: a
+    purpose quoted from the repository, and one whose row records no origin. An address
+    whose newest row the label condition leaves out (`documents.label_hidden`) reads as
+    not drafted yet, none of its drafts read, as `knowledge.get` answers it. Reads without
+    text, at most PURPOSE_LINES_MAX addresses, each seeing the caller's own writes: a tree
+    writes its index page in the call that drafted its last modules."""
     uris = list(dict.fromkeys(source_uris))[:PURPOSE_LINES_MAX]
     if not uris:
         return {}
@@ -177,22 +205,28 @@ async def purpose_lines(
             documents_repo.label_hidden(org, namespace, uris),
         )
     # A hidden address stays None: both loops skip an address already answered.
-    lines: dict[str, str | None] = dict.fromkeys(hidden)
+    lines: dict[str, PurposeLine | None] = dict.fromkeys(hidden)
     for r in rows:  # newest first, as read
         if r.source_uri in lines or drafts.drafted_from(r) != "code":
             continue
         head = heads.get(r.source_uri)
         live = Live(True, int(head.get("revision") or 0)) if head is not None else Live(False, 0)
         if drafts.effective_state(r, live) == "open" and (meta := _draft_meta(r)) is not None:
-            lines[r.source_uri] = meta.purpose
+            own = r.actor == requester and meta.purpose_from == "model"
+            lines[r.source_uri] = _purpose_line(meta, r.source_class if own else UNPROVEN_CLASS)
     for uri, head in heads.items():
         if uri not in lines:
-            raw = head.get("metadata")
-            meta = code_doc_meta.meta_of(
-                raw if isinstance(raw, dict) else json_object(str(raw or ""))
-            )
-            lines[uri] = meta.purpose if meta is not None else ""
+            meta = code_doc_meta.meta_of(documents_repo.head_metadata(head))
+            lines[uri] = _purpose_line(meta, UNPROVEN_CLASS)
     return {uri: lines.get(uri) for uri in uris}
+
+
+def _purpose_line(meta: CodeDocMeta | None, source_class: str) -> PurposeLine:
+    """The line of a row whose code metadata is `meta` (None when it holds none), its
+    purpose read by `source_class`."""
+    if meta is None or not meta.purpose:
+        return NO_PURPOSE
+    return PurposeLine(meta.purpose, source_class)
 
 
 def _state(

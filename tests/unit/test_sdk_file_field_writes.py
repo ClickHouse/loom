@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sys
+from unittest.mock import AsyncMock, Mock
 
 import pytest
+from loom.code import CodeClient
 from loom.file_catalog import from_files
 from loom.file_options import go_loader
 
@@ -66,6 +68,24 @@ _WRITE = (
 )
 _PAIR = ("xml_writer.go", "reserve.go")
 _OTHER_WRITER = "package records\n\n" + _WRITER[_WRITER.index("type XMLWriter") :]
+_CONFLICT = (
+    "In flat XML records a supplied field conflicts with the chosen customer key. "
+    "Where is the original value renamed and where is the standard record customer "
+    "stored under the same key?"
+)
+_SHORT = _WRITER.replace("KeyZone", "KeyCust").replace("row.Zone", "row.Customer")
+_RESERVE = _HELPER.replace("KeyZone", "KeyCust").replace('"zone"', '"cust"')
+_RECORD = (
+    _INPUT.replace("Zone string", "Customer string\n    Account string")
+    + """
+func (r *Record) Clone() *Record { return &Record{Tags: r.Tags} }
+func (r *Record) Fill(cust string) *Record {
+    copy := r.Clone()
+    copy.Customer = cust
+    return copy
+}
+"""
+)
 
 
 def _catalog(
@@ -411,3 +431,182 @@ def test_historical_architectures_are_still_filename_constraints(suffix: str) ->
 def test_an_escaped_import_can_also_require_cgo(escaped: str) -> None:
     helper = _HELPER.replace("package records", f'package records\nimport "{escaped}"\nvar _ C.int')
     assert not _pick(helper=helper)
+
+
+def test_an_abbreviated_key_needs_a_verified_input_assignment():
+    catalog, texts = _catalog(_SHORT, _RESERVE, _RECORD)
+    read = Mock(return_value=texts)
+    eager = catalog.with_sources(texts, expected_commit=_SHA)
+    deferred = catalog.defer_sources(read, expected_commit=_SHA)
+    assert eager and deferred
+    for query in (
+        _CONFLICT,
+        _CONFLICT.replace("standard record", "actual").replace("the same key", "that key"),
+        _WRITE.replace("region", "customer"),
+    ):
+        assert not catalog.shortlist(query, expected_commit=_SHA)
+        assert catalog.source_paths_for(query, expected_commit=_SHA) == tuple(texts)
+        for view in eager, deferred:
+            assert not view.shortlist(query, expected_commit="d" * 40)
+            assert view.shortlist(query, expected_commit=_SHA) == _PAIR[::-1]
+    read.assert_called_once_with(_SHA, tuple(texts))
+
+
+def test_the_argument_can_be_copied_directly_to_the_receiver():
+    direct = _RECORD.replace("copy.Customer", "r.Customer")
+    assert _pick(_CONFLICT, writer=_SHORT, helper=_RESERVE, source=direct) == _PAIR[::-1]
+    assert (
+        _pick(_CONFLICT.replace("customer", "zone"), writer=_WRITER, helper=_HELPER, source=_INPUT)
+        == _PAIR[::-1]
+    )
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("copy.Customer = cust", "// copy.Customer = cust"),
+        ("copy.Customer = cust", "if false { copy.Customer = cust }"),
+        ("copy.Customer = cust", "copy.Customer = cust; copy.Account = cust"),
+        ("copy.Customer = cust", "copy.Customer = cust; if active { copy.Account = cust }"),
+        ("copy.Customer = cust", "copy.Customer = format(cust)"),
+        ("copy.Customer = cust", 'cust = "changed"; copy.Customer = cust'),
+        ("copy.Customer = cust", "return r; copy.Customer = cust"),
+        ("copy.Customer = cust", 'panic("stopped"); copy.Customer = cust'),
+        ("copy.Customer = cust", 'if true { panic("boom") }; copy.Customer = cust'),
+        ("copy.Customer = cust", "if r == nil { return r }; copy.Customer = cust"),
+        ("copy.Customer = cust", "if true { for {} }; copy.Customer = cust"),
+        ("copy.Customer = cust", "copy.Account = cust"),
+        ("copy.Customer = cust", "p := &copy; *p = nil; copy.Customer = cust"),
+        ("copy.Customer = cust", "(copy) = nil; copy.Customer = cust"),
+        ("copy.Customer = cust", "p := &(copy); *p = nil; copy.Customer = cust"),
+        ("copy.Customer = cust", "((copy)) = nil; copy.Customer = cust"),
+        ("copy.Customer = cust", "other.Customer = cust"),
+        ("copy := r.Clone()", "copy := other.Clone()"),
+        ("copy := r.Clone()", "copy := r.Clone(); copy = other"),
+        ("Clone() *Record", "Clone() *Other"),
+        ("return &Record{Tags: r.Tags}", "return nil"),
+        ("cust string", "cust int"),
+        ("Account string", "Cust string"),
+        ("cust", "client"),
+    ],
+)
+def test_a_spelling_or_a_different_assignment_cannot_supply_the_key(old, new):
+    assert old in _RECORD
+    assert not _pick(_CONFLICT, writer=_SHORT, helper=_RESERVE, source=_RECORD.replace(old, new))
+
+
+@pytest.mark.parametrize(
+    "method",
+    [
+        "func (r *Record) Other(cust string) { if r != nil { r.Account = cust } }",
+        "func (r *Record) Other(cust, name string) { r.Account = cust }",
+        "func (r *Record) Other(name, cust string) { r.Account = cust }",
+        "func (r *Record) Other(cust string) { if r == nil { return }; r.Account = cust }",
+        "func (r Record) Other(cust string) Record { r.Account = cust; return r }",
+    ],
+)
+def test_another_method_can_assign_the_abbreviation_to_a_different_field(method):
+    assert not _pick(_CONFLICT, writer=_SHORT, helper=_RESERVE, source=_RECORD + method + "\n")
+
+
+@pytest.mark.parametrize("path,stale", [("extra_windows.go", ""), ("extra.go", "Other")])
+def test_a_conditional_or_stale_method_can_still_compete(path, stale):
+    extra = "package records\nfunc (r *Record) Other(cust string) { r.Account = cust }\n"
+    assert not _pick(
+        _CONFLICT, writer=_SHORT, helper=_RESERVE, source=_RECORD, extra={path: extra}, stale=stale
+    )
+
+
+def test_the_same_parameter_on_an_unrelated_type_does_not_compete():
+    source = (
+        _RECORD
+        + "type Other struct { Account string }\nfunc (o *Other) Save(cust string) { o.Account = cust }\n"
+    )
+    assert _pick(_CONFLICT, writer=_SHORT, helper=_RESERVE, source=source) == _PAIR[::-1]
+
+
+@pytest.mark.parametrize("name", ["Clone", "Fill", "Record", "Render", "protect"])
+def test_an_abbreviated_key_still_needs_current_spans(name):
+    assert not _pick(_CONFLICT, writer=_SHORT, helper=_RESERVE, source=_RECORD, stale=name)
+
+
+@pytest.mark.parametrize("key,argument", [("Region", "region"), ("Cust2", "cust"), ("Crt", "crt")])
+def test_an_unrelated_key_cannot_borrow_the_assignment(key, argument):
+    assert not _pick(
+        _CONFLICT,
+        writer=_SHORT.replace("KeyCust", "Key" + key),
+        helper=_RESERVE.replace("KeyCust", "Key" + key),
+        source=_RECORD.replace("cust", argument),
+    )
+
+
+@pytest.mark.parametrize(
+    "old,new",
+    [
+        ("customer key", "region key"),
+        ("record customer", "event customer"),
+        ("same key", "other key"),
+        ("original value", "original region value"),
+        ("stored", "never stored"),
+        ("XML", "CSV"),
+    ],
+)
+def test_conflicting_key_or_output_requests_do_not_load_source(old, new):
+    catalog, _ = _catalog(_SHORT, _RESERVE, _RECORD)
+    query = _CONFLICT.replace(old, new)
+    assert not catalog.source_paths_for(query, expected_commit=_SHA)
+    deferred = catalog.defer_sources(
+        lambda *_: pytest.fail("unexpected read"), expected_commit=_SHA
+    )
+    assert deferred and not deferred.shortlist(query, expected_commit=_SHA)
+
+
+@pytest.mark.parametrize("links,named", [(False, False), (True, False), (False, True)])
+@pytest.mark.parametrize("gap", [" ", "  ", "\n", "\t"])
+async def test_a_preview_cannot_replace_the_field_transfer(links, named, gap):
+    name = "protectFields" if named else "protect"
+    query = (
+        "In XML records XMLWriter calls protectFields if a supplied field conflicts "
+        "with the chosen customer key. Where is the original value renamed and "
+        "where is the actual customer stored under that key?"
+        if named
+        else _CONFLICT
+    )
+    query = query.replace("XML records", "XML" + gap + "records")
+    catalog, texts = _catalog(
+        _SHORT.replace("protect", name),
+        _RESERVE.replace("protect", name),
+        _RECORD.partition("func (r *Record) Fill")[0] if named else _INPUT,
+        links=links,
+    )
+    rows = (catalog._owners[name][0], catalog._owners["Render"][0])
+    preview = {
+        "as_of": {"status": "fresh", "commit": _SHA},
+        "retrieval_risk": "low",
+        "results": [
+            {
+                "path": row.path,
+                "symbol": row.qualified,
+                "kind": row.kind,
+                "via": "both",
+                "start_line": row.start,
+                "end_line": row.end,
+                "body": f"{row.start}\t{texts[row.path].splitlines()[row.start - 1]}\n",
+                "granularity": "preview",
+                "elided": False,
+                "next": "code.read expected_commit=" + _SHA,
+            }
+            for row in rows
+        ],
+    }
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    read = Mock(return_value=texts)
+    eager = catalog.with_sources(texts, expected_commit=_SHA)
+    deferred = catalog.defer_sources(read, expected_commit=_SHA)
+    assert eager and deferred
+    assert not catalog.shortlist(query, expected_commit=_SHA)
+    for view in (None, eager, deferred):
+        result = await CodeClient(agent).file_selection(query, namespace="ns", sources=view)
+        assert result.preview is preview and not result.shortlist
+    read.assert_not_called()

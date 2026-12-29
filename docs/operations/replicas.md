@@ -204,3 +204,12 @@ is cold until the replica answers and an index build pass has loaded the graph o
 searches read each namespace's fallback meanwhile: its coded copy, through its clusters
 once they are verified, or the exact scan where its fallback says `exact`
 ([warm-up and fallback](../features/document-vector-search.md#warm-up-and-fallback)).
+
+The class run's `failover` leg measures what a deployment shape keeps through these stops:
+a Loom server, a source worker, a ClickHouse replica and then a whole zone stopped while
+reads and writes run, revocations and grants raced against a zone loss on the asynchronous
+shapes, read receipts required with a replica stopped, or on three zones its whole zone
+(served on a shared or three-zone shape, refused on two replicas), and restrictive changes
+on two replicas with a three-node Keeper. It runs once per memory authority, and its row
+is `legs.failover.leg` of the class report
+([class run legs](../benchmarks/running.md#class-run-failover-labelled-and-governance-legs)).

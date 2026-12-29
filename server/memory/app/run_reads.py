@@ -74,7 +74,7 @@ from server.core.errors import (
     ScopeTooLargeError,
 )
 from server.core.label_scope import ItemRef
-from server.core.principals import bot_of
+from server.core.principals import bot_of, subject_in
 from server.core.request_work import Served
 from server.core.ttl_cache import MISS, TtlCache
 from server.memory.domain import labels
@@ -235,9 +235,10 @@ def request_run() -> str:
 
 
 def claims_of(auth: AuthInfo) -> Claims:
-    """What the writer rule reads of a request's token."""
+    """What the writer rule reads of a request's token, its subject as it is in the org of
+    the request's reach (`subject_in`)."""
     return Claims(
-        subject=str(auth.subject or ""),
+        subject=subject_in(auth, reach.org_of(auth)) if auth.subject else "",
         token_id=str(auth.token_id or ""),
         act=str(auth.act or ""),
         impersonated_by=str(auth.impersonated_by or ""),
@@ -245,7 +246,7 @@ def claims_of(auth: AuthInfo) -> Claims:
         creator=str(auth.creator or ""),
         reads_as_creator=bool(auth.reads_as_creator),
         bot_flagged=bool(auth.bot_flags.in_token()),
-        person=own_namespace.person_behind(auth),
+        person=own_namespace.person_behind(auth, reach.org_of(auth)),
         credential_kind=str(auth.credential_kind or ""),
     )
 
@@ -289,13 +290,24 @@ def writer_key(p: Principal | None, auth: AuthInfo | None) -> str:
 def person_read_as(auth: AuthInfo) -> str:
     """The person a request's item reads are made as: the person a delegated or strict
     acting-for read reads as, '' for a bot reading under its own roles, else the person
-    of the caller's own credential (`reader_subject`)."""
+    of the caller's own credential as it reads in the org of the request's reach
+    (`reader_in`: an operator in another org is `platform:<subject>` there)."""
     bound = reach.current()
     if bound is not None and bound.mode in ("delegated", "strict"):
         return bound.person
     if bound is not None and bound.mode == "attribution":
         return ""
-    return reader_identity.reader_subject(auth)
+    return reader_identity.reader_in(auth, reach.org_of(auth))
+
+
+def item_reader(auth: AuthInfo) -> str:
+    """The person a request's item entries name as their reader: none for a bot's read
+    under a group audience (`reach.Reach.bot_for_group`), whose items its group's members
+    read and no one person; else the person the request reads as (`person_read_as`)."""
+    bound = reach.current()
+    if bound is not None and bound.bot_for_group:
+        return ""
+    return person_read_as(auth)
 
 
 def items_recorded() -> bool:
@@ -443,8 +455,8 @@ class Recording:
     run keys they go under, the caller's own session run that has no begin row yet ('' for
     none), whose begin row goes with the first read recorded under it, the writer identity
     key its item reads go under ('' while items are not recorded, `writer_key`), the
-    person they are read as (`person_read_as`), and whether the call writes
-    (`content_writes.writes`)."""
+    person its item entries name as their reader (`item_reader`), and whether the call
+    writes (`content_writes.writes`)."""
 
     org: str
     principal: Principal
@@ -517,7 +529,7 @@ async def recording(
                 _row(org, key, INCOMPLETE, "", 0, audience, p, ident),
                 room=run_reads_pg.NAMESPACE_ROOM,
             )
-    person = person_read_as(auth) if writer and auth is not None else ""
+    person = item_reader(auth) if writer and auth is not None else ""
     writes = content_writes.writes(op.name, input_obj)
     return Recording(org, p, ident, audience, tuple(keys), begins, writer, person, writes)
 

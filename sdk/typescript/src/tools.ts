@@ -62,6 +62,7 @@ const RECALL_HIT_FIELDS = [
   "superseded_by",
   "superseded_at",
   "resolved_from",
+  "matched_via_superseded",
   "body_truncated",
   "next",
   "source",

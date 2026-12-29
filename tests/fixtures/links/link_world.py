@@ -399,8 +399,13 @@ class LinkWorld:
             return {a: self.live[a] for a in addresses if a in self.live and a in self.records}
 
         async def resolve_decisions(
-            org: str, namespaces: Collection[str], addresses: Iterable[str]
+            org: str,
+            namespaces: Collection[str],
+            addresses: Iterable[str],
+            *,
+            mirrors: Mapping[str, str] | None = None,
         ) -> dict[str, DecisionEnd | None]:
+            # The world's decisions live in their namespaces; none is a per-item decision.
             return {
                 a: DecisionEnd(*self.decisions[a], "derived")
                 if a in self.decisions and self.decisions[a][0] in namespaces
@@ -415,7 +420,11 @@ class LinkWorld:
         monkeypatch.setattr(read, "load_relations", self.load_relations)
         monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)
-        monkeypatch.setattr(read, "current_auth", lambda: SimpleNamespace(subject=subject))
+        monkeypatch.setattr(
+            read,
+            "current_auth",
+            lambda: SimpleNamespace(subject=subject, wields_platform_admin=False),
+        )
         monkeypatch.setattr(read, "is_end_user", lambda _auth: False)
         monkeypatch.setattr(read.label_scope, "scope", scope)
         monkeypatch.setattr(read.source_access, "prepare", self.prepare)

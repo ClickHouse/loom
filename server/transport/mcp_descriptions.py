@@ -416,7 +416,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "HISTORY: a replaced value is `status: superseded`, not served by "
         "default. For 'what did we use before' pass `include_superseded: "
         "true`; retired hits carry `superseded_by` (successor key) and "
-        "`superseded_at`. State them as history, never as current."
+        "`superseded_at`. State them as history, never as current. A hit "
+        "with `matched_via_superseded` is current: it replaced that key, "
+        "whose text used the name you asked for."
     ),
     "memory.list": (
         "WHAT: Enumerate memory keys + types in the current workspace.\n"
@@ -1654,9 +1656,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # ---- Knowledge: bulk + dedup ----
     "knowledge.list": (
-        "Enumerate stored documents (source_uri + title), of the namespace or of several "
-        "(`namespaces`) as one list, each row naming its namespace, newest first by write "
-        'time, or by the document\'s date with `order: "recent"`. Use for inventory '
+        "List stored documents by namespace and source_uri. Use collection.list to find a "
+        "collection's namespace, knowledge.get to read a row, or knowledge.source.list for "
+        "connections. Include other namespaces with `namespaces`. Newest write first, or "
+        'document date with `order: "recent"`. Use for inventory '
         "questions. Use `uri_contains` for a partial filename in any case. "
         "For semantic recall use loom_search. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
@@ -1921,19 +1924,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "before settling one with conflicts.resolve."
     ),
     "conflicts.resolve": (
-        "Settle a conflict for one `memory_id`: `revise` keeps it and "
-        "supersedes the peers flagged against it, `contract` tombstones it "
-        "and reactivates them, `allow` keeps it and them as distinct facts. Only memories "
-        "`conflicts.list` shows are decided or changed. A locked memory "
-        "is never retired (423). Needs the namespace's admin; an agent "
-        "of a workload trust also settles its own namespace. Where a user "
-        "owns the facts, ask which one stands first. One other call, for "
-        "an admin only: `allow` with a `peer_id` the memory does not list "
-        "in `conflict_with` records that two definitions of one name both "
-        "apply, on their content hashes (`approved_sha256`, "
-        "`peer_approved_sha256`) and a `reason`, and changes no memory; "
-        "`confirm` records the same way that the two disagree. Where the namespace "
-        "requires independent review, a person settles a conflict between shared rows."
+        "Settle one pair with `peer_id` or omit it for all flagged peers of `memory_id`. "
+        "`revise` keeps this memory and supersedes the selected peers. `contract` deletes "
+        "this memory. `allow` keeps both sides. Kept memories with other open pairs stay in "
+        "conflict. Retirement ends all comparisons for that memory. Settle only rows in "
+        "`conflicts.list`. A lock prevents retirement (423). Needs a namespace admin or a "
+        "workload trust agent in its own namespace. Ask the owner which fact stands first. "
+        "Where the namespace requires independent review, a person settles a conflict "
+        "between shared rows. For two definitions of one name outside `conflict_with`, only "
+        "an admin may record that both apply (`allow`) or disagree (`confirm`). Supply "
+        "`peer_id`, both content hashes (`approved_sha256`, `peer_approved_sha256`) and a "
+        "`reason`. Neither definition changes."
     ),
     "conflicts.allowlist_list": (
         "List (memory_key, memory_key) pairs marked as known-non-"
@@ -2829,7 +2830,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "span and how each link was made."
     ),
     "memory.consolidate": (
-        "Merge clusters of near-duplicate memories into one canonical memory each. "
+        "Merge each group of near-duplicates into one memory. Skip open conflicts and "
+        "memories kept by Allow both. "
         "Costs one model call per cluster, also under `dry_run`, which writes no memory "
         "and records no consolidation run. A merging call asks the model again, so its "
         "merges can differ from the preview. A `dry_run` answers each cluster with a "
@@ -3357,7 +3359,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "catalog fields, count(), sum, avg, min, max, uniqExact and toStartOfMonth. "
         "Use AND between WHERE comparisons. GROUP BY and ORDER BY selected names or "
         "AS aliases. No arbitrary SQL. Compare sets with SELECT (SELECT count() FROM "
-        "docs_a), (SELECT count() FROM docs_b). Show the statement its "
+        "docs_a), (SELECT count() FROM docs_b); count each document of docs_all once, under "
+        "the first set that holds it, with SELECT multiIf(source_uri IN docs_a, 'a', "
+        "'other') AS c, count() AS n FROM docs_all GROUP BY c. Show the statement its "
         "result returns, comment lines included, else the SQL as sent, in a fenced sql "
         "block: that block is its citation."
     ),
@@ -3401,7 +3405,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "kind's `total`, with why it waits and the role that settles it (`settle_role`) "
         "where they fit; `kinds` set to one kind's name returns at most five of its rows "
         "and, beside rows, every other kind's counts without why it waits or who settles "
-        "it. A kind is listed whole only when its `truncated` is false. `items` are "
+        "it. A kind is listed whole only when its `truncated` is false; a named kind "
+        "whose first row alone is too large for one result returns no rows, and its "
+        "`total` still counts them. `items` are "
         "memory rows, the most served key first: the row, who verified it and its key's "
         "served reads over "
         "`window_days`, never its value; for changed evidence an item's `state` says "
@@ -3478,10 +3484,11 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Memories are searched with memory.search."
     ),
     "knowledge.list": (
-        "Enumerate the namespace's documents (source_uri and title), or several "
-        "namespaces' (`namespaces`) as one list, for an inventory, newest first by write "
-        'time, or by the document\'s date with `order: "recent"`. For content search '
-        "them with knowledge.search. Use `uri_contains` for a partial filename in any case. "
+        "List stored documents (namespace, source_uri, title). Use loom_fetch with the "
+        "row's namespace and source_uri to read it. Include other namespaces with "
+        '`namespaces`. Newest write first or document date with `order: "recent"`. '
+        "Search content with knowledge.search. Use `uri_contains` for a partial filename "
+        "in any case. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
         "and, in `prefixes`, its subfolders with their document counts, in path order. "
         + STALE_LIST
@@ -3576,5 +3583,7 @@ TOOL_DESCRIPTIONS["insights.query"] = (
     "AS aliases. No arbitrary SQL, joins, WITH or SETTINGS. Set limit to cap rows. "
     "Name document sets in doc_sets (source_uri, title, tags, source_link, dated_at, "
     "created_at). Compare them with SELECT (SELECT count() FROM docs_a), "
-    "(SELECT count() FROM docs_b). Cite sql_digest with the statement."
+    "(SELECT count() FROM docs_b); count each document of docs_all once, under the first "
+    "set that holds it, with SELECT multiIf(source_uri IN docs_a, 'a', 'other') AS c, "
+    "count() AS n FROM docs_all GROUP BY c. Cite sql_digest with the statement."
 )

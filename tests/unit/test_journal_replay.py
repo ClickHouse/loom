@@ -1849,12 +1849,35 @@ def test_a_hold_not_made_again_holds_back_the_erasures_of_its_org(
     ]
     assert [e["id"] for e in run.hold_back(ledger)] == ["l-2", "l-3"]
     assert any(line.startswith("  erasure l-1: legal hold") for line in run.report.checklist)
-    # Each one held back, in the order it was, with its completion: None for an open one.
-    assert list(run.held.items()) == [
-        (("acme", "e-running"), at + timedelta(seconds=30)),
-        (("acme", "e-after"), at + timedelta(seconds=90)),
-        (("acme", "l-1"), at),
-        (("acme", "l-4"), None),
+    # Each one held back, in the order it was, as its entry: the one built from the
+    # journal's request record and receipt, or the ledger's own, an open one with no
+    # completion.
+    assert list(run.held) == [
+        ("acme", "e-running"),
+        ("acme", "e-after"),
+        ("acme", "l-1"),
+        ("acme", "l-4"),
+    ]
+    running, after, completed, still_open = run.held.values()
+    assert (completed, still_open) == (ledger[0], ledger[3])
+    read = ("id", "org", "scope_type", "scope_value", "requested_at", "completed_at")
+    assert [tuple(entry[name] for name in read) for entry in (running, after)] == [
+        (
+            "e-running",
+            "acme",
+            "user_id",
+            "ada",
+            at - timedelta(minutes=1),
+            at + timedelta(seconds=30),
+        ),
+        (
+            "e-after",
+            "acme",
+            "user_id",
+            "ada",
+            at + timedelta(minutes=1),
+            at + timedelta(seconds=90),
+        ),
     ]
     assert run.replay_owed
 
@@ -1886,8 +1909,17 @@ def test_a_named_erasure_of_an_org_whose_hold_was_not_made_again_is_listed_for_r
     assert census.requeued == [] and census.replayed == [] and run.erased == []
     assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
     assert run.exit_code(0) == 3
-    # An open one alone: no replay is owed, so a run publishes the documents it holds.
-    assert run.held == {("acme", "e-1"): None} and not run.replay_owed
+    # An open one alone, kept as the entry of its request record, which holds no
+    # completion: no replay is owed, so a run publishes the documents it holds.
+    (held,) = run.held.items()
+    assert held[0] == ("acme", "e-1")
+    assert (held[1]["id"], held[1]["scope_type"], held[1]["scope_value"]) == (
+        "e-1",
+        "user_id",
+        "ada",
+    )
+    assert (held[1]["requested_at"], held[1]["completed_at"]) == (at + timedelta(minutes=1), None)
+    assert not run.replay_owed
     # A completed session erasure of that org beside it is not held back.
     session = {"id": "s-1", "org": "acme", "scope_type": "session", "completed_at": at}
     assert run.hold_back([session]) == [session] and not run.replay_owed
@@ -2011,7 +2043,7 @@ def test_a_hold_not_made_again_holds_back_an_erasure_of_every_other_scope_type(
     completed = at + timedelta(minutes=1)
     entry = {"id": "l-1", "org": "acme", "scope_type": scope_type, "completed_at": completed}
     assert run.hold_back([entry]) == []
-    assert run.held == {("acme", "l-1"): completed} and run.replay_owed
+    assert run.held == {("acme", "l-1"): entry} and run.replay_owed
 
 
 def test_a_legal_hold_record_after_a_postgres_restore_holds_back_no_erasure(

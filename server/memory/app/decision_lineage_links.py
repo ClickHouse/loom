@@ -14,7 +14,9 @@ built from is a decision statement: it chooses what is tombstoned and, with `era
 deleted. A decision no longer served keeps its scope links alone: they name no item, and
 a decision served again sends them with the rest. A privacy removal and a purge send with
 `erase`, which deletes every row of a link the set leaves out, so no link row names a
-removed item; a decision whose row is gone sends `[]` with `erase`.
+removed item; a decision whose row is gone sends `[]` with `erase`. A purge then sends the
+set of each decision linking to a purged one without that link, or, when a move purges
+the decision from the namespace it left, with the link naming it where it now is.
 
 Links are written once every live server sends and deletes them
 (`decision_gates.links_ready`) and runs the link writers (`links_open`)."""
@@ -40,7 +42,7 @@ from server.memory.app import decision_current, decision_gates
 from server.memory.app.decision_lineage import memory_key_of, served
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import decision_lineage_links as lineage_links
-from server.memory.domain.decision_lineage_links import ScopeLink
+from server.memory.domain.decision_lineage_links import NONE_MOVED, ScopeLink
 from server.memory.domain.decision_versions import stamp_of
 from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge
 from server.memory.store import KindRecord, MemoryRow, memory_rows_by_identity_keys
@@ -129,12 +131,14 @@ async def link_set(
     *,
     add: Iterable[ScopeLink] = (),
     drop: Collection[str] = (),
+    moved: Mapping[str, str] = NONE_MOVED,
     without: Collection[str] = (),
 ) -> list[LineageLink]:
     """The whole lineage link set of the decision `row` heads. Its scope links are those
-    it holds with `add`, less those to a decision of `drop`, served or not: they live
-    only as its links, so a set that left them out would lose them for good, and a link
-    to a decision no longer served resolves nothing. A row still served adds a
+    it holds, a link to a decision of `moved` (its old address -> its new one) naming
+    the new address, with `add`, less those to a decision of `drop`, served or not: they
+    live only as its links, so a set that left them out would lose them for good, and a
+    link to a decision no longer served resolves nothing. A row still served adds a
     `decided_in` from each source lineage keeps but those of `without`, and its version
     chain; one no longer served (deleted, tombstoned or marked wrong) adds none."""
     namespace, memory_key = row.namespace, row.memory_key
@@ -153,7 +157,7 @@ async def link_set(
         edges=edges,
         versions=[stamp_of(r) for r in held],
         active_id=_active_id(held),
-        scope=lineage_links.merged(stored, add, drop),
+        scope=lineage_links.merged(stored, add, drop, moved),
         without=without,
     )
 
@@ -191,22 +195,51 @@ class Held:
         *,
         add: Iterable[ScopeLink] = (),
         drop: Collection[str] = (),
+        moved: Mapping[str, str] = NONE_MOVED,
         without: Collection[str] = (),
         erase: bool = False,
     ) -> list[LineageLink]:
-        """Send the decision's whole set as the stores hold it now (`link_set`), with
-        `erase` every row of a lineage link it leaves out deleted; the links sent. A key
-        whose row is gone sends `[]` with `erase`. A row other than the one whose lease is
-        held raises OverloadedError: the decision changed since the lease was taken."""
+        """Send the decision's whole set as the stores hold it now (`_send_whole`); the
+        links sent. A row other than the one whose lease is held raises OverloadedError:
+        the decision changed since the lease was taken."""
         row = await _head(self.org, self.namespace, self.memory_key)
         if row is not None and str(row.memory_id) != self.memory_id:
             raise OverloadedError("the decision changed since its lease was taken", retry_after_s=1)
-        if row is None:
-            await _send(self.org, self.namespace, self.memory_key, [], None, erase=True)
-            return []
-        links = await link_set(self.org, row, add=add, drop=drop, without=without)
-        await _send(self.org, self.namespace, self.memory_key, links, row, erase=erase)
-        return links
+        return await _send_whole(
+            self.org,
+            self.namespace,
+            self.memory_key,
+            row,
+            add=add,
+            drop=drop,
+            moved=moved,
+            without=without,
+            erase=erase,
+        )
+
+
+async def _send_whole(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    row: MemoryRow | None,
+    *,
+    add: Iterable[ScopeLink] = (),
+    drop: Collection[str] = (),
+    moved: Mapping[str, str] = NONE_MOVED,
+    without: Collection[str] = (),
+    erase: bool = False,
+) -> list[LineageLink]:
+    """Send the whole set of the decision `row` heads, read under its review lease, which
+    the caller holds (`link_set`), with `erase` every row of a lineage link it leaves out
+    deleted; the links sent. A key whose row is gone (`row` None) sends `[]` with
+    `erase`."""
+    if row is None:
+        await _send(org, namespace, memory_key, [], None, erase=True)
+        return []
+    links = await link_set(org, row, add=add, drop=drop, moved=moved, without=without)
+    await _send(org, namespace, memory_key, links, row, erase=erase)
+    return links
 
 
 @contextlib.asynccontextmanager
@@ -242,17 +275,19 @@ async def _assert(
     *,
     add: Iterable[ScopeLink] = (),
     drop: Collection[str] = (),
+    moved: Mapping[str, str] = NONE_MOVED,
     erase: bool = False,
     wait_s: float = LEASE_WAIT_S,
+    memory_id: str | None = None,
 ) -> list[LineageLink] | None:
-    """`Held.send` under the decision's lease; None when not sent: before the gates open
-    (`ready`), or while another holds the lease past `wait_s` or the decision changed
-    under it."""
+    """`Held.send` under the decision's lease, of the row `memory_id` names, else of the
+    row read now (`holding`); None when not sent: before the gates open (`ready`), or
+    while another holds the lease past `wait_s` or the decision changed under it."""
     if not await ready():
         return None
     try:
-        async with holding(org, namespace, memory_key, wait_s=wait_s) as held:
-            return await held.send(add=add, drop=drop, erase=erase)
+        async with holding(org, namespace, memory_key, memory_id, wait_s=wait_s) as held:
+            return await held.send(add=add, drop=drop, moved=moved, erase=erase)
     except OverloadedError:
         log.info("decision %s/%s: lineage links left to its next event", namespace, memory_key)
         return None
@@ -370,54 +405,124 @@ async def unlinked(
     return out
 
 
-async def _erase_one(org: str, namespace: str, memory_key: str, memory_id: str | None) -> None:
+async def _erase_own(
+    org: str, namespace: str, memory_key: str, memory_id: str | None, *, leased: Collection[str]
+) -> None:
     """Delete every lineage link row of the purged decision `memory_key`, under the lease
-    of the row it held (`memory_id`), then send the set of each decision holding a
-    `restates` or `revises` link to it without that link, with `erase`."""
-    from server.knowledge.app import item_links_read
-
+    of the row it held (`memory_id`), taken here unless the caller holds it (`leased`)."""
+    if memory_id is not None and memory_id in leased:
+        await Held(org, namespace, memory_key, memory_id).send(erase=True)
+        return
     async with holding(org, namespace, memory_key, memory_id) as held:
         await held.send(erase=True)
-    address = decision_address(namespace, memory_key)
-    try:
-        holders = await item_links_read.lineage_holders(org, address)
-    except Exception as e:  # noqa: BLE001 — a holder's set must not stop the purge
-        log.warning("decision purge: links to %s left to their holders: %s", address, e)
-        return
-    sends = [
-        assert_set(org, holder_ns, ref.memory_key, drop={address}, erase=True)
-        for holder_ns, holder_uri in holders
-        # A holder stored apart from its address's namespace is no namespace-scope
-        # decision: none is written yet.
-        if (ref := parse_decision_address(holder_uri)) is not None
-        and not ref.version
-        and ref.namespace == holder_ns
-    ]
-    for got in await bounded_gather(SENDS_AT_ONCE, sends, return_exceptions=True):
-        if got is not True:
+
+
+async def _relink(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    *,
+    drop: Collection[str],
+    moved: Mapping[str, str],
+    leased: Collection[str],
+) -> bool:
+    """Send the set of the decision `memory_key` of `namespace`, a holder of links to
+    purged decisions, without those to `drop` and with those to `moved` naming the new
+    address, with `erase`, under the review lease of the row read here: one the caller
+    holds (`leased`, memory ids) is not taken again. Whether it was sent (`_assert`)."""
+    row = await _head(org, namespace, memory_key)
+    memory_id = str(row.memory_id) if row is not None else None
+    if memory_id is not None and memory_id in leased:
+        await _send_whole(org, namespace, memory_key, row, drop=drop, moved=moved, erase=True)
+        return True
+    sent = await _assert(
+        org, namespace, memory_key, drop=drop, moved=moved, erase=True, memory_id=memory_id
+    )
+    return sent is not None
+
+
+async def _relink_holders(
+    org: str,
+    namespace: str,
+    memory_keys: Sequence[str],
+    *,
+    moved_to: str | None,
+    leased: Collection[str],
+) -> None:
+    """Send the set of every decision whose `restates` or `revises` link names one of the
+    purged decisions `memory_keys` of `namespace`, once for all its links to them
+    (`_relink`): each such link names the decision in `moved_to` (a move), or, with
+    none, is dropped. A holder's set that could not be sent is logged: its link names
+    only a key with no text, which no read resolves, and its next lineage event sends its
+    set again."""
+    from server.knowledge.app import item_links_read
+
+    gone = {decision_address(namespace, k): k for k in memory_keys}
+    got = await bounded_gather(
+        SENDS_AT_ONCE,
+        (item_links_read.lineage_holders(org, address) for address in gone),
+        return_exceptions=True,
+    )
+    holders: set[tuple[str, str]] = set()
+    for address, of_address in zip(gone, got, strict=True):
+        if isinstance(of_address, BaseException):
             log.warning(
-                "decision purge: a link to %s left to its holder's next event: %s", address, got
+                "decision purge: links to %s left to their holders: %s", address, of_address
+            )
+            continue
+        holders.update(
+            (holder_ns, ref.memory_key)
+            for holder_ns, holder_uri in of_address
+            # A holder stored apart from its address's namespace is no namespace-scope
+            # decision: none is written yet.
+            if (ref := parse_decision_address(holder_uri)) is not None
+            and not ref.version
+            and ref.namespace == holder_ns
+        )
+    drop: Collection[str] = gone.keys()
+    moved: Mapping[str, str] = NONE_MOVED
+    if moved_to:
+        drop, moved = (), {a: decision_address(moved_to, k) for a, k in gone.items()}
+    ordered = sorted(holders)
+    sent = await bounded_gather(
+        SENDS_AT_ONCE,
+        (_relink(org, ns, k, drop=drop, moved=moved, leased=leased) for ns, k in ordered),
+        return_exceptions=True,
+    )
+    for (holder_ns, memory_key), ok in zip(ordered, sent, strict=True):
+        if ok is not True:
+            log.warning(
+                "decision purge: links of %s to purged decisions left to its next event: %s",
+                decision_address(holder_ns, memory_key),
+                ok,
             )
 
 
 async def erase_purged(
-    org: str, namespace: str, memory_keys: Sequence[str], memory_ids: Mapping[str, str]
+    org: str,
+    namespace: str,
+    memory_keys: Sequence[str],
+    memory_ids: Mapping[str, str],
+    *,
+    leased: Collection[str] = (),
+    moved_to: str | None = None,
 ) -> list[str]:
     """Delete every lineage link row of each purged decision of `memory_keys`, under the
     lease of the row each held (`memory_ids`, read before its rows went), then send the
-    set of every decision whose `restates` or `revises` link names one of them, without
-    that link and with `erase`. The keys whose rows are gone, each with no rows to delete
-    before the link writers ran; a key whose delete failed (its lease busy, the gates
-    closed, a write error) is left out, so the purge reads it again. A holder's set that
-    could not be sent is logged: its link names only a key with no text, which no read
-    resolves, and its next lineage event sends its set again."""
+    set of every decision whose `restates` or `revises` link names one of them, with
+    `erase`, under its lease (`_relink_holders`): without that link, or, with `moved_to`,
+    the namespace that holds each purged decision once its rows here are gone, with the
+    link naming it there. The caller holds the leases whose memory ids `leased` names,
+    and none of those is taken again. The keys whose rows are gone, each with no rows to
+    delete before the link writers ran; a key whose delete failed (its lease busy, the
+    gates closed, a write error) is left out, so the purge reads it again."""
     from server.knowledge.app.item_links_write import may_hold_rows
 
     if not await may_hold_rows():
         return list(memory_keys)
     got = await bounded_gather(
         SENDS_AT_ONCE,
-        (_erase_one(org, namespace, k, memory_ids.get(k)) for k in memory_keys),
+        (_erase_own(org, namespace, k, memory_ids.get(k), leased=leased) for k in memory_keys),
         return_exceptions=True,
     )
     erased: list[str] = []
@@ -426,6 +531,7 @@ async def erase_purged(
             log.warning("decision purge: lineage links of %s kept: %s", memory_key, outcome)
         else:
             erased.append(memory_key)
+    await _relink_holders(org, namespace, erased, moved_to=moved_to, leased=leased)
     return erased
 
 

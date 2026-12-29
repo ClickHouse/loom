@@ -231,18 +231,15 @@ A JSON array: `include "loom.guardedNames" . | fromJsonArray`. */}}
 ["LOOM_EMBEDDING_PROVIDER", "LOOM_EMBEDDING_MODEL", "LOOM_EMBEDDING_DIM", "LOOM_EMBEDDING_BASE_URL", "LOOM_EMBEDDING_SEND_DIMENSIONS", "LOOM_JWT_SECRET", "LOOM_SEALING_SECRET", "LOOM_SEALING_SECRET_PREVIOUS", "LOOM_CELL_PROBE_PORT"]
 {{- end -}}
 
-{{- /* The release whose post-upgrade reseal moves stored credentials under the sealing
-root, which this chart's release alone opens them under; install.sh's SEALING_RELEASE
-names the same one. */}}
+{{- /* The first release line with a separate sealing root. Keep in sync with
+SEALING_RELEASE in install.sh. */}}
 {{- define "loom.sealingRelease" -}}1.5.0{{- end -}}
 
-{{- /* What the sealing-check hook prints when a stored value does not open under the
-sealing root (its check exits 1). The hook cannot tell the release it upgrades from, so the
-step through loom.sealingRelease is named for a release older than it. No single quote: the
-hook's shell quotes it in them. */}}
+{{- /* The pre-upgrade hook cannot tell which release is running. Its shell
+wraps this message in single quotes. */}}
 {{- define "loom.sealingRefusal" -}}
 {{- $release := include "loom.sealingRelease" . -}}
-This release opens stored credentials only under the sealing root, and the values above do not open under it. Enter again each value named above, or: from a release older than Loom {{ $release }}, upgrade to Loom {{ $release }} first with secrets.sealingSecret set (or LOOM_SEALING_SECRET in secrets.existingSecret) and let its post-upgrade reseal finish (`loom secrets reseal` in one of its pods runs it again); from Loom {{ $release }} or later, set the root that sealed them as secrets.sealingSecretPrevious (or LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret), which this release opens and its post-upgrade reseal moves them from, or run `loom secrets reseal` in a pod of the running release, which moves those it opens. Then upgrade again. Nothing was changed.
+The values above do not open under the configured sealing roots. For Loom 1.4 on ClickHouse alone, stop every server and worker and follow the offline import procedure in docs/operations/upgrades.md (`loom secrets reseal --from-1-4` in the destination image) before upgrading the chart. For Loom {{ $release }} or later, set secrets.sealingSecretPrevious (LOOM_SEALING_SECRET_PREVIOUS in secrets.existingSecret) to the root that sealed the values, or enter the values again. Then retry the upgrade. Nothing was changed.
 {{- end -}}
 
 {{- /* What the sealing-check hook prints when its check could not run (any other exit): no
@@ -580,8 +577,8 @@ LOOM_LLM_MODEL: {{ . | quote }}
 {{- end }}
 {{- end }}
 
-{{/* The postgres block, checked: "" host for the ClickHouse authority. A release
-upgraded with --reuse-values from a chart without the block has none. */}}
+{{/* The postgres block, checked: a "" host renders no authority. A release upgraded with
+--reuse-values from a chart without the block has none. */}}
 {{- define "loom.postgres" -}}
 {{- $pg := .Values.postgres | default dict -}}
 {{- if $pg.host -}}
@@ -597,6 +594,28 @@ upgraded with --reuse-values from a chart without the block has none. */}}
 {{- if not (and (regexMatch "^[1-9][0-9]{0,4}$" (toString $pg.port)) (le (int $pg.port) 65535)) }}{{ fail "postgres.port must be a port number, 1 to 65535" }}{{ end -}}
 {{- end -}}
 {{- toYaml $pg -}}
+{{- end }}
+
+{{/* "true" when the Loom pods run the Postgres authority: postgres.host is set, or
+LOOM_STORAGE_AUTHORITY is "postgres" as the pods take it from what the chart renders. Read
+in the pods' order, the last one winning: the settings file, the release Secret's
+secrets.extra (an envFrom source, rendered only without existingSecret), env, then extraEnv,
+appended after the chart's own entries. An extraEnv valueFrom reads as "": the chart cannot
+see that value. Nor can it read existingSecret or envFrom, so a value there is not counted,
+and one that overrides secrets.extra or the settings file is not seen. */}}
+{{- define "loom.postgresAuthority" -}}
+{{- if dig "host" "" (.Values.postgres | default dict) -}}
+true
+{{- else -}}
+{{- $name := "LOOM_STORAGE_AUTHORITY" -}}
+{{- $file := dict -}}
+{{- $_ := include "loom.settingsFileMap" (list . $file) -}}
+{{- $value := get $file "storage_authority" | default "" -}}
+{{- if and (hasKey .Values.secrets.extra $name) (not (include "loom.existingSecret" .)) }}{{ $value = get .Values.secrets.extra $name }}{{ end -}}
+{{- if hasKey .Values.env $name }}{{ $value = get .Values.env $name }}{{ end -}}
+{{- range .Values.extraEnv }}{{ if eq .name $name }}{{ $value = .value | default "" }}{{ end }}{{ end -}}
+{{- if eq (toString $value) "postgres" }}true{{ end -}}
+{{- end -}}
 {{- end }}
 
 {{/* The Postgres connection sizes loom.config renders beside postgres.host, as a JSON
