@@ -32,8 +32,9 @@ opens. Each batch picks up to `content_embed_drain_batch_chunks` and:
    chunk's alone, which stays lexical under that model (`_refuse`);
 3. returns each namespace's vectors in one `content_writer.submit_vectors` call, so a
    chunk's vectors under both models of a switch land in one insert, then deletes that
-   namespace's settled queue rows and takes back the count of each vector the writer
-   dropped.
+   namespace's settled queue rows, meters how many it settled (the org's share of the
+   drain, which a sync turn's backpressure reads, `content_sync`) and takes back the count
+   of each vector the writer dropped.
 
 An embedder that fails ends the pass once what it already sent has landed: the rest stays
 queued, the queue grows while it is down and drains once it answers. A writer that fails
@@ -166,18 +167,25 @@ async def _spent(org: str, day: datetime) -> _Spend:
     return found
 
 
-async def _over_budget(org: str) -> bool:
+async def budget_spent(org: str) -> bool:
     """Whether `org`'s daily token budget is spent, so its chunks wait for the next UTC day.
-    A spend that cannot be read counts as spent, for that org alone."""
+    Raises when the spend cannot be read: a sync turn's backpressure pauses the org then
+    (`content_sync`)."""
     budget = embed_controls.of(org).daily_tokens
     if budget is None:
         return False
+    spend = await _spent(org, _today())
+    return spend.read + spend.sent >= budget
+
+
+async def _over_budget(org: str) -> bool:
+    """`budget_spent`, with a spend that cannot be read counted as spent, for that org
+    alone."""
     try:
-        spend = await _spent(org, _today())
+        return await budget_spent(org)
     except Exception as e:  # noqa: BLE001 — an unreadable spend holds back its own org alone
         pass_context.note_failure(e, "content embedding budget")
         return True
-    return spend.read + spend.sent >= budget
 
 
 def _charge(org: str, tokens: int) -> None:
@@ -892,19 +900,20 @@ async def _settle(
     uncount: Sequence[tuple[Queued, str]],
 ) -> None:
     """Delete `rows`, each a chunk and one of its models, from the namespace's queue, then
-    take one off the namespace's count of chunks without a vector under the model of each of
-    `uncount`. The delete goes first: a count taken off for rows a failed delete left queued
-    would be taken off again when they are."""
-    await store.settle(batch.client, entry.org_id, entry.ns_id, _queue_rows(rows))
-    await store.meter(
-        batch.client,
-        [
-            content_metering.count_row(
-                entry.org_id, entry.ns_id, entry.org, entry.namespace, unembedded_metric(m), -1
-            )
-            for _, m in uncount
-        ],
-    )
+    meter how many queue rows that settled, in the current minute, and take one off the
+    namespace's count of chunks without a vector under the model of each of `uncount`. The
+    delete goes first: a count taken off for rows a failed delete left queued would be taken
+    off again when they are."""
+    deleted = _queue_rows(rows)
+    await store.settle(batch.client, entry.org_id, entry.ns_id, deleted)
+    names = (entry.org_id, entry.ns_id, entry.org, entry.namespace)
+    metered = [content_metering.count_row(*names, unembedded_metric(m), -1) for _, m in uncount]
+    if deleted:
+        minute = content_metering.this_minute()
+        metered.append(
+            content_metering.row(*names, store.SETTLED_METRIC, len(deleted), hour=minute)
+        )
+    await store.meter(batch.client, metered)
 
 
 def _queue_rows(rows: Iterable[tuple[Queued, str]]) -> list[tuple[int, bytes, int, int, str]]:

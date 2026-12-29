@@ -1,10 +1,11 @@
 """The statements of a content shard's embedding drain
 (docs/architecture/content-shards.md#the-embedding-drain): its reads of the queued chunks,
 its read of a batch's segments with their versions' heads, the delete of the queue rows it
-settled, its `metering` rows and its read of an org's spend. Each statement runs on the
-shard's writer client (`ch.ContentShardClient`), which sends it as a decision under
-sequential consistency, and starts with its marker. ClickHouse-only and Lite have no content
-shard.
+settled, its `metering` rows and its read of an org's spend; and the read of an org's
+backlog that pauses the sync of its sources in content namespaces
+(docs/architecture/content-shards.md#backpressure). Each statement runs on the shard's
+writer client (`ch.ContentShardClient`), which sends it as a decision under sequential
+consistency, and starts with its marker. ClickHouse-only and Lite have no content shard.
 
 `embed_queue`'s key is `(org_id, ins_time, ns_id, doc_key, content_version, chunk, model)`,
 so each read is a range of the key: the next org with queued chunks is the first row past
@@ -136,6 +137,24 @@ WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
   AND hour >= {since:DateTime('UTC')} AND startsWith(metric, {prefix:String})
 """
 _TOKENS_PREFIX = "embedding_tokens:"
+# The queue rows a batch settled per namespace: landed, dropped, ended or of a retired
+# model, metered by the minute: at most a row a namespace for each minute the drain settled
+# any of its rows in. An org's rows settled since its backlog began are its share of the
+# drain over that time.
+SETTLED_METRIC = "embed_queue_settled"
+
+# An org's queue rows on the shard with when its oldest was queued, and the rows the drain
+# settled for its namespaces there in the minutes that began since then, from `since` at the
+# earliest (`backlog`). Both are read by their key's first columns; a row inserted twice and
+# not merged yet counts twice, which errs towards a pause.
+_BACKLOG = """
+/* content:embed_backlog */
+WITH (SELECT (count(), min(ins_time)) FROM embed_queue WHERE org_id = {org_id:UInt64}) AS q
+SELECT q.1 AS queued, q.2 AS oldest, sumIf(value, hour >= q.2) AS settled
+FROM metering
+WHERE org_id = {org_id:UInt64} AND ns_id IN {ns_ids:Array(UInt64)}
+  AND hour >= {since:DateTime('UTC')} AND metric = {metric:String}
+"""
 
 
 def tokens_metric(model: str) -> str:
@@ -321,3 +340,36 @@ async def spent(
     }
     rows = await client.query_all(_SPENT, params)
     return int(rows[0]["n"] or 0) if rows else 0
+
+
+@dataclass(frozen=True)
+class Backlog:
+    """An org's queue rows on a shard and when the oldest of them was queued (naive UTC,
+    None with none queued), and the rows the drain settled for it there in the minutes that
+    began since then, from a given minute at the earliest."""
+
+    queued: int
+    settled: int
+    oldest: datetime | None = None
+
+
+async def backlog(
+    client: ch.ContentShardClient, org_id: int, ns_ids: Collection[int], since: datetime
+) -> Backlog:
+    """The org's `Backlog` on the shard, whose namespaces there are `ns_ids`, its settled
+    rows from the minute `since` at the earliest (`_BACKLOG`)."""
+    params = {
+        "org_id": org_id,
+        "ns_ids": sorted(ns_ids),
+        "since": since.replace(tzinfo=None),
+        "metric": SETTLED_METRIC,
+    }
+    rows = await client.query_all(_BACKLOG, params)
+    row = rows[0] if rows else {}
+    queued = int(row.get("queued") or 0)
+    oldest = row.get("oldest") if queued else None
+    return Backlog(
+        queued,
+        int(row.get("settled") or 0),
+        oldest.replace(tzinfo=None) if isinstance(oldest, datetime) else None,
+    )

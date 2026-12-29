@@ -515,16 +515,25 @@ async def test_each_chunk_is_sent_once_and_lands_under_both_models_of_a_switch_i
         assert v.input_hmac == cs.input_digest(world.documents[version], text)
         assert len(v.values) == (4 if v.model == SERVING else 2)
     assert world.queue == {}
-    # The tokens it sent, by namespace and provider model, in the hour it sent them; a
-    # landed vector's count is the writer's.
-    [tokens] = world.metering
+    # The tokens it sent, by namespace and provider model, in the hour it sent them, and the
+    # queue rows it settled (a chunk under each model), its org's share of the drain, in the
+    # minute it settled them; a landed vector's count is the writer's.
+    tokens, settled = world.metering
     assert (tokens["metric"], tokens["value"], tokens["ns_id"], tokens["namespace"]) == (
         store.tokens_metric("m"),
         9,
         11,
         "team",
     )
-    assert tokens["hour"] != content_metering.COUNT_HOUR
+    assert (settled["metric"], settled["value"], settled["ns_id"], settled["org"]) == (
+        store.SETTLED_METRIC,
+        4,
+        11,
+        "acme",
+    )
+    assert content_metering.COUNT_HOUR not in (tokens["hour"], settled["hour"])
+    assert tokens["hour"] == tokens["hour"].replace(minute=0, second=0, microsecond=0)
+    assert settled["hour"] == settled["hour"].replace(second=0, microsecond=0)
 
 
 async def test_a_version_that_ended_after_it_was_queued_is_neither_opened_nor_sent(
@@ -896,7 +905,9 @@ async def test_each_calls_tokens_are_metered_and_charged_as_it_returns(
     tokens = len(world.texts[acme][0].split())
     assert (result.landed, result.tokens) == (1, tokens)
     assert [k[0] for k in world.queue] == [8]
-    assert [(r["org_id"], r["value"]) for r in world.metering] == [(7, tokens)]
+    # Acme's tokens, then its one settled queue row; globex's queued chunk meters neither.
+    assert [(r["org_id"], r["value"]) for r in world.metering] == [(7, tokens), (7, 1)]
+    assert world.metering[1]["metric"] == store.SETTLED_METRIC
     spend = embed_drain._spend.get(("acme", embed_drain._today()))
     assert spend is not None and spend.sent == tokens
     assert failures == ["content embedder"]
@@ -924,7 +935,8 @@ async def test_a_queued_model_the_namespace_no_longer_embeds_with_is_deleted_uns
     world.write("acme", "team", "doc://a", ["words"], models=["prefix:4:retired"])
     result = await embed_drain.drain([1])
     assert result.embedded == 0 and base.calls == [] and world.queue == {}
-    assert world.metering == []
+    # No tokens: the one row it settled counts towards the org's share alone.
+    assert [(r["metric"], r["value"]) for r in world.metering] == [(store.SETTLED_METRIC, 1)]
     # Decided on the org's rows read again, not on this process's cache.
     assert world.forgotten == ["acme"]
 

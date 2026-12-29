@@ -39,6 +39,12 @@ a `user_id` erasure erases what the person wrote, and a source's documents are t
 worker's. The sync skips a source whose namespace is inactive; the cleanup of a stopped
 source runs whatever its namespace's state.
 
+Under the Postgres authority, a source in a content namespace waits while its org's
+embedding or extraction backlog passes its bound, each of its turns holds one of its org's
+turn slots, and a Drive folder source reads Drive's change list in place of its listing
+([backpressure](content-shards.md#backpressure),
+[change feeds](content-shards.md#change-feeds)).
+
 A source ends with its namespace: `code.repo.remove`, `namespace.delete`,
 `collection.delete` and a namespace erasure each retire the namespace's sources under
 its source lease, clearing their credentials, as `code.repo.remove` does today, so no

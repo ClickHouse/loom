@@ -846,6 +846,21 @@ async def org_places(org: str) -> tuple[int | None, dict[int, list[int]]]:
     return (None if org_id is None else int(org_id)), places
 
 
+async def placed(pairs: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Which of the (org, namespace) `pairs` are content namespaces, read from Postgres in
+    one statement; none, with no statement, outside the Postgres authority."""
+    wanted = sorted(set(pairs))
+    if not wanted or not pg.enabled():
+        return set()
+    rows = await pg.fetch(
+        "SELECT n.org, n.namespace FROM unnest($1::text[], $2::text[]) AS w(org, namespace) "
+        "JOIN loom.content_namespaces AS n ON n.org = w.org AND n.namespace = w.namespace",
+        [org for org, _ in wanted],
+        [namespace for _, namespace in wanted],
+    )
+    return {(str(r["org"]), str(r["namespace"])) for r in rows}
+
+
 async def serving_models() -> list[str]:
     """The models the cell's content namespaces serve."""
     rows = await pg.fetch(
