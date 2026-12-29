@@ -94,16 +94,36 @@ def _parts(client: Any, table: str) -> list[int]:
     return [int(r[0]) for r in rows]
 
 
+def _keep_empty_parts(stack: ReplicaStack) -> list[list[str]]:
+    """The tables that keep their empty parts, on each replica."""
+    found = []
+    for replica in (0, 1):
+        client = stack.client(replica)
+        try:
+            rows = client.query(
+                "SELECT name FROM system.tables WHERE database = {db:String} "
+                "AND engine_full LIKE '%remove_empty_parts = 0%' ORDER BY name",
+                parameters={"db": stack.database},
+            ).result_rows
+        finally:
+            client.close()
+        found.append([str(r[0]) for r in rows])
+    return found
+
+
 def test_the_migrated_tables_keep_their_empty_parts_unless_partitioned_by_org(
-    two_replica_shape: ReplicaStack, replicas: tuple[Any, Any]
+    two_replica_shape: ReplicaStack,
 ) -> None:
-    for client in replicas:
-        rows = client.query(
-            "SELECT name FROM system.tables WHERE database = {db:String} "
-            "AND engine_full LIKE '%remove_empty_parts = 0%' ORDER BY name",
-            parameters={"db": two_replica_shape.database},
-        ).result_rows
-        assert [r[0] for r in rows] == sorted(set(TABLES) - {"namespaces"})
+    kept = sorted(set(TABLES) - {"namespaces"})
+    assert _keep_empty_parts(two_replica_shape) == [kept, kept]
+
+
+def test_under_the_postgres_authority_the_namespaces_keep_theirs_too(
+    two_replica_shape_pg: ReplicaStack,
+) -> None:
+    """Its migrations make `loom.namespaces` without a partition key, and the mirror of the
+    registry is a sequential quorum insert."""
+    assert _keep_empty_parts(two_replica_shape_pg) == [sorted(TABLES), sorted(TABLES)]
 
 
 @pytest.mark.parametrize("emptied", ["migrated"], indirect=True)
