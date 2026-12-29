@@ -130,9 +130,13 @@ class ExposureRoot:
     id: str
     title: str  # '' when no read gave it
     # `container`: a root of a kind with no page tree, as a source names it (a folder, a
-    # repository, a container a worker lists).
-    kind: Literal["page", "database", "data_source", "container"]
+    # repository, a container a worker lists); `mailbox`: a mail source's mailbox, its
+    # threads as its items.
+    kind: Literal["page", "database", "data_source", "container", "mailbox"]
     items: int | None  # None when not counted
+    # The people the upstream lists as reading it (a mailbox's delegates or members);
+    # None when not reported.
+    members: int | None = None
 
 
 # The roots one exposure names, the largest first; the rest are counted.

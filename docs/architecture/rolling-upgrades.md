@@ -27113,6 +27113,89 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       key decides `delete` ahead of every other rule; the mixed-version gate does not check
       this rule.
 
+1074. **A mail source is read per thread by its mailbox's delegates or members, and keeps
+      what its provider's terms allow** (`525_mail_terms_gate.sql`, no statement;
+      `mail_guard.MAIL_TERMS_MIGRATION`). N lists `mail_terms` among a claim's
+      `server_features` only once `instances.fleet_at_cached` says every live process runs
+      the gate. Only then does N's worker send `outside_bodies` in its declared contract's
+      terms, which N-1's closed terms model refuses, and a commit's `mailbox_members`, each
+      thread's list from its own listing of the mailbox, which N-1's commit model ignores,
+      so no N-1 process would check a thread against it; below it N's worker sends neither.
+      N holds a mirrored thread's put to its mailbox's member report and answers
+      `mailbox_members_unknown`, `access_mismatch` and `acl_too_large` only past the gate,
+      since below it no worker reports members, and only on a turn whose claim lists
+      `mail_members` among its `features`, which N's worker sends and N's claim records in
+      the sync state (`mail_access.MEMBERS_TURN_KEY`); it refuses such a put 503
+      `fleet_unread` while it cannot read the live processes rather than skip the check. A
+      worker deploys apart from the servers and the gate does not count it, so an N-1
+      worker may run turns past the gate: it lists no `mail_members`, reports no members
+      and fails its turn on a put status it does not know, so N writes each of its threads
+      as below the gate, with the list its mapping's fetch names unchecked, answers a list
+      past the cap `access_missing`, and a thread written so keeps that list until N's
+      worker sends it again, when the thread changes or its list comes due. The card
+      fields `external_senders`, `sender_exclusions`, `automated_senders` and
+      `attachment_names`, and terms that state `outside_bodies`, are taken on
+      `knowledge.source.worker_assign`, its preview and `knowledge.source.update` only past
+      the gate (503 `OVERLOADED`, `reason: "rollout_incomplete"`): N-1 reads the mail
+      column without them and rewrites it without them, and drops `outside_bodies` from the
+      terms it writes. An N-1 process takes such a call, stores the source with the default
+      sender rules and names the fields it dropped in `ignored_args`:
+      `loom knowledge source assign` prints the stored-without line and exits 1, the
+      dashboard's review names them as not applied and keeps Save off, and a save answered
+      that way shows the source added without them until the admin dismisses it. From N's
+      deploy, with no gate, N composes a thread with an outside sender's body only when the
+      terms in force say `outside_bodies: allow`, where N-1 keeps every body, so a thread
+      N-1 writes during the roll keeps its outside bodies until N writes it again. A new
+      mail source assigned on N with no `access` is mirrored, and one sent
+      `access: namespace` needs its preview's `preview_sha256`; N-1 makes either one every
+      reader of the namespace reads, confirmed by the collection-wide acknowledgement alone
+      (rule 1044). N hashes a mail source's acknowledgement over the mailboxes its card
+      names, where N-1 hashes its items, so a preview one build answered and a confirmation
+      the other checks differ: the confirmation is refused 409 `preview_changed` and the
+      client previews again. N stores a mail source due before a card edit that adds a
+      mailbox (`collection_wide_ack.stored_due`, rule 1044): from the mark that withholds
+      it from every reader at once until a person renews the acknowledgement, and before
+      the mark it drops the acknowledgement and stores no deadline. N-1's card edit stamps
+      nothing, so its acknowledgement stands for a mailbox N-1 added during the roll. On a
+      turn N does not check, below the gate or from an N-1 worker past it, a mirrored mail
+      source writes no thread while its puts carry no list, and one whose mapping's fetch
+      names access paths writes that list unchecked, as N-1 writes it.
+      N's rolling leg sweeps a worker-fed source whose terms in force bound its copies,
+      purging each copy past its expire age with no fetch, and N writes a put of such a
+      copy past its re-derive age anew; N-1's leg skips worker-fed sources and N-1 answers
+      such a put `unchanged`, so a copy N-1 kept is purged by N's next sweep and written
+      again by the worker's next put. A copy of such a source a legal hold kept gets a
+      deferred record from N's sweep, which N's release leg judges by the source's window
+      and N-1's removes whatever the copy's age, since N-1 reads no window for a worker-fed
+      source; the worker's next put writes it again. N mines a worker-fed source under a
+      window only on a switch an admin set, and a mirrored one not at all, refusing its
+      switch on (`BAD_CONFIG` naming `mine_decisions`), since its decisions live in the
+      mirror, which the window's purge does not reach; N-1 reads no window when it mines,
+      so during the roll it mines a namespace one on its origin's default and records no
+      copy range for it, and N's next sweep stamps those decisions due at once, since no
+      range keeps them: model calls spent on decisions N removes. A switch on that N-1
+      takes over that default writes nothing, so N mines the source only once an admin
+      sends it to N. N-1 also mines a mirrored one on its switch, into the mirror; N's
+      sweep stamps no decision in a mirror, so those, like a mirrored source's decisions
+      mined before a window bounded its copies, stay: once a copy is purged, the decision
+      cascade hands each to an item of the list that still cites it, or keeps it with no
+      governing item. The answer fields `mail_terms_line`, `external_senders_effective`,
+      the `applied` of `knowledge.source.update`, which names the stamp of a card edit that
+      adds a mailbox and which N-1 leaves out, and, on list and inspect, the stored sender
+      fields, the commit counts and a thread part's `omitted_bodies`, `external_left_out`
+      and `excluded_left_out` are additive. A rollback leaves the sender fields and
+      `outside_bodies` stored, which N-1 ignores and drops at its next write of the card,
+      the member reports in the sync state, which N-1's commit keeps or replaces, and a
+      claim's `mail_members_turn` record, which N-1 reads nowhere. N-1 ignores the whole
+      sender block, so a thread it writes after the rollback keeps outside bodies, the
+      messages of `sender_exclusions` senders and of outside senders under
+      `external_senders: exclude`, and attachment names under `attachment_names: off`,
+      until N writes it again; N-1 also stops sweeping worker-fed sources.
+      `tests/unit/test_mail_access.py`, `tests/unit/test_rolling_sweep.py`,
+      `source_worker/tests/test_mail_members.py` and
+      `source_worker/tests/test_sync_qualify_turn.py` check the gate, and the mixed-version
+      gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

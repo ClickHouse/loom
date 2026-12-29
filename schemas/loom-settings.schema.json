@@ -3328,6 +3328,53 @@
           "type": "integer",
           "description": "Seconds one compaction pass of content shards may run (docs/architecture/content-shards.md#the-compaction-pass); a shard it leaves midway is compacted again by the next pass."
         },
+        "content_embed_budget_read_seconds": {
+          "default": 60.0,
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "type": "number",
+          "description": "Seconds the drain keeps its read of the tokens an org with a daily embedding budget was sent today, beside the tokens it sent since: each process draining one of the org's shards may send what was left at its read, so P of them may pass the budget by P - 1 times that, plus a batch each."
+        },
+        "content_embed_drain_batch_chunks": {
+          "default": 1000,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most chunks one drain batch sends to the embedder, whose keys it unwraps in one statement."
+        },
+        "content_embed_drain_interval_seconds": {
+          "default": 10,
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between passes of the embedding drain, which sends each content shard's queued chunks to the content embedder and steps the namespaces that change model (docs/architecture/content-shards.md#the-embedding-drain)."
+        },
+        "content_embed_drain_lease_ttl_seconds": {
+          "default": 30,
+          "maximum": 300,
+          "minimum": 6,
+          "type": "integer",
+          "description": "Seconds a shard's embedding drain lease, and the lease of the model switches' steps, live past their last renewal."
+        },
+        "content_embed_drain_pass_seconds": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 30,
+          "type": "integer",
+          "description": "Seconds one embedding drain pass may run: each shard's turn takes an even share of what is left."
+        },
+        "content_embed_drain_quantum_tokens": {
+          "default": 8192,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Tokens a round of the drain's round-robin gives each org with queued chunks, times its weight (`/v1/admin/content_embedding.set`): with a chunk, the most an org takes ahead of its share."
+        },
+        "content_embed_drain_read_chunks": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Queued chunks a shard's drain reads ahead: its round-robin runs over as many orgs as this holds a batch of, reads each an even share at a time, at least a batch, and moves on to the next orgs once it picked this many."
+        },
         "content_embedding_base_url": {
           "default": "",
           "type": "string",

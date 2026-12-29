@@ -121,6 +121,9 @@ PAGE: Final = "page"
 SEGMENTS: Final = "segments"
 # The coverage reason of a page still short after its last refill round.
 PAGE_SHORT: Final = "page_short"
+# The coverage reason of the namespaces whose chunks wait for a vector, or are outside their
+# org's embedding cap, searched by their words alone.
+UNEMBEDDED: Final = "unembedded"
 # The lexical leg's plan of a scope with no term statistics: it reads nothing.
 _NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), ())
 
@@ -502,7 +505,8 @@ class _Round:
     those whose plan or statement failed; whether the cut-off passed an embed or a shard's
     plan; the error that left the scope's term statistics unread, a TimeoutError when the
     read ran past the cut-off, so no shard was sent the lexical leg; the namespaces left
-    out; and whether a namespace moved."""
+    out; whether a namespace moved; and the namespaces whose slice on a planned shard
+    counts chunks without a vector under its serving model."""
 
     answers: dict[int, ShardAnswer] = field(default_factory=dict)
     served: dict[int, set[int]] = field(default_factory=dict)
@@ -512,6 +516,7 @@ class _Round:
     stats_error: Exception | None = None
     left_out: set[str] = field(default_factory=set)
     moved: bool = False
+    unembedded: set[int] = field(default_factory=set)
 
     @property
     def stats_late(self) -> bool:
@@ -792,6 +797,7 @@ async def _candidates(
     found.cut = embed_late or bool(plan_late)
     for shard, read in plans.items():
         shards[shard].stats = {ns: st for ns, st in read.items() if st.model in vectors}
+        found.unembedded |= {ns for ns, st in read.items() if st.unembedded > 0}
     plan = _NO_LEXICAL
     if stats is not None:
         # Off the event loop: a whole org's plan takes tens of milliseconds, a read a
@@ -1160,22 +1166,30 @@ def _coverage(
     *,
     early: bool,
     unembedded: Collection[str],
+    waiting: Collection[str],
     rescoring_cut: bool,
     page: _Page,
     glossary_cut: bool = False,
     cut: Collection[str] = (),
 ) -> list[LegCoverage]:
-    """The answer's coverage: the namespaces left out, then one knowledge entry for the
-    first that holds of: the deadline cut an embed, the term statistics, a shard's plan or
-    statement, a stage, or the glossary leg's match; the term statistics, a shard's plan or
-    statement failed, or a namespace's vector leg was lost (named); an early page left a
-    shard unanswered; the page is short after its last refill round; the lexical leg's read
-    of a term stopped at a namespace's boundary (`cut`, named), which also marks the entry's
-    `lexical` as capped."""
+    """The answer's coverage: the namespaces left out; the namespaces whose chunks wait for
+    a vector, or are outside their org's embedding cap (`waiting`), searched by their words
+    alone; then one knowledge entry for the first that holds of: the deadline cut an embed,
+    the term statistics, a shard's plan or statement, a stage, or the glossary leg's match;
+    the term statistics, a shard's plan or statement failed, or a namespace's vector leg was
+    lost (named); an early page left a shard unanswered; the page is short after its last
+    refill round; the lexical leg's read of a term stopped at a namespace's boundary (`cut`,
+    named), which also marks the entry's `lexical` as capped."""
     out = []
     left = content_directory.left_out_coverage(sorted(found.left_out))
     if left is not None:
         out.append(left)
+    if waiting:
+        out.append(
+            LegCoverage(
+                leg="knowledge", state="partial", reason=UNEMBEDDED, namespaces=sorted(waiting)
+            )
+        )
     named: list[str] | None = None
     timed_out = found.cut or found.stats_late or rescoring_cut or lost.cut or glossary_cut
     if (found.late and not early) or timed_out:
@@ -1341,7 +1355,13 @@ async def search(
         if not scope.entries:
             empty = _Page([], {})
             coverage = _coverage(
-                found, lost, early=early, unembedded=(), rescoring_cut=False, page=empty
+                found,
+                lost,
+                early=early,
+                unembedded=(),
+                waiting=(),
+                rescoring_cut=False,
+                page=empty,
             )
             return ContentAnswer([], coverage, 0, 0, match.result() if match is not None else None)
         org_id = scope.entries[0].org_id
@@ -1431,11 +1451,13 @@ async def search(
         )
         check = HeadCheck(labels, include_hidden, shared_only)
         page, hits = await _page_stage(org, fused, limit, scope, check, shown, plans, lost)
+        waiting = [e.namespace for e in scope.entries if e.ns_id in found.unembedded]
         coverage = _coverage(
             found,
             lost,
             early=early,
             unembedded=unembedded,
+            waiting=waiting,
             rescoring_cut=rescoring.cut,
             page=page,
             glossary_cut=match is not None and match.cut,
@@ -1456,6 +1478,7 @@ __all__ = [
     "RESCORE",
     "SEGMENTS",
     "SOME",
+    "UNEMBEDDED",
     "ContentAnswer",
     "ContentHit",
     "Stage",

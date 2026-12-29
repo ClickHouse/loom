@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from math import sqrt
 from typing import NamedTuple
 
-from loom import file_passage_pairs
+from loom import file_declaration_evidence, file_passage_pairs
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
 from loom.file_passage_links import Link, Links
@@ -142,13 +142,17 @@ def _ambiguous(survey: _Survey, edge: Link, links: Links, words: set[bytes]) -> 
 
 def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> LinkedPair | None:
     parts = _questions(query)
-    if (
-        not parts
-        or not sources._passage_links
-        or _claimed(query, sources.catalog)
-        or _file_match(query, preview)
-    ):
+    if not parts or not sources._passage_links or _file_match(query, preview):
         return None
+    if _claimed(query, sources.catalog):
+        # A named request needs evidence from the declaration that owns it.
+        facts = file_declaration_evidence.associations(sources, query, preview=True)
+        if len(facts) != 1:
+            return None
+        caller, target = facts[0].origin.path, facts[0].related.path
+        if caller not in preview and target not in preview:
+            return None
+        return LinkedPair(caller, target, "indexed_call")
     plans = []
     for part in (query, *parts):
         matches = terms.ranked(sources._passage_docs, (part,), _digest)

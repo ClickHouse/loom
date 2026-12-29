@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
+from server.core import embed_controls
 from server.core.naming import MINT_NAMESPACES_MAX, NO_NAMESPACE_NAMED, names_no_namespace
 from server.operations.base import GRANT_ROLES
 
@@ -151,6 +152,21 @@ class TenantInflightSetInput(BaseModel):
     def _cap_or_clear(self) -> TenantInflightSetInput:
         if self.clear == (self.per_process is not None):
             raise ValueError("exactly one of per_process or clear: true")
+        return self
+
+
+class ContentEmbeddingSetInput(embed_controls.ControlsInput):
+    """Install an org's content embedding controls ({org, weight, daily_tokens, window_days,
+    sources}, each optional, an unset one at its default, checked as a stored override is),
+    or remove them so the defaults apply again ({org, clear: true})."""
+
+    org: str = Field(min_length=1, max_length=256)
+    clear: bool = False
+
+    @model_validator(mode="after")
+    def _controls_or_clear(self) -> ContentEmbeddingSetInput:
+        if self.clear and self.model_fields_set - {"org", "clear"}:
+            raise ValueError("clear: true takes no control")
         return self
 
 
@@ -483,6 +499,15 @@ class TenantInflightSetOutput(BaseModel):
     # The request cap the answering process applies to the org now: its own cap held to
     # the request pool less the tenant reserve, or the formula's share; 0 = no cap.
     applied: int
+
+
+class ContentEmbeddingSetOutput(BaseModel):
+    ok: bool
+    org: str
+    # The org's controls now, each left out at its default; {} once cleared.
+    controls: dict[str, Any]
+    # The org's controls before; {} when the defaults applied.
+    previous: dict[str, Any]
 
 
 class SettingRow(BaseModel):

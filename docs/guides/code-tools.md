@@ -239,6 +239,13 @@ connect the strongest code passages for both actions. An indexed call
 whose name matches an action can also distinguish the caller. At least
 one file must be in the preview. The other may come from the catalog.
 
+When a report names one Python class, a call in the index can connect
+the two questions. The source catalog must verify the declarations and
+a call in the caller's body. One question must match the class being
+constructed or a term shared by the calling method and its target.
+The other needs at least two distinct terms from method names on the
+same class. A matching key alone cannot establish a call.
+
 A result has `caller`, `target` and `basis`. With `indexed_call`, a call
 in the index supports the link. With `unique_name`, a call spelling
 matches one declaration. Imports or runtime dispatch can still point

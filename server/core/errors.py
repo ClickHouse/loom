@@ -2862,6 +2862,12 @@ class BackendUnavailableError(LoomServerError):
     when the deployment's mirror latch could not be set first: nothing was written to the
     mirror, so resend the call (a `.put_identities` page writes its users, which are not
     kept in the mirror, before its groups).
+    `knowledge.source.worker.put` of an email thread, and a `.put_batch` entry of one,
+    answers it while the org's verified mail domains could not be read (`reason:
+    "mail_domains_unread"`, a 30 s wait, the time the failure is kept) and, for a mirrored
+    mail source's thread, while the live Loom servers could not be read, which decides
+    whether its list is held to its mailbox's member report (`reason: "fleet_unread"`, a
+    5 s wait), each `retryable: true`: nothing was written, so send the thread again.
     `erasure.request` answers it for a `speaker` scope with `reason: "grants_unread"` when
     a grant that decides whether the caller may read or erase a row added from the
     identifier search that the erasure changes could not be read: nothing was stored;
