@@ -1,11 +1,12 @@
 """bench/content_scale_load.py: a document's write and its vectors as the writers' batch
 takes them, each by its writer bucket, namespace-wide documents in the namespace's group,
-the load's namespaces and its batches in flight, a resumed load writing only what did not
-land, the wait for each slice's training and the path it leaves, the refusal of a shared
-directory and of a stack whose tables are not on a cached object store, a chunk's key, the
-cache drops of each state, a search's reads summed from the query log under its own tag and
-tried again on a busy server, and the generator's query vectors served in place of an embed.
-No server: the writers' batch, the shards and Postgres are fakes."""
+the load's writes of one namespace each and no more of them in flight than it is given, a
+resumed load writing only what did not land, the loader's leases and pool wait, the wait for
+each slice's training and the path it leaves, the refusal of a shared directory and of a
+stack whose tables are not on an object store behind a cache, a chunk's key, the cache drops
+of each state, a search's reads summed from the query log under its own tag and tried again
+on a busy server, and the generator's query vectors served in place of an embed. No server:
+the writers' batch, the shards and Postgres are fakes."""
 
 from __future__ import annotations
 
@@ -179,7 +180,7 @@ def test_the_first_namespace_takes_three_documents_in_ten() -> None:
     assert all(dealt.count(n) == 100 for n in load.NAMESPACES[1:])
 
 
-async def test_the_load_writes_each_document_into_its_namespace(monkeypatch) -> None:
+async def test_the_load_writes_each_namespaces_documents_a_batch_at_a_time(monkeypatch) -> None:
     calls: list[tuple[str, list[int]]] = []
 
     async def write_batch(entry, docs, layout, group_index=None, *, again=()) -> load.Loaded:
@@ -191,36 +192,39 @@ async def test_the_load_writes_each_document_into_its_namespace(monkeypatch) -> 
     # The directory's entries in another order than NAMESPACES.
     entries = {n: _entry(n) for n in reversed(load.NAMESPACES)}
 
-    done = await load.load(entries, SPEC, corpus.Layout(30), 30, 12, in_flight=2)
+    done = await load.load(entries, SPEC, corpus.Layout(100), 100, 12, in_flight=2)
 
-    for namespace, indexes in calls:
-        assert all(load.namespace_of(d) == namespace for d in indexes)
-    assert sorted(d for _, ds in calls for d in ds) == list(range(30))
-    assert done.documents == 30
-    assert done.counts == [len(d.texts) for d in corpus.documents(SPEC, 0, 30)]
+    for namespace in load.NAMESPACES:
+        writes = [ds for n, ds in calls if n == namespace]
+        assert [d for ds in writes for d in ds] == [
+            d for d in range(100) if load.namespace_of(d) == namespace
+        ]
+        # Each write is a full batch of its namespace's documents, but its last.
+        assert all(len(ds) == 12 for ds in writes[:-1]) and 0 < len(writes[-1]) <= 12
+    assert len([n for n, _ in calls if n == load.NAMESPACES[0]]) == 3  # 30 documents
+    assert done.documents == 100
+    assert done.counts == [len(d.texts) for d in corpus.documents(SPEC, 0, 100)]
 
 
-async def test_the_load_keeps_its_batches_in_flight_together(monkeypatch) -> None:
+@pytest.mark.parametrize("in_flight", [1, 3])
+async def test_the_load_runs_as_many_writes_at_once_as_it_is_given(monkeypatch, in_flight) -> None:
     running, most = 0, 0
-    gate = load.asyncio.Event()
 
     async def write_batch(entry, docs, layout, group_index=None, *, again=()) -> load.Loaded:
         nonlocal running, most
         running += 1
         most = max(most, running)
-        if most >= 4:
-            gate.set()
-        await gate.wait()  # each write waits, as one waiting out the writer's batch timer
+        await load.asyncio.sleep(0.01)  # as a write waiting out the writer's batch timer
         running -= 1
         return load.Loaded(documents=len(docs))
 
     monkeypatch.setattr(load, "write_batch", write_batch)
     entries = {n: _entry(n) for n in load.NAMESPACES}
 
-    done = await load.load(entries, SPEC, corpus.Layout(40), 40, 10, in_flight=2)
+    # Nine writes: the first namespace's 12 documents in two, every other one's 4 in one.
+    done = await load.load(entries, SPEC, corpus.Layout(40), 40, 10, in_flight=in_flight)
 
-    # Two batches at once, each of its namespaces at once: more than one batch's writes.
-    assert most >= 4
+    assert most == in_flight
     assert done.documents == 40
 
 
@@ -296,17 +300,22 @@ async def test_a_resumed_load_writes_only_what_did_not_land(writers, monkeypatch
 async def test_the_loader_writes_under_its_own_address_and_lets_go_after(monkeypatch) -> None:
     seen: list[str] = []
     monkeypatch.setattr(load.cw, "set_pod_address", seen.append)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 500)
 
     async def shut_down() -> None:
         seen.append("shut down")
+        # The writers' last statements wait for a connection as long as the batches did.
+        assert settings.ch_pool_wait_ms == load.POOL_WAIT_MS
 
     monkeypatch.setattr(load.cw, "shut_down", shut_down)
 
     with pytest.raises(RuntimeError):
         async with load.writing():
             assert seen == [load.LOADER_ADDRESS]
+            assert settings.ch_pool_wait_ms == load.POOL_WAIT_MS
             raise RuntimeError("a failed load")
     assert seen == [load.LOADER_ADDRESS, "shut down"]
+    assert settings.ch_pool_wait_ms == 500
 
 
 def test_chunk_ids_name_their_document() -> None:
@@ -416,14 +425,22 @@ async def test_trained_waits_for_each_slice_and_names_the_path_it_takes(monkeypa
         ([], "holds no MergeTree table"),
         (
             [
-                {"table": "vectors", "disk": "cached_s3", "remote": 1, "cache": "/cache/"},
-                {"table": "heads", "disk": "default", "remote": 0, "cache": ""},
+                {"table": "vectors", "disk": "cached_s3", "type": "ObjectStorage", "cache": "/c/"},
+                {"table": "heads", "disk": "default", "type": "Local", "cache": ""},
             ],
             "1 tables of 'db' keep their parts on a disk that is not an object store behind a "
             "filesystem cache, such as heads on default",
         ),
-        ([{"table": "vectors", "disk": "s3", "remote": 1, "cache": ""}], "such as vectors on s3"),
-        ([{"table": "vectors", "disk": "cached_s3", "remote": 1, "cache": "/cache/"}], None),
+        (
+            [{"table": "vectors", "disk": "s3", "type": "ObjectStorage", "cache": ""}],
+            "such as vectors on s3",
+        ),
+        (
+            [{"table": "vectors", "disk": "cached_s3", "type": "ObjectStorage", "cache": "/c/"}],
+            None,
+        ),
+        # A local object store behind a cache, as dev/clickhouse-shard/ keeps the tables.
+        ([{"table": "vectors", "disk": "cached", "type": "ObjectStorage", "cache": "/c/"}], None),
     ],
 )
 async def test_cold_figures_need_the_tables_on_an_object_store_behind_a_cache(rows, why) -> None:
@@ -514,6 +531,18 @@ async def test_a_measured_search_runs_under_its_own_tag_and_sums_its_reads() -> 
         assert s.executed == ["SYSTEM FLUSH LOGS"]
         assert s.queries == [{"tag": tag}]
     assert ch.current_query_tag() != tag
+
+
+def test_a_searchs_reads_take_every_statement_under_its_tag_and_bytes_read_once() -> None:
+    sql = " ".join(load._STATEMENTS.split())
+
+    # A secondary statement logs its own CPU and storage reads, which its initial one does
+    # not hold; its rows and bytes read are already in the initial statement's.
+    assert "AND is_initial_query" not in sql
+    assert "countIf(is_initial_query) AS statements" in sql
+    assert "sumIf(read_bytes, is_initial_query) AS read_bytes" in sql
+    # The cache's reads from its object store, S3 or a local one.
+    assert "CachedReadBufferReadFromSourceBytes" in sql
 
 
 async def test_a_busy_servers_query_log_is_read_again(monkeypatch) -> None:

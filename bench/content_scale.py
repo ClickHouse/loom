@@ -268,11 +268,20 @@ def run(args: argparse.Namespace) -> int:
     out = Path(args.out)
     kept: list[dict[str, Any]] = []
     if args.resume:
-        # The run being resumed saved its spec before loading: a stack loaded from another
-        # generator holds documents the truth would not.
+        # The run being resumed saved its spec and draw before loading: a stack loaded from
+        # another generator or count holds documents the truth would not, and rows of other
+        # readers, queries or writer rate are not one run with the new ones.
         earlier = json.loads(out.read_text()) if out.exists() else {}
         if earlier.get("spec") != asdict(spec):
             print(f"refused: {args.out} holds no run of this rig's generator", file=sys.stderr)
+            return 2
+        draw = content_scale_run.drawn(args)
+        changed = [k for k, v in draw.items() if (earlier.get("drawn") or {}).get(k) != v]
+        if changed:
+            print(
+                f"refused: {args.out} holds a run drawn with other {', '.join(changed)}",
+                file=sys.stderr,
+            )
             return 2
         kept = earlier.get("searches") or []
     results = asyncio.run(content_scale_run.rung_l(args, spec, _saver(out), kept))
@@ -306,9 +315,9 @@ def parser() -> argparse.ArgumentParser:
         "--batch",
         type=int,
         default=200,
-        help="documents drawn at a time, then split over the namespaces and their buckets",
+        help="documents a write holds, all of one namespace, split over its writer buckets",
     )
-    s.add_argument("--in-flight", type=int, default=16, help="batches written at once")
+    s.add_argument("--in-flight", type=int, default=8, help="writes run at once")
     s.add_argument(
         "--resume",
         action="store_true",

@@ -7,7 +7,9 @@ stack on a local disk refused for cold figures; a search over them, its query em
 the generator's vector, answering the same page warm, with the shards' file caches dropped
 and fully cold, every cache-drop statement accepted by the server; each search's statements
 found in the query log under its own tag; and, the term statistics refreshed over the
-namespace-wide documents, the exact hybrid truth's top 10 met by the search."""
+namespace-wide documents, the exact hybrid truth's top 10 met by the search. And a load over
+every namespace of the ladder, several writes in flight at the writers' default batch timer
+and the server's default pool wait, landing every document and vector."""
 
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from server.knowledge.app import content_search
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.integration._content_shards import Shards, settle_term_changes, writer_shards
+from tests.integration._resources import unique_org
 from tests.integration.test_content_writers_pg import _namespace
 
 pytestmark = pytest.mark.asyncio
@@ -149,3 +152,33 @@ async def test_loaded_documents_answer_their_truth_alike_warm_and_cold(
             for found in pages.values():
                 assert found.reads.statements >= 1
                 assert found.reads.read_bytes > 0
+
+
+async def test_a_load_over_every_namespace_lands_at_the_default_batch_timer(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    defaults = type(settings).model_fields
+    for name in ("content_writer_batch_seconds", "ch_pool_wait_ms"):
+        monkeypatch.setattr(settings, name, defaults[name].default)
+    monkeypatch.setattr(load, "ORG", unique_org("ladder-load"))
+    entries = await load.place(shards.pooled[0])
+    spec = corpus.Spec(seed=5, dims=load.width(entries[load.NAMESPACES[0]]), topics=8, words=40)
+    total = 400
+    layout = corpus.Layout(total, fixed_groups=GROUPS, wide_every=WIDE_EVERY)
+
+    # Ten writes of 50 documents or fewer, eight of them at once at first.
+    async with load.writing():
+        loaded = await load.load(entries, spec, layout, total, 50, in_flight=8)
+
+    docs = list(corpus.documents(spec, 0, total))
+    assert (loaded.documents, loaded.refused, loaded.vectors_dropped) == (total, 0, 0)
+    assert loaded.counts == [len(d.texts) for d in docs]
+    client = await content_directory.writer_client(shards.pooled[0])
+    rows = await client.query_all(
+        "SELECT ns_id, count() AS n FROM vectors WHERE org_id = {o:UInt64} GROUP BY ns_id",
+        {"o": entries[load.NAMESPACES[0]].org_id},
+    )
+    chunks = {e.ns_id: 0 for e in entries.values()}
+    for d in docs:
+        chunks[entries[load.namespace_of(d.index)].ns_id] += len(d.texts)
+    assert {int(r["ns_id"]): int(r["n"]) for r in rows} == chunks

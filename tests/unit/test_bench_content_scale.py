@@ -1,13 +1,16 @@
 """bench/content_scale.py and bench/content_scale_run.py: the plan of each rung, a hosted
 rung refused before anything is created, rung L refused on a generator its rig did not
-check, its results saved after each row and kept by a resumed run, the vector-growth leg on
-small real and generated vectors, the judge's exit codes on merged results files, and rung
-L's share grants, truth chunks, result rows from stubbed searches and scheduled writer. No
-server and no spend."""
+check, its results saved after each row and kept by a resumed run of the same draw, the
+vector-growth leg on small real and generated vectors, the judge's exit codes on merged
+results files, and rung L's share grants, truth chunks, result rows from stubbed searches,
+and its scheduled writer, the rate it reached and the process it runs in. No server and no
+spend."""
 
 from __future__ import annotations
 
+import contextlib
 import json
+import pickle
 from dataclasses import asdict
 from types import SimpleNamespace
 from typing import Any
@@ -105,7 +108,8 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(tmp_path,
 
     async def rung_l(args: Any, spec: corpus.Spec, save: Any, kept: Any) -> dict[str, Any]:
         seen.append((spec, kept))
-        saved = {"rung": "L", "spec": asdict(spec), "searches": [{"row": 1}]}
+        saved = {"rung": "L", "spec": asdict(spec), "drawn": run.drawn(args)}
+        saved["searches"] = [{"row": 1}]
         save(saved)
         assert json.loads(out.read_text())["searches"] == [{"row": 1}]
         return saved | {"searches": [{"row": 1}, {"row": 2}], "documents": args.documents}
@@ -113,14 +117,16 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(tmp_path,
     monkeypatch.setattr(run, "rung_l", rung_l)
     rig_out = _rig(tmp_path, PASSED)
 
-    assert cli.main(["run", "--rig", rig_out, "--out", str(out), "--documents", "10"]) == 0
+    first = ["run", "--rig", rig_out, "--out", str(out), "--documents", "10", "--queries", "5"]
+    assert cli.main(first) == 0
 
     assert seen == [(corpus.Spec(seed=3, topics=1024, doc_spread=0.4), [])]
     found = json.loads(out.read_text())
     assert found["documents"] == 10 and len(found["searches"]) == 2
+    assert found["drawn"] == {"documents": 10, "seed": 0, "queries": 5, "ingest_rate": 0.0}
     assert not (tmp_path / "l.json.part").exists()
     # A resumed run keeps the rows the earlier one saved.
-    assert cli.main(["run", "--rig", rig_out, "--out", str(out), "--resume"]) == 0
+    assert cli.main([*first, "--resume"]) == 0
     assert seen[1][1] == [{"row": 1}, {"row": 2}]
     # One with another rig's generator, or with no saved run, is refused before any load.
     other = tmp_path / "other"
@@ -130,6 +136,38 @@ def test_rung_l_draws_from_the_rigs_generator_and_saves_after_each_row(tmp_path,
     missing = str(tmp_path / "none.json")
     assert cli.main(["run", "--rig", rig_out, "--out", missing, "--resume"]) == 2
     assert len(seen) == 2
+
+
+@pytest.mark.parametrize(
+    ("changed", "why"),
+    [
+        (["--documents", "11", "--queries", "5"], "other documents"),
+        (["--documents", "10", "--queries", "6"], "other queries"),
+        (["--documents", "10", "--queries", "5", "--seed", "1"], "other seed"),
+        (["--documents", "10", "--queries", "5", "--ingest-rate", "2"], "other ingest_rate"),
+        ([], "other documents, queries"),
+    ],
+)
+def test_a_resumed_run_of_another_draw_is_refused(
+    tmp_path, capsys, monkeypatch, changed, why
+) -> None:
+    async def rung_l(args: Any, spec: corpus.Spec, save: Any, kept: Any) -> dict[str, Any]:
+        saved = {"rung": "L", "spec": asdict(spec), "drawn": run.drawn(args), "searches": []}
+        save(saved)
+        return saved
+
+    monkeypatch.setattr(run, "rung_l", rung_l)
+    rig_out, out = _rig(tmp_path, PASSED), tmp_path / "l.json"
+    base = ["run", "--rig", rig_out, "--out", str(out)]
+    assert cli.main([*base, "--documents", "10", "--queries", "5"]) == 0
+
+    def no_run(*args: Any) -> None:
+        raise AssertionError("a refused resume loads nothing")
+
+    monkeypatch.setattr(run, "rung_l", no_run)
+
+    assert cli.main([*base, *changed, "--resume"]) == 2
+    assert f"refused: {out} holds a run drawn with {why}" in capsys.readouterr().err
 
 
 def test_judge_merges_results_files_and_exits_on_the_rungs_verdict(tmp_path, monkeypatch) -> None:
@@ -358,9 +396,10 @@ async def test_a_search_cell_times_early_and_complete_pages_in_passes_of_their_o
     assert [c[1] for c in calls[2:]] == [True, True, False, False]
 
 
-async def test_the_writer_keeps_its_schedule_and_records_what_stopped_it(monkeypatch) -> None:
+async def test_the_writer_keeps_its_schedule_and_tells_each_landed_batch(monkeypatch) -> None:
     clock = [0.0]
     starts: list[tuple[float, int]] = []
+    landed: list[tuple[int, float, int]] = []
 
     async def sleep(s: float) -> None:
         clock[0] += s
@@ -368,26 +407,223 @@ async def test_the_writer_keeps_its_schedule_and_records_what_stopped_it(monkeyp
     async def write_batch(entry, docs, layout, group_index=None) -> load.Loaded:
         assert group_index == layout.groups  # a group no reader is granted
         starts.append((clock[0], docs[0].index))
-        clock[0] += 7.0  # each write takes longer than the schedule's step
-        if len(starts) == 4:
+        clock[0] += 3.0 if len(starts) < 3 else 7.0  # then longer than the schedule's step
+        if len(starts) == 5:
             raise RuntimeError("the shard went away")
-        return load.Loaded(documents=len(docs))
+        return load.Loaded(documents=len(docs) - 1)
 
     monkeypatch.setattr(run.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(run.asyncio, "sleep", sleep)
     monkeypatch.setattr(load, "write_batch", write_batch)
     spec = corpus.Spec(seed=1, dims=8, topics=4, words=2)
-    writer = run.Writer(started=0.0)
+    job = run.Ingest(spec, corpus.Layout(100), 100, 2.0, 10, 1)
 
-    await run.ingest(SimpleNamespace(), spec, corpus.Layout(100), 100, 2.0, 10, 1, writer)
+    with pytest.raises(RuntimeError, match="the shard went away"):
+        await run.ingest(SimpleNamespace(), job, lambda *told: landed.append(told))
 
-    # Batch k of 10 documents at 2 a second starts at 5k s, or as soon as the last ends.
-    assert [d for _, d in starts] == [100, 110, 120, 130]
-    assert [t for t, _ in starts] == [0.0, 7.0, 14.0, 21.0]
-    assert writer.documents == 30
-    assert writer.error == "RuntimeError: the shard went away"
-    assert writer.summary()["docs_per_s"] == pytest.approx(30 / 28.0)
+    # Batch k of 10 documents at 2 a second is due at 5k s, or starts as soon as the one
+    # before it ends.
+    assert [d for _, d in starts] == [100, 110, 120, 130, 140]
+    assert [t for t, _ in starts] == [0.0, 5.0, 10.0, 17.0, 24.0]
+    assert landed == [(0, 0.0, 9), (1, 5.0, 9), (2, 10.0, 9), (3, 17.0, 9)]
+
+
+def test_the_writer_reaches_its_rate_only_while_its_batches_keep_their_schedule() -> None:
+    on_time = {k: (5.0 * k, 10) for k in range(4)}
+
+    # A batch lands its writer's batch timers after it starts: no matter, it kept its slot.
+    assert run.reached_rate(on_time, 10, 2.0) == 2.0
+    # A late batch stretches the time; a refused document is not counted.
+    assert run.reached_rate({**on_time, 3: (17.0, 10)}, 10, 2.0) == pytest.approx(40 / 22)
+    assert run.reached_rate({**on_time, 3: (15.0, 9)}, 10, 2.0) == pytest.approx(39 / 20)
+    # Only the batches landed in order from the first: one still in flight ends the count.
+    assert run.reached_rate({0: (0.0, 10), 2: (10.0, 10)}, 10, 2.0) == 2.0
+    assert run.reached_rate({1: (5.0, 10)}, 10, 2.0) == 0.0
+
+
+class Events:
+    def __init__(self, *told: tuple[Any, ...]) -> None:
+        self.told = list(told)
+
+    def get_nowait(self) -> tuple[Any, ...]:
+        if not self.told:
+            raise run.queue.Empty
+        return self.told.pop(0)
+
+
+class Process:
+    def __init__(self, alive: bool = True, stops: bool = True) -> None:
+        self.running, self.stops, self.exitcode = alive, stops, None
+        self.calls: list[str] = []
+
+    def is_alive(self) -> bool:
+        return self.running
+
+    def join(self, timeout: float | None = None) -> None:
+        self.calls.append(f"join {timeout}")
+        if self.stops:
+            self.running = False
+
+    def kill(self) -> None:
+        self.calls.append("kill")
+        self.running, self.stops = False, True
+
+
+def _writer(process: Process, *told: tuple[Any, ...]) -> run.Writer:
+    return run.Writer(process, Events(*told), SimpleNamespace(set=lambda: None), 2.0, 10)
+
+
+def test_the_writer_process_is_alive_until_it_tells_an_error_or_exits() -> None:
+    writer = _writer(Process(), ("landed", 0, 0.0, 10), ("landed", 1, 5.0, 10))
+
+    assert writer.alive
+    assert writer.summary() == {"documents": 20, "batches": 2, "docs_per_s": 2.0, "error": ""}
+    writer.events.told.append(("error", "RuntimeError: the shard went away"))
     assert not writer.alive
+    assert writer.summary()["error"] == "RuntimeError: the shard went away"
+
+    gone = _writer(Process(alive=False))
+    gone.process.exitcode = -9
+    assert not gone.alive
+    assert gone.summary()["error"] == "the writer process exited with code -9"
+
+
+def test_a_writer_process_is_asked_to_stop_and_killed_only_when_it_does_not() -> None:
+    stopped: list[bool] = []
+    writer = _writer(Process())
+    writer.stop = SimpleNamespace(set=lambda: stopped.append(True))
+
+    writer.close()
+
+    assert stopped == [True]
+    assert writer.process.calls == [f"join {run.STOP_WAIT_S}"]
+    stuck = _writer(Process(stops=False))
+    stuck.close()
+    assert stuck.process.calls == [f"join {run.STOP_WAIT_S}", "kill", "join None"]
+
+
+@pytest.fixture
+def stack(monkeypatch) -> list[str]:
+    """The writer process's stores as fakes: what it opened, entered and closed."""
+    seen: list[str] = []
+
+    class Cell:
+        async def connect(self) -> None:
+            seen.append("connect")
+
+        async def disconnect(self) -> None:
+            seen.append("disconnect")
+
+    async def opened(name: str) -> None:
+        seen.append(name)
+
+    @contextlib.asynccontextmanager
+    async def writing():
+        seen.append("writing")
+        try:
+            yield
+        finally:
+            seen.append("let go")
+
+    async def resolve(org: str, namespaces: list[str]) -> Any:
+        assert (org, namespaces) == (load.ORG, [run.INGEST])
+        return SimpleNamespace(placed={run.INGEST: SimpleNamespace(namespace=run.INGEST)})
+
+    monkeypatch.setattr(run.pg, "open_pool", lambda: opened("pool"))
+    monkeypatch.setattr(run.pg, "close_pool", lambda: opened("pool closed"))
+    monkeypatch.setattr(run.ch, "get_client", Cell)
+    monkeypatch.setattr(run.ch, "disconnect_content_shard_clients", lambda: opened("shards closed"))
+    monkeypatch.setattr(load, "writing", writing)
+    monkeypatch.setattr(run.content_directory, "resolve", resolve)
+    monkeypatch.setattr(run, "STOP_POLL_S", 0.01)
+    return seen
+
+
+async def test_the_writer_process_writes_until_stopped_then_lets_go(stack, monkeypatch) -> None:
+    told: list[tuple[Any, ...]] = []
+
+    async def write_batch(entry, docs, layout, group_index=None) -> load.Loaded:
+        assert entry.namespace == run.INGEST
+        return load.Loaded(documents=len(docs))
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    job = run.Ingest(
+        corpus.Spec(seed=1, dims=8, topics=4, words=2), corpus.Layout(10), 10, 1e3, 2, 1
+    )
+
+    await run.write_until(job, told.append, lambda: bool(told))
+
+    assert told and all(t[0] == "landed" and t[3] == 2 for t in told)
+    assert stack == [
+        "pool",
+        "connect",
+        "writing",
+        "let go",
+        "shards closed",
+        "disconnect",
+        "pool closed",
+    ]
+
+
+async def test_the_writer_process_tells_the_error_that_stopped_it(stack, monkeypatch) -> None:
+    told: list[tuple[Any, ...]] = []
+
+    async def write_batch(entry, docs, layout, group_index=None) -> load.Loaded:
+        raise RuntimeError("the shard went away")
+
+    monkeypatch.setattr(load, "write_batch", write_batch)
+    job = run.Ingest(
+        corpus.Spec(seed=1, dims=8, topics=4, words=2), corpus.Layout(10), 10, 1e3, 2, 1
+    )
+
+    await run.write_until(job, told.append, lambda: False)
+
+    assert told == [("error", "RuntimeError: the shard went away")]
+    assert stack[-4:] == ["let go", "shards closed", "disconnect", "pool closed"]
+
+
+def test_the_writer_process_stops_when_asked_or_when_its_run_is_gone(monkeypatch) -> None:
+    seen: list[bool] = []
+    flags = {"stop": False, "parent": True}
+
+    async def write_until(job: Any, tell: Any, stopped: Any) -> None:
+        seen.append(stopped())
+
+    parent = SimpleNamespace(is_alive=lambda: flags["parent"])
+    monkeypatch.setattr(run.multiprocessing, "parent_process", lambda: parent)
+    monkeypatch.setattr(run, "write_until", write_until)
+    stop = SimpleNamespace(is_set=lambda: flags["stop"])
+
+    job = run.Ingest(corpus.Spec(seed=1, dims=8), corpus.Layout(10), 10, 2.0, 10, 1)
+    for asked, alive in ((False, True), (True, True), (False, False)):
+        flags.update(stop=asked, parent=alive)
+        run._writer_main(job, SimpleNamespace(put=None), stop)
+
+    assert seen == [False, True, True]
+
+
+def test_the_writer_process_is_spawned_with_a_job_it_can_take(monkeypatch) -> None:
+    made: list[dict[str, Any]] = []
+
+    class Context:
+        Queue = Event = staticmethod(lambda: "made")
+
+        def Process(self, **kwargs: Any) -> Any:
+            made.append(kwargs)
+            return SimpleNamespace(start=lambda: None)
+
+    monkeypatch.setattr(
+        run.multiprocessing, "get_context", lambda how: Context() if how == "spawn" else None
+    )
+    job = run.Ingest(corpus.Spec(seed=1, dims=8), corpus.Layout(10), 10, 2.0, 10, 1)
+
+    writer = run.start_writer(job)
+
+    [kwargs] = made
+    assert kwargs["target"] is run._writer_main and kwargs["daemon"]
+    # A spawned process gets its job pickled.
+    assert pickle.loads(pickle.dumps(kwargs["args"][0])) == job
+    assert (writer.rate, writer.batch) == (2.0, 10)
 
 
 def test_a_rigs_output_gives_its_spec_only_when_its_check_passed() -> None:

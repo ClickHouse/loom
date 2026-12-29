@@ -18,7 +18,9 @@ at f = 1 it reads every group. A search's query vector is the generator's
 (`content_scale_load.generator_embeds`). With `--ingest-rate` a writer keeps adding
 documents while the searches run, each batch on its schedule, into a namespace and a group
 no reader is granted, so the truth holds and the shard still takes the writes; the rate it
-reached is recorded.
+reached is recorded. The writer is a process of its own (`start_writer`): its documents'
+drawing and its batches' work never hold up the loop that times the searches, which start
+once its first batch has landed.
 
 Each (class, share, cache) cell searches every query for its early page in one pass, then
 for its complete answer in another. A warm cell first runs every complete search once,
@@ -38,6 +40,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import multiprocessing
+import queue
 import secrets
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -61,6 +65,10 @@ SCOPES = {
 }
 INGEST = "ingest"  # the namespace the concurrent writer adds to
 TRUTH_BATCH = 4096  # documents a truth batch
+# How often the writer process looks for its stop, and how long its parent waits for it to
+# give up its leases before it is killed.
+STOP_POLL_S = 1.0
+STOP_WAIT_S = 120.0
 
 Results = dict[str, Any]
 
@@ -206,51 +214,38 @@ async def search_cell(
     }
 
 
-@dataclass
-class Writer:
-    """The writer that adds documents while the searches run: when it started, the
-    documents it landed, and the error that stopped it."""
+@dataclass(frozen=True)
+class Ingest:
+    """What the concurrent writer writes: documents from `start` on, in a group past the
+    layout's, at `rate` a second in batches of `batch`, `in_flight` at once."""
 
-    started: float = field(default_factory=time.monotonic)
-    documents: int = 0
-    error: str = ""
-    task: asyncio.Task[None] | None = None
-
-    @property
-    def alive(self) -> bool:
-        return self.task is not None and not self.task.done()
-
-    def summary(self) -> Results:
-        seconds = time.monotonic() - self.started
-        return {
-            "documents": self.documents,
-            "seconds": seconds,
-            "docs_per_s": self.documents / seconds if seconds > 0 else 0.0,
-            "error": self.error,
-        }
+    spec: corpus.Spec
+    layout: corpus.Layout
+    start: int
+    rate: float
+    batch: int
+    in_flight: int
 
 
-async def ingest(
-    entry: content_directory.Entry,
-    spec: corpus.Spec,
-    layout: corpus.Layout,
-    start: int,
-    rate: float,
-    batch: int,
-    in_flight: int,
-    writer: Writer,
-) -> None:
-    """Documents from `start` on, written into `entry`'s namespace at `rate` a second until
-    cancelled, in a group no reader is granted: batch k starts k * batch / rate seconds in,
-    at most `in_flight` at once, so a write's own time does not slow the schedule. A
-    failure is kept in `writer`, and the searches go on without it."""
-    hidden = layout.groups  # one past every group a reader may be granted
+# Told of each landed batch: its index, its start in seconds and its documents written.
+Landed = Callable[[int, float, int], None]
+
+
+async def ingest(entry: content_directory.Entry, job: Ingest, landed: Landed) -> None:
+    """`job`'s documents written into `entry`'s namespace until cancelled, in a group no
+    reader is granted: batch k is due k * batch / rate seconds in, at most `in_flight` at
+    once, so a write's own time does not slow the schedule. A batch starts at its due time,
+    or later when no slot was free then."""
+    hidden = job.layout.groups  # one past every group a reader may be granted
+    began = time.monotonic()
 
     async def write(k: int) -> None:
-        await asyncio.sleep(max(0.0, writer.started + k * batch / rate - time.monotonic()))
-        docs = list(corpus.documents(spec, start + k * batch, batch))
-        got = await load.write_batch(entry, docs, layout, group_index=hidden)
-        writer.documents += got.documents
+        due = k * job.batch / job.rate
+        started = max(due, time.monotonic() - began)
+        await asyncio.sleep(max(0.0, began + due - time.monotonic()))
+        docs = list(corpus.documents(job.spec, job.start + k * job.batch, job.batch))
+        got = await load.write_batch(entry, docs, job.layout, group_index=hidden)
+        landed(k, started, got.documents)
 
     def batches() -> Iterator[Any]:
         k = 0
@@ -258,10 +253,120 @@ async def ingest(
             yield write(k)
             k += 1
 
+    await load.bounded(batches(), job.in_flight)
+
+
+def reached_rate(landed: Mapping[int, tuple[float, int]], batch: int, rate: float) -> float:
+    """The documents a second the writer reached over the batches that landed in order from
+    the first: their documents over the time from its start to the end of the last one's
+    slot, its start plus `batch / rate`. A batch's landing lags its start by the writer's
+    batch timers, so the time it landed would hold every rate below `rate`."""
+    k = 0
+    while k in landed:
+        k += 1
+    if not k:
+        return 0.0
+    return sum(landed[i][1] for i in range(k)) / (landed[k - 1][0] + batch / rate)
+
+
+async def write_until(
+    job: Ingest, tell: Callable[[tuple[Any, ...]], None], stopped: Callable[[], bool]
+) -> None:
+    """The writer process's work: its own Postgres pool and ClickHouse clients, the INGEST
+    namespace's writer leases taken and given up (`load.writing`), and `ingest` run until
+    `stopped`. It tells each landed batch, and the error that stopped it."""
+    await pg.open_pool()
+    cell = ch.get_client()
     try:
-        await load.bounded(batches(), in_flight)
-    except Exception as e:  # noqa: BLE001 — a dead writer is recorded and the searches go on
-        writer.error = f"{type(e).__name__}: {e}"
+        await cell.connect()
+        async with load.writing():
+            entry = (await content_directory.resolve(load.ORG, [INGEST])).placed[INGEST]
+            task = asyncio.create_task(
+                ingest(entry, job, lambda k, at, n: tell(("landed", k, at, n)))
+            )
+            while not task.done() and not stopped():
+                await asyncio.wait({task}, timeout=STOP_POLL_S)
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+    except Exception as e:  # noqa: BLE001 — a dead writer is told, and the searches go on
+        tell(("error", f"{type(e).__name__}: {e}"))
+    finally:
+        await ch.disconnect_content_shard_clients()
+        await cell.disconnect()
+        await pg.close_pool()
+
+
+def _writer_main(job: Ingest, events: Any, stop: Any) -> None:
+    parent = multiprocessing.parent_process()
+
+    def stopped() -> bool:
+        # A writer whose run died stops too: a killed run leaves no writer behind.
+        return stop.is_set() or parent is None or not parent.is_alive()
+
+    asyncio.run(write_until(job, events.put, stopped))
+
+
+@dataclass
+class Writer:
+    """The writer process that adds documents while the searches run, and what it told: each
+    landed batch's start and documents, and the error that stopped it."""
+
+    process: Any
+    events: Any
+    stop: Any
+    rate: float
+    batch: int
+    landed: dict[int, tuple[float, int]] = field(default_factory=dict)
+    error: str = ""
+
+    def poll(self) -> None:
+        while True:
+            try:
+                event = self.events.get_nowait()
+            except queue.Empty:
+                return
+            if event[0] == "landed":
+                self.landed[event[1]] = (event[2], event[3])
+            else:
+                self.error = event[1]
+
+    @property
+    def alive(self) -> bool:
+        self.poll()
+        return self.process.is_alive() and not self.error
+
+    def summary(self) -> Results:
+        self.poll()
+        error = self.error
+        if not error and not self.process.is_alive():
+            error = f"the writer process exited with code {self.process.exitcode}"
+        return {
+            "documents": sum(n for _, n in self.landed.values()),
+            "batches": len(self.landed),
+            "docs_per_s": reached_rate(self.landed, self.batch, self.rate),
+            "error": error,
+        }
+
+    def close(self) -> None:
+        """The process stopped: asked to give up its leases, killed when it does not."""
+        self.stop.set()
+        self.process.join(STOP_WAIT_S)
+        if self.process.is_alive():
+            self.process.kill()
+            self.process.join()
+
+
+def start_writer(job: Ingest) -> Writer:
+    """The writer process started, fresh (spawned), so it inherits no loop, pool or client
+    of this one."""
+    ctx = multiprocessing.get_context("spawn")
+    events, stop = ctx.Queue(), ctx.Event()
+    process = ctx.Process(
+        target=_writer_main, args=(job, events, stop), name="content-ladder-writer", daemon=True
+    )
+    process.start()
+    return Writer(process, events, stop, job.rate, job.batch)
 
 
 class Unchecked(ValueError):
@@ -278,6 +383,17 @@ def calibrated(found: Mapping[str, Any]) -> corpus.Spec:
     if failed:
         raise Unchecked(f"the rig's generator check failed on {', '.join(failed)}")
     return corpus.Spec(**found["spec"])
+
+
+def drawn(args: argparse.Namespace) -> dict[str, Any]:
+    """What sets a run's documents, readers, queries, truth and writer beside the generator:
+    a resumed run must be given the same."""
+    return {
+        "documents": args.documents or gates.RUNGS["L"].documents,
+        "seed": args.seed,
+        "queries": args.queries,
+        "ingest_rate": args.ingest_rate,
+    }
 
 
 async def rung_l(
@@ -299,12 +415,42 @@ async def rung_l(
         writer = args.writer or f"{settings.ch_host}:{settings.ch_port}"
         stack = load.Stack(writer, args.search or writer, args.database, args.target_bytes)
         shard = await load.register(stack, resume=args.resume)
-        async with load.writing():
-            return await _on_stack(args, spec, shard, cell, save, kept)
+        return await _on_stack(args, spec, shard, cell, save, kept)
     finally:
         await ch.disconnect_content_shard_clients()
         await cell.disconnect()
         await pg.close_pool()
+
+
+async def _loaded(
+    args: argparse.Namespace,
+    spec: corpus.Spec,
+    shard: int,
+    readable: Mapping[str, content_directory.Entry],
+    layout: corpus.Layout,
+) -> tuple[load.Loaded, dict[str, str]]:
+    """The corpus loaded by this process as the readable namespaces' writer, their term
+    statistics refreshed and their slices trained; the path a search takes in each. The
+    writer leases are given up once the training caught up, so nothing writes here while the
+    searches run."""
+    async with load.writing():
+        loaded = await load.load(
+            readable,
+            spec,
+            layout,
+            layout.documents,
+            args.batch,
+            in_flight=args.in_flight,
+            resume=args.resume,
+            progress=_progress,
+        )
+        if loaded.refused or loaded.vectors_dropped:
+            raise SystemExit(
+                f"{loaded.refused} documents refused and {loaded.vectors_dropped} vectors "
+                "dropped: the truth would hold rows the store does not"
+            )
+        await load.term_statistics(shard)
+        return loaded, await load.trained(shard, readable)
 
 
 async def _on_stack(
@@ -320,32 +466,17 @@ async def _on_stack(
     )
     if why is not None:
         raise SystemExit(f"refused: {why}; build the stack as docs/benchmarks/running.md says")
-    results: Results = {"rung": "L", "spec": asdict(spec), "searches": list(kept)}
+    results: Results = {"rung": "L", "spec": asdict(spec), "drawn": drawn(args)}
+    results["searches"] = list(kept)
     save(results)  # before the load, so a resumed run can check it loads the same corpus
-    total = args.documents or gates.RUNGS["L"].documents
+    total = results["drawn"]["documents"]
     entries = await load.place(shard, (*load.NAMESPACES, INGEST))
     readable = {n: e for n, e in entries.items() if n != INGEST}
     width = load.width(entries[load.NAMESPACES[0]])
     if spec.dims != width:
         raise SystemExit(f"the rig's generator is {spec.dims} wide, the namespaces' model {width}")
     layout = corpus.Layout(total)
-    loaded = await load.load(
-        readable,
-        spec,
-        layout,
-        total,
-        args.batch,
-        in_flight=args.in_flight,
-        resume=args.resume,
-        progress=_progress,
-    )
-    if loaded.refused or loaded.vectors_dropped:
-        raise SystemExit(
-            f"{loaded.refused} documents refused and {loaded.vectors_dropped} vectors dropped: "
-            "the truth would hold rows the store does not"
-        )
-    await load.term_statistics(shard)
-    paths = await load.trained(shard, readable)
+    loaded, paths = await _loaded(args, spec, shard, readable, layout)
     grants = draw_grants(layout, loaded.counts, args.seed)
     queries = corpus.queries(spec, args.queries)
     terms = [t for q in queries for t in rig.query_terms(q.text)]
@@ -363,23 +494,16 @@ async def _on_stack(
     searched = {(r["class"], r["share"], r["cache"]) for r in kept}
     writer = None
     if args.ingest_rate > 0:
-        writer = Writer()
         # Past the corpus at a base drawn afresh each run: a resumed run's writer must not
         # write a document an earlier run's wrote, since a rewrite naming no head is refused.
         start = total + secrets.randbelow(1 << 40)
-        writer.task = asyncio.create_task(
-            ingest(
-                entries[INGEST],
-                spec,
-                layout,
-                start,
-                args.ingest_rate,
-                args.batch,
-                args.in_flight,
-                writer,
-            )
+        writer = start_writer(
+            Ingest(spec, layout, start, args.ingest_rate, args.batch, args.in_flight)
         )
     try:
+        # The searches start once the writer's first batch landed, past its leases' take.
+        while writer is not None and writer.alive and not writer.landed:  # noqa: ASYNC110 — another process tells it
+            await asyncio.sleep(STOP_POLL_S)
         for cls, by_share in grants.items():
             for share, groups in by_share.items():
                 granted = range(layout.groups) if groups is None else groups
@@ -396,10 +520,8 @@ async def _on_stack(
                     results["ingest"] = None if writer is None else writer.summary()
                     save(results)
     finally:
-        if writer is not None and writer.task is not None:
-            writer.task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await writer.task
+        if writer is not None:
+            writer.close()
     return results
 
 

@@ -2326,29 +2326,36 @@ PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
   that failed the check. It loads the corpus through the content writers onto the
   ClickHouse and Postgres in its environment, which must be the ladder's own and migrated:
   it refuses a content directory that holds another org.
-- The stack's ClickHouse keeps its parts on an S3-compatible object store behind a cache
-  disk, its default storage policy, as ClickHouse Cloud does. `run` refuses a shard table
-  on any other disk: there a dropped cache leaves the operating system's page cache warm
-  and no read is a GET.
-- `run` writes `--in-flight` batches of `--batch` documents at once. With `--resume` it
-  continues a run on the same stack, `--rig` and `--out`: a document already written is
-  not drawn again, only its vectors that did not land are sent, and the rows the `--out`
-  file holds are kept. It refuses an `--out` file that holds no run of the same generator.
-  How long a load takes depends on the load host's CPU, since the generator draws every
-  document's text in the harness's process.
+- The stack's ClickHouse keeps its parts on an object store behind a cache disk, its default
+  storage policy: S3 behind a cache disk, as ClickHouse Cloud does, or the local object
+  store of `dev/clickhouse-shard/`. For the local one, mount its `storage.xml` under
+  `config.d` and its `profile.xml` under `users.d`, with a later `config.d` file that raises
+  `max_server_memory_usage` and the cache's `max_size`, which are sized for the fault gate,
+  to fit the rung. `run` refuses a shard table on any other disk: there a dropped cache
+  leaves the operating system's page cache warm, and no read goes to an object store.
+- `run` runs `--in-flight` writes at once, each of `--batch` documents of one namespace. The
+  load is CPU-bound in the harness's one process, mostly in the writers' batch work: about
+  50 ms of CPU a document, so about 14 hours for 10^6 documents. With `--resume` it
+  continues a run on the same stack, `--rig` and `--out`: a document already written is not
+  drawn again, only its vectors that did not land are sent, and the rows the `--out` file
+  holds are kept. It refuses an `--out` file that holds a run of another generator,
+  `--documents`, `--seed`, `--queries` or `--ingest-rate`.
 - One document in 2,000 is namespace-wide: every reader reads it, and the term statistics
   count it, as they count namespace-wide documents alone. The others are access-listed.
   The first namespace holds 3 documents in 10, so at 10^6 documents its slice passes the
   exhaustive-read threshold; `run` waits for each slice's training and records on each row
   whether each namespace was read through its lists or whole.
-- `run` waits for the term statistics to settle and refreshes them, then computes the
-  exact hybrid truth for each class and reader share with the statistics the server keeps.
-  It runs each cell warm, after a warm-up pass, with the shards' file caches dropped, and
-  fully cold, the early page in one pass and the complete answer in another. Each search's
-  bytes read, fetched from the object store and read from the cache, its CPU and GETs come
-  from `system.query_log` under a tag of its own. With `--ingest-rate` a writer adds
-  documents at that rate while the searches run, and the rate it reached is recorded. The
-  results are saved after each row. On a local object store it spends nothing.
+- `run` waits for the term statistics to settle and refreshes them, then computes the exact
+  hybrid truth for each class and reader share with the statistics the server keeps. It runs
+  each cell warm, after a warm-up pass, with the shards' file caches dropped, and fully
+  cold, the early page in one pass and the complete answer in another. Each search's bytes
+  read, the bytes the filesystem cache read from the object store and served itself, its CPU
+  and its S3 GETs (none on a local object store) come from `system.query_log` under a tag of
+  its own. With `--ingest-rate` a writer process of its own adds documents at that rate
+  while the searches run, so its work never delays a timed search; the searches start once
+  its first batch has landed. The rate it reached counts the batches that landed in order,
+  over their schedule. The results are saved after each row. On a local object store it
+  spends nothing.
 - `judge` merges the results files, reads from the model file the lines measured or priced
   before the harness, the cost model's other lines and the reference ingest rate
   (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A gate whose section

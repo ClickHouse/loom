@@ -3,17 +3,17 @@ Postgres authority on a stack of the ladder's own.
 
 The loader registers the stack's warehouse and shard in the content directory, places the
 ladder's namespaces of its own org on it, and writes the corpus through the namespace
-writers' batch (`content_writer.write`, then each chunk's vector by `submit_vectors`), a
-batch of documents at a time, so the generator's vectors never sit in memory whole. Several
-batches are in flight at once, each writing its namespaces and their writer buckets at once,
-so the vectors of all of them wait out one writer batch timer together. As the writer, it
-trains each slice's lists when its batches make a training due. Once it is done, it runs the
-term statistics refresh as the hourly worker does, each hour of term changes once it has
-settled (`term_statistics`), and waits for each slice's training to catch up (`trained`). A
-run that stopped part way is resumed on the same stack: a document already written is not
-written again, and its vectors are sent only where they did not all land. It starts no
-server and answers no op, and it refuses a directory that holds another org: no caller's
-namespace is ever placed on a shard by it.
+writers' batch (`content_writer.write`, then each chunk's vector by `submit_vectors`). Each
+write holds one namespace's next batch of documents, so the generator's vectors never sit in
+memory whole, and a few writes are in flight at once, so their vectors wait out one writer
+batch timer together. As the writer (`writing`), it trains each slice's lists when its
+batches make a training due. Once it is done, it runs the term statistics refresh as the
+hourly worker does, each hour of term changes once it has settled (`term_statistics`), and
+waits for each slice's training to catch up (`trained`). A run that stopped part way is
+resumed on the same stack: a document already written is not written again, and its vectors
+are sent only where they did not all land. It starts no server and answers no op, and it
+refuses a directory that holds another org: no caller's namespace is ever placed on a shard
+by it.
 
 A search is measured in one of three cache states (`Cache`): warm, as the searches before it
 left the caches; cold data, the shards' filesystem caches dropped and every process's caches
@@ -21,9 +21,9 @@ kept; and fully cold, every cache dropped, ClickHouse's in-memory caches and thi
 directory, plans and term statistics too, as a process just started finds them. The cold
 states mean something only where the shards' parts live on an object store behind a
 filesystem cache (`cold_storage_refusal`). Each search runs under a query tag of its own,
-and its statements' bytes read, bytes fetched from the object store and from the cache,
-CPU-seconds and object-store GETs are summed from `system.query_log` on every server it
-reached. Its query's vector is the generator's, answered in this process
+and its statements' bytes read, the bytes the filesystem cache read from its object store
+and served itself, CPU-seconds and S3 GETs are summed from `system.query_log` on every
+server it reached. Its query's vector is the generator's, answered in this process
 (`generator_embeds`): the embedder's own cost is the embedder gate's.
 """
 
@@ -95,6 +95,9 @@ TRAINING_WAIT_S = 4 * 3600.0
 TRAINING_POLL_S = 60.0
 # Tries of a query-log read that a busy server refused.
 READ_TRIES = 5
+# How long a writer's statement waits for one of the process's ClickHouse connections: a
+# batch's inserts fan out past the pool, and no caller waits on them.
+POOL_WAIT_MS = 600_000
 
 
 class SharedStack(Exception):
@@ -115,14 +118,21 @@ class Stack:
 
 @contextlib.asynccontextmanager
 async def writing() -> AsyncIterator[None]:
-    """This process as its stack's one writer: it takes the writer buckets' leases under
-    `LOADER_ADDRESS`, which no process forwards to as the stack has no other writer, and
-    gives them up on the way out."""
+    """This process as a writer of its stack: it takes the writer buckets' leases under
+    `LOADER_ADDRESS`, which no process forwards to, as each writer of the stack writes
+    namespaces of its own, and gives them up on the way out. Meanwhile its statements wait
+    up to `POOL_WAIT_MS` for a ClickHouse connection, where a server's are refused after
+    `ch_pool_wait_ms`."""
     cw.set_pod_address(LOADER_ADDRESS)
+    wait_ms = settings.ch_pool_wait_ms
+    settings.ch_pool_wait_ms = POOL_WAIT_MS
     try:
         yield
     finally:
-        await cw.shut_down()
+        try:
+            await cw.shut_down()
+        finally:
+            settings.ch_pool_wait_ms = wait_ms
 
 
 async def refuse_shared(*, fresh: bool = False) -> None:
@@ -440,27 +450,32 @@ async def load(
     progress: Callable[[Loaded], None] = lambda _: None,
 ) -> Loaded:
     """The corpus's first `total` documents written, each into its namespace of `NAMESPACES`
-    (`namespace_of`), a batch of `batch_documents` at a time and `in_flight` batches at
-    once, each batch's namespaces at once (`load_documents`)."""
+    (`namespace_of`): each write holds the next `batch_documents` documents of one
+    namespace, the last of each namespace fewer, and `in_flight` writes run at once
+    (`load_documents`)."""
     done, started = Loaded(counts=[0] * total), time.monotonic()
 
-    async def batch(start: int) -> None:
-        by: dict[str, list[int]] = {}
-        for d in range(start, min(start + batch_documents, total)):
-            by.setdefault(namespace_of(d), []).append(d)
-        found = await asyncio.gather(
-            *(load_documents(entries[n], spec, layout, ds, resume=resume) for n, ds in by.items())
-        )
-        for got, counts in found:
-            done.add(got)
-            for d, n in counts.items():
-                done.counts[d] = n
+    async def write(namespace: str, indices: list[int]) -> None:
+        got, counts = await load_documents(entries[namespace], spec, layout, indices, resume=resume)
+        done.add(got)
+        for d, n in counts.items():
+            done.counts[d] = n
         done.seconds = time.monotonic() - started
         progress(done)
 
+    def writes() -> Iterator[Awaitable[None]]:
+        pending: dict[str, list[int]] = {}
+        for d in range(total):
+            part = pending.setdefault(namespace_of(d), [])
+            part.append(d)
+            if len(part) == batch_documents:
+                yield write(namespace_of(d), pending.pop(namespace_of(d)))
+        for namespace, part in pending.items():
+            yield write(namespace, part)
+
     if batch_documents < 1:
         raise ValueError("a batch holds a document")
-    await bounded((batch(s) for s in range(0, total, batch_documents)), in_flight)
+    await bounded(writes(), in_flight)
     return done
 
 
@@ -519,10 +534,10 @@ async def trained(
         await asyncio.sleep(TRAINING_POLL_S)
 
 
-# The disks under each MergeTree table of a database: an object store behind a filesystem
-# cache shows as a remote disk with a cache path.
+# The disks under each MergeTree table of a database: an object store, S3 or a local one,
+# behind a filesystem cache shows as an object-storage disk with a cache path.
 _DISKS = (
-    "SELECT t.name AS table, d.name AS disk, d.is_remote AS remote, d.cache_path AS cache "
+    "SELECT t.name AS table, d.name AS disk, d.type AS type, d.cache_path AS cache "
     "FROM system.tables AS t "
     "INNER JOIN (SELECT policy_name, arrayJoin(disks) AS disk FROM system.storage_policies) "
     "AS p ON p.policy_name = t.storage_policy "
@@ -534,13 +549,18 @@ _DISKS = (
 async def cold_storage_refusal(client: Any, database: str) -> str | None:
     """Why a search of the shard tables in `database` cannot be measured cold: a table on a
     disk that is not an object store behind a filesystem cache, as ClickHouse Cloud keeps
-    them. On a local disk a dropped cache leaves the operating system's page cache warm and
-    no read is a GET. None when every table's every disk is one."""
+    them on S3 and `dev/clickhouse-shard/` on a local object store. On a plain local disk a
+    dropped cache leaves the operating system's page cache warm, and no read goes to an
+    object store. None when every table's every disk is one."""
     rows = await client.query_all(_DISKS, {"db": database})
     if not rows:
         return f"database {database!r} holds no MergeTree table"
     bare = sorted(
-        {f"{r['table']} on {r['disk']}" for r in rows if not (r["remote"] and r["cache"])}
+        {
+            f"{r['table']} on {r['disk']}"
+            for r in rows
+            if not (r["type"] == "ObjectStorage" and r["cache"])
+        }
     )
     if bare:
         return (
@@ -596,21 +616,24 @@ async def drop_caches(servers: Sequence[Any], cache: Cache) -> None:
         forget_process_caches()
 
 
-# Initial statements only: a parallel replica's statement carries its initial statement's
-# comment, and the initial statement's counters already hold what it read. `read_bytes` is
-# what the statements processed, uncompressed, whatever the caches held; the bytes fetched
-# from the object store and read from the filesystem cache are what a cold search pays.
+# Every statement under the tag, a parallel replica's or a remote() shard's too, which
+# carries its initial statement's comment: each logs only its own CPU and storage reads.
+# Bytes read come from the initial statements alone, whose counts already hold what their
+# secondary statements read. `read_bytes` is what the statements processed, uncompressed,
+# whatever the caches held. The bytes the filesystem cache read from its object store, S3 or
+# a local one, and the bytes it served itself are what a cold search pays; GETs are S3's, so
+# 0 on a local object store.
 _STATEMENTS = """
-SELECT count() AS statements,
-       sum(read_bytes) AS read_bytes,
-       sum(ProfileEvents['ReadBufferFromS3Bytes']) AS fetched_bytes,
+SELECT countIf(is_initial_query) AS statements,
+       sumIf(read_bytes, is_initial_query) AS read_bytes,
+       sum(ProfileEvents['CachedReadBufferReadFromSourceBytes']) AS fetched_bytes,
        sum(ProfileEvents['CachedReadBufferReadFromCacheBytes']) AS cached_bytes,
        sum(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds'])
            / 1e6 AS cpu_s,
        sum(ProfileEvents['DiskS3GetObject']) AS gets
 FROM system.query_log
 WHERE event_date >= yesterday() AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
-  AND is_initial_query AND position(log_comment, {tag:String}) > 0
+  AND position(log_comment, {tag:String}) > 0
 """
 
 

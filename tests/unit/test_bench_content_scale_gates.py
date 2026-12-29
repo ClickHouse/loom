@@ -52,7 +52,7 @@ def passing_results() -> dict[str, Any]:
     searches += [_search("one", 1.0, "warm", layout) for layout in gates.LAYOUTS[1:]]
     return {
         "searches": searches,
-        "ingest": {"documents": 7200, "seconds": 600.0, "docs_per_s": 12.0, "error": ""},
+        "ingest": {"documents": 7200, "batches": 36, "docs_per_s": 12.0, "error": ""},
         "keyed_reads": {
             "searches": [
                 {"case": "normal", "reads": 250, "refill_rounds": 0, "extra_rounds": 0},
