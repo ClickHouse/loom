@@ -191,19 +191,12 @@ def _previewed_call(
         or file_passage_pairs.competing_caller(
             edge, (d.path for d in sources._passage_docs), sources._passage_links
         )
-        # A wrapped or split call may have no lexical edge. Decline even
-        # a possible second caller before accepting distant evidence.
-        or any(
-            all(_mentions(doc, {word}) for word in edge.terms)
-            for doc in sources._passage_docs
-            if doc.path not in (edge.a, edge.b)
-        )
     ):
         return False
     callers = [e.caller for e in sources.catalog._links if e.target is rows[0]]
     return {c.path for c in callers} == {edge.a if edge.from_left else edge.b} and any(
         file_declaration_evidence._supported(sources, c)
-        and edge.symbol in sources._declaration_sites[c.qualified].calls
+        and edge.symbol in sources._declaration_sites[c.qualified].sole_calls
         and operands <= terms.terms(c.name, _digest)
         for c in callers
     )
@@ -272,19 +265,17 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
         # on opposite sides, or both actions in code at the exact helper's caller.
         docs = {d.path: d for d in sources._passage_docs}
         call, definition = (edge.left, edge.right) if edge.from_left else (edge.right, edge.left)
-        a, b = first - second, second - first
+        report = terms.terms(query.partition(parts[0])[0], _digest)
+        a, b = first - second - report, second - first - report
         nearby = any(
             _in_code(docs[pair.caller], call, left - edge.terms)
             and _in_code(docs[pair.target], definition, right)
             for left, right in ((a, b), (b, a))
         )
-        report = terms.terms(query.partition(parts[0])[0], _digest)
         if not nearby and (
             not survey.first.files[pair.caller].local
             or not survey.second.files[pair.caller].local
-            or not _previewed_call(
-                sources, edge, preview[pair.target], docs[pair.caller], a - report, b - report
-            )
+            or not _previewed_call(sources, edge, preview[pair.target], docs[pair.caller], a, b)
         ):
             return None
     return pair

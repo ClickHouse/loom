@@ -203,6 +203,9 @@ async def test_a_distant_action_cannot_nominate_an_unseen_caller() -> None:
         "shared noun",
         "helper only",
         "wrapped rival",
+        "interpolation",
+        "long rival",
+        "nearby noun",
         "split rival",
         "report noun",
         "name only",
@@ -240,6 +243,16 @@ async def test_a_previewed_operation_can_identify_its_caller_by_a_shared_operand
             .partition("def set_precision")[0]
             + "def inspect(self, charge): return charge\n"
         )
+    if variant == "interpolation":
+        files["src/spare.py"] = (
+            "from . import collect\n\ndef other(box): return f'{collect.round_parcel_weight(box, 1)}'\n"
+        )
+    if variant == "long rival":
+        files["src/spare.py"] = (
+            "def other(box): return " + " " * 2100 + "(round_parcel_weight)(box, 1)\n"
+        )
+    if variant == "nearby noun":
+        query = "A parcel carries a handling charge. What triggers rounding, and who encrypts the charge?"
     if variant == "wrapped rival":
         files["src/spare.py"] = "def other(box): return (round_parcel_weight)(box, 1)\n"
     if variant == "split rival":
@@ -813,3 +826,9 @@ async def test_a_report_detail_or_name_only_match_cannot_choose_between_callers(
     catalog = _catalog(text=files, linked=linked)
     choice = await _choice(query)
     assert choice.linked_pair(query, sources=catalog, expected_commit=_HEAD) is None
+
+
+async def test_a_repeated_report_noun_alone_cannot_support_the_other_action() -> None:
+    query = "A parcel has a weight and a handling charge. Where is the charge encrypted, and how does the tariff round the amount?"
+    choice = await _choice(query, paths=(_TARGET,))
+    assert choice.linked_pair(query, sources=_catalog(), expected_commit=_HEAD) is None

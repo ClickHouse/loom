@@ -46,6 +46,7 @@ class Site(NamedTuple):
     declaration: _Declaration
     loads: tuple[tuple[bytes, int], ...]
     calls: frozenset[bytes] = frozenset()
+    sole_calls: frozenset[bytes] = frozenset()
 
 
 def _member_words(name: str) -> str:
@@ -158,6 +159,34 @@ def _check_reads(
             sites[key] = site._replace(loads=tuple(x for x in site.loads if x[0] not in ambiguous))
 
 
+def _mark_sole_calls(
+    catalog: FileCatalog, sources: Mapping[str, str], sites: dict[str, Site]
+) -> None:
+    # The lexical index masks interpolations and clips long lines. Before a
+    # caller claims a helper, exclude its spelling anywhere in a third file.
+    names = {
+        (edge.target.name, edge.caller.path, edge.target.path)
+        for edge in catalog._links
+        if edge.kind == "calls"
+        and edge.caller.path != edge.target.path
+        and (caller := sites.get(edge.caller.qualified))
+        and _digest(edge.target.name) in caller.calls
+        and _member_words(edge.target.name)
+    }
+    if len(names) > 64:
+        return
+    unique = {
+        _digest(name)
+        for name, origin, destination in names
+        if not any(
+            name in text for file, text in sources.items() if file not in (origin, destination)
+        )
+    }
+    for qualified, site in sites.items():
+        if site.calls & unique:
+            sites[qualified] = site._replace(sole_calls=site.calls & unique)
+
+
 def sites(
     catalog: FileCatalog, sources: Mapping[str, str], trees: dict[str, ast.Module], links: Links
 ) -> dict[str, Site]:
@@ -223,6 +252,7 @@ def sites(
             verified.update(sites_by_name)
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return {}
+    _mark_sole_calls(catalog, sources, verified)
     return verified
 
 
