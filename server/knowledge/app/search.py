@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
-import logging
 import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -23,7 +22,7 @@ from typing import TYPE_CHECKING, Any, Protocol, TypedDict, get_args
 
 from server.core import ch_params, label_scope, leg_work, naming, ttl_cache
 from server.core.background import gather_or_cancel
-from server.core.ch import pool_has_room, query_step_tag, set_query_tag, stops_when_cut
+from server.core.ch import query_step_tag, set_query_tag, stops_when_cut
 from server.core.datetimes import parse_iso_dt
 from server.core.past_time import bound_time
 from server.core.read_envelope import WithheldReason
@@ -61,8 +60,6 @@ from server.settings import settings
 
 if TYPE_CHECKING:
     from server.knowledge.app.vector_index_read import ClusteredPage, GraphPage, Plan
-
-log = logging.getLogger(__name__)
 
 
 class _CHClient(Protocol):
@@ -427,7 +424,7 @@ async def hybrid_search(
     (`coverage_tally.count_beside`). Under an assistant answer's token the namespaces of
     the answer's cut (`coverage_tally.carried`) are ranked beside the same way, in a count
     of their own kept apart from the request's reply, whose chunks at or nearer than the
-    page's last hit go to the answer's cut alone (`_count_carried`).
+    page's last hit go to the answer's cut alone (`_count_cut` with `carried`).
     """
     # Imported here: the index read's module reads this one's query, hit and filters.
     from server.knowledge.app import vector_index_read
@@ -448,88 +445,58 @@ def _leg(q: HybridSearchQuery, plain: leg_work.SearchLeg) -> leg_work.SearchLeg:
 
 async def _ranked_by_vector(q: HybridSearchQuery, ch: _CHClient, record: bool) -> list[ChunkHit]:
     """`hybrid_search`'s reads: its page, and beside it, each a count of its own, the count
-    of what the audience cut (`_cut_nearest`) and that of the shadow rows it withheld for
-    their label (`_label_nearest`), so a count that fails leaves the other standing."""
+    of what the audience cut (`_cut_nearest`), that of the shadow rows it withheld for
+    their label (`_label_nearest`) and that of the answer's cut, so a count that fails
+    leaves the others standing."""
     page = _vector_page(
         dataclasses.replace(q, audience_withheld=(), counts_labels=False), ch, record
     )
-    carried = _carried(q)
+    carried = coverage_tally.carried(
+        q.org,
+        besides={*q.namespaces, *q.audience_withheld},
+        cap=settings.knowledge_search_max_namespaces,
+    )
     if not q.audience_withheld and not q.counts_labels and not carried:
         return await page
     slots = await _cut_slots(q) if q.audience_withheld else 0
+    answer_cut = dataclasses.replace(q, audience_withheld=carried)
+    # None when the slots could not be read: the answer's cut is then not counted.
+    answer_slots = await coverage_tally.apart(_cut_slots(answer_cut)) if carried else None
     served = asyncio.ensure_future(page)
     counts: list[Awaitable[None]] = []
     if q.audience_withheld:
         counts.append(_count_cut(q, ch, served, slots))
     if q.counts_labels:
         counts.append(_count_labels(q, ch, served))
-    if carried:
-        cut = dataclasses.replace(q, audience_withheld=carried)
-        counts.append(_count_carried(cut, ch, served))
+    if answer_slots is not None:
+        counts.append(_count_cut(answer_cut, ch, served, answer_slots, carried=True))
     await gather_or_cancel(*counts)
     return served.result()
 
 
-def _carried(q: HybridSearchQuery) -> tuple[str, ...]:
-    """The answer's cut a vector ranking of `q` counts apart (`coverage_tally.carried`), but
-    the namespaces it reads or counts as its own request's cut, at most
-    `knowledge_search_max_namespaces` of them."""
-    own = {*q.namespaces, *q.audience_withheld}
-    names = [ns for ns in coverage_tally.carried(q.org) if ns not in own]
-    return tuple(names[: settings.knowledge_search_max_namespaces])
-
-
-async def _count_carried(
-    cut: HybridSearchQuery, ch: _CHClient, page: Awaitable[list[ChunkHit]]
-) -> None:
-    """Count into the answer's cut, beside `page`, the chunks of `cut.audience_withheld`
-    at or nearer than its last hit, or every one `_cut_nearest` ranks when the page holds
-    fewer than `top_k`, each source once, against the pages of a search's passes merged
-    (`coverage_tally.rank_carried`). Read apart from the request's reply
-    (`coverage_tally.apart`), and sent only when the pool has a free slot for each of its
-    statements (`_cut_slots`). A count not sent, failed or still running
-    `coverage_tally.COUNT_WAIT_S` after the page is read counts nothing and marks nothing;
-    a page that raises stops it."""
-
-    async def nearest() -> list[ChunkHit] | None:
-        with coverage_tally.apart():
-            if not pool_has_room(await _cut_slots(cut)):
-                return None
-            return await _cut_nearest(cut, ch)
-
-    counting = asyncio.ensure_future(nearest())
-    try:
-        served = await page
-    except BaseException:
-        counting.cancel()
-        await asyncio.gather(counting, return_exceptions=True)
-        raise
-    try:
-        hits = await asyncio.wait_for(counting, coverage_tally.COUNT_WAIT_S)
-    except Exception as e:  # noqa: BLE001 — a count of the answer's cut must not touch the page it counts for
-        log.debug("knowledge.search: the answer's cut was not counted: %r", e)
-        return
-    if hits:
-        # The nearer ranks first: each key is the distance negated.
-        coverage_tally.rank_carried(
-            "semantic",
-            cut.namespaces,
-            [((h.namespace, h.source_uri), -h.distance) for h in hits],
-            [-h.distance for h in served],
-            int(cut.top_k),
-        )
-
-
 async def _count_cut(
-    q: HybridSearchQuery, ch: _CHClient, page: Awaitable[list[ChunkHit]], slots: int
+    q: HybridSearchQuery,
+    ch: _CHClient,
+    page: Awaitable[list[ChunkHit]],
+    slots: int,
+    *,
+    carried: bool = False,
 ) -> None:
     """Count under `audience`, beside `page`, the chunks of the namespaces the request's
-    audience cut at or nearer than its last hit (`_cut_nearest`)."""
+    audience cut at or nearer than its last hit (`_cut_nearest`). `carried`: those of the
+    answer's cut, read apart from the request (`coverage_tally.apart`) and counted into the
+    answer's cut alone; such a count not sent, failed or past the wait marks nothing."""
+
+    async def count() -> list[ChunkHit] | None:
+        if carried:
+            return await coverage_tally.apart(_cut_nearest(q, ch))
+        return await _cut_nearest(q, ch)
+
     served, hits = await coverage_tally.count_beside(
-        page, functools.partial(_cut_nearest, q, ch), provider="knowledge", slots=slots
+        page, count, provider=None if carried else "knowledge", slots=slots
     )
     if hits is not None:
-        _rank_withheld(q, served, hits, "audience")
+        _rank_withheld(q, served, hits, "audience", carried=carried)
 
 
 async def _count_labels(
@@ -549,10 +516,16 @@ async def _count_labels(
 
 
 def _rank_withheld(
-    q: HybridSearchQuery, page: list[ChunkHit], hits: list[ChunkHit], reason: WithheldReason
+    q: HybridSearchQuery,
+    page: list[ChunkHit],
+    hits: list[ChunkHit],
+    reason: WithheldReason,
+    *,
+    carried: bool = False,
 ) -> None:
-    """Hand `hits`, chunks the request's audience withheld for `reason`, to the tally beside
-    the `page` they count against (`coverage_tally.rank_withheld`)."""
+    """Hand `hits`, chunks the request's audience withheld for `reason`, or with `carried`
+    those of the answer's cut, to the tally beside the `page` they count against
+    (`coverage_tally.rank_withheld`)."""
     # The nearer ranks first: each key is the distance negated.
     coverage_tally.rank_withheld(
         "semantic",
@@ -561,6 +534,7 @@ def _rank_withheld(
         [-h.distance for h in page],
         int(q.top_k),
         reason=reason,
+        carried=carried,
     )
 
 

@@ -47,9 +47,9 @@ fan-out's cap mark the tally too.
 A request an assistant answer makes with its token reads only the answer's set, so its
 fan-out cuts none of the namespaces the answer's audience cut from that set. Those, the
 answer's cut (`coverage_tally.carried`), up to the fan-out's cap, are read the same way
-whatever the search's scope, in a task of their own that loads its label scopes apart from
-the search's reply (`coverage_tally.apart`), and each memory that ranks at or above the
-pool's `top_k`-th hit is counted into the answer's cut alone (`coverage_tally.note_carried`),
+whatever the search's scope, in a task of their own run apart from the search's reply
+(`coverage_tally.apart`), and each memory that ranks at or above the pool's `top_k`-th hit
+is counted into the answer's cut alone (`coverage_tally.rank_withheld` with `carried`),
 never into the tally. That count is sent only when the pool has a free slot for each of
 its statements, and one not sent, failed or past the wait counts nothing and marks nothing.
 """
@@ -111,7 +111,7 @@ class _Counts(NamedTuple):
 
     cut: asyncio.Task[_Reads] | None
     labelled: asyncio.Task[list[tuple[str, list[Any]]]] | None
-    carried: asyncio.Task[list[tuple[str, list[Any]]]] | None = None
+    carried: asyncio.Task[list[tuple[str, list[Any]]] | None] | None = None
 
 
 def launch(
@@ -119,7 +119,7 @@ def launch(
 ) -> list[asyncio.Task[Any]]:
     """Start the reads of the namespaces the audience `cut` from the search's fan-out
     beside the home legs over `searched`, and apart from them those of the rows it
-    withheld for their label, and those of the answer's cut (`_carried`);
+    withheld for their label, and those of the answer's cut (`coverage_tally.carried`);
     `ctx.audience_count` keeps them for `count`. None is sent when the request has no
     audience or no open tally, the pass is not its first, or under `entity_type`, which
     leaves the cut namespaces uncounted; nothing of the fan-out's when the search reads
@@ -133,7 +133,11 @@ def launch(
         or input._merged_into_parent
     ):
         return []
-    carried = _carried(input.org, searched, cut)
+    carried = coverage_tally.carried(
+        input.org,
+        besides={*searched, *(cut.names if cut is not None else ())},
+        cap=settings.memory_search_fanout_max_namespaces,
+    )
     if cut is None and not carried:
         return []
     if cut is not None and cut.uncounted:
@@ -166,26 +170,19 @@ def launch(
     return started
 
 
-def _carried(org: str, searched: Sequence[str], cut: AudienceCut | None) -> tuple[str, ...]:
-    """The answer's cut this search counts apart (`coverage_tally.carried`), but those it
-    reads or counts as its own fan-out's cut, at most the fan-out's cap of them."""
-    own = {*searched, *(cut.names if cut is not None else ())}
-    names = [ns for ns in coverage_tally.carried(org) if ns not in own]
-    return tuple(names[: settings.memory_search_fanout_max_namespaces])
-
-
 async def count(ctx: SearchContext) -> None:
     """Join the reads `launch` started, each `coverage_tally.COUNT_WAIT_S` at most, and
     count their memories that rank at or above the `top_k`-th hit of the main pool
     (`ctx.all_hits`, ranked by the legs' own score), each `(namespace, memory_key)` once,
     those of a namespace the audience cut under `audience` and those of the rows it
-    withheld for their label under `label`, by their shadow, which the count settles; mark
-    the tally when a namespace the search reads holds a row of one user."""
+    withheld for their label under `label`, by their shadow, which the count settles, and
+    those of the answer's cut into it alone; mark the tally when a namespace the search
+    reads holds a row of one user."""
     counts: _Counts | None = ctx.audience_count
     if counts is None:
         return
     reads, labelled, held = await asyncio.gather(
-        _joined(counts.cut), _joined(counts.labelled), _quietly(counts.carried)
+        _joined(counts.cut), _joined(counts.labelled), _joined(counts.carried, quiet=True)
     )
     top_k = int(ctx.input.top_k)
     pool = ctx.all_hits
@@ -199,32 +196,30 @@ async def count(ctx: SearchContext) -> None:
         coverage_tally.add_withheld("label", _ranked(shadows, floor))
         coverage_tally.labels_counted(shadow for shadow, _ in shadows)
     if held:
-        coverage_tally.note_carried(_ranked(held, floor))
+        coverage_tally.rank_withheld(
+            "memory",
+            ctx.namespaces,
+            [((ns, h.memory_key), float(h.rank_score)) for ns, hits in held for h in hits],
+            [float(h.rank_score) for h in pool],
+            top_k,
+            carried=True,
+        )
 
 
-async def _joined[T](task: asyncio.Task[T] | None) -> T | None:
+async def _joined[T](task: asyncio.Task[T] | None, *, quiet: bool = False) -> T | None:
     """`task`'s result, `coverage_tally.COUNT_WAIT_S` at most: None when it was not sent,
-    or when it failed or is still running then, which stops it and marks the tally."""
+    or when it failed or is still running then, which stops it and marks the tally; with
+    `quiet`, a count of the answer's cut, it marks nothing, and the search's reply reads as
+    it would without it."""
     if task is None:
         return None
     try:
         return await asyncio.wait_for(task, coverage_tally.COUNT_WAIT_S)
     except Exception as e:  # noqa: BLE001 — a count that fails must not fail the page it counts for
-        _uncounted(e)
-        return None
-
-
-async def _quietly[T](task: asyncio.Task[T] | None) -> T | None:
-    """`task`'s result, `coverage_tally.COUNT_WAIT_S` at most: None when it was not sent,
-    or when it failed or is still running then, which stops it. Unlike `_joined` it marks
-    nothing: a count of the answer's cut that does not finish counts nothing, and the
-    search's reply reads as it would without it."""
-    if task is None:
-        return None
-    try:
-        return await asyncio.wait_for(task, coverage_tally.COUNT_WAIT_S)
-    except Exception as e:  # noqa: BLE001 — a count of the answer's cut must not touch the page it counts for
-        log.debug("memory.search: the answer's cut was not counted: %r", e)
+        if quiet:
+            log.debug("memory.search: the answer's cut was not counted: %r", e)
+        else:
+            _uncounted(e)
         return None
 
 
@@ -252,12 +247,12 @@ async def _reads(nested: SearchContext, namespaces: list[str], cut: tuple[str, .
 
 async def _carried_reads(
     nested: SearchContext, names: tuple[str, ...]
-) -> list[tuple[str, list[Any]]]:
+) -> list[tuple[str, list[Any]]] | None:
     """The main vector search of each of `names`, the answer's cut, read together
     (`_gathered`) under `nested`'s plan, apart from the search's reply
-    (`coverage_tally.apart`)."""
-    with coverage_tally.apart(), query_step_tag("audience_count"), stops_when_cut():
-        return await _gathered(*(_read(nested, ns) for ns in names))
+    (`coverage_tally.apart`): None when they failed or could not verify."""
+    with query_step_tag("audience_count"), stops_when_cut():
+        return await coverage_tally.apart(_gathered(*(_read(nested, ns) for ns in names)))
 
 
 async def _labelled(nested: SearchContext, namespaces: list[str]) -> list[tuple[str, list[Any]]]:

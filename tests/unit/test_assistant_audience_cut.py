@@ -1,15 +1,17 @@
 """What an answer for an audience narrower than its asker tells the asker of the namespaces
-it named that the asker reads and the audience does not, its cut (`AnswerSet.cut`): the
-gate's audience step decides the cut when the answer opens, the answer's token never
-reads it, and each tool call counts the candidates of it that rank onto its page apart
-from its result (`coverage_tally.AnswerCut`). Only the answer's coverage then counts them
+it named that the asker reads and the audience does not, its cut (`runtime._audience_cut`):
+the gate's audience step and then the whole gate for the asker alone decide the cut when
+the answer opens, the answer's token never reads it, and each tool call counts the
+candidates of it that rank onto its page apart from its result
+(`coverage_tally.AnswerCut`). Only the answer's coverage then counts them
 under `withheld.audience`, or reads its live leg skipped or partly searched for the
 audience when the cut holds a live source, so `asker_note` tells the asker alone; the
 text, the citations, every tool result the model reads and the rest of the coverage stay
 as they are without the cut.
 
 A defect these fail on: a cut name in the answer's token or set, a name the gate could
-not check, refused or the audience reads counted as cut, a count that reaches a tool
+not check, refused, refused for a default label the asker cannot read, or the audience
+reads counted as cut, a live source that is not ready counted, a count that reaches a tool
 result the model reads, an answer whose cut matched nothing or holds nothing telling the
 asker, a matched cut or a live source in it the asker is not told of, a `live: false`
 answer told of a live source, or the threaded answer changed by the cut."""
@@ -31,7 +33,7 @@ from server.assistant.app import runtime
 from server.assistant.domain.answer_set import AnswerSet
 from server.auth import authz, namespace_labels, reach, working
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX
-from server.core import request_work
+from server.core import grant_cache, request_work
 from server.core.read_envelope import ABSENCE_SENTENCE, LegCoverage, present_coverage
 from server.knowledge.app import coverage_tally
 from tests.unit._assistant_script import ScriptedModel, Turn, run_answer
@@ -39,14 +41,16 @@ from tests.unit.test_assistant_authorization import NS, ORG, _caller
 from tests.unit.test_assistant_authorization import world as world  # the fixture
 from tests.unit.test_assistant_citation_fields import CITED, HIT
 
-FINANCE, PUBLIC = "finance", "docs-public"
+FINANCE, PUBLIC, LEDGER = "finance", "docs-public", "ledger"
 GROUP = reach.Reach(
     org=ORG, audience=reach.Audience("group", name="g", sent="group:g"), recorded=True
 )
 # The asker reads these; the group reads `NS` and `PUBLIC` alone.
-ASKER_READS = {NS, PUBLIC, FINANCE}
+ASKER_READS = {NS, PUBLIC, FINANCE, LEDGER}
 GROUP_READS = frozenset({NS, PUBLIC})
 SEARCH = "loom_knowledge_search"
+# The label step of the gate, which the `gate` fixture admits every namespace through.
+FILTER_REACH = namespace_labels.filter_reach
 ANSWER = f"Deploys freeze from Friday noon {CITED}."
 
 
@@ -110,6 +114,7 @@ def _opened(
 class _Registration:
     namespace: str
     active_spec: str
+    check_state: str = "ready"
 
 
 def test_the_names_the_audience_cut_are_held_apart_from_the_set_and_its_token(
@@ -121,7 +126,7 @@ def test_the_names_the_audience_cut_are_held_apart_from_the_set_and_its_token(
     another token than the answer's."""
     declared = [FINANCE, PUBLIC, "docs-restricted", "docs-unverified"]
     ticket, [jti] = _opened(monkeypatch, declared, live=[])
-    assert ticket.answer_set == AnswerSet(NS, (NS, PUBLIC), 3, "group:g", cut=(FINANCE,))
+    assert ticket.answer_set == AnswerSet(NS, (NS, PUBLIC), 3, "group:g")
     assert world.minted.namespaces == [NS, PUBLIC]
     cut = ticket.audience_cut
     assert cut is not None and (cut.org, cut.names, cut.found) == (ORG, (FINANCE,), set())
@@ -142,8 +147,34 @@ def test_an_answer_whose_audience_cut_nothing_the_asker_reads_holds_no_cut(
     live: list[Any],
 ) -> None:
     ticket, _ = _opened(monkeypatch, declared, live=live)
-    assert ticket.answer_set.cut == () and ticket.audience_cut is None
-    assert not ticket.cut_live
+    assert ticket.audience_cut is None and not ticket.cut_live
+
+
+def test_a_name_refused_for_a_default_label_the_asker_cannot_read_is_not_cut(
+    world: Any, gate: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`ledger`, which the asker's grants admit, carries a default label naming `hr`, which
+    the asker cannot read. The gate's audience step notes it withheld for the group
+    before its label step runs, so only the whole gate, checked again for the asker alone,
+    refuses it: it is no namespace the asker reads, and the answer counts nothing of it.
+    Fails when a name noted withheld is cut without that check."""
+
+    async def load(_org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": LEDGER, "default_label": ["hr"]}])
+
+    async def claims_reach(_auth: Any, _org: str, namespace: str, *_: Any) -> bool:
+        return namespace in ASKER_READS
+
+    monkeypatch.setattr(namespace_labels, "filter_reach", FILTER_REACH)
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    grant_cache.clear()
+    try:
+        ticket, _ = _opened(monkeypatch, [LEDGER, FINANCE, PUBLIC], live=[])
+    finally:
+        grant_cache.clear()
+    assert ticket.answer_set == AnswerSet(NS, (NS, PUBLIC), 2, "group:g")
+    assert ticket.audience_cut is not None and ticket.audience_cut.names == (FINANCE,)
 
 
 def test_an_audience_whose_reach_cannot_be_read_cuts_nothing_and_refuses(
@@ -166,12 +197,14 @@ def test_an_audience_whose_reach_cannot_be_read_cuts_nothing_and_refuses(
     [
         ([_Registration(FINANCE, "spec-1")], True),
         ([_Registration(FINANCE, "")], False),
+        ([_Registration(FINANCE, "spec-1", "pending")], False),
+        ([_Registration(FINANCE, "spec-1", "refused")], False),
         ([_Registration(PUBLIC, "spec-1")], False),
         (None, False),
     ],
-    ids=["approved", "no approved spec", "outside the cut", "unreadable"],
+    ids=["approved", "no approved spec", "pending", "refused", "outside the cut", "unreadable"],
 )
-def test_the_cut_holds_a_live_source_only_where_one_with_an_approved_spec_is_read(
+def test_the_cut_holds_a_live_source_only_where_a_ready_one_with_an_approved_spec_is_read(
     world: Any,
     gate: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -179,7 +212,8 @@ def test_the_cut_holds_a_live_source_only_where_one_with_an_approved_spec_is_rea
     cut_live: bool,
 ) -> None:
     ticket, _ = _opened(monkeypatch, [FINANCE, PUBLIC], live=live)
-    assert ticket.answer_set.cut == (FINANCE,) and ticket.cut_live is cut_live
+    assert ticket.audience_cut is not None and ticket.audience_cut.names == (FINANCE,)
+    assert ticket.cut_live is cut_live
 
 
 # ---- the answer
@@ -187,7 +221,7 @@ def test_the_cut_holds_a_live_source_only_where_one_with_an_approved_spec_is_rea
 
 def _ticket(cut: tuple[str, ...], *, live: bool = False) -> runtime.Ticket:
     """An admitted answer for the group over `NS`, which left `cut` out for it."""
-    read = AnswerSet(NS, (NS,), len(cut), "group:g", cut=cut)
+    read = AnswerSet(NS, (NS,), len(cut), "group:g")
     held = coverage_tally.AnswerCut(ORG, "ans-1", cut) if cut else None
     return runtime.Ticket(
         ORG,
@@ -205,14 +239,15 @@ def _ticket(cut: tuple[str, ...], *, live: bool = False) -> runtime.Ticket:
 
 def _searched(matched: set[tuple[str, str]]) -> Any:
     """Each document search answers one hit of `NS` read for the group, with its
-    documents leg searched, and counts `matched`, candidates of the answer's cut its read
-    ranked onto the page, as a read made with the answer's token does
-    (`coverage_tally.note_carried`); any other read answers nothing."""
+    documents leg searched, and hands over `matched`, candidates of the answer's cut its
+    read ranked beside a page shorter than `top_k`, as a read made with the answer's token
+    does (`coverage_tally.rank_withheld` with `carried`); any other read answers nothing."""
 
     def answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
         if name != SEARCH:
             return {"results": [], "audience": "group:g"}
-        coverage_tally.note_carried(matched)
+        held = [(address, -0.5) for address in matched]
+        coverage_tally.rank_withheld("semantic", [NS], held, [-0.1], 2, carried=True)
         leg = LegCoverage(leg="knowledge", state="searched", hits=1)
         block = present_coverage([leg], empty=False, view="summary", narrowed=True)
         return {

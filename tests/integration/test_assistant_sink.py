@@ -101,10 +101,10 @@ def test_an_answer_for_a_group_or_a_person_reads_what_its_audience_reads(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> None:
     """ana asks from K, naming S, which only she reads, and P, which everyone reads, for
-    the group `g` and for `bob` by address; both read K and P. S's document and memory
-    match the question, so the answer counts them withheld for the audience without
-    naming or quoting them. Another org holds a document of its own with a marker and the
-    same words."""
+    the group `g` and for `bob` by address; both read K and P. S's one document and one
+    memory match the question, so the answer counts both withheld for the audience
+    without naming or quoting them; the same ask naming P alone counts nothing. Another
+    org holds a document of its own with a marker and the same words."""
     world = audience_world(control_plane_url, mint_test_token, ch_client)
     other_org, marker = unique_org("sink-other"), f"zqsink{uuid.uuid4().hex[:10]}"
     holder = _session(mint_test_token, other_org, "ana", "writer")
@@ -122,10 +122,14 @@ def test_an_answer_for_a_group_or_a_person_reads_what_its_audience_reads(
         out = answer.json()
         assert (out["audience"], out["namespaces_read"]) == (audience, [world.k, world.p]), out
         # Each result echoed the audience as the answer's token spells it and labelled its
-        # items for it, so none was withheld; what S holds that matches is counted.
-        assert (_withheld(answer) or 0) >= 1, out.get("coverage")
+        # items for it, so none was withheld. The host context searches documents and
+        # memories of K and P, three of each at most, and the audience reads two of each:
+        # the pages are short, so S's document and its memory are both counted.
+        assert _withheld(answer) == 2, out.get("coverage")
         leaked = [h for h in (world.s, world.words[world.s], other, marker) if h in answer.text]
         assert not leaked, f"the answer for {audience} names {leaked}"
+        alone = _ask(control_plane_url, world.token, world.org, world.k, [world.p], audience)
+        assert _withheld(alone) is None, alone.json().get("coverage")
 
 
 @pytest.mark.slow

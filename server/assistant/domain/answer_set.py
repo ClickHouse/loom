@@ -13,16 +13,12 @@ from dataclasses import dataclass
 class AnswerSet:
     """What an answer reads: `namespaces`, home first then request order, exactly the
     answer token's claims; `unread_count`, the candidates left out, each counted once;
-    `audience`, the audience's principal string, '' when the answer reads as the asker;
-    `cut`, those left out that the asker reads and the audience does not, in candidate
-    order, which the answer's reads count apart and never read for it or name
-    (`coverage_tally.AnswerCut`)."""
+    `audience`, the audience's principal string, '' when the answer reads as the asker."""
 
     home: str
     namespaces: tuple[str, ...]
     unread_count: int = 0
     audience: str = ""
-    cut: tuple[str, ...] = ()
 
 
 class OverLimit(Exception):
@@ -53,23 +49,14 @@ def names_to_check(candidates: Sequence[str]) -> list[str]:
     return [n for n in candidates[1:] if n != "*"]
 
 
-def assemble(
-    candidates: Sequence[str],
-    kept: Collection[str],
-    *,
-    audience: str,
-    cut: Collection[str] = (),
-) -> AnswerSet:
-    """The `candidates` that are in `kept`, in candidate order; the rest are counted, and
-    those of them in `cut`, the names the audience cut from what the asker reads, kept
-    apart in candidate order. Raises HomeLeftOut when the first candidate, the home
-    namespace, is not kept."""
+def assemble(candidates: Sequence[str], kept: Collection[str], *, audience: str) -> AnswerSet:
+    """The `candidates` that are in `kept`, in candidate order; the rest are counted.
+    Raises HomeLeftOut when the first candidate, the home namespace, is not kept."""
     home = candidates[0]
     members = tuple(n for n in candidates if n in kept)
     if not members or members[0] != home:
         raise HomeLeftOut(home)
-    left_out = tuple(n for n in candidates[1:] if n in cut and n not in kept)
-    return AnswerSet(home, members, len(candidates) - len(members), audience, left_out)
+    return AnswerSet(home, members, len(candidates) - len(members), audience)
 
 
 __all__ = ["AnswerSet", "HomeLeftOut", "OverLimit", "assemble", "candidates", "names_to_check"]

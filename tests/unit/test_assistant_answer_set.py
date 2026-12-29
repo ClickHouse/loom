@@ -44,18 +44,6 @@ def test_assemble_keeps_candidate_order_and_counts_each_name_left_out_once() -> 
     assert assemble(("docs",), ["docs"], audience="") == AnswerSet("docs", ("docs",))
 
 
-def test_the_names_the_audience_cut_are_kept_apart_and_counted_as_left_out() -> None:
-    """Fails when a cut name joins the set the token reads, is counted twice, or the cut
-    holds a name the set reads or one left out for another reason."""
-    names = ("docs", "finance", "docs-public", "gone", "people")
-    kept = {"docs", "docs-public"}
-    got = assemble(names, kept, audience="everyone", cut={"people", "finance", "docs-public"})
-    assert got == AnswerSet(
-        "docs", ("docs", "docs-public"), 3, "everyone", cut=("finance", "people")
-    )
-    assert assemble(names, kept, audience="everyone").cut == ()
-
-
 def test_a_set_without_its_home_namespace_is_refused() -> None:
     with pytest.raises(HomeLeftOut):
         assemble(("docs", "docs-public"), {"docs-public"}, audience="")

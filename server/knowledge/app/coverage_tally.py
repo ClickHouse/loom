@@ -28,30 +28,33 @@ against the page its passes serve together (`passes`).
 An assistant answer under an audience reads only its set, and its tool calls are requests
 of their own under its token, so no tool read cuts the namespaces the audience cut from
 the set: the answer holds them as its cut (`AnswerCut`) around each tool call
-(`carrying`), and a read of a request made with that token counts, beside its page and
-apart from its tally, the candidates of theirs that rank onto that page (`carried`,
-`rank_carried`, `note_carried`). Such a count serves, pools and notes nothing of the
-read's own: its label scopes note no served row, no per-item row and nothing on the read's
-tally, and a count that fails, is not sent or runs past the wait counts nothing and marks
-nothing (`apart`). Only the answer's coverage holds what it found, never a tool result its
-model reads.
+(`carrying`), and a read of a request made with that token counts, beside its page, the
+candidates of theirs that rank onto that page into the answer's cut alone (`carried`,
+`rank_withheld` with `carried`). Such a count runs apart from the request (`apart`): it
+serves, pools and notes nothing of the read's own, spends none of its item budget and
+leaves its answer verified; and one that fails, is not sent or runs past the wait counts
+nothing and marks nothing (`count_beside` with no provider). Only the answer's coverage
+holds what it found, never a tool result its model reads.
 """
 
 from __future__ import annotations
 
 import asyncio
 import functools
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+import logging
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
-from server.auth import reach
+from server.auth import fail_closed, namespace_labels, reach
 from server.auth.context import current_auth
 from server.core import per_item_scope, request_work
 from server.core.ch import pool_has_room
 from server.core.read_envelope import WithheldReason
 from server.observability import degradations
+
+log = logging.getLogger(__name__)
 
 # A withheld copy: its namespace and address.
 Address = tuple[str, str]
@@ -59,8 +62,8 @@ Address = tuple[str, str]
 # request's audience cut that runs beside it; a count still running then is stopped.
 COUNT_WAIT_S = 0.25
 # A leg's ranking of what an audience withheld (`rank_withheld`), by the leg, the reason
-# it counts under and the namespaces its page served.
-_Leg = tuple[str, WithheldReason, tuple[str, ...]]
+# it counts under, the namespaces its page served and whether it ranked the answer's cut.
+_Leg = tuple[str, WithheldReason, tuple[str, ...], bool]
 
 
 @dataclass
@@ -152,8 +155,8 @@ class _Ranking:
     page: tuple[float, ...]
     top_k: int
     reason: WithheldReason = "audience"
-    # The answer's cut the candidates are counted into (`rank_carried`), never the tally;
-    # None for a ranking of the request's own.
+    # The answer's cut the candidates are counted into (`rank_withheld`'s `carried`),
+    # never the tally; None for a ranking of the request's own.
     into: AnswerCut | None = None
 
 
@@ -170,19 +173,25 @@ def rank_withheld(
     top_k: int,
     *,
     reason: WithheldReason = "audience",
+    carried: bool = False,
 ) -> None:
     """Count under `reason` each of the `held` candidates the request's audience
     withheld, each given with its rank key (the higher ranked first), that ranks at or
     above the `top_k`-th of the `page` keys the leg served over `namespaces`, or every one
     when the page holds fewer. Inside `passes()` the count waits for the block's end, and
     a later ranking of the same leg for the same reason over the same namespaces, a deeper
-    page, replaces this one."""
-    ranking = _Ranking(tuple(held), tuple(page), top_k, reason)
+    page, replaces this one. `carried`: the candidates are of the answer's cut
+    (`carried`), counted into it alone, never into the tally, and apart from the leg's
+    own; nothing outside `carrying`."""
+    into = _answer_cut.get() if carried else None
+    if carried and into is None:
+        return
+    ranking = _Ranking(tuple(held), tuple(page), top_k, reason, into)
     pending = _passes.get()
     if pending is None:
         _count_ranked([ranking])
     else:
-        pending[(leg, reason, tuple(namespaces))] = ranking
+        pending[(leg, reason, tuple(namespaces), carried)] = ranking
 
 
 @contextmanager
@@ -199,9 +208,9 @@ def passes() -> Iterator[None]:
         yield
     finally:
         _passes.reset(token)
-    by_leg: dict[tuple[str, WithheldReason], list[_Ranking]] = {}
-    for (leg, reason, _namespaces), ranking in pending.items():
-        by_leg.setdefault((leg, reason), []).append(ranking)
+    by_leg: dict[tuple[str, WithheldReason, bool], list[_Ranking]] = {}
+    for (leg, reason, _namespaces, carried), ranking in pending.items():
+        by_leg.setdefault((leg, reason, carried), []).append(ranking)
     for rankings in by_leg.values():
         _count_ranked(rankings)
 
@@ -244,9 +253,9 @@ def audience_uncounted() -> bool:
 
 @dataclass
 class AnswerCut:
-    """The namespaces an assistant answer's audience cut from its set (`AnswerSet.cut`),
+    """The namespaces an assistant answer's audience cut from what it was asked to read,
     each one its asker reads, and the candidates of theirs its tool reads ranked onto their
-    pages (`rank_carried`, `note_carried`). `token_id`: the answer token's id, the only
+    pages (`rank_withheld` with `carried`). `token_id`: the answer token's id, the only
     credential whose requests count them (`carried`)."""
 
     org: str
@@ -270,61 +279,49 @@ def carrying(cut: AnswerCut | None) -> Iterator[None]:
         _answer_cut.reset(token)
 
 
-def carried(org: str) -> tuple[str, ...]:
-    """The namespaces of the answer's cut a read of this request counts apart: those
-    `carrying` holds, for a request in `org` made with the answer's own token, under its
-    audience and an open tally; () for every other read."""
+def carried(org: str, *, besides: Collection[str], cap: int) -> tuple[str, ...]:
+    """The namespaces of the answer's cut a read of this request counts apart, at most
+    `cap` of them and none of `besides` (those it reads or counts as its own request's
+    cut): those `carrying` holds, for a request in `org` made with the answer's own
+    token, under its audience and an open tally; () for every other read."""
     cut = _answer_cut.get()
     if cut is None or cut.org != org or not cut.names or not counting() or not reach.narrowed():
         return ()
     auth = current_auth()
-    return cut.names if auth is not None and auth.token_id == cut.token_id else ()
+    if auth is None or auth.token_id != cut.token_id:
+        return ()
+    return tuple(ns for ns in cut.names if ns not in besides)[:cap]
 
 
-def rank_carried(
-    leg: str,
-    namespaces: Iterable[str],
-    held: Iterable[tuple[Address, float]],
-    page: Iterable[float],
-    top_k: int,
-) -> None:
-    """`rank_withheld` for candidates of the answer's cut a leg ranked beside its page:
-    counted into the answer's cut alone, never into a read's tally, after the passes of a
-    search end when it runs several (`passes`). Nothing outside `carrying`."""
-    cut = _answer_cut.get()
-    if cut is None:
-        return
-    ranking = _Ranking(tuple(held), tuple(page), top_k, into=cut)
-    pending = _passes.get()
-    if pending is None:
-        _count_ranked([ranking])
-    else:
-        # A leg of its own: the request's own candidates of the leg are counted apart.
-        pending[(f"{leg} answer_cut", "audience", tuple(namespaces))] = ranking
+async def apart[T](read: Awaitable[T]) -> T | None:
+    """`read`, a count of the answer's cut, run apart from its request in a task of its
+    own: its label scopes are built, their gates checked and their items loaded in memos
+    of their own (`namespace_labels.scopes_apart`), with the whole item budget; they note
+    no row served (`request_work.uncollected`), no per-item row left out (a per-item scope
+    that carries nothing out), no namespace on the request's reach (`reach.noted_apart`)
+    and nothing on its open count, which a tally of the block's own takes; its degradation
+    notes stay inside it; and a check it could not verify leaves the request's answer
+    verified (`fail_closed.noting_unverified`). None when `read` raised or such a check
+    could not verify: a count that may have missed rows counts nothing."""
 
+    async def isolated() -> T | None:
+        with (
+            request_work.uncollected(),
+            per_item_scope.bound(per_item_scope.current(), carries=False),
+            namespace_labels.scopes_apart(),
+            reach.noted_apart(),
+            collect(),
+            degradations.scoped(),
+        ):
+            try:
+                found, unverified = await fail_closed.noting_unverified(read, apart=True)
+            except Exception as e:  # noqa: BLE001 — a count of the answer's cut must not fail the request it runs beside
+                log.debug("the answer's cut was not counted: %r", e)
+                return None
+        return None if unverified else found
 
-def note_carried(addresses: Iterable[Address]) -> None:
-    """Count `addresses`, candidates of the answer's cut that ranked onto a read's page,
-    into the answer's cut alone, each once: never into a read's tally, so no reply counts
-    them. An address of a namespace outside the cut is not counted."""
-    cut = _answer_cut.get()
-    if cut is not None:
-        cut.found.update(a for a in addresses if a[0] in cut.names)
-
-
-@contextmanager
-def apart() -> Iterator[None]:
-    """Around a count of the answer's cut: the label scopes it loads note no row served
-    (`request_work.uncollected`), no per-item row left out (a per-item scope that carries
-    nothing out) and nothing on the read's open count, which a tally of the block's own
-    takes; and its degradation notes stay inside the block."""
-    with (
-        request_work.uncollected(),
-        per_item_scope.bound(per_item_scope.current(), carries=False),
-        collect(),
-        degradations.scoped(),
-    ):
-        yield
+    # A task copies the context, so what the count sets in it stays there.
+    return await asyncio.ensure_future(isolated())
 
 
 def mirrors_unasked(namespaces: Iterable[str]) -> list[str]:
@@ -339,17 +336,19 @@ def mirrors_unasked(namespaces: Iterable[str]) -> list[str]:
 
 
 async def count_beside[P, T](
-    page: Awaitable[P], count: Callable[[], Awaitable[T]], *, provider: str, slots: int
+    page: Awaitable[P], count: Callable[[], Awaitable[T]], *, provider: str | None, slots: int
 ) -> tuple[P, T | None]:
     """`page`, read with `count()`, a count of what the request's audience withheld,
     beside it, and what that count returned: None when it was not sent, failed or ran past
     the wait. It is sent only when the ClickHouse pool has a free slot for each of the
     `slots` statements it sends at once (`pool_has_room`), and the page waits for it
     `COUNT_WAIT_S` at most once it is read, then stops it. A count not sent, failed or
-    stopped leaves the page served and is named for `provider` (`audience_count_failed`).
+    stopped leaves the page served and is named for `provider` (`audience_count_failed`);
+    with no `provider`, a count of the answer's cut, it is named nowhere and marks nothing.
     A page that raises stops the count."""
     if not pool_has_room(slots):
-        audience_count_failed(provider, f"no {slots} free ClickHouse pool slots")
+        if provider is not None:
+            audience_count_failed(provider, f"no {slots} free ClickHouse pool slots")
         return await page, None
     counting = asyncio.ensure_future(count())
     try:
@@ -361,5 +360,6 @@ async def count_beside[P, T](
     try:
         return served, await asyncio.wait_for(counting, COUNT_WAIT_S)
     except Exception as e:  # noqa: BLE001 — a count that fails must not fail the page it counts for
-        audience_count_failed(provider, e)
+        if provider is not None:
+            audience_count_failed(provider, e)
         return served, None
