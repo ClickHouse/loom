@@ -1051,6 +1051,22 @@ async def _summary_policy(input: _Identity, canonical_value: str) -> dict[tuple[
         raise _Blacklisted() from error
 
 
+async def _write_summary_vector(ch: Any, row: dict[str, Any]) -> None:
+    try:
+        # The vector copy first, as every insert into loom.memory_embeddings sends it.
+        targets = await memory_vector_index.read_targets([row])
+        await memory_vector_index.write_index_rows([row], targets, ch=ch)
+        await ch.insert(
+            "loom.memory_embeddings",
+            [row],
+            settings={"async_insert": 0, "wait_for_async_insert": 1},
+        )
+    except Exception as e:  # the row is in: raised on ClickHouse, owed under Postgres
+        if not pg.enabled():
+            raise
+        raise _VectorOwed(error_summary(e)) from e
+
+
 async def _write_canonical(
     ch: Any,
     input: _Identity,
@@ -1112,19 +1128,7 @@ async def _write_canonical(
         if embedding is None:
             return
         row = _canonical_embedding_row(input, embedder, canonical_row, embedding)
-        try:
-            # The vector copy first, as every insert into loom.memory_embeddings sends it.
-            targets = await memory_vector_index.read_targets([row])
-            await memory_vector_index.write_index_rows([row], targets, ch=ch)
-            await ch.insert(
-                "loom.memory_embeddings",
-                [row],
-                settings={"async_insert": 0, "wait_for_async_insert": 1},
-            )
-        except Exception as e:  # the row is in: raised on ClickHouse, owed under Postgres
-            if not pg.enabled():
-                raise
-            raise _VectorOwed(error_summary(e)) from e
+        await _write_summary_vector(ch, row)
 
     async def _landed() -> None:
         if fence and not pg.enabled():  # under Postgres `fenced_once_committed` fences it
