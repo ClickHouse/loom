@@ -100,21 +100,20 @@ const ALL_FILE_TYPES_LABEL = "All file types";
 const ALL_FILE_TYPES_HELP =
   "Every type Loom reads, with audio and video transcribed where this deployment has a transcriber. Images, archives and other files with no reader are skipped; Check shows the transcription estimate before you add.";
 
+/** The File types field as it stood when All file types was ticked, which unticking puts
+ *  back; "" once the field stops naming every type, as the tick no longer holds. Held by
+ *  the form, which stays mounted, so a switch between Enter IDs and Paste links keeps it. */
+type BeforeAll = { current: string };
+
 /** A Drive source's file types: patterns typed in one field, a checkbox that names every
  *  type or puts back what the field held, each type Loom reads as a chip that adds its
  *  pattern, and the action that puts the default types back. */
-function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
+function SourceFileTypes({ form, set, beforeAll }: { form: SourceForm; set: SetField; beforeAll: BeforeAll }) {
   const field = useRef<HTMLInputElement>(null);
   const problem = fileTypesProblem(form.fileTypes);
   const named = parseFileTypes(form.fileTypes).include;
   const media = mediaKindsNotice(named);
   const all = allFileTypesChecked(form.fileTypes);
-  // The field as it stood when All file types was ticked, which unticking puts back; ""
-  // once the field stops naming every type, as the tick no longer holds.
-  const beforeAll = useRef("");
-  useEffect(() => {
-    if (all !== true) beforeAll.current = "";
-  }, [all]);
   return (
     <div>
       <TextField
@@ -197,6 +196,7 @@ function SourceFields({
   restricted,
   teamMembers,
   onRouteCustomerRequests,
+  beforeAll,
 }: {
   form: SourceForm;
   set: SetField;
@@ -204,6 +204,7 @@ function SourceFields({
   restricted: boolean;
   teamMembers: boolean;
   onRouteCustomerRequests?: () => void;
+  beforeAll: BeforeAll;
 }) {
   const fields = kindFieldsFor(form.kind);
   if (fields) {
@@ -228,7 +229,7 @@ function SourceFields({
             value={form.folders}
             onChange={(v) => set("folders", v)}
           />
-          <SourceFileTypes form={form} set={set} />
+          <SourceFileTypes form={form} set={set} beforeAll={beforeAll} />
         </>
       );
     case "recording":
@@ -503,6 +504,11 @@ export function SourceRegistrationFields({
   deploymentTier?: string;
 }) {
   const whoami = useStore((s) => s.whoami);
+  const beforeAll = useRef("");
+  const allFileTypes = allFileTypesChecked(form.fileTypes) === true;
+  useEffect(() => {
+    if (!allFileTypes) beforeAll.current = "";
+  }, [allFileTypes]);
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
   // Why the new shared source is never mined: rolling, with copies that each have their own
@@ -697,7 +703,7 @@ export function SourceRegistrationFields({
                       ? "Paste up to 20 Notion page or database links."
                       : "Paste up to 20 Linear project links. This imports project documents; issues and comments are not imported."}
                 </p>
-                {form.kind === "gdrive" && <SourceFileTypes form={form} set={set} />}
+                {form.kind === "gdrive" && <SourceFileTypes form={form} set={set} beforeAll={beforeAll} />}
               </>
             ) : (
               <SourceFields
@@ -707,6 +713,7 @@ export function SourceRegistrationFields({
                 restricted={restricted}
                 teamMembers={teamMembers}
                 onRouteCustomerRequests={onRouteCustomerRequests}
+                beforeAll={beforeAll}
               />
             )}
             {form.kind === "slack" && form.credentialMode === "shared" && slackPrivate}

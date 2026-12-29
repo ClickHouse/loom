@@ -1283,7 +1283,7 @@ describe("the file types field", () => {
   // its kind with nothing under the field to say so.
   it("says that one audio or video extension transcribes every file of its kind", () => {
     expect(mediaKindsNotice(parseFileTypes("*.pdf *.wav").include)).toBe(
-      "Every audio file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.",
+      "Every audio file is pulled, whatever its extension, and transcribed where this deployment runs or calls a speech-to-text service.",
     );
     expect(mediaKindsNotice(parseFileTypes(".mov *.m4a").include)).toMatch(/^Every audio and video file is pulled/);
     expect(mediaKindsNotice(parseFileTypes(DEFAULT_FILE_TYPES).include)).toBe("");
@@ -1341,21 +1341,6 @@ describe("the file types field", () => {
   // server's order, or stands for every type with one token, which a later server would
   // widen without an admin acting.
   it("All file types names every type the server reads, audio and video included, in its order", () => {
-    expect(ALL_FILE_TYPES).toEqual([
-      "docs",
-      "slides",
-      "pdf",
-      "pptx",
-      "docx",
-      "sheets",
-      "xlsx",
-      "md",
-      "txt",
-      "csv",
-      "html",
-      "audio",
-      "video",
-    ]);
     const all = "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html, *.mp3, *.mp4";
     expect(allFileTypesChecked(DEFAULT_FILE_TYPES)).toBe("indeterminate");
     expect(pressAllFileTypes(DEFAULT_FILE_TYPES)).toBe(all);

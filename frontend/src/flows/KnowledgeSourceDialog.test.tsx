@@ -589,6 +589,46 @@ describe("AddSourceDialog", () => {
     expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
   });
 
+  // Fails when the text saved at the tick lives in a part of the form that a switch between
+  // Enter IDs and Paste links mounts again, so the untick gives the defaults.
+  it("unticked after a switch to Paste links, All file types still puts back the earlier types", async () => {
+    renderAdd();
+    await fill();
+    fireEvent.change(screen.getByRole("textbox", { name: "File types to pull" }), {
+      target: { value: "*.pdf, *.wav" },
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Paste links" }));
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue(ALL_PATTERNS);
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue("*.pdf, *.wav");
+  });
+
+  // Fails when a pattern Loom can't read unticks the box, or when the defaults put back
+  // while it is ticked leave the earlier text for a later untick.
+  it("All file types stays ticked beside a refused pattern, and the defaults put back drop the earlier text", async () => {
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const all = screen.getByRole("checkbox", { name: "All file types" });
+    fireEvent.change(field, { target: { value: `${ALL_PATTERNS}, *.zip` } });
+    expect(all).toBeChecked();
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(expect.stringContaining("Loom can't read .zip files from Drive."));
+    expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
+
+    fireEvent.change(field, { target: { value: "*.pdf" } });
+    fireEvent.click(all);
+    fireEvent.click(screen.getByRole("button", { name: "Use the default file types" }));
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+    expect(all).toBePartiallyChecked();
+    // Every type named again by hand is no tick: unticking gives the defaults, not *.pdf.
+    fireEvent.change(field, { target: { value: ALL_PATTERNS } });
+    expect(all).toBeChecked();
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+  });
+
   it("shows All file types beside pasted Drive links too", () => {
     renderAdd();
     fireEvent.click(screen.getByRole("radio", { name: "Paste links" }));

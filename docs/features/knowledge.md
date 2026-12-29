@@ -905,12 +905,12 @@ type a later server reads is pulled only once an admin names it; unticked, it pu
 what the field held before it was ticked, or the four default patterns. On a deployment
 without a transcriber, Check's transcription lines say that nothing is transcribed, and
 while a server does not yet read every type, the add is refused until it does. Under the
-field, a chip per type adds
-its pattern and hands the focus to the field, and **Use the default file types** puts
-the four default patterns back. Once the field names an audio or video pattern, a line
-under it says that every file of that kind is pulled, whatever its extension, and
-transcribed. The form sends the same `include` keys in the server's order, whatever
-order the patterns were typed in. A source's details list its `include` under **File
+field, a chip per type adds its pattern and hands the focus to the field, and **Use the
+default file types** puts the four default patterns back. Once the field names an audio
+or video pattern, a line under it says that every file of that kind is pulled, whatever
+its extension, and transcribed where the deployment runs or calls a speech-to-text
+service. The form sends the same `include` keys in the server's order, whatever order
+the patterns were typed in. A source's details list its `include` under **File
 types**, and a filter item's `kinds`, as these patterns.
 
 A worker source's row menu holds up to six items, by the source's kind and the caller.

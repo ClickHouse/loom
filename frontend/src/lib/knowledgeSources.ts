@@ -4274,12 +4274,13 @@ export function parseFileTypes(text: string): ParsedFileTypes {
 const MEDIA_KINDS = ["audio", "video"] as const;
 
 /** What the File types field says once it names audio or video: any one of a kind's
- *  extensions takes every file of the kind, and each file is transcribed; "" when it
- *  names neither. */
+ *  extensions takes every file of the kind, and each file is transcribed where the
+ *  deployment has a transcriber (Check's transcription lines say when it has none); ""
+ *  when it names neither. */
 export function mediaKindsNotice(include: readonly string[]): string {
   const kinds = MEDIA_KINDS.filter((k) => include.includes(k));
   if (!kinds.length) return "";
-  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.`;
+  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed where this deployment runs or calls a speech-to-text service.`;
 }
 
 /** The File types field's refusal when it names no type. */
