@@ -641,15 +641,18 @@ async def table_reported(src: KnowledgeSource, acl_columns: str, *, done: bool) 
     its table profile's access columns (`acl_columns`), under the namespace's sources lease
     its caller holds, before the commit writes anything else. A report that ignores them
     (`exposure.ignores_acl`), of a source read collection-wide that holds no
-    acknowledgement and no deadline that has come, first stores the source due from now
-    (`stored_due`), as a bot's registration that needs one is stored: withheld from every
-    reader until a person acknowledges it, with no grace period, since every reader would
-    read every row whatever access its upstream gives it. Builds that cannot be read stamp
-    as after the mark, the narrower answer. Then the card records the value where its
-    need differs from the one stored (`write_changes`), so every later decision counts it
-    (`stored_mail`): the turn's last commit (`done`) records it, and so does one that
-    stamped. A progress commit of a source that needs no stamp reads nothing. A card that
-    cannot be read raises, refusing the commit with nothing written."""
+    acknowledgement and no deadline that has come, first stores the source due
+    (`stored_due`), as a bot's registration that needs one is stored: once every live
+    process keeps acknowledgements, withheld from every reader from now until a person
+    acknowledges it, with no grace period, since every reader would read every row
+    whatever access its upstream gives it; before that, due with no deadline, so no
+    process withholds a source an older one serves. Builds that cannot be read refuse the
+    commit (`keeping`, 503 fleet_unread) with nothing written. Then the card records the
+    value where its need differs from the one stored (`write_changes`), so every later
+    decision counts it (`stored_mail`): the turn's last commit (`done`) records it, and so
+    does one that stamped. A progress commit of a source that needs no stamp reads
+    nothing. A card that cannot be read raises, refusing the commit with nothing
+    written."""
     if src.access != domain.NAMESPACE_ACCESS:
         return
     stamp = exposure.ignores_acl(acl_columns) and _unacknowledged(src)
@@ -659,11 +662,7 @@ async def table_reported(src: KnowledgeSource, acl_columns: str, *, done: bool) 
 
     card = await catalog_admin.stored_card(src)
     if stamp:
-        try:
-            kept = await keeping()
-        except BackendUnavailableError:
-            kept = True
-        row = stored_due(src, kept=kept)
+        row = stored_due(src, kept=await keeping())
         if ack_fields(row) != ack_fields(src):
             await _write(row)
             copy_freshness.forget_due(src.org, src.namespace)

@@ -1613,6 +1613,16 @@ async def test_an_update_attesting_private_repositories_takes_the_acknowledgemen
     with pytest.raises(BadConfigError) as nothing:
         await source_ops._acknowledged_update(attested, attested, answer["ack_hash"])
     assert nothing.value.extra["reason"] == "nothing_to_acknowledge"
+    # Before every live process keeps acknowledgements: due with no deadline, from a
+    # person or a bot alike, so no process withholds what an older one serves.
+    for person in (True, False):
+        _gate(monkeypatch, person=person, keeping=False)
+        out = await source_ops._acknowledged_update(public, attested, None)
+        assert not out.src.ack_due_at and not cwa.withheld(out.src)
+        assert cwa.state(out.src) == "ack_due"
+        assert [(a.field, a.reason) for a in out.applied] == [
+            ("collection_wide_ack", "acknowledgement_due")
+        ]
 
 
 async def test_an_attestation_carries_its_acknowledgement_in_its_own_call() -> None:
@@ -1762,6 +1772,51 @@ async def test_a_turn_reporting_ignored_access_columns_withholds_the_source(
     assert rows == [] and cards == []
 
 
+async def test_a_turn_reporting_ignored_access_columns_waits_for_the_fleet(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a turn's report that its table profile ignores the access columns
+    withholds a source while a process that does not keep acknowledgements still serves
+    it, rather than storing it due with no deadline for the stamp pass's grace, or when
+    builds that cannot be read let the commit stamp or write anything."""
+    from server.knowledge.app import catalog_admin
+
+    rows: list[KnowledgeSource] = []
+    cards: list[dict[str, Any]] = []
+
+    async def stored_card(src: KnowledgeSource) -> Any:
+        return None
+
+    async def write_changes(src: KnowledgeSource, stored: Any, changes: Any) -> None:
+        cards.append(dict(changes))
+
+    async def write(row: KnowledgeSource) -> None:
+        rows.append(row)
+
+    monkeypatch.setattr(catalog_admin, "stored_card", stored_card)
+    monkeypatch.setattr(catalog_admin, "write_changes", write_changes)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa.copy_freshness, "forget_due", lambda *_: None)
+    _gate(monkeypatch, person=False, keeping=False)
+    declined = _assigned(upstream_rights={"value": "none"})
+    await cwa.table_reported(declined, "ignore", done=False)
+    # The row holds no deadline to drop, so only the card says it is due now.
+    assert rows == [] and cards == [{"acl_columns": "ignore"}]
+    assert cwa.state(declined, mail=True) == "ack_due" and not cwa.withheld(declined)
+    # A deadline a stamp pass gave stays: before the mark it is the grace.
+    await cwa.table_reported(replace(declined, ack_due_at=_LATER), "ignore", done=False)
+    assert rows == []
+
+    async def unread() -> bool:
+        raise BackendUnavailableError("fleet unread", reason=cwa.FLEET_UNREAD, retryable=True)
+
+    rows.clear(), cards.clear()
+    monkeypatch.setattr(cwa, "keeping", unread)
+    with pytest.raises(BackendUnavailableError):
+        await cwa.table_reported(declined, "ignore", done=True)
+    assert rows == [] and cards == []
+
+
 async def test_an_assignment_reads_ignored_access_columns_beside_the_mail_it_writes() -> None:
     """Fails when an assignment that writes a card's mail fields drops the access columns
     its worker reported ignored, so the source would need no acknowledgement once its
@@ -1803,12 +1858,14 @@ def test_a_worker_source_running_a_mapped_spec_needs_one_and_declares_nothing() 
     """Fails when a source assigned to a worker that reads its upstream through a mapped
     spec is asked for `upstream_rights`, or needs the acknowledgement only when it
     declares `per_item`: the spec's upstream keeps per-item rights its copies read
-    collection-wide show to every reader. A table source still declares."""
+    collection-wide show to every reader. One that declared `none` before is due with no
+    deadline, which the stamp pass's grace sets. A table source still declares."""
     for reader in ("mcp_mapped", "http_mapped"):
         src = _mapped(reader)
         assert exposure.needs_ack(src, {}) and not exposure.needs_declaration(src)
-        assert exposure.needs_ack(_mapped(reader, upstream_rights={"value": "none"}), {})
-        assert cwa.state(src) == "ack_due"
+        declared = _mapped(reader, upstream_rights={"value": "none"})
+        assert exposure.needs_ack(declared, {}) and not cwa.withheld(declared)
+        assert cwa.state(src) == "ack_due" and cwa._due_unstamped(declared, mail=False)
         assert not exposure.needs_ack(_mapped(reader, access=domain.MIRRORED_ACCESS), {})
     table = _mapped("table")
     assert exposure.needs_declaration(table) and not exposure.needs_ack(table, {})
