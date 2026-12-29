@@ -487,7 +487,9 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
     try:
         session, claims = await oauth.password_session(resolved, since)
     except oauth.OAuthError as e:
-        raise _session_refused(e) from None
+        raise session_refused(
+            e, unfinished="the sign-in did not finish; try again", resend=True
+        ) from None
     return LoginOutput(
         token=session["access_token"],
         refresh_token=session["refresh_token"],
@@ -498,15 +500,20 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
     )
 
 
-def _session_refused(e: OAuthError) -> HTTPException:
-    """The sign-in's answer when its session was not issued (`oauth.password_session`):
-    503 `AUTH_UNAVAILABLE` to retry when it could not be, else 401 `AUTH_INVALID` saying
-    why the account signs in to nothing now (its tokens revoked, the provisioning policy,
-    an org the registry stopped admitting)."""
+def session_refused(e: OAuthError, *, unfinished: str, resend: bool) -> HTTPException:
+    """The answer of a password sign-in or a sign-up whose session was not issued
+    (`oauth.password_session`): 503 `AUTH_UNAVAILABLE` with `unfinished`, what the person
+    does next, when it could not be, with a `Retry-After` when sending the request again
+    (`resend`) can work, else 401 `AUTH_INVALID` saying why the account signs in to nothing
+    now (its tokens revoked, the provisioning policy, an org the registry stopped
+    admitting)."""
     if e.status_code == 503:
+        if not resend:
+            detail = {"code": "AUTH_UNAVAILABLE", "message": unfinished, "retryable": False}
+            return HTTPException(status_code=503, detail=detail)
         return HTTPException(
             status_code=503,
-            detail={"code": "AUTH_UNAVAILABLE", "message": "the sign-in did not finish; try again"},
+            detail={"code": "AUTH_UNAVAILABLE", "message": unfinished},
             headers={"Retry-After": e.headers.get("Retry-After", "5")},
         )
     said = e.description or "this account cannot sign in"

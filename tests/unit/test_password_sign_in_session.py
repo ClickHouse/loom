@@ -3,7 +3,8 @@ sign-in starts: a session family whose access token lives `oauth_access_token_tt
 is first-party and carries the dashboard's mark, which the dashboard refreshes with the
 session's refresh token, which ends at sign-out and with a revocation of its person, and
 which leaves an `auth.password_signin` row. Its token is the person's own session, the one
-connected accounts and their own coding agent hang off. Against the in-memory store."""
+connected accounts and their own coding agent hang off. Self sign-up starts the same session
+for the account it creates. Against the in-memory store."""
 
 from __future__ import annotations
 
@@ -15,13 +16,14 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import login, oauth, org_connections, revocation, scim, sign_in_client
+from server.auth import login, oauth, org_connections, revocation, self_signup, sign_in_client
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.auth.reader_identity import reader_subject, signed_in_subject
 from server.auth.sessions import is_primary_session
 from server.core import pg
 from server.core.errors import register_exception_handler
-from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
+from server.operations.base import Role
+from tests.unit.oauth_store_fake import oauth_app, password_sessions
 
 pytestmark = pytest.mark.usefixtures("auth_attempts")
 
@@ -30,36 +32,9 @@ _PERSON = ("ana@example.com", "acme", ["ana"], ["writer"])
 
 @pytest.fixture(autouse=True)
 def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The OAuth store in memory, a loaded revocation list whose writes land here, a
-    recorded audit trail, an org every sign-in is admitted to, and one password account."""
-    store = MemoryOAuthStore()
-    monkeypatch.setattr(oauth, "store", store)
+    """Sign-in sessions in memory (`password_sessions`) and one password account."""
+    sessions = password_sessions(monkeypatch)
     monkeypatch.setattr(oauth.settings, "oauth_login_provider", "password")
-    monkeypatch.setattr(revocation, "_loaded", True)
-    monkeypatch.setattr(revocation, "_revoked_jtis", frozenset())
-    monkeypatch.setattr(revocation, "_revoked_before", {})
-    revoked: list[str] = []
-
-    async def revoke(token_id: str, **kw: Any) -> dict[str, Any]:
-        revoked.append(token_id)
-        before = kw.get("issued_before")
-        revocation._apply_locally(token_id, int(before.timestamp()) + 1 if before else None)
-        return {}
-
-    async def subjects_revoked(subjects: list[str], *, issued_at: int, org: str = "") -> bool:
-        return any(revocation.is_revoked(s, issued_at=issued_at) for s in subjects)
-
-    async def not_refused(*_a: Any, **_k: Any) -> bool:
-        return False
-
-    async def admitted(org: str) -> None:
-        return None
-
-    events: list[tuple[str, dict[str, Any]]] = []
-
-    async def emit(event_type: str, **kw: Any) -> str:
-        events.append((event_type, kw))
-        return ""
 
     async def credentials(identifier: str, password: str, **_kw: Any) -> Any:
         return _PERSON if (identifier, password) == ("ana@example.com", "pw") else None
@@ -67,20 +42,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def still_active(subject: str, org: str, roles: list[str]) -> list[str]:
         return roles
 
-    monkeypatch.setattr(revocation, "revoke", revoke)
-    monkeypatch.setattr(revocation, "subjects_revoked", subjects_revoked)
-    monkeypatch.setattr(scim, "refuses_subject", not_refused)
-    monkeypatch.setattr(login, "refuse_unadmitted_org", admitted)
-    monkeypatch.setattr(oauth.audit, "emit", emit)
     monkeypatch.setattr(login, "resolve_user_credentials", credentials)
     monkeypatch.setattr(login, "refreshed_roles", still_active)
-    return {"store": store, "revoked": revoked, "events": events}
+    return {"store": sessions.store, "revoked": sessions.revoked, "events": sessions.events}
 
 
 def _client() -> TestClient:
     app = oauth_app()
     register_exception_handler(app)
     app.include_router(login.router)
+    app.include_router(self_signup.router)
     return TestClient(app)
 
 
@@ -270,3 +241,112 @@ def test_it_stops_refreshing_once_its_org_signs_in_through_its_own_connection(
     r = _refresh(c, out["refresh_token"])
     assert (r.status_code, r.json()["error"]) == (400, "invalid_grant")
     assert "identity provider" in r.json()["error_description"]
+
+
+# ---- self sign-up starts the same session ----
+
+
+class _NoAccountsYet:
+    """The registry reads of a sign-up, with every name and address free; the tables written."""
+
+    def __init__(self) -> None:
+        self.inserts: list[str] = []
+
+    async def query_one(self, sql: str, params: Any = None) -> Any:
+        return {"n": 0} if "count()" in sql else None
+
+    async def insert(self, table: str, *a: Any, **k: Any) -> None:
+        self.inserts.append(table)
+
+
+@pytest.fixture()
+def signups(monkeypatch: pytest.MonkeyPatch) -> _NoAccountsYet:
+    from tests.unit.claims_fake import memory_claims
+
+    monkeypatch.setattr(oauth.settings, "self_signup", "open")
+    monkeypatch.setattr(oauth.settings, "self_signup_org", "dev")
+    fake = _NoAccountsYet()
+    monkeypatch.setattr(self_signup, "get_client", lambda: fake)
+    memory_claims(monkeypatch)
+    return fake
+
+
+def _sign_up(c: TestClient, **extra: Any) -> httpx.Response:
+    body = {"namespace": "eve", "email": "eve@example.com", "password": "a long passphrase"}
+    return c.post("/v1/auth/self-signup", json=body | extra)
+
+
+def test_a_sign_up_starts_the_session_a_password_sign_in_starts(
+    world: dict[str, Any], signups: _NoAccountsYet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a new account has to sign out and in again before it can connect an
+    account: the sign-up's token is that session's, refreshed and ended the same way."""
+    c = _client()
+    r = _sign_up(c)
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert "loom.namespaces" in signups.inserts
+    auth = verify_token(out["token"])
+    assert (auth.subject, auth.org, auth.namespaces, auth.roles) == (
+        "eve",
+        "dev",
+        ("eve",),
+        (Role.WRITER,),
+    )
+    assert auth.session_id and auth.first_party and not auth.is_service_account
+    assert (auth.sign_in_client, auth.credential_kind) == ("dashboard", "person")
+    assert auth.issued_at is not None and auth.expires_at is not None
+    assert auth.expires_at - auth.issued_at == oauth.settings.oauth_access_token_ttl_seconds
+    assert (
+        out["expires_at"]
+        == datetime.fromtimestamp(auth.expires_at, UTC).replace(tzinfo=None).isoformat()
+    )
+    assert out["ignored_args"] == []
+    monkeypatch.setattr(type(oauth.settings), "auth_actually_required", lambda _self: True)
+    assert is_primary_session(auth) and signed_in_subject(auth) == "eve"
+    [grant] = world["store"].refresh.values()
+    assert (grant["client_id"], grant["family"]) == (sign_in_client.CLIENT_ID, auth.session_id)
+    [row] = [kw for n, kw in world["events"] if n == "auth.password_signin"]
+    assert (row["org"], row["actor"]) == ("dev", "eve")
+    assert row["subject"]["family"] == auth.session_id
+    refreshed = _refresh(c, out["refresh_token"])
+    assert refreshed.status_code == 200, refreshed.text
+    assert verify_token(refreshed.json()["access_token"]).session_id == auth.session_id
+    gone = c.post(
+        "/oauth/revoke",
+        data={"token": refreshed.json()["refresh_token"], "client_id": sign_in_client.CLIENT_ID},
+    )
+    assert gone.status_code == 200 and auth.session_id in world["revoked"]
+
+
+def test_a_sign_ups_ttl_days_is_served_and_ignored(
+    world: dict[str, Any], signups: _NoAccountsYet
+) -> None:
+    r = _sign_up(_client(), ttl_days=3650)
+    assert r.status_code == 200, r.text
+    auth = verify_token(r.json()["token"])
+    assert auth.expires_at is not None and auth.issued_at is not None
+    assert auth.expires_at - auth.issued_at == oauth.settings.oauth_access_token_ttl_seconds
+    assert r.json()["ignored_args"] == ["ttl_days"]
+
+
+def test_a_sign_up_whose_session_is_not_issued_says_the_account_exists(
+    world: dict[str, Any], signups: _NoAccountsYet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The account is written before its session is issued: a failed issue answers 503 and
+    sends the person to sign in, since a retried sign-up finds the name claimed."""
+
+    async def unsaved(*_a: Any, **_k: Any) -> None:
+        raise RuntimeError("the store is away")
+
+    monkeypatch.setattr(world["store"], "save_refresh", unsaved)
+    r = _sign_up(_client())
+    assert r.status_code == 503 and "retry-after" not in r.headers
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["retryable"]) == ("AUTH_UNAVAILABLE", False)
+    assert detail["message"] == (
+        "the account was created, but its sign-in did not finish; sign in with your email and"
+        " password"
+    )
+    assert "loom.namespaces" in signups.inserts
+    assert [n for n, _ in world["events"] if n == "auth.password_signin"] == []

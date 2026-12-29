@@ -4,8 +4,11 @@
 import { boundedSignal, readJson } from "../api";
 import { apiErrorFromResponse } from "../lib/errors";
 
+// Self-signup: the new account's sign-in session, as a password sign-in's.
 export interface SelfSignupResponse {
   token: string;
+  /** Absent from an older server while an upgrade rolls, whose token has no session. */
+  refresh_token?: string;
   namespace: string;
   // Personal namespace + the explicit one — what the user now owns.
   namespaces: string[];
@@ -38,14 +41,14 @@ export async function loginWithPassword(identifier: string, password: string, or
   return readJson(r);
 }
 
-/** Mint a JWT for a chosen namespace. Returns 404 if LOOM_SELF_SIGNUP=off. */
+/** Claim a chosen namespace as a password account, signed in. Null when self-signup is off
+ *  (404, LOOM_SELF_SIGNUP=off). */
 export async function selfSignup(
   namespace: string,
-  opts: { org?: string; ttl_days?: number; email?: string; password?: string } = {},
+  opts: { org?: string; email?: string; password?: string } = {},
 ): Promise<SelfSignupResponse | null> {
   const body: Record<string, unknown> = { namespace };
   if (opts.org) body["org"] = opts.org;
-  if (opts.ttl_days) body["ttl_days"] = opts.ttl_days;
   if (opts.email) body["email"] = opts.email;
   if (opts.password) body["password"] = opts.password;
   const r = await fetch("/v1/auth/self-signup", {

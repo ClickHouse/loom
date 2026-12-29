@@ -5229,7 +5229,9 @@ routes serve the dashboard; they are not an integration surface.
   call without a token that names no namespace still lands in `LOOM_DEFAULT_NAMESPACE`,
   on the ops whose transport fills one ([HTTP](../reference/http-api.md#request),
   [MCP](../reference/mcp.md#sessions-and-identity)).
-  The picker offers no joining and no invites, and connected accounts need sign-in on.
+  The picker offers no joining and no invites, and connected accounts need sign-in on
+  (`LOOM_AUTH_REQUIRED=true`, with `LOOM_IDENTITY_PROVIDER` unset or not `single-user`),
+  where a password sign-in is enough.
 - With sign-in on, choosing a namespace in the picker also saves it server-side as the person's default,
   so a sign-in and a `*` token that names no namespace before `*` pick up the same
   namespace on their next call; a list token saves where its mint recorded

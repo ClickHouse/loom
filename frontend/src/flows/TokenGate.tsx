@@ -7,7 +7,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { Panel } from "../components/ui/Panel";
 import { TabTrigger } from "../components/ui/TabTrigger";
-import { selfSignup, setSession, setToken, loginWithPassword } from "../api";
+import { selfSignup, setSession, loginWithPassword } from "../api";
 import { SIGN_IN_FROM, markSignInStarted, type TokenClaims } from "../lib/boot";
 import { goToSso } from "../lib/navigation";
 import { errorRequestId } from "../lib/errors";
@@ -279,7 +279,7 @@ function PasswordGate({ onLogin, reason = null }: TokenGateProps) {
         setErr("Sign-up is off on this instance. Ask your operator.");
         return;
       }
-      setToken(r.token);
+      setSession(r.token, r.refresh_token);
       onLogin();
     } catch (e) {
       setErr(humanizeError(e));

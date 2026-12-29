@@ -3330,8 +3330,10 @@ session, below), and nothing automatic writes a subject-wide revocation (which c
 replace an operator's outright ban). A subject revoked outright is issued nothing.
 
 **The dashboard's sessions.** A password sign-in (`POST /v1/auth/login`) starts a session
-through the issue a refresh takes (`oauth.password_session`, then `oauth.issue_tokens`): a
-new family, the subject's revocation checked since the sign-in began, its roles read again,
+through the issue a refresh takes (`oauth.password_session`, then `oauth.issue_tokens`), and
+a self sign-up (`POST /v1/auth/self-signup`) starts the same session for the account it
+creates: a new family, the subject's revocation checked since the sign-in began, its roles
+read again,
 and an access token that `oauth.session_access_token` mints as it mints the identity
 provider's dashboard sign-in: `LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS` long, with `sid`, `fps`,
 the dashboard's `cl` and `ck: person`. Its refresh token is bound to the OAuth client

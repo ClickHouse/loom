@@ -27017,12 +27017,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       gate does not check this rule.
 
 1070. **A password sign-in to the dashboard starts a sign-in session** (no migration,
-      setting or stored column; `POST /v1/auth/login` adds `refresh_token` to its answer).
-      N's sign-in mints the access token the identity provider's dashboard sign-in mints
+      setting or stored column; `POST /v1/auth/login` and `POST /v1/auth/self-signup` add
+      `refresh_token` to their answers, and the sign-up serves `ttl_days`, ignores it and
+      names it in `ignored_args`). N's sign-in, and N's sign-up for the account it creates,
+      mint the access token the identity provider's dashboard sign-in mints
       (`oauth.session_access_token`: `sid`, `fps`, the dashboard's `cl`, the access-token
-      lifetime) and saves a `session_refresh` grant of the client `loom-dashboard`, a
-      record N-1 reads; N-1's sign-in mints a 365-day token with no session and answers no
-      `refresh_token`. N-1 refreshes such a grant as any client's, rotating it and ending
+      lifetime) and save a `session_refresh` grant of the client `loom-dashboard`, a
+      record N-1 reads; N-1's sign-in and sign-up mint a token with no session, 365 days
+      long or the sign-up's `ttl_days`, and answer no `refresh_token`. N-1 refreshes such a grant as any client's, rotating it and ending
       the session on a replay as N does, but mints `fps` for the device client alone and
       `cl` for none: until the next refresh on N, at most one access-token lifetime, the
       session's token reads as before, while what needs a first-party or dashboard session

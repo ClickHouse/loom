@@ -493,7 +493,7 @@ describe("Connected accounts", () => {
     expect(canCallOwnConnections(useStore.getState().whoami)).toBe(false);
     render(<ConnectedAccounts />);
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Sign-in is off on this server. Connected accounts need it (LOOM_AUTH_REQUIRED=true and an identity provider other than single-user).",
+      "Sign-in is off on this server. Connected accounts need a sign-in, and a password sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with LOOM_IDENTITY_PROVIDER unset or not single-user.",
     );
     expect(api.listConnections).not.toHaveBeenCalled();
     // Boot forgets a stored token with auth off, so none counts here either.

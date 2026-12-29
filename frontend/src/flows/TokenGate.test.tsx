@@ -195,6 +195,29 @@ describe("TokenGate", () => {
     }
   });
 
+  // Fails if a sign-up keeps its access token alone: the new account would have to sign out
+  // and in again before it could connect an account, and its session would end in an hour.
+  it("keeps a sign-up's session, refresh token and all", async () => {
+    const onLogin = vi.fn();
+    vi.mocked(selfSignup).mockResolvedValueOnce({
+      token: "access",
+      refresh_token: "refresh",
+      namespace: "alice",
+      namespaces: ["alice"],
+      org: "dev",
+      subject: "alice",
+      expires_at: null,
+    });
+    render(<TokenGate onLogin={onLogin} />);
+    await userEvent.click(screen.getByRole("tab", { name: /Sign up/ }));
+    await userEvent.type(screen.getByLabelText("Pick a name"), "alice");
+    await userEvent.type(screen.getByLabelText("Email"), "alice@example.com");
+    await userEvent.type(screen.getByLabelText("Password"), "a-long-password{Enter}");
+    expect(setSession).toHaveBeenCalledWith("access", "refresh");
+    expect(setToken).not.toHaveBeenCalled();
+    expect(onLogin).toHaveBeenCalledTimes(1);
+  });
+
   it("sends one self-signup when Enter is pressed again while the first is in flight", async () => {
     vi.mocked(selfSignup).mockReturnValue(new Promise(() => undefined));
     render(<TokenGate onLogin={() => undefined} />);

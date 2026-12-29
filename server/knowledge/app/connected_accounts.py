@@ -79,9 +79,9 @@ def session_refusal(message: str) -> AuthInsufficientError:
     the refusal names the setting instead of a sign-in."""
     if not settings.auth_actually_required():
         message = (
-            "connected accounts need sign-in, which is off on this server: an operator turns"
-            " it on with LOOM_AUTH_REQUIRED=true and an identity provider other than"
-            " single-user"
+            "connected accounts need sign-in, which is off on this server, and a password"
+            " sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with"
+            " LOOM_IDENTITY_PROVIDER unset or not single-user"
         )
     return AuthInsufficientError(message, reason=SIGN_IN_SESSION_REQUIRED)
 

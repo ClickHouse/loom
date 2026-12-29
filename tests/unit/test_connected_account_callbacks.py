@@ -694,9 +694,9 @@ async def test_with_sign_in_off_the_refusal_names_the_setting_not_a_sign_in(
             await call()
         assert refused.value.to_detail()["reason"] == "sign_in_session_required"
         assert refused.value.message == (
-            "connected accounts need sign-in, which is off on this server: an operator turns"
-            " it on with LOOM_AUTH_REQUIRED=true and an identity provider other than"
-            " single-user"
+            "connected accounts need sign-in, which is off on this server, and a password"
+            " sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with"
+            " LOOM_IDENTITY_PROVIDER unset or not single-user"
         )
     assert world.rows == world.keeper == {}
     assert world.requests == [] and world.directory_reads == 0

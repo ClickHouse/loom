@@ -1,5 +1,5 @@
-"""server/auth/sign_in_client.py: only the dashboard's session mint and self sign-up
-write the `cl` claim, the session mint only for the dashboard's client, only the
+"""server/auth/sign_in_client.py: only the session mint writes the `cl` claim, and only for
+the dashboard's client (password sign-in and self sign-up start that session), only the
 authorization page binds claims under it without a token, and only claims carrying it read
 as a dashboard session."""
 
@@ -52,7 +52,6 @@ def test_only_the_dashboards_sign_ins_write_the_claim() -> None:
             "session_access_token",
             "sign_in_client.DASHBOARD if dashboard else None",
         ),
-        ("server/auth/self_signup.py", "_claim_checked", "sign_in_client.DASHBOARD"),
     }
 
 
