@@ -1007,7 +1007,7 @@ def test_the_commands_it_prints_parse(
     code, out, err = _run(capsys, "-v")
     assert (code, err) == (0, "")
     parser = cli.build_parser("loom")
-    stand_ins = {"KIND": "memory", "N": "1", "SOURCE": "chat"}
+    stand_ins = {"KIND": "memory", "N": "1", "SOURCE": "chat", "version=V": "version=1"}
     parsed = {}
     for kind, command in zip(_headers(out), _commands(out), strict=True):
         words = shlex.split(command)
@@ -1022,10 +1022,9 @@ def test_the_commands_it_prints_parse(
             parsed[kind] = (args.cmd, args.subcommand, args.source_command)
             continue
         assert words[:3] == ["python", "-m", "loom"]
-        # A refused command line raises SystemExit here. A call's field follows the flags,
-        # where the command takes it as a token (`cli.parse`).
-        args, extra = parser.parse_known_args(given[3:])
-        assert extra == (["memory_id=x"] if kind in cli_worklist.ENTRY_CALLS else []), command
+        args = cli.parse(parser, given[3:])
+        if kind in cli_worklist.ENTRY_CALLS:
+            assert args.body == {"memory_id": "x"}, command
         assert args.org == "acme"
         parsed[kind] = (args.cmd, getattr(args, "action", None))
     named = {
