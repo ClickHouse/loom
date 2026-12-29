@@ -494,7 +494,9 @@ async def test_a_shared_copy_is_its_claim_only_at_the_claims_hash(
 
     stale = _hit(A, version=2)
     stale._row_identity = (SHARED_AGENT, "-", "-")
-    marks = await dispute_mark.read_marks(_INPUT, [stale], {}, timeout_s=0.2)
+    marks = await dispute_mark.read_marks(
+        _INPUT, [stale], {}, timeout_s=dispute_mark.MARK_TIMEOUT_S
+    )
     assert marks == {}, "a copy with no confirmed hash is no claim"
 
 
@@ -512,13 +514,23 @@ async def test_a_served_key_the_locate_did_not_find_reads_unknown_never_none(
 async def test_a_hit_whose_head_moved_on_reads_unknown(namespace: dict[str, Any]) -> None:
     """The claims read holds a later version than the head the hit's body was judged on."""
     _put(namespace, (A, THIRTY), (B, NINETY))
-    marks = await dispute_mark.read_marks(_INPUT, [_hit(A)], {0: 1}, timeout_s=0.2)
+    marks = await dispute_mark.read_marks(
+        _INPUT, [_hit(A)], {0: 1}, timeout_s=dispute_mark.MARK_TIMEOUT_S
+    )
     assert marks[0].dispute == "unresolved"
     _put(namespace, (A, THIRTY), version=2)
-    assert await dispute_mark.read_marks(_INPUT, [_hit(A)], {0: 1}, timeout_s=0.2) == {}
+    assert (
+        await dispute_mark.read_marks(
+            _INPUT, [_hit(A)], {0: 1}, timeout_s=dispute_mark.MARK_TIMEOUT_S
+        )
+        == {}
+    )
     # a hit whose head was not read has no served version, and runs no statement
     namespace["order"].clear()
-    assert await dispute_mark.read_marks(_INPUT, [_hit(A)], {}, timeout_s=0.2) == {}
+    assert (
+        await dispute_mark.read_marks(_INPUT, [_hit(A)], {}, timeout_s=dispute_mark.MARK_TIMEOUT_S)
+        == {}
+    )
     assert namespace["order"] == []
 
 
