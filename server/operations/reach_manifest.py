@@ -1998,6 +1998,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "org.set_public_grants": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "org.set_retention": ("sdk_method",),
