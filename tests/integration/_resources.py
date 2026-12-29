@@ -15,8 +15,8 @@ sends a call again after a rate limit refuses it, the namespace's, the org's or 
 credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
 refuses it as contended, and `past_pending_publication_sync` one that answered that it is
-committed and its rows have yet to land. `as_person` runs an in-process handler call as a person's token,
-and `as_caller` awaits one as any caller's.
+committed and its rows have yet to land. `as_person` runs an in-process handler call as a
+person's token, and `as_caller` awaits one as any caller's.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
 sensitivity. `auth_on` tells whether the server checks bearers, and
 `require_mirrored_sources` skips a case on a server that takes no new mirrored source.
@@ -122,9 +122,11 @@ def past_pending_publication_sync(
     """The answer to `send()`. A write that is committed but whose ClickHouse rows did not
     land while it waited (503 `PUBLICATION_PENDING`, `committed: true`) is sent again each
     second until it answers otherwise or `within` seconds have passed: for a setup write
-    that sets the same state when it is repeated, such as `namespace.register`, whose 200
-    then says that the rows landed. Any other answer, another code under 503 and the
-    refusal the deadline leaves included, is returned as it came."""
+    that sets the same state when it is repeated. `namespace.register` and
+    `conversation.set_logging` write the row on each call, so their 200 says that it landed.
+    `collection.settings_set` finds the values stored and writes nothing, so its 200 after a
+    refusal says only that they are committed. Any other answer, another code under 503 and
+    the refusal the deadline leaves included, is returned as it came."""
     until = time.monotonic() + within
     while True:
         r = send()

@@ -3341,18 +3341,15 @@ def test_a_default_answer_set_names_no_namespace_its_reader_cannot_read(
     defaults = {"assistant_default_namespaces": [seed.ns_a]}
     at = {"org": seed.org}
     _registered(control_plane_url, admin, {**at, "namespace": ns, "owner_email": owner, **defaults})
-    for op, body in (
-        ("collection.create", {"namespace": col}),
-        ("collection.settings_set", {"namespace": col, **defaults}),
-        ("grants.create", {"namespace": col, "subject": reader, "role": "viewer"}),
-    ):
-        if op == "collection.settings_set":
-            _set_up(control_plane_url, admin, op, {**at, **body})
-            continue
-        r = _post(control_plane_url, admin, op, {**at, **body})
-        assert r.status_code == 200, f"{op} {r.status_code}: {r.text[:200]}"
-        if op in ACL_OPS:  # the new collection and its creator's grant are such changes
-            acl_change_adopted()
+    collection = {**at, "namespace": col}
+    r = _post(control_plane_url, admin, "collection.create", collection)
+    assert r.status_code == 200, f"collection.create {r.status_code}: {r.text[:200]}"
+    acl_change_adopted()  # the collection and its creator's grant
+    _set_up(control_plane_url, admin, "collection.settings_set", {**collection, **defaults})
+    grant = {**collection, "subject": reader, "role": "viewer"}
+    r = _post(control_plane_url, admin, "grants.create", grant)
+    assert r.status_code == 200, f"grants.create {r.status_code}: {r.text[:200]}"
+    acl_change_adopted()
     for name in (ns, col):
         r = _post(control_plane_url, admin, "namespace.get", {**at, "namespace": name})
         assert r.json()["assistant_default_namespaces"] == [seed.ns_a], r.text[:300]
