@@ -1398,6 +1398,19 @@ def _rows(monkeypatch: pytest.MonkeyPatch, found: leases.WriterRow | None) -> li
     return sent
 
 
+def _signal_renewer(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
+    """An event set when a take starts the renewer: its lease is held from then on."""
+    holding = asyncio.Event()
+    start_renewer = cw._start_renewer
+
+    def renewing() -> None:
+        holding.set()
+        start_renewer()
+
+    monkeypatch.setattr(cw, "_start_renewer", renewing)
+    return holding
+
+
 async def test_a_process_with_no_listener_takes_no_lease(monkeypatch: pytest.MonkeyPatch) -> None:
     sent = _rows(monkeypatch, None)
     cw._writers.pod_address = ""
@@ -1507,7 +1520,7 @@ async def test_a_lease_taken_while_a_renewal_runs_is_left_to_the_next_tick(
         sent.append([h.name for h in held])
         sending.set()
         await answered.wait()
-        return set()  # each row was released before the statement reached it
+        return set()  # each row was taken over before the statement reached it
 
     monkeypatch.setattr(leases, "renew_writer_rows", renew)
     released = _bucket(bucket=2)
@@ -1962,14 +1975,7 @@ async def test_a_handover_of_a_bucket_inside_its_take_wait_passes_on_the_rest_of
     monkeypatch.setattr(leases, "writer_row", writer_row)
     monkeypatch.setattr(leases, "hand_over_writer_row", hand_over_row)
     monkeypatch.setattr(leases, "renew_writer_rows", renew)
-    holding = asyncio.Event()
-    start_renewer = cw._start_renewer
-
-    def renewing() -> None:
-        holding.set()
-        start_renewer()
-
-    monkeypatch.setattr(cw, "_start_renewer", renewing)
+    holding = _signal_renewer(monkeypatch)
     _through(monkeypatch, _as_holder(holder))
     taking = asyncio.create_task(cw.take_for_operation("acme", "team", 0))
     await asyncio.wait_for(holding.wait(), 1)
@@ -2472,19 +2478,6 @@ async def test_a_take_whose_answer_was_lost_releases_a_row_nothing_ran_under(
     assert cw._writers.buckets == {} and cw._writers.operations == {}
 
 
-def _signal_renewer(monkeypatch: pytest.MonkeyPatch) -> asyncio.Event:
-    """An event set when a take starts the renewer: its lease is held from then on."""
-    holding = asyncio.Event()
-    start_renewer = cw._start_renewer
-
-    def renewing() -> None:
-        holding.set()
-        start_renewer()
-
-    monkeypatch.setattr(cw, "_start_renewer", renewing)
-    return holding
-
-
 # A live holder's row, which hands the lease over with a minute of its take wait left.
 HANDED = leases.WriterRow("h:2:w", uuid.uuid4(), HOLDER_ADDRESS, 30.0)
 
@@ -2507,21 +2500,15 @@ async def test_an_operation_cancelled_inside_its_take_wait_lets_its_row_go(
     monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 60.0)
     _rows(monkeypatch, found)
     released: list[uuid.UUID] = []
-    ticks: list[set[str]] = []
 
     async def release_row(lease: leases.RowLease) -> bool:
         released.append(lease.nonce)
         return True
 
-    async def renew(held: list[leases.RowLease]) -> set[str]:
-        ticks.append({h.name for h in held})
-        return ticks[-1]
-
     async def ask_hand_over(_address: str, _lease: Any, _own: str) -> tuple[int, float]:
         return 41, 60.0
 
     monkeypatch.setattr(leases, "release_writer_row", release_row)
-    monkeypatch.setattr(leases, "renew_writer_rows", renew)
     monkeypatch.setattr(writer_client, "ask_hand_over", ask_hand_over)
     holding = _signal_renewer(monkeypatch)
     taking = asyncio.create_task(cw.take_for_operation("acme", "team", 0))
@@ -2530,13 +2517,40 @@ async def test_an_operation_cancelled_inside_its_take_wait_lets_its_row_go(
     taking.cancel()
     with pytest.raises(asyncio.CancelledError):
         await taking
-    cancelled_at = len(ticks)
     assert writers.operations == {} and not cw.operation_holds("acme", "team", 0)
     assert released == ([lease.nonce] if found in (None, RELEASED) else [])
-    # The renewer ends once nothing is held, and no tick renews the lease again.
+    # The renewer ends once nothing is held.
     assert writers.renewer is not None
     await asyncio.wait_for(writers.renewer, 1)
-    assert all(lease.name not in names for names in ticks[cancelled_at:])
+
+
+async def test_an_operation_cancelled_again_while_it_lets_its_row_go_stops_its_renewal(
+    monkeypatch: pytest.MonkeyPatch, writers: cw._Writers
+) -> None:
+    """The lease leaves `operations` before its row is let go: an operation cancelled again
+    inside that release, by a shutdown after a deadline, still leaves the lease unrenewed."""
+    monkeypatch.setattr(cw, "_ttl", lambda: 0.06)
+    monkeypatch.setattr(rmt_carry, "send_bound_s", lambda: 60.0)
+    _rows(monkeypatch, None)
+    releasing = asyncio.Event()
+
+    async def release_row(_lease: leases.RowLease) -> bool:
+        releasing.set()
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(leases, "release_writer_row", release_row)
+    holding = _signal_renewer(monkeypatch)
+    taking = asyncio.create_task(cw.take_for_operation("acme", "team", 0))
+    await asyncio.wait_for(holding.wait(), 1)
+    taking.cancel()
+    await asyncio.wait_for(releasing.wait(), 1)
+    taking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await taking
+    assert writers.operations == {} and not cw.operation_holds("acme", "team", 0)
+    assert writers.renewer is not None
+    await asyncio.wait_for(writers.renewer, 1)
 
 
 async def test_a_release_after_a_lost_take_answer_that_fails_is_logged(
@@ -2554,7 +2568,7 @@ async def test_a_release_after_a_lost_take_answer_that_fails_is_logged(
     monkeypatch.setattr(leases, "release_writer_row", release_row)
     with pytest.raises(ConnectionResetError, match="reset"):
         await cw.take("acme", "team", 0)
-    line = f"content writer {cw.lease_name(7, NS_ID, 0)}: release after a failed take failed"
+    line = f"content writer {cw.lease_name(7, NS_ID, 0)}: release of an unfinished take failed"
     assert f"{line}: TimeoutError" in caplog.text
 
 

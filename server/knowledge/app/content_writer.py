@@ -414,7 +414,7 @@ async def _let_go(lease: leases.RowLease, found: leases.WriterRow | None) -> Non
         await leases.release_writer_row(lease)
     except Exception as e:  # noqa: BLE001 — an unreleased row expires on its own
         log.warning(
-            "content writer %s: release after a failed take failed: %s: %s",
+            "content writer %s: release of an unfinished take failed: %s: %s",
             lease.name,
             type(e).__name__,
             e,

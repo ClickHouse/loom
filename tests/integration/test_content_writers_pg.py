@@ -11,8 +11,8 @@ died, with `withdrawn` heads the document's head never reads, and a write retrie
 seals a version of its own past the withdrawn one; a take whose predecessor's log expired
 marks the recount; a take ends a newest epoch that holds no row with a closing row; a write
 forwarded through the listener lands, and a handover on request stops the holder until the
-hand-back; an operation cancelled inside its take wait lets the row go; an idle lease is
-released; the lease sweep keeps writer rows; a vector the
+hand-back; an operation cancelled inside its take wait stops renewing the lease and lets a
+released row go; an idle lease is released; the lease sweep keeps writer rows; a vector the
 embedder returned lands while its version is live and is dropped once it ended; and a change
 of bucket count takes every lease of the namespace, by a handover that waits for a take
 still running and from a write that won the row after the change read it, after which each
