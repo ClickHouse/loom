@@ -68,27 +68,21 @@ FROM unnest($1::text[], $2::text[], $3::uuid[], $4::smallint[])
 {_opened_sql("m.org")}
 """
 
-
-def _writable(*, live_only: bool) -> str:
-    """Whether the address `m` may take a key: its namespace's directory row is in a state
-    of $4 and its source is direct or in the source registry, with `live_only` active and
-    not being deleted. A mirrored source's key is in the mirror namespace, and its registry
-    row in the parent: a source id is the org's alone."""
-    live = " AND s.active AND NOT s.pending_delete" if live_only else ""
-    return f"""EXISTS (
+# Whether the address `m` may take a key, the source's condition left open: its namespace's
+# directory row is in a state of $4 and its source is direct or in the source registry. A
+# mirrored source's key is in the mirror namespace, and its registry row in the parent: a
+# source id is the org's alone.
+_IN_REGISTRY = f"""EXISTS (
     SELECT 1 FROM loom.content_namespaces d
     WHERE d.org = $1 AND d.namespace = m.namespace AND d.state = ANY($4::text[])
 ) AND (m.source_id = '{DIRECT}'::uuid OR EXISTS (
     SELECT 1 FROM loom.knowledge_sources s
-    WHERE s.org = $1 AND s.source_id = m.source_id{live}
-))"""
-
-
+    WHERE s.org = $1 AND s.source_id = m.source_id"""
 # A writer's: a source live in the registry.
-_WRITABLE = _writable(live_only=True)
+_WRITABLE = f"{_IN_REGISTRY} AND s.active AND NOT s.pending_delete\n))"
 # The content tier's cutover's: any registered source, so the removal of an inactive source
 # or one being deleted reaches the documents copied under its key.
-_REGISTERED = _writable(live_only=False)
+_REGISTERED = f"{_IN_REGISTRY}\n))"
 
 # The address's last row, keyed or keyless.
 _LAST = """(
@@ -97,41 +91,36 @@ _LAST = """(
     ORDER BY k.key_no DESC LIMIT 1
 )"""
 
-
-def _make(writable: str) -> str:
-    """A key for each address `writable` admits whose last row is keyless or missing, one
-    past that row and wrapped under the org's newest wrap. Two writers making one address's
-    key meet on the primary key: the second's conflict waits for the first's commit and
-    makes none."""
-    return f"""
+# A key for each address the condition after `_MAKE_HEAD` admits whose last row is keyless
+# or missing, one past that row and wrapped under the org's newest wrap. Two writers making
+# one address's key meet on the primary key: the second's conflict waits for the first's
+# commit and makes none.
+_MAKE_HEAD = f"""
 INSERT INTO loom.content_source_keys (org, namespace, source_id, key_no, generation, wrapped)
 SELECT $1, m.namespace, m.source_id, coalesce(last.key_no, 0) + 1, w.generation,
        encrypt(gen_random_bytes(32), w.key, '{WRAP_MODE}')
 FROM unnest($2::text[], $3::uuid[]) AS m(namespace, source_id)
 CROSS JOIN LATERAL {newest_wrap_sql("$1")} AS w
 LEFT JOIN LATERAL {_LAST} AS last ON true
-WHERE (last.key_no IS NULL OR last.wrapped IS NULL) AND {writable}
+WHERE (last.key_no IS NULL OR last.wrapped IS NULL) AND"""
+_MAKE_TAIL = """
 ORDER BY m.namespace COLLATE "C", m.source_id
 ON CONFLICT DO NOTHING
 """
+_MAKE = f"{_MAKE_HEAD} {_WRITABLE}{_MAKE_TAIL}"
+_MAKE_REGISTERED = f"{_MAKE_HEAD} {_REGISTERED}{_MAKE_TAIL}"
 
-
-def _sealing(writable: str) -> str:
-    """The key of each address `writable` admits, its last row when that holds one, read in
-    a statement after `_make`'s, which sees a key another writer made meanwhile."""
-    return f"""
+# The key of each address the condition after `_SEALING_HEAD` admits, its last row when
+# that holds one, read in a statement after `_MAKE`'s, which sees a key another writer made
+# meanwhile.
+_SEALING_HEAD = f"""
 SELECT m.namespace, m.source_id, last.key_no,
        decrypt(last.wrapped, {wrap_key_sql("last", "generation")}, '{WRAP_MODE}') AS key
 FROM unnest($2::text[], $3::uuid[]) AS m(namespace, source_id)
 CROSS JOIN LATERAL {_LAST} AS last
-WHERE last.wrapped IS NOT NULL AND {writable}
-"""
-
-
-_MAKE = _make(_WRITABLE)
-_SEALING = _sealing(_WRITABLE)
-_MAKE_REGISTERED = _make(_REGISTERED)
-_SEALING_REGISTERED = _sealing(_REGISTERED)
+WHERE last.wrapped IS NOT NULL AND"""
+_SEALING = f"{_SEALING_HEAD} {_WRITABLE}\n"
+_SEALING_REGISTERED = f"{_SEALING_HEAD} {_REGISTERED}\n"
 
 # The keys given, cleared, the rows kept: of the sources $2 in every namespace, or of the
 # namespaces $2.

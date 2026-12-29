@@ -7,17 +7,12 @@ For a namespace it:
 
 1. makes its directory row, naming the served embedder's vectors cut to the content width
    (`settings.content_provider_model()`), and its `placement` row;
-2. copies its documents a page of `content_cutover_page_documents` at a time: each head at
+2. copies its documents a page of `content_cutover_page_documents` at a time, each head at
    its own version and every version main keeps below the one it serves as heads at epoch
-   0 (`content_cutover.copied_versions`), the head holding the chunks it serves; their
-   segments cut from the head's text or rebuilt from their chunks, the live and deleted
-   heads' vectors of record from the provider's vectors, read where main keeps them
-   (`loom.chunk_ivf`), a live head's postings, `chunk_terms` rows and queue rows for chunks
-   main never embedded, and the access groups the heads name, all sealed under a new
-   document key per version wrapped by its source's key (`writer_keys`), the head's
-   metadata, description and change note in its `enc`, an earlier version with the head's
-   title, tags, metadata and description, as main's history read serves it; and counts,
-   apart from those reads, what main holds of the page (`Expected`);
+   0 (`content_cutover.copied_versions`), with their segments, vectors, postings and access
+   groups, each version sealed under a new document key (`writer_keys`); a head whose
+   segments would not hold main's text raises `CutoverMismatch`. It counts, apart from
+   those reads, what main holds of the page (`Expected`);
 3. copies the source sync consumer's members into `sync_entries`, the heads staying in
    `loom.cursors`;
 4. trains each slice above `content_exhaustive_rows` and codes every live vector
@@ -480,26 +475,29 @@ def _head(
     document: DocumentKey,
     found: Sequence[segments.Segment],
 ) -> dict[str, Any]:
-    """A version's head row at epoch 0, at the time main wrote it, with main's head row's
-    columns and its metadata, description and change note sealed in `enc`: for the head's
-    own version its revision, its hash (`content_cutover.head_hash`) and its commit's time;
-    for an earlier one, which main's history read serves with the head's title, tags and
-    metadata, the writer, class and revision its chunks name, the hash of the head's title
-    and its rebuilt text, when its chunks were written, and no change note."""
+    """A version's head row at epoch 0: the head's own version keeps its revision, its hash
+    (`content_cutover.head_hash`) and its commit's time; an earlier one takes its chunks'
+    writer, class, revision and time, the head's title in its hash and no change note.
+    CutoverMismatch for a head whose segments do not hold main's text."""
     key_no, source_key = doc.key
     wrap_key, _ = content_seal.subkeys(source_key)
     doc_key = content_seal.doc_address(doc.head.source_uri)
     text = segments.join(found)
     plain = cc.head_columns(doc.row)
+    metadata = cc.sealed_fields(doc.row)
     if cv == doc.head.version:
         revision, written = doc.head.revision, doc.head.committed_at
-        sha = cc.head_hash(doc.row, text)
-        metadata = cc.sealed_fields(doc.row)
+        sha = cc.head_hash(doc.row, text, purged=state == "deleted" and old is None)
+        if sha is None:
+            raise CutoverMismatch(
+                f"{out.entry.namespace} of {out.entry.org}: {doc.head.source_uri} has no chunks "
+                "of its text under the served model"
+            )
     else:
         assert old is not None
         plain |= old.columns
         revision, sha, written = old.revision, cc.text_hash(doc.row, text), old.at
-        metadata = cc.sealed_fields(doc.row, earlier=True)
+        metadata.pop("change_note", None)
     enc = ""
     if metadata:
         at = content_seal.place("heads", "enc", out.entry.org_id, out.entry.ns_id, doc_key, cv)

@@ -1552,21 +1552,21 @@ yet. For a namespace it:
    `superseded` head at its own version, written at its chunks' time; a version between the
    two was never served and is not copied. The head's segments are cut from its text by its
    chunks' windows, the marker lines blanked as the chunker blanks them, so its chunk
-   boundaries and its vectors stay valid; a superseded version, or a head whose chunks do
-   not lie in its text, is rebuilt from its chunks, and a hidden chunk of a rebuilt version
-   keeps its passage over its whole window. Live and deleted heads get vectors of record,
-   read where main keeps each chunk's vector (`loom.chunk_ivf`, or the chunk row in a
-   derived shadow): its first 1,024 coordinates (all of a narrower one) renormalised as
-   int8, inserted in content version order within a page. Superseded versions get none, and
-   no vector main holds is embedded again. Live heads get their postings, `chunk_terms`
-   rows, queue rows for chunks main never embedded and the access groups they name. A
-   document is sealed under its source: a mirrored copy's by its `source-id:` tag or the
-   `#<id>` its address ends in, any other by its `source:<name>` tag, an inactive source or
-   one being deleted included, so that source's removal reaches it; else under the direct
-   writes' source. Each version is sealed under a new document key wrapped by its source's
-   key, the head's metadata, description and change note in its `enc`. A superseded version
-   carries the head's title, tags, metadata and description, as main's history read serves
-   them, under the writer and class its chunks name, and no change note;
+   boundaries and its vectors stay valid. A superseded version is rebuilt from its chunks,
+   and a hidden chunk of a rebuilt version keeps its passage over its whole window. Live and
+   deleted heads get vectors of record, read where main keeps each chunk's vector
+   (`loom.chunk_ivf`, or the chunk row in a derived shadow): its first 1,024 coordinates
+   (all of a narrower one) renormalised as int8, inserted in content version order within a
+   page. Superseded versions get none, and no vector main holds is embedded again. Live
+   heads get their postings, `chunk_terms` rows, queue rows for chunks main never embedded
+   and the access groups they name. A document is sealed under its source: a mirrored copy's
+   by its `source-id:` tag or the `#<id>` its address ends in, any other by its
+   `source:<name>` tag, an inactive source or one being deleted included, so that source's
+   removal reaches it; else under the direct writes' source. Each version is sealed under a
+   new document key wrapped by its source's key, the head's metadata, description and change
+   note in its `enc`. A superseded version carries the head's title, tags, metadata and
+   description, as main's history read serves them, under the writer and class its chunks
+   name, and no change note;
 3. copies the source sync consumer's members into `sync_entries`,
    `content_cutover_page_members` at a time; the heads stay in `loom.cursors`, and a head
    whose source id is no UUID keys no entry;
@@ -1580,11 +1580,12 @@ yet. For a namespace it:
    hash of its title and text, the documents, the segments (each copied version's chunks),
    the vectors by model (the chunks of the live and deleted heads that hold one), a code row
    for each live one and the members with text of each sync head copied; a difference raises
-   `CutoverMismatch`. A head whose segments hold main's text holds the hash of what it
-   copied, so the checksum checks that text; a head main keeps no chunks of (a tombstone
-   whose versions the retired purge deleted), one rebuilt from its chunks and one stored
-   without a hash keep main's hash as stored. The namespace's progress row in `loom.cursors`
-   then reads `done`, and a later run skips it.
+   `CutoverMismatch`. A head holds the hash of the text it copied, so the checksum checks
+   that text; a row stored without a hash keeps it empty, and a deleted head main keeps no
+   chunks of (a tombstone whose versions the retired purge deleted) keeps main's hash. Any
+   other head whose segments would not hold main's text, such as a live one with no chunks
+   under the served model, raises `CutoverMismatch` naming it. The namespace's progress row
+   in `loom.cursors` then reads `done`, and a later run skips it.
 
 A namespace whose directory row a stopped copy made is copied again from the start: its rows
 on the shard are deleted first. ClickHouse-only and Loom Lite never run it.

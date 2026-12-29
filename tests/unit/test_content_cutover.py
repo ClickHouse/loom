@@ -187,13 +187,6 @@ def test_the_head_row_splits_into_plain_columns_and_sealed_metadata() -> None:
         "description": "what this doc is",
         "change_note": "fixed typo",
     }
-    # An earlier version keeps the head's metadata but not its change note.
-    assert cc.sealed_fields(row, earlier=True) == {
-        "metadata": '{"k": 1}',
-        "superseded_at": AT.isoformat(),
-        "format": "md",
-        "description": "what this doc is",
-    }
     assert cc.head_columns({"protected_at": "2026-01-01T10:00:00+00:00"}) == {
         "protected_at": datetime(2026, 1, 1, 10)
     }
@@ -205,18 +198,21 @@ def test_the_content_hash_is_mains_of_the_title_and_text() -> None:
 
 
 def test_a_head_hashes_its_copied_text_only_where_it_is_mains() -> None:
-    """Fails when a head with no chunks, one rebuilt from its chunks or one stored without a
-    hash is hashed from the segments the copy holds of it."""
+    """Fails when a live head with no chunks or one rebuilt from its chunks gets a hash, or
+    when a purged tombstone or a head stored without a hash is hashed from its segments."""
     copied = sha256_document_text("T\nbody\n")
     row = {"title": "T", "content": "body\n", "content_sha256": copied}
-    assert cc.head_hash(row, "body\n") == copied
-    # Segments that hold main's text hash as copied, so the verify sees a stored hash that
-    # is not of that text differ.
-    assert cc.head_hash({**row, "content_sha256": "f" * 64}, "body\n") == copied
-    # No chunks, or a text rebuilt from them: main's hash as stored.
-    assert cc.head_hash({**row, "content_sha256": "f" * 64}, "") == "f" * 64
-    assert cc.head_hash({**row, "content_sha256": "f" * 64}, "body\nrebuilt\n") == "f" * 64
-    assert cc.head_hash({**row, "content_sha256": ""}, "body\n") == ""
+    assert cc.head_hash(row, "body\n", purged=False) == copied
+    # Segments that hold main's text are hashed as copied, so a stored hash of other text
+    # shows as a verify difference.
+    assert cc.head_hash({**row, "content_sha256": "f" * 64}, "body\n", purged=False) == copied
+    assert cc.head_hash({**row, "content_sha256": ""}, "body\n", purged=False) == ""
+    # A purged tombstone keeps main's hash as stored.
+    assert cc.head_hash({**row, "content_sha256": "f" * 64}, "", purged=True) == "f" * 64
+    # Any other head whose segments are not main's text gets none: no chunks, or rebuilt.
+    assert cc.head_hash(row, "", purged=False) is None
+    assert cc.head_hash(row, "body\nrebuilt\n", purged=False) is None
+    assert cc.head_hash({**row, "content_sha256": ""}, "", purged=False) is None
 
 
 def test_the_checksum_sums_each_rows_digest() -> None:

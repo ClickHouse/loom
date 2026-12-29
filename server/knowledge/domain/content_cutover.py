@@ -8,11 +8,11 @@ The copy reads the head's text whole, and every retained version's chunks. A hea
 the chunks of the last commit that wrote any (`served`): a delete, a metadata edit or a
 list refresh commits a version that keeps an earlier one's, so the head, at its own
 version, holds those. Its segments are cut from its text by those chunks' windows, as a
-write cuts them, so its chunk boundaries and with them its vectors stay valid. An earlier
-version, or a head whose chunks do not lie in its text, is rebuilt from its chunks: each one
-placed where it starts, or on a line of its own past the text before it where it holds no
-start. A hidden chunk of a rebuilt version keeps its passage, which then covers its whole
-window, so the copy never shows more than main showed.
+write cuts them, so its chunk boundaries and with them its vectors stay valid; the copy
+refuses a head they do not hold the text of (`head_hash`). An earlier version is rebuilt
+from its chunks: each one placed where it starts, or on a line of its own past the text
+before it where it holds no start. A hidden chunk of a rebuilt version keeps its passage,
+which then covers its whole window, so the copy never shows more than main showed.
 """
 
 from __future__ import annotations
@@ -275,16 +275,14 @@ def head_columns(row: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
-def sealed_fields(row: Mapping[str, Any], *, earlier: bool = False) -> dict[str, Any]:
+def sealed_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     """What of main's head row `row` and its text fields no plain column or segment holds:
     the version's metadata, its description and its change note, which the copy seals into
-    the head's `enc`, a time as its ISO text. For an `earlier` version, which main's history
-    read serves with the head's metadata, all but the change note, which names the head's
-    own change."""
+    the head's `enc`, a time as its ISO text."""
     return {
         k: v.isoformat() if isinstance(v, datetime) else v
         for k, v in row.items()
-        if k not in _PLAIN and not (earlier and k == "change_note")
+        if k not in _PLAIN
     }
 
 
@@ -294,16 +292,17 @@ def text_hash(row: Mapping[str, Any], text: str) -> str:
     return sha256_document_text(f"{row.get('title') or ''}\n{text}")
 
 
-def head_hash(row: Mapping[str, Any], text: str) -> str:
+def head_hash(row: Mapping[str, Any], text: str, *, purged: bool) -> str | None:
     """The `content_sha256` of the head copied from main's head row `row` whose segments
-    join to `text`. Where they hold main's text, the hash of what was copied, which the
-    verify compares with main's stored one. Otherwise main's stored hash as it is: a head
-    main keeps no chunks of (a tombstone whose versions the retired purge deleted), one
-    rebuilt from its chunks, or one stored without a hash ('')."""
+    join to `text`: where they hold main's text, the hash of it, which the verify compares
+    with main's stored one, or '' as stored for a row stored without one. A `purged` head,
+    deleted with no chunks left (a tombstone whose versions the retired purge deleted),
+    keeps main's stored hash. None for any other head, which would serve other text than
+    main's."""
     stored = str(row.get("content_sha256") or "")
-    if stored and text == row.get("content"):
-        return text_hash(row, text)
-    return stored
+    if text == row.get("content"):
+        return text_hash(row, text) if stored else ""
+    return stored if purged else None
 
 
 def checksum(rows: Iterable[tuple[bytes, int, str, str]]) -> int:

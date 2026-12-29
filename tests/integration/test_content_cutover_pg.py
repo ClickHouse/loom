@@ -1,18 +1,18 @@
 """The content tier's cutover copy on a Postgres database and content shards of the test's
 own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#the-cutover-copy): an
 org's documents as main keeps them, each chunk's vector in `loom.chunk_ivf` and none in its
-chunk row, copied onto their shards and verified against main. Every retained version
-keeps its content version as a head at epoch 0; a metadata edit's and a delete's heads hold
-the chunks they kept, with their vectors; only live heads have code rows; a get serves the
-newest and an earlier revision's text, the earlier one with the head's title and tags; the
-head's description and change note are sealed in its `enc`, an earlier version's without the
-change note; a tombstone the retired purge emptied and a head stored without a hash verify
-with main's hash; a mirrored copy in its namespace's mirror and an inactive source's
-document are sealed under their own sources; the shard heads answer as their Postgres twins;
-the sync consumer's members read the same, a head with no source id left out; a copy
-verified is not run again, one stopped before it verified copies again from the start, and
-one that built fewer rows than main holds or a shard that holds other rows does not
-verify."""
+chunk row, copied onto their shards and verified against main. Every retained version keeps
+its content version as a head at epoch 0; a metadata edit's and a delete's heads hold the
+chunks they kept, with their vectors; only live heads have code rows; a get serves the
+newest and an earlier revision's text, the earlier one with the head's title and tags and
+its chunks' writer; the head's description and change note are sealed in its `enc`, an
+earlier version's without the change note; a tombstone the retired purge emptied and a head
+stored without a hash verify with main's hash, and a live head whose chunks do not hold its
+text does not; a mirrored copy in its namespace's mirror and an inactive source's document
+are sealed under their own sources; the shard heads answer as their Postgres twins; the sync
+consumer's members read the same, a head with no source id left out; a copy verified is not
+run again, one stopped before it verified copies again from the start, and one that built
+fewer rows than main holds or a shard that holds other rows does not verify."""
 
 from __future__ import annotations
 
@@ -101,21 +101,45 @@ async def _document(org: str, ns: str, uri: str, version: int, text: str, **row:
 
 
 async def _main_version(
-    org: str, uri: str, version: int, text: str, *, revision: int, hidden: str = "", ns: str = NS
+    org: str,
+    uri: str,
+    version: int,
+    text: str,
+    *,
+    revision: int,
+    hidden: str = "",
+    ns: str = NS,
+    **who: str,
 ) -> None:
-    """One version of `uri` as main keeps it: its `loom.documents` row and its chunks under
-    the served model, each chunk's vector in its `loom.chunk_ivf` row and, but in a mirror,
-    none in the chunk row (`vector_copy.drops_vector`); a chunk holding `hidden` is marked
-    hidden."""
-    parsed = parse_prefix_label(settings.content_provider_model())
-    assert parsed is not None
-    served = parsed[1]
+    """One version of `uri` as main keeps it: its `loom.documents` row and its chunks
+    (`_main_chunks`)."""
     spans = []
     if hidden and hidden in text:
         start = text.index(hidden)
         spans = [HiddenSpan(passage_sha256(hidden), "secret", "", start, start + len(hidden))]
     hidden_json = json.dumps([s.to_dict() for s in spans])
     await _document(org, ns, uri, version, text, hidden_json=hidden_json, revision=revision)
+    await _main_chunks(org, uri, version, text, revision=revision, hidden=hidden, ns=ns, **who)
+
+
+async def _main_chunks(
+    org: str,
+    uri: str,
+    version: int,
+    text: str,
+    *,
+    revision: int,
+    hidden: str = "",
+    ns: str = NS,
+    model: str = "",
+    **who: str,
+) -> None:
+    """The chunks main keeps of `text` at `version` of `uri`, one a line, under `model` (the
+    served model for ''), written by importer/ana unless `who` names other columns: each
+    chunk's vector in its `loom.chunk_ivf` row and, but in a mirror, none in the chunk row
+    (`vector_copy.drops_vector`); a chunk holding `hidden` is marked hidden."""
+    parsed = parse_prefix_label(settings.content_provider_model())
+    assert parsed is not None
     rows = []
     for i, (start, chunk) in enumerate(_chunks(text)):
         marked = hidden and hidden in chunk
@@ -127,7 +151,7 @@ async def _main_version(
                 "chunk_idx": i,
                 "content": chunk,
                 "chunk_metadata": json.dumps({"char_start": start, "revision": revision}),
-                "embedding_model": served,
+                "embedding_model": model or parsed[1],
                 "embedding_dim": settings.embedding_dim,
                 "embedding": _vector(version % 1000 + i),
                 "doc_version": version,
@@ -139,6 +163,7 @@ async def _main_version(
                 "hidden": int(bool(marked)),
                 "hidden_reason": "secret" if marked else "",
                 "hidden_passage": passage_sha256(hidden) if marked else "",
+                **who,
             }
         )
     cell = ch.get_client()
@@ -216,11 +241,12 @@ class Fixture:
 
 
 async def _populate(org: str) -> Fixture:
-    """Main's documents of `org`: in `NS` an edited document (two versions), one deleted by
-    a tombstone over its chunks, one whose metadata edit kept its chunks and set its
-    description and change note, one with a hidden passage, one of an inactive source, the
-    wiki source's sync state and a sync head an earlier source of a name left; in the
-    namespace's mirror a mirrored source's copy with its list."""
+    """Main's documents of `org`: in `NS` an edited document (two versions, the first by
+    another writer and class), one deleted by a tombstone over its chunks, one whose
+    metadata edit kept its chunks and set its description and change note, one with a
+    hidden passage, one of an inactive source, the wiki source's sync state and a sync head
+    an earlier source of a name left; in the namespace's mirror a mirrored source's copy
+    with its list."""
     v = time.time_ns()
     mirror = new_mirror_name()
     await _source(org, NS, "wiki", WIKI)
@@ -232,7 +258,9 @@ async def _populate(org: str) -> Fixture:
         NS,
         mirror,
     )
-    await _main_version(org, "doc://edited", v, "first draft\nof the plan\n", revision=1)
+    first = "first draft\nof the plan\n"
+    drafter = {"agent": "drafter", "user_id": "bo", "source_class": "external"}
+    await _main_version(org, "doc://edited", v, first, revision=1, **drafter)
     final = "final plan\nshipped today\n"
     await _main_version(org, "doc://edited", v + 10, final, revision=2)
     await _main_head(org, "doc://edited", v + 10, final, revision=2, chunks=v + 10)
@@ -381,7 +409,11 @@ async def test_an_org_copies_every_version_and_verifies(
     assert first.document.content_sha256 == sha256_document_text(
         f"{title}\nfirst draft\nof the plan\n"
     )
-    assert (first.document.agent, first.document.user_id) == ("importer", "ana")
+    # It is the writer and class its chunks name, not the head's.
+    assert (first.document.agent, first.document.user_id) == ("drafter", "bo")
+    assert first.document.source_class == "external"
+    assert (got.document.agent, got.document.user_id) == ("importer", "ana")
+    assert got.document.source_class == "imported"
     renamed = await shard_reads.get(org, NS, "doc://renamed", caller)
     assert renamed.document is not None
     assert renamed.document.text == "kept text\nunder a new title\n"
@@ -433,10 +465,10 @@ async def test_a_namespace_of_deleted_documents_alone_verifies(shards: Shards) -
     assert await _versions(entry, "vector_codes") == {}
 
 
-async def test_heads_whose_text_the_copy_does_not_hold_verify_with_mains_hash(
+async def test_a_purged_tombstone_and_an_unhashed_head_verify_with_mains_hash(
     shards: Shards,
 ) -> None:
-    """Fails when the copy hashes a head from segments that do not hold main's text: a
+    """Fails when the copy hashes a head whose hash it cannot check from its segments: a
     tombstone whose versions the retired purge deleted, its head and its text kept, and a
     head stored without a hash, beside a live document."""
     org = unique_org("cutover-hash")
@@ -458,6 +490,27 @@ async def test_heads_whose_text_the_copy_does_not_hold_verify_with_mains_hash(
     held = {"doc://live": 0, "doc://purged": 0, "doc://unhashed": 0}
     twin = await pg_documents.head_hashes(org, NS, held)
     assert await shard_heads.head_hashes(org, NS, held) == twin
+
+
+@pytest.mark.parametrize("chunked", ["none", "other model", "other text"])
+async def test_a_live_head_whose_chunks_do_not_hold_its_text_does_not_verify(
+    shards: Shards, chunked: str
+) -> None:
+    """Fails when a live head main keeps the text of is copied without it: one with no
+    chunks, one whose chunks are under another model only (an embedder changed since), and
+    one whose chunks hold other text, which the copy would rebuild."""
+    org = unique_org("cutover-unchunked")
+    v = time.time_ns()
+    text = "main keeps\nthis text\n"
+    await _document(org, NS, "doc://unchunked", v, text, revision=1)
+    if chunked == "other model":
+        await _main_chunks(org, "doc://unchunked", v, text, revision=1, model="other-model")
+    elif chunked == "other text":
+        await _main_chunks(org, "doc://unchunked", v, "chunked once\nlong ago\n", revision=1)
+    await _main_head(org, "doc://unchunked", v, text, revision=1, chunks=v)
+    with pytest.raises(content_cutover.CutoverMismatch, match="doc://unchunked has no chunks"):
+        await content_cutover.cutover_namespace(org, NS)
+    assert not await store.done(org, NS)
 
 
 async def test_a_stopped_copy_copies_again_from_the_start(
