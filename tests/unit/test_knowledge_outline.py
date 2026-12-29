@@ -39,7 +39,14 @@ def _wire(
     async def _get_one(org: str, ns: str, uri: str, **kw: Any) -> Any:
         if not doc:
             return None
-        return NS(namespace=ns, title="Handbook", source_uri=uri, source_class=source_class)
+        return NS(
+            namespace=ns,
+            title="Handbook",
+            source_uri=uri,
+            source_class=source_class,
+            superseded_at=None,
+            version=1,
+        )
 
     async def _list(
         org: str, ns: str, uri: str, *, embedding_model: str, **kw: Any
@@ -242,3 +249,136 @@ def test_a_copied_repository_document_s_outline_marks_name_its_file_by_the_field
 
     ((_, out),) = asyncio.run(outline_marks())
     assert (FIELD_NAMED_PATH in out.note, path in out.note) == (fenced, not fenced)
+
+
+_SHADOW = "ns~derived"
+_LABELLED, _OTHER = 7, 8  # the labelled document's label set, and another set of the shadow
+
+
+def _labelled_world(
+    monkeypatch: pytest.MonkeyPatch, readable: int, docs: dict[str, Any]
+) -> list[tuple[str, str]]:
+    """`docs` (namespace -> the live document at `kb://h`) with their chunks, under a loader
+    whose scope of `ns` reads the set `readable` of its derived shadow, having loaded both
+    sets there. The chunk read takes the condition of `ns`, so it answers the chunks of
+    each live document the condition admits, under its own name. Returns each read of
+    the stores, in order."""
+    from server.core import label_scope, naming
+    from server.knowledge.store import chunks as knowledge_repo
+    from server.knowledge.store import documents as documents_repo
+    from server.knowledge.store.documents import DocumentRow
+
+    reads: list[tuple[str, str]] = []
+    rows = {
+        ns: DocumentRow(
+            org="o",
+            namespace=ns,
+            source_uri="kb://h",
+            doc_id="d",
+            title=title,
+            content="x",
+            version=version,
+            revision=version,
+            ingested_at=datetime(2026, 1, 1),
+            label_set_id=_LABELLED if naming.is_shadow(ns) else 0,
+        )
+        for ns, (title, version, _chunks) in docs.items()
+    }
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        shadows = [naming.shadow_of(t) for t in targets or ()]
+        return label_scope.LabelScope(
+            targets=targets,
+            shadows=dict.fromkeys(shadows, (readable,)),
+            loaded=dict.fromkeys(shadows, frozenset({_LABELLED, _OTHER})),
+        )
+
+    async def get_one(org: str, ns: str, uri: str, **kw: Any) -> Any:
+        reads.append(("document", ns))
+        return rows.get(ns) if uri == "kb://h" else None
+
+    async def list_for_doc(
+        org: str, ns: str, uri: str, *, embedding_model: str, **kw: Any
+    ) -> list[knowledge_repo.ChunkRow]:
+        reads.append(("chunks", ns))
+        scope = await label_scope.scope(org, [ns])
+        return [
+            knowledge_repo.ChunkRow(
+                org=org,
+                namespace=name,
+                source_uri=uri,
+                chunk_idx=idx,
+                content=text,
+                chunk_metadata=json.dumps(
+                    {"section_path": [text], "section_depth": 1, "section_idx": 0}
+                ),
+                ingested_at=datetime(2026, 1, 1),
+                embedding_model=embedding_model,
+                created_at=datetime(2026, 1, 1),
+                doc_version=rows[name].version,
+                label_set_id=rows[name].label_set_id,
+            )
+            for name, (_title, _version, chunks) in docs.items()
+            if label_scope.admits(rows[name], scope)
+            for idx, text in enumerate(chunks)
+        ]
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+    monkeypatch.setattr(documents_repo, "get_one", get_one)
+    monkeypatch.setattr(knowledge_repo, "list_for_doc", list_for_doc)
+    monkeypatch.setattr(
+        "server.knowledge.app.document_reads.get_embedder", lambda: NS(model_name="stub-model")
+    )
+    return reads
+
+
+def _outline() -> Any:
+    from server.knowledge.api.models_knowledge import KnowledgeOutlineInput
+    from server.knowledge.app.document_reads import handle_knowledge_outline
+
+    return asyncio.run(
+        handle_knowledge_outline(
+            KnowledgeOutlineInput(org="o", namespace="ns", source_uri="kb://h")
+        )
+    )
+
+
+def test_a_labelled_document_stored_in_the_shadow_is_outlined(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the outline reads the namespace alone: a document a labelled write stored
+    in the derived shadow, which `knowledge.get` serves the caller, answers `found=false`.
+    Its head is read under both names and its sections are its chunks in the shadow."""
+    docs = {_SHADOW: ("Labelled", 2, ["Scope", "Plan"])}
+    reads = _labelled_world(monkeypatch, _LABELLED, docs)
+    out = _outline()
+    assert out.found and out.title == "Labelled" and out.chunk_count == 2
+    assert [e.title for e in out.sections] == ["Scope", "Plan"]
+    assert reads == [("document", "ns"), ("document", _SHADOW), ("chunks", "ns")]
+
+
+def test_the_outline_holds_the_chunks_of_the_document_served_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the outline serves the namespace's own document while a newer one the
+    caller reads lives in the shadow (a person's kept version beside the shared one), or
+    mixes the chunks of both: the condition of the chunk read admits both names."""
+    docs = {"ns": ("Shared", 1, ["Old", "Older", "Oldest"]), _SHADOW: ("Kept", 2, ["New"])}
+    _labelled_world(monkeypatch, _LABELLED, docs)
+    out = _outline()
+    assert out.found and out.title == "Kept" and out.chunk_count == 1
+    assert [e.title for e in out.sections] == ["New"]
+
+
+def test_a_shadow_document_the_scope_does_not_admit_is_not_found_as_an_absent_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A document stored in the shadow under a set the caller does not read answers as an
+    address that holds nothing: the same answer, the same reads in the same order, and no
+    chunk read."""
+    asked = _labelled_world(monkeypatch, _OTHER, {})
+    absent = _outline()
+    reads = _labelled_world(monkeypatch, _OTHER, {_SHADOW: ("Labelled", 2, ["Scope"])})
+    hidden = _outline()
+    assert hidden.model_dump() == absent.model_dump() and not hidden.found
+    assert reads == asked == [("document", "ns"), ("document", _SHADOW)]

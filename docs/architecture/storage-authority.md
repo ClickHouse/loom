@@ -3525,18 +3525,21 @@ A document whose source URI or writer's id holds text a Postgres key column cann
 has no head: it is read from ClickHouse, and any write of it (a delete, a metadata edit,
 a restore) is refused (422), so only an erasure removes it.
 
-`knowledge.citations.check` reads the same two places twice. Its first read takes each
-cited source's revision, version and text size, without the text, from the newer of the
-head and the latest `loom.documents` row; its second is `get_many_by_uris` for the
-documents it compares. A quote is therefore checked against a commit ClickHouse does not
-have yet, and a document whose delete is committed answers `missing` before the delete
-is published.
+`knowledge.citations.check` reads the same two places three times. Its first read takes
+each cited source's revision, version and label columns, without the text, from the newer
+of the head and the latest `loom.documents` row under the namespace and its derived
+shadow, and keeps the document `knowledge.get` serves (`source_claims.served_documents`);
+its second takes the text size of each served document under the name it is stored
+under, kept only at the revision the first read served; its third is `get_many_by_uris`
+for the documents it compares, under that name too. A quote is therefore checked against
+a commit ClickHouse does not have yet, and a document whose delete is committed answers
+`missing` before the delete is published.
 
-Neither read of `loom.documents` uses sequential consistency: every write that made a
-document live committed its head, and the head answers for the caller's own write. A
-source with no head (a commit taken back, an erasure, a document written before the
-namespace had heads, a key Postgres cannot store) can only have moved toward deleted,
-absent or an earlier row. So when a read finds such a source live, it reads that source
+None of the three reads uses sequential consistency: every write that made a document
+live committed its head, and the head answers for the caller's own write. A source with
+no head (a commit taken back, an erasure, a document written before the namespace had
+heads, a key Postgres cannot store) can only have moved toward deleted, absent or an
+earlier row. So when a read finds such a source live, it reads that source
 again with sequential consistency; the text read does so in the statement that already
 confirms a head ClickHouse does not show. For a head still owed above ClickHouse's row
 the text read first reads the `purged` privacy removal records at its address, with

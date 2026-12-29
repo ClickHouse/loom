@@ -49,12 +49,18 @@ from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.unit.ch_fake import RecordingCH, server_error
 from tests.unit.test_citation_check import (
     HEADS_SQL,
+    LABELLED,
     NS,
     ORG,
+    OTHER,
+    SERVED_SQL,
+    SHADOW,
     TEXT,
     TEXT_SQL,
     Documents,
+    _labelled,
     _postgres,
+    _shadow_scope,
 )
 from tests.unit.test_past_time_read import INSTANTS, NOW, _bounds, _head, _judge, _row
 
@@ -356,8 +362,8 @@ async def test_documents_resolve_go_stale_or_go_missing(
     docs: Documents, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A cited address that holds a live document resolves; one whose written revision is
-    not the live one is stale; one that holds nothing is missing. One head read, no text
-    read and no lookup by link."""
+    not the live one is stale; one that holds nothing is missing. One read of the heads
+    served and one of their sizes, no text read and no lookup by link."""
     docs.put("guides/a.md")
     docs.put("guides/b.md", revision=2)
     ch = docs.install(monkeypatch)
@@ -368,8 +374,10 @@ async def test_documents_resolve_go_stale_or_go_missing(
         ("guides/b.md", "resolved", ""),
         ("gone.md", "unresolved", "missing"),
     ]
+    [served] = ch.statements(SERVED_SQL)
+    assert served.params["uris"] == ["guides/a.md", "guides/b.md", "gone.md"]
     [heads] = ch.statements(HEADS_SQL)
-    assert heads.params["uris"] == ["guides/a.md", "guides/b.md", "gone.md"]
+    assert heads.params["uris"] == ["guides/a.md", "guides/b.md"]
     assert ch.statements(TEXT_SQL) == [] and ch.statements(LINK_SQL) == []
 
 
@@ -530,11 +538,13 @@ async def test_a_link_resolves_through_the_document_that_carries_it(
     assert "FROM loom.documents FINAL" in outer
     assert "AND source_uri IN (SELECT source_uri FROM loom.documents" in lookup.sql
     assert "LIMIT 4 BY source_link" in lookup.sql
-    # The candidates' heads are read after the addresses', and confirm one of them.
-    assert [s.params["uris"] for s in ch.statements(HEADS_SQL)] == [
+    # The candidates' heads are read after the addresses', and confirm one of them,
+    # whose size alone is read.
+    assert [s.params["uris"] for s in ch.statements(SERVED_SQL)] == [
         ["https://example.com/a", "https://example.com/b", "https://example.com/c"],
         ["wiki/page-1", "wiki/deleted"],
     ]
+    assert [s.params["uris"] for s in ch.statements(HEADS_SQL)] == [["wiki/page-1"]]
     # Under the ClickHouse authority the lookup sees the caller's own write on any replica.
     assert sequential == [True] and not sequential_reads_active()
 
@@ -582,8 +592,9 @@ async def test_under_the_postgres_authority_a_newer_head_answers_for_its_documen
         ("https://example.com/headless", "resolved", ""),
     ]
     assert len(ch.statements(LINK_SQL)) == 1 and sequential == [False]
-    # The address read's heads, the candidates' links, then the confirmed candidates' heads.
-    assert [read for read, _ in postgres] == ["head_revisions", "heads", "head_revisions"]
+    # The heads served at the addresses, the candidates' links, the heads served of the
+    # candidates, then the sizes of those confirmed.
+    assert [read for read, _ in postgres] == ["heads", "heads", "heads", "head_revisions"]
 
 
 async def test_the_lookup_by_link_carries_its_row_bound(
@@ -652,8 +663,8 @@ async def test_a_document_the_label_scope_leaves_out_answers_missing(
 ) -> None:
     """A document carrying a removal the request does not hold answers as an address
     never written, cited or carrying the cited link; the lookup by link takes the label
-    condition, and the heads' label columns are read only under a scope that leaves
-    rows out."""
+    condition, and the heads are judged on the label columns the read of the heads served
+    selects, with no read of the label columns apart."""
     entry = "finance#0:default_label"
     hiding = LabelScope(targets=(NS,), unheld={NS: (entry,)})
 
@@ -663,16 +674,11 @@ async def test_a_document_the_label_scope_leaves_out_answers_missing(
     monkeypatch.setattr(label_scope, "_loader", load)
     for uri in ("guides/open.md", "guides/hidden.md", "wiki/hidden-page"):
         docs.put(uri)
-    removed = {"guides/hidden.md": [entry], "wiki/hidden-page": [entry]}
-
-    def reach(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        return [
-            {"source_uri": u, "version": 10, "label_set_id": 0, "reach_removed": removed.get(u, [])}
-            for u in params["uris"]
-        ]
+    for uri in ("guides/hidden.md", "wiki/hidden-page"):
+        docs.heads[(NS, uri)]["reach_removed"] = [entry]
 
     ch = _links(
-        docs.install(monkeypatch).on(REACH_SQL, reach),
+        docs.install(monkeypatch),
         {
             "https://example.com/h": ["wiki/hidden-page"],
             "https://example.com/o": ["guides/open.md"],
@@ -693,11 +699,47 @@ async def test_a_document_the_label_scope_leaves_out_answers_missing(
     assert "NOT hasAny(reach_removed, {ls_u0:Array(String)})" in lookup.sql
     assert "namespace IN {lk_n:Array(String)}" in lookup.sql and "{ns:String}" not in lookup.sql
     assert (lookup.params["ls_u0"], lookup.params["lk_n"]) == ([entry], [NS])
-    assert [s.params["uris"] for s in ch.statements(REACH_SQL)] == [
-        ["guides/open.md", "guides/hidden.md"],
+    assert [s.params["uris"] for s in ch.statements(SERVED_SQL)] == [
+        ["guides/open.md", "guides/hidden.md", "https://example.com/h", "https://example.com/o"],
         ["wiki/hidden-page"],
     ]
-    assert ch.statements(TEXT_SQL) == []
+    assert [s.params["uris"] for s in ch.statements(HEADS_SQL)] == [["guides/open.md"]]
+    assert ch.statements(REACH_SQL) == [] and ch.statements(TEXT_SQL) == []
+
+
+async def test_a_labelled_document_stored_in_the_shadow_resolves(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a draft's document citations are read in the namespace alone: a document
+    a labelled write stored in the derived shadow, which `knowledge.get` serves the
+    caller, reads `missing`. It resolves at its revision, goes stale at an earlier one, and
+    a quote of it is compared on its text in the shadow."""
+    _labelled(docs)
+    _shadow_scope(monkeypatch, LABELLED)
+    ch = docs.install(monkeypatch)
+    text = f'[doc:doc, revision 2] [doc:doc, revision 1] [doc:doc | "{QUOTE}"]'
+    assert await _check(text) == [
+        ("doc", "resolved", ""),
+        ("doc", "stale", "superseded"),
+        ("doc", "resolved", ""),
+    ]
+    assert {s.params["ns"] for s in ch.statements(TEXT_SQL)} == {SHADOW}
+
+
+async def test_a_shadow_document_the_scope_does_not_admit_is_missing_as_an_absent_one(
+    docs: Documents, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document stored in the shadow under a set the caller does not read is missing, as
+    an address that holds nothing is, with the same statements in the same order."""
+    _shadow_scope(monkeypatch, OTHER)
+    ch = docs.install(monkeypatch)
+    text = f'[doc:doc, revision 2] [doc:doc | "{QUOTE}"]'
+    absent = await _check(text)
+    asked = [(s.sql, s.params) for s in ch.calls]
+    ch.calls.clear()
+    _labelled(docs)
+    assert await _check(text) == absent == [("doc", "unresolved", "missing")] * 2
+    assert [(s.sql, s.params) for s in ch.calls] == asked
 
 
 def _memory(reads: list[MemoryGetInput], answers: dict[str, MemoryGetOutput]) -> Any:

@@ -3576,7 +3576,11 @@ tombstoned one included.
   and answers as over no document, and under the claim the head is removed unserved
   before the row is stored. Its revision still numbers the write's, as the side tables
   of a document are keyed by revision, and a legal hold on its source tags still refuses
-  a write that changes them.
+  a write that changes them. `knowledge.outline`, `knowledge.citations.check` and a
+  proposal's document source read the address as `knowledge.get` serves it
+  (`source_claims.served_document`, `served_documents`): an outline holds the sections of
+  the served document's chunks under the name it is stored under, and a check compares the
+  text stored there.
 - **Revise.** `memory.update_by_id` of a shadow row reads its write configuration on the
   target and judges it against the peers the request reads under the target, never a
   shadow row it may not read. A text that the target's version holds is answered as any

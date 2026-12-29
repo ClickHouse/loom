@@ -2,14 +2,16 @@
 (`server.knowledge.domain.draft_citations`) gets a state and a reason, read in the
 request's namespace alone, as the current principal.
 
-A document citation and a link resolve when the namespace holds a live document at the
-address, or, for a link, a live document whose source link it is, that the request's
-label scope admits; a quoted one is then checked by `check_citations` on the folded
-text. A memory citation is read as memory.get reads one version of a key, once the
-history policy admits that memory.get call, so it leaves the receipt, the audit row and
-the exposure row that read leaves; a read the policy refuses is not made and answers
-`policy`. Everything else the check cannot read answers as an address that holds
-nothing. No source text is returned and nothing is stored.
+A document citation and a link resolve when the request is served a live document at the
+address, as `knowledge.get` serves it under the namespace or its derived shadow
+(`citations.served_revision_heads`), or, for a link, a live document of the namespace
+itself whose source link it is that the request's label scope admits; a quoted one is
+then checked by `check_citations` on the folded text. A memory citation is read as
+memory.get reads one version of a key, once the history policy admits that memory.get
+call, so it leaves the receipt, the audit row and the exposure row that read leaves; a
+read the policy refuses is not made and answers `policy`. Everything else the check
+cannot read answers as an address that holds nothing. No source text is returned and
+nothing is stored.
 """
 
 from __future__ import annotations
