@@ -47,8 +47,8 @@ class PassResult:
 
 
 async def first_pass_due() -> bool:
-    """The journal needs its first signer before the hourly upkeep pass."""
-    return secrets_at_rest.configured() and not await audit_keys.ready()
+    """Skip the stagger only when this process can seal the journal's first key."""
+    return secrets_at_rest.sealing_state() == "ready" and not await audit_keys.ready()
 
 
 async def _journal_signer() -> tuple[str, ...] | None:

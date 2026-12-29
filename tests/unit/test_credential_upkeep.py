@@ -129,16 +129,22 @@ async def test_no_limit_counts_nothing_and_reads_nothing(
 
 
 @pytest.mark.parametrize(
-    "configured, ready, due", [(False, False, False), (True, False, True), (True, True, False)]
+    "root, signer, due",
+    [
+        ("none", False, False),
+        ("unavailable", False, False),
+        ("ready", False, True),
+        ("ready", True, False),
+    ],
 )
-async def test_only_a_sealed_deployment_missing_its_signer_skips_the_boot_stagger(
-    monkeypatch: pytest.MonkeyPatch, configured: bool, ready: bool, due: bool
+async def test_only_a_ready_sealing_root_and_missing_signer_skip_the_boot_stagger(
+    monkeypatch: pytest.MonkeyPatch, root: str, signer: bool, due: bool
 ) -> None:
     async def key_ready() -> bool:
-        assert configured
-        return ready
+        assert root == "ready"
+        return signer
 
-    monkeypatch.setattr(upkeep.secrets_at_rest, "configured", lambda: configured)
+    monkeypatch.setattr(upkeep.secrets_at_rest, "sealing_state", lambda: root)
     monkeypatch.setattr(upkeep.audit_keys, "ready", key_ready)
     assert await upkeep.first_pass_due() is due
 
