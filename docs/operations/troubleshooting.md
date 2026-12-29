@@ -93,10 +93,10 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   successfully written to quorum`. An org's deletion can end `stuck`, and the workers that
   read the table fail each pass.
 - **Cause:** a delete emptied the last part that a quorum insert wrote to a partition, and
-  ClickHouse removed the part while Keeper still named it. `loom migrate`
-  prevents this by setting `remove_empty_parts = 0` on these tables. It leaves out a table
-  partitioned by org, which can still meet the error, and it repairs no table already in that
-  state.
+  ClickHouse removed the part while Keeper still named it. `loom migrate` prevents this by
+  setting `remove_empty_parts = 0` on the replicated tables that take sequential quorum
+  inserts (`TABLES` in `server/core/schema/quorum_parts.py`). It leaves out one partitioned
+  by org, which can still meet the error, and it repairs no table already in that state.
 - **Check:** the partition's id is the part's name up to the first `_` (`all` for a table with
   no partition key). Count the rows it still holds on each replica, without
   `select_sequential_consistency`:
