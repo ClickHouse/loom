@@ -160,6 +160,27 @@ def test_a_same_size_source_missing_its_target_cannot_confirm_a_call(replacement
     assert not local.declaration_evidence(_MEMBER, expected_commit=_REV)
 
 
+def test_a_class_pattern_is_not_a_constructor_call() -> None:
+    old = "def deliver(cargo):\n    with Parcel() as item:\n        return item.send()\n"
+    new = "def deliver(cargo):\n    match cargo:\n        case Parcel(): return 1     \n"
+    assert len(old) == len(new)
+    files = _FILES | {_DRIVER: old}
+    catalog = _catalog(files, _LINKS)
+    original = catalog.with_sources(files, expected_commit=_REV)
+    assert original and original.declaration_evidence(_USE, expected_commit=_REV)
+    local = catalog.with_sources(files | {_DRIVER: new}, expected_commit=_REV)
+    assert local and not local.declaration_evidence(_USE, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "line", ["return lambda: print_label(self.zone)", "def inner(): return print_label(self.zone)"]
+)
+def test_a_nested_call_does_not_belong_to_the_method(line: str) -> None:
+    files = _FILES | {_BATCH: _MODEL.replace("return print_label(self.zone)", line)}
+    local = _local(files)
+    assert not local.declaration_evidence(_MEMBER, expected_commit=_REV)
+
+
 def test_async_and_decorated_declarations_start_at_the_definition() -> None:
     source = _FILES | {
         _BATCH: _MODEL.replace("    def", "    @property\n    def"),
@@ -185,6 +206,26 @@ def test_setup_reuses_trees_and_skips_excessive_or_unlinked_inputs() -> None:
         assert not sites(local.catalog, files, {}, {})
         assert not sites(replace(local.catalog, _modules=modules), files, {}, local._passage_links)
         assert local.declaration_evidence(_MEMBER, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("names", ["Ledger or Parcel", "Parcel or Ledger", "Invoice or Parcel"])
+def test_a_competing_class_can_open_the_report(names: str) -> None:
+    files = _FILES | {
+        "lib/ledger.py": _MODEL.replace("Parcel", "Ledger").replace("print_label", "copy_label"),
+        "lib/copy.py": _FORMAT.replace("print_label", "copy_label"),
+    }
+    local = _local(files, _LINKS + ((3, 1, 4, 0),))
+    question = _MEMBER.replace("Our Parcel", names)
+    assert not local.declaration_evidence(question, expected_commit=_REV)
+
+
+def test_a_single_class_can_open_the_report() -> None:
+    local = _local()
+    facts = local.declaration_evidence(_MEMBER, expected_commit=_REV)
+    assert (
+        facts
+        and local.declaration_evidence(_MEMBER.removeprefix("Our "), expected_commit=_REV) == facts
+    )
 
 
 @pytest.mark.parametrize("other", ["Ledger", "Invoice"])

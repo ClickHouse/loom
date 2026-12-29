@@ -45,6 +45,7 @@ def _span(row: _Declaration) -> EvidenceSpan:
 class Site(NamedTuple):
     declaration: _Declaration
     loads: tuple[tuple[bytes, int], ...]
+    calls: frozenset[bytes] = frozenset()
 
 
 def _member_words(name: str) -> str:
@@ -52,9 +53,16 @@ def _member_words(name: str) -> str:
     return " ".join(parts) if len(parts) >= 2 and "".join(parts) == name.replace("_", "") else ""
 
 
-def _loads(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, keys: set[bytes]
-) -> Iterator[tuple[bytes, int]]:
+def _body_site(
+    row: _Declaration,
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    keys: set[bytes],
+    targets: set[str],
+) -> Site:
+    if not keys and not targets:
+        return Site(row, ())
+    loads = []
+    calls = set()
     pending: list[ast.AST] = list(fn.body)
     while pending:
         node = pending.pop()
@@ -63,8 +71,13 @@ def _loads(
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id.isupper():
             symbol = _digest(node.id)
             if symbol in keys and node.end_col_offset == node.col_offset + len(node.id):
-                yield symbol, node.lineno
+                loads.append((symbol, node.lineno))
+        if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
+            name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
+            if name in targets:
+                calls.add(_digest(name))
         pending.extend(ast.iter_child_nodes(node))
+    return Site(row, tuple(loads), frozenset(calls))
 
 
 def _definitions(
@@ -73,6 +86,7 @@ def _definitions(
     scope: str,
     rows: Mapping[str, _Declaration],
     keys: set[bytes],
+    targets: Mapping[str, set[str]],
 ) -> Iterator[tuple[str, Site]]:
     bindings = _bindings(tree, namespace_only=True)
     for node in tree.body:
@@ -91,9 +105,9 @@ def _definitions(
         if isinstance(node, ast.ClassDef):
             if isinstance(tree, ast.Module) and row.kind == "class":
                 yield name, Site(row, ())
-                yield from _definitions(path, node, name, rows, keys)
+                yield from _definitions(path, node, name, rows, keys, targets)
         elif row.kind == "function" or (isinstance(tree, ast.ClassDef) and row.kind == "method"):
-            yield name, Site(row, tuple(_loads(node, keys)) if keys else ())
+            yield name, _body_site(row, node, keys, targets.get(name, set()))
 
 
 def sites(
@@ -144,12 +158,16 @@ def sites(
         > 256 * 1024
     ):
         return {}
+    targets: dict[str, set[str]] = defaultdict(set)
+    for edge in catalog._links:
+        if edge.kind == "calls" and edge.caller.path in paths and edge.target.path in paths:
+            targets[edge.caller.qualified].add(edge.target.name)
     verified: dict[str, Site] = {}
     try:
         for path in sorted(paths):
             module = path[:-3].replace("/", ".") if "/" in path else "/" + path
             tree = source_tree(path, sources, trees)
-            verified.update(_definitions(path, tree, module, rows, keys[path]))
+            verified.update(_definitions(path, tree, module, rows, keys[path], targets))
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return {}
     return verified
@@ -169,8 +187,15 @@ def _subject(sources: SourceCatalog, report: str) -> _Declaration | None:
         name = word[0]
         if name.islower() and "_" not in name.strip("_"):
             continue
-        if not file_claims._is_prose(name, opening=word.start() == 0):
-            names.add(name)
+        # A sentence can open with one of two competing owners. Ignore
+        # only ordinary openers that do not themselves name declarations.
+        if (
+            word.start() == 0
+            and name in {"A", "An", "The", "I", "My", "We", "Our", "This", "In", "When"}
+            and name not in sources.catalog._owners
+        ):
+            continue
+        names.add(name)
     if len(names) != 1:
         return None
     name = names.pop()
@@ -218,6 +243,8 @@ def _calls(
         return ()
     a, b = calls[0].caller, calls[0].target
     if not _supported(sources, a) or not _supported(sources, b):
+        return ()
+    if _digest(b.name) not in sources._declaration_sites[a.qualified].calls:
         return ()
     # A passage link records a pair of paths and a target spelling, not a caller id.
     if any(
