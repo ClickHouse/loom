@@ -470,6 +470,16 @@ property that passes the jobs to `Bundle`, then the file that defines
 job and that the exception handler adds failures to the same list
 passed to the exception raised after the loop.
 
+A nested function can still leave a clear path across an imported call.
+For example, “A column has an alias in a nested record. How does Mapper
+pick the key and which helper splits the slashes?” The client checks that
+the caller passes the chosen key and the returned dictionary to the
+helper. The helper must split on the requested separator and assign the
+value at the end of the path. The client can also follow a generator
+into a context manager or a cached buffer into a loop that sets the
+slice width for a zero size. These checks need the call link and both
+Python sources. If two calls fit, use live search.
+
 A literal in a report can identify a default and its use. For example,
 “I set `ORDER_TRACE=1`. Where is the environment setting read, and how
 does the caller use the result when the audit flag is omitted?” With
