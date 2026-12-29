@@ -1534,19 +1534,7 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         # are left out and counted by no one either.
         per_item_scope.note_uncounted()
     left_out = checked.clamped.keys() | checked.items | counted
-    shadows: dict[str, tuple[int, ...]] = {}
-    kept_person_entries: dict[str, frozenset[str]] = {}
-    for shadow, held in entered.items():
-        items = per_item.get(shadow, frozenset())
-        own = own_only.get(shadow, frozenset())
-        readable = [s for s in held if not s.item_set_id or s.label_set_id in items]
-        if readable:
-            shadows[shadow] = tuple(s.label_set_id for s in readable)
-        # A set read on the reader's own rows alone serves the reader's kept rows too: the
-        # kept term binds the request's writer, as that set's own-row term does.
-        kept_sets = [*readable, *(s for s in held if s.label_set_id in own)]
-        if held_kept := {e for s in kept_sets for e in s.entries if label_scope.is_kept_entry(e)}:
-            kept_person_entries[shadow] = frozenset(held_kept)
+    shadows, kept_person_entries = _readable_sets(entered, per_item, own_only)
     # Only a render under `admitted` reads a requested row (`label_scope.reads_requested`).
     requested = await _requested(org, sets) if checks and mode is Rows.ADMITTED else {}
     caller = _caller_admit(admit, cut)
@@ -1579,6 +1567,28 @@ async def _with_shadows(org: str, scope: LabelScope, *, check_items: bool = Fals
         clamped=frozenset(checked.clamped.values()),
         requested=requested,
     )
+
+
+def _readable_sets(
+    entered: Mapping[str, Sequence[ShadowSet]], per_item: _SetsByShadow, own_only: _SetsByShadow
+) -> tuple[dict[str, tuple[int, ...]], dict[str, frozenset[str]]]:
+    """Each shadow's readable sets of the `entered` ones (a set of no items, or one whose
+    items `per_item` admits) and the kept person entries they carry, with those of the sets
+    read on the reader's own rows alone (`own_only`)."""
+    shadows: dict[str, tuple[int, ...]] = {}
+    kept_person_entries: dict[str, frozenset[str]] = {}
+    for shadow, held in entered.items():
+        items = per_item.get(shadow, frozenset())
+        own = own_only.get(shadow, frozenset())
+        readable = [s for s in held if not s.item_set_id or s.label_set_id in items]
+        if readable:
+            shadows[shadow] = tuple(s.label_set_id for s in readable)
+        # A set read on the reader's own rows alone serves the reader's kept rows too: the
+        # kept term binds the request's writer, as that set's own-row term does.
+        kept_sets = [*readable, *(s for s in held if s.label_set_id in own)]
+        if held_kept := {e for s in kept_sets for e in s.entries if label_scope.is_kept_entry(e)}:
+            kept_person_entries[shadow] = frozenset(held_kept)
+    return shadows, kept_person_entries
 
 
 async def _requested(
