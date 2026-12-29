@@ -580,9 +580,9 @@ async def _handle_memory_list(
     )
     # Sampled before the rows and again after them: the answer names a version only when
     # neither of the two it is the later of (`_Watermark`) moved in between. A write that
-    # moves either, the earlier one too (a shadow row stored under a newer namespace
-    # version, or the reverse), may be in the page or not, so no version is served then (a
-    # pager reads it as moved).
+    # moves either, the earlier one too (a shadow row stored below the namespace's newest
+    # version, or a namespace row below the readable shadow's), may be in the page or not,
+    # so no version is served then (a pager reads it as moved).
     if namespace_version and not count_only and await _change_watermark(input) != mark:
         mark, namespace_version = _Watermark(0, 0), ""
     rows, truncated, rows_read, per_item, mirror_cursor = await _list_page(input, rows, leg)
