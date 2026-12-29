@@ -2624,7 +2624,8 @@ answers the warning with no source named and all of them counted in `more`.
 Lowering the copy age bound expires, on the next sweep, every source not verified within
 the new value.
 
-Each pass counts three things, which name no org, namespace or source:
+Each pass counts five things, which name no org, namespace or source. Three count
+sources:
 
 | Count             | Sources                                                                                                               |
 | ----------------- | --------------------------------------------------------------------------------------------------------------------- |
@@ -2638,7 +2639,7 @@ both call. Each count is what one pass saw: one page of the scan, 1,000 sources 
 seconds, so on a deployment with more assigned sources than a page a single pass is not
 a total.
 
-Two more count what the pass's runs of a narrowed source's split left
+The other two count what the pass's runs of a narrowed source's split left
 ([narrowing a source](decision-lineage.md#narrowing-a-source)): `narrowed_for_a_person`,
 kept decisions left for a person, which stay readable to the whole collection, and
 `narrowed_unasked`, other sources' documents left unasked to be mined again.
@@ -2667,8 +2668,10 @@ loses nothing:
   them. A pass of a build that records no counts is not in `passes`, so `first_pass_at`
   and `passes` say how much of the window the reading covers. Either key is absent
   while no stored pass carries a count.
-- `loom workers status --worker knowledge_source_retire` prints both.
-- The dashboard's Health page shows both on the worker's row.
+- `loom workers status --worker knowledge_source_retire` prints both, and the two
+  narrowing counts of `counts` when either is above zero: most deployments never narrow
+  a source.
+- The dashboard's Health page shows the same on the worker's row.
 
 The counts span every org, so no operation, health answer or in-process status a tenant
 reads carries them. A namespace's readers get their own namespace's numbers from

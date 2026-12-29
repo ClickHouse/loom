@@ -1840,7 +1840,8 @@ every process runs the build that switches sources, a switch answers `OVERLOADED
   then is run again by the worker that retires copies until it leaves nothing a rerun may
   split, and a decision still left stays readable to the whole collection: that worker's
   status counts those its passes leave for a person (`narrowed_for_a_person` in the
-  `counts` of `GET /v1/admin/workers.status`). The Review queue lists a decision whose
+  `counts` of `GET /v1/admin/workers.status`, which `loom workers status` and the
+  dashboard's Health page show). The Review queue lists a decision whose
   kept version was stated again as `returned` until a person confirms it, naming who had
   confirmed that version
   ([narrowing a source](../architecture/decision-lineage.md#narrowing-a-source)).
