@@ -634,6 +634,11 @@ def test_last_org_fences_the_source_after_an_earlier_rename(
     src = _Source(["initech", "hooli"], {"hooli": "suspended"})
     _fence(src, ["initech"], here=("hooli",))
     assert src.inserts["deployment_moves"][0]["state"] == "copied"
+    # The source also has an unrelated, suspended west. Landing hooli under
+    # its name leaves that west on the source.
+    src = _Source(["hooli", "west"], {"west": "suspended"})
+    _fence(src, ["hooli"], here=("west",))
+    assert src.inserts["deployment_moves"][0]["state"] == "copied"
 
 
 def test_a_whole_fence_stopped_between_its_writes_is_finished_by_the_rerun() -> None:
@@ -2689,3 +2694,13 @@ def test_rename_preserves_a_promotion_source_with_slashes(table: str) -> None:
     assert row["promoted_from"] == ["west/" + entry]
     with pytest.raises(move_ch.MoveRefused, match="another scope"):
         cc._rename_fields(table, row, "acme", {})
+
+
+def test_renamed_fence_race_names_the_destination_copy() -> None:
+    src = _Source(["acme"], {}, moved="moved", target="other")
+    fence = instance_absorb._Fence(
+        (src, "loom"), (_Here(["west"]), "loom"), ["acme"], directory=True
+    )
+    with pytest.raises(instance_absorb.AbsorbRefused, match="absorbed acme as west") as conflict:
+        fence.write({**_LANDED, "move_id": "absorb:d1:*=acme=west"}, ["acme"])
+    assert "org.delete" not in str(conflict.value)

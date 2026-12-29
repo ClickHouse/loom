@@ -2445,6 +2445,7 @@ def test_rename_requires_one_clickhouse_org_and_a_distinct_name() -> None:
         "decision_mining",
         "decision_mining_spend",
         "learnings_queue",
+        "corrections",
     ],
 )
 def test_rename_refuses_org_salted_records_before_landing(table: str) -> None:
@@ -2452,7 +2453,7 @@ def test_rename_refuses_org_salted_records_before_landing(table: str) -> None:
         def query(self, sql: str, parameters: dict[str, Any], settings: dict[str, Any]) -> Any:
             assert settings["select_sequential_consistency"] == 1
             if "learnings_queue" in sql:
-                assert "query_history" in parameters["private_kinds"]
+                assert {"query_history", "assistant_turn"} <= set(parameters["draft_kinds"])
             assert parameters["org"] == "acme"
             return type("Result", (), {"result_rows": [(1,)] if table in sql else []})
 
@@ -2485,3 +2486,21 @@ def test_a_renamed_org_does_not_claim_a_second_source_with_its_new_name(
     key = ia._pass_key(checked, ["west"], "other")
     ia._refuse_beside_named(checked, ["west"], own=key, originals_only=True)
     ia._refuse_beside_named(checked, ["other"], own=key)
+
+
+def test_rename_recovery_compares_source_orgs_and_names_the_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = "absorb:d:*=acme=west"
+    checked = _checked(held=("acme", "west"))
+    landed = {"move_id": key, "updated_at": datetime(2029, 1, 1)}
+    monkeypatch.setattr(ia, "_landed_rows", lambda *args: [landed])
+    monkeypatch.setattr(ia, "_move_row", lambda *args: None)
+    monkeypatch.setattr(cc, "begun_absorbs", lambda *args: {})
+    for source in ("acme", "west"):
+        refusal = ia._Taken(
+            f"another deployment took {source}", "use its stores", orgs=[source], at=_TAKEN_AT
+        )
+        advice = str(ia._taken_elsewhere(checked, key, refusal))
+        assert ("acme as west here as well" in advice) == (source == "acme")
+        assert "org.delete" not in advice

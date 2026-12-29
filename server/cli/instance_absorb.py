@@ -65,13 +65,21 @@ class _Taken(AbsorbRefused):
     deployment serves any of those orgs as well."""
 
     def __init__(
-        self, fact: str, advice: str, sep: str = ". ", orgs: list[str] | None = None, *, at: Any
+        self,
+        fact: str,
+        advice: str,
+        sep: str = ". ",
+        orgs: list[str] | None = None,
+        *,
+        at: Any,
+        rename: tuple[str, str] | None = None,
     ) -> None:
         super().__init__(f"{fact}{sep}{advice}")
         self.fact = fact
         self.advice = advice
         self.at = at
         self.orgs = orgs
+        self.rename = rename
 
 
 Say = Callable[[str], None]
@@ -761,18 +769,26 @@ def _pass_key(checked: _Checked, named: list[str], target: str | None) -> str:
     dst, here = checked.here
     prefix = _key_prefix(checked.deployment_id)
     key = f"{prefix}*={named[0]}={target}"
-    _check_mapping(prefix, cc.begun_absorbs(dst, here.database, prefix), named, key)
+    _check_mapping(cc.begun_absorbs(dst, here.database, prefix), named, key)
     return key
 
 
-def _check_mapping(
-    prefix: str, begun: Mapping[str, list[str]], named: list[str], own: str = ""
-) -> None:
+def _rename(key: str) -> tuple[str, str] | None:
+    """The source and target DNS labels in a renamed absorb's record."""
+    suffix = key.removeprefix(_key_prefix(absorbs_here.deployment_of(key)))
+    if not suffix.startswith("*="):
+        return None
+    old, sep, new = suffix[2:].partition("=")
+    if not old or not sep or not new or "=" in new:
+        raise AbsorbRefused(f"unrecognized absorb record {key!r}")
+    return old, new
+
+
+def _check_mapping(begun: Mapping[str, list[str]], named: list[str], own: str = "") -> None:
     for previous, claimed in begun.items():
-        suffix = previous.removeprefix(prefix)
-        if previous == own or not suffix.startswith("*="):
+        if previous == own or not (pair := _rename(previous)):
             continue
-        _, old, new = suffix.split("=", 2)
+        old, new = pair
         if old in named or (not own and set(named).intersection(claimed)):
             raise AbsorbRefused(
                 f"{old} already has an absorb here as {new}: run it with --org {old} --as-org {new}"
@@ -803,7 +819,7 @@ def _absorb_key(checked: _Checked, orgs: list[str]) -> str:
     prefix = _key_prefix(checked.deployment_id)
     named, held = set(orgs), set(checked.held_there)
     begun = cc.begun_absorbs(dst, target.database, prefix)
-    _check_mapping(prefix, begun, orgs)
+    _check_mapping(begun, orgs)
     found = [
         k
         for k, claimed in begun.items()
@@ -1181,6 +1197,13 @@ def _taken_elsewhere(checked: _Checked, absorb_id: str, refused: _Taken) -> Abso
     ]
     if not both:
         return AbsorbRefused(f"{refused}{_abandon_hint(checked, absorb_id)}")
+    mapped = dict(pair for row, _ in landed if (pair := _rename(row["move_id"])))
+    if refused.rename or any(o in mapped for o in both):
+        names = ", ".join(f"{o} as {mapped[o]}" if o in mapped else o for o in both)
+        return AbsorbRefused(
+            f"{refused.fact}. An absorb brought {names} here as well. "
+            "Check both deployments' org mappings and keep each copy on one deployment"
+        )
     here = {*both, *(o for _, orgs in landed for o in orgs)}
     rest = [o for o in checked.held_there if o not in here] if taken is None else []
     listed = ", ".join(rest[:20]) + (" …" if len(rest) > 20 else "")
@@ -1231,14 +1254,17 @@ def _served_from(
 
 
 def _landed_records(checked: _Checked) -> list[tuple[dict[str, Any], list[str]]]:
-    """Each absorb of the source that landed here, whole, with the orgs it recorded."""
+    """The source names of each landed absorb, for comparison with source fences."""
     from server.cli import consolidate_ch as cc
 
     dst, target = checked.here
-    return [
-        (row, cc.recorded_orgs(cc.recorded(dst, target.database, str(row["move_id"]))))
-        for row in _landed_rows(dst, target.database, _key_prefix(checked.deployment_id))
-    ]
+    landed = []
+    for row in _landed_rows(dst, target.database, _key_prefix(checked.deployment_id)):
+        key = str(row["move_id"])
+        pair = _rename(key)
+        orgs = [pair[0]] if pair else cc.recorded_orgs(cc.recorded(dst, target.database, key))
+        landed.append((row, orgs))
+    return landed
 
 
 def _active_there(checked: _Checked) -> set[str]:
@@ -1308,6 +1334,7 @@ def _check_rename(src: Any, database: str, org: str) -> None:
     from server.cli import consolidate_ch as cc
     from server.cli import move_ch
     from server.core.principals import PERSONAL_PREFIX
+    from server.memory.domain import assistant_rules
     from server.memory.domain.decision_schema import MAKER_TAG, OWNER_TAG
     from server.memory.domain.definitions import PRIVATE_CANDIDATE_KINDS
     from server.memory.domain.fact_scope import PERSON_PREFIX
@@ -1331,7 +1358,8 @@ def _check_rename(src: Any, database: str, org: str) -> None:
         "memory_suggestions": "1",
         "decision_mining": upload,
         "decision_mining_spend": upload,
-        "learnings_queue": "source_kind IN {private_kinds:Array(String)}",
+        "learnings_queue": "source_kind IN {draft_kinds:Array(String)}",
+        "corrections": "1",
         "document_links": "target_key != 0",
         "document_link_targets": "1",
         "link_target_checks": "1",
@@ -1355,7 +1383,7 @@ def _check_rename(src: Any, database: str, org: str) -> None:
                 "person": PERSON_PREFIX,
                 "maker": MAKER_TAG,
                 "owner": OWNER_TAG,
-                "private_kinds": list(PRIVATE_CANDIDATE_KINDS),
+                "draft_kinds": [*PRIVATE_CANDIDATE_KINDS, assistant_rules.SOURCE_KIND],
             },
             settings=dict(cc.FRESH_READS),
         ).result_rows:
@@ -2066,6 +2094,7 @@ def _refuse_moved_away(src: Any, database: str, dst: Any, here: str) -> None:
             "its stores hold their copy of that time, and that deployment serves them",
             "Absorb from that deployment's stores",
             at=moved_at,
+            rename=_rename(str(move_id)),
         )
 
 
@@ -2089,8 +2118,9 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
         if _own_absorb(dst, target.database, key, where, started_at):
             continue
         brought = key.removeprefix(_key_prefix(absorbs_here.deployment_of(key)))
-        if brought.startswith("*="):
-            brought = brought.split("=", 2)[1]
+        pair = _rename(key)
+        if pair:
+            brought = pair[0]
         if brought != "*":
             if refused := sorted(set(orgs) & set(brought.split(","))):
                 raise _Taken(
@@ -2100,6 +2130,7 @@ def _refuse_absorbed_elsewhere(checked: _Checked, orgs: list[str]) -> None:
                     ": ",
                     refused,
                     at=at,
+                    rename=pair,
                 )
             continue
         if suspended is None:
@@ -2437,6 +2468,11 @@ class _Fence:
         if written is not None and not _same_absorb(written, landed):
             where, at = written["target"], written["updated_at"]
             if written["state"] == "moved":
+                if pair := _rename(landed["move_id"]):
+                    raise AbsorbRefused(
+                        f"both this deployment and {where} absorbed {pair[0]} as {pair[1]}. "
+                        f"Check both copies of {pair[1]} and keep it on one deployment"
+                    )
                 raise AbsorbRefused(
                     f"an absorb into {where} fenced the source at {iso_utc_ms(at)}, and this "
                     f"one landed here at {iso_utc_ms(landed['updated_at'])}: both deployments "
@@ -2469,18 +2505,11 @@ class _Fence:
         ]
         # After a previous rename, the suspended org's copy lives under its new
         # name. Its old name here can belong to a different team.
-        names = {o: o for o in judged}
-        if judged:
-            prefix = _key_prefix(absorbs_here.deployment_of(landed["move_id"])) + "*="
-            for move in _landed_rows(dst, here_db, prefix):
-                old, new = move["move_id"].removeprefix(prefix).split("=", 1)
-                if old in names:
-                    names[old] = new
-        given = cc.held_orgs(dst, here_db, list(names.values())) if judged else {}
+        given = _given_orgs(dst, here_db, landed["move_id"], judged)
         left = [
             o
             for o in judged
-            if states.get(o, {}).get("state", "active") == "active" or names[o] not in given
+            if states.get(o, {}).get("state", "active") == "active" or o not in given
         ]
         row = {**landed, "role": "source", "updated_at": datetime.now(UTC)}
         if not left:
@@ -2508,6 +2537,24 @@ class _Fence:
                 "last org is absorbed"
             )
         say("  Each person signs in here again, and agents and bots take new tokens from here.")
+
+
+def _given_orgs(dst: Any, database: str, move_id: str, judged: list[str]) -> set[str]:
+    """Source names whose copies are held here. After A lands as B, a suspended
+    B still on that source has no copy here unless it too landed under a new name."""
+    from server.cli import consolidate_ch as cc
+
+    if not judged:
+        return set()
+    prefix = _key_prefix(absorbs_here.deployment_of(move_id)) + "*="
+    mapped: dict[str, str] = {}
+    for move in _landed_rows(dst, database, prefix):
+        if pair := _rename(move["move_id"]):
+            mapped[pair[0]] = pair[1]
+    taken = set(mapped.values())
+    names = {o: mapped.get(o, o) for o in judged if o in mapped or o not in taken}
+    held = cc.held_orgs(dst, database, list(names.values())) if names else {}
+    return {o for o, name in names.items() if name in held}
 
 
 def _same_absorb(source_row: dict[str, Any], landed: dict[str, Any]) -> bool:
