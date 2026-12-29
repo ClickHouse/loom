@@ -7294,21 +7294,35 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   Drive source or of a recording source's first backfill over its `backfill_days`
   (`backfill_hours`), the days that takes at the quota (`backfill_days_at_quota`, null at
   a quota of 0), and on a priced remote route their cost at
-  `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes: `local`,
-  `remote`, `unpriced` (a remote route with no price, whose jobs end `stt_unpriced`),
-  `none` (no route takes it, or not every Loom process transcribes a source's media yet)
-  or `unread` (the route's capabilities, or the deployment's processes, could not be
-  read). The count runs within what is left of the probe's time bound and starts from
-  what the probe read. A Drive file counts its video length, else its size at 128 kbit/s
-  (`estimated`); a file the source's retention or an exclusion rule keeps out of its
-  turns counts nothing (a dry run of the add judges by the retention and rules it sets),
-  and so does a file or meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or
-  longer than the lower of `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` and its route's
-  `max_media_seconds` (the setting alone when the route was not read), which no job
-  transcribes. A recording source read by scope counts each meeting without a finished
-  transcript in the newest month of up to 20 people of its scope, the first of them as
-  the probe listed it, and scales their hours to every person it reads; one with an id
-  list counts each instance its probe listed, read one at a time. A rolling Drive source
+  `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`, which only the hours that route takes incur:
+  a source whose audio goes to a local route and whose video to a priced remote one pays
+  for its video alone. `route` says where the media goes: `local`, `remote`, `unpriced`
+  (a remote route with no price takes some of it, and the files it takes are not
+  transcribed: their jobs end `stt_unpriced`), `none` (no route takes it, or not every
+  Loom process transcribes a source's media yet) or `unread` (the route's capabilities,
+  or the deployment's processes, could not be read). The count runs within what is left
+  of the probe's time bound and starts from what the probe read. Only the media a local
+  or priced remote route takes counts: a file or meeting no route takes, or that goes to
+  a remote route with no price, counts nothing, so a source whose audio goes to a local
+  route and whose video to an unpriced remote one answers `unpriced` and counts its audio
+  alone (every file counts when the route was not read). `untranscribed` names each media
+  kind the source includes no file of which is transcribed, with why: `no_route` (no
+  route takes it; a turn counts each item `no_extractor`) or `unpriced` (a remote route
+  with no price takes it). A source whose audio goes to a local route and whose video to
+  none answers `local` and names `video`; a kind some of whose media types a route
+  transcribes is not named, and no kind is named when the route was not read, nor on
+  `none` before every Loom process transcribes a source's media, when a turn counts each
+  item `skipped`. A source none of whose files is transcribed reads no listing. A Drive
+  file counts its video length, else its size at 128 kbit/s (`estimated`); a file the
+  source's retention or an exclusion rule keeps out of its turns counts nothing (a dry
+  run of the add judges by the retention and rules it sets), and so does a file or
+  meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or longer than the lower of
+  `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS` and its route's `max_media_seconds` (the setting
+  alone when the route was not read), which no job transcribes. A recording source read
+  by scope counts each meeting without a finished transcript in the newest month of up to
+  20 people of its scope, the first of them as the probe listed it, and scales their
+  hours to every person it reads; one with an id list counts each instance its probe
+  listed, read one at a time. A rolling Drive source
   transcribes each file each time its copy is derived again:
   `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before the window ends, and never before
   half of the window less 24 hours. A 28-day window at the default 48 hours counts each
@@ -7337,14 +7351,26 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   `transcription` and `transcription_unread: true`; the dry run or check answers as it
   would without it. A connected source's probe lists as its owner and answers no count
   of what it lists ([access follows the source](../architecture/document-sources.md#access-follows-the-source)),
-  so its media are never counted: its dry run and its owner's check answer `transcription`
-  only when `route` is `none` (no transcriber takes them) or `unpriced` (the files a
-  remote route with no price takes are not transcribed), with no file counted and 0
-  hours, and none on any other route. An administrator's check of another person's connected source
-  answers none.
+  so its media are never counted: its dry run and its owner's check answer
+  `transcription` only when some of its media is not transcribed: `untranscribed` names a
+  kind, `route` is `none` or `route` is `unpriced` (the files a remote route with no price
+  takes are not transcribed); or when the daily quota
+  (`LOOM_KNOWLEDGE_STT_DAILY_AUDIO_SECONDS`) is 0, which transcribes none of them
+  (`backfill_days_at_quota` null, and `fits` false for a source whose copies are derived
+  again), with no file counted, 0 hours and no cost, and none when all of its media is
+  transcribed. An administrator's check of another person's connected source answers
+  none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after
   the answer, `loom knowledge source check` after its text, and the dashboard under the
-  check's result, a quota the window passes as a warning.
+  check's result, a quota the window passes as a warning. On `none` a warning stands in
+  place of the hours: that no transcriber serves audio or video or, when no kind is named,
+  that not every Loom process transcribes a source's media yet. Otherwise there is one
+  warning for each reason `untranscribed` gives ("Video files are not transcribed: no
+  transcriber on this deployment takes them, ..."), and on `unpriced` with no kind named
+  `unpriced` one that the files the remote route takes are not transcribed; these come
+  before the hours of the rest, or stand alone when no file was counted. With no file
+  counted at a daily quota of 0, a warning that the namespace transcribes nothing until
+  the quota is raised stands in place of the hours.
 
 `knowledge.get` answers a transcript's `discussion`: its precision, participants and
 recording files, and with `include_turns: true` a page of at most 200 turns and a
