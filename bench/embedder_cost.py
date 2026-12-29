@@ -123,8 +123,8 @@ async def phase[T](work: Awaitable[T]) -> tuple[T, float, float]:
 
 async def settle(tasks: Sequence[asyncio.Task[None]]) -> None:
     """Cancel whichever of `tasks` still run and wait until every one has ended, so no call
-    of a failed phase outlives it. Their errors are collected here: the phase raises its
-    first failure from its own gather."""
+    of a failed phase outlives it. Their errors are dropped here: the phase's own gather has
+    already raised the first."""
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
@@ -385,13 +385,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             "content embeds with the embedding provider's prefix: set "
             "LOOM_CONTENT_EMBEDDING_PROVIDER=compatible and the endpoint's URL and model"
         )
-    docs, queries, _ = beir_knowledge.load(args.data)
+    try:
+        docs, queries, _ = beir_knowledge.load(args.data)
+    except SystemExit as e:  # the shared loader refuses a dataset with no judged test query
+        refuse(str(e.code))
     windows = prefix_dims.windows(docs, embedder)[: args.windows]
     inputs = [w["input"] for w in windows]
     if not inputs:
         refuse(
             f"{args.data}: no passage in corpus.jsonl has a title or text, so the run has no "
-            "window to send and no rate to price"
+            "window to send"
         )
     load = Load(
         concurrency=args.concurrency,

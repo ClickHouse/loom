@@ -1,7 +1,7 @@
 """The self-hosted content embedder's cost check (`bench/embedder_cost.py`): a million
 tokens priced from a GPU hour and the tokens a second it embeds, the verdict at each of its
 lines, the batch calls and then the queries sent through the content embedder's own client,
-a failed call ending every other call of its phase, and the command's refusals. Until the
+a failed or cancelled phase ending every call it sent, and the command's refusals. Until the
 check and the answer-quality comparison pass, content's default embedder is the
 provider's."""
 
@@ -11,7 +11,7 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ import pytest
 import yaml
 
 from bench import embedder_cost as ec
+from server.clients import _http
 from server.core.errors import ProviderUnavailableError
 from server.embedding import compatible
 from server.embedding import content as content_embedding
@@ -114,16 +115,17 @@ class Failing:
             self.in_flight -= 1
 
 
-def _serve(
-    monkeypatch: pytest.MonkeyPatch,
-    endpoint: Callable[[httpx.Request], Awaitable[httpx.Response]],
-) -> httpx.AsyncClient:
+def _serve(monkeypatch: pytest.MonkeyPatch, endpoint: Endpoint | Failing) -> httpx.AsyncClient:
     client = httpx.AsyncClient(transport=httpx.MockTransport(endpoint))
     monkeypatch.setattr(compatible, "get_model_client", lambda: client)
     return client
 
 
-def _dataset(root: Path, docs: list[dict] = DOCS, queries: list[dict] = QUERIES) -> Path:
+def _dataset(
+    root: Path,
+    docs: Sequence[dict[str, str]] = DOCS,
+    queries: Sequence[dict[str, str]] = QUERIES,
+) -> Path:
     (root / "qrels").mkdir(parents=True)
     (root / "corpus.jsonl").write_text("".join(json.dumps(d) + "\n" for d in docs))
     (root / "queries.jsonl").write_text("".join(json.dumps(q) + "\n" for q in queries))
@@ -238,9 +240,9 @@ def test_the_records_take_their_fields_by_name() -> None:
     # Nothing type-checks bench/, so a positional call, where two adjacent fields of one
     # type could swap unseen, fails when it runs.
     with pytest.raises(TypeError):
-        ec.Load(1, 1, 1, 10.0)  # type: ignore[misc]
+        ec.Load(1, 1, 1, 10.0)  # type: ignore[call-arg]
     with pytest.raises(TypeError):
-        ec.Run(0.1, 1, 1, 1, [1.0], 10.0, 0.1, 0.1)  # type: ignore[misc]
+        ec.Run(0.1, 1, 1, 1, [1.0], 10.0, 0.1, 0.1)  # type: ignore[call-arg]
 
 
 def test_content_embeds_with_the_provider_by_default_in_code_and_chart() -> None:
@@ -331,6 +333,36 @@ async def test_a_failed_batch_call_ends_every_other_caller_before_ingest_raises(
         load = ec.Load(concurrency=4, batch=1, queries=1, queries_a_second=10.0)
         with pytest.raises(MalformedEmbedding):
             await ec.ingest(embedder, ["w a", "w bad", "w c", "w d"], load)
+        assert endpoint.in_flight == 0
+
+
+async def test_a_cancelled_ask_ends_the_queries_it_sent(self_hosted: pytest.MonkeyPatch) -> None:
+    endpoint = Failing()  # every query answers after 0.5 s
+    async with _serve(self_hosted, endpoint):
+        embedder = content_embedding.content_embedder(settings.content_model())
+        assert isinstance(embedder, compatible.CompatibleEmbedder)
+        load = ec.Load(concurrency=1, batch=1, queries=50, queries_a_second=20.0)
+        task = asyncio.create_task(ec.ask(embedder, ["what is a"], load))
+        await asyncio.sleep(0.3)  # cancelled while it still sends
+        assert endpoint.in_flight > 0
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert endpoint.in_flight == 0
+
+
+async def test_a_cancelled_ingest_ends_its_batch_calls(self_hosted: pytest.MonkeyPatch) -> None:
+    endpoint = Failing()  # every batch call answers after 0.5 s
+    async with _serve(self_hosted, endpoint):
+        embedder = content_embedding.content_embedder(settings.content_model())
+        assert isinstance(embedder, compatible.CompatibleEmbedder)
+        load = ec.Load(concurrency=4, batch=1, queries=1, queries_a_second=10.0)
+        task = asyncio.create_task(ec.ingest(embedder, [f"w {i}" for i in range(8)], load))
+        await asyncio.sleep(0.1)
+        assert endpoint.in_flight == 4
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
         assert endpoint.in_flight == 0
 
 
@@ -499,18 +531,30 @@ def test_a_gpu_run_prices_its_tokens_and_judges_them(
     )
 
 
+NO_WINDOW = "no passage in corpus.jsonl has a title or text"
+NO_JUDGED_QUERY = "no query in queries.jsonl has a test judgement"
+
+
 @pytest.mark.parametrize(
-    "docs", [[], [{"_id": "d0", "title": "", "text": ""}]], ids=["no-row", "blank-passage"]
+    ("docs", "queries", "said"),
+    [
+        ([], QUERIES, NO_WINDOW),
+        ([{"_id": "d0", "title": "", "text": ""}], QUERIES, NO_WINDOW),
+        (DOCS, [{"_id": "q9", "text": "what is nine"}], NO_JUDGED_QUERY),
+    ],
+    ids=["no-row", "blank-passage", "no-judged-query"],
 )
 @pytest.mark.parametrize("run", [["--gpus", "0"], ["--gpus", "1", *PRICES]], ids=["cpu", "gpu"])
-def test_a_corpus_with_no_window_is_refused_before_anything_is_sent(
-    docs: list[dict],
+def test_a_dataset_with_nothing_to_send_is_refused_before_anything_is_sent(
+    docs: Sequence[dict[str, str]],
+    queries: Sequence[dict[str, str]],
+    said: str,
     run: list[str],
     self_hosted: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    data = _dataset(tmp_path / "toy", docs=docs)
+    data = _dataset(tmp_path / "toy", docs=docs, queries=queries)
     endpoint = Endpoint()
     client = _serve(self_hosted, endpoint)
     argv = ["--data", str(data), "--parameters", "3.35e8", "--batch-tokens", "16384", *run]
@@ -520,7 +564,7 @@ def test_a_corpus_with_no_window_is_refused_before_anything_is_sent(
     finally:
         asyncio.run(client.aclose())
     assert refused.value.code == ec.REFUSED
-    assert "no passage in corpus.jsonl has a title or text" in capsys.readouterr().err
+    assert said in capsys.readouterr().err
     assert endpoint.batches == [] and endpoint.queries == []
 
 
@@ -532,11 +576,10 @@ def test_a_failed_run_closes_the_client_only_after_every_call_ended(
     endpoint = Failing(slow="what is")  # the batch calls answer at once
     client = _serve(self_hosted, endpoint)
     in_flight_at_close: list[int] = []
-    close = ec.aclose
 
     async def aclose() -> None:
         in_flight_at_close.append(endpoint.in_flight)
-        await close()
+        await _http.aclose()
 
     self_hosted.setattr(ec, "aclose", aclose)
     argv = ["--data", str(data), "--parameters", "3.35e8", "--batch-tokens", "16384"]
