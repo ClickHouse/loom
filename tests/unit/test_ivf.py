@@ -167,6 +167,36 @@ def test_the_clamp_keeps_the_nearest_counts_the_fresh_tier_and_cuts_the_tail() -
     assert ivf.clamp([3, 1], {0: 5_000, 1: 10, 3: 10}, 1_000) == ([3], True)
 
 
+def _four_clusters(*, fresh: int = 0, empty: tuple[int, ...] = ()) -> ivf.Centroids:
+    """Four clusters of ten rows each, a unit row apiece, beside `fresh` rows."""
+    return ivf.Centroids(
+        generation=1,
+        matrix=np.eye(4, 8, dtype=np.float32),
+        ids=np.arange(1, 5, dtype=np.uint32),
+        sizes={0: fresh, **dict.fromkeys(range(1, 5), 10)},
+        band=0,
+        empty=empty,
+    )
+
+
+def test_probes_that_cover_every_cluster_widen_nothing() -> None:
+    cents = _four_clusters()
+    assert ivf.widens(cents, 1, 40) and ivf.widens(cents, 3, 40)
+    assert not ivf.widens(cents, 4, 40) and not ivf.widens(cents, 8, 40)
+    # twice the probes past the threshold: the clamp would cut them
+    assert not ivf.widens(cents, 1, 19)
+    assert not ivf.widens(_four_clusters(fresh=30), 1, 40)
+
+
+def test_probes_that_cover_every_routed_cluster_widen_nothing() -> None:
+    """Fails when an emptied cluster, which every read probes and no route takes, counts
+    as one more that doubled probes would reach: a check whose probes cover every other
+    cluster would run another recall round that reads nothing new."""
+    cents = _four_clusters(empty=(4,))
+    assert ivf.widens(cents, 1, 40)
+    assert not ivf.widens(cents, 3, 40)
+
+
 def test_a_read_probes_the_fresh_tier_the_emptied_ids_and_its_kept_probes() -> None:
     matrix = ivf.unit_rows(np.array([[1, 0], [0, 1], [-1, 0], [0, 0]], dtype=np.float32))
     ids = np.array([5, 6, 7, 8], dtype=np.uint32)

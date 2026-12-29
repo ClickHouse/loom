@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from server.core import org_registry, pg
+from server.core import naming, org_registry, pg
 from server.core.errors import AuthInsufficientError
 from server.core.vectors import codes_state
 from server.core.vectors.index import budget, methods, pg_state, placement, thresholds
@@ -37,6 +37,7 @@ from server.knowledge.domain.vector_method_report import EXPIRED_S, REWRITE_S
 from server.knowledge.domain.vector_search_option import NO_RECOMMENDATION, no_recommendation
 from server.knowledge.store import vector_method_watch as store
 from server.knowledge.workers import vector_method_watch as watch
+from server.memory.domain.vector_copy import MEMORY_SHADOW_MIGRATION
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX, state_spec
 from server.observability import degradations
 from server.settings import Settings, settings
@@ -96,9 +97,12 @@ class World:
         # one with room; None when the part counts cannot be read), and the orgs placed.
         self.part_limit: str | None = ""
         self.placed: list[str] = []
-        # Each (org, shadow)'s documents copy rows by label set, and the shadows read.
+        # Each (org, shadow)'s copy rows by label set, of documents or the rows memory's
+        # build copies, the shadows whose copy was read, and the memory shadows whose
+        # memories were.
         self.set_rows: dict[tuple[str, str], dict[int, int]] = {}
         self.set_rows_read: list[tuple[str, str]] = []
+        self.source_rows_read: list[tuple[str, str]] = []
 
     def slot_rows(self) -> list[store.SlotRow]:
         """What the slots hold after the writes so far."""
@@ -206,6 +210,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.set_rows_read.append((org, shadow))
         return w.set_rows.get((org, shadow), {})
 
+    async def source_set_rows(org: str, target: str, *, model: str) -> dict[int, int]:
+        shadow = naming.shadow_of(target)
+        w.source_rows_read.append((org, shadow))
+        return w.set_rows.get((org, shadow), {})
+
     async def graph_bytes_held(spec: Any, org: str, namespace: str, **_: Any) -> HeldBytes:
         if spec == DOCUMENT_INDEX:
             w.budget_read.append((org, namespace))
@@ -235,6 +244,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(watch.memory_vector_index_build, "graph_rows", memory_graph_rows)
     monkeypatch.setattr(watch.class_index_build, "graph_rows", class_graph_rows)
     monkeypatch.setattr(watch.copy_repo, "set_rows", set_rows)
+    monkeypatch.setattr(watch.memory_shadow_clusters, "copy_set_rows", set_rows)
+    monkeypatch.setattr(watch.memory_shadow_clusters, "source_set_rows", source_set_rows)
     monkeypatch.setattr(index_state, "graph_bytes_held", graph_bytes_held)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 64 * 1024**3)
     thresholds.record_levels(None)
@@ -1519,12 +1530,13 @@ def test_a_documents_shadow_is_not_told_ivf_while_a_process_drops_no_clusters(
     assert SHADOW_CLUSTERS_MIGRATION in asked
 
 
-def test_memorys_derived_scope_is_told_no_method(
+def test_memorys_derived_scope_is_told_no_method_below_its_scan_threshold(
     world: World, fresh_watch: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Under an `exact` memory default, a memory shadow past its exact threshold is told no
-    method (`READ_ONLY`), and its status and report say why with the sentence of a scope
-    no phase or refusal holds back."""
+    """Under an `exact` memory default, a memory shadow with no method row serves the
+    exact scan that is its own: past its exact threshold and below its scan threshold,
+    where a build trains no clusters, it is told no method, and its status and report say
+    why with the sentence of a scope no phase or refusal holds back."""
     monkeypatch.setattr(settings, "vector_method_default_memory", "exact")
     rows = int(0.9 * thresholds.exact_rows("memory"))
     world.sizes = [store.Sized("memory", "acme", "support~derived", "shared", rows, graphed=True)]
@@ -1543,6 +1555,95 @@ def test_memorys_derived_scope_is_told_no_method(
         no_recommendation(entry.scope, entry.pending_build, entry.graph_refused)
         == (NO_RECOMMENDATION["other"])
     )
+
+
+MEMORY_SHADOW_SETS = {0: 100_000, 1: 1_500_000}
+
+
+def _memory_shadow(world: World, sets: dict[int, int]) -> None:
+    """A memory shadow of `support` whose build copies `sets` (rows by label set), every
+    one of its memories shared."""
+    world.set_rows = {SHADOW: sets}
+    world.sizes = [store.Sized("memory", *SHADOW, "shared", sum(sets.values()), graphed=True)]
+
+
+def test_a_memory_shadow_past_its_scan_threshold_is_told_ivf_by_its_label_sets(
+    world: World,
+) -> None:
+    """A memory shadow past its scan threshold is told `ivf` by the rows each label set
+    of it takes once its build copies them, read from its memories, which no copy holds
+    yet: 150 clusters of set 1's 1,500,000 rows, read at the settings' probes beside set
+    0 read whole, bring a read under the report share. Its method is its target's scope
+    `derived`, which no row sets: its scan."""
+    _memory_shadow(world, MEMORY_SHADOW_SETS)
+
+    run(world)
+
+    row = written(world)["support", "threshold/memory/derived"]
+    assert (row.value, row.detail["serving"]) == ("over", methods.shadow_scan("memory"))
+    assert row.detail["recommended"] == ["ivf"]
+    # 150 clusters of 1,024 float32 dimensions.
+    assert row.detail["cost"]["memory_bytes"] == 150 * 1024 * 4
+    assert world.generations_read == [] and world.set_rows_read == []
+    assert world.source_rows_read == [SHADOW]
+
+
+def test_a_memory_shadow_is_not_told_ivf_while_a_process_copies_no_shadow_memories(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A set of a memory shadow's `ivf` waits for every process to run the migration from
+    which every writer copies a shadow's memories: until then the shadow is told nothing
+    and names `fleet_upgrading`."""
+    asked: list[int] = []
+
+    async def fleet(ch: Any, migration: int) -> bool:
+        asked.append(migration)
+        return migration != MEMORY_SHADOW_MIGRATION
+
+    monkeypatch.setattr(watch, "fleet_at", fleet)
+    _memory_shadow(world, MEMORY_SHADOW_SETS)
+
+    run(world)
+
+    row = written(world)["support", "threshold/memory/derived"]
+    assert (row.detail["recommended"], row.detail["graph_refused"]) == ([], "fleet_upgrading")
+    assert MEMORY_SHADOW_MIGRATION in asked and SHADOW_CLUSTERS_MIGRATION not in asked
+
+
+def test_a_clustered_memory_shadow_is_judged_by_its_targets_derived_rows(world: World) -> None:
+    """A memory shadow serving `ivf` is read as its target's scope `derived`: its method,
+    build and generation rows, whose runs of clusters and probes judge it, and its label
+    sets' rows read from the copy its build filled, not from its memories. 150 clusters
+    of set 1's 1,500,000 rows read at 80 probes take 800,000 rows, and set 0, which no
+    cluster takes, 1,000,000 more: over the scan threshold."""
+    gen = methods.generation_value(3, "a1b2c3d4")
+    world.values[True] = SlotValues(
+        {
+            ("support", methods.MEMORY_SHADOW_METHOD_SLOT): "ivf",
+            ("support", methods.MEMORY_SHADOW_BUILD_SLOT): "ready",
+            ("support", methods.MEMORY_SHADOW_GENERATION_SLOT): gen,
+        },
+        clustered=[("support", methods.MEMORY_SHADOW_BUILD_SLOT)],
+    )
+    world.generations = [
+        {
+            "org": "acme",
+            "namespace": "support",
+            "slot": methods.MEMORY_SHADOW_GENERATION_SLOT,
+            "value": gen,
+            "detail": {"clusters": 150, "probes": 80, "sets": [[1, 1, 150]]},
+            "table": MEMORY_INDEX.state_table,
+        }
+    ]
+    _memory_shadow(world, {0: 1_000_000, 1: 1_500_000})
+
+    run(world)
+
+    assert world.generations_read == [[methods.MEMORY_SHADOW_GENERATION_SLOT]]
+    assert (world.set_rows_read, world.source_rows_read) == ([SHADOW], [])
+    row = written(world)["support", "threshold/memory/derived"]
+    assert (row.value, row.detail["serving"], row.detail["share"]) == ("over", "ivf", 1.6822)
+    assert row.detail["recommended"] == []
 
 
 def test_the_conflict_check_reads_on_the_private_scope(world: World) -> None:

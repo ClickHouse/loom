@@ -620,6 +620,20 @@ BOUNDED_READS: tuple[Unprobed, ...] = (
         "only above `vi.RECALL_FLOOR_METHOD`. No search sends it: a search ranks a shadow's "
         "copy rows with knowledge_scan_copy's statement",
     ),
+    Unprobed(
+        name="memory_shadow_copy",
+        file="server/memory/store/vector_copy.py",
+        function="shadow_candidates",
+        table="loom.memory_ivf",
+        resolved="module constant",
+        reason="ranks only the copy rows of one derived shadow's scope in the reader's label "
+        "sets (set 0, each set it holds and, within a clustered set, its fresh tier and the "
+        "routed clusters: `shadow_ranges_sql`), codes first at the larger of "
+        "`vector_ivf_codes_multiplier` and the multiplier the shadow's recall check settled "
+        "on (`shadow_clusters.multiplier_of`). The check sends the same statement against its "
+        "exact form over set 0 and one sampled vector's set, and the build serves the "
+        "clusters only above `vi.RECALL_FLOOR_METHOD`",
+    ),
 )
 
 # Reads that send a CODED_READS entry's statement at its LIMIT over other namespaces or label

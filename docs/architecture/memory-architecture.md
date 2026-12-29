@@ -2171,9 +2171,16 @@ ready and vouched for is ranked from its graph in
    not noted in `degraded`, and the next search reads the graph again. A read clamped
    to the ceiling whose keys leave the page short falls back the same way.
 
+A request that reads a readable shadow beside its namespace takes the same path where
+its shadow's scope `derived` serves its clusters: the shadow's copy rows propose keys
+beside the graph's or the copy's, within the label sets the reader holds there, and the
+fact statement ranks every key's rows of both namespaces
+([the shadow's memory clusters](vector-index-methods.md#the-shadows-memory-clusters)).
+
 The scan serves instead, and coverage names the leg's reason (`coverage.legs[].vector`),
 when the request's mode ranks by more than the vector distance, it widens the statuses
-or types, or it reads a readable shadow (`filtered`); when the graph is not built
+or types, or it reads a readable shadow whose scope `derived` does not serve its
+clusters (`filtered`); when the graph is not built
 (`building`), nothing vouches for it (`unverified`) or a read of it failed in the last
 30 seconds (`failed`); when the statement's rows pass half
 `vector_index_candidate_ceiling`, which a read whose candidates are half key rows cannot

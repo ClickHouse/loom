@@ -911,6 +911,7 @@ server/memory/app/retrieval/memory_vector_leg.py::_clustered::1                 
 server/memory/app/retrieval/memory_vector_leg.py::_graph::1                            noted_by_caller  # a failed read of a scope's graph: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
 server/memory/app/retrieval/memory_vector_leg.py::_counted.once::1                     full_answer_fallback  # a failed count of the rows a request's terms keep: the scan answers in full, and `memory_vector_leg.record` names the namespace `filtered` or `permission`; a count past its time limit is an answer, which leaves the graph serving with the larger candidate count and the scan behind a short page; a write's conflict read whose count fails ranks the scope by its scan, in full
 server/memory/app/retrieval/memory_vector_leg.py::peer_keys::1                         full_answer_fallback  # a failed read of the graph or the clusters a write's conflict read takes its candidates from: the read ranks the scope by its scan, in full, as it does with no index
+server/memory/app/retrieval/memory_vector_leg.py::_shadow_keys::1                      noted_by_caller  # a failed read of a readable shadow's clusters: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
 server/memory/app/retrieval/pool.py::_set_chunk_rows::1                                full_answer_fallback  # a failed read beside stage 2: the read after the legs takes its keys, and notes set_chunks_dropped when it fails too
 server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1                    full_answer_fallback
 server/memory/app/rows_left_out.py::note_total_left_out::1                             fail_closed  # a listing's total of the rows its scope leaves out, unread: no row is counted and the answer's include_per_item entry names no count
@@ -964,6 +965,7 @@ server/memory/app/set_chunks.py::write_set_chunks_fail_open::1                  
 server/memory/app/set_commit.py::_project_set_entities_fail_open::1                    write
 server/memory/app/set_commit.py::count_attribute_tags::1                               telemetry
 server/memory/app/set_commit.py::count_write::1                                        telemetry
+server/memory/app/shadow_clusters.py::run_once::1                                      logged_only_nonanswer  # the index worker's memory shadow clusters builds: one target's failure is noted on the pass and counted, and its build stays as it is
 server/memory/app/standing.py::as_successor::1                                         write
 server/memory/app/standing.py::behind.one::1                                           write
 server/memory/app/stored_advice.py::_compute_and_store::1                              write
