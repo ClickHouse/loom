@@ -790,12 +790,24 @@ rows its caller may read.
 
 The owner's proposal rules decide for the namespace too: `proposals.apply_policy` reads the
 pending rows of the graded keys and their groups with no label condition, so what a grader
-may read changes no rejection or publication. `run.grade` takes any writer, and its
-`proposals_decided` names only the decisions whose row the grader's scope admits
-(`admits` on each decided row), with no key or count of the others. The scope is resolved
-as private work, so the judging adds nothing to the request's counted work. A scope that
-cannot be read names no decision, and one that rests on a grant check that could not be
-verified leaves out the rows it hides; either marks the request unverified.
+may read changes no rejection or publication. `run.grade` takes any writer, so the rules
+run apart from the grading request (`run._policy_apart`), and nothing of their work tells
+the grader of a row it is not served:
+
+- They run as private work, as does the read of the grader's label scope for the answer:
+  their statements count in no part of `Server-Timing` or of the request's ledger row, and
+  a grade reads the same whether or not a hidden proposal waits at the key.
+- The rows they decide are noted for no audit or ledger row of the request
+  (`audit_label.unnoted`). Each decision's own audit row carries its row's label
+  (`audit_label.subject_field`), so a reader the label hides is not served it.
+- Their `degraded` notes are logged and kept off the answer.
+
+`proposals_decided` names only the decisions whose row the grader's scope admits (`admits`
+on each decided row), with no key or count of the others, and notes each labelled row it
+names, as a read that serves the row notes it. A scope that cannot be read names no
+decision, and one that rests on a grant check that could not be verified leaves out the
+rows it hides; either marks the request unverified, as does a check the rules could not
+verify.
 
 A memory search computes the scope of each namespace it reads once
 (`retrieval.label.labelled`, held as `SearchQuery.label`), and every leg renders that one

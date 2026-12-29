@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
-from server.core import label_scope, org_registry, turn_labels
+from server.core import audit_label, label_scope, org_registry, turn_labels
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
@@ -1927,8 +1927,6 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
     it writes no usage events: a self-reported `completed` and a graded pass
     are different signals, and folding both into `evidence` would count a run
     twice."""
-    from server.memory.app import proposals as _proposals
-
     if not (input.run_id or input.session_id):
         raise ValidationError("pass exactly one of run_id or session_id")
     ch = get_client()
@@ -1967,15 +1965,8 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
         to_write.append(row)
     if to_write:
         await runs_store.insert_runs(ch, to_write)
-    decided: list[PolicyDecision] = []
     # Reapply the policy even on an unchanged grade so a newly enabled rule can act.
-    if counted:
-        try:
-            decided = await _proposals.apply_policy(
-                input.org, input.namespace, sorted(counted), ch=ch
-            )
-        except Exception as e:  # noqa: BLE001 — the grade landed; the policy retries on the next
-            log.warning("run.grade: proposal policy failed for %s: %s", input.namespace, e)
+    decided = await _policy_apart(input.org, input.namespace, sorted(counted), ch)
     return RunGradeOutput(
         graded=len(to_write),
         run_ids=[str(r["run_id"]) for r in to_write],
@@ -1986,28 +1977,61 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
     )
 
 
+async def _policy_apart(org: str, namespace: str, keys: list[str], ch: Any) -> list[PolicyDecision]:
+    """`proposals.apply_policy` over the keys the graded runs used, apart from the grading
+    request. The rules decide for the namespace whatever the grader reads, and any writer
+    grades, so nothing of their work tells the caller of a row it is not served. They run
+    as private work: their statements count in no part of `Server-Timing` or of the
+    request's ledger row. The rows they decide are noted for no audit or ledger row of the
+    request (`audit_label.unnoted`); the decisions' own audit rows carry their rows' labels
+    (`proposals._audit_decisions`). Their `degraded` notes stay off the answer and are
+    logged here. A check they could not verify still marks the request unverified, and a
+    failure is logged: the grade landed, and the next grade applies the rules again."""
+    from server.memory.app import proposals as _proposals
+
+    if not keys:
+        return []
+    notes: list[Any] = []
+    decided: list[PolicyDecision] = []
+    unverified = False
+    try:
+        with degradations.scoped() as notes, audit_label.unnoted(), private_work():
+            decided, unverified = await noting_unverified(
+                _proposals.apply_policy(org, namespace, keys, ch=ch)
+            )
+    except Exception as e:  # noqa: BLE001 — the grade landed; the policy retries on the next
+        log.warning("run.grade: proposal policy failed for %s: %s", namespace, e)
+    if noted := [n for n in notes if isinstance(n, str)]:
+        log.warning("run.grade: proposal policy of %s degraded: %s", namespace, noted)
+    if unverified:
+        note_answered_unverified()
+    return decided
+
+
 async def _decisions_served(
     org: str, namespace: str, decided: Sequence[PolicyDecision]
 ) -> list[RunGradeProposal]:
     """The decisions of `decided` whose row the caller's label scope admits
-    (`label_scope.admits`). The namespace's rules decide for the namespace whatever the
-    grader reads (`proposals.apply_policy`), and any writer grades, so a decision on a row
-    the caller is not served is left out, with its key and counts. The scope is resolved
-    as private work: the judging adds nothing to the request's counted work, whether or
-    not a decided row is hidden. A scope that cannot be read leaves out every decision,
-    and one that rests on a grant check that could not be verified leaves out the rows it
-    hides; either marks the request unverified."""
+    (`label_scope.admits`): a decision on a row the caller is not served is left out, with
+    its key and counts. The scope is resolved as private work, as the rules ran
+    (`_policy_apart`). A scope that cannot be read leaves out every decision, and one that
+    rests on a grant check that could not be verified leaves out the rows it hides; either
+    marks the request unverified. A labelled row the answer names is noted
+    (`audit_label.note`), as a read that serves it would note it."""
     if not decided:
         return []
-    label: label_scope.LabelScope | None = None
     try:
         with private_work():
             label, unverified = await noting_unverified(label_scope.scope(org, [namespace]))
     except Exception as e:  # noqa: BLE001 — the grade landed; an unread label scope names none
         log.warning("run.grade: label scope of %s unread: %s", namespace, e)
-        unverified = True
+        note_answered_unverified()
+        return []
     if unverified:
         note_answered_unverified()
+    served = [d for d in decided if label_scope.admits(d.row, label)]
+    for d in served:
+        audit_label.note(d.row)
     return [
         RunGradeProposal(
             memory_key=d.memory_key,
@@ -2015,8 +2039,7 @@ async def _decisions_served(
             passes=d.counts.passes,
             fails=d.counts.fails,
         )
-        for d in decided
-        if label is not None and d.row is not None and label_scope.admits(d.row, label)
+        for d in served
     ]
 
 

@@ -6,6 +6,7 @@ the one the hash names, and each result names the row it judged."""
 from __future__ import annotations
 
 import json
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,8 @@ needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse bin
 
 _COLUMNS = (
     "org, namespace, agent, user_id, session_id, memory_id, memory_key, value, value_json, "
-    "status, requires_review, actor, content_sha256, version, tombstoned_at, created_at"
+    "status, requires_review, actor, content_sha256, version, tombstoned_at, created_at, "
+    "reach_removed"
 )
 _REVIEWER = "human:t"
 
@@ -52,17 +54,19 @@ def _row(
     version: int = 1,
     sha: str | None = None,
     deleted: bool = False,
+    removed: Sequence[str] = (),
 ) -> str:
     """One `loom.memory` row as a write stores it: the hash of the value as written
     (`sha` stores another), a string as raw text and an object in the JSON column, which
-    drops a null field. `deleted` makes it the tombstone a deletion writes."""
+    drops a null field. `deleted` makes it the tombstone a deletion writes. `removed`: the
+    removal entries the row carries, which hide it from a reader who holds none of them."""
     text = value if isinstance(value, str) else json.dumps(value)
     stored = "{}" if isinstance(value, str) else text
     review = int(status in ("proposed", "rejected"))
     return (
         f"('o', 'n', 'a', '{user}', '-', '{_id(n)}', '{key}', '{text}', '{stored}', "
         f"'{status}', {review}, '{actor}', '{sha256_value(value) if sha is None else sha}', "
-        f"{version}, {'now()' if deleted else 'NULL'}, '{_CREATED_AT}')"
+        f"{version}, {'now()' if deleted else 'NULL'}, '{_CREATED_AT}', {list(removed)})"
     )
 
 
@@ -464,29 +468,54 @@ async def test_the_owner_policy_leaves_a_shared_key_to_a_person(
 # A removal entry the proposal on trial carries: a grader who does not hold it is not
 # served the row.
 _REMOVAL = "finance#0:default_label"
+# The label of the proposal on trial, as an audit row carries it.
+_TRIAL_LABEL = {
+    "namespace": "n",
+    "input_namespaces": [],
+    "label_set_id": 0,
+    "reach_removed": [_REMOVAL],
+}
+# What each statement reports in its response summary.
+_SUMMARY = {"read_rows": "1", "read_bytes": "1000", "elapsed_ns": "1000000"}
 
 
-@needs_clickhouse
-@pytest.mark.parametrize("case", ["hidden", "admitted", "unreadable", "unverified"])
-async def test_a_grade_names_only_the_decided_proposals_its_caller_reads(
+def _grading(
     bench: _Bench, monkeypatch: pytest.MonkeyPatch, case: str
-) -> None:
-    """The owner policy rejects a proposal its graded runs used, whose row carries a
-    removal entry. The rejection is the namespace's: it is written and audited whatever
-    the grader reads. `run.grade`'s answer names it only to a grader whose label scope
-    admits the row (`admitted`), never to one who does not hold the entry (`hidden`), and
-    not when the grader's label scope cannot be read once the decision landed
-    (`unreadable`) or rests on a grant check that could not be verified (`unverified`),
-    which marks the request unverified. Fails when the answer names a decision on a row
-    the grader is not served."""
+) -> Callable[..., Awaitable[tuple[Any, Any]]]:
+    """`run.grade` of one closed run that used the key `trial`, under an owner policy that
+    rejects a proposal at two failed runs, on the bench: each call binds a fresh request
+    and answers its answer and work bag. Every statement the bench, the read of the runs
+    and the label scope's loader send counts on the request as the ClickHouse client
+    counts it (`ch_request_cost.note_result_summary`). The grader's label scope (`case`):
+    `hidden` holds no entry of `_REMOVAL`, `admitted` holds it; once the decision is
+    audited it raises (`unreadable`), or rests on a grant check that could not be verified
+    and holds no entry (`unverified`); `unverified_in_policy` holds it, and rested on such
+    a check while the rules ran."""
+    from types import SimpleNamespace
+
     from server.auth import fail_closed
     from server.core import label_scope, request_work
+    from server.core.ch_request_cost import note_result_summary
     from server.core.errors import OverloadedError
     from server.core.label_scope import LabelScope
+    from server.observability import degradations
     from server.tasks.api.models_run import RunGradeInput
     from server.tasks.app import run as run_handlers
     from server.tasks.store import runs as runs_store
 
+    def count() -> None:
+        note_result_summary(SimpleNamespace(summary=_SUMMARY))
+
+    def counting(sent: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        async def counted(*a: Any, **k: Any) -> Any:
+            out = await sent(*a, **k)
+            count()
+            return out
+
+        return counted
+
+    for name in ("query_all", "query_one", "execute", "insert"):
+        monkeypatch.setattr(bench.ch, name, counting(getattr(bench.ch, name)))
     policy = pp.ProposalPolicy(mode="auto", reject_after_fails=2)
 
     async def auto(*_a: Any, **_k: Any) -> pp.ProposalPolicy:
@@ -498,55 +527,119 @@ async def test_a_grade_names_only_the_decided_proposals_its_caller_reads(
     monkeypatch.setattr(p, "policy_for", auto)
     monkeypatch.setattr(p, "graded_counts", failed)
     no_text_history(monkeypatch)
-    trial = _row(1, "trial", "a fact on trial")
-    await bench.ch.execute(
-        f"INSERT INTO loom.memory ({_COLUMNS}, reach_removed) VALUES {trial[:-1]}, ['{_REMOVAL}'])"
-    )
 
     async def grader_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        hiding = LabelScope(targets=targets, unheld={t: (_REMOVAL,) for t in targets or ()})
-        if bench.audits and case == "unreadable":
+        count()  # the loader reads the removals and the grants
+        landed = bool(bench.audits)
+        if case == "unreadable" and landed:
             raise OverloadedError("the grants could not be read")
-        if bench.audits and case == "unverified":
+        if (case == "unverified" and landed) or (case == "unverified_in_policy" and not landed):
             fail_closed.note_answered_unverified()
-            return hiding
-        return hiding if case == "hidden" else LabelScope(targets=targets)
+        if case == "hidden" or (case == "unverified" and landed):
+            return LabelScope(targets=targets, unheld={t: (_REMOVAL,) for t in targets or ()})
+        return LabelScope(targets=targets)
 
     monkeypatch.setattr(label_scope, "_loader", grader_scope)
     run = {c: "" for c in runs_store.RUN_COLUMNS} | {
         "org": "o",
         "namespace": "n",
         "run_id": "r1",
+        "session_id": "trial",
         "status": "completed",
         "memories_used": ["trial"],
         "graded_at": None,
         "completed_at": None,
         "started_at": None,
     }
-    written: list[dict[str, Any]] = []
 
     async def to_grade(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        count()
         return [run]
 
     async def insert_runs(_ch: Any, rows: list[dict[str, Any]]) -> None:
-        written.extend(rows)
+        assert [r["grade"] for r in rows] == ["fail"]
 
     monkeypatch.setattr(runs_store, "runs_to_grade", to_grade)
     monkeypatch.setattr(runs_store, "insert_runs", insert_runs)
     monkeypatch.setattr(run_handlers, "get_client", lambda: bench.ch)
-    request_work.begin()
-    out = await run_handlers.handle_run_grade(
-        RunGradeInput(org="o", namespace="n", run_id="r1", grade="fail", source="ci")
-    )
-    assert [r["grade"] for r in written] == ["fail"]
+
+    async def grade(**target: str) -> tuple[Any, Any]:
+        bag = request_work.begin()
+        degradations.begin()
+        out = await run_handlers.handle_run_grade(
+            RunGradeInput(org="o", namespace="n", grade="fail", source="ci", **target)
+        )
+        return out, bag
+
+    return grade
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    "case", ["hidden", "admitted", "unreadable", "unverified", "unverified_in_policy"]
+)
+async def test_a_grade_names_only_the_decided_proposals_its_caller_reads(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The owner policy rejects a proposal its graded runs used, whose row carries a
+    removal entry. The rejection is the namespace's: it is written and audited whatever
+    the grader reads, and its audit row carries the row's label. `run.grade` names it
+    only to a grader whose label scope admits the row, and its own audit row, which names
+    the session `trial`, and its ledger row then take the row's label; to any other grader
+    nothing of the decision shows, in the answer, those rows or `degraded`. A scope that
+    cannot be read or rests on a grant check that could not be verified marks the request
+    unverified. Fails when a grader the label hides learns of the decision."""
+    from server.auth import fail_closed
+    from server.core import audit_label, request_work
+    from server.observability import audit, degradations
+    from server.tasks.api.models_run import RunGradeInput
+    from server.tasks.api.ops_run import run_grade
+
+    shown = case in ("admitted", "unverified_in_policy")
+    grade = _grading(bench, monkeypatch, case)
+    await bench.seed(_row(1, "trial", "a fact on trial", removed=[_REMOVAL]))
+    out, _bag = await grade(session_id="trial")
     assert (await bench.table())[("trial", _id(1))][0] == "rejected"
-    assert [(a["memory_key"], a["event"]) for a in bench.audits[0]] == [
-        ("trial", "memory.proposal_reject")
-    ]
+    [decided] = bench.audits[0]
+    assert (decided["memory_key"], decided["event"]) == ("trial", "memory.proposal_reject")
+    assert decided[audit_label.FIELD] == [_TRIAL_LABEL]
     assert out.memories_counted == 1
     named = [(d.memory_key, d.decision, d.passes, d.fails) for d in out.proposals_decided]
-    assert named == ([("trial", "reject", 0, 2)] if case == "admitted" else [])
-    assert fail_closed.answered_unverified() is (case in ("unreadable", "unverified"))
+    assert named == ([("trial", "reject", 0, 2)] if shown else [])
+    assert fail_closed.answered_unverified() is (case != "hidden" and case != "admitted")
+    assert degradations.current() == []
+    assert request_work.touched_labelled() is shown
+    sent = RunGradeInput(org="o", namespace="n", session_id="trial", grade="fail", source="ci")
+    own = audit_label.stored_subject("o", "n", audit.op_subject(run_grade, sent, None))
+    assert own.get(audit_label.FIELD) == ([_TRIAL_LABEL] if shown else None)
+    if case != "unreadable":
+        subject = json.dumps({k: v for k, v in decided.items() if k != "event"})
+        assert await audit_label.served("o", [subject]) == [shown]
+
+
+@needs_clickhouse
+async def test_a_grade_counts_the_same_work_whether_or_not_a_hidden_proposal_waits(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key a graded run used holds nothing, then a pending proposal the grader is not
+    served, which the owner policy rejects. The grade's `Server-Timing` and its request's
+    statement counters read the same both times: the rules' statements, and the label
+    scope's for the answer, count on no grading request. Fails when they do, which tells
+    the grader a hidden proposal waits at the key."""
+    from server.transport.http import server_timing_header
+
+    grade = _grading(bench, monkeypatch, "hidden")
+
+    async def work() -> tuple[int, int, str]:
+        out, bag = await grade(run_id="r1")
+        assert out.proposals_decided == []
+        return bag.ch_statements, bag.ch_read_bytes, server_timing_header(0, narrowed=False)
+
+    unused = await work()
+    await bench.seed(_row(1, "trial", "a fact on trial", removed=[_REMOVAL]))
+    assert await work() == unused
+    assert (await bench.table())[("trial", _id(1))][0] == "rejected"
+    assert unused == (1, 1000, 'app;dur=0, ch;dur=1.0;desc="1 statement, 1 kB"')
 
 
 @needs_clickhouse

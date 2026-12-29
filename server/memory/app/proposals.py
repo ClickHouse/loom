@@ -36,11 +36,11 @@ import time
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal
 
 from fastapi import HTTPException
 
-from server.core import label_scope, pg, pg_registry
+from server.core import audit_label, label_scope, pg, pg_registry
 from server.core.ch import decision_reads, sequential_reads
 from server.core.errors import ChecksRequiredError, ValidationError, error_kind
 from server.core.hashing import hash_text, sha256_value
@@ -334,14 +334,15 @@ class DecideResult:
     row: Any = field(default=None, repr=False, compare=False)
 
 
-class PolicyDecision(NamedTuple):
+@dataclass(frozen=True)
+class PolicyDecision:
     """A proposal the namespace's rules decided (`apply_policy`): its key, the decision,
     the graded counts it was decided on, and the row decided (`DecideResult.row`)."""
 
     memory_key: str
     decision: Literal["accept", "reject"]
     counts: GradedCounts
-    row: Any
+    row: Any = field(repr=False, compare=False)
 
 
 def _undecided(
@@ -1040,7 +1041,9 @@ async def _audit_decisions(
     state the content was accepted in. `single_user` marks an acceptance by the one user
     of a single-user server, which no independent person reviewed; `unattested` maps the
     memory id of a row its writer kept itself to `self_review`, and of one its proposer
-    accepted to `self_accepted`, each marked true."""
+    accepted to `self_accepted`, each marked true. Each subject carries its own row's label
+    (`audit_label.subject_field`), also when the deciding request noted none of its rows:
+    the owner policy decides under a grade that notes none (`run.grade`)."""
     from server.observability import audit as _audit
 
     # A caller's reason is kept on a rejected row (`rejection_reason`), which erasure
@@ -1063,6 +1066,7 @@ async def _audit_decisions(
                 "memory_key": row.memory_key,
                 "memory_id": str(row.memory_id),
                 "content_sha256": str(getattr(row, "content_sha256", "") or ""),
+                **audit_label.subject_field(row),
                 **why,
                 **({"single_user": True} if single_user else {}),
                 **(
