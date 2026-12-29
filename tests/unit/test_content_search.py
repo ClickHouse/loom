@@ -623,12 +623,12 @@ def _p(shard: int, kind: str, q: float = domain.HEDGE_AT, least: int = 1) -> flo
     return app.answer_times(shard, kind).percentile(q, window=window, least=least)
 
 
-def _staged(shape: str, stage: str, *seconds: float) -> None:
+def _staged(shape: str, stage: app.Stage, *seconds: float) -> None:
     for t in seconds:
         app.stage_times(shape, stage).add(t, settings.content_hedge_window)
 
 
-def _stage_p(shape: str, stage: str) -> float | None:
+def _stage_p(shape: str, stage: app.Stage) -> float | None:
     window = settings.content_hedge_window
     return app.stage_times(shape, stage).percentile(1.0, window=window, least=1)
 
@@ -755,14 +755,16 @@ def test_the_answer_times_window_is_read_at_each_call() -> None:
 
 async def test_a_losing_statement_is_killed_across_the_service_or_on_one_server() -> None:
     class Kill:
-        def __init__(self, error: Exception | None) -> None:
+        def __init__(self, error: Exception | None, local: Exception | None = None) -> None:
             self.error = error
+            self.local = local
             self.sent: list[str] = []
 
         async def execute(self, sql: str, params: Any = None) -> int:
             self.sent.append(sql)
-            if self.error is not None and "ON CLUSTER" in sql:
-                raise self.error
+            raised = self.error if "ON CLUSTER" in sql else self.local
+            if raised is not None:
+                raise raised
             return 0
 
     client: Any = Kill(None)
@@ -790,6 +792,18 @@ async def test_a_losing_statement_is_killed_across_the_service_or_on_one_server(
     with pytest.raises(RuntimeError):
         await store.cancel(client, "q")
     assert len(client.sent) == 1
+    # On one server, a kill that finds the statement already ended is done.
+    ended = RuntimeError("Code: 785. DB::Exception: no query to kill")
+    client = Kill(RuntimeError("Code: 701. DB::Exception: no cluster"), local=ended)
+    await store.cancel(client, "q")
+    assert client.sent[-1] == "KILL QUERY WHERE query_id = {qid:String} ASYNC"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(settings, "ch_cluster", "")
+        await store.cancel(Kill(None, local=ended), "q")
+        # Any other failure of the kill there raises.
+        client = Kill(None, local=RuntimeError("Code: 241. DB::Exception: memory limit"))
+        with pytest.raises(RuntimeError):
+            await store.cancel(client, "q")
 
 
 # -- each stage's cut-off -------------------------------------------------------------------
@@ -802,6 +816,9 @@ def test_a_stages_cut_off_sets_aside_the_later_stages_but_keeps_its_floor() -> N
     assert domain.cut_off(100.0, 110.0, [20.0], floor=0.5) == 105.0
     # Past the deadline it ends at once.
     assert domain.cut_off(120.0, 110.0, [1.0], floor=0.5) == 120.0
+    # A later stage not timed yet may need any of the time left: the stage keeps its floor.
+    assert domain.cut_off(100.0, 110.0, [1.0, None], floor=0.5) == 105.0
+    assert domain.cut_off(100.0, 110.0, [None], floor=0.2) == 102.0
 
 
 def test_a_stages_cut_off_sets_aside_each_later_stages_p99_over_its_class(
@@ -809,16 +826,24 @@ def test_a_stages_cut_off_sets_aside_each_later_stages_p99_over_its_class(
 ) -> None:
     app.reset()
     monkeypatch.setattr(settings, "content_hedge_min_samples", 2)
-    _staged(app.SOME, app.RESCORING, 1.0, 2.0)
-    _staged(app.SOME, app.PAGE, 3.0, 1.0)
-    # Too few times of a stage set aside nothing, and another class's times do not count.
-    _staged(app.SOME, app.CANDIDATES, 5.0)
-    _staged(app.ORG, app.PAGE, 50.0, 50.0)
+    monkeypatch.setattr(settings, "content_stage_floor_share", 0.1)
+    _staged(app.SOME, app.Stage.RESCORING, 1.0, 2.0)
+    _staged(app.SOME, app.Stage.PAGE, 3.0, 1.0)
+    # Another class's times do not count.
+    _staged(app.ORG, app.Stage.PAGE, 50.0, 50.0)
     deadline = time.monotonic() + 100.0
-    later = (app.CANDIDATES, app.RESCORING, app.PAGE)
+    later = (app.Stage.RESCORING, app.Stage.PAGE)
     assert app._cut_off(app.SOME, deadline, later) == pytest.approx(deadline - 5.0)
-    # A class with no times waits until the deadline.
-    assert app._cut_off(app.ONE, deadline, later) == deadline
+    # A later stage timed too few times may need any of the time left: the floor alone.
+    _staged(app.SOME, app.Stage.CANDIDATES, 5.0)
+    every = (app.Stage.CANDIDATES, *later)
+    assert app._cut_off(app.SOME, deadline, every) == pytest.approx(deadline - 90.0, abs=0.1)
+    _staged(app.SOME, app.Stage.CANDIDATES, 5.0)
+    assert app._cut_off(app.SOME, deadline, every) == pytest.approx(deadline - 10.0)
+    # So does a class with no times.
+    assert app._cut_off(app.ONE, deadline, later) == pytest.approx(deadline - 90.0, abs=0.1)
+    # With no later stage, the deadline.
+    assert app._cut_off(app.ONE, deadline, ()) == deadline
     app.reset()
 
 
@@ -834,10 +859,10 @@ async def test_a_search_times_each_stage_whole_under_its_class(
     fakes.delays.update(rescore=0.05, page=0.05)
     await app.search("acme", ["docs", "more"], "alpha beta", frozenset({ANA}), limit=1)
     assert fakes.done.count(("rescore", 1)) == 2 and fakes.done.count(("page", 1)) == 2
-    assert (_stage_p(app.SOME, app.RESCORING) or 0) >= 0.1
-    assert (_stage_p(app.SOME, app.PAGE) or 0) >= 0.1
-    assert _stage_p(app.SOME, app.CANDIDATES) is not None
-    assert _stage_p(app.ONE, app.PAGE) is None
+    assert (_stage_p(app.SOME, app.Stage.RESCORING) or 0) >= 0.1
+    assert (_stage_p(app.SOME, app.Stage.PAGE) or 0) >= 0.1
+    assert _stage_p(app.SOME, app.Stage.CANDIDATES) is not None
+    assert _stage_p(app.ONE, app.Stage.PAGE) is None
 
 
 async def test_rescoring_ends_by_the_cut_off_that_leaves_the_page_stage_its_p99(
@@ -848,10 +873,12 @@ async def test_rescoring_ends_by_the_cut_off_that_leaves_the_page_stage_its_p99(
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 1)])
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 1500)
     monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
-    monkeypatch.setattr(settings, "content_stage_floor_share", 0.0)
+    monkeypatch.setattr(settings, "content_stage_floor_share", 0.01)
     monkeypatch.setattr(settings, "content_rescore_round", 1)
     monkeypatch.setattr(app, "_fresh_client", _no_hedge)
-    _staged(app.SOME, app.PAGE, 0.6, 0.6, 0.6)
+    _staged(app.SOME, app.Stage.CANDIDATES, 0.01, 0.01, 0.01)
+    _staged(app.SOME, app.Stage.RESCORING, 0.01, 0.01, 0.01)
+    _staged(app.SOME, app.Stage.PAGE, 0.6, 0.6, 0.6)
     _timed(1, app.PAGE, 0.01, 0.01, 0.01)
     rounds: list[float] = []
     checked_at: list[float] = []
@@ -901,11 +928,11 @@ def _shard_of(client: Any) -> int:
 class _Search:
     """A search's stores as fakes: the directory, the access scope, the embedder, the
     scope's term statistics and the shards' statements, each shard's candidate statement
-    answering after `delays[shard]` seconds and each other kind (`plan`, `embed`, ...) after
-    `delays[(kind, shard)]` or `delays[kind]`, and each kind or (kind, shard) of `fail`
-    failing; recording each candidate statement's shard and parameters, each other statement
-    that answered as (kind, shard), and each recall sample offered. A follow-up answers with
-    `follow_placed` for the `placement` rows it names."""
+    answering after `delays[shard]` seconds and each other kind (`plan`, `embed`, `stats`,
+    ...) after `delays[(kind, shard)]` or `delays[kind]`, and each kind or (kind, shard) of
+    `fail` failing; recording each candidate statement's shard and parameters, each other
+    statement that answered as (kind, shard), and each recall sample offered. A follow-up
+    answers with `follow_placed` for the `placement` rows it names."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, entries: Sequence[Entry]) -> None:
         self.entries = list(entries)
@@ -951,6 +978,7 @@ class _Search:
             }
 
         async def scope_stats(org_id: int, scope: Any, terms: Sequence[int]) -> ScopeStats:
+            await act("stats")
             return _terms(terms, len({ns for ns, _ in scope}))
 
         async def candidates(
@@ -1120,7 +1148,7 @@ async def test_a_shard_whose_plan_fails_or_is_late_is_sent_no_statement_and_lose
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 1000)
     monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
-    for stage in (app.CANDIDATES, app.RESCORING, app.PAGE):
+    for stage in app.Stage:
         _staged(app.SOME, stage, 0.1, 0.1, 0.1)
     if failed:
         fakes.fail.add(("plan", 2))
@@ -1134,16 +1162,76 @@ async def test_a_shard_whose_plan_fails_or_is_late_is_sent_no_statement_and_lose
     assert fakes.offered == 0
 
 
-async def test_a_late_plan_on_a_process_with_no_stage_times_still_answers_by_the_deadline(
-    monkeypatch: pytest.MonkeyPatch,
+# Shard 2's plan, or its candidate statement, runs past the budget.
+@pytest.mark.parametrize("slow", [("plan", 2), 2])
+async def test_a_process_with_no_stage_times_answers_from_the_shard_that_answered(
+    monkeypatch: pytest.MonkeyPatch, slow: tuple[str, int] | int
 ) -> None:
+    """Each stage keeps its floor alone while a stage after it is timed fewer than
+    `content_hedge_min_samples` times: shard 1's statement is sent and answered, and its
+    candidates rescored and checked for the page, search after search, each answering by
+    the deadline."""
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 200)
-    fakes.delays[("plan", 2)] = 5.0
+    monkeypatch.setattr(settings, "content_hedge_min_samples", 10)
+    fakes.delays[slow] = 0.5
+    for _ in range(6):
+        fakes.sent.clear()
+        fakes.done.clear()
+        started = time.monotonic()
+        answer = await fakes.search()
+        assert time.monotonic() - started < 0.4
+        assert sorted(s for s, _ in fakes.sent) == ([1, 2] if slow == 2 else [1])
+        assert (answer.shards, answer.answered) == (2, 1)
+        assert ("rescore", 1) in fakes.done and ("page", 1) in fakes.done
+        assert _reasons(answer) == [("deadline", "partial")]
+
+
+async def test_a_stage_that_sent_no_statement_is_not_timed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stage that ran nothing says nothing of what it takes: kept as a time near 0, it
+    would leave the stages before it the whole deadline."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.SOME, 200)
+    # Every plan runs past its cut-off: no stage sends a statement.
+    fakes.delays["plan"] = 5.0
+    answer = await fakes.search()
+    assert answer.answered == 0 and not fakes.sent
+    assert [_stage_p(app.SOME, stage) for stage in app.Stage] == [None, None, None]
+    # Every candidate statement runs past its cut-off: no rescoring or page is sent.
+    fakes.delays.pop("plan")
+    fakes.delays[1] = fakes.delays[2] = 5.0
+    answer = await fakes.search()
+    assert answer.answered == 0 and len(fakes.sent) == 2
+    assert _stage_p(app.SOME, app.Stage.CANDIDATES) is not None
+    assert _stage_p(app.SOME, app.Stage.RESCORING) is None
+    assert _stage_p(app.SOME, app.Stage.PAGE) is None
+
+
+@pytest.mark.parametrize("failed", [True, False])
+async def test_term_statistics_failed_or_late_send_each_shard_its_vector_leg_alone(
+    monkeypatch: pytest.MonkeyPatch, failed: bool
+) -> None:
+    """The scope's term statistics fail, or are still read at their cut-off: each shard is
+    sent its vector leg alone, it answers and reaches the page, and the coverage says what
+    was lost."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    fakes.lexical = True
+    monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 1000)
+    if failed:
+        fakes.fail.add("stats")
+    else:
+        fakes.delays["stats"] = 5.0
     started = time.monotonic()
     answer = await fakes.search()
     assert time.monotonic() - started < 2.0
-    assert answer.shards == 2 and _reasons(answer) == [("deadline", "partial")]
+    [(_, params)] = fakes.sent
+    assert "x_terms" not in params and "slices" in params
+    assert answer.answered == 1 and ("page", 1) in fakes.done
+    assert _reasons(answer) == [("input_unavailable" if failed else "deadline", "partial")]
+    # The vector leg lost nothing: its rescoring is still a recall sample.
+    assert fakes.offered == 1
 
 
 async def test_an_embed_past_its_cut_off_sends_the_lexical_leg_alone(
@@ -1152,7 +1240,7 @@ async def test_an_embed_past_its_cut_off_sends_the_lexical_leg_alone(
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 1000)
     monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
-    for stage in (app.CANDIDATES, app.RESCORING, app.PAGE):
+    for stage in app.Stage:
         _staged(app.ONE, stage, 0.1, 0.1, 0.1)
     fakes.delays["embed"] = 5.0
     started = time.monotonic()
@@ -1202,14 +1290,14 @@ async def test_a_later_stage_keeps_its_floor_when_the_stages_after_it_seem_slowe
     monkeypatch.setitem(OP_SHAPE_BUDGETS_P99_MS[app.OP], app.ONE, 400)
     monkeypatch.setattr(settings, "content_hedge_min_samples", 3)
     monkeypatch.setattr(app, "_fresh_client", _no_hedge)
-    for stage in (app.RESCORING, app.PAGE):
+    for stage in (app.Stage.RESCORING, app.Stage.PAGE):
         _staged(app.ONE, stage, 10.0, 10.0, 10.0)
     fakes.delays[1] = 0.05
     answer = await fakes.search()
     assert answer.answered == 1
-    # Without the floor the cut-off would have passed before the statement was sent.
-    monkeypatch.setattr(settings, "content_stage_floor_share", 0.0)
-    for stage in (app.RESCORING, app.PAGE):
+    # With a floor of 1%, the cut-off passes before the statement answers.
+    monkeypatch.setattr(settings, "content_stage_floor_share", 0.01)
+    for stage in (app.Stage.RESCORING, app.Stage.PAGE):
         _staged(app.ONE, stage, 10.0, 10.0, 10.0)
     answer = await fakes.search()
     assert answer.answered == 0 and _reasons(answer) == [("deadline", "partial")]

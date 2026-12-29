@@ -374,13 +374,16 @@ _NO_KEEPER: Final = 139
 # A server that cannot send a statement across a cluster: it lists no cluster of that name,
 # or it has no Keeper for distributed DDL. Either is one server, not a replicated service.
 _ONE_SERVER: Final = frozenset({CLUSTER_DOESNT_EXIST, _NO_KEEPER})
+# A kill on one server that finds no statement of the id: it had already ended.
+_NOTHING_TO_KILL: Final = 785
 
 
 async def cancel(client: ch.ContentShardClient, query_id: str) -> None:
     """Ask every replica of the service, the cluster `ch_cluster` names, to stop the
     statement of `query_id`, not waiting for it to stop: a hedge and the statement it raced
     may run on different replicas. A server that cannot (`_ONE_SERVER`), or a `ch_cluster`
-    of '', stops it on the server alone; any other failure raises."""
+    of '', stops it on the server alone, where a statement already ended is done too; any
+    other failure raises."""
     cluster = settings.ch_cluster
     params = {"qid": query_id}
     if cluster:
@@ -390,7 +393,11 @@ async def cancel(client: ch.ContentShardClient, query_id: str) -> None:
         except Exception as e:
             if error_code(e) not in _ONE_SERVER:
                 raise
-    await client.execute(_KILL.format(on=""), params)
+    try:
+        await client.execute(_KILL.format(on=""), params)
+    except Exception as e:
+        if error_code(e) != _NOTHING_TO_KILL:
+            raise
 
 
 # -- completion ---------------------------------------------------------------------------

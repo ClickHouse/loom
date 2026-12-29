@@ -4121,9 +4121,10 @@ class KnowledgeSettings(BaseModel):
     # The least share of the time left that a content search's stage keeps once it starts,
     # whatever the later stages' p99s set aside: those come only from stages that ran,
     # so without it a slow spell would leave a stage no time and its times would never fall
-    # (docs/architecture/content-shards.md#a-content-search). An estimate until each
-    # stage's share of the deadline is measured.
-    content_stage_floor_share: Annotated[float, LIVE] = Field(default=0.5, ge=0, le=1)
+    # (docs/architecture/content-shards.md#a-content-search). A stage keeps this share alone
+    # while a later stage is not timed yet, so it is above 0. An estimate until each stage's
+    # share of the deadline is measured.
+    content_stage_floor_share: Annotated[float, LIVE] = Field(default=0.5, gt=0, le=1)
     # Share of content searches a process samples for the recall check, chosen by request id
     # (docs/architecture/content-shards.md#the-recall-check). The default samples about 10
     # searches a shard a day at the design's search rate, about 2x10^5 shard statements a

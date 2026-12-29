@@ -3,11 +3,13 @@
 documents come back by both legs with their passages opened from the shard's segments under
 their source keys, never another org's on the same shard, whose documents at the same
 addresses match the query too; a document narrowed to one reader leaves everyone else's
-page at the head check, its stale code and posting rows still in the legs; and the search
-sends one candidate statement to the shard."""
+page at the head check, its stale code and posting rows still in the legs; the search
+sends one candidate statement to the shard; and a hedge's kill of a statement already
+ended is done on one server."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
@@ -169,3 +171,15 @@ async def test_a_narrowed_document_leaves_every_other_readers_page_at_the_head_c
     found = await _search(entry)
     assert found.hits[0].source_uri == _uri(ZEBRA)
     assert np.isfinite(found.hits[0].score)
+
+
+# A `ch_cluster` of '', and one the test ClickHouse lists no cluster of: both kill on the
+# server alone.
+@pytest.mark.parametrize("cluster", ["", "no_such_cluster"])
+async def test_a_kill_of_a_statement_already_ended_is_done(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch, cluster: str
+) -> None:
+    monkeypatch.setattr(settings, "ch_cluster", cluster)
+    client = await content_directory.search_client(shards.pooled[0])
+    # No statement runs under the id: the server answers NOTHING_TO_KILL.
+    await store.cancel(client, uuid.uuid4().hex)

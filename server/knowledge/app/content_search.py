@@ -20,13 +20,14 @@ out. One Postgres statement reads the page's source keys.
 
 A statement a shard has not answered by the shard's p95 for its kind is sent again on a new
 connection to the same service, and the first answer wins (`hedged`). The search answers by
-its deadline, its scope class's budget: each stage (the embeds and the shards' plans, the
-candidate statements, rescoring and completion, the page) waits until its own cut-off, the
-deadline less each later stage's p99 over this process's searches of the class but never
-sooner than a share of the time left (`content_search.cut_off`), and a shard that has not
-answered by then, or whose plan or statement failed, loses its part of the answer, which the
-coverage names without naming the shard. An early page, which a caller asks for, says so
-too.
+its deadline, its scope class's budget: each stage (the embeds, the term statistics and the
+shards' plans, the candidate statements, rescoring and completion, the page) waits until its
+own cut-off, the deadline less each later stage's p99 over this process's searches of the
+class but never sooner than a share of the time left, and that share alone while a later
+stage is not timed yet (`content_search.cut_off`). A shard that has not answered by then, or
+whose plan or statement failed, loses its part of the answer, and so does the lexical leg
+when the term statistics were not read; the coverage says so without naming the shard. An
+early page, which a caller asks for, says so too.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Any, Final
 from uuid import UUID
 
@@ -66,7 +68,7 @@ from server.knowledge.app.vector_leg import ShardCandidates
 from server.knowledge.domain import content_postings, content_seal, segments
 from server.knowledge.domain import content_search as domain
 from server.knowledge.domain.access_groups import AccessScope, MirroredCopy
-from server.knowledge.domain.content_postings import Hit, LexicalPlan, Summed
+from server.knowledge.domain.content_postings import Hit, LexicalPlan, ScopeStats, Summed
 from server.knowledge.domain.content_search import (
     HEDGE_AT,
     SET_ASIDE_AT,
@@ -97,13 +99,22 @@ RESCORE: Final = "rescore"
 COMPLETION: Final = "completion"
 PAGE: Final = "page"
 SEGMENTS: Final = "segments"
-# The stages after the embeds and the plans, which a process times whole, per scope class,
-# for each earlier stage's cut-off: the candidate statements (CANDIDATES), rescoring with
-# its follow-ups and completion (RESCORING), and the page with its refills, segments and
-# source keys (PAGE).
-RESCORING: Final = "rescoring"
 # The coverage reason of a page still short after its last refill round.
 PAGE_SHORT: Final = "page_short"
+# The lexical leg's plan of a scope with no term statistics: it reads nothing.
+_NO_LEXICAL: Final = LexicalPlan(Summed(0, 0.0, {}), ())
+
+
+class Stage(StrEnum):
+    """The stages after the embeds and the plans, which a process times whole, per scope
+    class, for each earlier stage's cut-off."""
+
+    # The candidate statements.
+    CANDIDATES = "candidates"
+    # Rescoring, with its follow-ups and completion.
+    RESCORING = "rescoring"
+    # The page, with its refills, segments and source keys.
+    PAGE = "page"
 
 
 @dataclass(frozen=True)
@@ -153,7 +164,7 @@ def budget_s(shape: str) -> float:
 # class, stage): never shared, so each process, and each build during a rolling upgrade,
 # hedges and sets its cut-offs on what it saw.
 _times: dict[tuple[int, str], AnswerTimes] = {}
-_stage_times: dict[tuple[str, str], AnswerTimes] = {}
+_stage_times: dict[tuple[str, Stage], AnswerTimes] = {}
 # The losing statements' cancellations, which the winner's answer does not wait for.
 _cancels = TaskSet()
 
@@ -162,7 +173,7 @@ def answer_times(shard: int, kind: str) -> AnswerTimes:
     return _times.setdefault((shard, kind), AnswerTimes())
 
 
-def stage_times(shape: str, stage: str) -> AnswerTimes:
+def stage_times(shape: str, stage: Stage) -> AnswerTimes:
     return _stage_times.setdefault((shape, stage), AnswerTimes())
 
 
@@ -292,15 +303,19 @@ async def _gather[K, T](
 
 @dataclass
 class _Lost:
-    """What the stages after the candidate statements lost: whether a shard's statement
-    failed, and whether the deadline cut a statement or a stage."""
+    """What a stage after the candidate statements lost, or those stages together
+    (`add`): whether a shard's statement failed, and whether the deadline cut a statement
+    or a stage; and whether the stage sent a statement before its cut-off, which alone makes
+    its time a sample (`_timed`)."""
 
     failed: bool = False
     cut: bool = False
+    sent: bool = False
 
     async def wait[K, T](self, sends: Mapping[K, Awaitable[T]], until: float) -> dict[K, T]:
         """Each statement's answer by `until` (`_gather`), the others noted here: their
         part of the answer is lost."""
+        self.sent = self.sent or (bool(sends) and time.monotonic() < until)
         answers, late, failed = await _gather(sends, until)
         self.failed = self.failed or bool(failed)
         self.cut = self.cut or bool(late)
@@ -312,24 +327,27 @@ class _Lost:
         self.cut = self.cut or other.cut
 
 
-def _cut_off(shape: str, deadline: float, later: Sequence[str]) -> float:
+def _cut_off(shape: str, deadline: float, later: Sequence[Stage]) -> float:
     """A stage's cut-off, set now: the deadline less the p99 of each stage of `later` over
-    this process's searches of class `shape`, 0 for one timed fewer than
-    `content_hedge_min_samples` times, never sooner than `content_stage_floor_share` of the
-    time left (`content_search.cut_off`)."""
+    this process's searches of class `shape`, never sooner than `content_stage_floor_share`
+    of the time left, and that floor alone while one of them is timed fewer than
+    `content_hedge_min_samples` times (`content_search.cut_off`)."""
     window, least = settings.content_hedge_window, settings.content_hedge_min_samples
     aside = [
-        stage_times(shape, stage).percentile(SET_ASIDE_AT, window=window, least=least) or 0.0
+        stage_times(shape, stage).percentile(SET_ASIDE_AT, window=window, least=least)
         for stage in later
     ]
     floor = settings.content_stage_floor_share
     return domain.cut_off(time.monotonic(), deadline, aside, floor=floor)
 
 
-def _timed(shape: str, stage: str, started: float) -> None:
-    """Keep the time since `started` among the times of `stage` in searches of `shape`."""
-    elapsed = time.monotonic() - started
-    stage_times(shape, stage).add(elapsed, settings.content_hedge_window)
+def _timed(shape: str, stage: Stage, started: float, *, sent: bool) -> None:
+    """Keep the time since `started` among the times of `stage` in searches of `shape`
+    when the stage `sent` a statement before its cut-off: a stage that ran nothing says
+    nothing of what it takes."""
+    if sent:
+        elapsed = time.monotonic() - started
+        stage_times(shape, stage).add(elapsed, settings.content_hedge_window)
 
 
 # -- each shard's plan --------------------------------------------------------------------
@@ -417,13 +435,17 @@ class _Round:
     """What one pass of candidate statements found: each answering shard's answer and the
     namespaces of it its `placement` rows serve; the shards the cut-off left unanswered and
     those whose plan or statement failed; whether the cut-off passed an embed or a shard's
-    plan; the namespaces left out; and whether a namespace moved."""
+    plan; whether the scope's term statistics were still read at the cut-off or failed,
+    either of which sent no shard the lexical leg; the namespaces left out; and whether a
+    namespace moved."""
 
     answers: dict[int, ShardAnswer] = field(default_factory=dict)
     served: dict[int, set[int]] = field(default_factory=dict)
     late: set[int] = field(default_factory=set)
     failed: set[int] = field(default_factory=set)
     cut: bool = False
+    stats_late: bool = False
+    stats_failed: bool = False
     left_out: set[str] = field(default_factory=set)
     moved: bool = False
 
@@ -540,6 +562,23 @@ async def _query_vectors(
     return {m: vector_codes.leg_query(v) for m, v in found.items() if v}, bool(late)
 
 
+async def _term_stats(
+    org_id: int, entries: Collection[Entry], terms: Sequence[int], until: float, found: _Round
+) -> ScopeStats | None:
+    """The scope's term statistics (`content_bm25.scope_stats`) read by the monotonic time
+    `until`, or None, noted in `found`, when the read failed or was still running then: the
+    lexical leg then has no plan, and each shard is sent its vector leg alone."""
+    try:
+        async with asyncio.timeout(max(until - time.monotonic(), 0.0)):
+            return await content_bm25.scope_stats(org_id, content_bm25.slices(entries), terms)
+    except TimeoutError:
+        found.stats_late = True
+    except Exception as e:  # noqa: BLE001 — the vector leg answers without the statistics
+        log.info("content search: the term statistics were not read (%s)", type(e).__name__)
+        found.stats_failed = True
+    return None
+
+
 def completion_count(entries: Collection[Entry]) -> int:
     """C for a scope of `entries`, by the same count as its class (`scope_class`)."""
     return domain.completion_count(
@@ -565,12 +604,12 @@ async def _candidates(
     started: float,
     last: bool,
 ) -> tuple[_Scope, _Round]:
-    """Resolve the scope, set its class's deadline after `started`, embed the query and plan
-    each shard's statement by their cut-off, and send the statements, one to each shard
-    planned, all at once, waiting until every one answered or the cut-off (`_cut_off`), or
-    for an early page once every shard passed its own p95. A shard whose plan failed or was
-    not read by its cut-off is sent none. `vectors` keeps the query's vector under each
-    model for a second pass."""
+    """Resolve the scope, set its class's deadline after `started`, embed the query, read
+    its term statistics and plan each shard's statement by their cut-off, and send the
+    statements, one to each shard planned, all at once, waiting until every one answered or
+    the cut-off (`_cut_off`), or for an early page once every shard passed its own p95. A
+    shard whose plan failed or was not read by its cut-off is sent none. `vectors` keeps the
+    query's vector under each model for a second pass."""
     entries, access, left_out = await _resolve(
         org, namespaces, principals, audience=audience, strict=strict
     )
@@ -579,11 +618,10 @@ async def _candidates(
     deadline = started + budget_s(shape)
     found = _Round(left_out=set(left_out))
     if not entries:
-        empty = LexicalPlan(Summed(0, 0.0, {}), ())
-        return _Scope([], access, {}, empty, shape, deadline), found
+        return _Scope([], access, {}, _NO_LEXICAL, shape, deadline), found
     org_id = entries[0].org_id
     shards = _by_shard(entries)
-    ready = _cut_off(shape, deadline, (CANDIDATES, RESCORING, PAGE))
+    ready = _cut_off(shape, deadline, (Stage.CANDIDATES, Stage.RESCORING, Stage.PAGE))
     models = {e.models[0] for e in entries if e.models} - vectors.keys()
 
     async def slice_plans(s: _Shard) -> dict[int, SliceStats]:
@@ -594,14 +632,16 @@ async def _candidates(
     # model has no vector by the cut-off is then left out of its shard's statement.
     (embedded, embed_late), stats, (plans, plan_late, plan_failed) = await asyncio.gather(
         _query_vectors(query, models, ready),
-        content_bm25.scope_stats(org_id, content_bm25.slices(entries), terms),
+        _term_stats(org_id, entries, terms, ready, found),
         _gather({shard: slice_plans(s) for shard, s in shards.items()}, ready),
     )
     vectors.update(embedded)
     found.cut = embed_late or bool(plan_late)
     for shard, read in plans.items():
         shards[shard].stats = {ns: st for ns, st in read.items() if st.model in vectors}
-    plan = content_bm25.lexical_plan(stats, terms, _readable_share(shards.values()))
+    plan = _NO_LEXICAL
+    if stats is not None:
+        plan = content_bm25.lexical_plan(stats, terms, _readable_share(shards.values()))
     slice_count = sum(len(s.stats) for s in shards.values())
     for s in shards.values():
         s.planned = vector_leg.plan(s.stats, slice_count=slice_count)
@@ -613,7 +653,7 @@ async def _candidates(
         )
         for shard in sorted(plans)
     }
-    cut = _cut_off(shape, deadline, (RESCORING, PAGE))
+    cut = _cut_off(shape, deadline, (Stage.RESCORING, Stage.PAGE))
     if early:
         waits = [
             w for shard in sends if (w := _percentile(shard, CANDIDATES, HEDGE_AT)) is not None
@@ -621,8 +661,9 @@ async def _candidates(
         # A shard not timed yet is waited for until the cut-off, which times it.
         if waits and len(waits) == len(sends):
             cut = min(cut, time.monotonic() + max(waits))
+    sent = bool(sends) and time.monotonic() < cut
     answers, found.late, failed = await _gather(sends, cut)
-    _timed(shape, CANDIDATES, stage_started)
+    _timed(shape, Stage.CANDIDATES, stage_started, sent=sent)
     found.failed = plan_failed | failed
     for shard, a in answers.items():
         s = shards[shard]
@@ -926,17 +967,18 @@ def _coverage(
     page: _Page,
 ) -> list[LegCoverage]:
     """The answer's coverage: the namespaces left out, then one knowledge entry for the
-    first that holds of: the deadline cut an embed, a shard's plan or statement, or a stage;
-    a shard's plan or statement failed, or a namespace's vector leg was lost (named); an
-    early page left a shard unanswered; the page is short after its last refill round."""
+    first that holds of: the deadline cut an embed, the term statistics, a shard's plan or
+    statement, or a stage; the term statistics, a shard's plan or statement failed, or a
+    namespace's vector leg was lost (named); an early page left a shard unanswered; the page
+    is short after its last refill round."""
     out = []
     left = content_directory.left_out_coverage(sorted(found.left_out))
     if left is not None:
         out.append(left)
     named: list[str] | None = None
-    if (found.late and not early) or found.cut or rescoring_cut or lost.cut:
+    if (found.late and not early) or found.cut or found.stats_late or rescoring_cut or lost.cut:
         reason = "deadline"
-    elif found.failed or lost.failed or unembedded:
+    elif found.failed or found.stats_failed or lost.failed or unembedded:
         reason = "input_unavailable"
         named = sorted(unembedded) or None
     elif found.late:
@@ -947,6 +989,31 @@ def _coverage(
         return out
     out.append(LegCoverage(leg="knowledge", state="partial", reason=reason, namespaces=named))
     return out
+
+
+async def _page_stage(
+    org: str,
+    fused: Sequence[Fused],
+    limit: int,
+    scope: _Scope,
+    check: HeadCheck,
+    shown: frozenset[UUID],
+    mirrors: Mapping[str, ReadPlan],
+    lost: _Lost,
+) -> tuple[_Page, list[ContentHit]]:
+    """The page stage, by the deadline: the page of `limit` (`_page`) and its passages
+    (`_hits`), timed as one stage, with what it lost added to `lost`."""
+    started = time.monotonic()
+    paging = _Lost()
+    by_ns = {e.ns_id: e for e in scope.entries}
+    org_id = scope.entries[0].org_id
+    page = await _page(
+        org_id, fused, limit, scope.access, check, shown, by_ns, mirrors, paging, scope.deadline
+    )
+    hits = await _hits(org, page, by_ns, paging, scope.deadline)
+    _timed(scope.shape, Stage.PAGE, started, sent=paging.sent)
+    lost.add(paging)
+    return page, hits
 
 
 def _ranked(r: Rescored) -> domain.Ranked:
@@ -1010,7 +1077,8 @@ async def search(
         raise BackendUnavailableError(
             "a namespace moved during the search; retry", reason="namespace_moved", retry_after_s=1
         )
-    # What rescoring and its follow-ups lose, then what completion and the page lose.
+    # What rescoring and its follow-ups lose; completion and the page note theirs apart, for
+    # their own stage's time, and add them here.
     lost = _Lost()
     if not scope.entries:
         empty = _Page([], {})
@@ -1019,13 +1087,12 @@ async def search(
         )
         return ContentAnswer([], coverage, 0, 0)
     org_id = scope.entries[0].org_id
-    by_ns = {e.ns_id: e for e in scope.entries}
     keep = vector_leg.keep(len(scope.shards))
     # A namespace with no serving model has no vectors yet: its lexical leg is all it has.
     unembedded = [e.namespace for e in scope.entries if e.models and e.models[0] not in vectors]
     # Rescoring, its follow-ups and completion end by their cut-off, leaving the page its p99.
     stage_started = time.monotonic()
-    until = _cut_off(scope.shape, scope.deadline, (PAGE,))
+    until = _cut_off(scope.shape, scope.deadline, (Stage.PAGE,))
 
     async def more(c: ShardCandidates) -> ShardCandidates:
         s = scope.shards[c.shard]
@@ -1071,7 +1138,7 @@ async def search(
         vector_leg.rescore_rounds(vector, send=rescore, more=more, until=until),
         _complete(org_id, lexical[:count], scope.plan, completing, until),
     )
-    _timed(scope.shape, RESCORING, stage_started)
+    _timed(scope.shape, Stage.RESCORING, stage_started, sent=lost.sent or completing.sent)
     # Only a rescoring nothing cut short or lost a part of is a sample of the leg's recall.
     if not (rescoring.cut or found.late or found.failed or found.cut or lost.failed or lost.cut):
         slices = {shard: scope.shards[shard].planned.slices for shard in found.answers}
@@ -1089,12 +1156,7 @@ async def search(
         weights=fusion.weights,
     )
     check = HeadCheck(labels, include_hidden, shared_only)
-    stage_started = time.monotonic()
-    page = await _page(
-        org_id, fused, limit, scope.access, check, shown, by_ns, plans, lost, scope.deadline
-    )
-    hits = await _hits(org, page, by_ns, lost, scope.deadline)
-    _timed(scope.shape, PAGE, stage_started)
+    page, hits = await _page_stage(org, fused, limit, scope, check, shown, plans, lost)
     coverage = _coverage(
         found, lost, early=early, unembedded=unembedded, rescoring_cut=rescoring.cut, page=page
     )
@@ -1110,11 +1172,11 @@ __all__ = [
     "PAGE",
     "PAGE_SHORT",
     "RESCORE",
-    "RESCORING",
     "SEGMENTS",
     "SOME",
     "ContentAnswer",
     "ContentHit",
+    "Stage",
     "answer_times",
     "budget_s",
     "completion_count",

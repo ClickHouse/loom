@@ -192,14 +192,18 @@ class AnswerTimes:
         return ordered[min(len(ordered) - 1, math.ceil(q * len(ordered)) - 1)]
 
 
-def cut_off(now: float, deadline: float, later: Sequence[float], *, floor: float) -> float:
+def cut_off(now: float, deadline: float, later: Sequence[float | None], *, floor: float) -> float:
     """A stage's own cut-off, set at `now`: the search's deadline less the later stages'
     times set aside (`later`), but never sooner than `floor` of the time left. The later
     stages' times come only from stages that ran, so without the floor a slow spell of them
     would leave the stage no time, no later stage would run, and their times would never
-    fall again."""
-    left = max(deadline - now, 0.0)
-    return max(deadline - sum(later), now + floor * left)
+    fall again. A later stage not timed yet (None) may need any of the time left, so the
+    stage keeps its floor alone."""
+    least = now + floor * max(deadline - now, 0.0)
+    known = [t for t in later if t is not None]
+    if len(known) < len(later):
+        return least
+    return max(deadline - sum(known), least)
 
 
 __all__ = [

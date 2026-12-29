@@ -3458,10 +3458,10 @@
         },
         "content_stage_floor_share": {
           "default": 0.5,
+          "exclusiveMinimum": 0,
           "maximum": 1,
-          "minimum": 0,
           "type": "number",
-          "description": "The least share of the time left that a content search's stage keeps once it starts, whatever the later stages' p99s set aside: those come only from stages that ran, so without it a slow spell would leave a stage no time and its times would never fall (docs/architecture/content-shards.md#a-content-search). An estimate until each stage's share of the deadline is measured."
+          "description": "The least share of the time left that a content search's stage keeps once it starts, whatever the later stages' p99s set aside: those come only from stages that ran, so without it a slow spell would leave a stage no time and its times would never fall (docs/architecture/content-shards.md#a-content-search). A stage keeps this share alone while a later stage is not timed yet, so it is above 0. An estimate until each stage's share of the deadline is measured."
         },
         "content_training_check_seconds": {
           "default": 600.0,
