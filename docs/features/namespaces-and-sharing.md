@@ -1657,10 +1657,11 @@ decisions that wait for review, decisions whose owner left, proposals, link sugg
 change requests, duplicates, learnings, drafted answers, proposed live operations, skill
 drafts, document drafts, suite drafts, extractor audits, channels waiting for their notice,
 channels a propose item offered, observed sources where people wait, bindings that need an
-accountable person, questions, corrections, labelled outputs, publication requests, declined
-publications, memories whose items left, memories kept for people who left, then memories
-that name something of a replaced decision, so what is served wrong comes first, then what
-waits unserved, then what may only need a look.
+accountable person, sources due an acknowledgement, sources due a declaration, questions,
+corrections, labelled outputs, publication requests, declined publications, memories whose
+items left, memories kept for people who left, then memories that name something of a
+replaced decision, so what is served wrong comes first, then what waits unserved, then what
+may only need a look.
 The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind

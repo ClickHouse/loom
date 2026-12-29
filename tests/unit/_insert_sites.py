@@ -282,7 +282,7 @@ CONTENT_SITES: dict[tuple[str, str], str] = {
         "carry:publishes the record rows a request committed to the Postgres authority, with "
         "the label columns it stored"
     ),
-    ("server/memory/app/consolidate.py", "_vector"): (
+    ("server/memory/app/consolidate.py", "_write_summary_vector"): (
         "carry:the vector row of a merged summary, with the summary row's label, the union "
         "of the merged rows' labels"
     ),
