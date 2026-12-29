@@ -4,13 +4,15 @@ code.impact pages its radius per hop and reports the true per-hop counts."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from server.code.app.symbol import dispatch, gate, graph, impact
+from server.code.app.symbol.edges import CallerReads
 from server.code.domain.extract.extractor_stamp import extractor_stamp, stage_stamps
 from server.code.domain.index import epistemic as ep
 from server.settings import settings
@@ -139,6 +141,7 @@ class _Repo:
         self.freshness_asked: list[list[str]] = []
         self.stale_paths: set[str] = set()
         self.edge_limits: list[int] = []
+        self.frontiers: list[tuple[str, ...]] = []
 
     async def all_state(self, org: str, ns: str) -> dict[str, Any]:
         # the rows are the running parser's, re-extracted in full
@@ -163,6 +166,7 @@ class _Repo:
         per_match=None,
     ):
         self.edge_limits.append(limit)
+        self.frontiers.append(tuple(ids))
         if direction != "callers":
             return []
         return [e for sid in ids for e in self.callers.get(sid, [])]
@@ -282,6 +286,75 @@ async def test_impact_marks_a_stale_seed_file_as_a_lower_bound(intel, shape) -> 
     out = await _impact(impact, repo, **shape)
     assert out.epistemic == "lower_bound"
     assert out.causes == ["scip_stale_files"]
+    assert repo.frontiers == [("sA",), ("c1", "c2")]
+
+
+async def test_the_walks_can_end_at_different_depths_and_read_a_new_request_again(
+    intel: Any,
+) -> None:
+    repo = _Repo()
+    out = await _impact(impact, repo, name="DB::A::insert", depth=1)
+    assert out.by_hop_counts == {1: 2}
+    assert repo.frontiers == [("sA",), ("c1", "c2")]
+    repo.callers["sA"].pop()
+    out = await _impact(impact, repo, name="DB::A::insert")
+    assert out.by_hop_counts == {1: 1, 2: 3}
+    assert repo.frontiers[2:] == [("sA",), ("c1",)]
+
+
+async def test_a_larger_radius_does_not_raise_the_test_read_limit(intel: Any) -> None:
+    repo = _Repo()
+    await _impact(impact, repo, name="DB::A::insert", per_hop_limit=500)
+    assert sorted(repo.edge_limits) == [300, 300, 500, 500]
+
+
+async def test_concurrent_and_completed_hops_keep_the_raw_cap_and_order() -> None:
+    repo = Mock()
+    edge = _edge("c1", "sA", "DB::C1::run", "DB::A::insert")
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        started.set()
+        await release.wait()
+        return [edge, {**edge, "tier": "treesitter"}]
+
+    repo.edges_for_symbols = AsyncMock(side_effect=read)
+    callers = CallerReads(repo, "org", "ns")
+    ids = ["sA", "sB"]
+    one = asyncio.create_task(callers.read(ids, 2))
+    await started.wait()
+    two = asyncio.create_task(callers.read(list(ids), 2))
+    await asyncio.sleep(0)
+    release.set()
+    assert await one == await two == await callers.read(ids, 2) == ([edge], True)
+    repo.edges_for_symbols.assert_awaited_once()
+    await callers.read(list(reversed(ids)), 2)
+    assert await callers.read(ids, 3) == ([edge], False)
+    assert repo.edges_for_symbols.await_count == 3
+
+
+async def test_cancelling_the_walks_cancels_the_shared_read() -> None:
+    repo = Mock()
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def read(*args: Any, **kwargs: Any) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    repo.edges_for_symbols = AsyncMock(side_effect=read)
+    callers = CallerReads(repo, "org", "ns")
+    both = asyncio.gather(callers.read(["id"], 300), callers.read(["id"], 300))
+    await started.wait()
+    both.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await both
+    assert stopped.is_set()
+    repo.edges_for_symbols.assert_awaited_once()
 
 
 async def test_impact_does_not_mark_a_treesitter_only_seed_as_scip_stale(intel) -> None:

@@ -4,6 +4,7 @@ one-hop walk, the multi-hop impact expansion, and the PR overlay rows merged int
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -201,10 +202,30 @@ def _hop_counts(impacted: dict[str, dict[str, Any]]) -> dict[int, int]:
 _IMPACT_READ_LIMIT = 300
 
 
+class CallerReads:
+    """Share matching incoming reads across the two walks in a single impact request."""
+
+    def __init__(self, repo: CodeRepo, org: str, ns: str) -> None:
+        self._repo = repo
+        self._org = org
+        self._ns = ns
+        self._reads: dict[
+            tuple[tuple[str, ...], int], asyncio.Task[tuple[list[dict[str, Any]], bool]]
+        ] = {}
+
+    async def read(self, frontier: list[str], limit: int) -> tuple[list[dict[str, Any]], bool]:
+        # Order matters when the store binds only the first IDs. The test walk
+        # may still be resolving definitions when the radius finishes a hop.
+        key = (tuple(frontier), limit)
+        if key not in self._reads:
+            self._reads[key] = asyncio.create_task(
+                _caller_rows(self._repo, self._org, self._ns, list(frontier), read_limit=limit)
+            )
+        return await self._reads[key]
+
+
 async def _expand_impact(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
+    callers: CallerReads,
     seed_ids: list[str],
     depth: int,
     *,
@@ -225,9 +246,8 @@ async def _expand_impact(
     for _hop in range(max(1, min(depth, 2))):
         if not frontier:
             break
-        merged, hop_capped = await _caller_rows(
-            repo, org, ns, frontier, read_limit=read_limit, overlay=overlay
-        )
+        rows, hop_capped = await callers.read(frontier, read_limit)
+        merged = _with_overlay_rows(rows, overlay, frontier, direction="callers")
         capped = capped or hop_capped
         changes.update(dict.fromkeys(merged.changes))
         frontier = []
@@ -255,10 +275,8 @@ async def _caller_rows(
     frontier: list[str],
     *,
     read_limit: int,
-    overlay: PrOverlay | None,
-) -> tuple[Merged, bool]:
-    """One hop of reverse edges (callers/inherits/overrides) into `frontier`, scip
-    preferred, as `overlay` leaves them, and whether the read hit `read_limit`."""
+) -> tuple[list[dict[str, Any]], bool]:
+    """Count rows against the read cap before reconciling compiler and parser edges."""
     rows = await repo.edges_for_symbols(
         org,
         ns,
@@ -268,8 +286,7 @@ async def _caller_rows(
         limit=read_limit,
     )
     capped = len(rows) >= read_limit
-    rows = _prefer_scip_edges(rows)
-    return _with_overlay_rows(rows, overlay, frontier, direction="callers"), capped
+    return _prefer_scip_edges(rows), capped
 
 
 async def callers_depth1(
@@ -282,11 +299,9 @@ async def callers_depth1(
     out."""
     if not seed_ids:
         return [], False
-    merged, capped = await _caller_rows(
-        repo, org, ns, seed_ids, read_limit=read_limit, overlay=None
-    )
+    rows, capped = await _caller_rows(repo, org, ns, seed_ids, read_limit=read_limit)
     seeds = set(seed_ids)
-    kept = [r for r in merged.rows if str(r["from_symbol_id"]) not in seeds]
+    kept = [r for r in rows if str(r["from_symbol_id"]) not in seeds]
     return kept, capped or len(seed_ids) > EDGE_READ_IDS_MAX
 
 
