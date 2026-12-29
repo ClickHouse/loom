@@ -1226,10 +1226,10 @@ its bot or workload is proved.
   call waits until a turn its org may take is free.
 - **Auth checks.** A process runs `LOOM_AUTH_ATTEMPTS_CONCURRENCY` attempt-limit checks at
   once, eight by default: those of the sign-up and sign-in routes, which run before a token
-  is verified and so count against `-`, of a token exchange and of the mail limits of an
-  op. A quarter keeps two of the eight, so the checks of one key run six at once and each
-  slot past that goes to a key that holds none. A check waits up to a second for a slot its
-  key may take, after the waiting keys that hold fewer, and is then refused: a sign-up or a
+  is verified and so count against `-`, of a token exchange and of the mail limits of an op.
+  A quarter keeps two of the eight, so the checks of one key run six at once and each slot
+  past that goes to a key that holds none. A check waits up to a second for a slot its key
+  may take, after the waiting keys that hold fewer, and is then refused: a sign-up or a
   sign-in answers 429, a token exchange 503, and an op whose mail limit is refused sends no
   email.
 - **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the

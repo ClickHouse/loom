@@ -12,10 +12,10 @@ What a refused attempt costs is bounded per process: a key this process saw
 over its limit is refused without a query for `_KNOWN_OVER_S`, and at most
 `auth_attempts_concurrency` checks run at once (`slot`), so a burst waits,
 then is refused (429; 503 for an exchange), instead of taking the ClickHouse
-pool every route shares. The slots are a `TenantPool`, so they keep the tenant
-reserve: a check counts under the tenant key of its request, which is the org of an
-op that mails and "-" on a route that runs before a token is verified, and a token
-exchange under the org of its trust.
+pool every route shares. The slots are a `TenantPool`, so they keep the
+tenant reserve: a check counts under the tenant key of its request, which is
+the org of an op that mails and "-" on a route that runs before a token is
+verified, and a token exchange under the org of its trust.
 
 Under the Postgres authority the attempts are counts of `loom.auth_attempts` in
 Postgres, on its clock (`server.auth.pg_attempts`), copied from ClickHouse at the

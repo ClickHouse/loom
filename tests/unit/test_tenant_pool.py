@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import gc
 import random
 import threading
 import time
@@ -1163,7 +1164,10 @@ async def test_a_key_runs_six_auth_checks_at_once_and_each_slot_past_that_goes_t
     checks = [asyncio.create_task(_check(heavy, leave, inside)) for _ in range(6)]
     await _until(lambda: len(inside) == 6)
     await _no_check_slot(heavy)
-    checks += [asyncio.create_task(_check(key, leave, inside)) for key in light]
+    checks.append(asyncio.create_task(_check(light[0], leave, inside)))
+    await _until(lambda: len(inside) == 7)
+    await _no_check_slot(light[0])  # with one slot free: its key holds one already
+    checks.append(asyncio.create_task(_check(light[1], leave, inside)))
     await _until(lambda: len(inside) == 8)
     held = {heavy or "-": 6} | {key or "-": 1 for key in light}
     assert _check_slots() == (8, held, 0)
@@ -1177,9 +1181,10 @@ async def test_a_key_runs_six_auth_checks_at_once_and_each_slot_past_that_goes_t
 async def test_an_auth_check_counts_under_the_key_it_is_handed_else_under_the_tenant_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an auth check handed a key counts under another, or when one handed
-    none, or an empty one, counts under anything but the tenant key of its request, "-"
-    for a request that holds no tenant slot."""
+    """Fails when an auth check handed a key counts under another, when one handed none,
+    or an empty one, counts under anything but the tenant key of its request, "-" for a
+    request that holds no tenant slot, or when a check gives its slot back under another
+    key than the one it took it under."""
     monkeypatch.setattr(attempts, "_SLOT_WAIT_S", 0.05)
     async with attempts.slot():
         assert _check_slots() == (1, {"-": 1}, 0)
@@ -1190,7 +1195,27 @@ async def test_an_auth_check_counts_under_the_key_it_is_handed_else_under_the_te
             assert _check_slots() == (1, {"org-a": 1}, 0)
         async with attempts.slot("org-b"):
             assert _check_slots() == (1, {"org-b": 1}, 0)
+        async with attempts.slot():
+            tenant_pool.set_key("org-b")
+            assert _check_slots() == (1, {"org-a": 1}, 0)
+        assert _check_slots() == (0, {}, 0)
     assert _check_slots() == (0, {}, 0)
+
+
+def test_each_running_loop_has_auth_check_slots_of_its_own() -> None:
+    """Fails when two loops share their auth check slots, as slots kept for the process
+    would be, or when the slots of a loop that ended are still kept."""
+
+    async def one_check() -> tuple[TenantPool, dict[str, int]]:
+        async with attempts.slot("org-a"):
+            pool = attempts._slots()
+            return pool, dict(pool.held)
+
+    (first, held_first), (second, held_second) = asyncio.run(one_check()), asyncio.run(one_check())
+    assert first is not second
+    assert held_first == held_second == {"org-a": 1}
+    gc.collect()
+    assert len(attempts._SLOTS) == 0
 
 
 @pytest.mark.parametrize(
