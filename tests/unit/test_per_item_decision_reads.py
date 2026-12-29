@@ -1625,18 +1625,21 @@ async def test_a_collections_mirror_is_kept_until_this_process_registers_one(
 
 # --- the audit row of a sensitive read ----------------------------------------------------
 
-# The labels the audit row of a sensitive read of a per-item decision carries: the entry of
-# the item of the mirror its reader's list check admitted, which `audit.list` checks each of
-# its readers against.
-ITEM_LABELS = [
-    {
-        "namespace": f"{COLLECTION}~derived",
-        "input_namespaces": [],
-        "label_set_id": 0,
-        "reach_removed": [],
-        "items": [{"mirror": MIRROR, "source_uri": ITEM}],
-    }
-]
+
+def _item_labels() -> list[dict[str, Any]]:
+    """The labels the audit row of a sensitive read of a per-item decision carries: the
+    entry of the item of the mirror its reader's list check admitted, by the keyed hash of
+    its address (`decision_mirror.item_hmac`), which `audit.list` checks each of its readers
+    against through the decision."""
+    return [
+        {
+            "namespace": f"{COLLECTION}~derived",
+            "input_namespaces": [],
+            "label_set_id": 0,
+            "reach_removed": [],
+            "items": [{"mirror": MIRROR, "address_hmac": decision_mirror.item_hmac(MIRROR, ITEM)}],
+        }
+    ]
 
 
 class _Audited(Exception):
@@ -1676,7 +1679,8 @@ async def test_a_per_item_decisions_sensitive_read_by_key_names_its_item(
             in_mirror, "identity", decision, audited_in=COLLECTION, governed_by=ITEM
         )
     assert emitted[-1]["namespace"] == COLLECTION
-    assert emitted[-1]["subject"][audit_label.FIELD] == ITEM_LABELS
+    assert emitted[-1]["subject"][audit_label.FIELD] == _item_labels()
+    assert ITEM_SERVED not in json.dumps(emitted[-1]["subject"])
     plain = _row(sensitivity="high").model_copy(update={"namespace": COLLECTION})
     with pytest.raises(_Audited):
         await handlers._row_get(
@@ -1731,7 +1735,8 @@ async def test_a_per_item_decisions_sensitive_read_by_id_names_its_item(
         )
     (audited,) = emitted
     assert audited["namespace"] == COLLECTION
-    assert audited["subject"][audit_label.FIELD] == ITEM_LABELS
+    assert audited["subject"][audit_label.FIELD] == _item_labels()
+    assert ITEM_SERVED not in json.dumps(audited["subject"])
 
 
 async def test_a_per_item_history_names_the_item_on_each_sensitive_read(
@@ -1797,5 +1802,6 @@ async def test_a_per_item_history_names_the_item_on_each_sensitive_read(
         (_STAMPS[0], None),
         (None, "v0"),
     ]
-    assert [s[audit_label.FIELD] for s in per_item["subjects"]] == [ITEM_LABELS] * 2
+    assert [s[audit_label.FIELD] for s in per_item["subjects"]] == [_item_labels()] * 2
+    assert ITEM_SERVED not in json.dumps(per_item["subjects"])
     assert [s[audit_label.FIELD] for s in ordinary["subjects"]] == [[]]

@@ -975,12 +975,13 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
 
 
 async def _audit_sensitive_get(
-    input: MemoryGetInput, row: MemoryRow, namespace: str, governed_by: str = ""
+    input: MemoryGetInput, row: MemoryRow, namespace: str, governed_by: str
 ) -> None:
     """The `memory.sensitive_read` row of a read of a `high` row, filed under `namespace`.
     `governed_by`: the item of `input`'s namespace, a mirror, that the per-item decision
-    read governs from, which the row names so only a reader that item's list admits is
-    served it (`audit_label.per_item_field`)."""
+    read governs from, which the row names by its keyed hash (`decision_mirror.item_hmac`)
+    so only a reader the decision is served to is served it
+    (`audit_label.per_item_field`); '' for any other row."""
     if str(getattr(row, "sensitivity", "") or "") == "high":
         from server.observability import audit as _audit
 
@@ -994,7 +995,12 @@ async def _audit_sensitive_get(
             subject={
                 "memory_key": input.memory_key,
                 "memory_id": str(row.memory_id),
-                **audit_label.per_item_field(row, namespace, input.namespace, governed_by),
+                **audit_label.per_item_field(
+                    row,
+                    namespace,
+                    input.namespace,
+                    decision_mirror.item_hmac(input.namespace, governed_by),
+                ),
             },
         )
 
@@ -3223,7 +3229,7 @@ async def _memory_get_by_id_at(
             "-",
             [(row.memory_key, row)],
             mirror=namespace,
-            governed_by=item,
+            item_hmac=decision_mirror.item_hmac(namespace, item),
         )
     out = _by_id_output(
         row,
@@ -3366,8 +3372,14 @@ async def handle_memory_get_by_id(
                 "memory_id": str(row.memory_id),
                 "memory_key": row.memory_key,
                 # A per-item decision's row, filed under its collection, names the item
-                # whose list admitted the caller: only a reader it admits is served it.
-                **audit_label.per_item_field(row, collection, namespace, item),
+                # whose list admitted the caller by its keyed hash: only a reader the
+                # decision is served to is served it.
+                **audit_label.per_item_field(
+                    row,
+                    collection,
+                    namespace,
+                    decision_mirror.item_hmac(namespace, item),
+                ),
             },
         )
     from server.memory.app.instructions import instruction_refs_of
