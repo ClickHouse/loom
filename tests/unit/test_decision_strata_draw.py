@@ -1005,6 +1005,45 @@ async def test_a_decision_moved_from_the_mirror_is_drawn_as_the_namespaces(
     assert app.review_of(reviews, "policies", item) == Review("correct")
 
 
+async def test_a_decision_held_in_both_while_it_moves_is_drawn_once_as_the_namespaces(
+    drawn: dict[str, Any], item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decision the move from the mirror has written into the namespace, and
+    whose mirror rows are not purged yet, is drawn twice: two sampled ids, one review
+    counted twice in the precision figures, and two claimable sets."""
+    moved = {
+        "origin": "meeting",
+        "namespace": "policies",
+        "memory_key": "decision:moved",
+        "memory_id": "m4",
+        "doc_namespace": MIRROR,
+        "source_uri": "doc://p2#src",
+        "doc_revision": 3,
+        "source_name": "wiki",
+    }
+    asked: list[list[tuple[str, str]]] = []
+
+    async def mined_candidates(*_: Any, **kw: Any) -> list[dict[str, Any]]:
+        drawn["mined"] = ((), kw)
+        return [{**moved, "namespace": MIRROR}, moved]
+
+    async def people_stated(org: str, refs: list[tuple[str, str]]) -> dict:
+        asked.append(list(refs))
+        return {ref: {"maker": True, "owner": False, "due": False} for ref in refs}
+
+    monkeypatch.setattr(app.decision_sample, "mined_candidates", mined_candidates)
+    monkeypatch.setattr(app.decision_sample, "people_stated", people_stated)
+    await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
+    (item,) = _items(drawn["rows"], "precision")
+    # The namespace's copy is the one drawn, the one left once the mirror's is purged; the
+    # mirror's is never asked about.
+    assert asked == [[("policies", "decision:moved")]] and item_lists["records"] == []
+    assert item["item_id"] == ds.sampled_id(
+        item["task_id"], "precision", "policies", "decision:moved"
+    )
+    assert (item["item_namespace"], item["per_item"], item["memory_id"]) == (MIRROR, 1, "m4")
+
+
 @pytest.mark.parametrize(
     ("registry", "ready"),
     [

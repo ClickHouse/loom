@@ -57,12 +57,13 @@ precision sample also draws the decisions mined from the namespace's per-item do
 which its one live mirror holds
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)): one is
 drawn only when the current access list of the item it governs from admits the caller,
-and one the list refuses is left out after its share is taken. `decision.review` does not
-reach a decision stored in a mirror, so a drawn per-item decision stays `pending`: it
-counts in `precision_drawn` and in no precision figure. A decision moved from the mirror
-into the namespace ([path changes](../../architecture/decision-lineage.md#path-changes))
-is drawn, listed and reviewed as the namespace's, though the document it was first said
-in is a per-item copy.
+and one the list refuses is left out after its share is taken. A drawn per-item decision
+counts in no precision figure until a person's review of it stands, which
+`decision.review` does not write for a decision stored in a mirror. A decision moved
+from the mirror into the namespace
+([path changes](../../architecture/decision-lineage.md#path-changes)) is drawn, listed
+and reviewed as the namespace's, though the document it was first said in is a per-item
+copy; while the move holds it in both, it is drawn once, as the namespace's.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the

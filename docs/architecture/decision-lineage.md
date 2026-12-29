@@ -1619,11 +1619,12 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   decision there is compared as a stored row, never revised blind. A run that cannot
   read the keys stops before it keeps the window's candidates, and writes and retires
   nothing. A `~s` key in a `decision.record` answer tells its writer that the namespace's
-  other store holds a decision at the plain key. No path moves a decision between the
-  namespace and its mirror, and every key in a mirror carries its list origin's digest,
-  so no mirror holds a key of the whole namespace and no wire record is answered a `~s`
-  key. A path that moves decisions into a mirror must not let that answer tell a writer
-  what the mirror holds.
+  other store holds a decision at the plain key. Decisions move only from the mirror
+  into the namespace, with their keys ([path changes](#path-changes)), never into a
+  mirror, and every key in a mirror carries its list origin's digest, so no mirror holds
+  a key of the whole namespace and no wire record is answered a `~s` key. A path that
+  moves decisions into a mirror must not let that answer tell a writer what the mirror
+  holds.
 - **Labels.** The decision is written under the mining identity and labelled for the
   mirror (`labels.derive_label` with the mirror as its target), with no item entry and no
   item set: the leg answers no request. Who reads it is the current list of its item, at

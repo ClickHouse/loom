@@ -28,7 +28,6 @@ from collections.abc import Awaitable, Sequence
 from typing import Any
 
 from server.core.background import read_beside
-from server.knowledge.app import source_access
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app import decision_mirror
 from server.memory.app.loom_search.repo_decisions import merge_memory_hits, search_repo_decisions
@@ -95,7 +94,7 @@ async def admitted_hits(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
     (`_as_collection`). None, with no read, for an empty query or a request served no
     mirrored copy, and with one read for a namespace with no live mirror they are read
     from; none when any read of the pass fails (noted `item_decisions_dropped`)."""
-    if not mem_input.query.strip() or not source_access.serves_copies([mem_input.namespace]):
+    if not mem_input.query.strip():
         return []
     try:
         return await _admitted(mem_input)

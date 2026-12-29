@@ -131,7 +131,7 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         ]
 
     monkeypatch.setattr(
-        item_decisions.source_access, "serves_copies", lambda names: world["serves"]
+        decision_mirror.source_access, "serves_copies", lambda names: world["serves"]
     )
     monkeypatch.setattr(decision_mirror, "item_mirrors", item_mirrors)
     monkeypatch.setattr(decision_mirror, "active_decision_records", records)

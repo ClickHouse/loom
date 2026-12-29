@@ -21,16 +21,16 @@ the caller (`decision_mirror.Admission`); a draw whose lists cannot be read is r
 (503 `mirror_unread`) rather than drawn without them. Where a decision is stored decides
 how it is drawn, read and reviewed, never the document it was first said in: one moved
 from the mirror into the namespace keeps its id and key and edges naming the mirror's
-documents, and is the namespace's. A reply names an item by reference and only when the
-reader's own read admits it: an item of the namespace when the reader's label condition
-admits its document, a per-item item when the reader's access list admits its copy now,
-the exact-address check a get of a mirrored copy runs, whose proof the reply's
-publication checks again, and a decision also while the reader's read serves its
-sampled row by id where it is stored: the miner's live row at the key holds the sampled
-id, the reader's label admits that row, it is not a `high` row past its retention, and
-a decision held in the namespace's live mirror is admitted to the reader as it is at a
-draw. The rest are counted in `hidden_items`. A per-item item reads as the namespace with
-`access: per_item`, never as its mirror.
+documents, and is the namespace's, drawn once while both hold it. A reply names an item
+by reference and only when the reader's own read admits it: an item of the namespace
+when the reader's label condition admits its document, a per-item item when the reader's
+access list admits its copy now, the exact-address check a get of a mirrored copy runs,
+whose proof the reply's publication checks again, and a decision also while the reader's
+read serves its sampled row by id where it is stored: the miner's live row at the key
+holds the sampled id, the reader's label admits that row, it is not a `high` row past
+its retention, and a decision held in the namespace's live mirror is admitted to the
+reader as it is at a draw. The rest are counted in `hidden_items`. A per-item item reads
+as the namespace with `access: per_item`, never as its mirror.
 
 A report scores the task against the decision quality gate, per origin and per source:
 precision from the people's reviews of the precision sample, recall from the labelled
@@ -336,7 +336,8 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
     its origin reads short: a draw records what a record states only for a record its
     caller reads. The namespace that stores a decision decides, not its first item's: one
     moved from the mirror into the namespace is the namespace's, though its first item is
-    a mirror's. Its reply reads the sampled row by id where it is stored (`admitted`)."""
+    a mirror's, and one held in both while it moves is drawn once, as the namespace's. Its
+    reply reads the sampled row by id where it is stored (`admitted`)."""
     rule = out.rule
     admission = await _draw_admission(out.org, out.namespace)
     mirror = admission.mirror if admission is not None else ""
@@ -353,6 +354,11 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
         sources=mining,
         exclude=out.exclude,
     )
+    # A decision moving from the mirror into the namespace is stored in both, under one
+    # id, until the mirror's rows are purged: it is drawn once, as the namespace's, the
+    # copy that remains.
+    own = {r["memory_id"] for r in found if r["namespace"] == out.namespace}
+    found = [r for r in found if r["namespace"] == out.namespace or r["memory_id"] not in own]
     if admission is not None:
         admitted = await admission.admit(
             [r["memory_key"] for r in found if r["namespace"] == mirror]
@@ -924,9 +930,6 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     return await get(input, row, read=_Read(rows, heads.keys(), reviews, reported))
 
 
-_PENDING: Final = decision_sample.Review("pending")
-
-
 def review_refs(namespace: str, row: Mapping[str, Any]) -> list[tuple[str, str]]:
     """Where a sampled decision's review is read: its memory id in each namespace that may
     store the decision row, which decides, never the namespace of the document it was
@@ -946,10 +949,10 @@ def review_of(
     namespace: str,
     row: Mapping[str, Any],
 ) -> decision_sample.Review:
-    """A sampled decision's standing review, of those read at its `review_refs`: one
-    namespace stores it, and `decision_sample.reviews` answers `pending` where none does,
-    so the one that is not `pending` stands; `pending` when none is read."""
-    found = [reviews.get(ref, _PENDING) for ref in review_refs(namespace, row)]
+    """A sampled decision's standing review, of `reviews` read at its `review_refs`
+    (`decision_sample.reviews`, which answers each ref): one namespace stores it and the
+    others answer `pending`, so the one that is not `pending` stands."""
+    found = [reviews[ref] for ref in review_refs(namespace, row)]
     return next((r for r in found if r.outcome != "pending"), found[0])
 
 
