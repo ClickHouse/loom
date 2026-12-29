@@ -26478,14 +26478,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       sent on one line. N counts each turn with its head and markers in the block's bound
       (`LOOM_MEMORY_ASK_RECENT_BLOCK_MAX_CHARS`), so over the same turns N's block can
       hold fewer of them. N labels a working-memory block `run:` and then its key, in its
-      heading and in its marker, where N-1 labels it by the key alone. N writes `read from
-      the code index` in the label of each pull request's or GitHub item's record the code
-      leg read, and its note on authoritative pull request rows names rows by those words;
-      N-1 writes no such label and its note names rows by how their text starts. The
-      consistency check quotes the answer under audit in a `data` block on N, under the
-      code of its memories, and its instructions add the sentence on those markers; N-1
-      prints the answer as written. The heading over the namespace guides in the
-      assistant's system block gains on N the sentence that says where a block ends
+      heading and in its marker, where N-1 labels it by the key alone. N writes
+      `read from the code index` in the label of each pull request's or GitHub item's
+      record the code leg read, and its note on authoritative pull request rows names rows
+      by those words; N-1 writes no such label and its note names rows by how their text
+      starts. The consistency check quotes the answer under audit in a `data` block on N,
+      under the code of its memories, and its instructions add the sentence on those
+      markers; N-1 prints the answer as written. The heading over the namespace guides in
+      the assistant's system block gains on N the sentence that says where a block ends
       (`prompt_fence.BLOCK_END_NOTE`), within the guides' bound, so the cached prompt
       prefix of an answer that shows a guide differs between the builds. So while both
       builds serve, the same request sends one of two prompts, by the replica that serves
