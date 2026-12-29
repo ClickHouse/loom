@@ -647,7 +647,7 @@ class LoopState:
 async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
     """The first pass's delay and the loop's initial state.
 
-    A worker whose last pass is known runs its first pass when that pass's interval ends
+    A worker whose last pass is known runs its first pass at the due time that pass sets
     (`_delay_until_due`). One with none waits `crc32(name) % interval`, so the workers do
     not all query ClickHouse in the boot tick; a sub-2-second loop starts at once
     (`_has_boot_wait`). A worker whose output is missing runs now — the boot wait must

@@ -109,7 +109,7 @@ Default a worker **off** when it needs credentials, spends on a provider, or ser
 | `needs_llm`                            | `True`: the work it exists for needs a server-side LLM. Under `LOOM_LLM_PROVIDER=none` the row still starts, and the supervisor runs and records none of its passes, its steps that call no model included, and looks again within a minute; `workers.status` reads it `disabled_reason: "llm_disabled"`.    |
 | `starts_while`                         | A `Settings` method, by name, that starts the row also while its `enabled` flag is off: the flag waits for a change the supervisor, which reads the flags only when it starts, would miss until a restart (`conflict_resolver`: `conflict_resolver_waits_for_llm`).                                          |
 
-**Boot wait.** A worker with a recorded pass runs its first pass when that pass's interval ends; one with none, as on a fresh install, waits `crc32(name) % interval`, up to a day for a daily worker ([how workers run](../reference/workers.md#how-workers-run)). Declare what it fills, so a missing output is filled at once:
+**Boot wait.** A worker with a recorded pass runs its first pass at the due time that pass sets; one with none, as on a fresh install, waits `crc32(name) % interval`, up to a day for a daily worker ([how workers run](../reference/workers.md#how-workers-run)). Declare what it fills, so a missing output is filled at once:
 
 ```python
 from server.workers.first_pass import OwnedTable
