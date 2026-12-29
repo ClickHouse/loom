@@ -3641,15 +3641,16 @@ fetch's documents and their links, a query's or a live call's rows. `--json` pri
   that answered does not have, the leg keeps the call's status, which the summary names
   under any audience. The call keeps its own status.
 - **The reply budget.** Each part runs under an equal share of the call's reply budget,
-  at least 2,000 characters. The entry then fits the call's share: while it is longer,
-  the result of the last part that still holds one is left out (`result` null,
-  `truncated` true), and the entry's `cut` names the reason and `dropped` the parts left
-  out, with no `next`; a call with a larger `reply_chars` reads them. An entry still
-  longer with every result left out is refused `reply_budget_too_small`, with
-  `rewrite.min_reply_chars`, the `reply_chars` that serves it sent alone whatever its
-  parts take then, and `rewrite.bound_by`. A `live` part stores no handle: rows past its
-  share answer with no `next`. Only a part whose result the entry keeps records its read
-  receipts.
+  at least 2,000 characters. The entry then fits the call's share, measured with every
+  time it names at its widest (six digits before any fraction), so the same entry is cut
+  alike whatever time its parts took: while it is longer, the result of the last part
+  that still holds one is left out (`result` null, `truncated` true), and the entry's
+  `cut` names the reason and `dropped` the parts left out, with no `next`; a call with a
+  larger `reply_chars` reads them. An entry still longer with every result left out is
+  refused `reply_budget_too_small`, with `rewrite.min_reply_chars`, the `reply_chars`
+  that serves it sent alone, and `rewrite.bound_by`. A `live` part stores no handle:
+  rows past its share answer with no `next`. Only a part whose result the entry keeps
+  records its read receipts.
 - During a rolling upgrade a replica of the previous release answers a composite call as
   an operation that does not exist; an entry without `composite` did not run as one.
 

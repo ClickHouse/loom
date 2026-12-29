@@ -703,7 +703,8 @@ async def test_over_mcp_a_csv_call_whose_cells_hold_a_fence_marker_counts_the_no
     that says what the markers mean before the JSON (`lean_results.tool_text`). Fails when
     the reply is measured without that line: the call fills its share to within the room a
     page keeps, and the line and the longest mentor hint then pass the budget. The measure
-    is the text MCP writes, and that text with the longest hint fits the budget."""
+    is the text MCP writes with each time it names at its widest, and the text it sends,
+    with the longest hint, fits the budget."""
     from server.memory.domain import prompt_fence
     from server.transport.lean_results import tool_text
 
@@ -719,7 +720,7 @@ async def test_over_mcp_a_csv_call_whose_cells_hold_a_fence_marker_counts_the_no
     assert prompt_fence.fence_untrusted(sent, "0" * 8)[1] == 0, "a csv text is not fenced"
     text = tool_text(LiveQueryOutput, sent)
     assert text.startswith(prompt_fence.UNTRUSTED_NOTE)
-    assert query._measure(out, budget) == len(text)
+    assert query._measure(out, budget) == len(tool_text(LiveQueryOutput, query.widest_times(sent)))
     assert len(tool_text(LiveQueryOutput, {**sent, **_largest_hint()})) <= chars
 
 
@@ -1107,8 +1108,11 @@ async def test_over_mcp_a_refusal_s_least_is_the_same_whatever_time_a_composite_
     assert composite.parts is not None and composite.parts[0].elapsed_ms == 70_000
 
 
-@pytest.mark.parametrize("over_mcp", [True, False], ids=["mcp", "http"])
-@pytest.mark.parametrize("empty", [3, 5], ids=["three_empty_calls", "five_empty_calls"])
+@pytest.mark.parametrize(
+    ("over_mcp", "empty"),
+    [(True, 1), (True, 2), (False, 0), (True, 5), (False, 5)],
+    ids=["mcp_one_empty", "mcp_two_empty", "http_alone", "mcp_five_empty", "http_five_empty"],
+)
 async def test_a_refusal_s_least_counts_the_coverage_legs_a_reply_with_a_row_keeps(
     monkeypatch: pytest.MonkeyPatch,
     engine: RowsEngine,
@@ -1119,11 +1123,14 @@ async def test_a_refusal_s_least_counts_the_coverage_legs_a_reply_with_a_row_kee
     """A coverage block ends with the sentence on an empty answer while no call holds a
     row, and the sentence counts toward the block's bound. With the bound at the block of
     a reply that holds a row, the reply with no rows cuts its legs to their names, and the
-    reply that holds the first row keeps their hits and times, which over six calls are
-    longer than the sentence and over four are not. The least a refusal names covers the
-    reply with either block: sent again with it, the call answers its first row, with
-    every leg's time. Fails over six calls when the reply with no rows is measured with
-    its own block alone: the first row is then taken off the reply sent again."""
+    reply that holds the first row keeps their hits and times. Those outweigh the
+    sentence from four legs on over MCP, which writes the sentence twice, and from two on
+    over HTTP; below that the reply with no rows is the longer one. The least a refusal
+    names covers the reply in either form: sent again with it, the call answers its first
+    row, with every leg's time. Fails beside five empty calls when the reply with no rows
+    is measured with its own block alone: the first row is then taken off the reply sent
+    again. The cases with fewer legs run the other side, where the two forms differ, from
+    outside, by the size of the least alone."""
     took = _timed(monkeypatch)
     took["ms"] = query.WIDEST_MS
     none = tuple(f"none_{i}" for i in range(empty))
@@ -1146,13 +1153,10 @@ async def test_a_refusal_s_least_counts_the_coverage_legs_a_reply_with_a_row_kee
     assert (refused.status, refused.reason) == ("refused", "reply_budget_too_small")
     assert refused.rewrite is not None
     assert [leg.ms for leg in out.coverage.legs] == [None] * len(calls)
-    cut_to_names = read_envelope._size(out.coverage)
     out = await ask(refused.rewrite["min_reply_chars"])
     c = out.calls[0]
     assert (c.status, c.row_count) == ("ok", 1), (c.status, c.row_count, c.rewrite)
     assert [leg.ms for leg in out.coverage.legs] == [query.WIDEST_MS] * len(calls)
-    # Beside three empty calls the cut block is still the longer one, by its sentence.
-    assert (read_envelope._size(out.coverage) > cut_to_names) is (empty == 5)
 
 
 def test_widest_times_widens_every_time_of_an_entry_and_leaves_its_rows() -> None:

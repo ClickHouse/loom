@@ -775,9 +775,9 @@ async def test_the_entry_fits_its_share_the_last_result_left_out_first(
     measured: list[LiveCallResult] = []
     measure = composite_run._measure
 
-    def counted(entry: LiveCallResult, budget: ReplyBudget, **kw: Any) -> int:
+    def counted(entry: LiveCallResult, budget: ReplyBudget) -> int:
         measured.append(entry)
-        return measure(entry, budget, **kw)
+        return measure(entry, budget)
 
     world.answers["knowledge.get"] = long_backports
     monkeypatch.setattr(composite_run, "_measure", counted)
@@ -843,6 +843,54 @@ def test_an_entry_takes_the_same_cuts_whatever_time_its_parts_took() -> None:
     short, long = (composite_run.fit_entry(entry(ms), budget) for ms in (7, 70_000))
     assert long.cut is not None and (long.cut.reason, long.cut.dropped) == ("reply_budget", 1)
     assert short.cut == long.cut
+    left_out = [[p.result is None for p in e.parts or ()] for e in (short, long)]
+    assert left_out == [[False, True]] * 2
+
+
+def test_an_entry_weighs_each_result_with_its_times_at_their_widest() -> None:
+    """Before it measures the entry again, `fit_entry` takes off what each result it
+    leaves out should save, and a search's result names many times (`stage_ms`). Were
+    the last result weighed as the run wrote it, a short run would count less than the
+    entry is over and leave out the next result too, where a long run would not. Both
+    runs leave out the last result alone. Fails when a result is weighed as written."""
+    from server.live.api.models import CompositePart
+
+    def entry(ms: float) -> LiveCallResult:
+        def legs(name: str) -> read_envelope.Coverage:
+            leg = LegCoverage(leg=f"part:{name}", state="searched", hits=1, ms=int(ms))
+            return read_envelope.present_coverage([leg], empty=False, view="summary")
+
+        def found(name: str) -> dict[str, Any]:
+            stages = {f"stage_{i:02d}": ms for i in range(40)}
+            hit = {"id": name, "text": "x" * 300}
+            return {"memory": {"results": [hit], "retrieval_work": {"stage_ms": stages}}}
+
+        parts = [
+            CompositePart(
+                id=name,
+                kind="search",
+                status="ok",
+                coverage=legs(name),
+                elapsed_ms=int(ms),
+                result=found(name),
+            )
+            for name in ("lines", "fixes")
+        ]
+        return LiveCallResult(
+            id="weekly",
+            op="team/composite/weekly",
+            status="ok",
+            parts=parts,
+            coverage=legs("weekly"),
+            stats=LiveCallStats(elapsed_ms=int(ms), upstream_calls=2),
+        )
+
+    fast = entry(0.3)
+    assert fast.parts is not None
+    last = units.text_block_chars(query.widest_times(fast.parts[-1].result), ReplyBudget())
+    # Over by the last result less 200 characters: leaving that result out is enough.
+    budget = ReplyBudget(chars=composite_run._measure(fast, ReplyBudget()) - last + 200)
+    short, long = (composite_run.fit_entry(entry(ms), budget) for ms in (0.3, 70_000.5))
     left_out = [[p.result is None for p in e.parts or ()] for e in (short, long)]
     assert left_out == [[False, True]] * 2
 

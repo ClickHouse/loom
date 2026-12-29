@@ -27469,21 +27469,25 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       what is left out on both. N measures the reply with no rows with each of two
       coverage blocks, the one it writes and the one a reply that holds a row writes, and
       keeps the larger measure: the second has no sentence on an empty answer, so it can
-      keep the legs' hits and times where the first is cut to its bound. On every read
-      that answers a summary view of its coverage, N cuts the block to its bound with each
-      leg's `ms` read at six digits, so the cuts a block takes are the same whatever time
-      its legs took; N-1 reads the time as the leg ran, so a block within five characters
-      a timed leg of its bound keeps on N-1 the hits and times N cuts, and a client reads
-      either block. A refusal so names the same `min_reply_chars` whatever time the
-      refused run took. It is larger than the one N-1 names by the digits each of those
-      times is short of six and, where only the reply that holds a row keeps its legs'
-      hits and times, by those. On N-1 a call sent again with the `min_reply_chars` it was
-      given is refused again, with a larger one, when its time is a digit longer. Neither
-      build sends a reply over its budget, and in the `objects` and `csv` formats and over
-      HTTP the two builds differ by that room for the times and by the coverage block
-      alone. A rollback needs no step. `tests/unit/test_live_query_budget.py`,
-      `tests/unit/test_read_envelope.py` and `tests/unit/test_composite_run.py` check N's
-      side; the mixed-version gate does not check this rule.
+      keep the legs' hits and times where the first is cut to its bound. N measures the
+      filled reply the same way, with its times at their widest, so the rows a preview
+      keeps do not turn on the run's time, where N-1 measures it as the run wrote it. On
+      every read that answers a summary view of its coverage, N cuts the block to its
+      bound with each leg's `ms` read at six digits, so the cuts a block takes are the
+      same whatever time its legs took; N-1 reads the time as the leg ran, so a block
+      within five characters a timed leg of its bound keeps on N-1 the hits and times N
+      cuts, and a client reads either block. A refusal so names the same `min_reply_chars`
+      whatever time the refused run took. It is larger than the one N-1 names by the
+      digits each of those times is short of six and, where only the reply that holds a
+      row keeps its legs' hits and times, by what those are longer than the sentence on an
+      empty answer, which HTTP writes once and MCP twice. On N-1 a call sent again with
+      the `min_reply_chars` it was given is refused again, with a larger one, when its
+      time is a digit longer. Neither build sends a reply over its budget, and in the
+      `objects` and `csv` formats and over HTTP the two builds differ by that room for the
+      times and by the coverage block alone. A rollback needs no step.
+      `tests/unit/test_live_query_budget.py`, `tests/unit/test_read_envelope.py` and
+      `tests/unit/test_composite_run.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 

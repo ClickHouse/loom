@@ -1315,23 +1315,23 @@ async def _plan(
     A call's need is what its rows add to the reply, from the sizes measured as they were
     read and, for a reply sent fenced, what the fence adds to each and to the constants of
     a table that it wraps only beside a row (`_add_fences`). The reply with no rows at all
-    (the skeleton) is measured once, with each call that can store its rows answered as a
+    (the skeleton) is measured first, with each call that can store its rows answered as a
     cut whose handle and `next` are as long as any it is given, so the cuts never take the
-    reply past the budget, with every time it names at its widest (`widest_times`), so the
-    measure is the same for the call sent again, with each of two coverage blocks, the
-    one it writes and the one a reply that holds a row writes (`_with_a_row`), the larger
-    measure kept, and with the line that says what the fences mean when a row a reply can
-    hold is fenced, has a constant fenced or holds a marker (`_needs_note`). A refusal's
-    least budget is the skeleton and the call's first row as it is sent, the markers
-    around the constants fenced beside that row alone among them, and counts that line too
-    when a row a reply of that least can hold needs it, so the least serves the call's
-    first row; a call that answers whole leaves that room unused. What the skeleton leaves
-    is shared by `fairshare.allocate`. A call within its share answers whole; another
-    answers the whole rows that fit its share, found by bisection, and `store` keeps all
-    its rows for its `next`. A call whose first row needs more than all that is left
-    answers `reply_budget_too_small`, and its share goes to the others. The filled reply
-    is measured again, and what it is over taken from the largest previews; a routed call
-    arrives fitted to its own share and is never cut."""
+    reply past the budget, with every time it names at its widest, as each measure here is
+    (`_measure`), so it is the same for the call sent again, with each of two coverage
+    blocks, the one it writes and the one a reply that holds a row writes (`_with_a_row`),
+    the larger measure kept, and with the line that says what the fences mean when a row a
+    reply can hold is fenced, has a constant fenced or holds a marker (`_needs_note`). A
+    refusal's least budget is the skeleton and the call's first row as it is sent, the
+    markers around the constants fenced beside that row alone among them, and counts that
+    line too when a row a reply of that least can hold needs it, so the least serves the
+    call's first row; a call that answers whole leaves that room unused. What the skeleton
+    leaves is shared by `fairshare.allocate`. A call within its share answers whole;
+    another answers the whole rows that fit its share, found by bisection, and `store`
+    keeps all its rows for its `next`. A call whose first row needs more than all that is
+    left answers `reply_budget_too_small`, and its share goes to the others. The filled
+    reply is measured again, and what it is over taken from the largest previews; a routed
+    call arrives fitted to its own share and is never cut."""
     reason = budget.cut_reason
     for d in done:
         if d.fmt == "table":
@@ -1361,7 +1361,7 @@ async def _plan(
     # Which block the reply writes is known once the rows are shared: the larger measure
     # covers both.
     forms = [bare] if (held := _with_a_row(bare)) is None else [bare, held]
-    skeleton = max(_measure(f, budget, noted=noted, widest=True) for f in forms)
+    skeleton = max(_measure(f, budget, noted=noted) for f in forms)
     skeleton += _margin(budget)
     available = max(0, budget.chars - skeleton)
     for d in done:
@@ -1426,18 +1426,18 @@ def widest_times(dumped: Any) -> Any:
     return widest
 
 
-def _widest(time: Any) -> Any:
-    """`time`, a number of milliseconds, as the widest a reply writes (`WIDEST_MS`,
+def _widest(ms: Any) -> Any:
+    """`ms`, a number of milliseconds, as the widest a reply writes (`WIDEST_MS`,
     `_WIDEST_FRACTION_MS`), or as it is when its JSON is longer than the widest's (an
     offset below zero, a mean that was never rounded), so a measure taken with it is never
-    under the reply that writes `time`. Each time of a mapping of them alike; a value
-    that is no number as it is."""
-    if isinstance(time, dict):
-        return {name: _widest(value) for name, value in time.items()}
-    if isinstance(time, bool) or not isinstance(time, int | float):
-        return time
-    widest = WIDEST_MS if isinstance(time, int) else _WIDEST_FRACTION_MS
-    return time if len(json.dumps(time)) > len(json.dumps(widest)) else widest
+    under the reply that writes `ms`. Each time of a mapping of them alike; a value that
+    is no number as it is."""
+    if isinstance(ms, dict):
+        return {name: _widest(value) for name, value in ms.items()}
+    if isinstance(ms, bool) or not isinstance(ms, int | float):
+        return ms
+    widest = WIDEST_MS if isinstance(ms, int) else _WIDEST_FRACTION_MS
+    return ms if len(json.dumps(ms)) > len(json.dumps(widest)) else widest
 
 
 def _with_a_row(bare: LiveQueryOutput) -> LiveQueryOutput | None:
@@ -1448,7 +1448,8 @@ def _with_a_row(bare: LiveQueryOutput) -> LiveQueryOutput | None:
     cut to their names where, without it, they keep their hits and times, which are
     longer than the sentence from a few calls on. Only then do the legs differ."""
     held = _coverage(bare.calls, holds_row=True)
-    if bare.coverage is None or held.legs == bare.coverage.legs:
+    assert bare.coverage is not None  # `_fill` always writes one
+    if held.legs == bare.coverage.legs:
         return None
     return bare.model_copy(update={"coverage": held})
 
@@ -1466,10 +1467,10 @@ def _trim(done: Sequence[_Done], over: int) -> bool:
     return bool(previews)
 
 
-def _measure(
-    out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False, widest: bool = False
-) -> int:
-    """The reply by `units.reply_chars`, which is MCP's measure and bounds HTTP's: as
+def _measure(out: LiveQueryOutput, budget: ReplyBudget, *, noted: bool = False) -> int:
+    """The reply by `units.reply_chars` with every time it names at its widest
+    (`widest_times`), which bounds MCP's measure and HTTP's and is the same whatever time
+    the calls took, so the same reply is fitted and trimmed alike in every run: as
     dumped, which MCP's sent form only shortens, with what the transport adds after the
     handler. Over MCP that is what `ReplyBudget.sent_adds` writes from the request, each
     cut call's `next` as the listing names it (through `loom_op` 34 characters longer
@@ -1481,9 +1482,8 @@ def _measure(
     a search cut's live hits is sent, with the line that says what the markers mean
     whenever the text holds a marker, a csv cell too; with `noted`, that line is counted
     though `out` holds no marker, as for the skeleton of a reply whose rows are fenced or
-    hold one; with `widest`, every time the reply names is measured at its widest
-    (`widest_times`), as for that skeleton too. The mentor's hint follows from the answer:
-    the room `_margin` keeps holds it."""
+    hold one. The mentor's hint follows from the answer: the room `_margin` keeps holds
+    it."""
     payload = out.model_dump(mode="json")
     if budget.sent_adds is not None:
         payload = budget.sent_adds(payload)
@@ -1491,9 +1491,7 @@ def _measure(
         payload["degraded"] = notes
     if budget.clamped_from is not None:
         payload = read_envelope.with_clamp(payload, budget)
-    if widest:
-        payload = widest_times(payload)
-    return units.text_block_chars(payload, budget, out.coverage, noted=noted)
+    return units.text_block_chars(widest_times(payload), budget, out.coverage, noted=noted)
 
 
 def _margin(budget: ReplyBudget) -> int:
