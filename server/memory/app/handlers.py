@@ -51,6 +51,7 @@ from server.core.hashing import served_content_sha256, sha256_value_json
 from server.core.naming import SENTINEL, named
 from server.core.past_time import Instants
 from server.core.per_item_scope import OwnKept
+from server.core.principals import subject_in
 from server.core.read_envelope import Coverage
 from server.embedding import get_embedder
 from server.identity.app.per_item_facts import caller_own_kept
@@ -1983,7 +1984,7 @@ async def _audit_deferred(input: MemoryDeleteVersionInput) -> None:
         "memory.delete_version",
         org=input.org,
         namespace=input.namespace,
-        actor=auth.subject if auth is not None else "anonymous",
+        actor=subject_in(auth, input.org) if auth is not None else "anonymous",
         subject={**audit.input_subject(input), "outcome": "deferred"},
         request_id=request_id_var.get() or "",
     )

@@ -424,8 +424,14 @@ WHERE org = {org:String} AND ts >= now() - INTERVAL 15 MINUTE
 GROUP BY namespace ORDER BY skip_share DESC LIMIT 20
 ```
 
-A ledger `timeout` also counts a `search.query` rerank whose section had 50 ms or less
-left, before the call or while it ran, which the alert leaves out.
+A ledger `timeout` also counts a `search.query` rerank whose section had 50 ms or less left,
+before the call or while it ran, which the alert leaves out. The ledger holds a reranker's
+name only in the form the [telemetry](../features/observability/telemetry.md#the-ledger)
+page states: a search whose reranker is a builtin named with a model or alias in another
+form is counted under the builtin's `endpoint` label, and its row carries `out_rerank_state`
+and no `out_rerank_endpoint`, so the statement above leaves it out;
+`args['out_rerank_state'] != '' AND args['out_rerank_endpoint'] = ''` in place of the two
+endpoint conditions selects those rows.
 
 ## LoomReplicaDown
 

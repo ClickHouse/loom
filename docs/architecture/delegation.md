@@ -397,7 +397,7 @@ changes it writes the revocation list.
 
 A delegation token whose bot holds writer on a namespace, where the person holds writer
 too, writes under the person's subject as a process: the row's `actor` is
-`process:<person>` (`provenance.writer_actor`, through `context.process_caller`), and its
+`process:<person>` (`provenance.writer_actor`, through `principals.process_caller`), and its
 `source_class` is what the op gives the person's own write. The bot is named in the request
 ledger, as the ledger row's `impersonated_by` beside the person as `subject`, under the
 same request id.

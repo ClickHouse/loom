@@ -27,6 +27,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.ifc import copied_class
+from server.core.listed_names import quoted_name
 from server.core.naming import SENTINEL, target_of
 from server.core.past_time import resolve_instants
 from server.knowledge.app import coverage_tally
@@ -1739,7 +1740,7 @@ async def copy_records(
             org, to_namespace, schema, memory_key, ids
         )
         if active_there - set(ids):
-            raise CopyRefused(f"another active record holds the key in {to_namespace}")
+            raise CopyRefused(f"another active record holds the key in {quoted_name(to_namespace)}")
         stored, _active, fields = await record_rewrites.stored(
             org, from_namespace, schema, memory_key, ids, field_map
         )

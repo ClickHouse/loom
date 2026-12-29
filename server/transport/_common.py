@@ -23,6 +23,8 @@ from server.core.errors import (
 from server.core.leases import LeaseBusy
 from server.core.log_every import LogEvery
 from server.core.logging_config import log_value
+from server.core.naming import SENTINEL
+from server.core.principals import subject_in
 from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 
@@ -41,13 +43,13 @@ log = logging.getLogger(__name__)
 ANONYMOUS_ACTOR = "anonymous"
 
 
-def op_audit_actor(auth: AuthInfo | None) -> str:
-    """The actor of an op's own audit row: the token's subject; with no token, the one
-    user of a single-user server only this machine reaches (`you`,
-    `server.auth.single_user.single_user_subject`), as the audit rows of its decisions
-    and copies name it; else `ANONYMOUS_ACTOR`."""
+def op_audit_actor(auth: AuthInfo | None, org: str) -> str:
+    """The actor of an op's own audit row in `org`: who the token is there (`subject_in`),
+    its own subject on a row of no org (`-`); with no token, the one user of a single-user
+    server only this machine reaches (`you`, `server.auth.single_user.single_user_subject`),
+    as the audit rows of its decisions and copies name it; else `ANONYMOUS_ACTOR`."""
     if auth is not None:
-        return auth.subject
+        return auth.subject if org == SENTINEL else subject_in(auth, org)
     return single_user_subject() or ANONYMOUS_ACTOR
 
 
@@ -134,7 +136,7 @@ def _tenant(named: dict[str, str], admitted: tuple[str, str] | None) -> tuple[st
     absent after that is "-": the one place that decides a row is under no org."""
     from server.auth.authz import may_act_in_org
     from server.auth.context import caller_org
-    from server.core.naming import SENTINEL, present
+    from server.core.naming import present
 
     auth = current_auth()
     if admitted is not None:
@@ -159,7 +161,6 @@ def _filed(named: dict[str, str], admitted: tuple[str, str] | None) -> dict[str,
     identity a narrowed token acts as: the user (and session) its read scope pins, and
     always its `read_user_id` pin. Whatever stays absent is "-"."""
     from server.core import request_work
-    from server.core.naming import SENTINEL
 
     out = dict.fromkeys(IDENTITY_FIELDS, SENTINEL)
     out["org"], out["namespace"] = _tenant(named, admitted)
@@ -191,7 +192,7 @@ def _held_namespace(op_name: str) -> str | None:
     not replaced, a row under no org names no namespace, and neither does a noted name
     that is blank or padded, which no gate admits as it is written."""
     from server.core import request_work
-    from server.core.naming import SENTINEL, present
+    from server.core.naming import present
     from server.operations.registry import OPERATIONS_BY_NAME
 
     admitted = request_work.admitted_scope()
@@ -261,7 +262,6 @@ def _with_filed_namespace(out: dict[str, str]) -> dict[str, str]:
     """`out` in the namespace the call's rows are filed in (`request_work.file_in`); in none
     when that is another org's than the row's."""
     from server.core import request_work
-    from server.core.naming import SENTINEL
 
     filed = request_work.filed_in()
     if filed is None:
@@ -290,7 +290,6 @@ def _with_unmapped_person(out: dict[str, str]) -> dict[str, str]:
     (`unmapped:<id>`), when the call names no user and the row is under an org: the row
     a user erasure of that person finds, beside its read receipts."""
     from server.auth import unmapped_person
-    from server.core.naming import SENTINEL
 
     person = unmapped_person.person()
     if person and out["user_id"] == SENTINEL and out["org"] != SENTINEL:
@@ -302,7 +301,7 @@ def with_declared_session(out: dict[str, str]) -> dict[str, str]:
     """`out` filed under the conversation the client declared (`X-Loom-Conversation-Id`, or
     `conversation_id` in an MCP call's `_meta.loom`), when the call names no session and
     the row is under an org. A label: it scopes no read and earns no credit."""
-    from server.core.naming import SENTINEL, named
+    from server.core.naming import named
     from server.observability import invocation
 
     conversation = invocation.declared("conversation_id")
@@ -503,7 +502,6 @@ def ledger_arguments(op_name: str, args: dict[str, Any], *, failed: bool) -> dic
     row: a stored answer replayed that records no namespace, a refusal, a call its
     handler admitted on no namespace."""
     from server.core import request_work
-    from server.core.naming import SENTINEL
     from server.observability.event_args import IDENTITY_KEYS, UNPLACED_ROW_KEYS
 
     declared = _declared(op_name)

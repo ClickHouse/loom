@@ -38,6 +38,7 @@ test runner.
 | Document scale           | Does each document search leg hold its bar in one large namespace?                                       | `documents_scale.py`                                                                                                                                                           |
 | Document growth          | How does each document figure grow with the corpus, under both storage authorities?                      | `documents_scale_ladder.py`                                                                                                                                                    |
 | Vector method settings   | Which value does each vector search method's setting take at a capacity class?                           | `documents_scale_class.py`                                                                                                                                                     |
+| Content growth           | Does content search hold its targets as content shards grow to 10^10 documents?                          | `content_scale.py`                                                                                                                                                             |
 | Erasure scale            | How long do a speaker erasure, a document purge and a retention sweep take, and what do they read?       | `erasure_scale.py`                                                                                                                                                             |
 | Slack backfill           | How long does a Slack source's first year take to read at Slack's published method tiers?                | `slack_backfill.py` (offline)                                                                                                                                                  |
 | Graph read cost          | What do the graph reads read and take on a hub and on ten million relations?                             | `graph_read_cost.py`                                                                                                                                                           |
@@ -84,6 +85,10 @@ cluster `default`; for a server with no such cluster, repeat the flag for each n
 point, under both storage authorities, and fits each figure's growth exponent, so a figure
 that would cross its bar before 10^10 documents shows at sizes a host can load
 ([running it](./running.md#documents-scale-ladder)).
+
+`content_scale.py` measures the content shards' search path at growing sizes, from 10^6
+documents on a local stack to 10^10 on hosted services, fits each figure's growth and
+judges each gate against its line ([running it](./running.md#content-scale-ladder)).
 
 `documents_scale_class.py` measures, per vector class, the value each vector search
 method's setting takes at a capacity class (`10m` or `100m`) on a listed corpus, and
