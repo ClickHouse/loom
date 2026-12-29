@@ -3390,8 +3390,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # kind's count.
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
-        "order that starts with `conflict`; the answer names each kind (`kind`). "
-        "`correction` counts for a caller below admin the corrections that caller opened. "
+        "order that starts with the conflicts; the answer names each kind (`kind`). "
+        "Corrections count for a caller below admin only those that caller opened. "
         "A call lists one kind at most: "
         "with no `kinds` it returns no rows and each "
         "kind's `total`, with why it waits and the role that settles it (`settle_role`) "
