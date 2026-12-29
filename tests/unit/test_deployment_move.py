@@ -1404,6 +1404,26 @@ def test_a_move_refuses_a_target_whose_sli_roll_up_is_ambiguous_before_the_first
     assert done == ["prepared"]
 
 
+def test_postgres_move_explains_which_address_clickhouse_uses(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    source = _side(dm.CLICKHOUSE)
+    target = _side(dm.POSTGRES, pg="postgres://loom:unprinted@127.0.0.1:25432/loom")
+    steps = dm.steps_for(source, target)
+    args = type("Args", (), {"allow_live": False})()
+    monkeypatch.setattr(settings, "sql_surface_pg_host", "")
+    dm._print_plan(source, target, steps, args)
+    plan = capsys.readouterr().out
+    assert "LOOM_SQL_SURFACE_PG_HOST" in plan and "Docker" in plan
+    assert "unprinted" not in plan
+    monkeypatch.setattr(settings, "sql_surface_pg_host", "postgres:5432")
+    dm._print_next(source, target, steps)
+    out = capsys.readouterr().out
+    assert "LOOM_SQL_SURFACE_PG_HOST=postgres:5432" in out and "unprinted" not in out
+    dm._print_next(source, source, steps)
+    assert "LOOM_SQL_SURFACE_PG_HOST" not in capsys.readouterr().out
+
+
 def test_a_move_s_plan_marks_an_ambiguous_sli_roll_up_as_a_refusal(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
