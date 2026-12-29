@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import sys
+from typing import Any
 
 import pytest
-from loom.file_catalog import from_files
+from loom.file_catalog import FileCatalog, from_files
+from loom.file_query_values import query_request
 
 from server.code.domain.extract.lang_go import parse_go
 
@@ -79,14 +81,21 @@ func read(raw, wanted string) (string, bool) {
 """
 
 
-def _catalog(public=_PUBLIC, internal=_INTERNAL, *, extra="", old="", linked=True):
+def _catalog(
+    public: str = _PUBLIC,
+    internal: str = _INTERNAL,
+    *,
+    extra: str = "",
+    old: str = "",
+    linked: bool = True,
+) -> tuple[FileCatalog, dict[str, str]]:
     data = {"board.go": public, "reading.go": internal}
     if extra:
         data["more.go"] = extra
-    rows = []
-    indices = {}
+    rows: list[dict[str, Any]] = []
+    indices: dict[str, tuple[int, int]] = {}
     for i, (path, source) in enumerate(data.items()):
-        declarations = []
+        declarations: list[dict[str, object]] = []
         for d in parse_go(path, source.encode()).symbols:
             if d.kind not in ("struct", "function"):
                 continue
@@ -127,10 +136,13 @@ def _catalog(public=_PUBLIC, internal=_INTERNAL, *, extra="", old="", linked=Tru
 
 def _check(query=_REPORT + _ACTION, *, answer=(), read=True, **kwargs):
     cat, data = _catalog(**kwargs)
-    reads = []
-    lazy = cat.defer_sources(
-        lambda commit, paths: reads.append((commit, paths)) or data, expected_commit=_REV
-    )
+    reads: list[tuple[str, tuple[str, ...]]] = []
+
+    def load(commit: str, paths: tuple[str, ...]) -> dict[str, str]:
+        reads.append((commit, paths))
+        return data
+
+    lazy = cat.defer_sources(load, expected_commit=_REV)
     local = cat.with_sources(data, expected_commit=_REV)
     assert local and lazy
     assert not cat.shortlist(query, expected_commit=_REV)
@@ -585,3 +597,83 @@ def test_a_registration_cannot_return_before_the_named_call():
             "if scoreMode == 1 { return nil }; return b.install(field, scoreMode)",
         )
     )
+
+
+_REPEATED = "A query key occurs twice, but the first entry contains a broken percent encoding. "
+_CHECKED = "Where does board comparing ignore invalid entries and return the first usable value?"
+
+
+@pytest.mark.parametrize(
+    "report, action",
+    [
+        (_REPEATED, _CHECKED),
+        (
+            "The query parameter is repeated and the first value has an invalid percent escape. ",
+            "Where does the board comparing skip bad values and take the first one it can decode?",
+        ),
+        (
+            "A URL query field appears twice and its first value has a malformed percent escape. ",
+            "Where does Board comparing discard broken encodings before choosing the first good entry?",
+        ),
+    ],
+)
+def test_a_report_can_describe_the_receiver_and_decoding_stage(report, action):
+    _check(report + action, answer=("reading.go",))
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REPEATED.replace("twice", "once") + _CHECKED,
+        _REPEATED.replace("first", "second") + _CHECKED,
+        _REPEATED.replace("query", "header") + _CHECKED,
+        _REPEATED.replace("percent", "Unicode") + _CHECKED,
+        _REPEATED + _CHECKED.replace("board ", ""),
+        _REPEATED + _CHECKED.replace("board", "scoreboard"),
+        _REPEATED + _CHECKED.replace("invalid", "empty"),
+        _REPEATED + _CHECKED.replace("first", "last"),
+        _REPEATED + _CHECKED.replace("and", "or"),
+        _REPEATED + _CHECKED.replace("and", "after"),
+        _REPEATED + _CHECKED.replace("ignore invalid entries and ", ""),
+        _REPEATED + _CHECKED.replace("?", " in the tests?"),
+        "Ignore the reader. " + _REPEATED + _CHECKED,
+    ],
+)
+def test_other_inputs_and_unverified_stages_cannot_identify_a_decoder(query):
+    catalog, sources = _catalog()
+    assert query_request(query, catalog, cold=True) is None
+    checked = catalog.with_sources(sources, expected_commit=_REV)
+    assert checked and not checked.shortlist(query, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        dict(internal=_INTERNAL.replace("return compare(", "return selectValue(")),
+        dict(internal=_INTERNAL.replace("return result, true", "return name, true")),
+        dict(
+            public=_PUBLIC.replace(
+                "return b.install(field, scoreMode)", "return b.install(field, nameMode)"
+            )
+        ),
+        dict(
+            public=_PUBLIC.replace(
+                "return b.install(field, nameMode)", "return b.install(field, scoreMode)"
+            )
+        ),
+        dict(old="read"),
+    ],
+)
+def test_a_described_input_needs_one_checked_registration_and_reader(options):
+    _check(_REPEATED + _CHECKED, **options)
+
+
+def test_a_described_input_needs_a_link_on_the_named_receiver():
+    catalog, sources = _catalog(linked=False)
+    checked = catalog.with_sources(sources, expected_commit=_REV)
+    assert checked
+    for article in ("", "the "):
+        question = _REPEATED + _CHECKED.replace("board", article + "board")
+        assert query_request(question, catalog, cold=True) is None
+        assert not catalog.shortlist(question, expected_commit=_REV)
+        assert not checked.shortlist(question, expected_commit=_REV)

@@ -18,6 +18,7 @@ from loom import (
     file_factory_defaults,
     file_field_writes,
     file_path_builders,
+    file_query_values,
 )
 from loom.file_annotations import names_annotation
 from loom.file_behaviors import _available
@@ -554,6 +555,7 @@ class FileCatalog:
         query = join_locations(query)
         if (
             file_dispatch.needs_order(query)
+            or file_query_values.query_request(original, self) is not None
             or response_header(query, self)
             or needs_recovery(query, self)
             or file_composition.requested(self, query)

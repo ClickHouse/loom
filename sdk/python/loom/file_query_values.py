@@ -200,24 +200,74 @@ def _choice(action: str) -> str | None:
         if sep:
             return None
         stage, body = subject[1], body[subject.end() :]
+    return _root(stage) if _sequence(body, single=True) else None
+
+
+def _sequence(body: str, *, single: bool = False) -> bool:
     clauses = re.split(r",? (and(?: then)?|before|then|after) ", body)
-    if len(clauses) == 1:
-        selected = _operation(body) or _decision(body.removeprefix("does it "))
-        return _root(stage) if selected else None
+    if single and len(clauses) == 1:
+        return bool(_operation(body) or _decision(body.removeprefix("does it ")))
     if len(clauses) != 3:
-        return None
+        return False
     left, order, right = clauses
     if order == "after":
         left, right = right, left
-    if (_operation(left), _operation(right)) != ("continue", "return"):
+    return (_operation(left), _operation(right)) == ("continue", "return")
+
+
+def _reported_choice(query: str, catalog: FileCatalog, *, cold: bool) -> str | None:
+    """An unnamed registration needs the receiver, processing stage and both outcomes."""
+    if (
+        "query " not in query.lower()
+        or "percent " not in query.lower()
+        or not (ask := location_request(query))
+        or not go_package(catalog)
+        or not re.fullmatch(
+            r"(?:a|the|my) (?:url )?query (?:parameter|field|key) "
+            r"(?:(?:occurs|appears) (?:twice|more than once)|is repeated),? (?:and|but) "
+            r"(?:the|its) first (?:value|entry) (?:has|contains) (?:a|an) "
+            r"(?:bad|malformed|broken|invalid) percent (?:escape|encoding)",
+            ask.report.lower(),
+        )
+        or not (
+            action := re.fullmatch(
+                r"[Ww]here does (?:the )?([A-Za-z][a-z]+) ([a-z]{4,}ing) (.+)", ask.action
+            )
+        )
+    ):
         return None
-    return _root(stage)
+    receiver, stage, body = action.groups()
+    owner = receiver.capitalize()
+    rows = catalog._owners.get(owner, ())
+    if len(rows) != 1 or rows[0].kind != "struct":
+        return None
+    # A missing call can rule out a deferred read. A filename match
+    # still cannot decide the question on its own.
+    if cold and (
+        not 1 <= len(catalog._links) <= 256
+        or not any(
+            link.kind == "calls" and link.caller.qualified.rpartition("::")[0] == rows[0].qualified
+            for link in catalog._links
+        )
+    ):
+        return None
+    body = re.sub(
+        r"\b(?:take|pick|return|select|choose) the first (?:one|value|entry) it can decode$",
+        "return the first decodable value",
+        body,
+    )
+    if not _sequence(body):
+        return None
+    return _label(owner, _root(stage), 0)
 
 
 def query_request(query: str, catalog: FileCatalog, *, cold: bool = False) -> str | None:
-    """Require the example and one registered method before loading a checkout."""
-    if "%" not in query or "&" not in query or len(query) > 256:
+    """Check a named registration or a report of both outcomes before a source read."""
+    if len(query) > 256:
         return None
+    if "%" not in query or "&" not in query:
+        choice = _reported_choice(query, catalog, cold=cold)
+        return choice if choice and (not cold or _parser() is not None) else None
     # A query string delimiter and an indirect object are not separate location requests.
     text = re.sub(r"(?<!\S)\?(?=[\w~-]+=)", "", query)
     text = re.sub(r"\b(?:which|what) (?=\w+ to )", "one ", text, flags=re.I)
@@ -724,4 +774,8 @@ def query_sites(
                 for stage in stages:
                     label = digest(_label(key, stage, arity))
                     found[label] = path if label not in found else ""
+                    # The receiver alone cannot distinguish multiple registrations.
+                    if not arity and stage:
+                        label = digest(_label(host, stage, 0))
+                        found[label] = path if label not in found else ""
     return found
