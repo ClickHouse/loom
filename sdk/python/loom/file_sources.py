@@ -64,7 +64,7 @@ from loom.file_behaviors import (
 )
 from loom.file_bindings import binding_paths, binding_request, binding_sites
 from loom.file_branches import copy_setting, returned_copies
-from loom.file_callback_recovery import needs_recovery, recovery_call, recovery_sites
+from loom.file_callback_recovery import Recovery, needs_recovery, recovery_call, recovery_sites
 from loom.file_class_questions import request as class_question
 from loom.file_construction import (
     Construction,
@@ -975,6 +975,8 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if needs_recovery(query, catalog):
+        return _can_use_local(query, paths, catalog)
     # A live pair can use source even when a single-file hint cannot.
     if len(paths) >= 2 and _stage_terms(query, allow_report=True) and _locations(query, paths[:2]):
         return not file_passages.restricted_report(query)
@@ -1691,6 +1693,7 @@ def _preview_request(
         or namespace != catalog.namespace
         or file_passages.restricted_report(query)
         or comparing_runs(query)
+        or needs_recovery(query, catalog)
     ):
         return None
     files = _checked_files(namespace, preview)
@@ -1897,7 +1900,7 @@ class SourceCatalog:
     _operators: Mapping[bytes, OperatorSite | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
-    _recoveries: frozenset[Link] = field(repr=False)
+    _recoveries: frozenset[Recovery] = field(repr=False)
     _operations: tuple[Operation, ...] = field(repr=False)
     _field_writes: Mapping[bytes, file_field_writes.Site | None] = field(repr=False)
     _options: Mapping[bytes, OptionProof] = field(repr=False)
@@ -2422,10 +2425,8 @@ class SourceCatalog:
         if (specific := self._specific_paths(query)) is not None:
             return specific
         if needs_recovery(query, self.catalog):
-            link = recovery_call(query, self.catalog)
-            return (
-                _locations(query, (link.target.path,)) if link and link in self._recoveries else ()
-            )
+            recovery = recovery_call(query, self.catalog)
+            return recovery.paths(query) if recovery and recovery in self._recoveries else ()
         if response_header(query, self.catalog):
             return header_paths(query, self._headers, _digest)
         if needs_copy(query, self.catalog):

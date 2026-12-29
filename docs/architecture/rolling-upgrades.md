@@ -20503,8 +20503,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
 843. **The version of the head a privacy removal read** (`419_document_removal_version.sql`,
      the column `removed_version` of `loom.document_removals` with a default of 0):
      nothing is gated. N writes, on a record its privacy removal leaves `removed` with a
-     head, the version of that head, and 0 on every other record, and carries the column
-     on every rewrite. N-1 writes its records with the default, and a rewrite N-1 makes
+     head, the version of that head, and 0 on every other record it writes; a hold's
+     release that marks a record `removed` over a deleted head that carries the document
+     the record names writes that head's version; every other rewrite carries the
+     column. N-1 writes its records with the default, and a rewrite N-1 makes
      of a record N wrote (the purge's `purged`, a release's `removed`) carries only the
      columns N-1 knows, so the newest version of that record holds 0. After a restore,
      N's `loom reconcile` judges a `purged` record that holds 0 by the time it entered

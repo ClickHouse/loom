@@ -683,10 +683,7 @@ class ReadableRow(NamedTuple):
     status: str
     requires_review: bool
     source_trace: str
-    # The content hash of the value the row's stored text holds, which its write took,
-    # where `content_sha256` is the hash of the value a read serves. Taken of a row whose
-    # trace names a correction plan's item, which `correction_plan.own_write` alone
-    # compares; '' for any other row and for one read without its text.
+    # '' for a row no plan published and for one read without its text.
     written_sha256: str = ""
 
 
