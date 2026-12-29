@@ -295,9 +295,8 @@ async def test_a_password_sign_in_reads_the_role_again_at_its_session_issue(
     token = verify_token(out.token)
     issued = before + 3
     assert token.issued_at == issued and token.session_id and token.first_party
-    assert out.expires_at == datetime.fromtimestamp(
-        clock.now + settings.oauth_access_token_ttl_seconds, UTC
-    ).replace(tzinfo=None)
+    assert token.expires_at == issued + settings.oauth_access_token_ttl_seconds
+    assert out.expires_at == datetime.fromtimestamp(token.expires_at, UTC).replace(tzinfo=None)
     # The password check's read, then the issue's.
     assert [at for at, _ in clock.reads] == [issued, issued]
     [refresh] = tokens.refresh.values()

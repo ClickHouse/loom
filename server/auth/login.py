@@ -485,17 +485,16 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
     from server.auth import oauth  # oauth imports this module through scim
 
     try:
-        session = await oauth.password_session(resolved, since)
+        session, claims = await oauth.password_session(resolved, since)
     except oauth.OAuthError as e:
         raise _session_refused(e) from None
-    expires_at = datetime.fromtimestamp(time.time() + session["expires_in"], UTC)
     return LoginOutput(
         token=session["access_token"],
         refresh_token=session["refresh_token"],
         subject=subject,
         org=org,
         namespaces=namespaces,
-        expires_at=expires_at.replace(tzinfo=None),
+        expires_at=datetime.fromtimestamp(claims["exp"], UTC).replace(tzinfo=None),
     )
 
 

@@ -1,7 +1,6 @@
 // Another tab's sign-in, sign-out or refused token, heard through the storage event. It
 // ships in the session card's chunk (which App fetches as it loads), not the shell's.
 import { ownsToken, signedOut, storedToken, type WhoAmI } from "../api";
-import { claimsFromToken } from "./boot";
 import { reloadPage } from "./navigation";
 import { endSession, sessionEndedNote, whoamiWhenReady } from "./session";
 import { invalidateShared, sharedMine } from "./sharedReads";
@@ -34,9 +33,6 @@ export async function tokenChangedElsewhere(token: string | null, lost: string |
     reloadPage();
     return;
   }
-  // Another tab refreshed this page's own session: the same person and session, so a page
-  // whose session is live has nothing to read again.
-  if (!s().sessionExpired && sameSession(token, lost)) return;
   let now: WhoAmI;
   try {
     now = await whoamiWhenReady();
@@ -71,11 +67,4 @@ export async function tokenChangedElsewhere(token: string | null, lost: string |
   } catch {
     /* the roles read at boot stay; a reload reads them again */
   }
-}
-
-/** Whether `a` and `b` are tokens of one sign-in session (`sid`) of one person. */
-function sameSession(a: string, b: string | null): boolean {
-  const x = claimsFromToken(a);
-  const y = claimsFromToken(b);
-  return !!x?.session && x.session === y?.session && x.subject === y?.subject && x.org === y?.org;
 }

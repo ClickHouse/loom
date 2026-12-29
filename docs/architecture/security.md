@@ -3337,10 +3337,16 @@ provider's dashboard sign-in: `LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS` long, with `
 the dashboard's `cl` and `ck: person`. Its refresh token is bound to the OAuth client
 `loom-dashboard`, the client the dashboard names to refresh it at `/oauth/token` and to end
 the session at `/oauth/revoke` on sign-out, and the sign-in writes `auth.password_signin`.
-The dashboard refreshes once a quarter of the access token's life is left, or after a 401,
-one tab at a time (a Web Lock on the refresh token), and a tab that sees another tab store a
-token of the same session takes it. The identity provider's dashboard sign-in keeps no
-refresh token: when its hour ends, the dashboard signs in again at the provider.
+The dashboard keeps the refresh token with the id of its session, and refreshes only a
+token of that session, once a quarter of the access token's life is left or after a 401,
+and never for a call sent as the page closes. Since a refresh token spent twice ends its
+session, one tab of the browser refreshes at a time: under a Web Lock, or, where the browser
+has none (a page served over plain HTTP from another host), under a turn kept in local
+storage, which narrows two tabs' race to the moment both find the turn free; a tab that
+waited takes the token the other stored. Only `invalid_grant` drops the refresh token: a
+refresh the server or the network leaves unanswered keeps the session, and the call fails
+as for a server that is away. The identity provider's dashboard sign-in keeps no refresh
+token: when its hour ends, the dashboard signs in again at the provider.
 
 **How a session ends.** The family's key in Keeper (below) moves one generation past its
 current refresh token and records when the session ended. That move is never undone, so the

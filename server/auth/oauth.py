@@ -2068,16 +2068,19 @@ async def issue_tokens(
     return body
 
 
-async def password_session(identity: Identity, since: int) -> dict[str, Any]:
+async def password_session(identity: Identity, since: int) -> tuple[dict[str, Any], dict[str, Any]]:
     """The first tokens of the dashboard session a password sign-in starts (`login.login`,
     after the password, the login handle and the org were checked): a new session family
     for the dashboard's client (`sign_in_client.CLIENT_ID`), its access and refresh tokens
-    issued as every session's are (`issue_tokens`: the provisioning policy, the org admin
-    row and the revocations of the subject since `since`, read before the mint). The
-    dashboard refreshes the access token at `/oauth/token` and ends the session at
-    `/oauth/revoke`, as `loom login` does. Audited as `auth.password_signin`. Raises
-    OAuthError: a refusal, or 503 `temporarily_unavailable` when the session could not be
-    issued in time, which the person retries; a password spends nothing to put back."""
+    issued as every session's first tokens are (`issue_first_tokens`: the provisioning
+    policy, the org admin row and the revocations of the subject since `since`, read
+    before the mint). The dashboard refreshes the access token at `/oauth/token` and ends
+    the session at `/oauth/revoke`, as `loom login` does. Audited as
+    `auth.password_signin`. Answers the token endpoint's body and the access token's
+    claims. Raises OAuthError: a refusal, or 503 `temporarily_unavailable` when the session
+    could not be issued in time, which the person retries."""
+    import jwt as pyjwt  # reads back the claims this process just signed
+
     subject, org, namespaces, roles = identity
     family = new_jti()
     grant: Grant = {
@@ -2092,22 +2095,25 @@ async def password_session(identity: Identity, since: int) -> dict[str, Any]:
         "family": family,
         "upstream_refresh": "",
     }
-    try:
-        async with asyncio.timeout(_REFRESH_DEADLINE_S):
-            body = await issue_tokens(grant, sign_in_client.CLIENT_ID, since=since)
-    except OAuthError:
-        raise  # a refusal stands
-    except Exception as e:  # Loom's own failure, or past the deadline: the person retries
-        log.warning("password sign-in: issuing session %s failed: %r", family, e)
-        raise _unavailable() from e
+    body = await issue_first_tokens(grant, sign_in_client.CLIENT_ID, since, _nothing_spent)
+    claims = pyjwt.decode(body["access_token"], options={"verify_signature": False})
     await audit.emit(
         "auth.password_signin",
         org=org,
         namespace="-",
         actor=subject,
-        subject={"client": "dashboard", "family": family, "namespaces": namespaces, "roles": roles},
+        subject={
+            "client": "dashboard",
+            "family": family,
+            "namespaces": namespaces,
+            "roles": claims["roles"],
+        },
     )
-    return body
+    return body, claims
+
+
+async def _nothing_spent() -> None:
+    """A password sign-in spends no credential that a failed issue would put back."""
 
 
 def setting_cap(field: str) -> int:
@@ -2169,7 +2175,7 @@ def _row_until(end: FamilyEnd | None) -> datetime:
 async def end_session(grant: Grant | Device, reason: str) -> FamilyEnd | None:
     """End the grant's session family: its key refuses its refresh tokens, and a
     revocation row stops its access tokens. Tokens minted from a `loom login` or
-    dashboard SSO session are their owner's to revoke: an automatic verdict
+    dashboard sign-in session are their owner's to revoke: an automatic verdict
     that could be wrong (a lost answer looks like a replay) never reaches them.
     Those a third-party MCP client's session minted name the session in their
     `parents` (`delegation.delegate`) and end with it. The IdP refresh token

@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { keepFresh, onSignInRejected, post, refreshSession, setSession, setToken, storedToken } from "./api";
+import { onSignInRejected, post, refreshSession, setSession, setToken, storedToken, whoami } from "./api";
 
 // A password sign-in's session: the access token lives an hour and its refresh token, kept
 // beside it, replaces it before it ends. Fails if a call goes with a token about to be
-// refused, if two calls spend the refresh token twice (which ends the session), or if a
-// refused refresh leaves the page on a dead session.
+// refused, if two calls or two tabs spend the refresh token twice (which ends the session),
+// if a refused refresh leaves the page on a dead session, or if a refresh no one answered
+// throws a live session away.
 
 const HOUR = 3600;
 
@@ -82,7 +83,6 @@ describe("a password sign-in's session", () => {
         { status: 401, body: { detail: { code: "AUTH_INVALID", message: "token expired" } } },
       ],
     });
-    await keepFresh();
     await post("/v1/memory.list", { org: "acme" });
     await expect(post("/v1/memory.list", { org: "acme" })).rejects.toMatchObject({ status: 401 });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/v1/memory.list", "/v1/memory.list"]);
@@ -134,7 +134,7 @@ describe("a password sign-in's session", () => {
   it("takes the token another tab refreshed meanwhile instead of spending the refresh token again", async () => {
     setSession(sessionToken(HOUR - 60), "refresh-2");
     const fetchMock = stubServer({});
-    expect(await refreshSession("the-token-this-tab-held")).toBe(true);
+    expect(await refreshSession("the-token-this-tab-held")).toBe("fresh");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -178,18 +178,97 @@ describe("a password sign-in's session", () => {
     expect(held()).toEqual({ sid: "s1", token: "refresh-1" });
   });
 
-  it("refreshes at boot a token that ran out while the browser was away", async () => {
+  // Fails if a refresh that found the server away, for a token that already ran out, ends a
+  // session that still lives on the server and throws its refresh token away.
+  it("keeps the session when the refresh of a token that ran out gets no answer", async () => {
+    const ended = vi.fn();
+    onSignInRejected(ended);
+    setSession(sessionToken(HOUR + 10), "refresh-1");
+    stubServer({
+      token: [
+        { status: 503, body: { error: "temporarily_unavailable" } },
+        { status: 502, body: {} },
+      ],
+      call: [{ status: 401, body: { detail: { code: "AUTH_INVALID", message: "token expired" } } }],
+    });
+    await expect(post("/v1/memory.list", { org: "acme" })).rejects.toMatchObject({
+      status: 503,
+      code: "AUTH_UNAVAILABLE",
+      sessionEnded: false,
+    });
+    expect(ended).not.toHaveBeenCalled();
+    expect(held()).toEqual({ sid: "s1", token: "refresh-1" });
+  });
+
+  // Fails if a refusal that leaves the token unspent (a suspended org, a limit) drops it.
+  it("drops its refresh token only when the server says the session ended", async () => {
+    setSession(sessionToken(HOUR - 60), "refresh-1");
+    stubServer({ token: [{ status: 403, body: { error: "access_denied" } }] });
+    await post("/v1/memory.list", { org: "acme" });
+    expect(held()).toEqual({ sid: "s1", token: "refresh-1" });
+  });
+
+  // Fails if a call sent as the page goes away waits for a refresh, whose answer the page
+  // would not live to keep.
+  it("sends a call made as the page goes away without refreshing first", async () => {
+    const kept = sessionToken(HOUR - 60);
+    setSession(kept, "refresh-1");
+    const fetchMock = stubServer({});
+    await post("/v1/memory.list", { org: "acme" }, undefined, { keepalive: true });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/v1/memory.list"]);
+    expect(bearer(fetchMock.mock.calls[0][1])).toBe(`Bearer ${kept}`);
+  });
+
+  it("refreshes, as whoami asks at boot, a token that ran out while the browser was away", async () => {
     const fresh = sessionToken(0);
     setSession(sessionToken(2 * HOUR), "refresh-1");
-    stubServer({ token: [{ status: 200, body: { access_token: fresh, refresh_token: "refresh-2" } }] });
-    await keepFresh();
+    const fetchMock = stubServer({
+      token: [{ status: 200, body: { access_token: fresh, refresh_token: "refresh-2" } }],
+      call: [
+        { status: 200, body: { authenticated: false } },
+        { status: 200, body: { authenticated: true, subject: "alice" } },
+      ],
+    });
+    expect(await whoami(storedToken())).toMatchObject({ authenticated: true, subject: "alice" });
     expect(storedToken()).toBe(fresh);
+    expect(bearer(fetchMock.mock.calls[2][1])).toBe(`Bearer ${fresh}`);
+  });
+
+  it("answers whoami unavailable, keeping the session, when that refresh gets no answer", async () => {
+    setSession(sessionToken(2 * HOUR), "refresh-1");
+    stubServer({
+      token: [{ status: 503, body: {} }],
+      call: [{ status: 200, body: { authenticated: false } }],
+    });
+    await expect(whoami(storedToken())).rejects.toMatchObject({ status: 503 });
+    expect(held()).toEqual({ sid: "s1", token: "refresh-1" });
   });
 
   it("refreshes nothing for a token stored with no refresh token", async () => {
     setToken(sessionToken(2 * HOUR));
-    const fetchMock = stubServer({});
-    await keepFresh();
-    expect(fetchMock).not.toHaveBeenCalled();
+    const fetchMock = stubServer({ call: [{ status: 200, body: { authenticated: false } }] });
+    expect(await whoami(storedToken())).toEqual({ authenticated: false });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/v1/whoami"]);
+  });
+});
+
+// Fails if two tabs of a browser with no Web Locks (a page served over plain HTTP from
+// another host) both spend the refresh token: the second spend ends the session.
+describe("two tabs of a browser without Web Locks", () => {
+  it("refresh once between them, the second tab taking the first one's token", async () => {
+    expect(globalThis.navigator?.locks).toBeUndefined();
+    setSession(sessionToken(HOUR - 60), "refresh-1");
+    const fresh = sessionToken(0);
+    const fetchMock = stubServer({
+      token: [{ status: 200, body: { access_token: fresh, refresh_token: "refresh-2" } }],
+    });
+    vi.resetModules();
+    const otherTab = await import("./api");
+    const stale = storedToken() ?? "";
+    const answers = await Promise.all([refreshSession(stale), otherTab.refreshSession(stale)]);
+    expect(answers).toEqual(["fresh", "fresh"]);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/oauth/token")).toHaveLength(1);
+    expect(storedToken()).toBe(fresh);
+    expect(localStorage.getItem("loom_refresh_v1_turn")).toBeNull();
   });
 });

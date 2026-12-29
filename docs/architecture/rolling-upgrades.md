@@ -27038,7 +27038,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       password sign-in verifies on N until it expires and does what it did, holding no
       session: connecting an account and a personal agent token are refused with the words
       to sign out and sign in again, and its sign-out only forgets it in the browser, as
-      before. A rollback needs no step: N-1 refreshes and ends N's sessions as above, and
+      before. N files an `auth.password_signin` audit row under `-` and answers its
+      `namespaces` as a sign-in row's, those the caller's read of the org shows
+      (`audit_naming`); N-1 knows no such event and answers its subject as stored, the
+      whole list, to an `audit.list` or `erasure.export` it serves, while both builds serve
+      and after a rollback. A rollback needs no step: N-1 refreshes and ends N's sessions as above, and
       each lapses 30 days after its last refresh.
       `tests/unit/test_password_sign_in_session.py`,
       `tests/unit/test_org_admin_issue_time.py`, `tests/unit/test_sign_in_client.py` and

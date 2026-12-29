@@ -6,7 +6,6 @@ import { version } from "../package.json";
 import { noteCallEnd, noteCallStart } from "./lib/vitalsCounter";
 import { claimsFromToken, tokenPayload } from "./lib/boot";
 import { ApiError, apiErrorFromResponse } from "./lib/errors";
-import { isRecord } from "./lib/guards";
 import { DECLARATION, observe } from "./lib/sessionProtection";
 import { wait } from "./lib/wait";
 export { ApiError } from "./lib/errors";
@@ -132,13 +131,12 @@ export function setSession(access: string, refresh: string | null | undefined): 
   if (refresh && stored) holdRefresh(stored, refresh);
 }
 
-/** Keep `refresh` as the refresh token of `access`'s session; a token naming no session
- *  holds none. */
+/** Keep `refresh` as the refresh token of `access`'s session. A token naming no session
+ *  keeps none, and one kept for another session refreshes nothing (`refreshFor`). */
 function holdRefresh(access: string, refresh: string): void {
   const sid = claimsFromToken(access)?.session;
   // Neither a session id nor a refresh token holds a space.
   if (sid) localStorage.setItem(KEY_REFRESH, `${sid} ${refresh}`);
-  else localStorage.removeItem(KEY_REFRESH);
 }
 
 /** The refresh token held for `t`'s session, or null. It is kept with the id of its session,
@@ -169,7 +167,13 @@ export function clearToken(): void {
 // it, so a token's end is judged on the server's time.
 let clockSkewMs = 0;
 // The refresh this tab has in flight: every call that needs one waits for it.
-let refreshing: Promise<boolean> | null = null;
+let refreshing: Promise<Refreshed> | null = null;
+
+/** What a refresh of the stored session came to: `fresh`, a fresh token is stored, by this
+ *  tab or another; `ended`, the server refused its refresh token, or none is held;
+ *  `unanswered`, no answer said either (the server or the network away), and the refresh
+ *  token stays for the next try. */
+export type Refreshed = "fresh" | "ended" | "unanswered";
 
 /** Whether `t` has less than a quarter of its lifetime left, or none. */
 function nearItsEnd(t: string): boolean {
@@ -186,61 +190,49 @@ function dueForRefresh(): string | null {
   return t && refreshFor(t) && nearItsEnd(t) ? t : null;
 }
 
-/** Refresh the stored access token first when it is due (`dueForRefresh`), so no call goes
- *  with a token about to be refused. */
-export async function keepFresh(): Promise<void> {
-  const due = dueForRefresh();
-  if (due) await refreshSession(due);
-}
-
 /** Replace `stale`, the stored access token of a password sign-in's session, with the next
- *  one its refresh token gets: one refresh at a time in this tab, and in this browser under
- *  a lock, since a refresh token spent twice ends its session. True when a fresh token is
- *  stored, by this call or by another tab meanwhile. A refusal drops the refresh token (the
- *  session ended); a server that cannot be reached keeps it for the next call. */
-export function refreshSession(stale: string): Promise<boolean> {
-  const locks: LockManager | undefined = globalThis.navigator?.locks;
-  const run = () => refreshOnce(stale);
-  // `request` settles with the callback's promise settled, which its typing leaves nested.
-  refreshing ??= (locks ? locks.request(KEY_REFRESH, run).then((fresh) => fresh) : run()).finally(() => {
-    refreshing = null;
-  });
+ *  one its refresh token gets: one refresh at a time in this tab, and one tab at a time in
+ *  this browser (`lib/sessionRefresh`), since a refresh token spent twice ends its session.
+ *  A refusal drops the refresh token. */
+export function refreshSession(stale: string): Promise<Refreshed> {
+  refreshing ??= import("./lib/sessionRefresh")
+    .then((m) => m.oneTabAtATime(KEY_REFRESH, () => refreshOnce(stale, m.exchange)))
+    .catch((): Refreshed => "unanswered")
+    .finally(() => {
+      refreshing = null;
+    });
   return refreshing;
 }
 
-async function refreshOnce(stale: string): Promise<boolean> {
-  // Another tab refreshed while this one waited for the lock: its token is the session's.
-  if (token() !== stale) return !!token();
+async function refreshOnce(
+  stale: string,
+  exchange: typeof import("./lib/sessionRefresh").exchange,
+): Promise<Refreshed> {
+  // Another tab refreshed while this one waited its turn: its token is the session's.
+  if (token() !== stale) return token() ? "fresh" : "ended";
   const held = localStorage.getItem(KEY_REFRESH);
   const refresh = refreshFor(stale);
-  if (!refresh) return false;
-  let r: Response;
-  try {
-    r = await fetch("/oauth/token", {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh, client_id: DASHBOARD_CLIENT }),
-      signal: boundedSignal(),
-    });
-  } catch {
-    return false;
+  if (!refresh) return "ended";
+  const got = await exchange(refresh, DASHBOARD_CLIENT, boundedSignal());
+  if (got === "unanswered") return got;
+  if (got === "refused") {
+    if (localStorage.getItem(KEY_REFRESH) === held) localStorage.removeItem(KEY_REFRESH);
+    return "ended";
   }
-  if (!r.ok) {
-    // Refused: the session ended (a sign-out, a revocation, its token spent elsewhere). A 503
-    // keeps the token for the next call.
-    if (r.status < 500 && localStorage.getItem(KEY_REFRESH) === held) localStorage.removeItem(KEY_REFRESH);
-    return false;
-  }
-  const body: unknown = await r.json().catch(() => null);
-  if (!isRecord(body) || typeof body.access_token !== "string") return false;
   // A sign-out or another sign-in here while the refresh ran: that change stands.
-  if (token() !== stale) return false;
-  const iat = tokenPayload(body.access_token)?.iat;
+  if (token() !== stale) return "ended";
+  const iat = tokenPayload(got.access)?.iat;
   if (typeof iat === "number") clockSkewMs = iat * 1000 - Date.now();
-  localStorage.setItem(KEY_TOKEN, body.access_token);
-  if (typeof body.refresh_token === "string") holdRefresh(body.access_token, body.refresh_token);
+  localStorage.setItem(KEY_TOKEN, got.access);
+  if (got.refresh) holdRefresh(got.access, got.refresh);
   else localStorage.removeItem(KEY_REFRESH);
-  return true;
+  return "fresh";
+}
+
+/** The error of a call whose refused token's refresh no one answered: the session may well
+ *  live, so it reads as the server being away, which a retry asks again. */
+function refreshUnanswered(): ApiError {
+  return new ApiError({ status: 503, code: "AUTH_UNAVAILABLE" });
 }
 
 /** Call `fn` with each token another tab of this origin stores (a sign-in there), or null
@@ -376,7 +368,7 @@ export interface WhoAmI {
 }
 
 /** Only an omitted token asks about the stored account. A link's token is checked before storage. */
-export async function whoami(asToken?: string | null): Promise<WhoAmI> {
+export async function whoami(asToken?: string | null, refreshed = false): Promise<WhoAmI> {
   const headers = { ...DECLARATION, ...authHeader(asToken) };
   const r = await fetch("/v1/whoami", { headers, signal: boundedSignal() });
   // A refused token answers 200 with authenticated=false. Anything else not ok (a replica
@@ -384,7 +376,15 @@ export async function whoami(asToken?: string | null): Promise<WhoAmI> {
   // Behind a proxy a refusal is the proxy's own 401 or 403: signed out, as before.
   if (PROXY_MODE && (r.status === 401 || r.status === 403)) return { authenticated: false };
   if (!r.ok) throw await apiErrorFromResponse(r);
-  return readJson(r);
+  const w = await readJson<WhoAmI>(r);
+  // The stored token of a password session, refused (it ran out while the browser was away):
+  // whoami asks again about the token its refresh gets, and a refresh no one answered says
+  // nothing of the session, which whoami's callers keep.
+  const asked = asToken === undefined ? token() : asToken;
+  if (w.authenticated || refreshed || !asked || asked !== token() || !refreshFor(asked)) return w;
+  const got = await refreshSession(asked);
+  if (got === "unanswered") throw refreshUnanswered();
+  return got === "fresh" ? whoami(token(), true) : w;
 }
 
 /** `undecided`: an idea put forward in a session and never decided, which session start,
@@ -845,8 +845,9 @@ async function send(
   headers: Record<string, string>,
   keepalive = false,
 ): Promise<Response> {
-  // Awaited only when due: any other call reaches fetch with no await before it.
-  const due = dueForRefresh();
+  // Awaited only when due: any other call reaches fetch with no await before it. A call sent
+  // as the page goes away waits for nothing: the refresh's answer would be lost with it.
+  const due = keepalive ? null : dueForRefresh();
   if (due) await refreshSession(due);
   const sent = token();
   // Another tab may have stored another person's token a moment ago, before this one heard
@@ -882,10 +883,14 @@ async function send(
         },
   );
   if (r.status === 401 && sent) {
-    // A password session's token refused before its end (this browser's clock behind the
-    // server's): its refresh token is asked once, and the call goes with the next token.
-    if (!retried && refreshFor(sent) && (await refreshSession(sent)))
-      return send(method, path, body, signal, true, headers, keepalive);
+    // A password session's token refused (it ran out while the browser was away, or this
+    // browser's clock is behind the server's): its refresh token is asked once, and the call
+    // goes with the next token. A refresh no one answered ends nothing.
+    if (!retried && !keepalive && refreshFor(sent)) {
+      const got = await refreshSession(sent);
+      if (got === "fresh") return send(method, path, body, signal, true, headers, keepalive);
+      if (got === "unanswered") throw refreshUnanswered();
+    }
     // The first refusal of the stored token ends the session, with no await between the
     // check and the end, so concurrent ones end it once.
     const ending = sent === token();

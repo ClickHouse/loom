@@ -115,8 +115,8 @@ async def _removal(org: str, subject: str, actor: str, *, keep_one: bool) -> boo
 
 async def end_tokens(org: str, subject: str, actor: str) -> None:
     """Write the cutoff that ends the tokens carrying org_admin in `org` that were issued to
-    `subject` so far. Sign-in writes org_admin into the token, and a password sign-in's token
-    lives a year and never refreshes. One subject name in another org is another account.
+    `subject` so far. Sign-in writes org_admin into the token, which keeps it until it
+    expires. One subject name in another org is another account.
 
     Taken from the clock once the revoke returned, when every later read sees it: a token
     whose role was read before that was issued before it (`login.roles_at_issue`). The

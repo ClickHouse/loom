@@ -8,16 +8,18 @@ connected accounts and their own coding agent hang off. Against the in-memory st
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import login, oauth, revocation, scim, sign_in_client
+from server.auth import login, oauth, org_connections, revocation, scim, sign_in_client
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.auth.reader_identity import reader_subject, signed_in_subject
 from server.auth.sessions import is_primary_session
+from server.core import pg
 from server.core.errors import register_exception_handler
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
 
@@ -109,6 +111,10 @@ def test_a_password_sign_in_starts_a_dashboard_sign_in_session(world: dict[str, 
     assert (auth.sign_in_client, auth.credential_kind) == ("dashboard", "person")
     assert auth.issued_at is not None and auth.expires_at is not None
     assert auth.expires_at - auth.issued_at == oauth.settings.oauth_access_token_ttl_seconds
+    assert (
+        out["expires_at"]
+        == datetime.fromtimestamp(auth.expires_at, UTC).replace(tzinfo=None).isoformat()
+    )
     # The session's refresh token, for the dashboard's client, kept only as its hash.
     [grant] = world["store"].refresh.values()
     assert (grant["client_id"], grant["family"]) == (sign_in_client.CLIENT_ID, auth.session_id)
@@ -234,3 +240,33 @@ def test_a_session_that_cannot_be_issued_answers_503_to_retry(
     assert r.status_code == 503 and r.headers["retry-after"] == "5"
     assert r.json()["detail"]["code"] == "AUTH_UNAVAILABLE"
     assert world["events"] == []
+
+
+def test_it_stops_refreshing_once_the_deployment_signs_in_through_its_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails if a password session outlives the switch to single sign-on: a local password
+    skips the provider's MFA and outlives a deactivation there."""
+    c = _client()
+    out = _signed_in(c)
+    monkeypatch.setattr(oauth.settings, "oauth_login_provider", "oidc")
+    r = _refresh(c, out["refresh_token"])
+    assert (r.status_code, r.json()["error"]) == (400, "invalid_grant")
+
+
+def test_it_stops_refreshing_once_its_org_signs_in_through_its_own_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails if a password session of an org that now signs in through its own identity
+    provider refreshes on: the org's people sign in through it."""
+    c = _client()
+    out = _signed_in(c)
+
+    async def closed() -> frozenset[str]:
+        return frozenset({"acme"})
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(org_connections, "closed_orgs", closed)
+    r = _refresh(c, out["refresh_token"])
+    assert (r.status_code, r.json()["error"]) == (400, "invalid_grant")
+    assert "identity provider" in r.json()["error_description"]
