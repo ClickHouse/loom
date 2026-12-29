@@ -35,11 +35,14 @@ const ADMIN: KnowledgeCatalogOutput = fixture.admin;
 const COMPOSITE: CatalogCard = fixture.composite;
 const VIEWER: KnowledgeCatalogOutput = fixture.viewer;
 const EMPTY: KnowledgeCatalogOutput = { sources: [], repository_sets: [], pushed_sets: [], summary: [], next: null };
+// An answer with no source's card: only repository document sets, or only pushed sets.
+const SETS_ONLY: KnowledgeCatalogOutput = { ...EMPTY, repository_sets: ADMIN.repository_sets };
+const PUSHED_ONLY: KnowledgeCatalogOutput = { ...EMPTY, pushed_sets: ADMIN.pushed_sets };
 const WAIT = { timeout: 5000 };
 // The opening line, and the sentences it adds for an admin whose cards carry spend, rate and
 // lint.
 const INTRO =
-  "Each source has a card here: what the source holds and how current it is. Agents read the catalogue, including each source's example questions, to choose where to look before they search.";
+  "Each source has a card here that says what it holds and how current it is. Agents read the catalogue, including each source's example questions, to choose where to look before they search.";
 const adminIntro = (noun: PlaceNoun) =>
   `${INTRO} You administer this ${noun}, so the cards also show spend over the last 30 days, upstream rate and lint findings. On a source's card, Edit card… changes it.`;
 // Every part a card shows, the contract included: what each read of the tab names.
@@ -108,13 +111,15 @@ describe("the Catalogue tab", () => {
 
   // Fails when the tab does not open with what the catalogue is, with sources or without,
   // draws it as a heading, tells a reader who does not administer the place, or an admin of
-  // a tab with no card, of the spend, rate, lint findings or Edit card only an admin's cards
-  // carry, or names the wrong place.
+  // a tab with no source's card, of the spend, rate, lint findings or Edit card only an
+  // admin's source cards carry, or names the wrong place.
   it.each([
     ["a viewer, with sources", false, VIEWER, "namespace", false],
     ["a viewer, with no source", false, EMPTY, "namespace", false],
     ["an admin, with sources", true, ADMIN, "namespace", true],
     ["an admin, with no source", true, EMPTY, "namespace", false],
+    ["an admin, with only repository document sets", true, SETS_ONLY, "namespace", false],
+    ["an admin, with only pushed sets", true, PUSHED_ONLY, "namespace", false],
     ["a collection's admin", true, ADMIN, "collection", true],
   ] as const)("says what the catalogue is to %s", async (_who, admin, answer, noun, adminLine) => {
     answers = [page(answer)];

@@ -20,7 +20,7 @@ export const LINT_ABSENT = "Lint findings are not available from this server.";
 // state and clocks), and what an agent's catalogue read carries by default beyond what the
 // tab shows (each source's example questions).
 const CATALOGUE_INTRO =
-  "Each source has a card here: what the source holds and how current it is. Agents read the catalogue, including each source's example questions, to choose where to look before they search.";
+  "Each source has a card here that says what it holds and how current it is. Agents read the catalogue, including each source's example questions, to choose where to look before they search.";
 /** The opening line's addition for a namespace admin whose answer carries their parts:
  *  what only their cards show, and where a source's card is edited. */
 const adminIntro = (noun: PlaceNoun) =>
@@ -97,11 +97,8 @@ export function Catalogue({
   );
   const again = () => setNonce((n) => n + 1);
 
-  // Plain text, not a heading: the tab's name is its title. It shows while the tab reads and
-  // after a failed read too, since what the tab is does not wait on its answer. The admin's
-  // sentences wait for the cards, stay out of an empty tab, and stay out when the server
-  // ignored `lint`: it names it only for a caller it does not take as the namespace's admin,
-  // whose cards then carry no spend, rate or lint.
+  // Plain text, not a heading: the tab's name is its title. The server ignores `lint` for a
+  // caller it does not take as the namespace's admin, whose cards then carry no admin parts.
   const intro = (adminParts: boolean) => (
     <p className="text-sm text-text-muted">
       {CATALOGUE_INTRO}
@@ -143,9 +140,11 @@ export function Catalogue({
     </ul>
   );
   const empty = !sources.length && !repositorySets.length && !pushedSets.length;
+  // Only a source's card carries spend, rate and lint findings, and only it has Edit card.
+  const sourceCards = sources.some((c) => c.type === "source");
   return (
     <div className="space-y-4" aria-busy={busy || undefined}>
-      {intro(admin && !lintIgnored && !empty)}
+      {intro(admin && !lintIgnored && sourceCards)}
       <div className="flex flex-wrap items-center justify-end gap-3">
         {admin && lintIgnored && <p className="mr-auto text-sm text-text-muted">{LINT_ABSENT}</p>}
         <Button type="secondary" htmlType="button" iconLeft="refresh" onClick={again}>
