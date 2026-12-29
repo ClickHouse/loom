@@ -2598,7 +2598,7 @@ class SourceCatalog:
         return self._report_paths(query)
 
     def _spelling_paths(self, pair: tuple[str, str, str]) -> tuple[str, ...] | None:
-        if not self._spellings or not file_spelling_pairs.reported(pair[0]):
+        if not file_spelling_pairs.reported(pair[0]):
             return None
         ranked = file_passage_terms.ranked(self._passage_docs, pair, _digest)
         return file_spelling_pairs.select(pair, self._spellings, ranked)

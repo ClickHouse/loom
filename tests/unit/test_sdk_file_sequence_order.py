@@ -115,6 +115,16 @@ def test_returns_builder_then_consumer(query: str, deferred: bool) -> None:
         read.assert_called_once_with(_COMMIT, catalog.source_paths)
 
 
+def test_an_answer_that_must_leave_the_builder_out_gets_no_file() -> None:
+    sources = _files()
+    local = _catalog(_listing(sources)).with_sources(sources, expected_commit=_COMMIT)
+    assert local
+    report, _, questions = _REPORT.partition(". ")
+    assert report and questions
+    limited = f"An answer that doesn't mention the canvas is enough. {questions}"
+    assert not local.shortlist(limited, expected_commit=_COMMIT)
+
+
 _CACHED = """from .runtime import FilterGroup
 
 class Canvas:

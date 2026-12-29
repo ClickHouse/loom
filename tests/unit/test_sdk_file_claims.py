@@ -141,6 +141,20 @@ def test_an_ordinary_report_stays_with_the_ranking(query: str) -> None:
     assert catalog.source_paths_for(query, expected_commit=_COMMIT) == tuple(_FILES)
 
 
+def test_a_spelling_report_that_nothing_verifies_is_not_ranked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    local = _catalog(_FILES).with_sources(_FILES, expected_commit=_COMMIT)
+    assert local and not local._spellings
+    monkeypatch.setattr(SourceCatalog, "_action_paths", Mock(side_effect=AssertionError))
+    query = (
+        "Our coupon form accepts Red_Box but rejects Red_Box_. Which rule forbids the trailing "
+        "underscore, and why does the accepted coupon keep its case?"
+    )
+    assert file_passages.actions(query)
+    assert not local.shortlist(query, expected_commit=_COMMIT)
+
+
 def test_a_claimed_symptom_and_action_get_no_passage_match() -> None:
     """The same report without the name is answered (`test_sdk_file_aligned_reports.py`)."""
     query = f"{aligned._OBS.replace('stream', 'FrameBuffer')} {aligned._ASK}"
@@ -170,6 +184,10 @@ def test_a_claimed_symptom_and_action_get_no_passage_match() -> None:
         ("The results do not include the wallet.", True),
         ("In all cases don't include the wallet.", True),
         ("I want an answer that does not include the wallet.", True),
+        ("An answer that doesn't mention the wallet is enough.", True),
+        ("An answer which does not show the wallet is enough.", True),
+        ("The answer here does not include the wallet.", True),
+        ("The part you do not mention is the wallet.", True),
         ("My team does not want files from the wallet.", True),
         ("My reviewers do not want files from the wallet.", True),
         ("The response does not need the wallet.", True),
