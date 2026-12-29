@@ -20,10 +20,16 @@ from server.memory.app.ask.retrieval_legs import _order_window_turns
 from server.memory.app.ask.source_context import cancel_and_drain
 from server.memory.app.ask.state import (
     _LAST_SYNTH_MODEL,
+    _UNKEYED_PROMPT,
     _premise_verdict_of_last_call,
     _retain_task_result,
 )
-from server.memory.app.ask.synthesis import _not_recorded_second, _synthesize
+from server.memory.app.ask.synthesis import (
+    _holds_unkeyed_text,
+    _not_recorded_second,
+    _synthesize,
+    _uncached_when,
+)
 from server.memory.domain.ask_definitions import evidence_rows, holds_definitions_of_one_name
 from server.memory.domain.query_planner import technical_identifiers
 from server.memory.domain.search_types import hit_row_key
@@ -534,7 +540,11 @@ async def _audit_answer(
     session turn (`read_turns`). Returns (verdict, consistency note, premise
     note, the deferred judge run or None). The deferred judge runs after the
     response, so it carries the answer's namespaces, `carried`, itself
-    (`endpoint_posture.carrying`)."""
+    (`endpoint_posture.carrying`). The judge's prompt holds the answer and the
+    rows it cites, so after a synthesis of the ask sent a prompt that held text
+    no memory key names (`state._UNKEYED_PROMPT`; `synthesis._holds_unkeyed_text`
+    lists the kinds) its call skips the response cache as that synthesis did
+    (`synthesis._uncached_when`)."""
     from server.core import request_work as _rw
     from server.memory.domain import synth_policy as _policy
 
@@ -547,6 +557,7 @@ async def _audit_answer(
 
     _rw.mark_stage("synthesis")
     verdict = _ac.Verdict()
+    unkeyed = _UNKEYED_PROMPT.get()  # read here: the deferred judge runs later
     _deferred_judge: Any = None
     _cons_mode = str(consistency_mode or _settings.memory_ask_consistency_mode)
     if (
@@ -567,14 +578,15 @@ async def _audit_answer(
         )
 
         async def _deferred_judge() -> Any:
-            with endpoint_posture.carrying(carried):
+            with endpoint_posture.carrying(carried), _uncached_when(unkeyed):
                 return await _ac.check(_judge, _q, _a, _rows)
 
     elif bool(_settings.memory_ask_consistency_check) and _cons_mode != "deferred":
         judge = llm_cheap if llm_cheap is not None else llm
-        verdict = await _ac.check(
-            judge, question, ans.answer, evidence_rows(run.memories, ans.cited)
-        )
+        with _uncached_when(unkeyed):
+            verdict = await _ac.check(
+                judge, question, ans.answer, evidence_rows(run.memories, ans.cited)
+            )
 
     # Fall back to citing all grounding memories when the model emitted no
     # parseable markers.
@@ -694,18 +706,23 @@ async def _run_deep_pass(
 ) -> Any:
     """The deep-evidence selection over the ranked pool —
     shared by the serial call and the pre-started task. When `held_out` (the ask's pool
-    holds probationary rows out), the turns it opens leave out what probation holds."""
+    holds probationary rows out), the turns it opens leave out what probation holds.
+    The selector's prompt lists each candidate's excerpt, so when a candidate is a raw
+    session turn or a fact shown as its source passage its call skips the response cache
+    (`synthesis._uncached_when`)."""
     from server.memory.app.deep_evidence import deep_evidence_pass
 
     pool_n = int(settings.memory_ask_deep_evidence_pool)
-    return await deep_evidence_pass(
-        llm=client if selector == "llm" else None,
-        question=search_input.query,
-        candidates=ranked[:pool_n] or memories,
-        search_input=search_input,
-        reason=trigger,
-        max_memories=int(settings.memory_ask_deep_evidence_max_memories),
-        max_chars_per_memory=int(settings.memory_ask_deep_evidence_max_chars_per_memory),
-        max_chars_total=int(settings.memory_ask_deep_evidence_max_chars),
-        held_out=held_out,
-    )
+    candidates = ranked[:pool_n] or memories
+    with _uncached_when(_holds_unkeyed_text(candidates)):
+        return await deep_evidence_pass(
+            llm=client if selector == "llm" else None,
+            question=search_input.query,
+            candidates=candidates,
+            search_input=search_input,
+            reason=trigger,
+            max_memories=int(settings.memory_ask_deep_evidence_max_memories),
+            max_chars_per_memory=int(settings.memory_ask_deep_evidence_max_chars_per_memory),
+            max_chars_total=int(settings.memory_ask_deep_evidence_max_chars),
+            held_out=held_out,
+        )

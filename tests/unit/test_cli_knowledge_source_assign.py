@@ -100,6 +100,46 @@ def test_a_widening_without_its_hash_prints_the_preview_and_the_confirming_comma
     assert [w for w in words if w in ("--mining", "--no-mining")] == switch
 
 
+@pytest.mark.parametrize(
+    ("decisions", "line"),
+    [
+        (
+            {"move": 1, "retire": 1},
+            "1 decision a person confirmed moves into docs with its id; 1 unreviewed decision"
+            " is removed and mined again from the copies in docs.",
+        ),
+        (
+            {"move": 4, "retire": 3},
+            "4 decisions people confirmed move into docs with their ids; 3 unreviewed"
+            " decisions are removed and mined again from the copies in docs.",
+        ),
+        (
+            {"move": 0, "retire": 3},
+            "3 unreviewed decisions are removed and mined again from the copies in docs.",
+        ),
+        ({"move": 2, "retire": 0}, "2 decisions people confirmed move into docs with their ids."),
+        ({"move": 0, "retire": 0}, None),
+        (None, None),
+    ],
+)
+def test_a_widenings_preview_says_what_becomes_of_the_decisions(
+    server: _Server,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    decisions: dict[str, int] | None,
+    line: str | None,
+) -> None:
+    """Fails when a widening's preview does not say how many decisions people confirmed
+    move into the namespace and how many unreviewed ones are mined again, says a count of
+    0, or prints a decisions line when the answer counts none."""
+    server.refusal = {"code": "PRECONDITION_FAILED", "message": "m", "reason": "preview_required"}
+    monkeypatch.setitem(PREVIEW, "decisions", decisions)
+    assert run_source([*ASSIGN, "--access", "namespace"]) == 2
+    lines = capsys.readouterr().err.splitlines()
+    told = [entry for entry in lines if "decision" in entry]
+    assert told == ([line] if line else [])
+
+
 @pytest.mark.parametrize("ignored", [False, True])
 def test_a_first_assignment_prints_the_switch_only_when_the_server_stored_it(
     server: _Server, capsys: pytest.CaptureFixture[str], ignored: bool

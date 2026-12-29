@@ -349,14 +349,6 @@ async def handle_profile_render(input: ProfileRenderInput) -> ProfileRenderOutpu
 
     from server.core.ch import get_client as _get_ch
 
-    if input.format not in ("xml", "markdown"):
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "INVALID_FORMAT",
-                "message": "format must be 'xml' or 'markdown'",
-            },
-        )
     if input.scope not in ("namespace", "this_agent"):
         raise HTTPException(
             status_code=422,

@@ -455,12 +455,32 @@ MECHANISMS: tuple[Mechanism, ...] = (
                 "a held document outlives its erasure until the hold's release",
                 ("held_keys", "hold_waits"),
             ),
-            (
-                "content-erasure-scopes",
-                "an erased version's rows leave every content table",
-                ("pass_marks", "pass_sets"),
-            ),
         )
+    ),
+    # The masking and compaction passes, whose cases (cases.PLAN) land with the content
+    # profile.
+    Mechanism(
+        name="content masking and compaction passes",
+        protects="an erased version's rows leave every content table",
+        code=("server/erasure/app/content_masking.py", "server/erasure/app/content_compaction.py"),
+        tests=(),
+        cases={},
+        shard_tables=("pass_marks", "pass_sets"),
+        workers=("content_masking", "content_compaction"),
+        owner="content-erasure-scopes",
+    ),
+    # The erasure reclaim pass reads the content directory for which orgs it leaves unstamped.
+    Mechanism(
+        name="erasure receipt stamp",
+        protects="a receipt's storage_clear_at, once its saga's rows left every part",
+        code=(),
+        tests=(),
+        cases={},
+        workers=("erasure_reclaim",),
+        reason=(
+            "it only reads which orgs hold a content namespace and sends nothing to a shard,"
+            " and a failed read stamps none of the receipts it was read for"
+        ),
     ),
 )
 

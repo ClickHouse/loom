@@ -884,10 +884,11 @@ never a narrowing's copies left in the namespace with no entry that withholds th
   `sharing.roles` gives the caller viewer on it, as `grants.list` needs, and
   `losing_reach_truncated` says the cut dropped a subject or a hidden collection grants
   one not listed. `readers`, filled both ways, is the count `collection_readers` gives,
-  the one the source's acknowledgement stores, and
-  `decisions.move` the decisions mined from the copies a person confirmed or pinned, or
-  whose outcome was recorded, which the switch keeps (`decision_lineage.source_decisions`,
-  which reads no edit). None of them is in the hash.
+  the one the source's acknowledgement stores, and `decisions`, filled both ways too, the
+  decisions mined from the copies that only they support, counted from lineage
+  (`decision_moves.dry_run`): `move` those a person confirmed, pinned or edited, `retire`
+  the rest. None of them is in the hash. Once a widening is stored the moves run
+  ([path changes](decision-lineage.md#path-changes)).
 - **Widening** (`mirrored` to `namespace`) shows the copies to every reader of the
   namespace, so the call confirms it with the `preview_sha256` of its preview. The hash
   covers the change (the op, the org, the namespace, the source's name, id and row

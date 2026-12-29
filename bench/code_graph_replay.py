@@ -136,8 +136,7 @@ def _helpers(
     exact: set[str],
     values: dict[str, float],
 ) -> list[str]:
-    # Serving can fill a route only in a batch already fetching a scored definition.
-    if not c.query or graph.partial or not values.keys() - set(base):
+    if not c.query or graph.partial or not values:
         return []
     request = connectivity.directed_request(c.query, [nodes[u] for u in base])
     if request is None:
@@ -182,8 +181,10 @@ def _helpers(
         )
     calls: dict[tuple[str, str], str] = {}
     connectivity._record(rows, spans, calls, evidence)
-    path = connectivity._helpers(evidence, graph, calls, spans, seeds, exact)
-    if not set(path).difference(values, base):
+    path = connectivity._helpers(evidence, graph, calls, spans, seeds, exact, values)
+    # A missing step can only join a batch already fetching a scored definition.
+    ranked = set(base)
+    if values.keys() <= ranked and not ranked.issuperset(path):
         return []
     return connectivity._complete(path, spans, seeds, units, None)
 

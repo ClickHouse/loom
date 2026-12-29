@@ -4,12 +4,12 @@ runs on the shard's client (`ch.ContentShardClient`) and starts with its marker.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import datetime, timedelta
 from typing import Any, Final
 from uuid import UUID
 
-from server.core import ch, ch_params
+from server.core import ch, ch_params, governance_journal
 from server.knowledge.domain.access_groups import (
     AccessScope,
     Group,
@@ -99,6 +99,17 @@ _UNREFERENCED = (
     f"AND ns_id = {{ns_id:UInt64}} AND access_group IN ({_RECORDED})) "
     "ORDER BY group_hex LIMIT {limit:UInt32}"
 )
+
+
+# Each namespace's newest record at or before a time, by the run that wrote it: run numbers
+# are drawn at random, so the newest is the latest `ins_time`.
+_RECORDS = (
+    "/* content:access_records */ SELECT org_id, ns_id, argMax(run, ins_time) AS run "
+    "FROM pass_sets WHERE kind = {kind:String} AND ins_time <= {before:DateTime64(3)} "
+    "GROUP BY org_id, ns_id"
+)
+# The tables a deleted group leaves: its rows of each writer bucket and its members.
+_GROUP_TABLES: Final = ("access_groups", "access_members")
 
 
 def _key(org_id: int, ns_id: int) -> dict[str, Any]:
@@ -298,6 +309,50 @@ async def unreferenced(
         },
     )
     return [_group(r) for r in rows]
+
+
+async def records(client: ch.ContentShardClient, before: datetime) -> dict[tuple[int, int], int]:
+    """Each namespace's newest record of unreferenced groups (`record_rows`) written at or
+    before `before`: the run number of the compaction run that wrote it."""
+    rows = await client.query_all(_RECORDS, {"kind": RECORD_KIND, "before": before})
+    return {(int(r["org_id"]), int(r["ns_id"])): int(r["run"]) for r in rows}
+
+
+async def insert_record(client: ch.ContentShardClient, rows: Sequence[Mapping[str, Any]]) -> None:
+    if rows:
+        await client.insert("pass_sets", [dict(r) for r in rows])
+
+
+async def indexes_of(
+    client: ch.ContentShardClient, org_id: int, ns_id: int, groups: Collection[bytes]
+) -> set[int]:
+    """The indexes the namespace's writer buckets gave `groups`."""
+    params = _key(org_id, ns_id)
+    term = _one_of(params, groups)
+    rows = await client.query_all(
+        "/* content:access_group_indexes */ SELECT DISTINCT group_index FROM access_groups "
+        f"WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} AND {term}",
+        params,
+    )
+    return {int(r["group_index"]) for r in rows}
+
+
+async def delete(
+    client: ch.ContentShardClient, org_id: int, ns_id: int, groups: Collection[bytes]
+) -> None:
+    """Delete `groups` of the namespace with their members, one delete a table, under the
+    housekeeping path `knowledge.group_deletion`: a batch that references one writes its
+    rows again."""
+    params = _key(org_id, ns_id)
+    term = _one_of(params, groups)
+    with governance_journal.not_journalled("knowledge.group_deletion"):
+        for table in _GROUP_TABLES:
+            await client.execute(
+                f"/* content:access_group_delete */ DELETE FROM {table} "
+                f"WHERE org_id = {{org_id:UInt64}} AND ns_id = {{ns_id:UInt64}} AND {term}",
+                params,
+                form_params=True,
+            )
 
 
 def group_rows(

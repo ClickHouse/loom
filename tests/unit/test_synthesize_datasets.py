@@ -29,6 +29,7 @@ from server.knowledge.api.models_query import (
 )
 from server.knowledge.domain import answer_plan as ap
 from server.memory.domain import corpus_synthesis as cs
+from server.memory.domain.prompt_fence import BLOCK_END_NOTE
 
 ORDERS = {"alias": "o", "source_uri": "repo://orders.csv", "dataset_id": "ds_orders"}
 
@@ -105,9 +106,37 @@ def test_the_prompt_lists_each_dataset_and_says_why_a_plan_was_refused() -> None
     assert "refused" not in prompt
     retry = ap.plan_prompt("t", schemas, "no column 'amt'", '{"plan": {"select": ["amt"]}}')
     # The refused reply is shown with its reason, so the model corrects what it sent.
-    assert (
-        'Your last reply: {"plan": {"select": ["amt"]}}\nIt was refused: no column \'amt\'' in retry
+    assert '\n{"plan": {"select": ["amt"]}}\n' in retry and "\nno column 'amt'\n" in retry
+
+
+def test_the_plan_prompt_prints_the_datasets_and_a_refused_reply_as_data() -> None:
+    """A dataset's name and its columns' names are text its source wrote, and a refused
+    reply and its reason can repeat them, so the plan prompt prints each in a `data`
+    block, all under one code drawn from them, and its instructions end with the
+    sentence that says what those markers mean. Fails when a schema line, a refused
+    reply or its reason is printed outside a block."""
+    schemas = [{"alias": "o", "name": "orders.csv", "row_count": 5,
+                "columns": [{"name": "amount", "type": "number"}]}]  # fmt: skip
+    prompt = ap.plan_prompt("Total amount?", schemas)
+    (nonce,) = set(re.findall(r"<<data \w+ ([0-9a-f]{8})>>", prompt))
+    assert prompt == (
+        "QUESTION: Total amount?\n\nDATASETS (alias: name; columns):\n"
+        f"<<data datasets {nonce}>>\n"
+        '- o: "orders.csv" (5 rows); columns: "amount" (number)\n'
+        f"<</data {nonce}>>\n\nJSON:"
     )
+    assert ap.plan_prompt("Total amount?", schemas) == prompt  # the same schemas, the same bytes
+    retry = ap.plan_prompt("t", schemas, "no column 'amt'", '{"plan": {"select": ["amt"]}}')
+    (again,) = set(re.findall(r"<<data \w+ ([0-9a-f]{8})>>", retry))
+    assert again != nonce
+    assert retry.endswith(
+        f"<</data {again}>>\n\n"
+        f'Your last reply:\n<<data last_reply {again}>>\n{{"plan": {{"select": ["amt"]}}}}\n'
+        f"<</data {again}>>\n"
+        f"It was refused:\n<<data refusal {again}>>\nno column 'amt'\n<</data {again}>>\n"
+        "Propose a corrected plan.\n\nJSON:"
+    )
+    assert ap.PLAN_SYSTEM.endswith(f" {ap.PLAN_DATA_NOTE} {BLOCK_END_NOTE}")
 
 
 def test_the_prompt_lists_a_wide_schema_only_to_its_bound_each_name_whole() -> None:
@@ -401,7 +430,10 @@ async def test_a_refused_plan_is_proposed_again_once_with_why_then_abstains(
     llm = _LLM(["not json", PLAN], answer="Total [knowledge.query#1]")
     stores = Stores(monkeypatch, llm)
     out = await _synthesize()
-    assert "It was refused: the reply held no JSON object" in llm.calls[1][1]
+    assert re.search(
+        r"It was refused:\n<<data refusal [0-9a-f]{8}>>\nthe reply held no JSON object\n",
+        llm.calls[1][1],
+    )
     assert out.calculations and not out.abstain
     # A plan the wire model refuses and one the schemas refuse: both are told back.
     llm = _LLM([json.dumps({"plan": {"aggregates": [{"fn": "median", "name": "m"}]}}), PLAN])
@@ -547,9 +579,8 @@ def test_a_task_needs_documents_or_datasets_each_with_an_alias_of_its_own() -> N
         )
     # With no dataset there is no calculation to confuse it with.
     KnowledgeSynthesizeInput(org="o", namespace="n", task="t", source_uris=["knowledge.query"])
-    assert cs.ground_citations("x [knowledge.query#1]", {(ap.CALCULATION_SOURCE, 1)})[1] == [
-        "knowledge.query#1"
-    ]
+    read = {(ap.CALCULATION_SOURCE, 1): None}  # the calculation is no chunk
+    assert cs.ground_citations("x [knowledge.query#1]", read)[1] == ["knowledge.query#1"]
 
 
 @pytest.mark.parametrize(

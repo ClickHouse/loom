@@ -1116,6 +1116,14 @@ async def _proposal_decision_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await whole_rows(ORG, NS, [head], ch=ch)
 
 
+async def _any_decision_record(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The probe of whether a mirror holds a decision record (`any_decision_record`): one
+    row on the sort key's (org, namespace, schema_name) prefix."""
+    from server.memory.store import records
+
+    await records.any_decision_record(ORG, NS, ch=ch)
+
+
 async def _memory_webhooks(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.store import webhooks
 
@@ -1977,6 +1985,7 @@ def cases() -> list[Case]:
             rows=_CITED_ROWS,
         ),
         Case("memory_repo.proposal_decision_reads", MR, _proposal_decision_reads, {}),
+        Case("memory_repo.any_decision_record", MR, _any_decision_record, {}),
         Case(
             "deep_evidence",
             DE,

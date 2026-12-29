@@ -1017,13 +1017,14 @@ def readable_sql(
     return items
 
 
-def readable_term(ns_ids: Sequence[int]) -> str:
-    """A code row passes when its namespace's bitmap holds its group index."""
-    if len(ns_ids) == 1:
-        return "bitmapContains(_r0, group_index)"
-    arms = ", ".join(
-        f"ns_id = {{rn{i}:UInt64}}, bitmapContains(_r{i}, group_index)" for i in range(len(ns_ids))
-    )
+def readable_term(ns_ids: Sequence[int], among: Collection[int] | None = None) -> str:
+    """A row passes when its namespace's bitmap holds its group index: the bitmaps of
+    `ns_ids`, `_r<i>` in that order, or of those in `among` alone, for a statement that
+    reads only the namespaces of `among`."""
+    at = [i for i, ns in enumerate(ns_ids) if among is None or ns in among]
+    if len(at) == 1:
+        return f"bitmapContains(_r{at[0]}, group_index)"
+    arms = ", ".join(f"ns_id = {{rn{i}:UInt64}}, bitmapContains(_r{i}, group_index)" for i in at)
     return f"multiIf({arms}, 0)"
 
 

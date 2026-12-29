@@ -409,13 +409,14 @@ describe("the request drawer", () => {
 });
 
 describe("states", () => {
-  it("loads, then says an empty window is empty", async () => {
+  it("explains how read receipts can be missing in an empty window", async () => {
     let answer: (out: AuditReadsOutput) => void = () => {};
     reads.mockImplementation(() => new Promise((resolve) => (answer = resolve)));
     showTab();
     expect(await screen.findByText(words.LOADING_READS)).toBeTruthy();
     answer({ rows: [], since: "2026-12-13T12:00:00Z", until: "2026-12-20T12:00:00Z", next: null });
-    expect(await screen.findByText(words.NO_READS)).toBeTruthy();
+    expect(await screen.findByText("No read receipts in this window")).toBeVisible();
+    expect(screen.getByText(/Receipts can arrive late, expire or be missing/)).toBeVisible();
   });
 
   it("an expired continuation starts again from the first page", async () => {

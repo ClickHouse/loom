@@ -1094,10 +1094,7 @@ describe("the Runs rail badge", () => {
   });
 });
 
-// Fails when Document sources opens anything but the Library with its Sources panel, when
-// both of the Library's entries read as current, or when Documents opened from the panel
-// leaves it open.
-describe("Document sources in the rail", () => {
+describe("Documents in the rail", () => {
   beforeEach(() => {
     seed(viewer, [row("team-a", "viewer")]);
     history.replaceState(null, "", "/memories?namespace=team-a");
@@ -1106,27 +1103,18 @@ describe("Document sources in the rail", () => {
     useStore.setState({ whoami: null, myNamespaces: null, identity: null });
     history.replaceState(null, "", "/");
   });
-  /** The Library's entries that read as the current page. */
-  const current = () =>
-    ["Documents", "Document sources"].filter(
-      (name) => screen.getByRole("link", { name }).getAttribute("aria-current") === "page",
-    );
-
-  it("links to the Library with its Sources panel open, for the namespace picked", () => {
+  const current = () => screen.getByRole("link", { name: "Documents" }).getAttribute("aria-current");
+  it("has one destination for the library and its sources", () => {
     render(<Sidebar />);
-    const link = screen.getByRole("link", { name: "Document sources" });
-    expect(link).toHaveAttribute("href", "/library?namespace=team-a&sources=open");
-    expect(link).toHaveAccessibleDescription(/picked above/);
+    expect(screen.queryByRole("link", { name: "Document sources" })).toBeNull();
     expect(screen.getByRole("link", { name: "Documents" })).toHaveAttribute("href", "/library");
   });
 
-  it("opens the panel and becomes the one current entry, and Documents closes it", async () => {
+  it("returns to documents in the same collection", async () => {
     const user = userEvent.setup();
     render(<Sidebar />);
-    await user.click(screen.getByRole("link", { name: "Document sources" }));
+    await user.click(screen.getByRole("link", { name: "Documents" }));
     expect(useStore.getState().view).toBe("knowledge");
-    expect(new URLSearchParams(window.location.search).get("sources")).toBe("open");
-    expect(current()).toEqual(["Document sources"]);
     // Documents closes the panel and its tab, and keeps the place and the document in view.
     history.replaceState(null, "", "/library?namespace=team-a&collection=c1&doc=d1&sources=open&sources_tab=live");
     await user.click(screen.getByRole("link", { name: "Documents" }));
@@ -1136,16 +1124,14 @@ describe("Document sources in the rail", () => {
       doc: "d1",
     });
     expect(useStore.getState().pendingDocSourceUri).toBeNull();
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     // Documents again keeps the Library's address, as before.
     history.replaceState(null, "", "/documents?namespace=team-a&collection=c1");
     await user.click(screen.getByRole("link", { name: "Documents" }));
     expect(new URLSearchParams(window.location.search).get("collection")).toBe("c1");
   });
 
-  // Fails when the panel's toggle patches the address without a navigation, so the rail's
-  // current entry goes stale, or when a press moves the focus off the toggle.
-  it("moves the current entry with the panel's toggle, and the focus stays on it", async () => {
+  it("keeps Documents current and the toggle focused while opening and closing sources", async () => {
     useStore.setState({ view: "knowledge" });
     history.replaceState(null, "", "/library?namespace=team-a");
     const user = userEvent.setup();
@@ -1168,23 +1154,23 @@ describe("Document sources in the rail", () => {
     }
     render(<Library />);
     const toggle = await screen.findByRole("button", { name: "Sources (1)" });
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     await user.click(toggle);
-    expect(current()).toEqual(["Document sources"]);
+    expect(current()).toBe("page");
     expect(toggle).toHaveFocus();
     await user.click(toggle);
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     expect(toggle).toHaveFocus();
   });
 
-  it("follows the panel when it is opened or closed on the page", () => {
+  it("keeps the same destination for a source link", () => {
     useStore.setState({ view: "knowledge" });
     history.replaceState(null, "", "/library?namespace=team-a");
     render(<Sidebar />);
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
     act(() => useStore.getState().navigate("knowledge", { changes: { sources: "open" } }));
-    expect(current()).toEqual(["Document sources"]);
+    expect(current()).toBe("page");
     act(() => useStore.getState().navigate("knowledge", { changes: { sources: null } }));
-    expect(current()).toEqual(["Documents"]);
+    expect(current()).toBe("page");
   });
 });

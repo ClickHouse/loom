@@ -1111,6 +1111,10 @@ class _MemorySearchHit(
     # (`group:<id>` or `user:<person>` as sent); `unknown` when the namespace's settings
     # could not be read.
     audience_label: str = UNKNOWN
+    # `per_item` on a decision mined from a per-item source: only the people the list of
+    # the item it governs from admits read it, and `namespace` names the collection it
+    # was mined in. Left out on every other hit.
+    access: Literal["", "per_item"] = Field(default="", exclude_if=operator.not_)
 
     # Provenance: how the content entered memory and whether
     # an attestation is live — so a caller can filter on trust post-hoc. False on a hit

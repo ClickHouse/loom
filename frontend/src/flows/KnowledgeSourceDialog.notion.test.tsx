@@ -84,6 +84,7 @@ async function fillWorkspace(dataSources: string) {
   fireEvent.change(screen.getByLabelText(/^Integration token/), { target: { value: "ntn_token_for_tests" } });
   fireEvent.click(screen.getByRole("switch", { name: "Workspace: everything shared with the integration" }));
   const user = userEvent.setup();
+  expect(screen.getByText(/every collection reader can read every imported page/)).toBeInTheDocument();
   await user.click(screen.getByRole("textbox", { name: "Excluded data sources (one per line)" }));
   await user.paste(dataSources);
 }

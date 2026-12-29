@@ -4517,6 +4517,37 @@ settings:
   # its web processes. [restart]
   # content_writer_ports: 64
 
+  # Document versions a user erasure reads from a content shard at a time
+  # (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes
+  # to its writers as one batch per writer bucket, with a head row per version. Read at
+  # each page; the default is an estimate. [live]
+  # content_erasure_page_versions: 1000
+
+  # Seconds between masking passes, each of which deletes from every content shard the
+  # rows of the versions whose heads ended them since its last run and every row of a
+  # dropped namespace (docs/architecture/content-shards.md#the-masking-pass). [restart]
+  # content_masking_interval_seconds: 3600
+
+  # Seconds one masking pass may run over every shard; a shard it does not reach, or
+  # leaves midway, is masked again by the next pass. [restart]
+  # content_masking_pass_seconds: 3000
+
+  # Seconds one compaction pass of content shards may run
+  # (docs/architecture/content-shards.md#the-compaction-pass); a shard it leaves midway
+  # is compacted again by the next pass. [restart]
+  # content_compaction_pass_seconds: 7200
+
+  # Parts of a table one compaction statement rewrites without the rows its patch parts
+  # mask, each statement applied before the next, since a rewrite of a whole table runs
+  # at the merge pool's pace. Read at each table; the default is an estimate. [live]
+  # content_compaction_part_batch: 64
+
+  # Access groups of a namespace one compaction run records as unreferenced, and deletes
+  # with their members once a run a day later finds them unreferenced still
+  # (docs/architecture/content-shards.md#access-groups). Read at each run; the default
+  # is an estimate. [live]
+  # content_compaction_group_page: 10000
+
   # Code rows a namespace's slice of a shard holds under a model before it is trained
   # into IVF lists, read at each batch; a search scans every code row of a slice at or
   # below it and probes the lists of a larger one, read at each search
@@ -4551,8 +4582,9 @@ settings:
   # content_candidate_threads: 32
 
   # Candidates past the page a content search's head check reads in the same round,
-  # which replace in order the page's candidates it refuses
-  # (docs/architecture/content-shards.md#a-content-search). [live]
+  # which replace in order the page's candidates it refuses; also the glossary-only
+  # candidates past the page's quarter that completion and fusion keep, to replace those
+  # the page drops (docs/architecture/content-shards.md#a-content-search). [live]
   # content_page_margin: 20
 
   # Candidates of the fused list a refill round's head check reads, once the margin's
@@ -4587,6 +4619,19 @@ settings:
   # search started may be for a search to join it; an older one may have stalled, so the
   # search sends its own (docs/architecture/content-shards.md#a-content-search). [live]
   # content_shared_read_budgets: 4.0
+
+  # Whether a content search runs the glossary leg when its request sends no `glossary`
+  # (docs/architecture/content-shards.md#the-glossary-leg): on, each one scores a
+  # matched governed definition's other names as its term's words in its lexical leg;
+  # off, only a request that sends `glossary: true` does. On: on a measured corpus the
+  # leg raised alias recall@10 from 0.15 to 0.39 and kept canonical recall@10 (0.79 to
+  # 0.82). [live]
+  # content_search_glossary: true
+
+  # The most of a matched definition's other names a content search's lexical leg looks
+  # for, the first in the definition's order: each reads its words' postings ranges on
+  # every shard in scope. [live]
+  # content_glossary_names_max: 8
 
   # Share of content searches a process samples for the recall check, chosen by request
   # id (docs/architecture/content-shards.md#the-recall-check). The default samples about
@@ -4806,15 +4851,17 @@ settings:
   # [live]
   # knowledge_bm25_capped_blocks_max: 10000
 
-  # Postings the lexical leg over content shards reads of a query term across the whole
-  # search scope, before the read margin: the planner sets one level and key cut-off a
-  # term from the scope's term statistics, and every shard reads its part of them
+  # Postings the lexical leg over content shards reads of a query term in each namespace
+  # of the search scope, before the read margin: the planner sets each namespace's level
+  # and key cut-off of the term from that namespace's term statistics alone, and every
+  # shard that holds the namespace reads its part of them; a list of at most the read
+  # margin times this many is read whole
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_postings_per_term: 16384
 
   # The times LOOM_KNOWLEDGE_CONTENT_LEXICAL_POSTINGS_PER_TERM the lexical leg's planner
-  # aims a term's read at, so the read covers the scope's best postings of the term
-  # though the counts between two kept levels are estimated
+  # aims a term's read in a namespace at, so the read covers the namespace's best
+  # postings of the term though the counts between two kept levels are estimated
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_read_margin: 2.0
 
@@ -4823,6 +4870,15 @@ settings:
   # in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg).
   # [live]
   # knowledge_content_lexical_df_share_cap: 0.1
+
+  # Key ranges of reads cut at a level one shard's candidate statement holds, whose
+  # planning time grows with them: past them, cut reads of one term on the shard share a
+  # range, read to their deepest cut-off, with the same candidates and more rows read; a
+  # query of more cut terms than this keeps a range a term. 64 keep eight namespaces of
+  # eight cut terms a range each; up to 128, a statement of both legs and five query
+  # terms over 240 namespaces holds the server's default parse limits
+  # (docs/architecture/content-shards.md#the-lexical-leg). [live]
+  # knowledge_content_lexical_cut_ranges: 64
 
   # C for a search of one content namespace: the lexical candidates each shard's
   # candidate statement returns, its best by BM25 over the postings it read, and those
@@ -4841,14 +4897,36 @@ settings:
   # [live]
   # knowledge_content_fusion_depth: 100
 
-  # The share of a search scope a caller can read below which the lexical leg reads more
-  # postings a term: this share over the caller's times as many, at most
-  # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
+  # Heads one `knowledge.list` statement reads on a content shard, in key order from its
+  # cursor, before it answers: a page whose heads the caller cannot read answers short,
+  # with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+  # [live]
+  # knowledge_content_list_scan_heads: 5000
+
+  # Documents grep's narrowing statement finds on one content shard before the pages
+  # read their text; a grep that reads past them narrows again from the last
+  # (docs/architecture/content-shards.md#get-list-and-grep). Not measured. [live]
+  # knowledge_content_grep_candidates: 1000
+
+  # Documents one page of a content grep sizes on each shard, or candidates of its
+  # narrowing, before it reads the text of those that fit the page
+  # (docs/architecture/content-shards.md#get-list-and-grep). Not measured. [live]
+  # knowledge_content_grep_page_documents: 64
+
+  # Characters of text one page of a content grep holds, all shards together: a page
+  # keeps its documents in key order while their text, sized before any is read, fits,
+  # and at least its first (docs/architecture/content-shards.md#get-list-and-grep). Not
+  # measured. [live]
+  # knowledge_content_grep_page_chars: 16777216
+
+  # The share of a namespace a caller can read below which the lexical leg reads more
+  # postings of a term in that namespace: this share over the caller's times as many, at
+  # most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_widen_below_share: 0.3
 
-  # The largest factor by which the lexical leg widens its read of a term for a caller
-  # who can read little of the search scope
+  # The largest factor by which the lexical leg widens its read of a term in a namespace
+  # for a caller who can read little of the namespace
   # (docs/architecture/content-shards.md#the-lexical-leg). [live]
   # knowledge_content_lexical_widen_max: 8.0
 
@@ -7170,7 +7248,9 @@ settings:
   # When the window holds a pinned or human-verified memory, one judge call asks whether
   # the question presupposes something it contradicts; if so the synthesizer holds the
   # trusted fact and corrects the premise (premise_conflict / premise_note on the wire).
-  # One read per ask; an LLM call only with trusted rows in the window. [live]
+  # One read per ask; an LLM call only with trusted rows in the window. A trusted row
+  # the window shows as its source passage (`bodies: "source"`) is not checked, and
+  # neither is a raw session turn that joined the window as a hit. [live]
   # memory_ask_premise_check: false
 
   # Synthesis window for a set question ("what books has she read"), like a count's,
@@ -7209,9 +7289,10 @@ settings:
   # Serve the earlier synthesized answer to the same question and shape, with no LLM
   # call, when the synthesis window is byte-identical (same keys, same content_sha256
   # per key); otherwise synthesize and store. An ask whose prompt holds its run's
-  # working-memory blocks neither reuses nor stores one, nor does an ask that shows
-  # source passages or one for an audience that narrows the read, and an ask that read a
-  # raw session turn stores none. A per-request precedents field overrides. [live]
+  # working-memory blocks or the request's recent turns neither reuses nor stores one,
+  # nor does an ask that shows source passages or one for an audience that narrows the
+  # read, and an ask that read a raw session turn stores none. A per-request precedents
+  # field overrides. [live]
   # memory_ask_precedents: false
 
   # Hours a stored precedent stays servable; 0 = no age bound, the evidence alone
@@ -7231,11 +7312,15 @@ settings:
   # [live]
   # memory_ask_precedents_fast_max_age_hours: 1
 
-  # Exact-prompt LLM response cache for every memory.ask synthesis-path call, keyed by
+  # Exact-prompt LLM response cache for the memory.ask synthesis-path calls, keyed by
   # sha256(org, system, user, max_tokens, response_format) per model in
-  # loom.llm_response_cache; a miss writes fire-and-forget. The evidence is in the key,
-  # so a changed memory misses. `memory_ask_llm_cache_namespaces` scopes the default; a
-  # per-request llm_cache wins (benches measuring synthesis send false). [live]
+  # loom.llm_response_cache; a miss writes fire-and-forget. A call whose prompt holds
+  # text no memory key names (a session turn that joined the pool as a hit or is read
+  # beside the window, a source passage, the request's recent turns, a run's notes), and
+  # the consistency judge of an ask that sent such a prompt, skip the cache. The
+  # evidence is in the key, so a changed memory misses.
+  # `memory_ask_llm_cache_namespaces` scopes the default; a per-request llm_cache wins
+  # (benches measuring synthesis send false). [live]
   # memory_ask_llm_cache_default: true
 
   # Comma-separated fnmatch namespace globs the LLM cache default applies to; '' = all.
@@ -7272,7 +7357,8 @@ settings:
   # marked. [live]
   # memory_ask_recent_turn_max_chars: 1500
 
-  # Characters of the whole recent-turns block; the oldest turns go first. [live]
+  # Characters of the turns in the recent-turns block, each turn counted with its head
+  # and fence markers; the oldest turns go first. [live]
   # memory_ask_recent_block_max_chars: 12000
 
   # ===== memory.search: legs, fusion, ranking and gates =====

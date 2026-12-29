@@ -94,7 +94,10 @@ def register_decisions_cli(sub: Any) -> None:
         "longer states and tags a pinned or attested row source-changed instead: pinning or "
         "attesting freezes a row against re-extraction. Dry run by default (still calls the "
         "model); --apply writes. Exits 1 when it could not run on the document (no "
-        "document, a document of an access mirror, a copy of a rolling source, whose copies "
+        "document, a document of an access mirror sent with --repo or --into, one run before "
+        "every live server reads a decision in a mirror, a copy of a source that may not mine, "
+        "such as a person's connected account, or that no active source keeps in its "
+        "namespace's live mirror, a copy of a rolling source, whose copies "
         "are derived again within a window, a copy of a Slack channel whose members were not "
         "told that a model reads it, a label for its decisions that names a namespace or "
         "cannot be computed, or that cannot be stored or read yet (rollout_incomplete, "
@@ -104,7 +107,8 @@ def register_decisions_cli(sub: Any) -> None:
         "namespace it may not use, --into without --repo or source on another repository's "
         "namespace, a --repo with no remote to tag rows with, the dashboard's repositories "
         "unread, its own rows unreadable, left in another namespace or linked to another "
-        "repository, or in a dry run without their lineage edge yet, no window read), 2 when "
+        "repository, or in a dry run without their lineage edge yet, the keys its decisions "
+        "stand at unreadable, no window read), 2 when "
         "a write, or a read it needed (a window or its "
         "support check included), was refused or failed (a row changed since the run read "
         "it is reported, not counted).",
@@ -274,17 +278,20 @@ def _cmd_extract_pr(args: argparse.Namespace) -> int:
 
 
 def exit_code(report: ExtractReport) -> int:
-    """1 when the run could not go ahead (no document, a document of an access mirror, a
-    copy of a rolling source, a label for its decisions that names a namespace or cannot
-    be computed, or that cannot be stored or read yet (`rollout_incomplete`,
-    `derivation_pending`), the document written again while the run read it
-    (`document_revised`), no chunks, no usable model, model calls held for the org, which
-    stops the run where it is and retires nothing, an unknown --repo or a namespace it may
-    not use, --into without --repo or source on another repository's namespace, a --repo
-    with no remote to tag rows with, the dashboard's repositories unread, the extractor's
-    rows unreadable, left in another namespace or linked to another repository, or in a
-    dry run without their lineage edge yet, a PR's missing lineage edge not written, no
-    window read),
+    """1 when the run could not go ahead (no document, a document of an access mirror sent
+    with --repo or --into, one run before every live server reads a decision in a mirror,
+    a copy of a source that may not mine, such as a person's connected account, or that no
+    active source keeps in its namespace's live mirror, a copy of a rolling source, a label
+    for its decisions that names a namespace or cannot be computed, or that cannot be
+    stored or read yet (`rollout_incomplete`, `derivation_pending`), the document written
+    again while the run read it (`document_revised`), no chunks, no usable model, model
+    calls held for the org, which stops the run where it is and retires nothing, an
+    unknown --repo or a namespace it may not use, --into without --repo or source on
+    another repository's namespace, a --repo with no remote to tag rows with, the
+    dashboard's repositories unread, the extractor's rows unreadable, left in another
+    namespace or linked to another repository, or in a dry run without their lineage edge
+    yet, a PR's missing lineage edge not written, the keys its decisions stand at
+    unreadable, no window read),
     2 when a write, or a read it needed (a window or its support check the model could not
     answer readably included), was refused or failed (in a dry run too), or a candidate
     waits for the label of the decisions its placement or its link scopes' search found
