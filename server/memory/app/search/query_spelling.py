@@ -21,6 +21,7 @@ from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_narrowed
 from server.memory.api.models_search import MemorySearchFields
 from server.memory.app.search.filters import read_filters
+from server.memory.domain.query_distillation import distill_query
 from server.memory.domain.query_spelling import apply_spellings, pick_spellings, spelling_candidates
 from server.memory.domain.search_types import SearchQuery
 from server.memory.store.query_spellings import namespace_spelling_rows, spelling_rows
@@ -176,7 +177,11 @@ async def embed_query(
     embeds only the text it names, and as typed only if that fails (after a
     timeout, only as long as an embedding-cache hit takes). The search fails
     only when every embed it tried failed."""
-    found = await _lookup_for(input, embedding_model)
+    distilled = distill_query(input.query, min_words=settings.memory_search_query_distill_min_words)
+    spelling_input = (
+        input.model_copy(update={"query": distilled.embed_text}) if distilled.active else input
+    )
+    found = await _lookup_for(spelling_input, embedding_model)
     if found is None:
         return await embed(text), {}
     key, lookup = found

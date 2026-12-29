@@ -33,8 +33,10 @@ from server.memory.app.search.query_spelling import embed_query
 from server.memory.app.search.shared_definitions import without_withheld_definitions
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
 from server.memory.domain.provenance import copied_of
+from server.memory.domain.query_distillation import distill_query
 from server.memory.domain.search_sql import reads_whole_namespace
 from server.memory.domain.search_types import hit_row
+from server.settings import settings
 
 
 async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
@@ -83,7 +85,9 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
     with traced("embed.compute.query", model=embedder.model_name):
         query_vec, spellings = await embed_query(
             lambda text: bounded_embed(embedder, text),
-            input.query,
+            distill_query(
+                input.query, min_words=settings.memory_search_query_distill_min_words
+            ).embed_text,
             input,
             embedder.model_name,
         )
