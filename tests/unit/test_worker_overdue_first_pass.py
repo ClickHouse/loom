@@ -67,36 +67,37 @@ def test_label_family_spans_the_colours_and_nothing_else() -> None:
 
 
 @pytest.mark.parametrize(
-    ("spec", "hours_ago", "left", "trigger"),
+    ("spec", "hours_ago", "left", "trigger", "left_vs_stagger"),
     [
         # A daily pass 22.6 h old at boot runs 1.4 h later, not after its 15 h stagger.
-        (_spec(), 22.6, 1.4 * 3600, "interval"),
+        (_spec(), 22.6, 1.4 * 3600, "interval", "<"),
         # A weekly pass a day old waits its six days, not its 4-day stagger.
-        (_spec("code_summary", WEEK), 24.0, 6 * DAY, "interval"),
-        (_spec(), 50.0, 0.0, "overdue"),
+        (_spec("code_summary", WEEK), 24.0, 6 * DAY, "interval", ">"),
+        (_spec(), 50.0, 0.0, "overdue", None),
         # A last pass a skewed clock wrote an hour ahead waits one interval, no more.
-        (_spec(), -1.0, DAY, "interval"),
+        (_spec(), -1.0, DAY, "interval", None),
     ],
     ids=["due-before-the-stagger", "due-after-the-stagger", "overdue", "clock-ahead"],
 )
 @pytest.mark.asyncio
 async def test_a_known_last_pass_sets_the_first_pass_at_its_due_time(
     monkeypatch: pytest.MonkeyPatch,
-    request: pytest.FixtureRequest,
     spec: WorkerSpec,
     hours_ago: float,
     left: float,
     trigger: str,
+    left_vs_stagger: str | None,
 ) -> None:
     """Fails when a worker whose last pass is known waits its crc32 stagger instead of the
     time left in its interval, starts every due worker in one tick, or names a trigger the
     worker_status row does not keep."""
     stagger = supervisor.first_pass_delay(spec)
     assert stagger > supervisor.DUE_SPREAD_SECONDS and _phase(spec) > 0
-    # Each side of the bug: the old wait was the stagger, shorter or longer than `left`.
-    case = request.node.callspec.id
-    assert case != "due-before-the-stagger" or left < stagger
-    assert case != "due-after-the-stagger" or left > stagger
+    # Each side of the bug: the old wait was the stagger, longer or shorter than `left`.
+    if left_vs_stagger == "<":
+        assert left < stagger
+    elif left_vs_stagger == ">":
+        assert left > stagger
     delay, got = await _begin(monkeypatch, spec, _ago(hours_ago))
     assert got == trigger and delay == pytest.approx(left + _phase(spec))
     at = datetime.now(UTC)
@@ -105,24 +106,27 @@ async def test_a_known_last_pass_sets_the_first_pass_at_its_due_time(
 
 
 @pytest.mark.parametrize(
-    ("hours_ago", "due_in"),
-    [(22.6, 1.4 * 3600), (50.0, -26 * 3600), (-1.0, DAY)],
-    ids=["not-due", "overdue", "clock-ahead"],
+    ("hours_ago", "cut", "due_in"),
+    [(22.6, False, 1.4 * 3600), (50.0, False, -26 * 3600), (-1.0, False, DAY), (2.0, True, 0.0)],
+    ids=["not-due", "overdue", "clock-ahead", "cut"],
 )
 @pytest.mark.asyncio
 async def test_the_due_time_is_logged(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
     hours_ago: float,
+    cut: bool,
     due_in: float,
 ) -> None:
     """Fails when the line names another time than the one the delay waits for, such as
-    the skewed finish plus the interval when the wait is capped at one interval."""
+    the skewed finish plus the interval when the wait is capped at one interval, or
+    hides that a stop cut the last pass."""
     caplog.set_level(logging.INFO, logger=supervisor.__name__)
-    await _begin(monkeypatch, _spec(), _ago(hours_ago))
+    await _begin(monkeypatch, _spec(), _ago(hours_ago), cut=cut)
     due = datetime.fromtimestamp(NOW + due_in, UTC).isoformat(timespec="seconds")
     lines = [r.getMessage() for r in caplog.records if "next due at" in r.getMessage()]
     assert lines and f"next due at {due} (86400s interval)" in lines[0]
+    assert (", cut by a stop," in lines[0]) == cut
 
 
 @pytest.mark.asyncio

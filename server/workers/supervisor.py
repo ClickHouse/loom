@@ -650,12 +650,11 @@ async def _begin_loop(spec: WorkerSpec) -> tuple[float, LoopState]:
     A worker whose last pass is known runs its first pass when that pass's interval ends
     (`_delay_until_due`). One with none waits `crc32(name) % interval`, so the workers do
     not all query ClickHouse in the boot tick; a sub-2-second loop starts at once
-    (`_has_boot_wait`). A worker whose output is missing runs now — the boot wait spreads
-    a burst, it must not hold a table empty. A worker held for an LLM at boot
-    (`held_for_llm`) looks first within one held wait instead. The resume cursor is read
-    here, once, fail-quiet ('' = start from the beginning), and so are the worker's last
-    pass and last success, which the due time and the success age share; a held worker
-    uses neither and skips that read."""
+    (`_has_boot_wait`). A worker whose output is missing runs now — the boot wait must
+    not hold a table empty. A worker held for an LLM at boot (`held_for_llm`) looks first
+    within one held wait instead. The resume cursor is read here, once, fail-quiet (an
+    empty cursor starts from the beginning), and so are the worker's last pass and last
+    success, which the due time and the success age share; a held worker skips that read."""
     stagger = first_pass_delay(spec)
     boot_wait = stagger
     waits = _has_boot_wait(spec)
@@ -719,25 +718,23 @@ def _delay_until_due(
     left = max(0.0, due - now)
     delay = left + _name_phase(spec, min(stagger, DUE_SPREAD_SECONDS))
     log.info(
-        "%s: last pass %.0fs ago%s, next due at %s (%.0fs interval) — "
-        "first pass in %.0fs instead of the %.0fs boot stagger",
+        "%s: last pass %.0fs ago%s, next due at %s (%.0fs interval) — first pass in %.0fs",
         spec.name,
         age,
         ", cut by a stop" if cut else "",
         datetime.fromtimestamp(due, UTC).isoformat(timespec="seconds"),
         interval,
         delay,
-        stagger,
     )
     return delay, "overdue" if left == 0 else "interval"
 
 
 def first_pass_delay(spec: WorkerSpec) -> float:
-    """Seconds to hold the first pass: `crc32(name) % interval` — stable
-    across processes and restarts (Python's `hash()` is salted per process),
-    0 for sub-2-second intervals so tests and hot loops start at once. The
-    stagger keeps every worker's first read from hitting ClickHouse in one
-    boot tick."""
+    """The boot stagger, `crc32(name) % interval`, stable across processes and restarts
+    (Python's `hash()` is salted per process); 0 for sub-2-second intervals, so tests and
+    hot loops start at once. It holds the first pass of a worker with no known last pass,
+    so the workers' first reads do not hit ClickHouse in one boot tick, and bounds the
+    phase added to a known pass's due time."""
     if not _has_boot_wait(spec):
         return 0.0
     return _name_phase(spec, int(spec.interval_seconds))
