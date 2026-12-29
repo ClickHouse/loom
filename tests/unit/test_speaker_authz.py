@@ -16,6 +16,7 @@ from server.auth import context as auth_context
 from server.auth import fail_closed, org_view, sharing
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide
+from server.core import request_work
 from server.core.principals import COLLECTION_PREFIX
 from server.erasure.app import speaker_authz
 from server.erasure.app.speaker_authz import SagaScope
@@ -277,7 +278,7 @@ def cut(grants: Grants, monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     from server.erasure.app import speaker_saga
 
-    monkeypatch.setattr(fail_closed, "_unreadable", ContextVar("unreadable", default=False))
+    monkeypatch.setattr(request_work, "unreadable_read", ContextVar("unreadable", default=False))
     monkeypatch.setattr(sharing, "readable", own_only)
     for module in (speaker_authz, speaker_saga):
         name = module.__name__.rsplit(".", 1)[-1]

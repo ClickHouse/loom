@@ -9,6 +9,7 @@ serves both.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from types import SimpleNamespace
 from typing import Any
 
@@ -554,8 +555,8 @@ async def test_fetch_skips_the_evidence_read_when_no_link_is_live() -> None:
 
 def test_join_orders_like_the_final_join_did_and_drops_dead_or_empty_evidence() -> None:
     """The one-statement shape ordered by memory key, scoped support types
-    first, a real span before (0,0), then oldest first, and capped at 400
-    rows; the Python join reproduces that on the two reads' rows."""
+    first, a real span before (0,0), then oldest first; the Python join
+    reproduces that on the two reads' rows, every live link of them."""
     links = [
         {
             "memory_key": "m2",
@@ -621,7 +622,6 @@ def test_join_orders_like_the_final_join_did_and_drops_dead_or_empty_evidence() 
         ("m2", "m2"),
     ]
     assert out[0]["scoped_span"] is True and out[2]["scoped_span"] is False
-    assert join_links_to_evidence(links, evidence, cap=2) == out[:2]
 
 
 async def test_fetch_opens_the_window_only_when_nothing_is_scoped_and_caps_it() -> None:
@@ -927,6 +927,125 @@ async def test_two_rows_of_one_key_keep_their_turns_and_their_caps_apart() -> No
     )
     hits = _row_hit("home", "alice"), _row_hit("home", "bob")
     assert sorted(await _fetch(ch, _search(), *hits)) == ["a" * 60, "b" * 60]
+
+
+def _at(second: int) -> str:
+    """The time `second` seconds into a day, so turns sort by it."""
+    return f"2026-01-01 {second // 3600:02d}:{second // 60 % 60:02d}:{second % 60:02d}"
+
+
+@pytest.fixture
+def checked(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The joined rows `fetch_raw_evidence` hands the high-content check, in order: the
+    rows its row cap kept."""
+    rows: list[dict[str, Any]] = []
+    check = deep.without_high
+
+    def recording(items: list[dict[str, Any]], text: Any) -> list[dict[str, Any]]:
+        rows.extend(items)
+        return check(items, text)
+
+    monkeypatch.setattr(deep, "without_high", recording)
+    return rows
+
+
+@pytest.mark.parametrize("held_out", [True, False], ids=["hold_on", "hold_off"])
+async def test_a_memory_of_more_links_than_the_row_cap_leaves_the_next_memory_its_rows(
+    checked: list[dict[str, Any]], held_out: bool
+) -> None:
+    """The row cap is taken a row of each memory in turn: a memory linked to one turn more
+    than the cap keeps its first rows, in the rows' order, and the memory sorted after it
+    keeps its own, so its turn is still opened, with the hold on probation turns and
+    without it. Fails when the cap is taken in key order, where the first memory's links
+    fill it."""
+    cap = deep._RAW_EVIDENCE_ROW_CAP
+    said = [f"m1 turn {i}." for i in range(cap + 1)]
+    ch = _FakeCH(
+        [
+            *(_row("m1", "window", False, words, _at(i)) for i, words in enumerate(said)),
+            _row("m2", "extracted_from", True, "the m2 turn", _at(cap + 1)),
+        ]
+    )
+    turns = await fetch_raw_evidence(
+        search_input=_search(),
+        hits=[_row_hit("m1", "alice"), _row_hit("m2", "alice")],
+        max_chars_per_memory=200,
+        max_chars_total=5000,
+        held_out=held_out,
+        ch=ch,
+    )
+    assert [t.content for t in turns if t.memory_keys == ("m2",)] == ["the m2 turn"]
+    assert [r["content"] for r in checked] == [*said[: cap - 1], "the m2 turn"]
+
+
+async def test_the_window_rows_of_a_memory_with_a_scoped_row_take_none_of_the_row_cap(
+    checked: list[dict[str, Any]],
+) -> None:
+    """A memory that has a scoped row opens none of its window rows, so they leave before
+    the row cap is read: beside a memory of one scoped turn and a cap of window turns,
+    the memory sorted after it keeps every row the cap has left. Fails when the window
+    rows are left to the character bounds to skip, where they take half the cap."""
+    cap = deep._RAW_EVIDENCE_ROW_CAP
+    said = [f"m2 turn {i}." for i in range(cap)]
+    ch = _FakeCH(
+        [
+            _row("m1", "extracted_from", True, "the m1 scoped turn", _at(0)),
+            *(_row("m1", "window", False, f"m1 window {i}.", _at(1 + i)) for i in range(cap)),
+            *(_row("m2", "window", False, words, _at(i)) for i, words in enumerate(said)),
+        ]
+    )
+    await fetch_raw_evidence(
+        search_input=_search(),
+        hits=[_row_hit("m1", "alice"), _row_hit("m2", "alice")],
+        max_chars_per_memory=200,
+        max_chars_total=5000,
+        held_out=True,
+        ch=ch,
+    )
+    assert [r["content"] for r in checked] == ["the m1 scoped turn", *said[: cap - 1]]
+
+
+async def test_more_memories_than_the_picks_share_the_row_cap(
+    checked: list[dict[str, Any]],
+) -> None:
+    """One pick can open several memories: a record of a writer that named no agent names
+    the row of each agent of its key. The rows of all of them that reach the high-content
+    check stay inside the row cap, taken a row of each memory in turn: each memory keeps
+    its first rows, as many as the next to within one, a memory of two rows keeps both,
+    and a turn of every memory is still opened. Fails when the rows are cut in key
+    order, where the first memory's links leave the others none."""
+    cap = deep._RAW_EVIDENCE_ROW_CAP
+    linked = {f"id-agent-{agent}": cap for agent in range(6)} | {"id-agent-6": 2}
+    ch = _FakeCH(
+        [
+            _row("k", "window", False, f"{memory_id} turn {i}.", _at(i), memory_id=memory_id)
+            for memory_id, links in linked.items()
+            for i in range(links)
+        ]
+    )
+    passed = await deep.deep_evidence_pass(
+        llm=None,
+        question="q",
+        candidates=[_record_hit("k", "", "", "alice", "s1")],
+        search_input=_search(),
+        reason="requested",
+        max_memories=1,
+        # One turn of each memory: its date, key, role and markers take 67 characters.
+        max_chars_per_memory=100,
+        max_chars_total=5000,
+        held_out=True,
+        ch=ch,
+    )
+    assert sorted(t.content for t in passed.turns) == [f"{m} turn 0." for m in linked]
+    kept = Counter(r["memory_id"] for r in checked)
+    assert sum(linked.values()) > cap == sum(kept.values())
+    assert kept["id-agent-6"] == 2
+    shares = [kept[m] for m in linked if m != "id-agent-6"]
+    assert max(shares) - min(shares) <= 1
+    # Each memory keeps its first rows, and the rows stay in the join's order.
+    assert [r["content"] for r in checked] == [
+        f"{m} turn {i}." for m in linked for i in range(kept[m])
+    ]
 
 
 async def test_an_opened_row_is_shown_beside_another_row_of_its_key(env, monkeypatch) -> None:
