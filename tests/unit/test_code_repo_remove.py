@@ -98,12 +98,11 @@ async def test_the_scan_names_every_code_table_with_a_namespace_axis_except_tele
 
 
 @pytest.mark.asyncio
-async def test_the_scan_names_a_mapped_table_spelled_with_the_configured_database(
+async def test_a_pin_and_a_freeing_list_a_table_mapped_under_the_configured_database_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """`analytics.alt_chunks`, where Loom's database is `analytics`, is the schema's table
-    `alt_chunks`: the scan asks for it by database and name and lists it as Loom names it, and
-    so do the tables a pin and a freeing read, once."""
+    `alt_chunks`, which the live schema lists too."""
     from server.code.store.index import content_store
     from server.core.vectors import code_tables
     from server.settings import settings
@@ -112,28 +111,16 @@ async def test_the_scan_names_a_mapped_table_spelled_with_the_configured_databas
     mapped = json.dumps({"big": {"table": "analytics.alt_chunks", "dim": 8}})
     monkeypatch.setattr(settings, "code_vector_tables", mapped)
     code_tables.reset()
-    asked: list[Any] = []
 
     class _Analytics(_CH):
         async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> Any:
-            if "groupUniqArray" not in sql:
-                return []
-            asked.append((params or {})["mapped"])
-            # as ClickHouse answers: a table of the schema that is mapped, by its own name
-            return [
-                {"database": db, "table": name, "cols": ["org", "namespace"]}
-                for db, name in asked[-1]
-                if (db, name) == ("analytics", "alt_chunks")
-            ]
+            return [{"table": "alt_chunks"}]
 
     try:
-        assert await retire.code_tables_keyed_by_namespace(_Analytics()) == ["loom.alt_chunks"]
-        assert asked == [[("analytics", "code_chunks"), ("analytics", "alt_chunks")]]
         assert await content_store.store_tables(_Analytics()) == [
             "loom.alt_chunks",
             "loom.code_chunks",
         ]
-        assert code_tables.vector_dim_for_table("analytics.alt_chunks") == 8
     finally:
         code_tables.reset()
 

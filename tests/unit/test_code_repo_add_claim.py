@@ -330,7 +330,8 @@ async def test_a_failed_tracker_read_or_grant_write_leaves_no_entry_to_retry_aga
     made = down if failing == "grant" else AsyncMock()
     inserted = AsyncMock()
     monkeypatch.setattr(repo_admin, "_empty_tracker_links", emptied)
-    monkeypatch.setattr(repo_admin, "current_caller", lambda: ("alice", None))
+    auth = SimpleNamespace(subject="alice", org="dev", wields_platform_admin=False)
+    monkeypatch.setattr(repo_admin, "current_auth", lambda: auth)
     monkeypatch.setattr(repo_admin, "_namespace_taken", AsyncMock(return_value=False))
     monkeypatch.setattr("server.code.app.index.erasing.refuse_erased", AsyncMock())
     monkeypatch.setattr(

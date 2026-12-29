@@ -197,12 +197,15 @@ _SETTINGS: list[dict[str, Any]] = [
 @pytest.fixture
 def behind(monkeypatch: pytest.MonkeyPatch) -> list[int]:
     """A fleet with a live process that runs none of the migrations asked about, which are
-    kept."""
+    kept; the shared store's, which every add of a shared index asks too, it runs."""
     from server.auth import machines
+    from server.code.domain.index import content_stores
 
     asked: list[int] = []
 
     async def _behind(_ch: Any, migration: int) -> bool:
+        if migration == content_stores.CONTENT_STORE_MIGRATION:
+            return True
         asked.append(migration)
         return False
 
