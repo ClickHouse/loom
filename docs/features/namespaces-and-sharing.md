@@ -571,7 +571,7 @@ it and a read for the audience `public` serves none of it. Turning them on serve
 grants again, and turning them off withholds them again on every replica within
 `LOOM_ACL_WATERMARK_POLL_SECONDS`. Either way the removal entries that depend on what the
 public reads are decided again: turning them off lapses the `public` entries of the places
-those grants name, and turning them on lapses the `everyone` and `org_readable` entries of
+those grants reach, and turning them on lapses the `everyone` and `org_readable` entries of
 a place the public then reaches, so some rows written from other places are hidden from
 readers who do not hold those places until the switch is turned back
 ([lapsed removals](../architecture/labels.md#lapsed-removals)). A switch that cannot be
@@ -670,8 +670,9 @@ the members again after each dry run and confirm, answered or refused: a
 dry run answers its counts even when another admin granted the collection to the public
 before it, and that grant then shows in the list in place of the control. A server a
 release behind refuses the dry run and grants nothing, and the dialog says the grant was not
-applied. The members list shows the grant as **Public: readable outside the org**, with no
-role or field classes to change.
+applied. The members list shows the grant as **Public: readable outside the org** once it
+read the switch on, and otherwise as "Public: readable outside the org while the org's
+public grants are on", with no role or field classes to change.
 
 An agent does not grant `public`: over MCP a `grants.create` naming it is refused with
 `OP_NOT_ON_MCP`, and the refusal names the dashboard's control and the command line. A

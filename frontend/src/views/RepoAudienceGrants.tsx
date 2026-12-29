@@ -45,6 +45,7 @@ import {
   PUBLIC_SUBJECT,
   PUBLIC_SWITCH_UNREAD,
   PUBLIC_TYPED,
+  publicLabel,
 } from "../lib/publicGrantWords";
 import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
 import { hasOrgAdminClaim } from "../lib/role";
@@ -116,8 +117,11 @@ export function movedLine(read: readonly string[], before: readonly string[], af
 /** A dry run of adding `public` to `from`, the list stored when it ran, with its lines. */
 type Asked = { from: readonly string[]; counts: RepoAudienceCounts; hash: string; lines: string[] };
 
-/** One entry as a person reads it: a group by name with its spelling in code beside it. */
-function EntryName({ entry }: { entry: string }) {
+/** One entry as a person reads it: a group by name with its spelling in code beside it, and
+ *  `public` named readable outside the org outright only when `publicOn`: the org's switch was
+ *  read on. */
+function EntryName({ entry, publicOn }: { entry: string; publicOn: boolean }) {
+  if (entry === PUBLIC_SUBJECT) return <span>{publicLabel(publicOn)}</span>;
   if (!entry.startsWith("group:")) return <span>{subjectLabel(entry)}</span>;
   return (
     <span>
@@ -294,7 +298,7 @@ export function RepoAudienceGrants({
         <ul className="space-y-1">
           {grants.map((entry) => (
             <li key={entry} className="flex flex-wrap items-center gap-2">
-              <EntryName entry={entry} />
+              <EntryName entry={entry} publicOn={publicSwitch === "on"} />
               <Badge size="sm" state="neutral" text={config ? "Configuration" : "Set here"} />
               {entry === PUBLIC_SUBJECT && publicOff && (
                 <span className="text-xs text-text-muted">{PUBLIC_OFF_ROW}</span>

@@ -10,7 +10,7 @@ import { andList, fmtCount, fmtInt } from "../lib/format";
 import { grantSpellings, mySpellings, namesMe } from "../lib/grantSubject";
 import { isAgentSubject, subjectLabel } from "../lib/subjectLabel";
 import { allGrants, type GrantsAt } from "../lib/grantPages";
-import { PUBLIC_LABEL, PUBLIC_LABEL_IF_ON, PUBLIC_OFF_HEADER, PUBLIC_SUBJECT } from "../lib/publicGrantWords";
+import { PUBLIC_OFF_HEADER, PUBLIC_SUBJECT, publicLabel } from "../lib/publicGrantWords";
 import { hasOrgAdminClaim } from "../lib/role";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useAbortableEffect } from "../lib/hooks";
@@ -114,7 +114,7 @@ export function whoCanSee({
   const tail = [inheritedFrom, ...unseen.map((u) => u.text), offNote];
   const shared = empty ? "Anything added here is shared with them" : "";
   if (others.includes(PUBLIC_SUBJECT)) {
-    return { who: publicSwitch === "on" ? PUBLIC_LABEL : PUBLIC_LABEL_IF_ON, how: shared, onlyYou: false };
+    return { who: publicLabel(publicSwitch === "on"), how: shared, onlyYou: false };
   }
   if (others.includes("everyone")) {
     // Only where the grant to everyone comes from: nothing when it is on the collection itself.

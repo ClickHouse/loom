@@ -477,8 +477,9 @@ Then it writes from each build and reads from the other, and checks:
   a removal of the collection, which each build serves to a reader of the place alone;
   once N revokes `everyone`, each build withholds the row from that reader within a
   grant poll and still serves it to a reader of the collection;
-- a grant of a collection to `public` is refused by a base build without its write path
-  as a grant to the reserved subject, 422 `public_reserved`, and its dry run with a 422;
+- in an org whose public grants N turned on, a grant of a collection to `public` is
+  refused by a base build without its write path as a grant to the reserved subject,
+  422 `public_reserved`, and its dry run with a 422;
   while a base build without the audience gate serves, N refuses the dry run with a 503
   `rollout_incomplete` and a 30-second retry; beside a base build that carries the gate,
   N grants the collection after its dry run, and the base build serves it, and never its

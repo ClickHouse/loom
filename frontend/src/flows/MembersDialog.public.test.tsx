@@ -400,6 +400,9 @@ describe("Grant readable outside the org… in the Share dialog", () => {
 });
 
 describe("A grant to the public in the members list", () => {
+  const OFF_ROW = "Serves nothing while the org's public grants are off.";
+  const IF_ON = "Public: readable outside the org while the org's public grants are on";
+
   beforeEach(() => {
     vi.mocked(api.listGrants).mockResolvedValue({
       rows: [grant("ada", "admin"), grant("public")],
@@ -416,27 +419,42 @@ describe("A grant to the public in the members list", () => {
     expect(document.body.textContent?.toLowerCase()).not.toContain("link");
   });
 
-  it("says a stored grant serves nothing while the org's public grants are off", async () => {
-    const OFF_ROW = "Serves nothing while the org's public grants are off.";
+  it("says a stored grant serves nothing while the org's public grants are off, and names it readable outside the org outright only while they are read on", async () => {
     switchReads(false);
     signIn("admin_org_admin");
     const { unmount } = render(dialog());
-    const row = (await screen.findByText("Public: readable outside the org")).closest("li");
+    const row = (await screen.findByText(IF_ON)).closest("li");
     expect(await within(row as HTMLElement).findByText(OFF_ROW)).toBeInTheDocument();
+    expect(screen.queryByText("Public: readable outside the org")).toBeNull();
     unmount();
     // An answer of on, or a read that failed, which says nothing of the server's switch.
-    for (const answer of ["on", "unread"] as const) {
+    for (const [answer, label, other] of [
+      ["on", "Public: readable outside the org", IF_ON],
+      ["unread", IF_ON, "Public: readable outside the org"],
+    ] as const) {
       if (answer === "on") switchReads(true);
       else vi.mocked(guardrails.getOrgPublicGrants).mockRejectedValue(new Error("unavailable"));
       const { unmount: close } = render(dialog());
-      await screen.findByText("Public: readable outside the org");
+      await screen.findByText(label);
       await vi
         .mocked(guardrails.getOrgPublicGrants)
         .mock.results.at(-1)
         ?.value.catch(() => {});
+      expect(await screen.findByText(label)).toBeInTheDocument();
+      expect(screen.queryByText(other)).toBeNull();
       expect(screen.queryByText(OFF_ROW)).toBeNull();
       close();
     }
+  });
+
+  it("names it readable outside the org while the org's public grants are on to a collection admin who reads no switch", async () => {
+    signIn("admin");
+    render(dialog());
+    const row = (await screen.findByText(IF_ON)).closest("li");
+    expect(row).not.toBeNull();
+    expect(screen.queryByText("Public: readable outside the org")).toBeNull();
+    expect(within(row as HTMLElement).queryByText(OFF_ROW)).toBeNull();
+    expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
   });
 
   it("offers no field classes on the public grant, which reads none unmasked", async () => {

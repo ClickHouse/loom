@@ -46,6 +46,7 @@ import {
   PUBLIC_SUBJECT,
   PUBLIC_SWITCH_UNREAD,
   PUBLIC_TYPED,
+  publicLabel,
 } from "../lib/publicGrantWords";
 import { PUBLIC_COLLECTION_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
 import { hasOrgAdminClaim } from "../lib/role";
@@ -241,9 +242,20 @@ function removeLabel(subject: string, org: string): string {
 }
 
 /** A row's name: the subject as a person reads it, with the subject itself beneath when the
- *  two differ. */
-function SubjectName({ r, me, org }: { r: GrantEntry; me: readonly string[]; org: string }) {
-  const label = subjectLabel(r.subject, org);
+ *  two differ. A grant to the public is named readable outside the org outright only when
+ *  `publicOn`: the org's switch was read on. */
+function SubjectName({
+  r,
+  me,
+  org,
+  publicOn = false,
+}: {
+  r: GrantEntry;
+  me: readonly string[];
+  org: string;
+  publicOn?: boolean;
+}) {
+  const label = r.subject === PUBLIC_SUBJECT ? publicLabel(publicOn) : subjectLabel(r.subject, org);
   return (
     <>
       {/* Wrapped, not cut: a long subject (an email on a request) is read whole. */}
@@ -844,7 +856,7 @@ export function MembersDialog({
                   >
                     <RoleIcon role={r.requested_role} word={roleWord(r.requested_role)} />
                     <div className="min-w-0 flex-1">
-                      <SubjectName r={r} me={me} org={org} />
+                      <SubjectName r={r} me={me} org={org} publicOn={publicSwitch === "on"} />
                       <div className="text-xs text-text-muted">
                         {hasBase ? (
                           <>
@@ -950,7 +962,7 @@ export function MembersDialog({
                 >
                   <RoleIcon role={r.role} word={roleWord(r.role)} />
                   <div className="min-w-0 flex-1">
-                    <SubjectName r={r} me={me} org={org} />
+                    <SubjectName r={r} me={me} org={org} publicOn={publicSwitch === "on"} />
                     {r.subject === PUBLIC_SUBJECT && publicSwitch === "off" && (
                       <div className="text-xs text-text-muted">{PUBLIC_OFF_ROW}</div>
                     )}

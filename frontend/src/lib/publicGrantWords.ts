@@ -6,11 +6,17 @@ import { fmtCount } from "./format";
 /** The subject a public grant names, as the server spells it in a collection's grants and a
  *  repository's audience grants. */
 export const PUBLIC_SUBJECT = "public";
-/** A public grant as a members list, the sharing header and an audience grants list name it. */
+/** A public grant as a members list, the sharing header and an audience grants list name it once
+ *  the org's switch was read on. */
 export const PUBLIC_LABEL = "Public: readable outside the org";
-/** A public grant in a collection's sharing header when the org's switch was not read: the caller
- *  is no org admin, who is not told the switch, or the read failed. */
+/** A public grant in a members list or an audience grants list unless the org's switch was read
+ *  on, and in a collection's sharing header while it was not read: the caller is no org admin,
+ *  who is not told the switch, or the read is out or failed. */
 export const PUBLIC_LABEL_IF_ON = `${PUBLIC_LABEL} while the org's public grants are on`;
+/** A public grant's name: `PUBLIC_LABEL` only once the org's switch was read on. */
+export function publicLabel(switchOn: boolean): string {
+  return switchOn ? PUBLIC_LABEL : PUBLIC_LABEL_IF_ON;
+}
 /** The control that adds a public grant: a dry run, then its confirm. */
 export const PUBLIC_GRANT_ACTION = "Grant readable outside the org…";
 /** The dry run's confirm step. */
