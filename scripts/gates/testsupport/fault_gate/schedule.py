@@ -29,11 +29,15 @@ CASES = (
 
 # Each profile's job timeout in .github/workflows/fault-gate.yml, past its budget.
 JOB_TIMEOUT_MIN = {"postgres": 360, "clickhouse": 360, "lite": 80, "content": 360}
-# The leakage file, serial, and the servers stopped and started before and after it, 4
-# minutes. The five ClickHouse servers of `content` share the runner's CPUs.
+# The leakage file, serial, and the servers stopped and started before and after it. The five
+# ClickHouse servers of `content` share the runner's CPUs.
 LEAKAGE_MIN = {"postgres": 115, "clickhouse": 130, "content": 200}
-# When the file is killed: past the phase's budget, and within the job's timeout.
-LEAKAGE_KILL_MIN = {profile: 1.1 * minutes for profile, minutes in LEAKAGE_MIN.items()}
+LEAKAGE_RESTARTS_MIN = 4
+# When the file is killed: with the restarts, a tenth past the phase's budget, and within the
+# job's timeout.
+LEAKAGE_KILL_MIN = {
+    profile: 1.1 * minutes - LEAKAGE_RESTARTS_MIN for profile, minutes in LEAKAGE_MIN.items()
+}
 # The cases whose seed writes rows only ClickHouse's own authority reads. They skip under
 # Postgres, and a skip fails the phase, so the profiles on Postgres leave them out; the
 # `clickhouse` profile runs the file whole.

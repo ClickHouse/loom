@@ -122,7 +122,8 @@ def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> 
     total = schedule.total_budget_min(schedule.timeline(7, profile))
     assert total == minutes and total < schedule.JOB_TIMEOUT_MIN[profile]
     if profile != "lite":  # a leakage file that hangs is killed within the job
-        past = schedule.LEAKAGE_KILL_MIN[profile] - schedule.LEAKAGE_MIN[profile]
+        killed = schedule.LEAKAGE_KILL_MIN[profile] + schedule.LEAKAGE_RESTARTS_MIN
+        past = killed - schedule.LEAKAGE_MIN[profile]
         assert past > 0 and total + past < schedule.JOB_TIMEOUT_MIN[profile]
 
 
