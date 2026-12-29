@@ -1767,6 +1767,43 @@ def test_the_rolling_refusal_reads_text_metadata_as_a_dict(stored: _Suites, item
         assert refused.value.extra["reason"] == "pin_rolling"
 
 
+def test_a_pin_of_a_copy_a_worker_feeds_under_bounded_terms_is_refused(
+    stored: _Suites, items: _Items, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a suite pins a copy of a worker-fed source whose terms in force bound
+    its copies, or names another window than those terms: such a source is rolling by its
+    terms, not by its kind."""
+    fed = KnowledgeSource(
+        org="o",
+        namespace="ns",
+        name="threads",
+        kind="mcp",
+        source_id="threads",
+        credential_mode="worker",
+        worker_subject="sa:mail",
+    )
+    items.sources["threads"] = fed
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_states_across(keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): terms for k in keys}
+
+    windows = suites_app.suite_pins.source_windows
+    monkeypatch.setattr(windows.store, "read_states_across", read_states_across)
+    monkeypatch.setattr(windows.catalog_store, "read_cards", read_cards)
+    stamped = {"source_name": "threads", "source_kind": "mcp", "source_terms": "rolling"}
+    pin = _held_document(items, "source-doc:threads:conv-1", stamped)
+    with pytest.raises(ValidationError, match="at most 7 days") as refused:
+        _publish(0, [_case(pins=[pin])])
+    assert refused.value.extra["reason"] == "pin_rolling"
+    # Terms that no longer bound its copies: the copy stamped while it rolled is pinned.
+    terms["terms_override"] = json.dumps({"storage": "allowed"})
+    assert _publish(0, [_case(pins=[pin])]).written
+
+
 def test_a_missing_document_is_refused_as_missing_before_its_labels_are_read(
     stored: _Suites, items: _Items
 ) -> None:

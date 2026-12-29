@@ -14,7 +14,10 @@ import { CatalogueComposites } from "./CatalogueComposites";
 const SourceCardDialog = lazy(() => import("../flows/SourceCardDialog").then((m) => ({ default: m.SourceCardDialog })));
 
 export const CATALOGUE_CUT = "More cards than this view reads. List them all with";
-export const LINT_ABSENT = "Lint findings are not available from this server.";
+/** What the tab tells an admin whose `lint` the server ignored, true whether the server
+ *  holds no admin grant for them or could not verify the one they hold. */
+const lintAdminOnly = (noun: PlaceNoun) =>
+  `Lint findings show only to an admin of this ${noun}, and this read did not confirm you as one. Refresh to ask again.`;
 
 // The tab's opening line, to every reader: what each card shows (its description, and its
 // state and clocks), and what an agent's catalogue read carries by default beyond what the
@@ -119,6 +122,10 @@ export function Catalogue({
   // An approved composite read shows once, in the Composite reads section below.
   const sources = read.catalog.sources.filter((c) => c.type !== "composite");
   const siblings = sources.filter((c) => c.type === "source").map((c) => c.name);
+  // The server ignores `lint` for a caller it does not take as admin, whose card and composite changes it refuses.
+  const answeredAsAdmin = admin && !lintIgnored;
+  // Only a source's card carries spend, rate, lint findings and Edit card.
+  const anySourceCard = siblings.length > 0;
   const cards = (list: CatalogCard[], level: 3 | 4) => (
     <ul className="space-y-3">
       {list.map((card) => (
@@ -132,23 +139,20 @@ export function Catalogue({
               again();
               onApplied();
             }}
-            onEdit={admin && card.type === "source" ? () => setEditing(card.name) : undefined}
+            onEdit={answeredAsAdmin && card.type === "source" ? () => setEditing(card.name) : undefined}
           />
         </li>
       ))}
     </ul>
   );
   const empty = !sources.length && !repositorySets.length && !pushedSets.length;
-  // An admin's sentences need a source's card, the only card with spend, rate and lint
-  // findings and Edit card, and an answer with lint: the server ignores `lint` for a caller
-  // it does not take as the namespace's admin, whose cards then carry no spend, rate or lint
-  // findings.
-  const anySourceCard = siblings.length > 0;
   return (
     <div className="space-y-4" aria-busy={busy || undefined}>
-      {intro(admin && !lintIgnored && anySourceCard)}
+      {intro(answeredAsAdmin && anySourceCard)}
       <div className="flex flex-wrap items-center justify-end gap-3">
-        {admin && lintIgnored && <p className="mr-auto text-sm text-text-muted">{LINT_ABSENT}</p>}
+        {admin && lintIgnored && anySourceCard && (
+          <p className="mr-auto text-sm text-text-muted">{lintAdminOnly(noun)}</p>
+        )}
         <Button type="secondary" htmlType="button" iconLeft="refresh" onClick={again}>
           Refresh
         </Button>
@@ -199,7 +203,7 @@ export function Catalogue({
           )}
         </>
       )}
-      <CatalogueComposites org={org} namespace={namespace} admin={admin} refresh={nonce} onChanged={again} />
+      <CatalogueComposites org={org} namespace={namespace} admin={answeredAsAdmin} refresh={nonce} onChanged={again} />
       {read.cut && (
         <p className="text-sm text-text-muted">
           {CATALOGUE_CUT} <code>loom sources catalog</code>.

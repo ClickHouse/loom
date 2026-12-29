@@ -5,7 +5,14 @@ import type { DecisionCheckFlag } from "../../api";
 import { reviewDecision, type ReviewResult } from "../../api/decisionReview";
 import { readDecision, type DecisionRow } from "../../api/decisions";
 import type { WorklistEntry } from "../../api/assistant";
-import { listDecisionEntries, listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
+import {
+  listDecisionEntries,
+  listReviewQueue,
+  type OrphanedPurge,
+  purgeOrphanedDecisions,
+  type ReviewQueuePage,
+} from "../../api/reviewQueue";
+import { toast } from "../../components/Toast";
 import { ApiError } from "../../lib/errors";
 import { axeViolations } from "../../test/axe";
 import { SENSITIVE_LABEL } from "../../lib/format";
@@ -25,6 +32,7 @@ import {
   ownerLeftLine,
   showAllLabel,
 } from "./DiscussionReview";
+import { ORPHANS_CASCADE_OFF, ORPHANS_CHANGED, ORPHANS_NONE_LEFT, ORPHANS_TITLE } from "./OrphanedDecisions";
 
 // The Decisions tab's list. These fail when a filter is applied here instead of sent (the
 // server's page, count and cursor would disagree with what shows), when a link's item or
@@ -37,6 +45,7 @@ vi.mock("../../api/reviewQueue", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/reviewQueue")>()),
   listReviewQueue: vi.fn(),
   listDecisionEntries: vi.fn(async () => NO_ENTRIES),
+  purgeOrphanedDecisions: vi.fn(),
 }));
 vi.mock("../../api/decisionReview", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/decisionReview")>()),
@@ -490,8 +499,23 @@ describe("DiscussionReviewPanel", () => {
   });
 
   it.each([
-    ["counts none", { counts: { decision_owner_inactive: { n: 0, capped: false, settleRole: "writer" } } }],
-    ["hides them from the caller's role", { counts: {}, hidden: ["decision_owner_inactive"] }],
+    [
+      "counts none",
+      {
+        counts: {
+          decision_owner_inactive: { n: 0, capped: false, settleRole: "writer" },
+          decision_orphaned: { n: 0, capped: false, settleRole: "admin" },
+        },
+      },
+    ],
+    ["hides them from the caller's role", { counts: {}, hidden: ["decision_owner_inactive", "decision_orphaned"] }],
+    [
+      "counts no owner and hides the orphaned decisions",
+      {
+        counts: { decision_owner_inactive: { n: 0, capped: false, settleRole: "writer" } },
+        hidden: ["decision_orphaned"],
+      },
+    ],
   ])("reads no entries when the Review queue's count %s", async (_when, work) => {
     act(() => {
       useStore.setState({ reviewWork: { "acme/ns-a": { hidden: [], unknown: [], ...work } } });
@@ -514,14 +538,20 @@ describe("DiscussionReviewPanel", () => {
   });
 
   it("reads the entries while the count says some wait, or is not known", () => {
-    const counted = (n: number, capped = false) => ({
-      counts: { decision_owner_inactive: { n, capped, settleRole: "writer" } },
+    const counted = (n: number, capped = false, orphaned = 0) => ({
+      counts: {
+        decision_owner_inactive: { n, capped, settleRole: "writer" },
+        decision_orphaned: { n: orphaned, capped: false, settleRole: "admin" },
+      },
       hidden: [],
       unknown: [],
     });
     expect(entriesWait(counted(2))).toBe(true);
     expect(entriesWait(counted(0, true))).toBe(true);
-    expect(entriesWait({ counts: {}, hidden: [], unknown: ["decision_owner_inactive"] })).toBe(true);
+    expect(entriesWait(counted(0, false, 1))).toBe(true);
+    expect(entriesWait({ ...counted(0), counts: {}, unknown: ["decision_owner_inactive", "decision_orphaned"] })).toBe(
+      true,
+    );
     expect(entriesWait("failed")).toBe(true);
     expect(entriesWait(undefined)).toBe(true);
     expect(entriesWait(counted(0))).toBe(false);
@@ -627,6 +657,174 @@ describe("DiscussionReviewPanel", () => {
     expect(screen.queryByText("No decisions wait for review.")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText("No decisions wait for review.", {}, WAIT);
+  });
+});
+
+// The collection's orphaned decisions: one entry for an admin, and the Delete dialog that
+// counts them, then hands the counted set to the background delete. These fail when the
+// dialog deletes without a count, deletes a set that changed since, says it deleted what it
+// handed over to nobody, offers Delete where no cascade runs, or names a source.
+describe("the orphaned decisions", () => {
+  const orphaned = (over: Partial<WorklistEntry> = {}): WorklistEntry =>
+    entry({
+      kind: "decision_orphaned",
+      target_key: "",
+      agent: "-",
+      ref: "",
+      state: "open",
+      label: "Orphaned decisions",
+      open_count: 3,
+      ...over,
+    });
+  const counted = (over: Partial<OrphanedPurge> = {}): OrphanedPurge => ({
+    count: 3,
+    capped: false,
+    preview_sha256: "a".repeat(64),
+    queued: 0,
+    ...over,
+  });
+  const refusal = (reason: string) =>
+    new ApiError({ status: 409, code: "PRECONDITION_FAILED", message: reason, detail: { reason } });
+  const dialog = () => screen.findByRole("dialog", { name: ORPHANS_TITLE }, WAIT);
+  const LINE = "3 decisions can't be served to anyone: the item each came from is no longer listed.";
+
+  beforeEach(() => {
+    vi.mocked(listReviewQueue).mockReset();
+    vi.mocked(listDecisionEntries).mockReset();
+    vi.mocked(purgeOrphanedDecisions).mockReset();
+    vi.mocked(toast).mockReset();
+    vi.mocked(listDecisionEntries).mockResolvedValue({ entries: [orphaned()], more: 0 });
+    answered({});
+    act(() => {
+      useStore.setState({ identity: { org: "acme", namespace: "ns-a", agent: "loom-ui" }, reviewWork: {} });
+    });
+    window.history.replaceState(null, "", "/admin/review_queue?tab=meetings_chat");
+  });
+  afterEach(() => cleanup());
+
+  it("shows the entry's count, a floor when capped, apart from the people who left", async () => {
+    vi.mocked(listDecisionEntries).mockResolvedValue({
+      entries: [entry({ label: "Dana Lee", open_count: 2 }), orphaned()],
+      more: 0,
+    });
+    show();
+    expect(await screen.findByText(LINE, {}, WAIT)).toBeInTheDocument();
+    expect(screen.getByText("Dana Lee left. 2 open decisions they own need a new owner.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete…" })).toBeInTheDocument();
+    cleanup();
+    vi.mocked(listDecisionEntries).mockResolvedValue({
+      entries: [orphaned({ state: "capped", open_count: 10_000 })],
+      more: 0,
+    });
+    show();
+    expect(
+      await screen.findByText(
+        "More than 10,000 decisions can't be served to anyone: the item each came from is no longer listed.",
+        {},
+        WAIT,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("counts them first, deletes the counted set, and reads the worklist again", async () => {
+    const onReviewed = vi.fn();
+    vi.mocked(purgeOrphanedDecisions)
+      .mockResolvedValueOnce(counted())
+      .mockResolvedValueOnce(counted({ queued: 2 }));
+    show(undefined, onReviewed);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete…" }, WAIT));
+    const asked = await dialog();
+    expect(
+      await within(asked).findByText("Delete 3 decisions that no one can read? This cannot be undone.", {}, WAIT),
+    ).toBeInTheDocument();
+    expect(purgeOrphanedDecisions).toHaveBeenLastCalledWith({ org: "acme", namespace: "ns-a", agent: "loom-ui" });
+    expect(asked.textContent).not.toMatch(/source/i);
+    await userEvent.click(within(asked).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledTimes(1), WAIT);
+    expect(purgeOrphanedDecisions).toHaveBeenLastCalledWith(expect.anything(), "a".repeat(64));
+    expect(toast).toHaveBeenCalledWith(
+      "Deleting 2 orphaned decisions; they are removed in the background. 1 changed and was left; delete again.",
+      "ok",
+    );
+    expect(screen.queryByRole("dialog", { name: ORPHANS_TITLE })).toBeNull();
+    await waitFor(
+      () =>
+        expect(listDecisionEntries).toHaveBeenLastCalledWith(expect.anything(), {
+          fresh: true,
+          signal: expect.any(AbortSignal),
+        }),
+      WAIT,
+    );
+    expect(onReviewed).toHaveBeenCalled();
+  });
+
+  it("asks for the first 10,000 when the count is capped", async () => {
+    vi.mocked(purgeOrphanedDecisions).mockResolvedValueOnce(counted({ count: 10_000, capped: true }));
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Delete…" }, WAIT));
+    expect(
+      await within(await dialog()).findByText(
+        "Delete the first 10,000 decisions that no one can read? This cannot be undone; delete again for the rest.",
+        {},
+        WAIT,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["a set that changed since the count", () => Promise.reject(refusal("preview_changed"))],
+    ["an answer that handed none over", () => Promise.resolve(counted({ queued: 0 }))],
+  ])("counts again after %s, with no toast", async (_when, answer) => {
+    vi.mocked(purgeOrphanedDecisions)
+      .mockResolvedValueOnce(counted())
+      .mockImplementationOnce(answer)
+      .mockResolvedValueOnce(counted({ count: 2, preview_sha256: "b".repeat(64) }));
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Delete…" }, WAIT));
+    const asked = await dialog();
+    await userEvent.click(await within(asked).findByRole("button", { name: "Delete" }, WAIT));
+    expect(await within(asked).findByText(ORPHANS_CHANGED, {}, WAIT)).toBeInTheDocument();
+    expect(
+      await within(asked).findByText("Delete 2 decisions that no one can read? This cannot be undone.", {}, WAIT),
+    ).toBeInTheDocument();
+    expect(purgeOrphanedDecisions).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(purgeOrphanedDecisions).mock.calls[2]).toHaveLength(1);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("says where no cascade runs, with Close and no Delete", async () => {
+    vi.mocked(purgeOrphanedDecisions).mockRejectedValueOnce(refusal("cascade_off"));
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Delete…" }, WAIT));
+    const asked = await dialog();
+    expect(await within(asked).findByText(ORPHANS_CASCADE_OFF, {}, WAIT)).toBeInTheDocument();
+    expect(within(asked).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(asked).queryByText(/that no one can read/)).toBeNull();
+    const closes = within(asked).getAllByRole("button", { name: "Close" });
+    await userEvent.click(closes[closes.length - 1]);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: ORPHANS_TITLE })).toBeNull(), WAIT);
+  });
+
+  it("says none are left and reads the worklist again when the count finds none", async () => {
+    vi.mocked(purgeOrphanedDecisions).mockResolvedValueOnce(counted({ count: 0, preview_sha256: "" }));
+    show();
+    await userEvent.click(await screen.findByRole("button", { name: "Delete…" }, WAIT));
+    const asked = await dialog();
+    expect(await within(asked).findByText(ORPHANS_NONE_LEFT, {}, WAIT)).toBeInTheDocument();
+    expect(within(asked).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(listDecisionEntries).toHaveBeenCalledTimes(1);
+    vi.mocked(listDecisionEntries).mockResolvedValue(NO_ENTRIES);
+    const closes = within(asked).getAllByRole("button", { name: "Close" });
+    await userEvent.click(closes[closes.length - 1]);
+    await waitFor(
+      () =>
+        expect(listDecisionEntries).toHaveBeenLastCalledWith(expect.anything(), {
+          fresh: true,
+          signal: expect.any(AbortSignal),
+        }),
+      WAIT,
+    );
+    await waitFor(() => expect(screen.queryByText(LINE)).toBeNull(), WAIT);
   });
 });
 

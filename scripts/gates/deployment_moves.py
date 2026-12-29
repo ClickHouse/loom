@@ -38,6 +38,7 @@ stage, step 7 `lite`, step 8 `consolidate` and step 9 `consolidate-pg`.
     python scripts/gates/deployment_moves.py [--base v1.4.2] [--bulk 20000] [--require]
         [--stage ladder|lite|consolidate|consolidate-pg ...] [--work DIR]
 
+Run `--stage consolidate --base current` to seed every team from the checkout.
 Needs Docker and this checkout's virtualenv. A release is run on the ClickHouse it shipped
 with: a newer ClickHouse can refuse an older release's migrations.
 """
@@ -56,7 +57,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -249,6 +250,16 @@ class Stores:
         _wait(lambda: httpx.get(endpoint, timeout=2).status_code == 200, "the S3 store")
         return endpoint
 
+    @contextlib.contextmanager
+    def source(self) -> Iterator[Stores]:
+        """Retire one source after its cutover checks. If a check raises, leave its
+        stores until the outer cleanup stops the servers and their transfer workers."""
+        team = Stores(self.keep)
+        self._stack.callback(team.close)
+        yield team
+        if not self.keep:
+            team.close()
+
     def close(self) -> None:
         if self.keep:
             print("kept: " + " ".join(self.names))
@@ -385,7 +396,7 @@ class Deployment:
         """Keep new originals as objects under `prefix` of `bucket`, which it creates."""
         client = _s3(endpoint)
         if bucket not in {b["Name"] for b in client.list_buckets().get("Buckets", [])}:
-            client.create_bucket(Bucket=bucket)
+            client.create_bucket(Bucket=bucket, ObjectLockEnabledForBucket=True)
         self.env.update(
             S3_ENV,
             LOOM_DOCUMENT_OBJECT_STORE="s3",
@@ -430,7 +441,9 @@ class Deployment:
 def _base_env(name: str) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
     env.update(
-        LOOM_ENV_FILE="/dev/null",  # a checkout's own .env never reaches the gate's stores
+        # An empty value skips the checkout's .env. The code sandbox hides any named
+        # file from Git, which needs to open /dev/null.
+        LOOM_ENV_FILE="",
         LOOM_EMBEDDING_MODEL="fake-ngram-1024",
         LOOM_LLM_PROVIDER="fake",
         LOOM_ASSISTANT_ENABLED="false",
@@ -545,12 +558,15 @@ def objects_under(endpoint: str, bucket: str, prefix: str) -> list[str]:
 
 
 def drop_objects(endpoint: str, bucket: str, prefix: str) -> int:
-    """Delete every object under `prefix`: a source taking its bucket away."""
-    keys = objects_under(endpoint, bucket, prefix)
+    """Remove a team's objects without matching its sibling journal prefix."""
+    directory = prefix.rstrip("/") + "/"
+    keys = objects_under(endpoint, bucket, directory)
     for start in range(0, len(keys), 1000):
         _s3(endpoint).delete_objects(
             Bucket=bucket, Delete={"Objects": [{"Key": k} for k in keys[start : start + 1000]]}
         )
+    if objects_under(endpoint, bucket, directory):
+        raise GateFailed(f"source objects remain under {bucket}/{directory}")
     return len(keys)
 
 
@@ -995,8 +1011,8 @@ CENTRAL_SECRET = "central-root-secret-0123456789abcdef"
 def consolidate(stores: Stores, work: Path, base: str) -> None:
     """Two team deployments absorbed into a central one that serves an org of its own:
     one by a pass while it serves and a last one once it stopped, the other, which holds
-    two orgs and started on the base release, refused until it is upgraded in place, then
-    one org at a time, serving its other org in between; then a third merged in by its
+    two orgs, one org at a time, serving its other org in between. On a release base,
+    the second team must upgrade before it can be absorbed. A third merges by its
     address under another name. Every deployment keeps its originals in a bucket of its
     own or under a prefix of its own in the central one's: the absorbed ones are copied
     into the central deployment's, so they read back once the teams' objects are gone.
@@ -1022,117 +1038,114 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         out=own,
         require_label=True,
     )
-    tree = base_build(work, base)
+    tree = ROOT if base == "current" else base_build(work, base)
     # Each team's originals: a bucket of its own, or a prefix of the central one's bucket
     # that shares no key with the central deployment's.
     buckets = {"globex": ("team-globex", "loom/originals"), "initech": ("central", "teams/initech")}
-    teams: dict[str, tuple[Deployment, int, Path, str]] = {}
     codes: dict[str, dict[str, Any]] = {}
-    for org, tag in (("globex", "g"), ("initech", "i")):
-        on_base = org == "initech"
-        ch = stores.clickhouse(org, release_clickhouse(base) if on_base else CH_IMAGE)
-        d = Deployment.clickhouse(org, work, ch)
-        secret = f"{org}-root-secret-0123456789abcdef"
-        d.use_roots(secret)
-        d.use_bucket(s3, *buckets[org])
-        d.serve(tree if on_base else ROOT)
-        exp = work / f"exp-{tag}.json"
-        seed(
-            d.url,
-            functools.partial(mint, secret, org=org),
-            "--org",
-            org,
-            "--tag",
-            tag,
-            out=exp,
-            require_label=not on_base,
-        )
-        codes[org] = seed_code(d, org, work, tree if on_base else ROOT)
-        teams[org] = (d, ch, exp, secret)
-        sli_history_seed(ch, org)
+    expected: dict[str, Path] = {}
     pw = {"LOOM_ABSORB_CH_PASSWORD": CH_PASSWORD}
-    initech, initech_ch, initech_exp, initech_secret = teams["initech"]
-    initech.stop()
-    (work / "initech.key").write_text(sealing_root(initech_secret))
-    of_initech = [
-        "instance",
-        "absorb",
-        "--from-clickhouse",
-        f"http://loom@127.0.0.1:{initech_ch}/loom",
-        "--source-secret-file",
-        str(work / "initech.key"),
-    ]
-    refused(
-        lambda: central.loom(*of_initech, extra=pw),
-        "the source is on an older Loom version than this deployment",
-        f"an absorb of a deployment on {base}",
-    )
-    # The team upgrades in place, on its type, and serves its orgs at this version.
-    upgrade_in_place(initech, base)
-    upgraded = mint(initech_secret, org="initech")
-    scenario("verify", initech.url, upgraded, "--expect", str(initech_exp))
-    verify_code(initech.url, upgraded, codes["initech"])
-    # A second org on initech's deployment: absorbed after initech, by a run of its own.
-    hooli = work / "exp-h.json"
-    seed(
-        initech.url,
-        lambda: mint(initech_secret, org="hooli"),
-        "--org",
-        "hooli",
-        "--tag",
-        "h",
-        out=hooli,
-        require_label=True,
-    )
-    sli_history_seed(initech_ch, "hooli")
     later = {"org": "globex", "namespace": "team", "agent": "agent-g", "memory_key": "after-live"}
-    for org, (d, ch, _exp, secret) in teams.items():
-        url = f"http://loom@127.0.0.1:{ch}/loom"
-        key_file = work / f"{org}.key"
-        key_file.write_text(sealing_root(secret))
-        absorb = [
-            "instance",
-            "absorb",
-            "--from-clickhouse",
-            url,
-            "--source-secret-file",
-            str(key_file),
-        ]
-        started = time.monotonic()
-        if org == "globex":
-            print(central.loom(*absorb, "--live", extra=pw)[-1500:])  # the plan
-            print(central.loom(*absorb, "--live", "--apply", extra=pw)[-1500:])
-            # Written after the pass: the last pass brings what changed since. A fresh
-            # token has read nothing, so the write declares content from outside Loom.
-            late = {**later, "value": "landed late", "labels": []}
-            _call(d.url, mint(secret, org=org), "memory.set", late)
-        d.stop()
-        print(central.loom(*absorb, "--org", org, "--apply", extra=pw)[-2500:])
-        print(f"absorbed {org} in {time.monotonic() - started:.0f} s")
-        if org == "initech":
-            _partly_absorbed(d, secret, hooli)
-            again = central.loom(*absorb, "--org", org, "--apply", extra=pw)
-            if "absorbed here already" not in again:
-                raise GateFailed(f"a rerun after the cutover did not stop: {again[-800:]}")
-            d.stop()
-            # The last org by the central deployment's servers (`instance.absorb`), as the
-            # dashboard runs it: the source, left with no org, refuses to boot.
-            hooli_body = {"from_clickhouse": url, "clickhouse_password": CH_PASSWORD}
-            _absorb_api(
-                central,
-                {**hooli_body, "source_secret": sealing_root(secret)},
-                orgs=["hooli"],
-                apply=True,
+    hooli = work / "exp-h.json"
+    # Retire each source before starting the next. The central server stays up for all
+    # three transfers and must serve every org after its source stores are gone.
+    for org, tag in (("globex", "g"), ("initech", "i")):
+        on_base = org == "initech" and base != "current"
+        with stores.source() as source:
+            ch = source.clickhouse(org, release_clickhouse(base) if on_base else CH_IMAGE)
+            d = Deployment.clickhouse(org, work, ch)
+            secret = f"{org}-root-secret-0123456789abcdef"
+            d.use_roots(secret)
+            d.use_bucket(s3, *buckets[org])
+            d.serve(tree if on_base else ROOT)
+            exp = work / f"exp-{tag}.json"
+            seed(
+                d.url,
+                functools.partial(mint, secret, org=org),
+                "--org",
+                org,
+                "--tag",
+                tag,
+                out=exp,
+                require_label=not on_base,
             )
-    massive = _merge_one(central, stores, work)
+            codes[org] = seed_code(d, org, work, tree if on_base else ROOT)
+            expected[org] = exp
+            sli_history_seed(ch, org)
+            url = f"http://loom@127.0.0.1:{ch}/loom"
+            key_file = work / f"{org}.key"
+            key_file.write_text(sealing_root(secret))
+            absorb = [
+                "instance",
+                "absorb",
+                "--from-clickhouse",
+                url,
+                "--source-secret-file",
+                str(key_file),
+            ]
+            if on_base:
+                d.stop()
+                refused(
+                    functools.partial(central.loom, *absorb, extra=pw),
+                    "the source is on an older Loom version than this deployment",
+                    f"an absorb of a deployment on {base}",
+                )
+                upgrade_in_place(d, base)
+                upgraded = mint(secret, org=org)
+                scenario("verify", d.url, upgraded, "--expect", str(exp))
+                verify_code(d.url, upgraded, codes[org])
+            if org == "initech":
+                # A second org on initech's deployment: absorbed after initech, by a run of its own.
+                seed(
+                    d.url,
+                    functools.partial(mint, secret, org="hooli"),
+                    "--org",
+                    "hooli",
+                    "--tag",
+                    "h",
+                    out=hooli,
+                    require_label=True,
+                )
+                sli_history_seed(ch, "hooli")
+            started = time.monotonic()
+            if org == "globex":
+                print(central.loom(*absorb, "--live", extra=pw)[-1500:])  # the plan
+                print(central.loom(*absorb, "--live", "--apply", extra=pw)[-1500:])
+                # Written after the pass: the last pass brings what changed since. A fresh
+                # token has read nothing, so the write declares content from outside Loom.
+                late = {**later, "value": "landed late", "labels": []}
+                _call(d.url, mint(secret, org=org), "memory.set", late)
+            d.stop()
+            print(central.loom(*absorb, "--org", org, "--apply", extra=pw)[-2500:])
+            print(f"absorbed {org} in {time.monotonic() - started:.0f} s")
+            if org == "initech":
+                _partly_absorbed(d, secret, hooli)
+                again = central.loom(*absorb, "--org", org, "--apply", extra=pw)
+                if "absorbed here already" not in again:
+                    raise GateFailed(f"a rerun after the cutover did not stop: {again[-800:]}")
+                d.stop()
+                # The last org by the central deployment's servers (`instance.absorb`), as the
+                # dashboard runs it: the source, left with no org, refuses to boot.
+                hooli_body = {"from_clickhouse": url, "clickhouse_password": CH_PASSWORD}
+                _absorb_api(
+                    central,
+                    {**hooli_body, "source_secret": sealing_root(secret)},
+                    orgs=["hooli"],
+                    apply=True,
+                )
+            d.refuses("were absorbed into")
+            if org == "globex":
+                _released_absorbed(d, secret)
+    with stores.source() as source:
+        massive = _merge_one(central, source, work)
     # The teams take their buckets away: the central deployment reads its own copies.
     for org in ("globex", "initech", "hooli"):
         if not objects_under(s3, "central", f"loom/originals/{org}/"):
             raise GateFailed(f"no original of {org} was copied into the central bucket")
     for org, (bucket, prefix) in buckets.items():
         print(f"dropped {drop_objects(s3, bucket, prefix)} objects of {org}'s deployment")
-    # Read unrestarted: the landings told the central deployment's processes.
-    try:
+
+    def verify_central() -> None:
         scenario(
             "verify",
             central.url,
@@ -1144,7 +1157,7 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
             "--merged",
         )
         scenario("verify", central.url, mint(CENTRAL_SECRET), "--expect", str(own))
-        for org, (_d, _ch, exp, _secret) in teams.items():
+        for org, exp in expected.items():
             token = mint(CENTRAL_SECRET, org=org)
             scenario("verify", central.url, token, "--expect", str(exp))
             verify_code(central.url, token, codes[org])
@@ -1155,12 +1168,22 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         print("✓ a write made after the live pass landed with the last pass")
         for org in ("globex", "initech", "hooli"):
             sli_history_verify(central_ch, org)
+
+    try:
+        # The running server picks up the landed orgs. A fresh process must read them
+        # from the central stores alone.
+        verify_central()
+        central.stop()
+        central.serve()
+        verify_central()
+        # An empty journal also exports successfully. Check that the new deployment
+        # actually signed records and can verify them from its bucket.
+        with tempfile.TemporaryDirectory(dir=work) as journal:
+            print(central.loom("governance-journal", "export", "--out", journal))
+            if not any((Path(journal) / "seq").iterdir()):
+                raise GateFailed("the central governance journal has no signed records")
     finally:
         central.stop()
-    for d, *_ in teams.values():
-        d.refuses("were absorbed into")
-    globex, _ch, _exp, globex_secret = teams["globex"]
-    _released_absorbed(globex, globex_secret)
 
 
 def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
@@ -1258,7 +1281,9 @@ def consolidate_postgres(stores: Stores, work: Path, base: str) -> None:
         raise GateFailed("no original of umbrella was copied into the central bucket")
     if not objects_under(s3, "central-pg", OFFLOADS_OF_UMBRELLA):
         raise GateFailed("umbrella's context offload was not copied into the central bucket")
-    print(f"dropped {drop_objects(s3, 'team-umbrella', '')} objects of umbrella's deployment")
+    removed = drop_objects(s3, "team-umbrella", "loom/originals")
+    removed += drop_objects(s3, "team-umbrella", OFFLOADS_OF_UMBRELLA)
+    print(f"dropped {removed} objects of umbrella's deployment")
     try:
         for key in (IN_CLICKHOUSE, AS_OBJECT):
             got = _call(
@@ -1302,14 +1327,20 @@ def _absorb_api(central: Deployment, body: dict[str, Any], **flags: Any) -> dict
     """`instance.absorb` on the central deployment's servers, followed to its end: the
     transfer, which shows its report and names no credential, and, from a last pass (`apply`
     without `live`), that the orgs landed."""
+    from scripts.gates.deployment_scenario import Api, ApiError
+
     admin = mint(central.env["LOOM_JWT_SECRET"], platform=True)
     t = _call(central.url, admin, "instance.absorb", {**body, **flags})
+    api = Api(central.url, admin)
     deadline = time.monotonic() + 900
     while t["status"] in ("queued", "running"):
         if time.monotonic() > deadline:
             raise GateFailed(f"instance.absorb {flags} did not end: {t['status']}")
         time.sleep(2)
-        t = _call(central.url, admin, "instance.transfer.get", {"transfer_id": t["id"]})
+        try:
+            t = api.retry("instance.transfer.get", {"transfer_id": t["id"]}, tries=4, wait=5)
+        except ApiError as e:
+            raise GateFailed(str(e)) from e
     report = "\n".join(t["result"].get("lines", []))
     if t["status"] != "done":
         raise GateFailed(f"instance.absorb {flags}: {t['status']}: {t['error']}\n{report[-2500:]}")
@@ -1414,7 +1445,10 @@ def _partly_absorbed(d: Deployment, secret: str, kept: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("--base", help="the build that seeds (default: the newest release tag)")
+    p.add_argument(
+        "--base",
+        help="seed release, or current with --stage consolidate (default: newest release)",
+    )
     p.add_argument(
         "--bulk", type=int, default=0, help="agent events to add, and memories up to 3000"
     )
@@ -1442,6 +1476,9 @@ def main(argv: list[str] | None = None) -> int:
         help=f"files of each indexed repository (default {CODE['files']})",
     )
     args = p.parse_args(argv)
+    stages = set(args.stage or ["all"])
+    if args.base == "current" and stages != {"consolidate"}:
+        p.error("--base current needs --stage consolidate alone")
     VOLUME.update(users=args.users, memories=args.memories, documents=args.documents)
     CODE["files"] = args.code_files
     if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
@@ -1449,7 +1486,6 @@ def main(argv: list[str] | None = None) -> int:
             "deployment-moves gate " + ("cannot run" if args.require else "skipped") + ": no Docker"
         )
         return 1 if args.require else 0
-    stages = set(args.stage or ["all"])
     base = args.base or latest_release()
     stores = Stores(args.keep)
     work = Path(args.work) if args.work else Path(tempfile.mkdtemp(prefix="loom-moves-"))

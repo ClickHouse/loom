@@ -10,7 +10,7 @@ import pytest
 
 from server.code.api.models_symbol import CodeEditContextInput, CodeSymbolOutput
 from server.code.app.symbol import flow, handle_code_edit_context
-from server.code.domain.flow import Walk, inspect_body
+from server.code.domain.flow import MAX_SITES, Walk, inspect_body
 from server.code.domain.units import estimate_json_tokens
 from server.code.store.index.symbol_rank import _prefer_scip
 from server.core import ch
@@ -31,14 +31,30 @@ class Graph(EditRepo):
         self.drift = False
         self.stale = set()
 
-    def node(self, sid, code="    return 1", *, name=None, path=None):
+    def node(
+        self,
+        sid: str,
+        code: str = "    return 1",
+        *,
+        name: str | None = None,
+        path: str | None = None,
+    ) -> None:
         name = name or sid
         source = f"def {name}():\n{code}\n"
         row = edit_row(sid, name, path or f"src/{sid}.py", end_line=9 + source.count("\n"))
         self.rows.append(dict(row, indexed_commit=SHA))
         self.sources[sid] = source
 
-    def link(self, a, b, line=11, *, kind="calls", tier="treesitter", confidence=1.0):
+    def link(
+        self,
+        a: str,
+        b: str,
+        line: int = 11,
+        *,
+        kind: str = "calls",
+        tier: str = "treesitter",
+        confidence: float = 1.0,
+    ) -> None:
         self.edges.append(
             dict(
                 from_symbol_id=a,
@@ -147,6 +163,66 @@ def test_ast_boundaries_keep_literals_and_ignore_comments_strings_and_nested_own
     assert facts.calls == {(17, "choose"), (19, "regular")}
 
 
+@pytest.mark.parametrize(
+    ("path", "source", "form", "key"),
+    [
+        ("a.py", 'def run():\n    getattr(obj, # property\n        "send")', "reflection", "send"),
+        ("a.py", 'def run():\n    getattr( # receiver\n        "obj", name)', "reflection", ""),
+        ("a.py", 'def run():\n    __import__( # pkg\n        "jobs")', "dynamic_import", "jobs"),
+        ("a.py", 'def run():\n    table[ # key\n        "send"]()', "keyed_dispatch", "send"),
+        ("a.ts", 'function run() { Reflect.get(obj, /* name */ "send"); }', "reflection", "send"),
+        ("a.js", 'function run() { Reflect.get(/* obj */ "obj", key); }', "reflection", ""),
+        ("a.js", 'function run() { Reflect.get(...args, "fallback"); }', "reflection", ""),
+        ("a.js", 'function run() { import(/* chunk */ "jobs"); }', "dynamic_import", "jobs"),
+        ("A.java", 'void run() { Foo.class.getMethod(/* name */ "send"); }', "reflection", "send"),
+        (
+            "a.cpp",
+            'template<typename... Args> auto run(Args... args) { return py::getattr(/* params */ args..., "fallback"); }',
+            "reflection",
+            "",
+        ),
+        (
+            "a.cpp",
+            'auto run() { return py::getattr(obj, /* property */ "send"); }',
+            "reflection",
+            "send",
+        ),
+    ],
+)
+def test_boundary_keys_require_the_right_argument_or_subscript(
+    path: str, source: str, form: str, key: str
+) -> None:
+    lines = source.splitlines()
+    facts = inspect_body(edit_row("id", "run", path, end_line=9 + len(lines)), source)
+    (site,) = facts.boundaries
+    assert (site["form"], site["key"]) == (form, key)
+    offset = 1 if path.endswith(".py") else 0
+    assert (site["line"], site["snippet"]) == (10 + offset, lines[offset])
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        'table["send",]()',
+        'table["send", name]()',
+        'table["send", # extra\n        name]()',
+        'table["""send"""]()',
+        r'table["s\x65nd"]()',
+        r'getattr(obj, "s\x65nd")',
+        r'__import__("j\x6fbs")',
+        'getattr(*args, "fallback")',
+    ],
+)
+def test_unsupported_literal_keeps_the_boundary_without_a_key(call: str) -> None:
+    source = f"def run():\n    {call}"
+    facts = inspect_body(
+        edit_row("id", "run", "a.py", end_line=9 + len(source.splitlines())), source
+    )
+    (site,) = facts.boundaries
+    assert site["line"] == 11 and site["snippet"] == "    " + call.splitlines()[0]
+    assert site["key"] == "" and "selection" not in site
+
+
 async def test_path_keeps_direction_and_prefers_compiler_at_the_call(graph):
     graph.node("start", "    log()\n    return middle()")
     graph.node("middle", "    return sink()")
@@ -183,6 +259,31 @@ async def test_miss_scans_reachable_leaves_after_reverse_frontier_empties(graph)
     assert result["status"] == "no_path" and result["hops"] == []
     assert result["frontier"][0]["id"] == "left"
     assert result["boundaries"][0]["key"] == "save"
+
+
+async def test_a_back_edge_keeps_the_dispatch_owner_on_the_miss_frontier(graph: Graph) -> None:
+    graph.node("start", "    relay()")
+    graph.node("relay", '    start()\n    return handlers["paid"]()')
+    graph.link("start", "relay")
+    graph.link("relay", "start")
+    result = await run()
+    assert result["status"] == "no_path" and not result["hops"]
+    (site,) = result["boundaries"]
+    assert (site["owner"], site["key"], site["line"]) == ("relay", "paid", 12)
+    assert [row["id"] for row in result["frontier"]] == ["relay"]
+    assert graph.bodies.count("relay") == 1
+
+
+async def test_a_shared_new_callee_advances_both_callers_on_a_miss(graph: Graph) -> None:
+    graph.node("start", "    left()\n    right()")
+    graph.node("join")
+    for line, caller in enumerate(("left", "right"), 11):
+        graph.node(caller, "    join()")
+        graph.link("start", caller, line)
+        graph.link(caller, "join")
+    result = await run()
+    assert result["status"] == "no_path" and not result["hops"]
+    assert [row["id"] for row in result["frontier"]] == ["join"]
 
 
 @pytest.mark.parametrize(
@@ -260,6 +361,104 @@ async def test_only_large_compiler_override_families_become_outlines(graph, memb
     assert len(result["siblings"]) == members and result["symbols"][-1]["source"]
     assert all(s["signature"] and ("source" in s) == (members < 3) for s in result["siblings"])
     assert len(graph.bodies) == (2 if members >= 3 else 2 + members)
+
+
+@pytest.mark.parametrize("extra", ["edge_limit", "weak", "self", "stale", "duplicate", "alias"])
+async def test_only_distinct_current_overrides_of_the_same_base_count(
+    graph: Graph, extra: str
+) -> None:
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    for sid in ("first", "second"):
+        graph.node(sid)
+        graph.link(sid, "sink", 10, kind="overrides", tier="scip")
+    if extra == "edge_limit":
+        for i in range(62):
+            graph.node(f"other{i}")
+            graph.link(f"other{i}", "start", 10, kind="overrides", tier="scip")
+    elif extra == "self":
+        graph.link("sink", "sink", 10, kind="overrides", tier="scip")
+    elif extra in {"duplicate", "alias"}:
+        graph.link("first", "sink", 10, kind="overrides", tier="scip")
+        if extra == "alias":
+            graph.node("other", name="first", path="src/first.py")
+            graph.edges[-1]["from_symbol_id"] = "other"
+    else:
+        graph.node("third")
+        graph.link("third", "sink", 10, kind="overrides", tier="scip")
+        if extra == "weak":
+            graph.edges[-1]["confidence"] = 0.5
+        else:
+            graph.stale.add("src/third.py")
+    result = await run(token_budget=10000)
+    assert result["status"] == "found" and result["shortest"]
+    previews = [s["id"] for s in result["siblings"] if s.get("source")]
+    assert previews == ["first", "second"]
+    assert sorted(graph.bodies) == ["first", "second", "sink", "start"]
+    if extra == "edge_limit":
+        assert len(result["siblings"]) == MAX_SITES
+        assert all(s["outline_only"] for s in result["siblings"][2:])
+    else:
+        assert len(result["siblings"]) == 2
+
+
+async def test_an_override_of_a_stale_parser_backed_base_cannot_add_source(graph: Graph) -> None:
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    graph.node("variant")
+    graph.link("variant", "sink", 10, kind="overrides", tier="scip")
+    graph.stale.add("src/sink.py")
+    result = await run()
+    assert result["status"] == "found" and not result["siblings"]
+    assert sorted(graph.bodies) == ["sink", "start"]
+
+
+async def test_an_implementation_on_the_path_counts_but_keeps_its_body(graph: Graph) -> None:
+    graph.node("start", "    first()")
+    graph.node("first", "    sink()")
+    graph.node("second")
+    graph.node("third")
+    graph.link("start", "first")
+    graph.link("first", "sink")
+    for sid in ("first", "second", "third"):
+        graph.link(sid, "sink", 10, kind="overrides", tier="scip")
+    result = await run()
+    assert [s["id"] for s in result["symbols"] if s.get("source")] == ["start", "first", "sink"]
+    assert [s["id"] for s in result["siblings"] if s["outline_only"]] == ["second", "third"]
+    assert sorted(graph.bodies) == ["first", "sink", "start"]
+
+
+async def test_override_previews_share_the_source_limit_with_the_path(
+    graph: Graph, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(flow, "_MAX_BODIES", 3)
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    for sid in ("first", "second"):
+        graph.node(sid)
+        graph.link(sid, "sink", 10, kind="overrides", tier="scip")
+    result = await run()
+    assert result["status"] == "found" and result["stop"] == "source_limit"
+    first, second = result["siblings"]
+    assert first["source"] and second["source_unavailable"]
+    assert sorted(graph.bodies) == ["first", "sink", "start"]
+
+
+@pytest.mark.parametrize(
+    "options", [dict(source_mode="local_read"), dict(include_related_source=False)]
+)
+async def test_an_unrequested_sibling_preview_does_not_read_its_body(
+    graph: Graph, options: dict[str, Any]
+) -> None:
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    graph.node("variant")
+    graph.link("variant", "sink", 10, kind="overrides", tier="scip")
+    result = await run(**options)
+    (sibling,) = result["siblings"]
+    assert sibling["signature"] and sibling["omitted_lines"] == [[10, 11]]
+    assert "source" not in sibling and "source_unavailable" not in sibling
+    assert "variant" not in graph.bodies
 
 
 async def test_edge_cap_can_hide_a_competing_binding_at_the_same_site(graph, monkeypatch):

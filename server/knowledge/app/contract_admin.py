@@ -118,8 +118,9 @@ def kept_refusal(
 def audited(sent: Mapping[str, Any]) -> dict[str, Any]:
     """The contract values a call sent, as JSON: admin settings the audit row names. The
     terms' note is text, kept on the card as a description is, so the row names only
-    whether one was sent."""
+    whether one was sent; `outside_bodies` is named only when sent."""
     out = {f: to_jsonable_python(sent[f]) for f in CONTRACT_FIELDS if sent.get(f) is not None}
     if "terms" in out:
-        out["terms"] = {**out["terms"], "note": bool(out["terms"].get("note"))}
+        terms = {k: v for k, v in out["terms"].items() if k != "outside_bodies" or v is not None}
+        out["terms"] = {**terms, "note": bool(terms.get("note"))}
     return out

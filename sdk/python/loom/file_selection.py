@@ -19,6 +19,7 @@ from loom.file_intent import (
     class_roles,
     class_subject,
     command_text,
+    coordinated_actions,
     inline_names,
     location_request,
     pair_text,
@@ -941,20 +942,38 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
     )
 
 
+def _missing_action(query: str, stem: str, names: set[str] | frozenset[str]) -> bool:
+    if not (actions := coordinated_actions(query, report=True)):
+        return False
+    evidence = names | _parts(stem)
+    left, right = (_parts(step) - _CONNECTIVES for step in actions)
+    return evidence.isdisjoint(left - right) or evidence.isdisjoint(right - left)
+
+
 def _preview_conflict(
-    query: str, rows: list[Any], files: dict[str, str], path: str, *, prose: bool = False
+    query: str,
+    rows: list[Any],
+    files: dict[str, str],
+    path: str,
+    *,
+    prose: bool = False,
+    named: bool = False,
 ) -> bool:
     stem = PurePosixPath(path).stem.strip("_").lower()
+    names = _parts(files[path].rsplit(".", 1)[-1])
+    first = next(row for row in rows if row["path"] == path)
+    if first["symbol"].count("::") > 1 and (declaration := _function_names(first, competing=True)):
+        names.update(_parts(declaration[0]))
+    if _missing_action(query, stem, names):
+        return True
+    if named:
+        return False
     # A prose match can come from the owner alone. Check it as a
     # filename only if the report actually names that file.
     if prose:
         parts = sentences(query)
         if len(parts) != 2 or not _mentions_stem(parts[0].text, stem):
             return False
-    names = _parts(files[path].rsplit(".", 1)[-1])
-    first = next(row for row in rows if row["path"] == path)
-    if first["symbol"].count("::") > 1 and (declaration := _function_names(first, competing=True)):
-        names.update(_parts(declaration[0]))
     rivals = (
         _spelling(pair[1], all_words=True)
         for row in rows
@@ -1019,7 +1038,7 @@ def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, .
         return None
     if any(r["path"] in chosen and r.get("via") != "both" for r in rows):
         return ()
-    if not anchors and len(chosen) == 1 and _preview_conflict(query, rows, files, chosen[0]):
+    if len(chosen) == 1 and _preview_conflict(query, rows, files, chosen[0], named=bool(anchors)):
         # Falling through to prose matching could promote either side of the conflict.
         return None
     if len(chosen) == 1:

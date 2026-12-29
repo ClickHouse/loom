@@ -38,6 +38,14 @@ def test_chunk_round_trips_byte_exact_with_hash_and_links() -> None:
     assert ev.edited_chunks(chunks) == []
 
 
+def test_two_users_with_the_same_chunk_keep_their_files_and_links() -> None:
+    rows = [_chunk(user_id=u, memory_keys=[u]) for u in ("a", "b")]
+    files = ev.plan_files(rows, [])
+    assert len(files) == 2
+    found, _ = ev.parse_files(files)
+    assert sorted((c.user_id, c.memory_keys) for c in found) == [("a", ["a"]), ("b", ["b"])]
+
+
 def test_edited_chunk_is_reported_not_rehashed() -> None:
     c = _chunk()
     files = ev.plan_files([c], [])

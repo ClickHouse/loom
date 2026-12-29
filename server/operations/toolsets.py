@@ -120,6 +120,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person deletes a memory that reads for nobody from the command its worklist
         # entry prints: whose memory goes is a person's decision.
         "memory.delete_unreadable",
+        # An admin of a collection deletes its decisions no one can read, after a dry run
+        # that counts them: deleting decisions is a person's decision.
+        "decision.purge_orphaned",
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",

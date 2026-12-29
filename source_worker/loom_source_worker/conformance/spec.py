@@ -55,13 +55,17 @@ class LagBounds(BaseModel):
 
 class Terms(BaseModel):
     """What the upstream's terms let Loom keep: copies with no bound, copies for
-    `bounded_days`, or none."""
+    `bounded_days`, or none; and whether a mail source may store the bodies of messages
+    from senders outside the org's verified domains (`outside_bodies`), left out when the
+    terms do not say, which stores none. The turn sends `outside_bodies` only to a server
+    that lists `mail_terms`."""
 
     model_config = _CLOSED
 
     storage: Literal["allowed", "bounded", "forbidden"]
     bounded_days: Annotated[int, Field(ge=1, le=ROLLING_DAYS_MAX)] | None = None
     note: str = Field("", max_length=TERMS_NOTE_MAX)
+    outside_bodies: Literal["allow", "deny"] | None = None
 
     @model_validator(mode="after")
     def _shape(self) -> Terms:

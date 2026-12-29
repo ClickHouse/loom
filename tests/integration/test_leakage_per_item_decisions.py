@@ -5,9 +5,18 @@ and after, timings and request ids aside. r is a person neither copy's list name
 that reads `eng`, and x searching for l's audience a reader whose copy the audience leaves
 out.
 
+Read alone, by id, by key or in a list that folds per-item decisions in with
+`mirror_cursor`: x gets the decision `A`'s list admits under `eng` with `access: per_item`,
+its answer marked as one that read a mirror and naming no mirror; r, b and o, an admin of
+another namespace, get exactly the answer of an id or a key nobody holds, and the same list
+whether its filters match the decisions or nothing.
+
 A defect these fail on: an unadmitted decision's key, citation, quote, title or address in
 either answer, or a count, total, coverage entry or calibration that moves when one is
-mined. Skips without LOOM_CH_HOST.
+mined; a read alone that answers an unadmitted caller with a 403 that tells the id exists,
+a mark of a mirror read (the MCP answer's `mirrored` flag) or other store parts of
+`Server-Timing` (statements counted, bytes read) than the unknown id's or key's. Skips
+without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -17,16 +26,20 @@ from typing import Any
 
 import pytest
 
+from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration._item_decisions import (  # noqa: F401 — fixture reuse
     CA,
     QUERY,
     TRANSPORTS,
+    UNKNOWN_ID,
     ItemDecisions,
+    masked,
     served,
     settled,
+    store_parts,
     unmined,
 )
-from tests.integration.per_item_world import ENG
+from tests.integration.per_item_world import ENG, R1
 
 pytestmark = pytest.mark.asyncio
 
@@ -68,3 +81,54 @@ async def test_an_unadmitted_decision_leaves_no_trace_on_either_read(
     served_at = (unmined.a.uri, str(unmined.b["source_uri"]))
     named = [*held, unmined.mirror, *(uri.rpartition("#")[0] for uri in served_at)]
     assert [n for n in [*named, "Restated", "Mirrored copy"] if n in dumped] == []
+
+
+async def test_a_per_item_decision_read_alone_reaches_only_a_reader_its_item_s_list_admits(
+    unmined: ItemDecisions,  # noqa: F811
+    mint_test_token: Any,
+) -> None:
+    """Fails when x, whom the item's list admits, is not served the decision by id and by
+    key under `eng` with `access: per_item` and no label view, or an answer names the
+    mirror; or when r, o or b, none of whom the list admits, is answered other than as
+    for an unknown id or key (a 403 that tells the id exists, a `mirrored` mark, other
+    store parts of `Server-Timing`), or gets a different folded list for filters that
+    match the decisions than for ones that match nothing."""
+    w = unmined
+    await w.mine()
+    held = await w.decisions()
+    key = next(k for k, r in held.items() if r["scope"] == CA)
+    memory_id = held[key]["memory_id"]
+    w.tokens["o"] = mint_test_token(org=w.org, namespaces=[R1], roles=["admin"], subject="sa:o")
+    by_id = {"memory_id": memory_id}
+    by_key = {"namespace": ENG, "agent": EXTRACTOR_AGENT, "memory_key": key}
+    for mcp in (False, True):
+        answer = await w.call("x", "memory.get_by_id", by_id, mcp=mcp)
+        assert (answer["found"], answer["memory_id"]) == (True, memory_id), answer
+        assert (answer["namespace"], answer["access"]) == (ENG, "per_item"), answer
+        assert answer.get("label") is None, answer
+        assert w.mirror not in json.dumps(answer), answer
+        answer = await w.call("x", "memory.get", by_key, mcp=mcp)
+        assert (answer["found"], answer["access"]) == (True, "per_item"), answer
+        assert w.mirror not in json.dumps(answer), answer
+    assert not store_parts(await w.send("x", "memory.get_by_id", by_id))
+    unknown_key = key[:-4] + "ffff"
+    # op -> (the body asking for the decision, its name), (one asking for nobody's, its name)
+    pairs = {
+        "memory.get_by_id": ((by_id, memory_id), ({"memory_id": UNKNOWN_ID}, UNKNOWN_ID)),
+        "memory.get": ((by_key, key), ({**by_key, "memory_key": unknown_key}, unknown_key)),
+    }
+    folding: dict[str, Any] = {"namespace": ENG, "agent": "*", "memory_type": "decision"}
+    folding |= {"include_per_item": True, "mirror_cursor": ""}
+    listed = ({**folding, "prefix": "decision:"}, {**folding, "prefix": "nothing/"})
+    for who in ("r", "o", "b"):
+        for op, ((body, name), (absent_body, absent_name)) in pairs.items():
+            for call in (w.send, w.rpc):
+                got, absent = await call(who, op, body), await call(who, op, absent_body)
+                shown = (who, op, call.__name__)
+                assert masked(got, name) == masked(absent, absent_name), shown
+                assert store_parts(got) == store_parts(absent), shown
+        for call in (w.send, w.rpc):
+            matched, unmatched = [await call(who, "memory.list", body) for body in listed]
+            shown = (who, "memory.list", call.__name__)
+            assert masked(matched) == masked(unmatched), shown
+            assert store_parts(matched) == store_parts(unmatched), shown

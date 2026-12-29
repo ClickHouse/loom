@@ -902,6 +902,22 @@ extraction batch must not revive a superseded, rejected or proposed row over the
 retired it, nor bring an ended one back. An entry that does change the level, the pin or the
 expiry writes the row as active, as `memory.set` does.
 
+`memory.import_evidence` binds chunks and digests to the user on a pinned token.
+A request naming another user fails. A namespace writer can restore each chunk under the
+user its file names. A digest still needs the current source rows under its full identity.
+
+The replacement keys of `memory_chunks` and `memory_chunk_sources` include
+`import_user_id`. A named user's import sets it on the chunk and every link. Two users
+can restore the same passage at the same session and index, and a retry replaces only
+the importing user's copy. An export pages by that user and the content hash.
+The link key also includes the hash for a named import, so edits keep their own links.
+An import checks both the whole session and each user's sequence for sensitive text
+split between chunks. A named import skips failed embeddings, so an empty vector there
+records a hold. A rebuild keeps it even if a pin combined several users' texts.
+User erasure reaches those links even when the target has no parent row. Captures,
+anonymous imports and rows written without this column keep an empty suffix. Splitting
+those rows by their writer could separate a tombstone from the version it retires.
+
 `memory.import` (`handle_memory_import` in `memory/app/memory_import.py`) writes through
 `handle_memory_bulk_set`, so an imported item meets every check above. The bulk write's
 live-row lookup reads the caller's session only and skips tombstones, so first the import

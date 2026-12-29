@@ -2027,16 +2027,15 @@ def _target_checks(
 
     if not orgs:
         return
+    advice = stuck or (
+        "To add current data, use `loom instance merge`. The org's memory history, "
+        "conversations and tasks stay on the source."
+    )
     if held := cc.held_orgs(dst, database, orgs):
         raise AbsorbRefused(
             "this deployment already holds "
             + ", ".join(sorted(held))
-            + ": an absorb lands orgs that are new here"
-            + (
-                f". {stuck}"
-                if stuck
-                else "; merge into an org that exists with `loom instance merge`"
-            )
+            + f": an absorb lands orgs that are new here. {advice}"
         )
     rows = {
         (name if db == database else f"{db}.{name}"): by_org
@@ -2051,12 +2050,7 @@ def _target_checks(
             f"this deployment's ClickHouse holds rows of {', '.join(named)} ("
             + ", ".join(shown)
             + f"{more}), though no account, namespace or memory: an absorb replaces the orgs' "
-            "rows in each table it copies, so it lands orgs that hold none here"
-            + (
-                f". {stuck}"
-                if stuck
-                else "; bring them with `loom instance merge`, which adds to them"
-            )
+            f"rows in each table it copies, so it lands orgs that hold none here. {advice}"
         )
 
 

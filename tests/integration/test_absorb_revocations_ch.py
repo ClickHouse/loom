@@ -11,10 +11,9 @@ deployment's; each is dropped after."""
 
 from __future__ import annotations
 
-import math
 import uuid
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -22,10 +21,18 @@ import pytest
 from server.auth import revocation
 from server.cli import absorb_revocations as ar
 from server.cli import consolidate_ch as cc
+from server.cli import move_ch
+from server.core.datetimes import naive_utc_now
 
 ORGS = ["acme"]
 _TOKEN = "0123456789abcdef0123456789abcdef"
 _UUID = "0123456789ab4def8123456789abcdef"  # an undashed UUID, version 4
+
+
+@pytest.fixture(name="ch_client")
+def _absorb_client(ch_client: Any) -> Any:
+    """Use the absorb's UTC handling for both stores. The parent fixture owns the driver."""
+    return move_ch.connect(move_ch.Endpoint("test", "loom", lambda: ch_client, "server"))
 
 
 @pytest.fixture
@@ -44,13 +51,19 @@ def databases(ch_client: Any) -> Iterator[tuple[str, str]]:
             )
 
 
-def _revoke(client: Any, db: str, *rows: tuple[str, bool, int, str, int]) -> None:
-    """Rows of (key, a cutoff, hours to its expiry, reason, version)."""
-    now = datetime.now().replace(microsecond=0)
+def _revoke(client: Any, db: str, *rows: tuple[str, bool, int | None, str, int]) -> None:
+    """Rows of (key, a cutoff, hours to expiry or None for good, reason, version)."""
+    now = naive_utc_now().replace(microsecond=0)
     client.insert(
         f"{db}.revoked_tokens",
         [
-            [key, now - timedelta(hours=1) if cut else None, now + timedelta(hours=h), r, v]
+            [
+                key,
+                now - timedelta(hours=1) if cut else None,
+                revocation.revocation_expiry(None if h is None else now + timedelta(hours=h)),
+                r,
+                v,
+            ]
             for key, cut, h, r, v in rows
         ],
         column_names=["jti", "issued_before", "expires_at", "reason", "version"],
@@ -96,6 +109,8 @@ def test_the_orgs_revocations_land_over_this_deployments(
     _revoke(
         ch_client, here, ("sa:ci-bot", True, 48, "rotated", 7), ("acme/user:u-1", False, -2, "", 9)
     )
+    source = {r.key: r for r in ar.ch_rows(ch_client, there)}
+    held = {r.key: r for r in ar.ch_rows(ch_client, here)}
     assert (
         ar.carry_ch(ch_client, there, ch_client, here, ORGS, cc.held_bots(ch_client, here, ORGS))
         == 6
@@ -114,7 +129,9 @@ def test_the_orgs_revocations_land_over_this_deployments(
     )
     bot = rows["sa:ci-bot"]
     assert (bot.issued_before, bot.reason, bot.version) == (None, "rotated", 8)
-    assert bot.expires_at > datetime.now() + timedelta(hours=40)
+    assert bot.expires_at == held[bot.key].expires_at
+    assert rows[_TOKEN].expires_at == source[_TOKEN].expires_at
+    assert rows[person].issued_before == source[person].issued_before
     assert rows["acme/user:u-1"].version == 10
     assert (rows[person].issued_before is not None, rows[person].reason) == (True, "")
     # A later pass copies them again, to the same rows.
@@ -131,16 +148,14 @@ def test_a_person_the_source_revoked_outright_refuses_until_revoked_here(
     there, here = databases
     # Revoked for good: a token id, and a key that reads as an undashed UUID, which may be
     # a person's subject.
-    for_good = math.ceil((revocation.revocation_expiry(None) - datetime.now()).total_seconds())
-    hours = for_good // 3600 + 1
     _revoke(
         ch_client,
         there,
         ("ann@a.example", False, 24, "", 1),
         (revocation.SCIM_PREFIX + "cy@a.example", False, 24, "", 1),
         ("acme/user:u-1", False, 24, "", 1),
-        (_TOKEN, False, hours, "", 1),
-        (_UUID, False, hours, "", 1),
+        (_TOKEN, False, None, "", 1),
+        (_UUID, False, None, "", 1),
     )
     why = ar.ch_refusal(ch_client, there, ch_client, here, ORGS)
     assert why is not None and "'ann@a.example'" in why
@@ -149,7 +164,7 @@ def test_a_person_the_source_revoked_outright_refuses_until_revoked_here(
     assert "cy@a.example" not in why
     # The token gates match a key exactly, so a revocation here in another case admits it,
     # and so would one that lapses before the source's.
-    _revoke(ch_client, here, ("Ann@a.example", False, 24, "", 1), (_UUID, False, hours, "", 1))
+    _revoke(ch_client, here, ("Ann@a.example", False, 24, "", 1), (_UUID, False, None, "", 1))
     why = ar.ch_refusal(ch_client, there, ch_client, here, ORGS)
     assert why is not None and "'ann@a.example'" in why and repr(_UUID) not in why
     _revoke(ch_client, here, ("ann@a.example", False, 12, "", 1))

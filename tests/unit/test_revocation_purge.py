@@ -1337,14 +1337,27 @@ async def test_the_copies_are_found_at_every_home_a_worker_source_can_hold_them(
 
 
 async def test_is_rolling_reads_the_computed_rung(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a worker source's mode is not its card's computed rung, or when a native
-    source whose sync writes its copies under a window is not rolling, whatever its card
-    computes, to the purge or to a legal hold's warning (`rolling_ids`): a shared Drive
-    source's card computes a lower rung while its words lack a release's proof, and its
-    copies are still kept only for the window."""
+    """Fails when a worker source's mode is not its card's computed rung, or when a source
+    whose copies are kept under a window is not rolling, whatever its card computes, to
+    the purge or to a legal hold's warning (`rolling_ids`): a shared Drive source's card
+    computes a lower rung while its words lack a release's proof, and its copies are
+    still kept only for the window, as a worker-fed source's are under terms that bound
+    them."""
     rung = "rolling"
     reads = 0
     asked: list[str] = []
+    card_terms: dict[str, str] = {}
+
+    async def read_states_across(keys: Any, **_: Any) -> dict[Any, Any]:
+        assert ch.decision_reads_var.get() and ch.sequential_reads_active()
+        return {}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        assert ch.decision_reads_var.get() and ch.sequential_reads_active()
+        return {tuple(k): {"terms_override": card_terms[k[2]]} for k in keys if k[2] in card_terms}
+
+    monkeypatch.setattr(rp.source_windows.store, "read_states_across", read_states_across)
+    monkeypatch.setattr(rp.source_windows.catalog_store, "read_cards", read_cards)
 
     async def computed(org: str, ns: str, srcs: Sequence[KnowledgeSource]) -> dict[str, Any]:
         nonlocal reads
@@ -1368,6 +1381,11 @@ async def test_is_rolling_reads_the_computed_rung(monkeypatch: pytest.MonkeyPatc
     # An attestation that sets no window: the card decides.
     attested = {"terms_attestation": {"at": "2026-01-01T00:00:00+00:00", "sha256": "0" * 64}}
     assert await rp.is_rolling(_src(kind_options=attested)) is False
+    # A worker-fed source whose terms in force bound its copies: no computed rung read.
+    asked.clear()
+    card_terms["s-2"] = json.dumps({"storage": "bounded", "bounded_days": 7})
+    assert await rp.rolling_ids([_assigned(source_id="s-2")]) == {"s-2"}
+    assert asked == []
     rung = ""
     assert await rp.is_rolling(_assigned()) is None
     assert await rp.rolling_ids([]) == frozenset()

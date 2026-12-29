@@ -151,15 +151,14 @@ def _as_collection(h: _MemorySearchHit, collection: str, mirror: str, item: str)
     )
     h.next, h.explanation = "", ""
     quoted = h._quote
-    if quoted is not None and quoted.quote_source == (mirror, item):
+    if quoted is not None and decision_mirror.said_in_item(quoted.quote_source, mirror, item):
         served = (collection, decision_mirror.served_address(item))
         h._quote = dataclasses.replace(quoted, quote_source=served)
         return
     # Said in another item, or where no quote was read: its quote goes, and so do the
     # check flags, which carry that statement's words and its recording's times.
     h._quote = None
-    if h.check_flags:
-        h.check_flags = []
+    decision_mirror.withhold_words(h)
 
 
 __all__ = ["admitted_hits", "with_item_decisions"]

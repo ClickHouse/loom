@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
-from loom import file_claims, file_passages
+from loom import file_claims, file_passage_terms, file_passages
 from loom.file_intent import IDENTIFIER_PART, class_subject
 from loom.file_links import _DIRECTION
 from loom.file_local_calls import source_tree
@@ -212,10 +212,52 @@ def _subject(sources: SourceCatalog, report: str) -> _Declaration | None:
     return None
 
 
+def _separate_actions(
+    sources: SourceCatalog,
+    owner: _Declaration,
+    caller: _Declaration,
+    target: _Declaration,
+    actions: tuple[str, str],
+) -> bool:
+    """One question identifies the call, the other names operations on the same class."""
+
+    def terms(name: str) -> set[bytes]:
+        return file_passage_terms.terms(name, _digest)
+
+    anchor = terms(owner.name) if target is owner else terms(caller.name) & terms(target.name)
+    left, right = map(terms, actions)
+    for focus, other in ((left - right, right - left), (right - left, left - right)):
+        if not anchor & focus:
+            continue
+        evidence: set[bytes] = set()
+        for site in sources._declaration_sites.values():
+            row = site.declaration
+            if (
+                row is caller
+                or row.path != owner.path
+                or row.kind not in ("function", "method")
+                or row.qualified.rpartition("::")[0] != owner.qualified
+                or not owner.start < row.start <= row.end <= owner.end
+            ):
+                continue
+            words = terms(row.name)
+            if words <= other:
+                evidence.update(words)
+        if len(evidence) >= 2:
+            return True
+    return False
+
+
 def _calls(
-    sources: SourceCatalog, owner: _Declaration, question: str, requests: str
+    sources: SourceCatalog,
+    owner: _Declaration,
+    question: str,
+    actions: tuple[str, str],
+    *,
+    preview: bool,
 ) -> tuple[DeclarationEvidence, ...]:
     catalog = sources.catalog
+    requests = " ".join(actions)
     if _DIRECTION.search(requests):
         return ()
     members = []
@@ -245,6 +287,8 @@ def _calls(
     if not _supported(sources, a) or not _supported(sources, b):
         return ()
     if _digest(b.name) not in sources._declaration_sites[a.qualified].calls:
+        return ()
+    if preview and not _separate_actions(sources, owner, a, b, actions):
         return ()
     # A passage link records a pair of paths and a target spelling, not a caller id.
     if any(
@@ -319,7 +363,9 @@ def _keys(sources: SourceCatalog, owner: _Declaration) -> tuple[DeclarationEvide
     return tuple(result)
 
 
-def associations(sources: SourceCatalog, question: str) -> tuple[DeclarationEvidence, ...]:
+def associations(
+    sources: SourceCatalog, question: str, *, preview: bool = False
+) -> tuple[DeclarationEvidence, ...]:
     catalog = sources.catalog
     paths = catalog.source_paths
     if (
@@ -348,11 +394,11 @@ def associations(sources: SourceCatalog, question: str) -> tuple[DeclarationEvid
         or file_claims.recognized(catalog, question, _terms)
     ):
         return ()
-    facts = (
-        _keys(sources, owner)
-        if owner.kind == "function"
-        else _calls(sources, owner, question, " ".join(parts[1:]))
-    )
+    if owner.kind == "function":
+        # A shared key spelling can guide inspection but does not identify a call.
+        facts = () if preview else _keys(sources, owner)
+    else:
+        facts = _calls(sources, owner, question, (parts[1], parts[2]), preview=preview)
     if facts and _locations(question, (facts[0].origin.path, facts[0].related.path)):
         return facts
     return ()

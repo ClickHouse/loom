@@ -410,8 +410,9 @@ function withEntitySuggestions(work: Work, admin: boolean, n: number | null | un
 }
 
 /** The worklist kinds the Decisions tab counts, each once: a decision that waits for a
- *  person, and a person who left with open decisions they own. */
-const DECISION_KINDS = ["discussion_decision", "decision_owner_inactive"];
+ *  person, a person who left with open decisions they own, and a collection whose
+ *  orphaned decisions no one can read, one entry for the collection. */
+const DECISION_KINDS = ["discussion_decision", "decision_owner_inactive", "decision_orphaned"];
 /** The To decide tabs in order, each with the worklist kinds it lists. `own`: the op with
  *  which a caller below the settling role may still decide some of them (a writer its own
  *  session memories, an opener its correction, a participant the decisions of an item they
