@@ -50,9 +50,11 @@ NOTED = {
     (ORG, TARGET, MEMORY_ID): [LABEL],
     (ORG, TARGET, "h1"): [LABEL],
 }
-# Scopes of the target: one that reads the shadow's label set, one that reads no shadow set.
-READS_SET = LabelScope(targets=(TARGET,), shadows={SHADOW: (READ_SET,)})
-NO_SHADOW = LabelScope(targets=(TARGET,))
+# Scopes of the target whose loader read the shadow's label set: one that reads it, one
+# that reads no shadow set.
+LOADED = {SHADOW: frozenset({READ_SET})}
+READS_SET = LabelScope(targets=(TARGET,), shadows={SHADOW: (READ_SET,)}, loaded=LOADED)
+NO_SHADOW = LabelScope(targets=(TARGET,), loaded=LOADED)
 
 
 @pytest.fixture

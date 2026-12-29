@@ -50,7 +50,7 @@ from server.knowledge.app import (
     source_sync_recording,
 )
 from server.knowledge.app import sources as app
-from server.knowledge.domain import access_list, recording_scope
+from server.knowledge.domain import access_list, mining, recording_scope
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.discussion import Participant
 from server.knowledge.domain.kinds import recording as recording_kind
@@ -131,7 +131,7 @@ def test_an_attendees_source_is_mirrored_governed_and_never_mined_or_served() ->
     src = _attendees_source()
     assert domain.recording_mirrored(src) and domain.mirror_synced(src)
     assert domain.governed(src)
-    assert not domain.served(src) and not domain.mines(src)
+    assert not domain.served(src) and not mining.served_mines(src)
     # An older build reads no scope, so it never writes this source's meetings at all.
     assert domain.id_list_config(src) is None
     plain = _scoped()
@@ -183,10 +183,14 @@ def test_the_form_shows_the_refusal_s_sentence_word_for_word() -> None:
 
 
 def test_the_edit_shows_the_audience_change_refusal_s_sentence_word_for_word() -> None:
-    """The edit names the field as the form does, the refusal as the wire does."""
-    field, sentence = recording_scope.AUDIENCE_CHANGE_TEXT.split(" ", 1)
-    assert field == "config.audience"
-    assert f'"Who reads the copies {sentence}"' in FORM.read_text()
+    """The edit names the audience as Add a source's Who reads control does, the rest of
+    the refusal as the wire does."""
+    text = recording_scope.AUDIENCE_CHANGE_TEXT
+    named = {"config.audience": "Who reads", "the other audience": "the other Who reads choice"}
+    for wire, form in named.items():
+        assert text.count(wire) == 1, wire
+        text = text.replace(wire, form)
+    assert f'"{text}"' in FORM.read_text()
 
 
 def test_a_reader_of_the_namespace_sees_the_walk_s_progress_and_never_its_cursor() -> None:

@@ -7,14 +7,18 @@ suite's name, how many drafts it holds and when the oldest was filed, from one r
 made under sequential reads. Its listers of stale sections and of the agents' document
 drafts leave a withheld copy out of both the count and the page. Its lister of the Slack
 channels waiting for their notice: one entry a channel, the longest waiting first, a
-channel a confirmation settled left out before the next turn. The statements run against
-ClickHouse in tests/integration/test_namespace_worklist.py."""
+channel a confirmation settled left out before the next turn. Its lister of the observed
+sources where people wait to be listed: one entry a source, the longest waiting first,
+naming the cadence that lists everyone and no person. Its listers of the sources due an
+acknowledgement or a declaration: one entry a source, the earliest deadline first. The
+statements run against ClickHouse in tests/integration/test_namespace_worklist.py."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -22,18 +26,21 @@ import pytest
 from server.core.ch import sequential_reads_var
 from server.core.errors import BackendUnavailableError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.app import copy_freshness, suite_stores
+from server.knowledge.app import copy_freshness, observed_cadence, suite_stores
 from server.knowledge.app import worklist as knowledge_worklist
 from server.knowledge.domain import sections
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.drafts import OpenCounts, OpenRow
 from server.knowledge.domain.reports import OPEN_STATES, ReportPage
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.source_controls import defaults
+from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource, WorkerSourceHistory
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
+from server.knowledge.store.source_controls import controls_row
 from server.memory.app import worklist as worklist_app
 from server.memory.domain.worklist import KINDS, Caller, Entry
 from server.observability import degradations
+from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.withheld_copies import withhold
 
@@ -707,7 +714,9 @@ class _Channels:
     hash of each source's notice as it reads now (`notice`); `asked` holds whether each
     read ran under sequential reads, and `noticed` the sources whose notice was built. A
     source whose copies live in the namespace's mirror keeps its state in its own row of
-    the `mirror` ('' when the namespace has none), keyed by its id."""
+    the `mirror` ('' when the namespace has none), keyed by its id. `controls` holds each
+    source's controls row by name, and `controls_read` the names each read of them asked
+    for."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.sources: list[KnowledgeSource] = []
@@ -716,7 +725,12 @@ class _Channels:
         self.notice = "a" * 64
         self.noticed: list[str] = []
         self.mirror = MIRROR
+        self.controls: dict[str, dict[str, Any]] = {}
+        self.controls_read: list[list[str]] = []
         monkeypatch.setattr(knowledge_worklist, "sources_store", self)
+        monkeypatch.setattr(
+            knowledge_worklist.mining_view.controls_store, "read_controls", self.read_controls
+        )
         monkeypatch.setattr(knowledge_worklist.slack_sources, "store", self)
         monkeypatch.setattr(knowledge_worklist.slack_sources.mirrors, "live_mirror", self.live)
         monkeypatch.setattr(
@@ -741,6 +755,13 @@ class _Channels:
     async def live(self, org: str, namespace: str) -> str:
         assert (org, namespace) == ("o", "n")
         return self.mirror
+
+    async def read_controls(
+        self, org: str, namespace: str, names: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        assert (org, namespace) == ("o", "n")
+        self.controls_read.append(sorted(names))
+        return {n: self.controls[n] for n in names if n in self.controls}
 
     async def read_follow_states(
         self, org: str, namespace: str, names: dict[str, str]
@@ -895,6 +916,35 @@ def test_a_read_channel_waiting_for_the_mining_notice_is_listed_with_its_state(
     assert entries[0].kind == "channel_pending_notice"
 
 
+def test_a_per_item_source_waits_for_the_mining_notice_by_its_controls_switch_read_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source whose copies live in the namespace's mirror is judged to mine by
+    the switch its row stores, which every such source added before it could mine holds
+    on, instead of the one in its controls; or when the controls are read once a source
+    instead of once for the namespace."""
+    store = _Channels(monkeypatch)
+    private = {"private_channels": {"access": "members"}}
+    item = {"type": "channel", "id": "G0ITEM", "read_from": _at(0)}
+    reading = {"read_from": _at(0), "status": "ok", "mining_notice": "pending"}
+    on, off = (
+        _slack(name, [item], access="mirrored", kind_options=private, mine_decisions=True)
+        for name in ("secret", "quiet")
+    )
+    for src in (on, off):
+        store.add(src, {"G0ITEM": {"name": "design", **reading}}, mining_on_at=_at(1))
+    switched = dataclasses.replace(
+        defaults("slack", on.source_id), mining_json='{"mine_decisions": true}'
+    )
+    store.controls[on.name] = controls_row(on, switched, "", actor="ann", version=1)
+    total, _, entries = _channels()
+    assert (total, [(e.target_key, e.ref, e.state) for e in entries]) == (
+        1,
+        [("secret", "G0ITEM", "mining_pending_notice")],
+    )
+    assert store.controls_read == [["quiet", "secret"]]
+
+
 def test_a_private_source_s_waiting_channels_are_read_from_its_mirror_row_and_listed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -952,3 +1002,176 @@ def test_a_namespace_with_no_slack_source_reads_no_state(monkeypatch: pytest.Mon
     store = _Channels(monkeypatch)
     assert _channels() == (0, False, [])
     assert store.asked == [("list", True)]
+
+
+# -- the observed sources where people wait to be listed --------------------------------
+
+
+def _observed_waiting(
+    monkeypatch: pytest.MonkeyPatch,
+    sources: list[KnowledgeSource],
+    waiting: dict[str, observed_cadence.Waiting],
+    limit: int = 10,
+) -> tuple[tuple[int, bool, list[Entry]], list[tuple[str, bool]]]:
+    """The lister over `sources`, where `waiting` holds each source's answer by name; and
+    each read with whether it ran under sequential reads."""
+    asked: list[tuple[str, bool]] = []
+
+    async def _list(org: str, namespace: str) -> list[KnowledgeSource]:
+        assert (org, namespace) == ("o", "n")
+        asked.append(("list", sequential_reads_var.get()))
+        return sources
+
+    async def _waiting(src: KnowledgeSource) -> observed_cadence.Waiting | None:
+        asked.append((src.name, sequential_reads_var.get()))
+        return waiting.get(src.name)
+
+    monkeypatch.setattr(knowledge_worklist.sources_store, "list_sources", _list)
+    monkeypatch.setattr(observed_cadence, "waiting", _waiting)
+    found = asyncio.run(knowledge_worklist.observed_waiting("o", "n", limit, ADMIN))
+    return found, asked
+
+
+def test_each_observed_source_with_people_waiting_is_one_entry_the_longest_waiting_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry names a person or a count of them, a source other than an
+    observed one is read, the entries are not the longest waiting first, a label names a
+    cadence above the largest a source may set, or a cadence an admin just set is read
+    from a lagging replica."""
+    since = datetime.fromisoformat(WAITED)
+    wiki = _slack("wiki", kind="notion", access=OBSERVED_ACCESS, items=[])
+    docs = _slack("docs", kind="notion", access=OBSERVED_ACCESS, items=[])
+    idle = _slack("idle", kind="notion", access=OBSERVED_ACCESS, items=[])
+    shared = _slack("shared", kind="notion", items=[])
+    monkeypatch.setattr(observed_cadence, "cadence_ceiling_s", lambda: 3600)
+    (total, capped, entries), asked = _observed_waiting(
+        monkeypatch,
+        [docs, idle, shared, wiki],
+        {
+            "wiki": observed_cadence.Waiting(since, 3600),
+            "docs": observed_cadence.Waiting(since + timedelta(hours=1), 3601),
+        },
+    )
+    assert (total, capped) == (2, False)
+    assert entries[0] == Entry(
+        kind="observed_waiting",
+        target_kind="source",
+        target_key="wiki",
+        agent="-",
+        ref="",
+        revision=None,
+        state="waiting",
+        label="listing_cadence_s 3600 or more lists everyone waiting",
+        waiting_since=since.replace(tzinfo=None),
+    )
+    assert [e.target_key for e in entries] == ["wiki", "docs"]
+    assert entries[1].label == (
+        "no cadence within the bound lists everyone: raise "
+        "knowledge_source_acl_stale_seconds or the source's declared rate"
+    )
+    assert asked == [("list", True), ("docs", True), ("idle", True), ("wiki", True)]
+
+
+def test_past_a_day_the_waiting_label_names_only_the_declared_rate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the label names a cadence above what an update takes, or advises raising
+    a bound that no longer raises the largest cadence."""
+    since = datetime.fromisoformat(WAITED)
+    wiki = _slack("wiki", kind="notion", access=OBSERVED_ACCESS, items=[])
+    monkeypatch.setattr(settings, "knowledge_source_acl_stale_seconds", 604_800)
+    for smallest, label in [
+        (86_400, "listing_cadence_s 86400 or more lists everyone waiting"),
+        (90_000, "no cadence a source may set lists everyone: raise the source's declared rate"),
+    ]:
+        waiting = {"wiki": observed_cadence.Waiting(since, smallest)}
+        assert _observed_waiting(monkeypatch, [wiki], waiting)[0][2][0].label == label
+
+
+def test_a_count_of_observed_sources_waiting_answers_the_whole_count_and_lists_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    since = datetime.fromisoformat(WAITED)
+    sources = [
+        _slack(f"wiki-{n}", kind="notion", access=OBSERVED_ACCESS, items=[]) for n in range(3)
+    ]
+    waiting = {s.name: observed_cadence.Waiting(since, 1800) for s in sources}
+    assert _observed_waiting(monkeypatch, sources, waiting, limit=0)[0] == (3, False, [])
+    assert _observed_waiting(monkeypatch, [], {})[0] == (0, False, [])
+
+
+# -- the sources due an acknowledgement or a declaration ---------------------------------
+
+
+def _due(name: str, kind: str = "gdrive", **over: Any) -> KnowledgeSource:
+    """A source read by every reader of the namespace, as the list read answers it."""
+    return KnowledgeSource(
+        org="o",
+        namespace="n",
+        name=name,
+        kind=kind,
+        source_id=f"id-{name}",
+        config={},
+        created_at=datetime.fromisoformat(WAITED),
+        **{"items": [{"type": "folder", "id": "f1"}], "credential_mode": "shared", **over},
+    )
+
+
+def test_due_sources_are_the_earliest_deadline_first_by_what_they_lack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the sources due an acknowledgement are not the earliest deadline first
+    with those holding none last, when a worker source due a declaration is listed among
+    them or one due an acknowledgement among the declarations, when a label does not name
+    the deadline as the entry's state reads it, or when the limit cuts the count."""
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    monkeypatch.setattr(knowledge_worklist.collection_wide_ack, "utc_now", lambda: now)
+
+    def at(days: int) -> str:
+        return (now + timedelta(days=days)).isoformat()
+
+    worker = {
+        "credential_mode": "worker",
+        "worker_subject": "sa:o:reader",
+        "worker_history": WorkerSourceHistory("", "mcp", "{}", "[]", "{}"),
+    }
+    sources = [
+        _due("late", ack_due_at=at(20)),
+        _due("none"),
+        _due("early", ack_due_at=at(2)),
+        _due("past", ack_due_at=at(-3)),
+        _due("done", collection_wide_ack={"at": WAITED, "reader_count": 2}),
+        _due("notes", kind="mcp", ack_due_at=at(9), **worker),
+    ]
+
+    async def listed(org: str, namespace: str) -> list[KnowledgeSource]:
+        return sources
+
+    monkeypatch.setattr(knowledge_worklist.sources_store, "list_sources", listed)
+    total, capped, acks = asyncio.run(knowledge_worklist.acknowledgements_due("o", "n", 10, ADMIN))
+    assert (total, capped) == (4, False)
+    assert [(e.target_key, e.kind, e.state, e.label) for e in acks] == [
+        ("past", "acknowledgement_due", "withheld", "withheld since 2026-05-29 00:00 UTC"),
+        ("early", "acknowledgement_due", "ack_due", "due by 2026-06-03 00:00 UTC, then withheld"),
+        ("late", "acknowledgement_due", "ack_due", "due by 2026-06-21 00:00 UTC, then withheld"),
+        (
+            "none",
+            "acknowledgement_due",
+            "ack_due",
+            "due; a later retirement pass sets its deadline",
+        ),
+    ]
+    assert {e.waiting_since for e in acks} == {datetime.fromisoformat(WAITED).replace(tzinfo=None)}
+    total, _, declarations = asyncio.run(knowledge_worklist.declarations_due("o", "n", 10, ADMIN))
+    assert total == 1
+    assert [(e.target_key, e.kind, e.state, e.label) for e in declarations] == [
+        (
+            "notes",
+            "declaration_due",
+            "declaration_due",
+            "due by 2026-06-10 00:00 UTC, then withheld",
+        )
+    ]
+    total, _, page = asyncio.run(knowledge_worklist.acknowledgements_due("o", "n", 2, ADMIN))
+    assert total == 4 and [e.target_key for e in page] == ["past", "early"]

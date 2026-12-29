@@ -208,6 +208,19 @@ def test_the_rows_own_label_columns_refuse_an_alias(hides: bool) -> None:
         label_scope.fill("SELECT m.k/*label_columns:m*/ FROM t AS m", scope, {})
 
 
+@pytest.mark.parametrize("place", ["/*embedded_label*/", "/*newest_writer*/", "/*kept_label:m*/"])
+def test_a_place_fill_does_not_render_is_refused(place: str) -> None:
+    """Fails when `fill` passes over a place named like its own that another filler renders
+    first: left in, it stays a comment, and the statement fails to parse or reads past the
+    condition. A place of another form (`/*in_ring*/`) is left for its own filler."""
+    with pytest.raises(ValueError, match="own filler"):
+        label_scope.fill(f"SELECT k{place} FROM t WHERE /*label*/", LabelScope(targets=("t",)), {})
+    sql = "SELECT k FROM t WHERE /*label*/ AND /*in_ring*//*row_labels*/"
+    assert label_scope.fill(sql, LabelScope(targets=("t",)), {}).endswith(
+        "/*in_ring*//*row_labels*/"
+    )
+
+
 def _rendered(scope: LabelScope) -> str:
     params: dict[str, Any] = {}
     return label_scope.namespaces_sql(scope, params) + repr(sorted(params.items()))
@@ -315,6 +328,44 @@ def test_the_postgres_condition_over_label_columns_reads_the_columns() -> None:
         " = ANY($5::text[])))))"
     )
     assert args == [["a"], "a~derived", [pg_int64(2**63 + 5)], ["r#0:public"], ["r#0"]]
+
+
+def test_the_removals_of_several_shadows_leave_out_each_shadows_own_entries() -> None:
+    """Fails when a read of several shadows in one statement leaves out a shadow's rows by
+    another target's removal entries, leaves a shadow's own out of it, binds a value into
+    the text, or keeps a row while the removals are unread that carries an entry the
+    request does not hold."""
+    scope = LabelScope(targets=("a", "b"), unheld={"a": ("r#0:public",)})
+    params: dict[str, Any] = {}
+    sql = label_scope.shadow_removals_and(scope, ["b~derived", "a~derived", "a~derived"], params)
+    assert sql == (
+        " AND NOT hasAny(reach_removed, arrayElement({lr_u:Array(Array(String))},"
+        " indexOf({lr_s:Array(String)}, namespace)))"
+    )
+    assert params == {"lr_s": ["a~derived"], "lr_u": [["r#0:public"]]}
+    assert label_scope.shadow_removals_and(LabelScope(targets=("a",)), ["a~derived"], {}) == ""
+    unread = replace(scope, summary_unread=True, allowed=frozenset({"r#0"}))
+    sql = label_scope.shadow_removals_and(unread, ["a~derived"], params)
+    assert sql.endswith(
+        " AND (empty(reach_removed) OR arrayAll(e -> has({lr_a:Array(String)},"
+        " replaceRegexpOne(e, ':[a-z_]+$', '')), reach_removed))"
+    )
+    assert params["lr_a"] == ["r#0"]
+
+    args: list[Any] = ["org"]
+    sql = label_scope.pg_shadow_removals_and(
+        scope, ["b~derived", "a~derived"], label_scope.binder(args)
+    )
+    assert sql == (
+        " AND NOT (namespace = $2::text AND coalesce((row->'reach_removed') ?| $3::text[], false))"
+    )
+    assert args == ["org", "a~derived", ["r#0:public"]]
+    sql = label_scope.pg_shadow_removals_and(unread, ["a~derived"], label_scope.binder(args))
+    assert sql.endswith(
+        " AND (coalesce(jsonb_array_length((row->'reach_removed')), 0) = 0 OR NOT EXISTS"
+        " (SELECT 1 FROM jsonb_array_elements_text((row->'reach_removed')) AS e(v) WHERE NOT"
+        " (regexp_replace(e.v, ':[a-z_]+$', '') = ANY($6::text[]))))"
+    )
 
 
 def test_the_postgres_names_alone_are_the_targets_and_their_readable_shadows() -> None:

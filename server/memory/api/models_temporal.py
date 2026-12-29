@@ -308,6 +308,10 @@ class LineageOut(BaseModel):
     # Milliseconds from the start of the recording to the quoted turn; null when the
     # quote has no turn in a recording.
     offset_ms: int | None = None
+    # The 1-based recording file the quoted turn is in, which `offset_ms` counts from: each
+    # file of a meeting recorded in several plays from 0:00. 0 for chat, an export and a
+    # quote not located in a recording.
+    recording_file: int = 0
     # The document's address; '' when you cannot read the document's namespace.
     address: str = ""
     # states (it stated the decision's first version), changes (it changed the decision
@@ -342,6 +346,9 @@ class DecisionVersionOut(BaseModel):
     memory_versions: list[str] = Field(default_factory=list)
     # A person stood behind the version and its only source was removed.
     source_gone: bool = False
+    # Its remaining sources are stating it again after a privacy removal took another
+    # source: its statement is '' until then.
+    rederiving: bool = False
 
 
 class MemoryHistoryOutput(AudienceEcho):
@@ -637,8 +644,10 @@ class MemoryRecallInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     A turn several extraction windows kept is one turn. In a namespace that
     is not the caller's own and does not record conversations, only the
     caller's own sessions are read, and only turns inside the namespace's
-    retention window. `total_matched` and `has_more` say whether another
-    page exists.
+    retention window. Under an `audience` that narrows the read, only a
+    namespace that records conversations is read, and only its turns of
+    no one user. `total_matched` and `has_more` say whether another page
+    exists.
     """
 
     # `*` or `-` reads every agent the caller may read; any other value, that agent's turns.

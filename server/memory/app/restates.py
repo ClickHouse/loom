@@ -10,12 +10,13 @@ the row that replaced it, one-sided (`conflicts.mark_restaters`): the successor 
 written, so a resolve of the restater decides it alone. Nothing is deleted. A write of a
 type with no vectors, or `high`, disputes nothing and probes nothing.
 
-The probe's reads run before the write answers; the mark, which waits for each
-restater's key write lock and writes about fifteen statements, runs after it
-(`after_write.schedule`): nothing the write answers depends on it. A read that fails
-leaves the restaters unflagged and the answer names `restates_unflagged`; a restater
-the mark cannot flag (its key lock busy, the successor moved on, a failed write) is logged
-and recorded as a `restates.mark` drop.
+The probe's reads run before the write answers, or in the step after the answer of a write
+answered `pending`; the mark, which waits for each restater's key write lock and writes
+about fifteen statements, runs after it (`after_write.schedule`): nothing the write answers
+depends on it. A read that fails leaves the restaters unflagged, and an answer not yet sent
+names `restates_unflagged`; a failed read of a probe's restaters is also recorded as a
+`restates.mark` drop (`read_failed`). A restater the mark cannot flag (its key lock busy,
+the successor moved on, a failed write) is logged and recorded as a `restates.mark` drop.
 
 Probed: `memory.set` and `memory.update_by_id` / `memory.update` over a live value of
 their own identity, and a batch's revisions and the rows of other sessions it retires
@@ -49,8 +50,10 @@ from server.memory.domain.conflicts import (
     ConflictResult,
     WriteConfig,
     canonical,
+    compatible_claims,
     kept_versions,
     query_max_distance,
+    same_written_values,
 )
 from server.memory.domain.embed_text import embedding_texts
 from server.memory.domain.memory_types import JUDGED_ALONE_TYPES, is_embedded
@@ -72,8 +75,8 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 AUDIT_EVENT: Final = "memory.restates_flagged"
-# The drop stage of a restater a mark left unflagged: the response has gone, so no
-# `degraded` note can say so.
+# The drop stage of restaters left unflagged: a probe read that failed, or a mark after the
+# response.
 DROP_STAGE: Final = "restates.mark"
 
 
@@ -215,8 +218,8 @@ def candidates(
 ) -> list[dict[str, Any]]:
     """The peers of the replaced text a replacement flags: unpinned, decided, at or above
     the conflict threshold, neither the successor nor a peer its own verdict named, and not
-    a restatement of the new value (its text in another case, spacing or punctuation, or
-    its content in another key order)."""
+    compatible with the new value. The post-write check must agree with the
+    write even when it found the peer through the old value alone."""
     new_canonical, new_sha = canonical(new_value), sha256_value_json(new_value)
     out = []
     for r in rows:
@@ -227,8 +230,9 @@ def candidates(
             and 1.0 - float(r["dist"]) >= threshold
             and mid != successor_id
             and mid not in verdict_peer_ids
-            and canonical(value) != new_canonical
             and sha256_value_json(value) != new_sha
+            and not (canonical(value) == new_canonical and same_written_values(value, new_value))
+            and not compatible_claims(value, new_value)
         ):
             out.append(r)
     return out
@@ -247,13 +251,14 @@ async def flag_restaters(
 async def _read_restaters(
     probe: RestateProbe, verdict_peer_ids: Collection[str]
 ) -> list[dict[str, Any]]:
-    """`_restaters`, or none when a read fails: the restaters stay unflagged, and the
-    write's answer names `restates_unflagged`."""
+    """`_restaters`, or none when a read fails: the restaters stay unflagged, the read is
+    recorded as a drop, and an answer not yet sent names `restates_unflagged`."""
     try:
         return await _restaters(probe, verdict_peer_ids)
     except Exception as e:  # noqa: BLE001 — the replacement stands; restaters stay unflagged
         degradations.partial(probe.op, "restates_unflagged", e)
         log.warning("restates: %s %s: %s", probe.op, probe.successor_key, error_summary(e))
+        _dropped(probe, "read_failed", 1)
         return []
 
 

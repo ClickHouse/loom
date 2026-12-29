@@ -24,8 +24,8 @@ import yaml
 
 CHART = Path(__file__).resolve().parents[2] / "deploy" / "helm" / "loom"
 METADATA = ("169.254.169.254", "fd00:ec2::254", "fd20:ce::254")
-# Not enough alone: a render also needs the sealing root or the operator's Secret, which
-# `required()` chooses.
+# Not enough alone: `required()` adds the sealing root unless the arguments name the
+# operator's Secret.
 _REQUIRED = (
     "secrets.jwtSecret=" + "j" * 40,
     "publicBaseUrl=https://loom.example.com",

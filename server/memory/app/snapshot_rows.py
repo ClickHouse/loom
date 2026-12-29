@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import functools
 import json
-from collections.abc import Collection, Container, Iterable, Mapping, Sequence
+from collections.abc import Collection, Container, Hashable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, NamedTuple
@@ -39,10 +39,10 @@ from server.core import (
     per_item_scope,
     pg,
     pg_lease,
+    request_work,
     secrets_at_rest,
     usage_counters,
 )
-from server.core.background import bounded_gather
 from server.core.datetimes import fits_datetime_column, to_naive_utc
 from server.core.errors import (
     ChecksRequiredError,
@@ -53,10 +53,11 @@ from server.core.errors import (
 from server.core.hashing import hash_text, served_row_value, sha256_value
 from server.core.label_scope import ItemRef
 from server.core.nesting import MAX_NESTING, nests_past, repeats_a_path
-from server.core.per_item_scope import Items, Rows
+from server.core.per_item_scope import Rows
 from server.identity.app.request_scope import request_narrowed
-from server.knowledge.app import item_check, source_access
+from server.knowledge.app import item_check
 from server.memory.app import labels, suite_holds
+from server.memory.domain import labels as label_rules
 from server.memory.domain import protection
 from server.memory.domain.delete_marks import copied_trace, set_aside_marked
 from server.memory.domain.labels import LabelSet
@@ -176,20 +177,26 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> NamespaceRows:
     refuses the snapshot, as an older build's snapshot refuses it: that build would restore
     the row without its label, readable by every reader of the target.
 
-    The per-item rows are read under the caller's own per-item check with no collection
-    limit, then served as the request's per-item scope says (`per_item_scope.current`):
-    none, the caller's own (those its writer actor wrote), or every one, less the others'
-    rows carrying an item of a collection whose limit refuses the caller
-    (`per_item_scope.refusing`, named in `applied`). Every per-item row read and not
-    served is counted as left out. A call with no scope bound (a worker, a test) reads no
-    per-item row, a kept one included, checks no item and counts nothing."""
+    The per-item rows are read under the caller's own per-item check, every one it admits
+    with no collection limit (`per_item_scope.checking_rows`), then served as the request's
+    per-item scope says (`per_item_scope.current`): none, the caller's own (those its
+    writer actor wrote), or every one, less the others' rows carrying an item of a
+    collection whose limit refuses the caller (`per_item_scope.refusing`, named in
+    `applied`). What it leaves out is counted by the documents of the caller's label sets,
+    each once, under the key a left-out document is counted by
+    (`per_item_scope.left_out_key`, as `namespace_labels._note_taken` counts it),
+    whichever rows carry it: those a limit refuses, and under a rows mode that leaves rows
+    of them out, every one; a row kept for a person that carries no document counts by its
+    memory id. The label sets of the per-item rows served are noted for the run's record
+    of its reads, which a read that checks rows alone leaves to it. A call with no scope
+    bound (a worker, a test) reads no per-item row, a kept one included, checks no item and
+    counts nothing."""
     scope = per_item_scope.current()
     if scope.rows is Rows.NONE and not scope.counts:
         with label_scope.per_item_ceiling(Rows.NONE):
             read = await _namespace_rows(ch, org=org, namespace=namespace)
         return NamespaceRows([r for r in read.rows if not _kept(r)])
-    checked = replace(scope, items=Items.ADMITTED, clamp=frozenset(), counts=False)
-    with per_item_scope.bound(checked):
+    with per_item_scope.checking_rows():
         found, label, kept = await _namespace_rows(ch, org=org, namespace=namespace, kept=True)
     shadow = naming.shadow_of(namespace)
     per_item = label.per_item.get(shadow, frozenset())
@@ -201,20 +208,31 @@ async def read_namespace(ch: Any, *, org: str, namespace: str) -> NamespaceRows:
     carried = await labels.items_of_sets(org, [(shadow, s) for s in sorted(sets)])
     items = {s: found_items for (_, s), (_, found_items) in carried.items()}
     # Decided by the label sets the caller reads, not by the rows found.
-    refused = await _refused_mirrors(org, {i.mirror for s in per_item for i in items.get(s, ())})
+    refused = await item_check.refused_mirrors(
+        org, {i.mirror for s in per_item for i in items.get(s, ())}
+    )
+    # A rows mode narrower than `admitted` leaves rows of every set out.
+    withheld = scope.rows is not Rows.ADMITTED
+    left: set[Hashable] = {
+        per_item_scope.left_out_key(i.mirror, i.source_uri)
+        for s in per_item
+        for i in items.get(s, ())
+        if withheld or i.mirror in refused
+    }
     served: list[tuple[dict[str, Any], tuple[ItemRef, ...]]] = []
-    left: list[str] = []
     for r in held:
         its = items.get(int(r.get("label_set_id") or 0), ())
         own = bool(scope.own_actor) and str(r.get("actor") or "") == scope.own_actor
         clamped = any(i.mirror in refused for i in its)
         if (own and scope.rows is not Rows.NONE) or (scope.rows is Rows.ADMITTED and not clamped):
             served.append((r, its))
-        else:
-            left.append(str(r["memory_id"]))
+        elif not its:
+            left.add(str(r["memory_id"]))
     for limit in sorted(set(refused.values())):
         per_item_scope.note_clamped(limit)
     per_item_scope.note_left_out(left)
+    if served_sets := {int(r.get("label_set_id") or 0) for r, _ in served} - {0}:
+        request_work.note_admitted({shadow: served_sets}, {})
     kept -= sum(1 for r, _ in served if _kept(r))
     return NamespaceRows(rows, served, max(kept, 0))
 
@@ -227,18 +245,6 @@ def _per_item_row(row: Mapping[str, Any], per_item: Container[int]) -> bool:
 
 def _kept(row: Mapping[str, Any]) -> bool:
     return any(label_scope.is_kept_entry(str(e)) for e in row.get("input_namespaces") or ())
-
-
-async def _refused_mirrors(org: str, mirrors: Collection[str]) -> dict[str, str]:
-    """Each of `mirrors` whose collection's limit the request's clamp refuses the caller,
-    with that limit's name (`source_access.refused_collections`). Reads no mirror's
-    collection under a scope no limit clamps. A failed read raises: the snapshot is not
-    answered."""
-    if not per_item_scope.current().clamp or not mirrors:
-        return {}
-    owners = await item_check.collections_of(org, mirrors)
-    refused = await source_access.refused_collections(org, sorted(set(owners.values())))
-    return {m: refused[ns] for m, ns in owners.items() if ns in refused}
 
 
 class _Read(NamedTuple):
@@ -546,13 +552,10 @@ async def _by_version(org: str, memories: Sequence[Any], *, ch: Any) -> dict[int
         for i, (m, span) in enumerate(zip(memories, spans, strict=True))
         if (hit := _stored_match(m, span, of_id.get(str(m.memory_id), ()))) is not None
     }
-    homes = sorted({naming.target_of(t.namespace) for t in matched.values()})
-    reach = await bounded_gather(
-        item_check.REACH_CHECKS_AT_ONCE, (authz.row_reach(org, h, Role.ADMIN) for h in homes)
-    )
-    if None in reach:
+    homes = {naming.target_of(t.namespace) for t in matched.values()}
+    admin = await authz.reach_among(org, homes, Role.ADMIN)
+    if admin is None:
         raise DerivationPendingError(labels.DERIVATION_PENDING_TEXT)
-    admin = {home for home, ok in zip(homes, reach, strict=True) if ok}
     matched = {i: t for i, t in matched.items() if naming.target_of(t.namespace) in admin}
     sets = {
         (t.namespace, t.label_set_id) for t in matched.values() if naming.is_shadow(t.namespace)
@@ -720,19 +723,26 @@ async def supersede_other_names(rows: Sequence[Mapping[str, Any]], *, ch: Any = 
     the target, the target for one stored in the shadow), tombstoned with its vectors and
     chunks as a keyed write's is (`handlers.tombstone_unannounced`), so the key has one
     current version across both names, the restored one. A head only a person may change
-    stays, as the restore leaves such a head's own name. Returns how many were
-    tombstoned."""
+    stays, as the restore leaves such a head's own name. A kept version, restored or
+    live, is neither: it sits beside the shared one (`label_rules.holds_kept`). Returns
+    how many were tombstoned."""
     from server.memory.app.handlers import tombstone_unannounced
     from server.memory.app.labels import SUPERSEDED_TRACE
 
     newest: dict[tuple[str, str, KeyInNamespace], Mapping[str, Any]] = {}
     for r in rows:
+        if label_rules.holds_kept(r):
+            continue
         key = (str(r["org"]), naming.target_of(str(r["namespace"])), key_in_namespace(r))
         if key not in newest or int(r["version"]) > int(newest[key]["version"]):
             newest[key] = r
     others = [other_name(identity_key(r)) for r in newest.values()]
     heads = await store.memory_rows_by_identity_keys(others, ch=ch, sequential=True)
-    left = [h for h in heads.values() if not protection.is_protected(h)]
+    left = [
+        h
+        for h in heads.values()
+        if not protection.is_protected(h) and not label_rules.holds_kept(h)
+    ]
     if not left:
         return 0
     done = await tombstone_unannounced(

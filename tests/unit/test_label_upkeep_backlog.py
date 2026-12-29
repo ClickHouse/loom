@@ -99,6 +99,22 @@ async def test_every_org_is_counted_and_the_oldest_published(world: dict[str, An
     assert world["failed"] == []
 
 
+async def test_orgs_read_up_to_their_bound_are_logged(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when a read of the orgs cut at its bound goes unlogged: the gauges would
+    undercount the backlog with no sign of it."""
+    monkeypatch.setattr(label_upkeep.declassify, "REVIEW_ORGS_MAX", 3)
+    with caplog.at_level("WARNING", logger=label_upkeep.log.name):
+        assert await label_upkeep.backlog_pass() == (0, False)
+    assert "reached their bound of 3" in caplog.text
+    caplog.clear()
+    monkeypatch.setattr(label_upkeep.declassify, "REVIEW_ORGS_MAX", 4)
+    with caplog.at_level("WARNING", logger=label_upkeep.log.name):
+        await label_upkeep.backlog_pass()
+    assert "bound" not in caplog.text
+
+
 async def test_an_org_that_takes_no_work_is_not_counted(world: dict[str, Any]) -> None:
     """Nobody can clear the items of a suspended or deleted org: they would age into an
     alert."""

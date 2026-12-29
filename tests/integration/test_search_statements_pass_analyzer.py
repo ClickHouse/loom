@@ -597,7 +597,8 @@ async def test_key_match_statements_pass_the_analyzer(ch_client) -> None:
     statement's two statistics CTEs and replaces the wide pass with a read
     keyed to `{pool_keys}`; the analyzer must accept both the lambda aliases
     and the map lookup on the scalar subquery."""
-    from server.memory.app.search.sql import key_match_component_sql, key_match_sql
+    from server.memory.app.search.sql import key_match_component_sql, key_match_sql, named_key_sql
+    from server.memory.domain.search_types import SearchQuery
 
     where = " AND ".join(
         [
@@ -624,6 +625,20 @@ async def test_key_match_statements_pass_the_analyzer(ch_client) -> None:
         "qv": [0.0] * 8,
         "pool_keys": ["user_task_worktree", "user_task_status"],
     }
+    query = SearchQuery(
+        org="o",
+        namespace="n",
+        scope="private",
+        agent="a",
+        embedding_model="m",
+        query_vec=[0.0] * 8,
+        top_k=30,
+        run_id="r",
+        category="task",
+        reviewed_only=True,
+    )
+    exact, bound = named_key_sql(query, "tasks/worktree", per_key=30)
+    ch_client.query(f"EXPLAIN QUERY TREE {exact}", parameters=bound)
     for label, sql in (
         ("full FINAL", key_match_sql(where, _NAMES)),
         ("component FINAL", key_match_component_sql(where, _NAMES)),
@@ -909,6 +924,7 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
     SELECTs. Plain WHERE everywhere."""
     from server.erasure.store import census as erasure_census
     from server.erasure.store import steps_graph as graph_steps
+    from server.erasure.store.predicates import USER_KEYS_SUBQ
     from server.memory.app import chunk_links as cl
 
     statements: list[tuple[str, dict[str, Any]]] = []
@@ -920,7 +936,9 @@ async def test_chunk_provenance_and_rollup_statements_pass_the_analyzer(ch_clien
 
         async def query_all(self, sql, params=None):
             self.calls.append((sql, params or {}))
-            return [{"namespace": "n", "memory_key": "k"}] if "FROM loom.memory " in sql else []
+            if sql == f"SELECT DISTINCT namespace, memory_key FROM {USER_KEYS_SUBQ}":
+                return [{"namespace": "n", "memory_key": "k"}]
+            return []
 
     ch = _KeysCH()
     await erasure_census.residue_census(
@@ -1672,10 +1690,18 @@ async def test_cache_key_axis_and_credential_ledger_statements_pass_the_analyzer
             "SETTINGS mutations_sync = 2",
             parameters=params,
         )
+    # the user erasure's scrub of the ledger, as `scrub_events_by_user` sends it
+    scrub = {
+        "org": params["org"],
+        "uid": params["uid"],
+        "p": "user:nobody",
+        "spellings": ["nobody"],
+        "naming": ["nobody"],
+    }
     ch_client.command(
-        f"ALTER TABLE loom.agent_events {memory_steps.EVENTS_SCRUB_MUTATION} "
-        "WHERE org = {org:String} AND user_id = {uid:String} SETTINGS mutations_sync = 2",
-        parameters=params,
+        f"ALTER TABLE loom.agent_events {memory_steps._USER_EVENTS_SCRUB} "
+        f"WHERE {memory_steps._USER_EVENTS} SETTINGS mutations_sync = 2",
+        parameters=scrub,
     )
     # a cache row with its key axis round-trips through the has() the redact path uses
     from server.llm.cache import cache_key

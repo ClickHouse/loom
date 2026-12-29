@@ -55,7 +55,7 @@ from server.llm import endpoint_posture
 from server.llm.customer import ModelCallsDisabled
 from server.observability import metrics
 from server.observability.cost_accumulator import CostWatch, watch_costs
-from server.operations.base import Operation, nested_unmarked
+from server.operations.base import Operation, nested_unmarked, strip_titles
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
@@ -322,9 +322,11 @@ class Tools:
         self.live_titles: dict[str, str] = {}
         self.live_sql = False
         self.live_composites = False
-        # The model is not handed a tool that always refuses: SQL without a ClickHouse
-        # user per statement to run it as, or an op the audience's gate refuses.
-        sql = settings.ch_users_per_statement()
+        # A corpus without declared facets needs only the document count plan.
+        self.document_counts_only = False
+        # The model is not handed a tool that always refuses: SQL where insights.query
+        # does not run (`analysis_runs`), or an op the audience's gate refuses.
+        sql = settings.analysis_runs()
         ops = assistant_ops()
         self.operations = {
             op.mcp_tool_name: op
@@ -383,6 +385,8 @@ class Tools:
         """What a call of `op` may name: its `ASSISTANT_OP_INPUTS` row, else the shared
         set. Under a narrowed audience an op whose answer holds content takes no
         `user_id`, which the audience's gate refuses."""
+        if self.document_counts_only and op.name == "knowledge.query":
+            return frozenset({"datasets", "where", "aggregates"})
         inputs = ASSISTANT_OP_INPUTS.get(op.name, _INPUTS)
         return inputs - _USER_ROWS if self.narrowed and op.returns_content else inputs
 
@@ -450,12 +454,14 @@ class Tools:
     def descriptors(self, names: AbstractSet[str]) -> list[dict[str, Any]]:
         """The offered tools among `names`, in registry order, so the same names give the
         same descriptors, byte for byte; `live.query`'s says how to call and cite a
-        composite read when the answer offers one (`live_composites`)."""
+        composite read when the answer offers one (`live_composites`). A schema holds no
+        `title` pydantic generates (`strip_titles`): the model reads each property's name,
+        and the tools lead every request of the answer."""
         tools: list[dict[str, Any]] = []
         for name, op in self.operations.items():
             if op.name not in names:
                 continue
-            schema = op.input_model.model_json_schema()
+            schema = strip_titles(op.input_model.model_json_schema())
             schema["properties"] = self._offered(op, schema)
             # A member read that names no `namespace` reads home (`prepare`), so the
             # model may leave it out.
@@ -467,11 +473,12 @@ class Tools:
             schema = nested_unmarked(schema)
             if op.name == LIVE_OP:
                 schema["$defs"] = _offered_calls(schema["$defs"], sql=self.live_sql)
-                described = (
-                    context.LIVE_SQL_DESCRIPTION if self.live_sql else context.LIVE_DESCRIPTION
+                described = context.live_description(
+                    sql=self.live_sql, composites=self.live_composites
                 )
-                if self.live_composites:
-                    described += f" {context.COMPOSITE_DESCRIPTION}"
+            elif self.document_counts_only and op.name == "knowledge.query":
+                _offer_document_count(schema)
+                described = context.DOCUMENT_COUNT
             else:
                 described = context.description(op.name, over_a_set=len(self.members) > 1)
             tools.append(
@@ -542,7 +549,14 @@ class Tools:
         ) & op.input_model.model_fields.keys()
         # An input the schema does not offer is outside the plan: copied text can name one
         # as readily as a tool.
-        if not handed and set(raw) - self.inputs(op) - continued - self._hidden(op.name):
+        if not handed and (
+            set(raw) - self.inputs(op) - continued - self._hidden(op.name)
+            or (
+                self.document_counts_only
+                and op.name == "knowledge.query"
+                and raw.get("datasets") != [{"kind": "documents"}]
+            )
+        ):
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="tool_outside_plan"
             )
@@ -765,12 +779,12 @@ class Tools:
                 watch_costs() as watch,
                 request_work.watch_provider_waits(),
                 endpoint_posture.watch_quotes() as quoted,
-                audience_label.watch_refined_labelled() as labelled,
+                audience_label.watch_refined_labelled() as refined,
             ):
                 answered = await self._request(p.tool, arguments)
-            return answered, watch, quoted, labelled
+            return answered, watch, quoted, refined
 
-        (reply, ifc), watch, quoted, labelled = await _isolated(requested())
+        (reply, ifc), watch, quoted, refined = await _isolated(requested())
         if watch.unknown:
             raise AssistantUpstreamError(
                 "an assistant tool used an unpriced model", reason="tool_failed"
@@ -799,7 +813,7 @@ class Tools:
                 self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
             p.ended = True
             return _refused(record, "recoverable", refusal)
-        withheld = await self._withheld(p.tool, reply, ifc, labelled)
+        withheld = await self._withheld(p.tool, reply, ifc, refined)
         if withheld:
             # Nothing of it reaches the model: no content, quote, page or call to read on.
             result: dict[str, Any] = withheld_result(withheld)
@@ -825,9 +839,14 @@ class Tools:
         return record
 
     def _late(self, p: Prepared) -> CallRecord:
-        """A live request the sends before it left less than `LIVE_MIN_DEADLINE_MS` before
-        the answer's wrap-up threshold: refused unsent as a check before sending refuses it
-        (`_live_checked`), so it counts as one call and is held by what it sent."""
+        """Refuse `p` unsent with `NO_TIME_LEFT`: a live request that, once the sends ahead
+        of it in its turn ended, has less than `LIVE_MIN_DEADLINE_MS` left before the
+        answer's wrap-up threshold. It ends as `_live_checked` ends a request it refuses:
+        `prepare` counted one call per call of the request, and all but one are given back,
+        so it counts as one tool call; the repeat key it was checked under is freed and its
+        arguments as sent hold it, so only an identical resend repeats the refusal; and
+        `loom.assistant.recoverable` counts it here, since the answer counts only the
+        refusals made before sending (`agent._send_checked`)."""
         record = p.record
         metrics.record_assistant_recoverable(_NO_TIME_LEFT.code)
         self.calls_used -= _counted(record.arguments) - 1
@@ -841,10 +860,10 @@ class Tools:
         tool: str,
         reply: dict[str, Any],
         ifc: dict[str, Any] | None,
-        labelled: AbstractSet[str],
+        refined: AbstractSet[str],
     ) -> int:
         """How many items of `tool`'s structured `reply`, labelled `ifc`, the answer's
-        destination may not read (`sink.withheld_items`), `labelled` naming the namespaces
+        destination may not read (`sink.withheld_items`), `refined` naming the namespaces
         whose `labelled` label its read refined for the destination; 0 for an answer to its
         asker alone, which checks nothing."""
         if not self.narrowed:
@@ -857,7 +876,7 @@ class Tools:
             reply.get("audience"),
             self.destination,
             content_op=op.returns_content,
-            labelled=labelled,
+            refined=refined,
         )
         return found.withheld
 
@@ -1057,6 +1076,34 @@ def _next_page(result: dict[str, Any]) -> str:
     arguments = _cut_next(result).get("arguments")
     handle = arguments.get("page") if isinstance(arguments, dict) else None
     return handle if isinstance(handle, str) else ""
+
+
+def _offer_document_count(schema: dict[str, Any]) -> None:
+    """Keep the count plan small on a corpus with no facet fields to group by."""
+    schema.pop("description", None)
+    schema["required"] = ["datasets", "aggregates"]
+    props = schema["properties"]
+    props["datasets"]["maxItems"] = 1
+    props["aggregates"].update(minItems=1, maxItems=1)
+    props["where"]["maxItems"] = 2
+    defs = schema["$defs"]
+    schema["$defs"] = {
+        key: defs[key] for key in ("QueryDataset", "QueryAggregate", "QueryFilter", "QueryColumn")
+    }
+    defs["QueryDataset"].update(
+        properties={"kind": {"type": "string", "enum": ["documents"]}}, required=["kind"]
+    )
+    aggregate = defs["QueryAggregate"]["properties"]
+    del aggregate["column"]
+    aggregate["fn"]["enum"] = ["count"]
+    defs["QueryColumn"]["properties"] = {
+        "column": {"type": "string", "enum": ["text", "source_uri"]}
+    }
+    condition = defs["QueryFilter"]
+    del condition["properties"]["values"]
+    condition["properties"]["op"]["enum"] = ["contains", "starts_with"]
+    condition["properties"]["value"] = {"type": "string", "minLength": 1}
+    condition["required"] = ["column", "op", "value"]
 
 
 def _offered_calls(defs: dict[str, Any], *, sql: bool) -> dict[str, Any]:

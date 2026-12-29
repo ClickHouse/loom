@@ -197,9 +197,11 @@ was seen; `SELECT * FROM loom.memory_drops WHERE namespace = '…' ORDER BY ts D
 shows the items (`item` holds a key or field name, never used as a metric label).
 Stages include `extract.parse`, `extract.judge`, `extract.truncate`, `extract.verify`,
 `extract.scope`, `write`, `entity.extract`, `consolidate.merge`, `records.field`,
-`chunk.split`, `restates.mark` (restatements of a replaced value left unflagged after the
-write answered), `set.verdict` (a new key's step after its answer that failed,
-`step_failed`, or was cancelled at shutdown, `cancelled`) and `conflict.deferred`.
+`chunk.split`, `restates.mark` (restatements of a replaced value left unflagged: a probe
+read that failed, `read_failed`, or a flag not written after the write answered),
+`set.verdict` (a `memory.set`'s step after its answer that failed, `step_failed`, was
+cancelled at shutdown, `cancelled`, or whose every insert of its document was dropped,
+`document_dropped`) and `conflict.deferred`.
 
 An extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's
@@ -628,12 +630,14 @@ read of the table.
 ### Moving `chunks` off the codec
 
 A fresh install creates `chunks.embedding` plain: it holds the vectors of access
-mirrors' and derived shadows' chunks alone, every other document chunk's vector being in
-`chunk_ivf`. An install whose `chunks.embedding` was created with the Quantized codec
-keeps it coded, and a coded column cannot store an empty array: each chunk write keeps a
-placeholder as wide as a vector there, and the `chunk_vector_clear` worker empties
-nothing. Rebuild the column plain in a maintenance window, after the upgrade that
-applied migration 441:
+mirrors' and derived shadows' chunks alone, every other document chunk's vector of the
+copy's width, of a
+[model the copies are for](../architecture/clickhouse.md#the-coded-copy-of-document-vectors),
+being in `chunk_ivf`. An install whose `chunks.embedding` was created with the Quantized
+codec keeps it coded, and a coded column cannot store an empty array: each chunk write
+keeps a placeholder as wide as a vector there, and the `chunk_vector_clear` worker
+empties nothing. Rebuild the column plain in a maintenance window, after the upgrade
+that applied migration 441:
 
 ```bash
 uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --dry-run

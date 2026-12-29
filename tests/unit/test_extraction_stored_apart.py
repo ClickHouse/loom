@@ -1,0 +1,697 @@
+"""An extraction's rows stored apart for the per-item reads that attribute the call
+(`WorkflowState.apart`): each is linked to its evidence by the id its result names, since
+a read by the call's identity does not find it, under the namespace it is stored in, a
+failed link is recorded for repair under that namespace, its user and its id, and no
+projection served to every reader of the target names it (a raw-turn chunk's parent, a
+typed record). The turns of a call they attribute are stored with its facts: evidence rows
+and raw-turn chunks in the derived shadow under the call's user, each chunk with its label
+and one of the facts as its parent, which a person erasure of a fact takes whichever user
+the fact is stored under; an unattributed call's turns stay in the target."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.core import instances, label_scope
+from server.core.naming import shadow_of
+from server.memory.api.models_bulk import (
+    MemoryBulkSetOutput,
+    MemorySetFromMessagesInput,
+    _BulkSetResult,
+)
+from server.memory.app.labels import Attribution
+from server.memory.app.pipeline_state import WorkflowState
+from server.memory.domain.labels import LabelSet
+from tests.unit.clickhouse_local import (
+    CLICKHOUSE,
+    KeptCH,
+    LocalCH,
+    ddl,
+    ddl_less_vector_codec,
+    view,
+)
+from tests.unit.test_set_from_messages_fail_closed import _stub_projections
+
+TEXT = "Spent 4.50 on snacks."
+
+
+@pytest.fixture(autouse=True)
+def _no_refused_intake(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("server.memory.store.refusals.check_intake", AsyncMock())
+
+
+@pytest.fixture(autouse=True)
+def _fleet_erases_turns_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every live replica erases the turns a capture stores apart
+    (`label_scope.CAPTURE_TURNS_MIGRATION`); any other mark reads as it would."""
+    real = instances.fleet_at_cached
+
+    async def fleet_at_cached(migration: int) -> bool:
+        return migration == label_scope.CAPTURE_TURNS_MIGRATION or await real(migration)
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
+
+
+def _kept(person: str) -> LabelSet:
+    """The label of rows kept in `person`'s own scope, which stores them apart."""
+    return LabelSet((label_scope.kept_entry(person),), (), "person", "person")
+
+
+# A result row's answer for a fact kept in its person's own scope.
+KEPT_FOR_P = {
+    "reason": "derived_from_mirror",
+    "message": "Kept in your own memories.",
+    "kept_in": {"namespace": "n", "user_id": "p1"},
+}
+
+
+async def project(
+    request: MemorySetFromMessagesInput,
+    msgs: list[dict[str, Any]],
+    state: WorkflowState,
+    evidence_ids: list[str],
+    turns: Any,
+) -> int:
+    """`handler._project_extraction` over `state`, handed its result rows and the links of
+    those stored apart as the handler hands them."""
+    from server.memory.app.extract import handler
+
+    written = [_BulkSetResult.model_validate(w) for w in state.written]
+    links = handler._apart_links(written, state.apart, request.user_id)
+    return await handler._project_extraction(
+        request, msgs, state, evidence_ids, turns, written=written, apart_links=links
+    )
+
+
+class Linked:
+    """The keys `_link_written_memories_to_evidence` reads, and the links of rows stored
+    apart it was handed."""
+
+    def __init__(self) -> None:
+        self.keys: list[list[str]] = []
+        self.apart: list[list[tuple[str, str, str]]] = []
+
+    async def __call__(self, _input: Any, keys: list[str], _ids: Any, **kw: Any) -> int:
+        self.keys.append(list(keys))
+        self.apart.append(list(kw.get("apart_links") or []))
+        return 0
+
+
+async def test_a_fact_stored_apart_is_linked_by_id_and_parents_no_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a fact stored apart is linked to its evidence through the read by the
+    call's identity, which does not find it in the target's derived shadow, or is a
+    raw-turn chunk's parent, which every reader of the session reads; a result that stored
+    no row (version 0) is linked to nothing. Each link names the user its row is kept for."""
+    from server.memory.app.extract import handler
+
+    parents: list[list[str]] = []
+
+    async def write_chunks(
+        _input: Any, _msgs: Any, *, parent_memory_keys: list[str], **_: Any
+    ) -> None:
+        parents.append(parent_memory_keys)
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    linked = Linked()
+    monkeypatch.setattr(handler, "write_memory_chunks", write_chunks)
+    monkeypatch.setattr(handler, "_link_written_memories_to_evidence", linked)
+    monkeypatch.setattr(handler, "_write_session_summary", nothing)
+    request = MemorySetFromMessagesInput(
+        org="o", namespace="n", agent="a", session_id="s1", messages=[{"content": TEXT}]
+    )
+    state = WorkflowState(
+        written=[
+            {"memory_key": "served", "memory_id": "m1", "version": 1},
+            {"memory_key": "kept", "memory_id": "m2", "version": 1, "withheld": KEPT_FOR_P},
+            {"memory_key": "labelled", "memory_id": "m3", "version": 1, "withheld": None},
+            {"memory_key": "unchanged", "memory_id": "", "version": 0},
+        ],
+        apart=frozenset({"kept", "labelled", "unchanged"}),
+    )
+    await project(request, [{"role": "user", "content": TEXT}], state, [], handler._Turns(request))
+    assert parents == [["served"]]
+    assert linked.keys == [["served"]]
+    assert linked.apart == [[("kept", "m2", "p1"), ("labelled", "m3", request.user_id)]]
+
+
+async def test_a_fact_stored_apart_is_linked_under_the_namespace_it_is_stored_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the evidence of a fact stored apart is linked under the target: a user's
+    erasure (`user_key_pairs`), its residue census and search's evidence count key a row's
+    links by the namespace and key it is stored under, so the link would outlive the erased
+    row and count toward another user's row of the key in the target."""
+    from types import SimpleNamespace
+
+    from server.memory.app import evidence, labels
+    from server.memory.app.extract import evidence as ev
+
+    class Written:
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, str]]:
+            return [{"memory_key": "served", "memory_id": "m1"}]
+
+    linked: list[dict[str, Any]] = []
+
+    async def link(**kw: Any) -> None:
+        linked.append(kw)
+
+    monkeypatch.setattr(ev, "get_client", Written)
+    monkeypatch.setattr(evidence, "link_belief_sources", link)
+    call = SimpleNamespace(org="o", namespace="n", agent="a", user_id="x", session_id="s1")
+    n = await ev._link_written_memories_to_evidence(
+        call, ["served"], ["e1"], apart_links=[("kept", "m2", "x")]
+    )
+    kept = _kept("x")
+    rows = {(kw["namespace"], key, mid) for kw in linked for key, mid in kw["memory_links"]}
+    assert rows == {("n", "served", "m1"), (labels.store_namespace("n", kept), "kept", "m2")}
+    assert n == 2
+
+
+async def test_a_failed_link_of_a_fact_stored_apart_is_recorded_for_repair_by_its_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a failed link of a fact stored apart loses its evidence for good: no
+    failure is recorded, one is recorded under the target, whose retry reads the call's
+    keys there, or under the call's user, which a user erasure of the row's person does not
+    find; when it is recorded as `memory_belief_sources`, which an older build replays over
+    every row of its keys; or when that failure stops the links of the rows stored in the
+    target."""
+    from types import SimpleNamespace
+
+    from server.memory.app import evidence
+    from server.memory.app import projection_failures as pf
+    from server.memory.app.extract import evidence as ev
+
+    class Written:
+        async def query_all(self, *_a: Any, **_k: Any) -> list[dict[str, str]]:
+            return [{"memory_key": "served", "memory_id": "m1"}]
+
+    linked: list[str] = []
+    failures: list[dict[str, Any]] = []
+
+    async def link(**kw: Any) -> None:
+        if kw["namespace"] != "n":
+            raise RuntimeError("insert failed")
+        linked.append(kw["namespace"])
+
+    async def record(_input: Any, **kw: Any) -> None:
+        failures.append(kw)
+
+    monkeypatch.setattr(ev, "get_client", Written)
+    monkeypatch.setattr(evidence, "link_belief_sources", link)
+    monkeypatch.setattr(ev, "record_input_projection_failure", record)
+    call = SimpleNamespace(org="o", namespace="n", agent="a", user_id="-", session_id="s1")
+    apart = [("k1", "m2", "p1"), ("k2", "m3", "-"), ("k3", "m4", "p1")]
+    n = await ev._link_written_memories_to_evidence(call, ["served"], ["e1"], apart_links=apart)
+    assert (n, linked) == (1, ["n"])
+    recorded = {
+        (f["namespace"], f["user_id"], tuple(f["memory_keys"]), tuple(f["payload"]["memory_ids"]))
+        for f in failures
+    }
+    assert recorded == {
+        (shadow_of("n"), "p1", ("k1", "k3"), ("m2", "m4")),
+        (shadow_of("n"), "-", ("k2",), ("m3",)),
+    }
+    assert {f["projection"] for f in failures} == {pf.BELIEF_SOURCES_APART}
+    assert all(f["payload"]["evidence_ids"] == ["e1"] for f in failures)
+
+
+async def test_a_retry_of_rows_stored_apart_links_only_the_ids_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the repair of a failed link of rows stored apart links every live row of
+    their keys in the derived shadow, or any row when the failure names no id: another
+    user's row of the same key there would take this call's evidence. A
+    `memory_belief_sources` failure links every live row of its keys."""
+    import dataclasses
+
+    from server.memory.app import evidence
+    from server.memory.app import projection_failures as pf
+
+    class Rows:
+        async def query_all(self, _sql: str, *, params: dict[str, Any]) -> list[dict[str, str]]:
+            assert (params["ns"], params["keys"]) == (shadow_of("n"), ["k1"])
+            return [
+                {"memory_key": "k1", "memory_id": "m2"},
+                {"memory_key": "k1", "memory_id": "m9"},
+            ]
+
+    linked: list[list[tuple[str, str]]] = []
+
+    async def link(**kw: Any) -> None:
+        linked.append(kw["memory_links"])
+
+    monkeypatch.setattr(evidence, "link_belief_sources", link)
+    monkeypatch.setattr(
+        "server.memory.store.conflict_resolver.under_erasure", AsyncMock(return_value=False)
+    )
+    apart = pf.ProjectionFailureRow(
+        failure_id="f1",
+        org="o",
+        namespace=shadow_of("n"),
+        agent="a",
+        projection=pf.BELIEF_SOURCES_APART,
+        source_operation="memory.set_from_messages",
+        source_resource_id="r",
+        memory_keys=["k1"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={"evidence_ids": ["e1"], "memory_ids": ["m2"], "user_id": "p1"},
+    )
+    no_ids = dataclasses.replace(apart, payload={"evidence_ids": ["e1"], "user_id": "p1"})
+    by_keys = dataclasses.replace(no_ids, projection="memory_belief_sources")
+    retried = [await pf._retry(f, ch=Rows()) for f in (apart, no_ids, by_keys)]
+    assert [r.resolved for r in retried] == [True, False, True]
+    assert linked == [[("k1", "m2")], [("k1", "m2"), ("k1", "m9")]]
+
+
+@pytest.mark.parametrize("apart", [False, True])
+async def test_a_record_stored_apart_gets_no_typed_record(
+    monkeypatch: pytest.MonkeyPatch, apart: bool
+) -> None:
+    """`memory_records` is keyed by namespace alone, so it would serve a typed record kept
+    in its person's own scope to every reader; the call says it skipped the projection.
+    Fails too when the turns of an attributed call are stored beside no row stored apart,
+    whose links alone reach them, or are dropped without saying so."""
+    import server.memory.app.extract.handler as mx
+    from server.llm.client import LLMResult
+    from server.memory.app.extract import ExtractedRecord
+    from server.observability import degradations
+
+    degradations.begin()
+    _stub_projections(monkeypatch)
+    linked = Linked()
+    projected: list[dict[str, Any]] = []
+    sent: list[Any] = []
+    turns: list[tuple[str, str]] = []
+
+    async def attribute(_ctx: Any) -> Attribution:
+        return Attribution(_kept("p1"), "p1")  # kept under its person
+
+    async def evidence(input: Any, _msgs: Any, **_k: Any) -> list[str]:
+        turns.append((input.namespace, input.user_id))
+        return []
+
+    async def typed(*_a: Any, **_k: Any) -> tuple[ExtractedRecord, LLMResult]:
+        return (
+            ExtractedRecord(record={"amount": 4.5}),
+            LLMResult(text="", tokens_in=0, tokens_out=0, provider="p", model="m"),
+        )
+
+    async def extracted(
+        bulk: Any, *, attributed: bool
+    ) -> tuple[MemoryBulkSetOutput, frozenset[str]]:
+        assert attributed
+        sent.append(bulk)
+        row = _BulkSetResult(memory_key="rec1", version=2, memory_id="m1", withheld=KEPT_FOR_P)
+        return MemoryBulkSetOutput(written=[row]), frozenset({"rec1"} if apart else ())
+
+    async def inline(_input: Any, record: dict[str, Any], *_a: Any, **_k: Any) -> bool:
+        projected.append(record)
+        return True
+
+    monkeypatch.setattr(mx.labels, "attribution_of", attribute)
+    monkeypatch.setattr(mx.labels, "record_write", AsyncMock())
+    monkeypatch.setattr(mx, "_write_source_evidence", evidence)
+    monkeypatch.setattr(mx, "write_extracted", extracted)
+    monkeypatch.setattr(mx, "_write_inline_record_projection", inline)
+    monkeypatch.setattr(mx, "_link_written_memories_to_evidence", linked)
+    monkeypatch.setattr("server.memory.app.extract.extract_typed_record_iterative", typed)
+    out = await mx.handle_memory_set_from_messages(
+        MemorySetFromMessagesInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            messages=[{"role": "user", "content": TEXT}],
+            memory_key="rec1",
+            record_schema={"amount": "number"},
+            per_item_outcome="kept",
+        )
+    )
+    assert [b.per_item_outcome for b in sent] == ["kept"]
+    assert [r.memory_key for r in out.written] == ["rec1"]
+    # The turns are stored with the record stored apart, and with no other row, which would
+    # not link them.
+    assert turns == ([(shadow_of("n"), "p1")] if apart else [])
+    if apart:
+        assert projected == [] and linked.keys == [[]]
+        assert linked.apart == [[("rec1", "m1", "p1")]]
+        assert any("projection_skipped" in d for d in out.degraded)
+    else:
+        assert projected == [{"amount": 4.5}] and linked.keys == [["rec1"]]
+        assert linked.apart == [[]]
+        assert out.degraded == ["memory_evidence: projection_skipped (no fact stored apart)"]
+
+
+async def test_an_attributed_call_that_extracts_nothing_says_it_stored_no_turn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an attributed call that stores no fact apart, here a record request under
+    LOOM_LLM_PROVIDER=none, stores its turns, which no fact links, so no read serves them
+    and no person erasure finds them, or drops them without naming the projection it
+    skipped."""
+    import server.memory.app.extract.handler as mx
+    from server.observability import degradations
+    from server.settings import settings
+
+    degradations.begin()
+    _stub_projections(monkeypatch)
+    turns: list[Any] = []
+
+    async def attribute(_ctx: Any) -> Attribution:
+        return Attribution(_kept("p1"), "p1")
+
+    async def evidence(input: Any, _msgs: Any, **_k: Any) -> list[str]:
+        turns.append(input)
+        return ["e1"]
+
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    monkeypatch.setattr(mx.labels, "attribution_of", attribute)
+    monkeypatch.setattr(mx.labels, "record_write", AsyncMock())
+    monkeypatch.setattr(mx, "_write_source_evidence", evidence)
+    out = await mx.handle_memory_set_from_messages(
+        MemorySetFromMessagesInput(
+            org="o",
+            namespace="n",
+            agent="a",
+            messages=[{"role": "user", "content": TEXT}],
+            memory_key="rec1",
+            record_schema={"amount": "number"},
+            per_item_outcome="kept",
+        )
+    )
+    assert turns == [] and out.evidence_ids == [] and out.written == []
+    assert "memory_evidence: projection_skipped (no fact stored apart)" in out.degraded
+
+
+@pytest.mark.parametrize("attributed", [False, True])
+async def test_the_turns_of_an_attributed_call_are_stored_where_its_facts_are(
+    monkeypatch: pytest.MonkeyPatch, attributed: bool
+) -> None:
+    """Fails when the turns of a call per-item reads attribute are stored in the target,
+    where every reader of the namespace reads its evidence rows and chunks, or under the
+    request's user rather than the one its facts are kept for, which that user's erasure
+    would not find; when their chunks carry no label, or are stored before their label set,
+    which no read of the shadow serves without; or when an unattributed call's turns move."""
+    from server.memory.app import labels
+    from server.memory.app.extract import handler
+
+    stored: list[tuple[str, str, LabelSet]] = []
+
+    async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
+        stored.append((org, target, label))
+
+    monkeypatch.setattr(labels, "record_write", record_write)
+    request = MemorySetFromMessagesInput(
+        org="o", namespace="n", agent="a", session_id="s1", messages=[{"content": TEXT}]
+    )
+    kept = _kept("p1")
+    label = kept if attributed else LabelSet((), (), "person", "person")
+    turns = await handler._turns(request, Attribution(label, "p1" if attributed else "-"))
+    if attributed:
+        where = (turns.input.namespace, turns.input.user_id, turns.input.session_id)
+        assert where == (shadow_of("n"), "p1", "s1")
+        assert turns.label == {"label_set_id": kept.label_set_id, "reach_removed": []}
+        assert turns.apart and not turns.held and stored == [("o", "n", kept)]
+    else:
+        assert turns.input is request and turns.label is None
+        assert not turns.apart and stored == []
+
+
+async def test_the_turns_of_an_attributed_call_are_held_while_a_replica_cannot_erase_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a call per-item reads attribute stores its turns in the derived shadow
+    while a live replica runs a build whose session or person erasure does not reach them
+    there: that erasure would leave them behind and pass its census. Fails too when the
+    call stores them in the target instead, for every reader of it, records a label set for
+    them, or does not say it skipped them."""
+    from server.memory.app import labels
+    from server.memory.app.extract import handler
+    from server.observability import degradations
+
+    async def older(migration: int) -> bool:
+        return migration != label_scope.CAPTURE_TURNS_MIGRATION
+
+    record_write = AsyncMock()
+    evidence_write = AsyncMock(return_value=["e1"])
+    monkeypatch.setattr(instances, "fleet_at_cached", older)
+    monkeypatch.setattr(labels, "record_write", record_write)
+    monkeypatch.setattr(handler, "_source_evidence_ids", evidence_write)
+    degradations.begin()
+    request = MemorySetFromMessagesInput(
+        org="o", namespace="n", agent="a", session_id="s1", messages=[{"content": TEXT}]
+    )
+    turns = await handler._turns(request, Attribution(_kept("p1"), "p1"))
+    assert turns.held and turns.apart and turns.label is None
+    evidence = handler._EvidenceWrite.start(turns, [{"role": "user", "content": TEXT}], None)
+    assert await evidence.ids(fact_stored_apart=True) == []
+    evidence_write.assert_not_called()
+    record_write.assert_not_called()
+    assert degradations.current() == [
+        "memory_evidence: projection_skipped (a live replica is older)"
+    ]
+
+
+async def test_the_chunks_of_turns_stored_apart_carry_their_label_and_name_a_fact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the raw-turn chunks of an attributed call are stored in the target, or in
+    the shadow with no label, either of which serves them to readers the items' lists leave
+    out; when they name no fact stored apart as their parent, so the erasure of those facts
+    leaves them; when a failed chunk write is recorded as `memory_chunks`, which an older
+    build replays with no label, under the call's own identity, which the kept user's
+    erasure does not find, or without the call's evidence ids, so the retry would chunk the
+    other turns the shadow holds of the session; or when turns stored beside no fact, which
+    nothing links, are chunked."""
+    from server.memory.app import projection_failures as pf
+    from server.memory.app.extract import handler
+
+    chunks: list[tuple[Any, list[str], Any, Any]] = []
+    failures: list[tuple[Any, dict[str, Any]]] = []
+
+    async def write_chunks(
+        input: Any, _msgs: Any, *, parent_memory_keys: list[str], evidence_ids: Any, label: Any
+    ) -> None:
+        chunks.append((input, parent_memory_keys, evidence_ids, label))
+        raise RuntimeError("insert failed")
+
+    async def record(input: Any, **kw: Any) -> None:
+        failures.append((input, kw))
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(handler, "write_memory_chunks", write_chunks)
+    monkeypatch.setattr(handler, "_link_written_memories_to_evidence", Linked())
+    monkeypatch.setattr(handler, "_write_session_summary", nothing)
+    monkeypatch.setattr(handler, "record_input_projection_failure", record)
+    request = MemorySetFromMessagesInput(
+        org="o", namespace="n", agent="a", session_id="s1", messages=[{"content": TEXT}]
+    )
+    stored = request.model_copy(update={"namespace": shadow_of("n"), "user_id": "p1"})
+    label = {"label_set_id": 7, "reach_removed": []}
+    state = WorkflowState(
+        written=[
+            {"memory_key": "k1", "memory_id": "m1", "version": 1, "withheld": KEPT_FOR_P},
+            {"memory_key": "k2", "memory_id": "m2", "version": 1, "withheld": KEPT_FOR_P},
+        ],
+        apart=frozenset({"k1", "k2"}),
+        attributed=True,
+    )
+    turns = handler._Turns(stored, label)
+    msgs = [{"role": "user", "content": TEXT}]
+    await project(request, msgs, state, ["e1"], turns)
+    assert chunks == [(stored, ["k1", "k2"], ["e1"], label)]
+    ((where, kw),) = failures
+    assert where is stored and kw["projection"] == pf.CHUNKS_APART
+    assert kw["memory_keys"] == ["k1", "k2"]
+    assert kw["payload"] == {
+        "message_count": 1,
+        "label_set_id": 7,
+        "reach_removed": [],
+        "evidence_ids": ["e1"],
+    }
+    # No evidence row stored beside the facts (no fact stored apart, or a failed write):
+    # no chunk, which no turn would link to them.
+    chunks.clear()
+    await project(request, msgs, state, [], turns)
+    assert chunks == []
+
+
+async def test_a_retry_of_chunks_stored_apart_writes_them_with_their_label(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the repair of a failed chunk write of turns stored apart writes the
+    chunks with no label, which no read of the shadow serves, or a `memory_chunks`
+    failure's with one."""
+    import dataclasses
+
+    from server.memory.app import projection_failures as pf
+
+    written: list[tuple[str, str, Any]] = []
+
+    async def write_chunks(input: Any, _msgs: Any, **kw: Any) -> None:
+        written.append((input.namespace, input.user_id, kw.get("label")))
+
+    class Turns:
+        """The turns of the failed write, stored under the kept user in the shadow."""
+
+        async def query_all(self, _sql: str, *, params: dict[str, Any]) -> list[dict[str, Any]]:
+            user = "p1" if params["ns"] == shadow_of("n") else "-"
+            return [{"role": "user", "content": TEXT, "user_id": user, "evidence_id": "e1"}]
+
+    monkeypatch.setattr("server.memory.app.chunk_projection.write_memory_chunks", write_chunks)
+    monkeypatch.setattr(
+        "server.memory.store.conflict_resolver.under_erasure", AsyncMock(return_value=False)
+    )
+    apart = pf.ProjectionFailureRow(
+        failure_id="f1",
+        org="o",
+        namespace=shadow_of("n"),
+        agent="a",
+        projection=pf.CHUNKS_APART,
+        source_operation="memory.set_from_messages",
+        source_resource_id="memory.set_from_messages:s1",
+        memory_keys=["k1"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={
+            "message_count": 1,
+            "label_set_id": 7,
+            "reach_removed": [],
+            "user_id": "p1",
+            "evidence_ids": ["e1"],
+        },
+    )
+    own = dataclasses.replace(
+        apart, namespace="n", projection="memory_chunks", payload={"message_count": 1}
+    )
+    retried = [await pf._retry(f, ch=Turns()) for f in (apart, own)]
+    assert [r.resolved for r in retried] == [True, True]
+    assert written == [
+        (shadow_of("n"), "p1", {"label_set_id": 7, "reach_removed": []}),
+        ("n", "-", None),
+    ]
+
+
+# Two captures' turns of one shared session (one agent, session and run) in the shadow of
+# `n`, each kept for its person: p1's, whose chunk write failed, and p2's.
+P1_TURN, P2_TURN = "00000000-0000-0000-0000-0000000000e1", "00000000-0000-0000-0000-0000000000e2"
+_TWO_CAPTURES = (
+    "INSERT INTO loom.memory_evidence (org, namespace, agent, user_id, session_id,"
+    " source_resource_id, evidence_id, role, content) VALUES "
+    + ", ".join(
+        f"('o', '{shadow_of('n')}', 'a', '{user}', 's1', 'memory.set_from_messages:s1:-',"
+        f" '{turn}', 'user', 'what {user} was told')"
+        for user, turn in (("p1", P1_TURN), ("p2", P2_TURN))
+    )
+)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_a_retry_of_chunks_stored_apart_chunks_the_failed_calls_turns_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the repair of a failed chunk write of turns stored apart chunks every turn
+    the shadow holds of the session: another capture's turns, kept for another person, would
+    be stored under the failed call's label and served to its readers, under a user neither
+    person's erasure finds. A failure that names no evidence id stays active."""
+    import dataclasses
+
+    from server.memory.app import projection_failures as pf
+
+    written: list[tuple[str, list[str], list[str]]] = []
+
+    async def write_chunks(input: Any, msgs: list[dict[str, str]], **kw: Any) -> None:
+        written.append((input.user_id, [m["content"] for m in msgs], kw["evidence_ids"]))
+
+    monkeypatch.setattr("server.memory.app.chunk_projection.write_memory_chunks", write_chunks)
+    monkeypatch.setattr(
+        "server.memory.store.conflict_resolver.under_erasure", AsyncMock(return_value=False)
+    )
+    failure = pf.ProjectionFailureRow(
+        failure_id="f1",
+        org="o",
+        namespace=shadow_of("n"),
+        agent="a",
+        projection=pf.CHUNKS_APART,
+        source_operation="memory.set_from_messages",
+        source_resource_id="memory.set_from_messages:s1:-",
+        memory_keys=["k1"],
+        error_type="RuntimeError",
+        error_message="insert failed",
+        payload={
+            "label_set_id": 7,
+            "reach_removed": [],
+            "user_id": "p1",
+            "evidence_ids": [P1_TURN],
+        },
+    )
+    ch = LocalCH(ddl("memory_evidence"), _TWO_CAPTURES)
+    assert (await pf._retry(failure, ch=ch)).resolved
+    assert written == [("p1", ["what p1 was told"], [P1_TURN])]
+    unnamed = dataclasses.replace(failure, payload={"label_set_id": 7, "user_id": "p1"})
+    retried = await pf._retry(unnamed, ch=ch)
+    assert not retried.resolved and retried.error and len(written) == 1
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse is not installed")
+async def test_a_person_erasure_takes_the_turns_a_labelled_call_stored_beside_a_kept_fact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the erasure of a fact kept for its person leaves the chunk of the turn
+    its call stored beside it while its census passes: the call's label is labelled, so the
+    call stores its turns under the request's user '-', and the fact, which revised p1's
+    kept row, is stored under p1."""
+    from server.memory.app import derived_erasure, labels
+    from server.memory.app.extract import handler
+    from tests.unit.test_apart_turns_sql import _chunking
+
+    shadow, fact = shadow_of("n"), "00000000-0000-0000-0000-0000000000f1"
+    ch = KeptCH(
+        tmp_path,
+        "SET enable_quantized_codec = 1",
+        ddl("memory"),
+        ddl("memory_versions"),
+        view("memory_versions_mv"),
+        ddl("memory_belief_sources"),
+        ddl("memory_evidence"),
+        ddl("memory_chunk_sources"),
+        ddl_less_vector_codec("memory_chunks"),
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        f" memory_id, version) VALUES ('o', '{shadow}', 'a', 'p1', 's1', 'k1', '{fact}', 1)",
+    )
+    _chunking(monkeypatch, ch)
+    for module in ("server.memory.app.evidence", "server.memory.app.extract.evidence"):
+        monkeypatch.setattr(f"{module}.get_client", lambda: ch)
+    monkeypatch.setattr(labels, "record_write", AsyncMock())
+    monkeypatch.setattr(handler, "_write_session_summary", AsyncMock())
+    request = MemorySetFromMessagesInput(
+        org="o", namespace="n", agent="a", session_id="s1", messages=[{"content": TEXT}]
+    )
+    labelled = LabelSet((), (), "person", "person", item_set_id=42)
+    turns = await handler._turns(request, Attribution(labelled, request.user_id))
+    msgs = [{"role": "user", "content": TEXT}]
+    state = WorkflowState(
+        written=[{"memory_key": "k1", "memory_id": fact, "version": 1, "withheld": KEPT_FOR_P}],
+        apart=frozenset({"k1"}),
+        attributed=True,
+    )
+    evidence = handler._EvidenceWrite.start(turns, msgs, None)
+    evidence_ids = await evidence.ids(fact_stored_apart=True)
+    await project(request, msgs, state, evidence_ids, turns)
+    key = (shadow, "a", "p1", "s1", "k1")
+    left = {"loom.memory_chunks": 1, "loom.memory_evidence": 1}
+    assert await derived_erasure.turns_left("o", [(key, 1)]) == left
+    assert await derived_erasure.purge_turns("o", [(key, 1)]) == 2
+    assert await derived_erasure.turns_left("o", [(key, 1)]) == {}
+    assert await ch.query_all("SELECT 1 FROM loom.memory_chunks") == []

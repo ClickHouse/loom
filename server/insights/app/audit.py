@@ -19,13 +19,15 @@ from server.core.cursors import encode_cursor as _encode_cursor
 from server.core.errors import AuthInsufficientError, ValidationError
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.identity.app.policy_gate import gate_row
+from server.identity.app.restricted_access import administered_namespaces
+from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import mirrors, sources
 from server.knowledge.app.removal_audit import PURGED, address_sha256
 from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
 from server.knowledge.domain.sources import normalize_name
-from server.memory.app.copy_rule_audit import readable_sources
+from server.memory.app.copy_rule_audit import readable_names
 from server.observability.store.erasure_audit import erasure_rows_shown
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
@@ -226,20 +228,36 @@ async def _caller_rows(org: str, page: list[audit_repo.AuditRow]) -> list[AuditL
     """`page` as `audit.list` answers the caller: a row that names a labelled row only
     when the caller's label scope admits its label (`audit_label.served`), a copy's source
     name, and a copy rule run's source counts, only to a caller who reads that source, the
-    namespaces of a changed default label only to one who reads them, and a repository
-    group edit's members, or a trunk access change's branches, only to one `code.repos`
-    lists them to."""
+    namespaces of a changed default label, the namespace at the other end of a document
+    move, the namespaces a declassification dropped, the namespace a restored snapshot
+    was taken from and the namespace of a forked procedure's original only to one who
+    reads them, the namespaces an account's, a token's or a consent's row lists as held
+    only as the caller's read of the whole org shows them, beside the namespace the row
+    is filed under, and a repository group edit's members, or a trunk access change's
+    branches, only to one `code.repos` lists them to."""
     shown = await audit_label.served(org, [r.subject for r in page])
     page = [r for r, kept in zip(page, shown, strict=True) if kept]
     events = [(r.event_type, r.subject) for r in page]
-    readable = await readable_sources(org, events, op="audit.list")
+    readable = await readable_names(
+        org, events, op="audit.list", filed_under=[r.namespace for r in page]
+    )
     listed = await listed_namespaces(org, events)
+    # The admins a label settings change names, only to an admin of the row's namespace.
+    admin_of = await administered_namespaces(
+        org, (r.namespace for r in page if names_an_admin(r.event_type, r.subject))
+    )
     rows = [
         AuditListRow(
             **{
                 **r.model_dump(),
                 "subject": caller_audit_subject(
-                    r.event_type, r.subject, readable_sources=readable, listed_namespaces=listed
+                    r.event_type,
+                    r.subject,
+                    org=org,
+                    # The row's own namespace is one its reader reads (`held_names_shown`).
+                    readable_names=readable | {r.namespace},
+                    listed_namespaces=listed,
+                    names_admins=r.namespace in admin_of,
                 ),
             }
         )

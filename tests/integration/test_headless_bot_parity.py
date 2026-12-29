@@ -38,11 +38,13 @@ from tests.integration._delegation import (
 )
 from tests.integration._delegation import world as world  # the fixture
 from tests.integration._resources import register_rows
+from tests.integration._session_protection import declared_request
 from tests.integration.test_delegation_tokens import (
     ISSUER,
     _grant_ada,
     _operator,
 )
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -62,16 +64,13 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     from server.transport import http as http_transport
     from server.transport.request_scope import HTTPApplication
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(settings, "identity_provider", "")
     monkeypatch.setattr(settings, "oauth_login_provider", "password")
     monkeypatch.setattr(settings, "oauth_issuer", ISSUER)
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(settings, "trusted_callers", FRONT_DOOR)
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     set_query_tag("test.headless_bot_parity")
     async with _in_process.stores() as ch:
         await revocation.refresh()
@@ -311,10 +310,9 @@ async def _answer_token(token: str, namespace: str) -> str:
     is what the answer can cite."""
     from server.assistant.app import runtime
     from server.auth.jwt import authenticate_token
-    from server.auth.session_protection import request_declaration
 
     caller = await authenticate_token(token)
-    with request_declaration({"headers": [(b"x-loom-session-protection", b"v1")]}):
+    with declared_request():
         token, _ = await runtime.answer_token(
             caller, caller.org, (namespace,), [namespace], mirrored=True
         )

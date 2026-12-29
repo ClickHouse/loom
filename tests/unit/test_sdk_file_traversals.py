@@ -306,3 +306,19 @@ def test_an_incompatible_optional_grammar_supplies_no_hint(monkeypatch, error):
     monkeypatch.setattr(tree_sitter_go, "language", unsupported)
     index, _ = _source()
     assert not index.shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize("opening", ["Can you", "Would you please", "I’m trying to"])
+def test_request_openings_preserve_the_recursive_walk_and_its_modifiers(opening: str) -> None:
+    index, sources = _source()
+    lazy = index.catalog.defer_sources(lambda *_: sources, expected_commit=_REV)
+    assert lazy
+    query = f"{opening} {_QUERY[0].lower() + _QUERY[1:]}"
+    assert index.catalog.source_paths_for(query, expected_commit=_REV) == tuple(sources)
+    for local in (index, lazy):
+        assert local.shortlist(query, expected_commit=_REV) == ("chain.go",)
+        for other in (
+            query.replace("depth-first", "breadth-first"),
+            query.replace("tracks", "never tracks"),
+        ):
+            assert not local.shortlist(other, expected_commit=_REV)

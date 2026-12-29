@@ -125,9 +125,9 @@ type Reader = tuple[str, str, tuple[str, ...]]
 # insert is acknowledged. Another reader's read of the same namespace is a row of its own:
 # an erasure that deletes one reader's rows leaves the other's read recorded. An erasure
 # that deletes rows makes the entries that stand in for them stale: each step that deletes
-# them, a namespace's, a user's or a session's, moves the org's watermark (`ERASED_KIND`),
-# whose mark each key holds too, and a namespace erasure gives the namespace a new
-# incarnation besides.
+# them, a namespace's, a user's, a session's or a person's, moves the org's watermark
+# (`ERASED_KIND`), whose mark each key holds too, and a namespace erasure gives the
+# namespace a new incarnation besides.
 _SeenKey = tuple[str, str, str, int, str, Reader, int]
 # How long a process takes a row it stored under a run as still held: once an erasure
 # deletes the row, a later read stores it again within this time.
@@ -298,6 +298,16 @@ def person_read_as(auth: AuthInfo) -> str:
     return reader_identity.reader_subject(auth)
 
 
+def item_reader(auth: AuthInfo) -> str:
+    """The person a request's item entries name as their reader: none for a bot's read
+    under a group audience (`reach.Reach.bot_for_group`), whose items its group's members
+    read and no one person; else the person the request reads as (`person_read_as`)."""
+    bound = reach.current()
+    if bound is not None and bound.bot_for_group:
+        return ""
+    return person_read_as(auth)
+
+
 def items_recorded() -> bool:
     """Whether item entries are recorded: once every live replica runs
     `PER_ITEM_MIGRATION`, whose erasure steps and document purge take them."""
@@ -443,8 +453,8 @@ class Recording:
     run keys they go under, the caller's own session run that has no begin row yet ('' for
     none), whose begin row goes with the first read recorded under it, the writer identity
     key its item reads go under ('' while items are not recorded, `writer_key`), the
-    person they are read as (`person_read_as`), and whether the call writes
-    (`content_writes.writes`)."""
+    person its item entries name as their reader (`item_reader`), and whether the call
+    writes (`content_writes.writes`)."""
 
     org: str
     principal: Principal
@@ -517,7 +527,7 @@ async def recording(
                 _row(org, key, INCOMPLETE, "", 0, audience, p, ident),
                 room=run_reads_pg.NAMESPACE_ROOM,
             )
-    person = person_read_as(auth) if writer and auth is not None else ""
+    person = item_reader(auth) if writer and auth is not None else ""
     writes = content_writes.writes(op.name, input_obj)
     return Recording(org, p, ident, audience, tuple(keys), begins, writer, person, writes)
 
@@ -586,24 +596,55 @@ async def _record_served(
 
 
 # The answer fields that hold every row a reply of these content ops serves: a keyed
-# read's `found`, the items of a search, a history or a timeline. An answer whose fields
-# are all empty served no row (`_served_none`).
+# read's `found`, the items of a search, a list page, a bulk read, an export page, a
+# history or a timeline, the hits and documents of a file's read, the sections of a pack
+# or a profile, what points at a key, and the pages of briefs, proposals, conflicts and
+# link suggestions, whose counts and keys serve no row. An answer whose fields are all
+# empty served no row (`_served_none`).
 _SERVED_IN: Final[Mapping[str, tuple[str, ...]]] = {
     "memory.get": ("found",),
     "memory.search": ("results", "taken_up_results", "private_results"),
+    "memory.list": ("entries", "private_entries"),
+    "memory.bulk_get": ("results",),
+    "memory.export_evidence": ("chunks", "digests", "edges"),
     "memory.history": ("rows",),
     "memory.timeline": ("events",),
+    "memory.for_file": ("hits", "documents", "document_marks", "anchored_symbols"),
+    "memory.backlinks": (
+        "versions",
+        "digests",
+        "links_in",
+        "links_out",
+        "related",
+        "resting_documents",
+    ),
+    "session.brief_get": ("found",),
+    "session.brief_list": ("briefs",),
+    "memory.proposals": ("proposals",),
+    "conflicts.list": ("rows",),
+    "memory.suggestions": ("suggestions",),
+    "context.pack": ("section_count",),
+    "profile.render": ("labels",),
     "knowledge.get": ("found",),
     "knowledge.search": ("results", "rows", "facet_counts", "glossary"),
 }
 
 
 def _served_none(op: Operation, answer: Any) -> bool:
-    """Whether `answer` says its reply served no row: each field of it that holds the rows
-    a reply of `op` serves is empty (`_SERVED_IN`). False for any other op, and for an
-    answer without those fields."""
+    """Whether `answer` says its reply served no row: no field of it that holds the rows a
+    reply of `op` serves holds one (`_SERVED_IN`, `_holds_row`). False for any other op,
+    and for an answer without those fields."""
     fields = _SERVED_IN.get(op.name)
-    return fields is not None and not any(getattr(answer, f, True) for f in fields)
+    return fields is not None and not any(_holds_row(getattr(answer, f, True)) for f in fields)
+
+
+def _holds_row(value: Any) -> bool:
+    """Whether an answer field holds a served row: any non-empty one, except keyed entries
+    that each answer `found: false`, as a bulk read for another time answers every key whose
+    version did not answer."""
+    if isinstance(value, Mapping):
+        return any(getattr(entry, "found", True) for entry in value.values())
+    return bool(value)
 
 
 async def _replayed(org: str, served: Served, names: Iterable[str]) -> None:
@@ -913,13 +954,14 @@ async def _entries(org: str, names: Iterable[str], *, bot: str = "") -> list[Ser
 
 
 async def label_state(
-    org: str, served: Iterable[str], *, also: Iterable[str] = ()
+    org: str, names: Iterable[str], *, without_defaults: Iterable[str] = ()
 ) -> dict[str, NamespaceLabelFacts]:
-    """The label state of each of `served` and of each namespace its default label names,
-    with that of `also` in the same read: one read of their incarnations, and one more
-    only when a default label names a namespace outside them; nothing for no name. Raises
+    """The label state of each of `names` and of each namespace its default label names,
+    with that of each of `without_defaults` alone, whose default labels are not followed,
+    in the same read: one read of their incarnations, and one more only when a default
+    label of `names` names a namespace outside them; nothing for no name. Raises
     `LabelStateUnavailable`."""
-    names, others = list(served), list(also)
+    names, others = list(names), list(without_defaults)
     if not names and not others:
         return {}
     known = dict(await namespace_labels.facts(org, [*names, *others]))
@@ -1261,6 +1303,8 @@ class _Store(Protocol):
         self, org: str, keys: Sequence[str], limit: int, since: datetime
     ) -> set[tuple[str, str]]: ...
 
+    async def item_lost_at(self, org: str, key: str, since: datetime) -> datetime | None: ...
+
     async def parents_of(self, org: str, keys: Sequence[str], limit: int) -> list[str]: ...
 
 
@@ -1330,11 +1374,21 @@ async def marked_reads(
 ) -> RunReads:
     """`label_reads` with the separate marker read `reads_of` adds, without the begin row:
     for a write that a run's lost reads refuse. A key read beside the chain marks only its
-    items. Raises `RunReadsUnavailable`."""
-    walked = await label_reads(org, key, chain=chain, extra_keys=extra_keys)
-    keys = list(dict.fromkeys((*walked.chain, *_extra(key, extra_keys))))
-    # Each key holds at most one marker of each kind: incomplete and item incomplete.
-    marked = await _reads().incomplete_of(org, keys, 2 * len(keys), window_start())
+    items. A read with no chain knows its keys before its rows, so its two statements run
+    at once. Raises `RunReadsUnavailable`."""
+
+    async def markers(keys: list[str]) -> set[tuple[str, str]]:
+        # Each key holds at most one marker of each kind: incomplete and item incomplete.
+        return await _reads().incomplete_of(org, keys, 2 * len(keys), window_start())
+
+    if chain:
+        walked = await label_reads(org, key, chain=True, extra_keys=extra_keys)
+        marked = await markers(list(dict.fromkeys((*walked.chain, *_extra(key, extra_keys)))))
+    else:
+        walked, marked = await asyncio.gather(
+            label_reads(org, key, chain=False, extra_keys=extra_keys),
+            markers([key, *_extra(key, extra_keys)]),
+        )
     in_chain = any(kind == INCOMPLETE and run in walked.chain for run, kind in marked)
     lost = {run for run, kind in marked if kind == ITEM_INCOMPLETE}
     return replace(
@@ -1373,10 +1427,12 @@ async def label_reads(
     keys that lost item reads. `extra_keys` (the MCP session's run, the writer identity
     key) join the first level's statement: their namespace rows join the entries and their
     item entries and item markers count. An extra key a `parent` row names is a run of the
-    chain, read once; the others beside the chain neither mark the run incomplete, so a
-    write from a new run is not held for them, nor make it recorded, so a bot whose chain
-    read nothing is labelled from its token run. A writer identity key's rows count only
-    within `labels_token_run_window_s`, which the statements bind. Raises
+    chain, read once; the namespace reads the others lost beside the chain do not mark the
+    run incomplete, so a write from a new run is not held for them, but their item markers
+    count (`labels.item_evidence`): one under the MCP session's run holds every write of
+    that session until a new MCP session. Nor do they make the run recorded, so a bot whose
+    chain read nothing is labelled from its token run. A writer identity key's rows count
+    only within `labels_token_run_window_s`, which the statements bind. Raises
     `RunReadsUnavailable`."""
     reads = _reads()
     since = window_start()
@@ -1450,6 +1506,13 @@ def _extra(key: str, extra_keys: Sequence[str]) -> list[str]:
 def window_start() -> datetime:
     """When the window a writer identity key's rows and markers count in starts."""
     return naive_utc_now_ms() - timedelta(seconds=int(settings.labels_token_run_window_s))
+
+
+async def identity_lost_at(org: str, key: str) -> datetime | None:
+    """When the writer identity `key` last marked lost item reads within
+    `labels_token_run_window_s`: the newest such marker's time in naive UTC, None for none.
+    Raises `RunReadsUnavailable`."""
+    return await _reads().item_lost_at(org, key, window_start())
 
 
 def _item_entry(r: Mapping[str, Any]) -> ItemEntry:

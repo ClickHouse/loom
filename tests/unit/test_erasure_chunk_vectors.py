@@ -1,8 +1,12 @@
-"""The erasure step of loom.chunk_vectors and its staging table, through a stub client.
+"""The erasure step of the document graph tables (loom.chunk_vectors and the three a
+namespace's index can be placed in instead) and their staging table, through a stub
+client.
 
 A defect these fail on: a drop ClickHouse refuses above its size limit, a caller's
 value rendered into the statement, a user erasure that leaves a namespace holding the
-user's vectors in either table, a staging partition dropped after the index table's,
+user's vectors in any of the tables, a graph table the step does not read, a graph
+table list that differs from the class's, a staging partition dropped after the index
+table's,
 a row deleted one by one (which stops the graph of its part), an
 `ALTER` issued against an empty table, a drop with no reset request before or after
 it, a drop inside a fill statement's time limit, a user erasure that reads which
@@ -39,6 +43,7 @@ from server.knowledge.app import vector_ivf_maintenance
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_copy as copy_repo
 from server.knowledge.store import vector_recentre
+from server.memory.domain.vector_index import INDEX_SPECS
 from server.workers import registry
 
 S = index_state.sql(DOCUMENT_INDEX)
@@ -134,13 +139,48 @@ def test_the_user_scope_reads_each_namespace_that_holds_the_user() -> None:
     found = asyncio.run(steps.namespaces_of_user("o", "alice", ch=ch))
     assert found == ["alices", "building", "shared"]
     # The staging table first: a build's swap and its staging drop between the two
-    # reads leave the rows in the index table, which the second read finds.
+    # reads leave the rows in a graph table, which the second read finds.
     assert [sql for sql, _ in ch.reads] == [steps.STAGING_USER_NAMESPACES, steps.USER_NAMESPACES]
-    assert steps.USER_NAMESPACES == (
-        "SELECT DISTINCT namespace FROM loom.chunk_vectors "
-        "WHERE org = {org:String} AND user_id = {uid:String} ORDER BY namespace"
-    )
+    # One read over every graph table, whichever one a namespace's index was placed in.
+    assert steps.USER_NAMESPACES.startswith("SELECT DISTINCT namespace FROM (SELECT namespace ")
+    assert steps.USER_NAMESPACES.endswith(") ORDER BY namespace")
+    for table in steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE]:
+        assert (
+            f"SELECT namespace FROM {table} WHERE org = {{org:String}} AND user_id = {{uid:String}}"
+            in steps.USER_NAMESPACES
+        )
     assert [params for _, params in ch.reads] == [{"org": "o", "uid": "alice"}] * 2
+
+
+def test_every_graph_table_of_each_index_has_its_own_drop() -> None:
+    """The step drops in every graph table of each index, each by its own statement, the
+    inventory's literals; an index is named by its first graph table."""
+    assert set(steps.GRAPH_TABLES_OF) == {spec.index_table for spec in INDEX_SPECS}
+    assert all(steps.GRAPH_TABLES_OF[spec.index_table] == spec.tables for spec in INDEX_SPECS)
+    assert steps.GRAPH_TABLES_OF[DOCUMENT_INDEX.index_table] == DOCUMENT_INDEX.tables
+    for first, graphs in steps.GRAPH_TABLES_OF.items():
+        assert graphs[0] == first
+        for table in graphs:
+            assert steps._DROPS[table].startswith(f"ALTER TABLE {table} DROP PARTITION ID ")
+
+
+def test_a_namespace_erasure_reads_and_drops_in_every_graph_table() -> None:
+    """The namespace's partitions are dropped in whichever graph tables hold them: the
+    staging table's first, then each graph table's, each read under the scope."""
+
+    class _Placed(_StubCH):
+        async def query_all(
+            self, sql: str, params: Any = None, settings: Any = None
+        ) -> list[dict[str, Any]]:
+            self.reads.append((sql, params or {}))
+            held = "FROM loom.chunk_vectors_3 " in sql or "FROM loom.chunk_vectors " in sql
+            return [{"partition_id": _A, "n": 2}] if held else []
+
+    ch = _Placed([])
+    assert asyncio.run(steps.drop_index_by_namespace("o", "ns", ch=ch)) == 4
+    read = [sql.split(" FROM ", 1)[1].split()[0] for sql, _ in ch.reads]
+    assert read == [steps.CHUNK_STAGING, *steps.GRAPH_TABLES_OF[steps.CHUNK_TABLE]]
+    assert [sql for sql, _ in ch.executed] == [steps.DROP_PARTITION, steps.DROP_PARTITION_3]
 
 
 def test_an_empty_table_issues_no_alter() -> None:
@@ -171,13 +211,14 @@ def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row(
     for saga in (saga_steps.USER_STEPS, saga_steps.NAMESPACE_STEPS):
         names = [name for name, _ in saga]
         at, drop = names.index("chunks.supersede"), names.index("chunk_vectors.drop")
-        # The postings, copy and centroid steps are between the two: none reads the
-        # index table, so the drop still follows the chunks its rows are copies of.
+        # The postings, copy, centroid and access set steps are between the two: none
+        # reads the index table, so the drop still follows the chunks its rows are copies of.
         assert at < drop
         assert set(names[at + 1 : drop]) <= {
             "chunk_terms.erase",
             "chunk_ivf.recentre",
             "vector_centroids.delete",
+            "vector_access_sets.delete",
         }
     assert (
         dict(saga_steps.USER_STEPS)["chunk_vectors.drop"]
@@ -194,6 +235,9 @@ def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row(
     for scope in ("namespace", "user_id"):
         assert erasure_census.step_owners(scope)["chunk_vectors.drop"] == (
             "loom.chunk_vectors",
+            "loom.chunk_vectors_2",
+            "loom.chunk_vectors_3",
+            "loom.chunk_vectors_4",
             "loom.chunk_vectors_staging",
         )
         assert erasure_census.steps_to_reopen({"loom.chunk_vectors": 1}, scope) == {
@@ -209,8 +253,9 @@ def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row(
 
 class _SagaCH:
     """The client a saga step reads and writes through: the user's namespaces, the
-    pending drops, the wait, one partition per namespace in the index table and one per
-    namespace a build fills (`staged`) in the staging table; every call in order."""
+    pending drops, the wait, one partition per namespace in the graph table `placed`
+    and one per namespace a build fills (`staged`) in the staging table; every call in
+    order, the reads of the other graph tables apart."""
 
     def __init__(
         self,
@@ -224,7 +269,10 @@ class _SagaCH:
     ) -> None:
         self.user, self.pending, self.wait_ms, self.state = user, pending, wait_ms, state
         self.org_wait_ms, self.staged = org_wait_ms, staged
+        self.placed = steps.CHUNK_TABLE
         self.events: list[tuple[str, dict[str, Any]]] = []
+        # The graph tables read that hold none of the namespaces.
+        self.empty_reads: list[str] = []
         # The reads of the wait over every namespace of the org, kept apart.
         self.org_waits: list[dict[str, Any]] = []
 
@@ -237,6 +285,10 @@ class _SagaCH:
             return [{"namespace": ns} for ns in self.pending]
         assert sql.startswith("SELECT _partition_id AS partition_id"), sql
         staging = steps.CHUNK_STAGING in sql
+        (table,) = [t for t in steps._DROPS if f"FROM {t} " in sql]
+        if not staging and table != self.placed:
+            self.empty_reads.append(table)
+            return []
         self.events.append(("staging_partitions" if staging else "partitions", dict(params)))
         scope = params["ns"] if isinstance(params["ns"], list) else [params["ns"]]
         held = [ns for ns in scope if ns in self.staged] if staging else scope
@@ -255,7 +307,7 @@ class _SagaCH:
     async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
         kind = {
             S.write_reset: "reset",
-            steps.DROP_PARTITION: "drop",
+            steps._DROPS[self.placed]: "drop",
             steps.STAGING_DROP_PARTITION: "staging_drop",
         }[sql]
         self.events.append((kind, dict(params or {})))
@@ -336,6 +388,18 @@ async def test_a_namespace_whose_build_holds_the_user_drops_its_staging_rows_fir
         "reset",
     ]
     assert ch.events[0][1]["ns"] == ["building"]
+
+
+async def test_a_namespace_placed_in_another_graph_table_is_dropped_there(saga: Any) -> None:
+    """A namespace whose index was placed in another graph table is found and dropped
+    there, and every other graph table is read for it."""
+    ch, _, sleep = saga(_SagaCH(user=["shared"]))
+    ch.placed = "loom.chunk_vectors_4"
+
+    assert await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep) == 2
+
+    assert ch.order() == ["reset", "staging_partitions", "partitions", "drop", "reset"]
+    assert ch.empty_reads == ["loom.chunk_vectors", "loom.chunk_vectors_2", "loom.chunk_vectors_3"]
 
 
 async def test_a_user_with_no_vector_and_no_pending_drop_writes_nothing(saga: Any) -> None:
@@ -469,11 +533,11 @@ async def test_the_namespace_scope_deletes_the_state_rows(
 @pytest.fixture
 def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
     """Records the copy step's waits, leases, centroid deletes, state writes, deletes and
-    reads of the org's build states; `kb` is the org's one namespace whose method is
-    `ivf`, and both `kb` and `plain` hold copy rows of the user, of model `m`. Every
-    namespace's copy back-fill batches are waited out first (`copy wait`). No state row
-    names a generation, and each namespace holds one, so every generation delete is
-    sent."""
+    reads of the org's build states; `kb` is the org's one namespace whose method is `ivf`,
+    and both `kb` and `plain` hold copy rows of the user, of model `m`. Every namespace's
+    copy back-fill batches are waited out first (`copy wait`), and the fills of the copies
+    of their derived shadows on their targets' rows (`shadow wait`). No state row names a
+    generation, and each namespace holds one, so every generation delete is sent."""
     events: list[tuple[Any, ...]] = []
     states = [
         vi.index_state({"org": "o", "namespace": "kb", "method": vi.IVF}),
@@ -499,8 +563,11 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
         return 3
 
     async def copy_fill_wait(wait: Any, org: str, namespaces: Any, **_: Any) -> float:
-        assert wait is saga_steps.memory_steps.COPY_FILL
-        events.append(("copy wait", None if namespaces is None else tuple(namespaces)))
+        kind = {
+            saga_steps.memory_steps.COPY_FILL: "copy wait",
+            saga_steps.memory_steps.SHADOW_COPY_FILL: "shadow wait",
+        }[wait]
+        events.append((kind, None if namespaces is None else tuple(namespaces)))
         return 0.0
 
     async def read_slots(spec: Any, slots: Any, **_: Any) -> list[dict[str, Any]]:
@@ -533,7 +600,7 @@ def copy_step(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
         events.append(("lease", ns))
         yield True
 
-    monkeypatch.setattr(saga_steps.memory_steps, "fill_wait_seconds", copy_fill_wait)
+    monkeypatch.setattr(index_state, "slot_fill_wait_seconds", copy_fill_wait)
     monkeypatch.setattr(index_state, "read_slots", read_slots)
     monkeypatch.setattr(index_state, "write_slot", write_slot)
     monkeypatch.setattr(saga_steps.memory_steps, "delete_document_centroids", delete_centroids)
@@ -561,6 +628,7 @@ async def test_a_namespace_erasure_clears_each_namespace_under_its_clusters_leas
     assert await saga_steps._step_delete_chunk_ivf_by_ns("o", ["plain", "kb"]) == 6
     assert copy_step == [
         ("copy wait", ("plain", "kb")),
+        ("shadow wait", ()),
         ("wait", ("plain", "kb")),
         *(
             event
@@ -574,6 +642,34 @@ async def test_a_namespace_erasure_clears_each_namespace_under_its_clusters_leas
             )
         ),
     ]
+
+
+async def test_a_namespace_erasure_waits_out_the_fill_of_each_shadows_copy(
+    copy_step: list[tuple[Any, ...]],
+) -> None:
+    """A derived shadow's copy fill records each statement's start on its target's row, so
+    the wait for a scope that names a shadow reads its target's; the longer wait holds."""
+    waits = {
+        saga_steps.memory_steps.COPY_FILL: 1.5,
+        saga_steps.memory_steps.SHADOW_COPY_FILL: 4.0,
+    }
+    slept: list[float] = []
+
+    async def fill_wait(wait: Any, org: str, namespaces: Any, **_: Any) -> float:
+        copy_step.append((wait.slot, tuple(namespaces)))
+        return waits[wait]
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(saga_steps.index_state, "slot_fill_wait_seconds", fill_wait)
+        await saga_steps.wait_out_copy_fill("o", ["kb", "kb~derived", "plain"], sleep)
+    assert copy_step == [
+        (methods.COPY_SLOT, ("kb", "kb~derived", "plain")),
+        (methods.SHADOW_COPY_SLOT, ("kb",)),
+    ]
+    assert slept == [4.0]
 
 
 async def test_a_held_namespace_erasure_recentres_before_it_deletes(
@@ -641,6 +737,7 @@ async def test_the_users_copy_rows_wait_out_every_fill_of_the_org_first(
     assert copy_step == [
         ("wait", None),
         ("copy wait", None),
+        ("shadow wait", None),
         ("erased", UID, ("uid",)),
         ("states", "o"),
         ("documents of", "alice", ()),
@@ -796,9 +893,10 @@ async def test_the_clusters_the_backfill_trained_go_before_the_users_copy_rows(
 
     await saga_steps._step_delete_chunk_ivf_by_user("o", "alice")
     # the namespaces holding the user's rows are read once, for both
-    assert copy_step[:7] == [
+    assert copy_step[:8] == [
         ("wait", None),
         ("copy wait", None),
+        ("shadow wait", None),
         ("erased",),
         ("states", "o"),
         ("centroids", "o", ("plain",)),

@@ -36,7 +36,7 @@ from server.auth.personal_namespace import (
     personal_candidates,
 )
 from server.auth.sharing import PERSONAL_ALIAS
-from server.core import request_work
+from server.core import label_scope, request_work
 from server.core.ch import NoRoom, get_client, pool_has_room, stops_when_cut
 from server.core.datetimes import iso_utc_ms
 from server.core.errors import KeyInUseError, OverloadedError, PrivateUnavailableError
@@ -299,15 +299,18 @@ async def beside[T, U](
 
 def team_rows(rows: Iterable[Any], namespace: str) -> list[Any]:
     """`rows` less the private notes that an `all_mine` search finds in another namespace than
-    the addressed one: no record filed in `namespace` names or counts one. A row is a served
-    hit or its dump, which leaves `private` out of a row that is no note."""
+    the addressed one, a row of its derived shadow named by its target (`label_scope.present`):
+    no record filed in `namespace` names or counts one. A row is a served hit or its dump,
+    which leaves `private` out of a row that is no note."""
 
     def field(row: Any, name: str) -> Any:
         return row.get(name) if isinstance(row, dict) else getattr(row, name, None)
 
-    return [
-        r for r in rows if not field(r, "private") or field(r, "namespace") in (None, "", namespace)
-    ]
+    def addressed(row: Any) -> bool:
+        stored = field(row, "namespace")
+        return not stored or label_scope.present(stored) == namespace
+
+    return [r for r in rows if not field(r, "private") or addressed(r)]
 
 
 def head_line() -> str:

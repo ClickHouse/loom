@@ -8,7 +8,10 @@ An issue lives at `github://<owner>/<repo>/issues/<number>` and a pull request a
 `github://<owner>/<repo>/pull/<number>`, either's item id `<owner>/<repo>#<number>` (the
 two share one sequence of numbers), the repository's name lower-cased in each. Its
 revision is its `updated_at`, joined by the digest of its repository item's ignore lists
-once one is set, so a change of the lists composes every item again. Each document stores
+once one is set, and an issue's also by that of the source's history fields once they are
+not the default, so a change of the lists composes every item again and one of the fields
+every issue. An issue's History turns are its timeline's status, resolution and assignee
+changes, or the fields `issue_event_fields` names (`field_changes`). Each document stores
 GitHub's node id of its item (`source_fields.DOCUMENT_ID_KEY`), which a transfer to
 another repository keeps. A source reads through a GitHub App installation that holds read
 access to issues and metadata, and to pull requests for `pulls`, and nothing more; a
@@ -29,9 +32,10 @@ import functools
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from types import MappingProxyType
 from typing import Any, Final, Literal
 from urllib.parse import urlsplit
 
@@ -60,10 +64,15 @@ from server.knowledge.domain.kinds.base import (
     capabilities,
 )
 from server.knowledge.domain.kinds.issues import (
+    NO_HISTORY,
     ComposedIssue,
     IgnoreLists,
     IssueComment,
+    IssueEvent,
+    IssueHistory,
     IssueRecord,
+    default_event_fields,
+    event_fields_option,
 )
 from server.knowledge.domain.source_contract import FRESHNESS_TARGET_S, Terms
 from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY
@@ -99,6 +108,9 @@ MAX_KEY_CHARS = 16 * 1024  # not a setting: a PEM private key, with room to spar
 # takes (a login holds no `:`), so the upstream id `github:id:<n>` is never a login's
 # `github:<login>`, as the code plane's change history keys the same kind.
 USER_ID_PREFIX = "id:"
+# What the REST API ends a bot account's login with (`dependabot[bot]`) and GraphQL
+# leaves off (`dependabot`); a person's login never holds `[`.
+BOT_SUFFIX: Final = "[bot]"
 # The user's number after it, written plainly as the API answers it.
 _USER_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 # Both forms the App's settings page shows, its numeric id and its client id, sign its
@@ -290,17 +302,29 @@ def repo_id_in(detail: Mapping[str, Any], key: str) -> int | None:
     return repo_id_of(entry) if isinstance(entry, Mapping) else None
 
 
-def ignore_digest(item: Mapping[str, Any]) -> str:
+def revision_digest(item: Mapping[str, Any], fields: Sequence[str]) -> str:
     """The first 8 hex of the SHA-256 of the repository item's three ignore lists, each
-    sorted; '' while every one is empty."""
-    lists = [sorted(item.get(k) or ()) for k in IGNORE_LISTS]
-    if not any(lists):
+    sorted, and of the source's history `fields` when they are not the kind's default;
+    '' while every list is empty and the fields are the default."""
+    lists: list[list[str]] = [sorted(item.get(k) or ()) for k in IGNORE_LISTS]
+    if tuple(fields) != default_event_fields("github"):
+        lists.append(list(fields))
+    elif not any(lists):
         return ""
     return hashlib.sha256(json.dumps(lists).encode()).hexdigest()[:8]
 
 
+def pull_digest(item: Mapping[str, Any]) -> str:
+    """The digest a pull request's revision carries: that of the repository item's ignore
+    lists alone (`revision_digest` under the default fields), since a pull request's
+    document holds no History, so a change of the source's history fields writes none of
+    them again."""
+    return revision_digest(item, default_event_fields("github"))
+
+
 def revision(updated_at: str, digest: str) -> str:
-    """An issue's revision: its `updated_at`, then `#<digest>` once an ignore list is set."""
+    """An issue's or pull request's revision: its `updated_at`, then `#<digest>` once its
+    digest is set (`revision_digest`, `pull_digest`)."""
     return f"{updated_at}#{digest}" if digest else updated_at
 
 
@@ -309,12 +333,23 @@ def non_human(user: Mapping[str, Any] | None) -> bool:
     if not isinstance(user, Mapping):
         return False
     kind = str(user.get("type") or user.get("__typename") or "")
-    return kind == "Bot" or str(user.get("login") or "").endswith("[bot]")
+    return kind == "Bot" or str(user.get("login") or "").endswith(BOT_SUFFIX)
 
 
 def login_of(user: Any) -> str:
     """A user's login; '' without one."""
     return str(user.get("login") or "") if isinstance(user, Mapping) else ""
+
+
+def listed_login(ignore: Collection[str], login: str, bot: bool) -> bool:
+    """Whether an ignore list (lower-cased) names the account `login` in any case: a bot
+    by its login with or without BOT_SUFFIX, since REST and GraphQL spell it apart, and
+    a person by its login alone, so `name[bot]` never names the person `name`."""
+    name = login.lower()
+    if not bot:
+        return name in ignore
+    name = name.removesuffix(BOT_SUFFIX)
+    return name in ignore or name + BOT_SUFFIX in ignore
 
 
 def _labels(entry: Mapping[str, Any]) -> tuple[str, ...]:
@@ -331,10 +366,12 @@ def ignored_label(entry: Mapping[str, Any], item: Mapping[str, Any]) -> str:
 
 def ignored(entry: Mapping[str, Any], item: Mapping[str, Any]) -> Ignored:
     """Why the repository item's ignore lists keep a listed issue out: `label` for one of
-    its labels, `issue_author` for its author; '' when neither does."""
+    its labels, `issue_author` for its author (`listed_login`); '' when neither does."""
     if ignored_label(entry, item):
         return "label"
-    if login_of(entry.get("user")).lower() in set(item.get("ignore_issue_authors") or ()):
+    user = entry.get("user")
+    authors = set(item.get("ignore_issue_authors") or ())
+    if listed_login(authors, login_of(user), non_human(user)):
         return "issue_author"
     return ""
 
@@ -354,11 +391,14 @@ def _at(text: Any) -> datetime:
 
 
 def record_of(
-    entry: Mapping[str, Any], comments: Sequence[Mapping[str, Any]], full_name: str
+    entry: Mapping[str, Any],
+    comments: Sequence[Mapping[str, Any]],
+    full_name: str,
+    history: IssueHistory = NO_HISTORY,
 ) -> IssueRecord:
-    """The issue as the composer reads it: each author named by login and keyed by the
-    numeric user id (the issue's REST `user.id`, a comment author's `databaseId`) as
-    `id:<n>`."""
+    """The issue as the composer reads it, with its field changes (`history_of`): each
+    author named by login and keyed by the numeric user id (the issue's REST `user.id`, a
+    comment author's or an actor's `databaseId`) as `id:<n>`."""
     user = entry.get("user")
     state = str(entry.get("state") or "")
     reason = str(entry.get("state_reason") or "")
@@ -376,6 +416,9 @@ def record_of(
         opened_at=_at(entry.get("created_at")),
         body=str(entry.get("body") or ""),
         comments=tuple(comment_of(c) for c in comments),
+        events=history.events,
+        events_total=history.total,
+        events_more=history.more,
     )
 
 
@@ -393,22 +436,142 @@ def comment_of(node: Mapping[str, Any]) -> IssueComment:
     )
 
 
+# The timeline item types of each field of `issue_event_fields`: a turn asks the
+# timeline for the union over the source's fields only, so each item it counts is one
+# event (`field_changes`).
+TIMELINE_TYPES: Final[Mapping[str, tuple[str, ...]]] = MappingProxyType(
+    {
+        "status": ("CLOSED_EVENT", "REOPENED_EVENT"),
+        "resolution": ("CLOSED_EVENT",),
+        "assignee": ("ASSIGNED_EVENT", "UNASSIGNED_EVENT"),
+        "labels": ("LABELED_EVENT", "UNLABELED_EVENT"),
+        "title": ("RENAMED_TITLE_EVENT",),
+        "milestone": ("MILESTONED_EVENT", "DEMILESTONED_EVENT"),
+    }
+)
+
+
+def timeline_types(fields: Sequence[str]) -> tuple[str, ...]:
+    """The timeline item types the history of `fields` reads, sorted."""
+    return tuple(sorted({t for f in fields for t in TIMELINE_TYPES.get(f, ())}))
+
+
+def _reason(item: Mapping[str, Any]) -> str:
+    """A closed event's `stateReason` as an issue's state shows it: `not planned`."""
+    return str(item.get("stateReason") or "").lower().replace("_", " ")
+
+
+# The timeline items that set or unset a field's value: (field, whether the item unsets it).
+_PAIRED: Final[Mapping[str, tuple[str, bool]]] = MappingProxyType(
+    {
+        "AssignedEvent": ("assignee", False),
+        "UnassignedEvent": ("assignee", True),
+        "LabeledEvent": ("labels", False),
+        "UnlabeledEvent": ("labels", True),
+        "MilestonedEvent": ("milestone", False),
+        "DemilestonedEvent": ("milestone", True),
+    }
+)
+
+
+def _value_of(item: Mapping[str, Any], field_name: str) -> str:
+    """The value a paired timeline item sets or unsets: a login, a label or a milestone."""
+    if field_name == "assignee":
+        return login_of(item.get("assignee"))
+    if field_name == "labels":
+        label = item.get("label")
+        return str(label.get("name") or "") if isinstance(label, Mapping) else ""
+    return str(item.get("milestoneTitle") or "")
+
+
+def _change(item: Mapping[str, Any], fields: Collection[str]) -> tuple[str, str, str] | None:
+    """(field, from, to) of one timeline item, of a field among `fields`; None for an item
+    of another type or field. A closed event is one `status` change, its reason shown
+    when `resolution` is among the fields too, or else one `resolution` change, to
+    `closed` for a closing that names no reason."""
+    kind = str(item.get("__typename") or "")
+    if kind == "ClosedEvent":
+        reason = _reason(item)
+        if "status" in fields:
+            return (
+                "status",
+                "open",
+                f"closed ({reason})" if reason and "resolution" in fields else "closed",
+            )
+        return ("resolution", "", reason or "closed") if "resolution" in fields else None
+    if kind == "ReopenedEvent":
+        return ("status", "closed", "open") if "status" in fields else None
+    if kind == "RenamedTitleEvent":
+        if "title" not in fields:
+            return None
+        return "title", str(item.get("previousTitle") or ""), str(item.get("currentTitle") or "")
+    paired = _PAIRED.get(kind)
+    if paired is None or paired[0] not in fields:
+        return None
+    field_name, unsets = paired
+    value = _value_of(item, field_name)
+    return (field_name, value, "") if unsets else (field_name, "", value)
+
+
+def field_changes(
+    nodes: Sequence[Mapping[str, Any]], fields: Collection[str], *, issue_url: str
+) -> tuple[IssueEvent, ...]:
+    """The issue's timeline items as field changes, one event an item, of `fields` alone:
+    each by its actor's login keyed `id:<databaseId>`, linked to the item where it has a
+    link (a closed event) and to the issue otherwise."""
+    events: list[IssueEvent] = []
+    for item in nodes:
+        change = _change(item, fields)
+        if change is None:
+            continue
+        actor = item.get("actor")
+        events.append(
+            IssueEvent(
+                field=change[0],
+                from_value=change[1],
+                to_value=change[2],
+                actor=login_of(actor),
+                actor_id=user_id_of(actor, "databaseId"),
+                actor_non_human=non_human(actor),
+                at=_at(item.get("createdAt")),
+                url=str(item.get("url") or "") or issue_url,
+                event_id=str(item.get("id") or ""),
+            )
+        )
+    return tuple(events)
+
+
+def history_of(
+    nodes: Sequence[Mapping[str, Any]], total: int, fields: Collection[str], *, issue_url: str
+) -> IssueHistory:
+    """The issue's history as its timeline read answered it: the first item and the
+    latest, and `total`, the count of every item of the fields' types."""
+    events = field_changes(nodes, fields, issue_url=issue_url)
+    return IssueHistory(events, max(total, len(events)))
+
+
 def ignore_lists(record: IssueRecord, item: Mapping[str, Any]) -> IgnoreLists:
     """The composer's ignore lists for a record: the item's ignored labels, issue authors
     and commenters, each in the record's own spellings (the item holds them lower-cased,
-    and the composer matches whole and in case). A listed issue's labels and author were
-    checked before its comments were read (`ignored`); a pull request read again by
-    itself is checked here, where the composer drops it."""
+    and the composer matches whole and in case), a login matched as `listed_login` does.
+    A commenter is held with whether it is a bot, since GraphQL gives the bot `name[bot]`
+    the login `name`, the person `name`'s own: a list naming the bot keeps the person's
+    comments. A listed issue's labels and author were checked before its comments were
+    read (`ignored`); a pull request read again by itself is checked here, where the
+    composer drops it."""
     labels, authors = (
         set(item.get("ignore_labels") or ()),
         set(item.get("ignore_issue_authors") or ()),
     )
     commenters = set(item.get("ignore_comment_authors") or ())
+    author_listed = listed_login(authors, record.author, record.author_non_human)
     return IgnoreLists(
         labels=frozenset(lb for lb in record.labels if lb.lower() in labels),
-        issue_authors=frozenset({record.author} if record.author.lower() in authors else ()),
+        issue_authors=frozenset({record.author} if author_listed else ()),
         comment_authors=frozenset(
-            c.author for c in record.comments if c.author.lower() in commenters
+            (c.author, c.non_human)
+            for c in record.comments
+            if listed_login(commenters, c.author, c.non_human)
         ),
     )
 
@@ -646,6 +809,10 @@ BOARD_RULES = OptionSpec(
     gate=GITHUB_BOARDS_MIGRATION,
     answer=answer_board_rules,
 )
+
+
+# The fields of each issue's history its document shows as History turns.
+ISSUE_EVENT_FIELDS = event_fields_option("github")
 
 
 def _backport_refused(i: int, part: str, text: str) -> ValidationError:
@@ -903,7 +1070,7 @@ SPEC = KindSpec(
     kind="github",
     item_types=tuple(ITEM_FIELDS["github"]),
     document_item_types=frozenset({ITEM_TYPE}),
-    options=(AUTHOR_TAGS, PRIVATE_REPOSITORIES_ATTESTED, BOARD_RULES),
+    options=(AUTHOR_TAGS, PRIVATE_REPOSITORIES_ATTESTED, BOARD_RULES, ISSUE_EVENT_FIELDS),
     author_tags_default=frozenset({ITEM_TYPE}),
     ceiling=Terms("allowed"),
     capabilities=capabilities(
@@ -946,6 +1113,7 @@ __all__ = [
     "BOARD_RULES_FORM",
     "BOARD_RULES_MAX",
     "BOARD_RULE_CHARS",
+    "BOT_SUFFIX",
     "CHANGE_STATE_KEY",
     "CLOSED_BY_KEY",
     "CLOSED_UNMERGED",
@@ -957,6 +1125,7 @@ __all__ = [
     "DUPLICATE_OF_KEY",
     "GITHUB_LINKS_MIGRATION",
     "HEAD_REF_KEY",
+    "ISSUE_EVENT_FIELDS",
     "ITEM_TYPE",
     "LINK_HOSTS",
     "MAX_DOCUMENT_ID_CHARS",
@@ -966,6 +1135,7 @@ __all__ = [
     "PULL_SEGMENT",
     "SHA_RE",
     "SPEC",
+    "TIMELINE_TYPES",
     "USER_ID_PREFIX",
     "AppCredential",
     "CompiledBackport",
@@ -987,14 +1157,16 @@ __all__ = [
     "document",
     "document_id",
     "duplicate_targets",
+    "field_changes",
     "file_id",
-    "ignore_digest",
+    "history_of",
     "ignore_lists",
     "ignored",
     "ignored_label",
     "is_pull",
     "issue_facts",
     "link_addresses",
+    "listed_login",
     "login_of",
     "node_metadata",
     "nodes_of",
@@ -1003,6 +1175,7 @@ __all__ = [
     "parse_board_rules",
     "parse_credential",
     "pull_address",
+    "pull_digest",
     "pulls_readable",
     "readable_id",
     "record_of",
@@ -1012,8 +1185,10 @@ __all__ = [
     "repo_id_of",
     "repositories_of",
     "revision",
+    "revision_digest",
     "synced_at",
     "tags",
     "takes_pulls",
+    "timeline_types",
     "user_id_of",
 ]

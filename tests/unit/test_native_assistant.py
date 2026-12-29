@@ -2,22 +2,26 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
+import inspect
 import json
+import re
 from typing import Any
 
 import httpx
 import pytest
 
 from server.assistant.api.models import AskOptions
-from server.assistant.app import agent, evidence, runtime, service, tools
+from server.assistant.app import agent, evidence, ledger_facts, runtime, service, tools
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.app.tools import Receipt
-from server.assistant.domain import context, history, instructions
+from server.assistant.domain import context, corpus, history, instructions
 from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.trail import TRAIL_KEYS
 from server.code.api.models_symbol import CodeSymbolInput
+from server.code.domain.units import reply_chars
 from server.core import request_work
 from server.core.diagnostics import private_work
 from server.core.errors import AssistantUpstreamError, classified
@@ -27,7 +31,7 @@ from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
 from server.llm.billing import Usage
 from server.observability import cost_accumulator, events, ledger
-from server.observability.event_args import request_work_columns
+from server.observability.event_args import coverage_columns, request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
@@ -42,6 +46,7 @@ from tests.unit._assistant_script import (
     tool_call,
     unlabelled,
 )
+from tests.unit.clock_fake import ManualClock, idle_time
 
 # The set of an answer that reads the namespace `ns` alone.
 ALONE = AnswerSet("ns", ("ns",))
@@ -375,20 +380,50 @@ def test_the_model_is_offered_no_input_the_mcp_listing_hides() -> None:
     assert marked == []
 
 
-def test_every_tool_the_model_may_be_offered_says_what_it_does(
+# Where a sentence ends inside a text: its mark, any bracket or quote that closes after
+# it, then a space.
+_SENTENCE_END = re.compile(r"[.?!][)\]\"'`]*\s")
+# One sentence bounds what a description holds, not only its marks: the most clauses
+# joined by "; " and the most characters, each the widest text's own (`insights.query`,
+# and `live.query` with ad hoc SQL and composite reads).
+_CLAUSES_MAX = 7
+_CHARS_MAX = 795
+
+
+def test_every_operation_the_model_may_be_offered_says_what_it_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when an operation an answer may be offered describes itself in more than one
+    sentence, in more clauses or characters than the widest text holds, or names a tool:
+    every operation of both rosters and the live tool, over one namespace and over a set,
+    the document count a corpus without facets is offered, and the live tool with ad hoc
+    SQL, with composite reads and with both. The rule covers operations: the declarations
+    the host runs itself carry their own texts (`context.DESCRIPTIONS`)."""
     # With a ClickHouse user per statement the SQL tool is offered too.
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
-    offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
-    assert {t["function"]["name"] for t in offered} == {
-        OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
-    }
-    for tool in offered:
-        name, text = tool["function"]["name"], tool["function"]["description"]
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
+    every = context.ROSTER | corpus.ROSTER | {"live.query"}
+    told: list[tuple[str, str]] = []
+    for members in (("ns",), ("ns", "other")):
+        answer = tools.Tools("org", "ns", "t", "r", members)
+        offered = answer.descriptors(every)
+        assert {t["function"]["name"] for t in offered} == {
+            OPERATIONS_BY_NAME[op].mcp_tool_name for op in every
+        }
+        answer.document_counts_only = True
+        offered += answer.descriptors({"knowledge.query"})
+        for sql, composites in ((True, False), (False, True), (True, True)):
+            answer.live_sql, answer.live_composites = sql, composites
+            offered += answer.descriptors({"live.query"})
+        told += [(t["function"]["name"], t["function"]["description"]) for t in offered]
+    # The document count, each live variant and each sentence over a set is a text of its
+    # own: none is checked in place of another.
+    assert len(set(told)) == len(every) + 4 + len(context._OVER_A_SET)
+    for name, text in told:
         # One sentence on what the tool does: not its own name, not its handler's notes,
         # and no other tool, which the model may not be offered (`agent._arguments`).
-        assert "\n" not in text and text.endswith(".") and ". " not in text, (name, text)
+        assert "\n" not in text and text.endswith("."), (name, text)
+        assert not _SENTENCE_END.search(text), (name, text)
+        assert text.count("; ") < _CLAUSES_MAX and len(text) <= _CHARS_MAX, (name, text)
         assert "loom_" not in text, (name, text)
         assert [op for op in OPERATIONS_BY_NAME if op in text] == [], (name, text)
 
@@ -424,7 +459,7 @@ def test_the_roster_is_the_same_whatever_the_question(
     question: str, offline: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # With a ClickHouse user per statement the SQL tools are offered too.
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     sent: list[list[dict[str, Any]]] = []
 
     class Replay:
@@ -471,8 +506,8 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
     most a stored value holds (a kind record's key takes 256 characters, a namespace 128):
     a wider row leaves room for fewer rows under the bound, and the connection drops them
     the same way. A kind is counted or named in `not_listed`, never both
-    (`worklist.waiting`), and its counted row is the wider; the one name the call sends is
-    a kind, so none is unknown."""
+    (`worklist.waiting`), and its counted row is the wider, with each count its kind sets;
+    the one name the call sends is a kind, so none is unknown."""
     from server.identity.api.models_worklist import (
         NamespaceWorklistOutput,
         WorklistEntry,
@@ -480,9 +515,11 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
         WorklistKind,
     )
     from server.memory.domain.worklist import (
+        ENTITY_SUGGESTION,
         GRADED_COVERS,
         KINDS,
         LINK_SUGGESTION,
+        NAMES_REPLACED,
         RUNS_EXAMINED,
         SERVED_COVERS,
         UPSTREAM_CHANGED,
@@ -548,8 +585,9 @@ def _widest_worklist_answer(named: str, limit: int) -> dict[str, Any]:
                 settle_role=k.settle_role,
                 listing_role=k.listing_role,
                 capped=True,
-                groups_total=10**6 if k.kind == UPSTREAM_CHANGED else None,
+                groups_total=10**6 if k.kind in (UPSTREAM_CHANGED, NAMES_REPLACED) else None,
                 open_conflicts=10**6 if k.kind == "conflict" else None,
+                open_total=10**6 if k.kind == ENTITY_SUGGESTION else None,
                 # The longer of the two reasons a pass answers.
                 paused_reason="cost_cap" if k.kind == LINK_SUGGESTION else None,
             )
@@ -641,9 +679,30 @@ def _widest_entry(entry: Any, named: str) -> Any:
     return entry
 
 
+def _set_fields(kind: dict[str, Any]) -> dict[str, Any]:
+    """A worklist kind's entry without its null fields."""
+    return {name: value for name, value in kind.items() if value is not None}
+
+
+# The text of a worklist kind's entry: why its rows wait, the op and role that settle
+# them, the role that lists them.
+_KIND_TEXT = ("reason", "settle_op", "settle_role", "listing_role")
+
+
+def _as_counts(kind: dict[str, Any]) -> dict[str, Any]:
+    """A worklist kind's entry as its counts: without its text and its null fields."""
+    return {name: value for name, value in _set_fields(kind).items() if name not in _KIND_TEXT}
+
+
+def _kinds_with_text(answer: dict[str, Any]) -> list[str]:
+    """The kinds of a worklist answer whose entry carries any of the kind's text."""
+    return [k["kind"] for k in answer["kinds"] if any(name in k for name in _KIND_TEXT)]
+
+
 def _on_an_assistant_connection(answer: dict[str, Any]) -> dict[str, Any]:
-    """`answer` as an assistant connection returns a `namespace.worklist` answer: the step
-    a served answer and its idempotent replay both pass through."""
+    """`answer` as an assistant connection returns a `namespace.worklist` answer of a call
+    with no reply budget: the step a served answer passes through, which then fits the
+    tool result bound alone."""
     import contextvars
 
     from server.observability.assistant_call import set_assistant_call
@@ -651,7 +710,7 @@ def _on_an_assistant_connection(answer: dict[str, Any]) -> dict[str, Any]:
 
     def returned() -> dict[str, Any]:
         set_assistant_call(True)
-        out: dict[str, Any] = fit_for_assistant("namespace.worklist", answer)
+        out: dict[str, Any] = fit_for_assistant("namespace.worklist", answer, reply_chars)
         return out
 
     return contextvars.copy_context().run(returned)
@@ -662,7 +721,9 @@ def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_res
 ) -> None:
     """Fails when the worklist answer an assistant connection returns is over the measure
     `Tools._request` refuses a result over, or when it drops a row that fits, keeps a row
-    after one it dropped, or its kind's `truncated` does not say whether a row was dropped."""
+    after one it dropped, or its kind's `truncated` does not say whether a row was dropped;
+    or when an answer that lists no rows carries a kind that is neither whole without its
+    null counts nor its counts, or changes anything outside `kinds`."""
     from server.memory.domain.worklist import KINDS
     from server.operations.toolsets import ASSISTANT_FORCED_ARGS, ASSISTANT_LIST_CAPS
 
@@ -699,11 +760,21 @@ def test_an_assistant_connection_fits_the_widest_worklist_answer_to_the_tool_res
     # drafts are wide by their own fields. Five rows of any other kind fit, because the
     # answer carries each kind it lists no row of as its counts.
     assert sorted(cut) == ["stale_section", "upstream_changed"]
-    # An answer that lists no rows carries every kind's row whole and has no row to drop, so
-    # it has to fit as the op answers it.
+    # An answer that lists no rows has no row to drop, so it has to fit as the connection
+    # shapes it: each kind whole without its null counts, or as its counts.
     totals = {**_widest_worklist_answer(KINDS[0].kind, limit), "items": [], "entries": []}
-    assert _on_an_assistant_connection(totals) == totals
-    assert len(json.dumps(totals, ensure_ascii=False)) <= bound
+    out = _on_an_assistant_connection(totals)
+    assert len(json.dumps(out, ensure_ascii=False)) <= bound
+    assert {**out, "kinds": totals["kinds"]} == totals
+    for whole, kept in zip(totals["kinds"], out["kinds"], strict=True):
+        assert kept in (_set_fields(whole), _as_counts(whole)), whole["kind"]
+    # Each of the four counts is null under a kind of this answer.
+    assert {name for r in totals["kinds"] for name, value in r.items() if value is None} == {
+        "groups_total",
+        "open_conflicts",
+        "open_total",
+        "paused_reason",
+    }
 
 
 def test_an_assistant_worklist_answer_that_lists_rows_carries_the_other_kinds_as_counts() -> None:
@@ -730,21 +801,279 @@ def test_an_assistant_worklist_answer_that_lists_rows_carries_the_other_kinds_as
     assert {**out, "kinds": answer["kinds"]} == answer
 
 
-def test_an_assistant_worklist_answer_that_lists_no_rows_carries_every_kind_whole() -> None:
-    """Fails when an assistant connection changes a worklist answer that lists no rows, which
-    a call that names no kind or a kind with nothing waiting gets: it is the answer that
-    says why each kind waits and who settles it."""
+def test_an_assistant_worklist_answer_that_lists_no_rows_and_fits_carries_every_kinds_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an assistant connection's worklist answer that lists no rows, which a call
+    that names no kind or a kind with nothing waiting gets, loses a kind's text under a
+    bound it fits, carries a null count, or changes anything outside `kinds`: it is the
+    answer that says why each kind waits and who settles it."""
+    from server.memory.domain.worklist import KINDS
+
+    # Room for the text of every kind, however many the catalogue holds.
+    monkeypatch.setattr(settings, "assistant_max_tool_result_chars", 10**6)
     answer = {**_two_conflicts_wait(), "items": []}
     assert answer["entries"] == []
     out = _on_an_assistant_connection(answer)
-    assert out == answer
-    assert all(k["reason"] and k["settle_op"] and k["settle_role"] for k in out["kinds"])
+    assert out["kinds"] == [
+        {
+            "kind": k.kind,
+            "total": 2 if k.kind == "conflict" else 0,
+            "truncated": False,
+            "reason": k.reason,
+            "settle_op": k.settle_op,
+            "settle_role": k.settle_role,
+            "listing_role": "viewer",
+            "capped": False,
+        }
+        for k in KINDS
+    ]
+    assert {**out, "kinds": answer["kinds"]} == answer
+
+
+@pytest.mark.parametrize("idle", ["none", "every_second", "first_three"])
+def test_an_assistant_worklist_answer_that_lists_no_rows_carries_kinds_as_counts_to_fit(
+    monkeypatch: pytest.MonkeyPatch, idle: str
+) -> None:
+    """Fails when the worklist answer of a catalogue thirty kinds longer than this build's,
+    which lists no rows, is over the tool result bound as an assistant connection returns
+    it; when the kinds it carries as their counts are not the first of the order it takes
+    them in, the kinds with nothing waiting from the last, then the others from the last;
+    or when the last kind it takes fits whole."""
+    from dataclasses import replace
+
+    from server.memory.domain import worklist
+
+    more = tuple(replace(worklist.KINDS[-1], kind=f"synthetic_{n}") for n in range(30))
+    monkeypatch.setattr(worklist, "KINDS", worklist.KINDS + more)
+    bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
+    monkeypatch.setattr(settings, "assistant_max_tool_result_chars", bound)
+    answer = {**_widest_worklist_answer(worklist.KINDS[0].kind, 1), "items": [], "entries": []}
+    at = range(len(answer["kinds"]))
+    nothing = {"none": at[:0], "every_second": at[::2], "first_three": at[:3]}[idle]
+    answer["kinds"] = [
+        {**k, "total": 0, "capped": False} if i in nothing else k
+        for i, k in enumerate(answer["kinds"])
+    ]
+    # A total of 0 that a scan cap cut is a floor: something may wait.
+    answer["kinds"][1] = {**answer["kinds"][1], "total": 0, "capped": True}
+
+    out = _on_an_assistant_connection(answer)
+    assert len(json.dumps(out, ensure_ascii=False)) <= bound
+    assert {**out, "kinds": answer["kinds"]} == answer
+    names = [k["kind"] for k in answer["kinds"]]
+    waits = {k["kind"]: bool(k["total"] or k["capped"]) for k in answer["kinds"]}
+    order = [n for n in reversed(names) if not waits[n]] + [n for n in reversed(names) if waits[n]]
+    reduced = [k["kind"] for k in out["kinds"] if "reason" not in k]
+    assert reduced and sorted(reduced) == sorted(order[: len(reduced)])
+    for whole, kept in zip(answer["kinds"], out["kinds"], strict=True):
+        shaped = _as_counts(whole) if whole["kind"] in reduced else _set_fields(whole)
+        assert kept == shaped, whole["kind"]
+    # The last kind taken does not fit whole: with its text the answer is over the bound.
+    last = order[len(reduced) - 1]
+    one_more = [
+        _set_fields(whole) if whole["kind"] == last else kept
+        for whole, kept in zip(answer["kinds"], out["kinds"], strict=True)
+    ]
+    assert len(json.dumps({**out, "kinds": one_more}, ensure_ascii=False)) > bound
+
+
+async def _sent_on_the_assistants_call(
+    answer: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    budget: ReplyBudget | None = None,
+    **resume: Any,
+) -> dict[str, Any]:
+    """The `tools/call` result of a `namespace.worklist` answer on an assistant connection,
+    through the transport's success path, under `budget`: by default the reply budget the
+    built-in assistant sends each call with, the tool result bound less
+    `RESULT_HEADROOM_CHARS`. `resume` holds the arguments a `cut.next` adds to the call."""
+    from server.core.read_envelope import bind_budget
+    from server.observability.assistant_call import set_assistant_call
+    from server.transport import gates, mcp_outcome, post_rows
+
+    async def no_rows(op: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(post_rows, "post_handler_rows", no_rows)
+    arguments = {"org": "acme", "namespace": "team", **resume}
+    op = OPERATIONS_BY_NAME["namespace.worklist"]
+    target = gates.authz_target(op, org="acme", namespace="team", auth=None)
+    call = mcp_call._AdmittedCall(
+        1,
+        op,
+        op.input_model(**arguments),
+        arguments,
+        None,
+        "req-1",
+        "",
+        "team",
+        "acme",
+        target,
+        toolset="assistant",
+    )
+    budget = budget or ReplyBudget(
+        settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS, "call"
+    )
+    set_assistant_call(True)
+    try:
+        with request_work.bind(request_work.RequestWork()), bind_budget(budget):
+            reply = await mcp_outcome._success_response(call, answer, 0, (None, None), None)
+    finally:
+        set_assistant_call(False)
+    result: dict[str, Any] = reply["result"]
+    return result
+
+
+def _sent_chars(result: dict[str, Any]) -> int:
+    """What the reply fit measures of a `tools/call` result: the longer of its text block
+    and its structured content as `reply_chars` counts it."""
+    return max(len(result["content"][0]["text"]), reply_chars(result["structuredContent"]))
+
+
+def _a_longer_catalogue_lists_no_rows(
+    monkeypatch: pytest.MonkeyPatch, more_kinds: int = 10
+) -> dict[str, Any]:
+    """The widest worklist answer that lists no rows, of a catalogue `more_kinds` kinds
+    longer than this build's, under the default tool result bound."""
+    from dataclasses import replace
+
+    from server.memory.domain import worklist
+
+    more = tuple(replace(worklist.KINDS[-1], kind=f"synthetic_{n}") for n in range(more_kinds))
+    monkeypatch.setattr(worklist, "KINDS", worklist.KINDS + more)
+    bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
+    monkeypatch.setattr(settings, "assistant_max_tool_result_chars", bound)
+    return {**_widest_worklist_answer(worklist.KINDS[0].kind, 1), "items": [], "entries": []}
+
+
+async def test_an_assistant_worklist_answer_that_lists_no_rows_is_sent_uncut_on_the_assistants_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the worklist answer of a catalogue ten kinds longer than this build's,
+    which lists no rows, is cut by the reply fit on the built-in assistant's call, whose
+    reply budget is under the tool result bound: a cut pages the kinds, so the reply names
+    a `cut` and carries only the first of them, where one reply carries every kind's
+    total. Fails too when a kind is carried as its counts out of the order the fit takes
+    them in, or when the last kind taken fits whole: with its text the reply is within the
+    budget."""
+    answer = _a_longer_catalogue_lists_no_rows(monkeypatch)
+    budget = settings.assistant_max_tool_result_chars - tools.RESULT_HEADROOM_CHARS
+
+    sent = (await _sent_on_the_assistants_call(answer, monkeypatch))["structuredContent"]
+    assert "cut" not in sent
+    assert [k["kind"] for k in sent["kinds"]] == [k["kind"] for k in answer["kinds"]]
+    assert [k["total"] for k in sent["kinds"]] == [k["total"] for k in answer["kinds"]]
+    # Every kind of this answer waits, so the fit takes them from the last: the kinds
+    # carried as their counts are the last of the catalogue, and each before them is whole.
+    kept = _kinds_with_text(sent)
+    assert 0 < len(kept) < len(answer["kinds"])
+    assert kept == [k["kind"] for k in answer["kinds"]][: len(kept)]
+    for whole, carried in zip(answer["kinds"], sent["kinds"], strict=True):
+        shaped = _set_fields(whole) if whole["kind"] in kept else _as_counts(whole)
+        assert carried == shaped, whole["kind"]
+    # The last kind taken does not fit whole: with its text the reply is over the budget.
+    one_more = [*sent["kinds"]]
+    one_more[len(kept)] = _set_fields(answer["kinds"][len(kept)])
+    assert reply_chars({**sent, "kinds": one_more}) > budget
+
+
+async def test_an_assistant_worklist_answer_is_fitted_with_the_clamp_its_reply_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a worklist answer that lists no rows is fitted to a reply budget a lower
+    bound clamped without the `applied` entry that names the clamp, which the reply
+    carries: at the budget the answer fits exactly with no clamp, the entry puts it over,
+    and the reply fit then cuts it in its `kinds`."""
+    answer = _a_longer_catalogue_lists_no_rows(monkeypatch)
+    plain = await _sent_on_the_assistants_call(answer, monkeypatch)
+    # The least budget that keeps the text these kinds carry: what the reply measures.
+    tight = _sent_chars(plain)
+    exact = await _sent_on_the_assistants_call(answer, monkeypatch, ReplyBudget(tight, "call"))
+    assert exact["structuredContent"] == plain["structuredContent"]
+
+    clamped = await _sent_on_the_assistants_call(
+        answer, monkeypatch, ReplyBudget(tight, "connection", clamped_from=tight + 1)
+    )
+    sent = clamped["structuredContent"]
+    assert sent["applied"] == [{"field": "reply_chars", "requested": tight + 1, "served": tight}]
+    assert "cut" not in sent and _sent_chars(clamped) <= tight
+    assert [k["kind"] for k in sent["kinds"]] == [k["kind"] for k in answer["kinds"]]
+    # The entry takes the room of a kind's text: one more kind is its counts.
+    assert len(_kinds_with_text(sent)) == len(_kinds_with_text(plain["structuredContent"])) - 1
+
+
+async def test_an_assistant_worklist_answer_over_its_budget_as_counts_is_paged_as_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a worklist answer that lists no rows and is over its call's reply budget
+    with every kind as its counts is not cut by the reply fit in its `kinds`, when a page
+    carries a kind's text or a null count, or when the pages its `cut.next` names do not
+    serve every kind once, in order, as one unchanged answer."""
+    from server.memory.domain.worklist import KINDS
+
+    bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
+    monkeypatch.setattr(settings, "assistant_max_tool_result_chars", bound)
+    answer = {**_widest_worklist_answer(KINDS[0].kind, 1), "items": [], "entries": []}
+    as_counts = [_as_counts(k) for k in answer["kinds"]]
+    # Room for what the answer holds beside its kinds, a continuation and a few kinds.
+    chars = reply_chars({**answer, "kinds": []}) + 1_000
+    assert chars < reply_chars({**answer, "kinds": as_counts})
+
+    pages: list[dict[str, Any]] = []
+    resume: dict[str, Any] = {}
+    while not pages or "cut" in pages[-1]:
+        result = await _sent_on_the_assistants_call(
+            answer, monkeypatch, ReplyBudget(chars, "call"), **resume
+        )
+        assert _sent_chars(result) <= chars
+        pages.append(result["structuredContent"])
+        if "cut" in pages[-1]:
+            following = pages[-1]["cut"]["next"]
+            assert following["tool"] == "loom_namespace_worklist"
+            resume = {k: v for k, v in following["arguments"].items() if k in RESUME_ARGS}
+            assert resume["reply_offset"] == sum(len(page["kinds"]) for page in pages)
+    assert len(pages) > 2
+    assert [k for page in pages for k in page["kinds"]] == as_counts
+    assert not [page for page in pages if page.get("set_changed")]
+
+
+async def test_an_assistant_worklist_page_of_whole_kinds_is_continued_from_its_position(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the `cut.next` of a reply that carried every kind whole, null counts
+    included, as a build without the assistant's fit of the kinds cuts it, is not served
+    from its position as this build shapes the answer, with `set_changed`: the digest
+    it names is that of the whole kinds, which this build's answer does not carry."""
+    from server.memory.domain.worklist import KINDS
+    from server.transport import mcp_outcome
+
+    bound = type(settings).model_fields["assistant_max_tool_result_chars"].default
+    monkeypatch.setattr(settings, "assistant_max_tool_result_chars", bound)
+    answer = {**_widest_worklist_answer(KINDS[0].kind, 1), "items": [], "entries": []}
+    with monkeypatch.context() as unfitted:
+        unfitted.setattr(mcp_outcome, "fit_for_assistant", lambda _op, whole, _size: whole)
+        first = (await _sent_on_the_assistants_call(answer, monkeypatch))["structuredContent"]
+    served = len(first["kinds"])
+    assert 0 < served < len(KINDS) and first["kinds"] == answer["kinds"][:served]
+    following = first["cut"]["next"]["arguments"]
+    assert following["reply_offset"] == served
+
+    # What this build serves the same call with no position: every kind in one reply.
+    shaped = (await _sent_on_the_assistants_call(answer, monkeypatch))["structuredContent"]
+    assert "cut" not in shaped and len(shaped["kinds"]) == len(KINDS)
+
+    resume = {k: v for k, v in following.items() if k in RESUME_ARGS}
+    rest = (await _sent_on_the_assistants_call(answer, monkeypatch, **resume))["structuredContent"]
+    assert rest["set_changed"] is True and "cut" not in rest
+    assert rest["kinds"] == shaped["kinds"][served:]
 
 
 def test_an_assistant_worklist_answer_keeps_the_counts_a_kind_sets() -> None:
     """Fails when a kind an assistant connection's answer lists no row of loses a count it
-    sets (a capped read, the changed upstream keys, the open conflicts, why suggestions are
-    paused), or carries one that is null."""
+    sets (a capped read, the changed upstream keys, the replaced decisions, the open
+    conflicts, the open suggestions, why suggestions are paused), or carries one that is
+    null."""
     answer = _widest_worklist_answer("proposal", 1)
     out = _on_an_assistant_connection(answer)
     assert out["items"] == answer["items"] and len(out["items"]) == 1
@@ -755,6 +1084,12 @@ def test_an_assistant_worklist_answer_keeps_the_counts_a_kind_sets() -> None:
         "kind": "upstream_changed",
         **counts,
         "groups_total": 10**6,
+    }
+    assert by_kind["names_replaced"] == {"kind": "names_replaced", **counts, "groups_total": 10**6}
+    assert by_kind["entity_suggestion"] == {
+        "kind": "entity_suggestion",
+        **counts,
+        "open_total": 10**6,
     }
     assert by_kind["link_suggestion"] == {
         "kind": "link_suggestion",
@@ -809,7 +1144,7 @@ def test_an_assistant_worklist_call_that_names_two_kinds_is_refused(offline: lis
 def test_only_the_sql_tool_offers_and_accepts_document_sets(
     offline: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    monkeypatch.setattr(settings, "ch_analysis_enabled", True)
     offered = tools.Tools("org", "ns", "t", "r").descriptors(context.ROSTER)
     by_name = {t["function"]["name"]: t["function"]["parameters"] for t in offered}
     query = OPERATIONS_BY_NAME["insights.query"].mcp_tool_name
@@ -1311,6 +1646,10 @@ def test_assistant_code_reads_have_a_finite_result_budget(offline, tool_name, ar
 
 
 def test_deadline_joins_blocked_tool(offline: list, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when an answer whose deadline passes while both reads of its host plan wait
+    leaves one of them running. The answer's loop runs on a manual clock (`idle_time`),
+    so the deadline passes only once every task waits: the work before the reads start
+    spends none of it, however loaded the host."""
     closed: list[bool] = []
 
     async def blocked(self: tools.Tools, *_: Any) -> dict:
@@ -1324,11 +1663,12 @@ def test_deadline_joins_blocked_tool(offline: list, monkeypatch: pytest.MonkeyPa
     ticket = runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader")
 
     async def scenario() -> None:
-        with pytest.raises(AssistantUpstreamError, match="deadline"):
-            async for _ in runtime.stream(
-                ticket, [{"role": "user", "content": "policy"}], runtime.Answer(ALONE)
-            ):
-                pass
+        with idle_time(asyncio.get_running_loop(), ManualClock(t=1_000.0)):
+            with pytest.raises(AssistantUpstreamError, match="deadline"):
+                async for _ in runtime.stream(
+                    ticket, [{"role": "user", "content": "policy"}], runtime.Answer(ALONE)
+                ):
+                    pass
         # Both reads of the host plan, sent together, are joined.
         assert closed == [True, True]
 
@@ -1956,9 +2296,13 @@ def _trailed(
     return answer, bag, ticks
 
 
+# The ledger columns of the trail's figures.
+TRAIL_COLUMNS = tuple(f"out_{key}" for key in TRAIL_KEYS)
+
+
 def _trail(bag: request_work.RequestWork) -> dict[str, str]:
     """The trail figures the bag puts on the answer's ledger row."""
-    return {k: v for k, v in request_work_columns(bag).items() if k in TRAIL_KEYS}
+    return {k: v for k, v in request_work_columns(bag).items() if k in TRAIL_COLUMNS}
 
 
 def _answer_row(
@@ -2025,7 +2369,7 @@ def test_a_mirrored_answer_has_no_trail_and_is_not_counted(offline, monkeypatch)
     assert answer.mirrored and answer.support == "unsupported"
     assert ticks == []
     # The trail reaches the bag; the row's marking alone keeps it off the row written.
-    assert _trail(bag).keys() == set(TRAIL_KEYS)
+    assert _trail(bag).keys() == set(TRAIL_COLUMNS)
     event = _answer_row(monkeypatch, bag, success=True, error_code=None)
     assert event.mirror_marked is True
     inserted: list[dict[str, Any]] = []
@@ -2041,7 +2385,30 @@ def test_a_mirrored_answer_has_no_trail_and_is_not_counted(offline, monkeypatch)
     monkeypatch.setattr(events, "get_client", lambda: Private())
     asyncio.run(commit())
     (row,) = inserted
-    assert row["mirror_marked"] == 1 and not row["args"].keys() & set(TRAIL_KEYS)
+    assert row["mirror_marked"] == 1 and not row["args"].keys() & set(TRAIL_COLUMNS)
+
+
+def _keys_stored(function: Any) -> set[str]:
+    """Each constant key `function`'s source stores a value under, bare or after a prefix
+    (`out[RESULT_PREFIX + "key"]`)."""
+    keys: set[str] = set()
+    for node in ast.walk(ast.parse(inspect.getsource(function))):
+        if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Store):
+            key = node.slice.right if isinstance(node.slice, ast.BinOp) else node.slice
+            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                keys.add(key.value)
+    return keys
+
+
+def test_no_ledger_fact_takes_a_trail_figures_name() -> None:
+    """Fails when an answer's ledger fact is named as a trail figure: both ride the bag's
+    facts, so the one written last would replace the other on the row. Every key `facts`
+    can write is read from its source, the coverage block's among them, so a fact only
+    some answers carry is compared too."""
+    keys = _keys_stored(ledger_facts.facts) | _keys_stored(coverage_columns)
+    # Among them, facts only some answers carry.
+    assert {"charts_dropped", "history_used", "composite_part_states", "coverage_legs"} <= keys
+    assert not keys & set(TRAIL_KEYS)
 
 
 def test_an_abstention_is_on_the_trail(offline, monkeypatch):
@@ -2062,7 +2429,7 @@ def test_the_row_of_a_request_that_fails_after_the_checks_keeps_the_trail(offlin
     _, bag, _ = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
     row = _answer_row(monkeypatch, bag, success=False, error_code="HTTP_499")
     assert (row.success, row.error_code) == (False, "HTTP_499")
-    assert {k: row.args[k] for k in TRAIL_KEYS} == _trail(bag)
+    assert {k: row.args[k] for k in TRAIL_COLUMNS} == _trail(bag)
     assert row.args["out_check_failed"] == "true"
 
 
@@ -2978,22 +3345,23 @@ def _cited_decision(
     row: dict[str, Any],
     searched: dict[str, Any] | None = None,
     *,
+    read: str = "loom_memory_get",
     question: str = "When does the rollout ship?",
     answer: str = "It ships on Monday",
 ) -> tuple[dict[str, Any], str]:
     """The one checked citation of an answer to `question` that reads the decision `row`
-    with loom_memory_get and cites its version 7 after `answer`, as the stream's citations
-    event sends it, and the system block the model was sent. The planned
-    loom_memory_search before it answers `searched`, else no results."""
+    with `read` and cites its version 7 after `answer`, as the stream's citations event
+    sends it, and the system block the model was sent. The planned loom_memory_search
+    before it answers `searched`, else no results."""
 
     def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
-        if name == "loom_memory_get":
+        if name == read:
             return row
         return searched if name == "loom_memory_search" and searched else {"results": []}
 
     played = ScriptedModel(
         [
-            Turn(calls=[("loom_memory_get", {"memory_key": DECISION_KEY})]),
+            Turn(calls=[(read, {"memory_key": DECISION_KEY})]),
             Turn(f"{answer} [memory:{DECISION_KEY}@v7]."),
         ]
     )
@@ -3043,6 +3411,50 @@ def test_a_decision_citation_carries_its_quote_and_opens_the_recording_there(
         )
 
 
+def test_a_decision_version_read_in_its_history_cites_its_latest_source_the_reader_can_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model reads the decision's history and cites the memory version its current
+    version holds, though no row of the history names an origin: the citation carries the
+    source that said the version last of those the reader can open, with its title, and
+    the version's state, over a later source the history blanked."""
+    said = {"speaker": "Ana Diaz", "said_at": SAID, "link": RECORDING, "offset_ms": 754_000}
+    # A later source in a document the reader cannot read: the history serves no title,
+    # link or address.
+    blanked = {**said, "speaker": "Lee", "said_at": "2026-03-05T08:00:00+00:00", "link": ""}
+    history = decision_reads.history(
+        [decision_reads.history_row(7, "Ship the rollout on Monday.")],
+        [
+            decision_reads.decision_version(
+                version_id="rec-2",
+                said_at=SAID,
+                current=True,
+                lineage=[
+                    decision_reads.lineage(
+                        origin="meeting", source_title="Weekly planning", **said
+                    ),
+                    decision_reads.lineage(origin="meeting", **blanked),
+                ],
+                memory_versions=["7"],
+            )
+        ],
+    )
+    cited, _ = _cited_decision(monkeypatch, history, read="loom_memory_history")
+    decision = cited["decision"]
+    # A source states no link kind, so its recording link opens at the start.
+    assert (cited["title"], cited["link"], cited["date"]) == ("Weekly planning", RECORDING, SAID)
+    assert {k: decision[k] for k in ("origin", "speaker", "said_at", "offset_ms", "state")} == {
+        "origin": "meeting",
+        "speaker": "Ana Diaz",
+        "said_at": SAID,
+        "offset_ms": 754_000,
+        "state": "current",
+    }
+    assert decision["line"] == (
+        'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+    )
+
+
 def test_a_decision_whose_quote_the_read_left_out_still_cites_with_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -3075,8 +3487,9 @@ def test_who_owns_a_decision_is_cited_with_the_owner_and_basis_its_row_gives(
         question="Who owns the rollout?",
         answer='Bo Chen owns it (unconfirmed): "Bo takes the rollout."',
     )
-    assert "Name a decision maker or owner only as a loom_memory_get row gives them" in " ".join(
-        system.split()
+    assert (
+        "Name a decision maker or owner only as a loom_memory_get row or a loom_memory_chain "
+        "seed_decision gives them" in " ".join(system.split())
     )
     decision = cited["decision"]
     assert (decision["owner"], decision["owner_basis"], decision["owner_resolved"]) == (
@@ -3085,3 +3498,253 @@ def test_who_owns_a_decision_is_cited_with_the_owner_and_basis_its_row_gives(
         False,
     )
     assert decision["line"].endswith('; owner "Bo Chen" (unconfirmed)')
+
+
+# A company decision and a later revision of it in a private namespace of one reader.
+COMPANY, PRIVATE = "acme-handbook", "acme-ops"
+REVISED = "decision:9f8e7d"
+COMPANY_ROW = {
+    "memory_key": DECISION_KEY,
+    "namespace": COMPANY,
+    "version": 1,
+    "origin": "meeting",
+    "owner": "Ana Diaz",
+    "owner_basis": "stated",
+}
+
+
+def _owned(owner: str, said_at: str, value: str) -> dict[str, Any]:
+    quote = decision_reads.quote(text=value, speaker=owner, said_at=said_at)
+    return decision_reads.got(
+        version=1, value=value, origin="meeting", quote=quote, owner=owner, owner_basis="stated"
+    )
+
+
+def _decision_answer(
+    monkeypatch: pytest.MonkeyPatch,
+    calls: list[tuple[str, dict[str, Any]]],
+    text: str,
+    results: dict[str, dict[str, Any]],
+    answer_set: AnswerSet,
+) -> tuple[ScriptedModel, list[tuple[str, dict[str, Any]]], dict[str, Any], str]:
+    """An answer that makes `calls`, one a turn, then answers `text`, each tool answering
+    as `results` names it (else no results): the model, the calls its tools were sent, the
+    stream's citations event and every event the client read, as JSON."""
+    sent: list[tuple[str, dict[str, Any]]] = []
+
+    def tools_answer(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        sent.append((name, arguments))
+        return results.get(name, {"results": []})
+
+    played = ScriptedModel([*(Turn(calls=[call]) for call in calls), Turn(text)])
+    _, events = run_answer(
+        monkeypatch,
+        "Who owns the rollout?",
+        agent_model=played,
+        tools_answer=tools_answer,
+        progress=True,
+        answer_set=answer_set,
+    )
+    checked = next(e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations")
+    return played, sent, checked, json.dumps(events)
+
+
+def test_who_owns_a_decision_answers_from_the_revision_its_reader_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader of both namespaces follows the chain from the company decision to its later
+    revision, reads it where its node names and cites its owner; the chain is offered with
+    its namespace over the set, and the instructions say to answer from the latest."""
+    chained = decision_reads.chain(
+        DECISION_KEY,
+        COMPANY_ROW,
+        edges=[
+            {
+                "from_key": REVISED,
+                "to_key": DECISION_KEY,
+                "relation": "revises",
+                "from_namespace": PRIVATE,
+            }
+        ],
+        linked=[(REVISED, PRIVATE)],
+    )
+    played, sent, checked, _ = _decision_answer(
+        monkeypatch,
+        [
+            ("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"}),
+            ("loom_memory_get", {"memory_key": REVISED, "namespace": PRIVATE}),
+        ],
+        f"Bo Chen owns it since the revision [memory:{REVISED}@v1].",
+        {
+            "loom_memory_chain": chained,
+            "loom_memory_get": _owned("Bo Chen", "2026-03-09T09:00:00Z", "Bo owns it."),
+        },
+        AnswerSet(COMPANY, (COMPANY, PRIVATE)),
+    )
+    # The model's calls, after the searches the answer plans for itself.
+    assert [(n, a.get("namespace")) for n, a in sent if not n.endswith("_search")] == [
+        ("loom_memory_chain", COMPANY),
+        ("loom_memory_get", PRIVATE),
+    ]
+    assert "loom_memory_chain" in played.offered[0]
+    system = " ".join(played.requests[0][0]["content"].split())
+    assert "follow loom_memory_chain with direction both" in system
+    (cited,) = checked["citations"]
+    assert (cited["verified"], cited["namespace"], cited["ref"]) == (True, PRIVATE, REVISED)
+    assert (cited["decision"]["owner"], checked["decision_history"]) == ("Bo Chen", [])
+    assert [s["label"] for s in checked["steps"] if s["op"] == "memory.chain"] == [
+        "Following links"
+    ]
+
+
+def test_the_chain_from_a_decision_of_another_member_reads_in_its_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    members = (COMPANY, PRIVATE)
+    (listed,) = tools.Tools("acme", COMPANY, "t", "r", members).descriptors({"memory.chain"})
+    offered = listed["function"]["parameters"]["properties"]["namespace"]
+    assert (offered["enum"], offered["default"]) == (list(members), COMPANY)
+    _, sent, checked, _ = _decision_answer(
+        monkeypatch,
+        [("loom_memory_chain", {"memory_key": REVISED, "namespace": PRIVATE, "direction": "why"})],
+        "Nothing links to it.",
+        {"loom_memory_chain": decision_reads.chain(REVISED)},
+        AnswerSet(COMPANY, members),
+    )
+    assert [a["namespace"] for n, a in sent if n == "loom_memory_chain"] == [PRIVATE]
+    assert [s["ok"] for s in checked["steps"] if s["op"] == "memory.chain"] == [True]
+
+
+def test_a_revision_its_reader_cannot_read_leaves_no_trace_in_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reader of the company namespace alone: the chain serves no edge, node or count of
+    the revision, and the answer cites the company decision's owner with no trace of it."""
+    chained = decision_reads.chain(DECISION_KEY, COMPANY_ROW)
+    _, _, checked, events = _decision_answer(
+        monkeypatch,
+        [("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"})],
+        f"Ana Diaz owns it [memory:{DECISION_KEY}@v1].",
+        {"loom_memory_chain": chained},
+        AnswerSet(COMPANY, (COMPANY,)),
+    )
+    (cited,) = checked["citations"]
+    assert cited["verified"] and cited["decision"]["owner"] == "Ana Diaz"
+    assert checked["decision_history"] == []
+    assert REVISED not in events and PRIVATE not in events
+
+
+# A decision said three times: each version a memory version of one key.
+VERSIONS = [
+    (1, "2026-03-02T09:00:00Z", "Ship on Monday."),
+    (2, "2026-03-06T09:00:00Z", "Ship on Tuesday."),
+    (3, "2026-03-12T09:00:00Z", "Ship on Friday."),
+]
+
+
+def _history(*versions: tuple[int, str, str]) -> dict[str, Any]:
+    """A memory.history read of the decision's `versions`, each `(version, said_at,
+    statement)` stated in a chat when it was said; each row's value is its statement."""
+    newest = max(v for v, _, _ in versions)
+    return decision_reads.history(
+        [decision_reads.history_row(v, text) for v, _, text in reversed(versions)],
+        [
+            decision_reads.decision_version(
+                version_id=f"r{v}",
+                said_at=said,
+                current=v == newest,
+                superseded=v != newest,
+                statement=text,
+                lineage=[
+                    decision_reads.lineage(
+                        origin="chat", speaker="Sam", said_at=said, stance="states"
+                    )
+                ],
+                memory_versions=[str(v)],
+            )
+            for v, said, text in versions
+        ],
+    )
+
+
+def test_how_a_decision_changed_lists_each_version_cited_in_the_order_said(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The answer cites each version the history read lists; its decision history holds
+    them in the order they were said, the first two superseded. A linked decision the
+    chain does not serve leaves no trace."""
+    chained = decision_reads.chain(DECISION_KEY, {**COMPANY_ROW, "version": 3})
+    cites = " ".join(f"[memory:{DECISION_KEY}@v{v}]" for v in (3, 1, 2))
+    _, _, checked, events = _decision_answer(
+        monkeypatch,
+        [
+            ("loom_memory_chain", {"memory_key": DECISION_KEY, "direction": "both"}),
+            ("loom_memory_history", {"memory_key": DECISION_KEY}),
+        ],
+        f"It moved from Monday to Tuesday, then to Friday {cites}.",
+        {"loom_memory_chain": chained, "loom_memory_history": _history(*VERSIONS)},
+        AnswerSet(COMPANY, (COMPANY,)),
+    )
+    assert [c["verified"] for c in checked["citations"]] == [True, True, True]
+    (history,) = checked["decision_history"]
+    assert [(v["citation"], v["version"], v["state"]) for v in history["versions"]] == [
+        (2, "1", "superseded"),
+        (3, "2", "superseded"),
+        (1, "3", "current"),
+    ]
+    assert history["versions"][0]["line"] == (
+        'Version 1, superseded: Decision, chat, said by "Sam" on 2 Mar 2026'
+    )
+    assert REVISED not in events and PRIVATE not in events
+
+
+def test_a_version_said_again_after_its_successor_keeps_its_place_in_the_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Version 1, said again in a meeting after version 2 was said, is still the first
+    version, dated when it was stated."""
+    history = _history(*VERSIONS[:2])
+    first = history["decision_versions"][0]
+    first["lineage"].append(
+        decision_reads.lineage(
+            origin="meeting", speaker="Lee Park", said_at="2026-03-08T09:00:00Z", stance="restates"
+        )
+    )
+    cites = f"[memory:{DECISION_KEY}@v2] [memory:{DECISION_KEY}@v1]"
+    _, _, checked, _ = _decision_answer(
+        monkeypatch,
+        [("loom_memory_history", {"memory_key": DECISION_KEY})],
+        f"It moved from Monday to Tuesday {cites}.",
+        {"loom_memory_history": history},
+        AnswerSet(COMPANY, (COMPANY,)),
+    )
+    (history_read,) = checked["decision_history"]
+    assert [v["line"] for v in history_read["versions"]] == [
+        'Version 1, superseded: Decision, chat, said by "Sam" on 2 Mar 2026',
+        'Version 2, current: Decision, chat, said by "Sam" on 6 Mar 2026',
+    ]
+
+
+def test_two_citations_of_one_decision_are_one_history_named_by_their_citations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    played = ScriptedModel(
+        [
+            Turn(calls=[("loom_memory_history", {"memory_key": DECISION_KEY})]),
+            Turn(f"Friday [memory:{DECISION_KEY}@v2], first Monday [memory:{DECISION_KEY}@v1]."),
+        ]
+    )
+    history = _history(*VERSIONS[:2])
+    answer, events = run_answer(
+        monkeypatch,
+        "How did the ship date change?",
+        agent_model=played,
+        tools_answer=lambda name, _: history if name == "loom_memory_history" else {"results": []},
+    )
+    assert not any(isinstance(e, dict) and e.get("object") == "error" for e in events)
+    (group,) = answer.decision_history
+    assert [v.version for v in group.versions] == ["1", "2"]
+    for v in group.versions:
+        cited = answer.citations[v.citation - 1]
+        assert (v.memory_key, v.namespace) == (cited.ref, cited.namespace)
+        assert cited.decision is not None and cited.decision.version == v.version

@@ -5,7 +5,7 @@ served in; anything else that waits is an entry."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -61,7 +61,9 @@ class WorklistKind(BaseModel):
     truncated: bool
     # Why a row of this kind waits. On an assistant connection, an answer that lists rows
     # leaves this field, the three after it and each null field out of every kind it lists
-    # no row of.
+    # no row of; an answer that lists no rows leaves each null field out of every kind, and
+    # this field and the three after it out of each kind it carries as its counts to fit
+    # the tool result bound or the reply budget of its call.
     reason: str
     # The operation that settles a row of this kind, and the role that settles one.
     settle_op: str
@@ -91,6 +93,8 @@ class WorklistKind(BaseModel):
 
 class WorklistItem(DecisionTrustOptional, KindStateOptional):
     """One waiting row under one kind. A key with several live copies lists each copy."""
+
+    names_stored_class: ClassVar[bool] = True
 
     kind: str
     memory_key: str
@@ -157,16 +161,19 @@ class WorklistItem(DecisionTrustOptional, KindStateOptional):
 
 class WorklistEntry(BaseModel):
     """One waiting thing that is not a memory row. It carries no value or text of the
-    thing it names, and no count but an entity kind's open suggestions or a decision
-    kind's open decisions."""
+    thing it names but the names it quotes (under `names_replaced` those of its mark, in
+    `replaced`; under `decision_owner_inactive` the owner's, in `label`), and no count
+    but an entity kind's open suggestions or a decision kind's open decisions."""
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
+    # `correction`, `task`, `channel` (its key is the Slack source), `binding` (a bot's
+    # audience binding; its key is the source, its ref the bot), `ontology` (a
     # vocabulary term; its key is `<kind>/<name>`), `live_source` (its key is the live
     # source's name), `entity_kind` (its key is the kind), `answer` (an assistant answer;
-    # its key is the run id), or `labelled_rows` or `declared_complete` (its key is the
-    # target, its ref the run).
+    # its key is the run id), `labelled_rows` or `declared_complete` (its key is the
+    # target, its ref the run), or `source` (a document source; its key is the source's
+    # name).
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.
@@ -221,7 +228,13 @@ class WorklistEntry(BaseModel):
     # every other kind.
     replaced: NamesReplaced | None = None
     # Under `names_replaced`, the memory's source class: over MCP the mark of a memory
-    # copied from outside Loom is fenced as its text is; absent under every other kind.
+    # copied from outside Loom is fenced as its text is. Under `decision_owner_inactive`,
+    # the class the owner's name in `label` is read by: `imported` or `external` when
+    # `label` quotes the owner of a decision copied from outside Loom, and `imported` when
+    # a source named that owner (a `stated` or `field` basis, or none stored); over MCP
+    # that label is fenced. Absent under every other kind, and under
+    # `decision_owner_inactive` when a writer or a person signed in named the owner of a
+    # decision written in Loom or `label` quotes no owner.
     source_class: str | None = None
     # On a `stale_section` entry, to a writer of the namespace: the document's open
     # drafts, each with the sections publishing it clears (leave those to the draft).
@@ -230,8 +243,10 @@ class WorklistEntry(BaseModel):
     open_drafts: list[OpenDraftOut] | None = None
     # Under `entity_suggestion`, the entity kind's open suggestions; under
     # `decision_owner_inactive`, the person's open decisions: those not superseded,
-    # rejected, deleted, expired or past their stated validity, with no known outcome.
-    # Absent under every other kind.
+    # rejected, deleted, expired or past their stated validity, with no known outcome;
+    # under `kept_person_inactive`, on the person's first entry, the live memories kept for
+    # the person in the namespace. Absent under every other kind and on the person's other
+    # entries.
     open_count: int | None = None
 
     @model_serializer(mode="wrap")

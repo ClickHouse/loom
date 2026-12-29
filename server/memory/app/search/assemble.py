@@ -21,6 +21,7 @@ from server.memory.app.search.replaced import bring_replaced, place_replaced
 from server.memory.app.search.review_filter import enforce_reviewed_only
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import _staged, record_page
+from server.memory.app.search.tiers import _apply_min_body_chars
 from server.memory.app.search.vector_legs import _plane_fields, _stamp_row_fields
 from server.memory.app.search_tag_filter import enforce_hard_tag_filter as _enforce_hard_tag_filter
 from server.memory.app.search_tag_filter import stamp_row_tags
@@ -97,6 +98,8 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
         if _dropped:
             ctx.actual_work["quality_dropped"] = _dropped
     await hide_pool_duplicates(ctx)
+    # Summaries, predecessors and duplicate replacements entered after ranking.
+    ctx.all_hits = _apply_min_body_chars(ctx.all_hits, ctx.input)
     stated = await drop_stated(
         ctx.input.org, ctx.input.namespace, ctx.all_hits, op="memory.search", surface="search"
     )
@@ -278,7 +281,8 @@ async def _assemble_final_hits(
     # facts.
     from server.memory.domain.context_block import session_of_hit as _session_of
 
-    for h in final_hits:
+    # A rejected name can bring any of the ranked tail onto the page.
+    for h in ctx.all_hits:
         if not getattr(h, "session_id", ""):
             _sid = _session_of(h)
             if _sid:
@@ -305,13 +309,15 @@ async def _assemble_final_hits(
 
 
 def _summary_chars(input: Any, limit: int) -> int:
-    """The length the block charges a summary served by its head: `limit`, the excerpt
-    `_apply_bodies` clips it to under `short_summaries` with `bodies` full or excerpt;
-    else 0, its stored length."""
+    """Charge the excerpt length for short summaries, or 0 for the stored length.
+
+    A context pack also serves short summaries, even when it defers the cut until
+    it has selected a query snippet from the full text.
+    """
     bodies = getattr(input, "bodies", "full") or "full"
-    return (
-        limit if getattr(input, "short_summaries", False) and bodies in ("full", "excerpt") else 0
-    )
+    pack = getattr(input, "_context_pack_block_tokens", 0) > 0
+    short = pack or getattr(input, "short_summaries", False)
+    return limit if short and bodies in ("full", "excerpt") else 0
 
 
 def _diversify_session_cap(input: Any, query_shape: str) -> int:

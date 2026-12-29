@@ -37,7 +37,10 @@
 // `record_sessions` on, the hook also turns recording on in an own namespace
 // whose switch nobody ever set (`recordOnce`). The pack also returns the team
 // vocabulary's manifest, which the hook keeps in the session's files for the
-// prompt and file hooks (lib/vocabulary.mjs).
+// prompt and file hooks (lib/vocabulary.mjs), and counts the person's rows kept
+// in their own scope, which one line says after the other notices, or after the
+// primer where the host shows none, never inside it (`keptLine`); not after a
+// compaction, whose conversation has had the line.
 // Before any of it the hook saves the token
 // it was given for the MCP header helper (lib/plugin-options.mjs) and, with no
 // credential at all, signs the machine up (lib/first-session.mjs).
@@ -108,6 +111,7 @@ import { claudeEndpoint } from "../lib/mcp-endpoint.mjs";
 import { ensureCredential, renderFirstSessionNotice } from "../lib/first-session.mjs";
 import { duplicateNotice } from "../lib/mcp-duplicate.mjs";
 import { localFirstOn } from "../lib/code-shunt.mjs";
+import { caseKey } from "../lib/case-recall.mjs";
 import { blockItems } from "../lib/prompt-recall.mjs";
 import { startConnectionRun } from "../lib/run-citation.mjs";
 import { promptHookWired, runLedgerEnabled, sessionRunId } from "../lib/run-hook.mjs";
@@ -131,11 +135,13 @@ import {
   headerMay,
   indexStatusBody,
   instructionsRouteCode,
+  keptLine,
   localFirstBlock,
   renderPrimer,
   matchNoteLine,
   notIndexedLine,
   opensConversation,
+  ownSectionsLine,
   ownsMcpEntry,
   primerBundleBudget,
   primerHolds,
@@ -145,6 +151,7 @@ import {
   scopedEndedAnswered,
   scopedEndedSince,
   sessionStartOutput,
+  startOutputWithKept,
   staleMirrorLine,
   startPackBody,
   unfitBundleLine,
@@ -399,7 +406,8 @@ async function main() {
   const endpoint = claudeEntryInUse() ? claudeEndpoint() : null;
   const memory = planeEnabled("memory");
   // Whether the start reads stored text: its other memory lines are counts and names.
-  const recall = mayRecall({ payload, kind: "start", view }).ok;
+  // A case session waits for its own prompt. No recent or pinned rows before it.
+  const recall = !caseKey() && mayRecall({ payload, kind: "start", view }).ok;
   const code = planeEnabled("code");
   const client = hookClient();
   const switches = promptHookWired(client);
@@ -608,6 +616,7 @@ async function main() {
       askedLine,
       runLine,
       sessionLine,
+      ownSectionsLine(result, { ownEntry: Boolean(endpoint) }),
       offerWords,
     ],
     // Without a namespace.get answer, the flusher's last append verdict. A
@@ -623,7 +632,9 @@ async function main() {
     tokenBudget,
   });
   const notice = [ownsMcpEntry() ? holdout : "", attention.notice].filter(Boolean).join("\n");
-  process.stdout.write(sessionStartOutput(primer, notice));
+  // The person's kept rows, counted by the pack: after the other notices, never in the primer.
+  const kept = keptLine(result?.kept, { serverUrl });
+  process.stdout.write(startOutputWithKept(primer, notice, kept, { systemMessage: ownsMcpEntry() }));
   const likely = result ? await likelyUsedLib() : null;
   if (likely) {
     // The primer's cut can leave out a row that the pack holds.
@@ -776,10 +787,13 @@ function settledWithin(promise, ms) {
 /** The session-start pack, as postBoundedResult answers it. A new or cleared
  *  conversation in a checkout on another branch than the project's bookmark
  *  names is not that note's session: the pack is asked again without it, and
- *  the first answer stands when the second fails. Such a conversation has had
- *  no prompt, so where the prompt recall follows (`recallFollows`) the pack
- *  runs no search and lists the pinned and newest memories; a continued one
- *  keeps the search, since under `first` its recall may be spent. */
+ *  the first answer stands when the second fails. The second asks for no kept
+ *  count, which no bookmark changes, and carries the first's; nor does a
+ *  compaction's pack, whose conversation has had its line. Such a
+ *  conversation has had no prompt, so where the prompt recall follows
+ *  (`recallFollows`) the pack runs no search and lists the pinned and newest
+ *  memories; a continued one keeps the search, since under `first` its recall
+ *  may be spent. */
 async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced, endedSince, attentionSlot }) {
   // The sync waits at most SYNC_WAIT_MS: a slow one is retried next session.
   await settledWithin(synced, SYNC_WAIT_MS);
@@ -800,7 +814,15 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const ask = (bookmark) =>
     postBoundedResult(
       "context.pack",
-      startPackBody(scope, payload, { tokenBudget, runId, bookmark, recallAhead, endedSince, attentionSlot }),
+      startPackBody(scope, payload, {
+        tokenBudget,
+        runId,
+        bookmark,
+        recallAhead,
+        endedSince,
+        attentionSlot,
+        keptCount: bookmark && payload.source !== "compact",
+      }),
       {
         token,
         serverUrl,
@@ -816,7 +838,8 @@ async function startPack(scope, payload, { tokenBudget, token, serverUrl, synced
   const here = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
   if (!here || here === noted) return first;
   const second = await ask(false);
-  return okBody(second) ? second : first;
+  const body = okBody(second);
+  return body ? { ...second, body: { ...body, kept: okBody(first).kept } } : first;
 }
 
 /** The Record conversations switch for this scope and whether the token
@@ -907,7 +930,7 @@ async function taskInbox(scope, token) {
 
 /** Ask the server each session so the line reflects the caller's current collection access. */
 async function collectionsLine(scope, token, endpoint) {
-  // A read-only toolset routes no write, and the assistant toolset neither tool the line names.
+  // The assistant and recall toolsets lack the router. A readonly connection routes reads.
   // Without an endpoint, or with a roster left to the server, the line assumes both.
   if (!scope || !scope.org || (endpoint && !listsCollections(endpoint.toolset))) return "";
   const result = await postBounded("collection.list", listBody(scope), { token, serverUrl: resolveServerUrl() });

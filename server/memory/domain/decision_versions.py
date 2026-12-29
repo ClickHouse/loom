@@ -135,9 +135,8 @@ def fold(edges: Sequence[LineageEdge], cap: int) -> tuple[list[LineageEdge], lis
 
 
 def tagged(edge: LineageEdge) -> set[str]:
-    """The versions `edge` names, in its record ids or on a quote; none for an edge no
-    placement pinned, written with no version named, which supports whichever version is
-    active."""
+    """The versions `edge` names, in its record ids or on a quote; none for an edge written
+    with no version named and never pinned, which supports whichever version is active."""
     return {*edge.record_ids, *(q.record_id for q in edge.quotes if q.record_id)}
 
 
@@ -175,7 +174,7 @@ class EdgeRead:
     speaker: str
     speaker_keys: tuple[str, ...]
     quotes: tuple[Quote, ...]  # each with the version it supports, when tagged
-    record_ids: tuple[str, ...]  # () on an edge no placement pinned
+    record_ids: tuple[str, ...]  # () on an edge written with no version named and never pinned
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,3 +198,5 @@ class VersionRead:
     proposal: bool = False  # a pending proposal, listed after the versions
     outcome_recorded: bool = False  # its record holds what happened (`realized_outcome`)
     rederived: bool = False  # derived again from its remaining sources (`rederived_from`)
+    # The class its record stores; '' for a record that stores none and for a proposal.
+    source_class: str = ""

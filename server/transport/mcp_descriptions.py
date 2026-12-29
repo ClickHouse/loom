@@ -186,12 +186,12 @@ CONTEXT_FIELD_DESCRIPTIONS: dict[tuple[str, str], str] = {
         "for cut.next_live; default false."
     ),
     ("loom_search", "linked_to"): (
-        "Only documents linked to an item: address, namespace, relations (a list), direction "
-        "(read from the address)."
+        "Only documents linked to an item or board: address, namespace, relations (a list), "
+        "direction (from it), attributes."
     ),
     ("loom_search", "not_linked"): (
-        "Only documents with no link of relations (a list) in direction (read from the "
-        "document), both required."
+        "Only documents with no link of relations (a list) in direction (from the document), "
+        "both required."
     ),
     ("loom_search", "facets"): (
         "Only knowledge items whose facets match, by field: a value, a list (any) or "
@@ -1627,6 +1627,16 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Fails if the old text is not present; do not use as a durable "
         "memory correction."
     ),
+    "working_memory.compact": (
+        "WHAT: Archive a slice of a working-memory block to context.offload "
+        "and replace it with a deterministic pointer bookmark under the "
+        "block's write lease.\n"
+        "WHEN: `fill_ratio` is high and you want to shrink the scratchpad "
+        "without losing exact prior state — pass `replace_prefix_chars`, "
+        "`target_text`, or `keep_tail_chars` (plus an optional `summary`). "
+        "Recover archived text later with `context.fetch`.\n"
+        "WHEN NOT: Rewriting the whole block from scratch is working_memory.set."
+    ),
     "working_memory.delete": (
         "Delete one working-memory block. Use when the active scratchpad "
         "is obsolete or explicitly cleared. This does not delete durable "
@@ -1644,9 +1654,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # ---- Knowledge: bulk + dedup ----
     "knowledge.list": (
-        "Enumerate stored documents (source_uri + title), of the namespace or of several "
-        "(`namespaces`) as one list, each row naming its namespace, newest first by write "
-        'time, or by the document\'s date with `order: "recent"`. Use for inventory '
+        "List stored documents by namespace and source_uri. Use collection.list to find a "
+        "collection's namespace, knowledge.get to read a row, or knowledge.source.list for "
+        "connections. Include other namespaces with `namespaces`. Newest write first, or "
+        'document date with `order: "recent"`. Use for inventory '
         "questions. Use `uri_contains` for a partial filename in any case. "
         "For semantic recall use loom_search. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
@@ -1672,8 +1683,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "items. When the answer has `next`, call it to read on."
     ),
     "knowledge.query": (
-        "Calculate over the live snapshots of ingested datasets, or over the namespace's "
-        "documents by their facets, with a typed plan and no SQL: `datasets` (a facets "
+        "Count readable documents, group by facets or calculate over ingested datasets. "
+        'For a count use datasets:[{kind:"documents"}], aggregates:[{fn:"count",name:"n"}]. '
+        'Optional where filters use column:{column:"text"}, op:"contains" and a string value, '
+        "or source_uri with starts_with. Other plans take `datasets` (a facets "
         'dataset is {kind: "facets", fields}), then `where`, `joins`, `group_by` and '
         "`aggregates`, or `select` for the rows themselves. Every row is read, never a "
         "sample. The result's `receipt.sql` is the statement it ran: show it in the answer "
@@ -1722,8 +1735,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "every chunk in order (windows by section), noting each window, and "
         "folding the notes into one cited answer. Not a search: use it when "
         "loom_search returns slices and the task needs the whole.\n"
-        "With `datasets` (up to 4, as knowledge.query names them; a facets dataset "
-        "is refused) it also "
+        "With up to 4 ingested `datasets`, as knowledge.query names them, it also "
         "calculates over every row, cited as [knowledge.query#1], or abstains "
         "`ambiguous`, `needs_clarification` or `invalid_plan`, with `clarification` "
         "saying what to ask, which dataset to approve, or why no plan held.\n"
@@ -1834,7 +1846,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "conversation.get": (
         "Fetch a past conversation by thread_id, or the turns around a search hit's "
-        "`ref` (`window` turns each side)."
+        "`ref` (`window` turns each side). Use mode='sketch' for a sample with refs "
+        "within one text budget (`max_chars`)."
     ),
     "conversation.import": (
         "Import one historical chat turn with its original timestamp and `imported` provenance."
@@ -1909,19 +1922,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "before settling one with conflicts.resolve."
     ),
     "conflicts.resolve": (
-        "Settle a conflict for one `memory_id`: `revise` keeps it and "
-        "supersedes the peers flagged against it, `contract` tombstones it "
-        "and reactivates them, `allow` keeps it and them as distinct facts. Only memories "
-        "`conflicts.list` shows are decided or changed. A locked memory "
-        "is never retired (423). Needs the namespace's admin; an agent "
-        "of a workload trust also settles its own namespace. Where a user "
-        "owns the facts, ask which one stands first. One other call, for "
-        "an admin only: `allow` with a `peer_id` the memory does not list "
-        "in `conflict_with` records that two definitions of one name both "
-        "apply, on their content hashes (`approved_sha256`, "
-        "`peer_approved_sha256`) and a `reason`, and changes no memory; "
-        "`confirm` records the same way that the two disagree. Where the namespace "
-        "requires independent review, a person settles a conflict between shared rows."
+        "Settle one pair with `peer_id` or omit it for all flagged peers of `memory_id`. "
+        "`revise` keeps this memory and supersedes the selected peers. `contract` deletes "
+        "this memory. `allow` keeps both sides. Kept memories with other open pairs stay in "
+        "conflict. Retirement ends all comparisons for that memory. Settle only rows in "
+        "`conflicts.list`. A lock prevents retirement (423). Needs a namespace admin or a "
+        "workload trust agent in its own namespace. Ask the owner which fact stands first. "
+        "Where the namespace requires independent review, a person settles a conflict "
+        "between shared rows. For two definitions of one name outside `conflict_with`, only "
+        "an admin may record that both apply (`allow`) or disagree (`confirm`). Supply "
+        "`peer_id`, both content hashes (`approved_sha256`, `peer_approved_sha256`) and a "
+        "`reason`. Neither definition changes."
     ),
     "conflicts.allowlist_list": (
         "List (memory_key, memory_key) pairs marked as known-non-"
@@ -2531,83 +2542,58 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     # here pushes a task. The listing marks an op outside that roster
     # "(via loom_op)" (`name_ops_for_listing`).
     "task.pull": (
-        "WHAT: Claim the next task(s) waiting in an inbox you own, under a lease "
-        "with a fence token; with wait_seconds it long-polls until one arrives. "
-        "Returns the task (title, brief, fence, lease_until). Renew with "
-        "task.heartbeat before lease_until; finish with task.complete.\n"
-        "WHEN: You act as an agent with an inbox: at the start of a work loop, "
-        "when the session primer says tasks are waiting, or after finishing one.\n"
-        "WHEN NOT: To read without claiming — task.list. To watch a task you "
-        "posted — task.updates."
+        "WHAT: Lease tasks from your inbox. Set wait_seconds to long-poll. Each claim has a "
+        "title, brief, fence and lease_until. Renew with task.heartbeat before expiry. "
+        "Finish with task.complete.\n"
+        "WHEN: You can start a task or the primer lists waiting work.\n"
+        "WHEN NOT: Use task.list to browse or task.updates to track tasks you posted."
     ),
     "task.create": (
-        "WHAT: Post a task into another agent's inbox (or your own, as a "
-        "scheduled follow-up: not_before). You need writer on the inbox's "
-        "namespace or a place in its posters list; you can then read only what "
-        "you posted. An untrusted poster's task waits in triage until the owner "
-        "accepts it. Pass idempotency_key so a retry lands once.\n"
-        "WHEN: You found work that belongs to another agent you cannot write "
-        "for directly (a private finding, an upstream gap), or you schedule "
-        "your own later step.\n"
-        "WHEN NOT: A fact to remember — memory.set. A note "
-        "to yourself within this run — working_memory.set."
+        "WHAT: Post a task to another agent's inbox or your own. You must be a writer in its "
+        "namespace or a listed poster. Posters see only their own posts. Untrusted posts need "
+        "owner acceptance. Reuse idempotency_key on retries.\n"
+        "WHEN: Delegate work or schedule a follow-up with not_before.\n"
+        "WHEN NOT: Save facts with memory.set and run notes with working_memory.set."
     ),
     "task.complete": (
-        "WHAT: Finish a task you claimed: pass the fence from task.pull and an "
-        "outcome (links, ids, a short result). A stale fence is refused (409) — "
-        "the lease expired and another pull owns it now.\n"
-        "WHEN: The work the task asked for is done. For a failure that may "
-        "retry use task.fail; for work that should not be done, task.wont_do "
-        "with a reason.\n"
-        "WHEN NOT: To report progress mid-task — task.heartbeat renews the "
-        "lease and carries a note."
+        "WHAT: Finish claimed work with the fence from task.pull and an outcome. A stale "
+        "fence returns 409.\n"
+        "WHEN: The work is done.\n"
+        "WHEN NOT: Use task.progress for progress notes, task.fail for failure and "
+        "task.wont_do to decline."
     ),
     "task.updates": (
-        "WHAT: The sender's cursor: every event on tasks YOU posted after "
-        "since_seq (created, accepted, claimed, done, failed …), long-polling "
-        "up to wait_seconds. Keep next_seq for the next call.\n"
-        "WHEN: You posted with task.create and want the outcome; poll with the "
-        "returned next_seq.\n"
-        "WHEN NOT: Events of an inbox you own — task.list by status, or "
-        "task.pull to claim."
+        "WHAT: Read events after since_seq on your posts or in a specified inbox you own. Set "
+        "wait_seconds to poll. Pass next_seq as the next since_seq.\n"
+        "WHEN: Track the outcome of task.create.\n"
+        "WHEN NOT: Use task.list to browse your inbox or task.pull to claim work."
     ),
     "task.list": (
-        "WHAT: Read tasks in an inbox you own (or that you posted) by status, "
-        "kind or owner, without claiming — the board view. fields= narrows the "
-        "columns.\n"
-        "WHEN: To see what is waiting, blocked or done before deciding; to "
-        "review triage before accepting.\n"
-        "WHEN NOT: To take work — task.pull (the claim is the pull). One task "
-        "by id — task.get."
+        "WHAT: Filter your inbox by status, kind or owner. Use posted_by_me for your posts. "
+        "Pick columns with fields.\n"
+        "WHEN: Review the queue or triage without claiming.\n"
+        "WHEN NOT: Use task.pull to claim or task.get for one ID."
     ),
     "task.heartbeat": (
-        "WHAT: Renew the lease on a task you claimed (fence from task.pull) and "
-        "optionally leave a progress note. A stale fence is refused.\n"
-        "WHEN: Long work — before lease_until passes, or the sweeper returns "
-        "the task to the queue and another pull claims it.\n"
-        "WHEN NOT: The work is done — task.complete."
+        "WHAT: Renew a lease with the fence from task.pull. "
+        "A stale fence is refused.\n"
+        "WHEN: Before lease_until, while work continues. Expired tasks can be reclaimed.\n"
+        "WHEN NOT: Send notes with task.progress. Finish with task.complete."
     ),
     "task.fail": (
-        "WHAT: Mark a claimed task failed with a reason; the owner side may "
-        "reopen it, and the inbox's max_attempts decides when it is blocked "
-        "on a human instead.\n"
-        "WHEN: You tried and could not finish (an error, a missing input).\n"
-        "WHEN NOT: The task should not be done at all — task.wont_do."
+        "WHAT: Mark a claimed task failed with a reason. The owner can reopen it.\n"
+        "WHEN: An error or missing input stopped the work.\n"
+        "WHEN NOT: Decline with task.wont_do."
     ),
     "task.wont_do": (
-        "WHAT: Decline a task with a reason — the inbox owner's answer to a "
-        "poster; repeated declines lower the poster's trust for that kind.\n"
-        "WHEN: The request is wrong, a duplicate, or out of scope for this "
-        "agent.\n"
-        "WHEN NOT: A failure that may retry — task.fail."
+        "WHAT: Decline a task in your inbox with a reason.\n"
+        "WHEN: The request is wrong, a duplicate or out of scope.\n"
+        "WHEN NOT: Use task.fail if a retry may help. Withdraw your own post with task.cancel."
     ),
     "task.defer": (
-        "WHAT: Put a claimed task back with a resume_at; the sweeper returns it "
-        "to the queue at that time. Bounded by the inbox's max_defers.\n"
-        "WHEN: The task needs something that arrives later (a build, a review, "
-        "a window).\n"
-        "WHEN NOT: Waiting on a person or an external event with no date — "
-        "task.block."
+        "WHAT: Defer a claim with a reason until resume_at or task.resume, up to max_defers.\n"
+        "WHEN: A dependency has a known date.\n"
+        "WHEN NOT: Use task.block for an open-ended wait."
     ),
     "run.active": (
         "WHAT: The active runs (coding sessions and SDK runs) of `namespace` and the "
@@ -2842,7 +2828,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "span and how each link was made."
     ),
     "memory.consolidate": (
-        "Merge clusters of near-duplicate memories into one canonical memory each. "
+        "Merge each group of near-duplicates into one memory. Skip open conflicts and "
+        "memories kept by Allow both. "
         "Costs one model call per cluster, also under `dry_run`, which writes no memory "
         "and records no consolidation run. A merging call asks the model again, so its "
         "merges can differ from the preview. A `dry_run` answers each cluster with a "
@@ -3326,8 +3313,8 @@ CONTEXT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "WHAT: Search the team's memory, documents, past conversations, issues and source "
         f"catalogue in one call. {EMPTY_RESULT_RULE}\n"
         "WHEN: Before answering what the team knows, decided or wrote about a topic.\n"
-        "WHEN NOT: A document whose address you hold is read with knowledge.get; a count of "
-        "documents matching text is insights.query; a catalogue hit's live operation runs "
+        "WHEN NOT: Read a document by address with knowledge.get. "
+        "Count text matches with knowledge.query. A catalogue hit's live operation runs "
         "with live.query.\n"
         "RETURNS: Each section's hits with ref, evidence, text_range and next; coverage "
         f"names what was and was not searched. {READ_BY_ADDRESS} {UNCONFIRMED_LEADS}\n"
@@ -3366,19 +3353,21 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     # The answer's citation check matches the statement itself, not a digest the answer
     # writes (`_sql_match` in server/assistant/app/evidence.py).
     "insights.query": (
-        "Run one read-only SQL SELECT (or WITH) over the tables insights.catalog lists, "
-        "for questions no other read answers: counts, rankings and trends over memories, "
-        "conflicts, usage, documents and the request ledger. It reads only this namespace's "
-        "rows, deleted and replaced versions excluded (FINAL is applied for you), and "
-        "returns at most `limit` rows: aggregate rather than page. A statement over a cap "
-        "fails with the cap it hit; add a time or key filter. Show the statement its "
+        "Run a report SELECT over one insights.catalog table or docs_<name>. Use "
+        "catalog fields, count(), sum, avg, min, max, uniqExact and toStartOfMonth. "
+        "Use AND between WHERE comparisons. GROUP BY and ORDER BY selected names or "
+        "AS aliases. No arbitrary SQL. Compare sets with SELECT (SELECT count() FROM "
+        "docs_a), (SELECT count() FROM docs_b); count each document of docs_all once, under "
+        "the first set that holds it, with SELECT multiIf(source_uri IN docs_a, 'a', "
+        "'other') AS c, count() AS n FROM docs_all GROUP BY c. Show the statement its "
         "result returns, comment lines included, else the SQL as sent, in a fenced sql "
         "block: that block is its citation."
     ),
     # Cited as insights.query is: the statement the plan ran, matched as written.
     "knowledge.query": (
-        "Count or summarise documents by their facets with a typed plan, no SQL: "
-        "`datasets` with a facets dataset, then `group_by` and `aggregates`. The result's "
+        'Count readable documents with datasets:[{kind:"documents"}] and '
+        'aggregates:[{fn:"count",name:"n"}]. In where use text contains or source_uri '
+        "starts_with. Group declared facets with a facets dataset. The result's "
         "`receipt.sql` is the statement it ran: show it in the answer in a fenced sql "
         "block, which is its citation. `truncated` true means more groups matched than "
         "were returned."
@@ -3410,12 +3399,15 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "duplicates (to an admin), learnings, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A call lists one kind at most: "
-        "with no `kinds` it returns each "
-        "kind's `total`, why it waits and the role that settles it (`settle_role`), and no "
-        "rows; `kinds` set to one kind's name returns at most five of its rows and, beside "
-        "rows, every other kind's counts without why it waits or who settles it. A kind is "
-        "listed whole only when its `truncated` is false. `items` are memory rows, the most "
-        "served key first: the row, who verified it and its key's served reads over "
+        "with no `kinds` it returns no rows and each "
+        "kind's `total`, with why it waits and the role that settles it (`settle_role`) "
+        "where they fit; `kinds` set to one kind's name returns at most five of its rows "
+        "and, beside rows, every other kind's counts without why it waits or who settles "
+        "it. A kind is listed whole only when its `truncated` is false; a named kind "
+        "whose first row alone is too large for one result returns no rows, and its "
+        "`total` still counts them. `items` are "
+        "memory rows, the most served key first: the row, who verified it and its key's "
+        "served reads over "
         "`window_days`, never its value; for changed evidence an item's `state` says "
         "whether the cited document changed or is gone. "
         "`entries` are waiting things that are not memory rows: a review names the "
@@ -3490,10 +3482,11 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Memories are searched with memory.search."
     ),
     "knowledge.list": (
-        "Enumerate the namespace's documents (source_uri and title), or several "
-        "namespaces' (`namespaces`) as one list, for an inventory, newest first by write "
-        'time, or by the document\'s date with `order: "recent"`. For content search '
-        "them with knowledge.search. Use `uri_contains` for a partial filename in any case. "
+        "List stored documents (namespace, source_uri, title). Use loom_fetch with the "
+        "row's namespace and source_uri to read it. Include other namespaces with "
+        '`namespaces`. Newest write first or document date with `order: "recent"`. '
+        "Search content with knowledge.search. Use `uri_contains` for a partial filename "
+        "in any case. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
         "and, in `prefixes`, its subfolders with their document counts, in path order. "
         + STALE_LIST
@@ -3554,10 +3547,8 @@ ASSISTANT_TOOL_DESCRIPTIONS["knowledge.inspect"] = TOOL_DESCRIPTIONS["knowledge.
 )
 
 TOOL_DESCRIPTIONS["insights.catalog"] = (
-    "List the tables `insights.query` can read: each column with its type and "
-    "meaning, how to read the table correctly (one live row per key, or one row "
-    "per event), and the caps a statement runs under. Call it before writing "
-    "SQL for `insights.query`."
+    "List the analysis tables, column types, meanings and statement limits. "
+    "The catalog is available even when the deployment disables SQL."
 )
 TOOL_DESCRIPTIONS["live.query"] = (
     "Run approved live operations and get current rows from a namespace's live "
@@ -3584,15 +3575,13 @@ TOOL_DESCRIPTIONS["insights.sql_access"] = (
     "never lists a SQL user's other namespaces, and grants nothing."
 )
 TOOL_DESCRIPTIONS["insights.query"] = (
-    "Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` "
-    "lists, for questions no other read answers: counts, rankings and trends "
-    "over memories, conflicts, usage, documents and the request ledger. It "
-    "reads only this namespace's rows, deleted and replaced versions excluded "
-    "(FINAL is applied for you), and returns at most `limit` rows: aggregate "
-    "rather than page. A statement over a cap fails with the cap it hit; add "
-    "a time or key filter. Cite the answer's `sql_digest` with the statement. "
-    "Name document sets in `doc_sets` and read each as `docs_<name>` (source_uri, "
-    "title, tags, source_link, dated_at, created_at); join with `source_uri IN "
-    "(SELECT source_uri FROM docs_<name>)`, and count mirrored documents from the "
-    "set's own columns, since `documents` holds only this namespace's."
+    "Run a scoped report SELECT over one insights.catalog table or docs_<name>. "
+    "Use columns, count(), sum, avg, min, max, uniqExact and toStartOfMonth. "
+    "Use AND between WHERE comparisons. GROUP BY and ORDER BY selected names or "
+    "AS aliases. No arbitrary SQL, joins, WITH or SETTINGS. Set limit to cap rows. "
+    "Name document sets in doc_sets (source_uri, title, tags, source_link, dated_at, "
+    "created_at). Compare them with SELECT (SELECT count() FROM docs_a), "
+    "(SELECT count() FROM docs_b); count each document of docs_all once, under the first "
+    "set that holds it, with SELECT multiIf(source_uri IN docs_a, 'a', 'other') AS c, "
+    "count() AS n FROM docs_all GROUP BY c. Cite sql_digest with the statement."
 )

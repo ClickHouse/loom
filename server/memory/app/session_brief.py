@@ -55,7 +55,7 @@ from server.memory.api.models_session_brief import (
     SessionBriefStats,
     SessionBriefSummary,
 )
-from server.memory.app import private_echo
+from server.memory.app import private_echo, read_receipts
 from server.memory.domain import session_brief as sb
 from server.memory.domain import session_brief_render as sb_render
 from server.memory.domain.extraction_policy import with_policy
@@ -691,6 +691,11 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
     row = await _find(inp)
     if row is None:
         return SessionBriefGetOutput(found=False, brief_key=inp.brief_key)
+    # Every answer from here serves the head's fields, a deleted brief's and a missing
+    # revision's too, so the run's record takes its label columns, and a served
+    # revision's beside them: a kept or labelled brief records what it carries and any
+    # other brief nothing more.
+    read_receipts.note_served_rows([row])
     scope = request_scope()
     key = str(row["brief_key"])
     ch = get_client()
@@ -722,6 +727,7 @@ async def handle_session_brief_get(inp: SessionBriefGetInput) -> SessionBriefGet
         )
         if past is None:
             return SessionBriefGetOutput(found=False, **base)
+        read_receipts.note_served_rows([past])
         row = {**row, **past}
     deleted = False
     sections = sb_render.sections_from_json(str(row.get("sections") or "{}"))

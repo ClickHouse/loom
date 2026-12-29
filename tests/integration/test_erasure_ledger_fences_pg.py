@@ -95,6 +95,11 @@ async def test_the_fences_read_the_open_rows_and_those_completed_since(
             (r["scope_type"], r["scope_value"]) == rows[named[r["erasure_id"]]][1:3] for r in found
         )
         assert len(await pg_ledger.unfinished_since(ORG, since_s, 60, limit=1)) == 1
+        # A saga the recovery worker gave up on is left out only when asked.
+        kept = await pg_ledger.unfinished_since(ORG, since_s, 60, skip_abandoned=True)
+        assert sorted(named[r["erasure_id"]] for r in kept) == sorted(
+            ["open", "other", "done_after", "u1", "u2", "list"]
+        )
 
         async def reaching(user_id: str | None, *, skip_abandoned: bool) -> list[tuple[str, str]]:
             found = await pg_ledger.unfinished_reaching(
@@ -213,6 +218,9 @@ async def test_a_running_saga_reopens_each_abandonment_and_its_completion_lands(
         **row,
         "pg_steps": [],
         "shared_erased": "{}",
+        "key_generation": None,
+        "answer_key_seq": None,
+        "person_hashes": None,
         "completed_at": None,
         "abandoned_at": None,
     }
@@ -225,8 +233,10 @@ async def test_a_running_saga_reopens_each_abandonment_and_its_completion_lands(
     async def fenced() -> bool:
         since_s = int(requested.timestamp())
         reaching = await pg_ledger.unfinished_reaching(ORG, NS, "", since_s, 0, skip_abandoned=True)
-        assert reaching == await pg_ledger.open_namespace_erasures(ORG)
-        return reaching == [{"scope_type": "namespace", "scope_value": NS}]
+        scopes = [{"scope_type": "namespace", "scope_value": NS}] if reaching else []
+        assert await pg_ledger.open_namespace_erasures(ORG) == scopes
+        assert reaching == [{"erasure_id": erasure_id, **scope} for scope in scopes]
+        return bool(reaching)
 
     async with _ledger(monkeypatch) as admin:
         await pg_ledger.record(row)

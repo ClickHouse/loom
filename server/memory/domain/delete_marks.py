@@ -11,8 +11,9 @@ which is another remover's to it (`handlers._after_checked`).
 
 A copy rule's run stamps the rule and the revision that proposed a copy
 (`copy_rule:<rule_id>@<revision>`). The row keeps it through every version that keeps
-the run's text and carries the row's trace, an accepted one included. A version that
-holds another text, a copy of the row in another namespace and a restored row drop it
+the run's text and carries the row's trace: an accepted one, and a memory.pin that
+restates the text and names no trace (`write._stored_source`). A version that holds
+another text, a copy of the row in another namespace and a restored row drop it
 (`copied_trace`): only a rule's own run says a rule wrote a row's text.
 
 An accepted correction plan stamps each row it publishes with the correction and the
@@ -59,7 +60,8 @@ tag of the answer's run (`live.proven:<run tag>`, `proven_trace`), which a refus
 of proven queries requires. A copy of the record in another namespace and a version that
 holds another text drop it (`copied_trace`): only the live plane says it kept a record.
 
-No caller may write any of the eight prefixes, nor the move marker anywhere in a trace.
+No caller may write any of the eight prefixes (`RESERVED_TRACES`), nor the move marker
+anywhere in a trace.
 """
 
 from __future__ import annotations
@@ -81,6 +83,18 @@ CASCADE_TRACE = "decision_cascade:"
 CASCADE_PRIVACY_TRACE = "decision_cascade:privacy:"
 SET_ASIDE_TRACE = "memory.set_aside:"
 PROVEN_TRACE = "live.proven:"
+# The prefixes no caller's `source_trace` may start with (`caller_trace`); the cascade's
+# covers its privacy tombstone's.
+RESERVED_TRACES = (
+    DELETE_VERSION_TRACE,
+    WITHDRAW_VERSION_TRACE,
+    COPY_RULE_TRACE,
+    CORRECTION_TRACE,
+    AMEND_TRACE,
+    CASCADE_TRACE,
+    SET_ASIDE_TRACE,
+    PROVEN_TRACE,
+)
 MOVE_MARK = "\nmoved:"
 # A row's `source_trace` as its writer stored it, in a statement: `trace_body`.
 TRACE_BODY_SQL = (
@@ -215,16 +229,7 @@ def moved_from(trace: str | None) -> tuple[str, str] | None:
 
 def caller_trace(trace: str) -> str:
     """`trace` when a caller may store it as a `source_trace`; raises otherwise."""
-    for reserved in (
-        DELETE_VERSION_TRACE,
-        WITHDRAW_VERSION_TRACE,
-        COPY_RULE_TRACE,
-        CORRECTION_TRACE,
-        AMEND_TRACE,
-        CASCADE_TRACE,
-        SET_ASIDE_TRACE,
-        PROVEN_TRACE,
-    ):
+    for reserved in RESERVED_TRACES:
         if trace.startswith(reserved):
             raise ValueError(f"`source_trace` may not start with {reserved!r}")
     if trace.startswith(MOVE_MARK[1:]) or MOVE_MARK in trace:

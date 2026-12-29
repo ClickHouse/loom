@@ -133,7 +133,7 @@ describe("connected account to document source", () => {
     ).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Add source" }));
     // The provider's permissions decide who reads the copies: not shared with the whole place.
-    await waitFor(() => expect(added).toHaveBeenCalledWith("selected", undefined, false, true));
+    await waitFor(() => expect(added).toHaveBeenCalledWith("selected", undefined, false, true, ""));
     const bodies = vi
       .mocked(addKnowledgeSource)
       .mock.calls.map(([id, form, dry]) => sourceAddBody(id.org, id.namespace, form, dry));
@@ -337,7 +337,7 @@ describe("connected account to document source", () => {
     await userEvent.keyboard("{Escape}");
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
     await act(async () => resolve(result(false)));
-    expect(onAdded).toHaveBeenCalledWith("selected", undefined, false, true);
+    expect(onAdded).toHaveBeenCalledWith("selected", undefined, false, true, "");
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
@@ -404,8 +404,8 @@ describe("connected account to document source", () => {
 
   it("says at the account choice that Check states who reads", async () => {
     const depends = "Who can read the copies depends on the provider and on this account. Check states it.";
-    const shared =
-      "Everyone who can see this collection can read the copies. The provider's permissions are not checked.";
+    // A shared credential's readers follow the Who reads path Check offers.
+    const shared = "Press Check to see who can read this source.";
     render(<AddSourceDialog open onOpenChange={() => {}} {...PLACE} allowShared onAdded={vi.fn()} />);
     await screen.findByText("Using reader@example.com.");
     expect(screen.getByText(depends)).toBeVisible();

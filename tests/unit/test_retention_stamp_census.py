@@ -32,6 +32,10 @@ STAMPED_SITES = {
         "the vector copy of the chunks a move, a re-flag or a tag rewrite copies: binds the "
         "target's stamps, as the chunk copy sets them"
     ),
+    ("server/knowledge/store/access_sets.py", "<module>"): (
+        "an access mirror's copy rows moved to their document's new access set, within the "
+        "namespace: each row keeps its own stamps"
+    ),
     ("server/core/schema/prechecks.py", "<module>"): (
         "the copy rows the fill before migration 441 copies from loom.chunks: each takes "
         "its chunk's own stamps"
@@ -41,6 +45,9 @@ STAMPED_SITES = {
 # Statements whose target table is computed, by (file, function): what they reach.
 COMPUTED_TARGETS = {
     ("server/cli/authority_mover.py", "_scope_insert"): "the Postgres knowledge heads and datasets",
+    ("server/cli/cell_move_remove.py", "_insert_row"): (
+        "the audit log of a cell an org moved out of, outside namespace retention"
+    ),
     ("server/cli/cell_prepare.py", "write_nonces"): "the lease table",
     ("server/core/control_state.py", "<module>"): "a KeeperMap key: a value and its revision",
     ("server/cli/consolidate_pg.py", "_copy_over"): (
@@ -51,6 +58,9 @@ COMPUTED_TARGETS = {
         "a code index table: a twin's own rows, copied within one (org, namespace)"
     ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
+    ("server/core/ch.py", "insert_native"): (
+        "a move's copy of an org's rows from another cell, each with the stamps that cell gave it"
+    ),
     ("server/core/chdb.py", "_with_tables"): "a statement's external data, a temporary table",
     ("server/core/vectors/index/class_store.py", "fill_sql"): (
         "a class index's fill into its graph table or its staging table, neither under "
@@ -69,6 +79,9 @@ COMPUTED_TARGETS = {
     ("server/core/store/governance_outbox.py", "<module>"): "the Postgres governance outbox",
     ("server/core/unconfirmed.py", "<module>"): "the Postgres unconfirmed markers",
     ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
+    ("server/core/vectors/index/state.py", "_scope_reset_sql"): (
+        "the reset rows of a vector index's state table, outside namespace retention"
+    ),
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
     ("server/erasure/store/removal_markers.py", "_insert_sql"): (
         "the audit removal markers, outside namespace retention: each dropped at its own "
@@ -99,9 +112,25 @@ COMPUTED_TARGETS = {
     ("server/insights/store/provider_prepared.py", "prepare_live_table"): "provider tables",
     ("server/insights/store/provider_staging.py", "create_snapshot"): "copy of source rows",
     ("server/insights/store/provider_target.py", "_insert_patches"): "provider tables",
+    ("server/knowledge/store/access_sets.py", "<module>"): (
+        "an access mirror's set table, outside namespace retention: a namespace erasure "
+        "deletes its rows"
+    ),
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
+    ("server/knowledge/store/decision_mining.py", "ask_compare"): (
+        "the decision mining queue, outside namespace retention: another link scope's ask "
+        "writes each asked row again whole in its own (org, namespace)"
+    ),
+    ("server/knowledge/store/decision_mining.py", "queue_ripe"): (
+        "the decision mining queue, outside namespace retention: a held budget writes each "
+        "pending or requeued ripe row again whole in its own (org, namespace)"
+    ),
+    ("server/knowledge/store/decision_mining.py", "reopen"): (
+        "the decision mining queue, outside namespace retention: changed options write "
+        "each row they skipped again whole in its own (org, namespace)"
+    ),
     ("server/knowledge/store/discussion_turns.py", "<module>"): (
         "a recording link change copies the turn map in the same namespace"
     ),
@@ -151,6 +180,10 @@ COMPUTED_TARGETS = {
         "its staging table: a copy within a namespace copies each chunk's stamps into the "
         "row of the same (org, namespace), and a revision copy sets the target's stamps, "
         "the ones its chunk copy sets"
+    ),
+    ("server/knowledge/store/vector_index.py", "_from_shadow"): (
+        "the document index's rows of a revision copied out of a derived shadow into a graph "
+        "table: binds the target's stamps, the ones its chunk copy sets"
     ),
     ("server/memory/app/reembed.py", "in_database_sql"): (
         "loom.memory_embeddings re-embedded in place: every row keeps its scope and stamps"

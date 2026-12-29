@@ -1,7 +1,8 @@
 """knowledge.search under a link filter: the documents it keeps or leaves out are terms
 of every leg's scope over `loom.chunks`, each list bound in as many parameters as it
 takes; a filter sent and not compiled keeps no document; a cursor holds to the filters
-it was cut for."""
+it was cut for, and digests a `linked_to` that sends no attributes as a build without the
+field does."""
 
 from __future__ import annotations
 
@@ -154,19 +155,38 @@ def test_a_cursor_holds_to_the_link_filters_it_was_cut_for() -> None:
         return knowledge_search._cursor_digest(_input(order="recent", **fields))
 
     issue = {"address": "issues/1.md"}
+    fixes = {**issue, "relations": ["fixes"]}
     assert digest(linked_to=issue) == digest(linked_to={**issue, "direction": "both"})
     assert (
         len(
             {
                 digest(),
                 digest(linked_to=issue),
-                digest(linked_to={**issue, "relations": ["fixes"]}),
+                digest(linked_to=fixes),
+                digest(linked_to={**fixes, "attributes": {"status": "open"}}),
+                digest(linked_to={**fixes, "attributes": {"status": ["open", "triage"]}}),
                 digest(not_linked={"relations": ["fixes"], "direction": "in"}),
                 digest(not_linked={"relations": ["fixes"], "direction": "out"}),
             }
         )
-        == 5
+        == 7
     )
+
+
+def test_a_link_filter_that_sends_no_attributes_digests_as_one_without_the_field() -> None:
+    """Fails when a `linked_to` that sends no attributes dumps the field, which would
+    change the digest of every cursor a build without it issued for the same filter."""
+    sent = KnowledgeSearchInput.model_validate(
+        {"org": "o", "namespace": "ns", "query": "q", "linked_to": {"address": "issues/1.md"}}
+    )
+    assert sent.linked_to is not None
+    assert sent.linked_to.model_dump(mode="json") == {
+        "address": "issues/1.md",
+        "namespace": None,
+        "relations": None,
+        "direction": "both",
+        "authority": "strong",
+    }
 
 
 @pytest.mark.parametrize(

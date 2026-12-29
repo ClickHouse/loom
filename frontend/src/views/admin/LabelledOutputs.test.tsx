@@ -65,6 +65,8 @@ interface Network {
   // Declared complete's second page, which its first names when set.
   later?: DeclaredRow[];
   waiting?: object[];
+  // The notes a Disclosures page carries.
+  degraded?: string[];
 }
 
 const ok = (body: object) => new Response(JSON.stringify(body), { status: 200 });
@@ -82,6 +84,8 @@ function stubNetwork(net: Network) {
           : ok({ ...empty, view: body.view, declared: net.later ?? [] });
       if (body.view === "external_content")
         return ok({ ...empty, view: body.view, external: [{ writer: "sa:feed", day: "2026-11-03", writes: 1000 }] });
+      if (body.view === "disclosures")
+        return ok({ ...empty, view: body.view, disclosures: [], degraded: net.degraded ?? [] });
       return ok({ ...empty, view: body.view });
     }
     if (url.endsWith("/v1/namespace.worklist")) return ok({ entries: net.waiting ?? [] });
@@ -180,6 +184,22 @@ describe("The Review queue's Labelled outputs tab", () => {
     // Back on Rows the label namespace's list reads again.
     await userEvent.click(screen.getByRole("button", { name: "Rows" }));
     expect(await screen.findByText("Label namespace")).toBeInTheDocument();
+  });
+
+  // Fails if a Disclosures page that left out its items' sources says nothing of it.
+  it("shows the notes of a Disclosures page", async () => {
+    stubNetwork({
+      names: [{ namespace: "eng", role: "target_declassify", pending: null }],
+      degraded: ["governance.labelled_list: disclosure_sources_unread"],
+    });
+    seed(person, [member("team", "viewer")]);
+    render(<LabelledOutputsPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Disclosures" }));
+    const notes = must(
+      (await screen.findByText("Part of this answer is missing:")).closest<HTMLElement>('[role="status"]'),
+      "notes",
+    );
+    expect(within(notes).getByText("governance.labelled_list: disclosure_sources_unread")).toBeInTheDocument();
   });
 
   // Fails if a row's run does not open the Audit log's reads of that run, if a row of no run

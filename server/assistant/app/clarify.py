@@ -15,6 +15,7 @@ from typing import Any, Final
 from pydantic import ValidationError
 
 from server.assistant.api.models import Clarification
+from server.operations.base import strip_titles
 
 CLARIFY_TOOL: Final = "loom_clarify"
 DESCRIPTION: Final = (
@@ -46,7 +47,7 @@ _DESCRIPTOR: Final[dict[str, Any]] = _sorted(
         "function": {
             "name": CLARIFY_TOOL,
             "description": DESCRIPTION,
-            "parameters": Clarification.model_json_schema(),
+            "parameters": strip_titles(Clarification.model_json_schema()),
         },
     }
 )

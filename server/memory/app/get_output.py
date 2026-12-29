@@ -203,16 +203,18 @@ def past_output(answer: KeyAnswer, coverage: Coverage | None) -> MemoryGetOutput
 
 def set_input_from_row(row: MemoryRow, **changes: Any) -> MemorySetInput:
     """A `memory.set` of `row` as it stands (its identity, key, value, type and tags), with
-    `changes` over it: what a write that changes one thing of a stored row sends."""
-    return MemorySetInput(
-        org=row.org,
-        namespace=row.namespace,
-        agent=row.agent,
-        user_id=row.user_id,
-        session_id=row.session_id,
-        memory_key=row.memory_key,
-        memory_type=row.memory_type,
-        value=row.value,
-        tags=list(row.tags),
-        **changes,
-    )
+    `changes` over it: what a write that changes one thing of a stored row sends. A change
+    replaces the row's own field of its name, so a copy into another namespace names that
+    namespace alone."""
+    fields: dict[str, Any] = {
+        "org": row.org,
+        "namespace": row.namespace,
+        "agent": row.agent,
+        "user_id": row.user_id,
+        "session_id": row.session_id,
+        "memory_key": row.memory_key,
+        "memory_type": row.memory_type,
+        "value": row.value,
+        "tags": list(row.tags),
+    }
+    return MemorySetInput(**{**fields, **changes})

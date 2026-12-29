@@ -654,7 +654,7 @@ async function answer(
           if (controller === mine) keptBack = null;
           update((t) => ({ answer: t.answer + text }));
         },
-        onCitations: (citations, landed, unknownNames, read, scope, coverage, set, clarification) => {
+        onCitations: (citations, landed, unknownNames, read, scope, coverage, set, decisionHistory, clarification) => {
           support = landed;
           allFound = landed === "supported" && citations.every((c) => c.verified);
           labelled = supportLabel(landed, citations, unknownNames)?.text ?? "";
@@ -675,6 +675,7 @@ async function answer(
             ...(read.listed ? { steps: read.steps, stepsCut: read.cut } : {}),
             ...(set.unread ? { unreadCount: set.unread } : {}),
             ...(homeOnly ? { homeOnly: true as const } : {}),
+            ...(decisionHistory.length > 0 ? { decisionHistory } : {}),
           }));
         },
         // Display only: the steps are not said (the live region keeps card lines and the end).
@@ -807,6 +808,8 @@ function putBack(
   held: boolean,
 ): void {
   if (controller !== mine) return;
+  // The copy kept back, which holds a label stored meanwhile (`setFeedback`).
+  const back = keptBack?.id === previous.id ? keptBack : previous;
   // A card read the attempt started would land on the turn put back.
   cardReads.get(previous.id)?.abort();
   cardReads.delete(previous.id);
@@ -822,9 +825,7 @@ function putBack(
   // nowhere else once the field holds other text.
   const again = reason || question !== previous.question;
   useChat.setState((st) => ({
-    turns: st.turns.map((t) =>
-      t.id === previous.id ? { ...previous, card: keptCard(previous, t), at: Date.now() } : t,
-    ),
+    turns: st.turns.map((t) => (t.id === previous.id ? { ...back, card: keptCard(previous, t), at: Date.now() } : t)),
     // Said in the notice too: it stays once readiness clears a reason of the setup.
     notice: said,
     ...(reason ? { hint: reason } : {}),
@@ -995,16 +996,20 @@ export function saveOnHide(): void {
  *  turn (null: withdrawn) and saved, so a reload and another tab show the pressed thumb (the
  *  newer copy of a turn wins a merge). The note sent with it is never kept. Matched by run,
  *  not by turn: a turn asked again keeps its id, and a label sent before is not its new
- *  answer's. An answer no longer shown changes nothing. */
+ *  answer's. The answer before a turn asked again, kept back until new text comes, takes
+ *  the label too, so it goes back labelled when none comes. Any other answer no longer
+ *  shown changes nothing. */
 export function setFeedback(runId: string, label: AnswerLabel | null): void {
+  const labelled = (t: Turn): Turn => {
+    if (t.completion?.runId !== runId) return t;
+    const { feedback: _before, ...rest } = t;
+    return { ...rest, ...(label ? { feedback: label } : {}), at: Date.now() };
+  };
+  const kept = keptBack?.completion?.runId === runId;
+  if (keptBack && kept) keptBack = labelled(keptBack);
   const { turns } = useChat.getState();
-  if (!turns.some((t) => t.completion?.runId === runId)) return;
-  useChat.setState({
-    turns: turns.map((t) => {
-      if (t.completion?.runId !== runId) return t;
-      const { feedback: _before, ...rest } = t;
-      return { ...rest, ...(label ? { feedback: label } : {}), at: Date.now() };
-    }),
-  });
+  const shown = turns.some((t) => t.completion?.runId === runId);
+  if (!shown && !kept) return;
+  if (shown) useChat.setState({ turns: turns.map(labelled) });
   save();
 }

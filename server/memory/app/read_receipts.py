@@ -11,7 +11,9 @@ declared:
 
 - The code that holds a row while the op runs notes its revision (`note_memory`,
   `note_document` and the helpers over them). A note is kept only while a receipted op
-  is running.
+  is running. A mirrored copy a bot's read admitted under a bound group audience is
+  noted with the digest of the group's member set (`note_admitted`), which its receipt
+  records as its `op_digest` beside the audience: never a member.
 - When the handler returns, the wrapper asks the answer which items it carried
   (`items_of`) and writes a row for each, with a row for each live leg the answer served
   from and each hit it served (`_live_legs` on the answer). An item the op trimmed has no
@@ -98,6 +100,7 @@ from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row, named_row
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import read_receipts as store
+from server.memory.store.rows import row_field
 from server.observability import degradations
 from server.settings import settings
 
@@ -116,6 +119,9 @@ class _Bag:
 
     notes: Notes = dataclasses.field(default_factory=dict)
     private_notes: Notes = dataclasses.field(default_factory=dict)
+    # Each mirrored copy a read admitted under a bound group audience, by (mirror, source
+    # URI), with the digest of the group's member set (`note_admitted`).
+    admitted: dict[tuple[str, str], str] = dataclasses.field(default_factory=dict)
 
     @property
     def private(self) -> bool:
@@ -127,6 +133,7 @@ class _Bag:
         return _Bag(
             {key: dict(held) for key, held in self.notes.items()},
             {key: dict(held) for key, held in self.private_notes.items()},
+            dict(self.admitted),
         )
 
     def paired(self) -> Notes:
@@ -561,14 +568,26 @@ def note_row(row: Any, *, high: bool = False, by_version: bool = False) -> None:
 
 
 def row_label(row: Any) -> dict[str, Any]:
-    """`label_set_id` and `reach_removed` of a fetched row as its read selected them, each
-    None when its statement did not select it: a model row holds a default for a column
-    it was not given, which would record a row as unlabelled."""
+    """`label_set_id` and `reach_removed` of a fetched row, a model or a row dict, as its
+    read selected them, each None when its statement did not select it: a model row holds
+    a default for a column it was not given, which would record a row as unlabelled."""
+    columns = ("label_set_id", "reach_removed")
+    if isinstance(row, Mapping):
+        return {column: row.get(column) for column in columns}
     given = row.model_fields_set if isinstance(row, BaseModel) else None
     return {
         column: getattr(row, column, None) if given is None or column in given else None
-        for column in ("label_set_id", "reach_removed")
+        for column in columns
     }
+
+
+@_never_fails
+def note_served_rows(rows: Iterable[Any]) -> None:
+    """Note each row a page serves, a model or a row dict, on the run's record with the
+    label columns its read selected (`row_label`, `request_work.note_served_row`), so a
+    write drawn from the page carries the items of the rows it served."""
+    for row in rows:
+        request_work.note_served_row(str(row_field(row, "namespace")), **row_label(row))
 
 
 @_never_fails
@@ -581,11 +600,7 @@ def note_selected(namespace: str, rows: Iterable[Mapping[str, Any]]) -> None:
     (`request_work.note_served_row`)."""
     rows = list(rows)
     for row in rows:
-        request_work.note_served_row(
-            str(row.get("namespace") or namespace),
-            label_set_id=row.get("label_set_id"),
-            reach_removed=row.get("reach_removed"),
-        )
+        request_work.note_served_row(str(row.get("namespace") or namespace), **row_label(row))
     notes = _open_notes()
     if notes is None:
         return
@@ -612,17 +627,45 @@ def note_document(
     doc_version: int = 0,
     label_set_id: int | None = None,
     reach_removed: Iterable[str] | None = None,
+    stored_at: tuple[str, str] | None = None,
 ) -> None:
     """Note the revision of a document the running op holds, with its label columns when
     the read selected them (`request_work.note_served_row`), and a mirrored document as a
-    served item (`request_work.note_served_item`)."""
+    served item (`request_work.note_served_item`): a copy served under its original's
+    namespace and address by the mirror row that stores it (`stored_at`)."""
     request_work.note_served_row(namespace, label_set_id=label_set_id, reach_removed=reach_removed)
-    if is_mirror_name(namespace):
-        request_work.note_served_item(namespace, source_uri)
+    mirror, stored_uri = stored_at or (namespace, source_uri)
+    if is_mirror_name(mirror):
+        request_work.note_served_item(mirror, stored_uri)
     notes = _open_notes()
     if notes is not None and namespace and source_uri:
         noted = Noted(int(revision or 0), "", int(doc_version or 0))
         add_note(notes, DOCUMENT, namespace, source_uri, noted)
+
+
+@_never_fails
+def note_admitted(namespace: str, source_uri: str, digest: str) -> None:
+    """Note a mirrored copy, at its mirror and address, that a read admitted under a bound
+    group audience, with the digest of the group's member set: the copy's receipt records
+    it as its `op_digest`, beside the audience it was served for, and names no member."""
+    bag = _notes.get()
+    if bag is not None and namespace and source_uri and digest:
+        bag.admitted[(namespace, source_uri)] = digest
+
+
+def _with_admission(
+    served: list[tuple[Item, Noted]], admitted: Mapping[tuple[str, str], str]
+) -> list[tuple[Item, Noted]]:
+    """`served` with each item a read admitted under a bound group audience carrying its
+    member set's digest (`note_admitted`)."""
+    if not admitted:
+        return served
+    return [
+        (item._replace(op_digest=digest), noted)
+        if not item.op_digest and (digest := admitted.get((item.namespace, item.key)))
+        else (item, noted)
+        for item, noted in served
+    ]
 
 
 @_never_fails
@@ -926,6 +969,7 @@ def _served(
     notes = bag.paired()
     items = None if items_of is None else items_of(input, out)
     served = every_noted(notes) if items is None else receipts(items, notes)
+    served = _with_admission(served, bag.admitted)
     served += receipts(live_receipt_items(getattr(out, "_live_legs", ())), notes)
     if keep is not None:
         served = [(item, noted) for item, noted in served if keep(item)]

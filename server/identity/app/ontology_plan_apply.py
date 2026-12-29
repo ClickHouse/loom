@@ -152,7 +152,7 @@ _TEXT: Final = {
     "prune_create_only": (
         "Not applied: prune retires terms and create_only never changes one; send one of them."
     ),
-    "scope_mismatch": "This file was exported from {org}/{namespace}.",
+    "scope_mismatch": "This file was exported from {scope}.",
     "first_types": (
         "{namespace} has no entity types yet: after this, extraction types entities and steers "
         "verbs, within a minute."
@@ -176,6 +176,11 @@ _TEXT: Final = {
     "relation_reserved": (
         "Not applied: {name} is a decision relation, which links read whatever {namespace} "
         "stores, so it is never hidden."
+    ),
+    "org_hidden_copy": (
+        "Not applied: {name} is hidden at org {org}, and {namespace}'s copy is the only way "
+        "it applies here; keep {name} in the file with the copy's relation fields, or as "
+        "hide: seed to leave it off. An org admin shows it with org.set_inherited_ontology."
     ),
     "code_refs_max": "Not applied: {name} would hold {n} code refs{hidden}; the limit is {max}.",
     "entries_max_row": (
@@ -896,6 +901,28 @@ def _check_refs_terms(input: OntologyFileInput, n: int) -> None:
     )
 
 
+def _inherited_org_terms(
+    input: OntologyFileInput, rows: _Rows, stored: Mapping[Key, Any], base: onto.LayersView | None
+) -> frozenset[Key]:
+    """Under `create_only`, the org's own terms the scope inherits and holds no row of: an
+    org term the org holds accepted or pending whose name no spelling of the scope's own
+    shadows (`ontology_layers._shadow`). A seed relation the org layer sets is the seed's
+    term, which a file's `follow: seed` entry writes over as it does with no org row."""
+    if input.mode != "create_only":
+        return frozenset()
+    keys = [
+        key
+        for key, row in rows.org.items()
+        if key not in stored
+        and _inherited(row)
+        and not (key[0] == "relation_verb" and key[1] in SEED_BY_NAME)
+    ]
+    if not keys:
+        return frozenset()
+    terms = onto.LayersView(rows.own, org=rows.org, layer=_layer(input), base=base).terms.by_key
+    return frozenset(key for key in keys if (t := terms.get(key)) is not None and not t.excluded)
+
+
 async def _rows(org: str, namespace: str) -> _Rows:
     with sequential_reads(), query_step_tag("ontology.layers"):
         return _Rows(*await onto.scope_rows(org, namespace))
@@ -958,9 +985,10 @@ async def _plan(
         base = {k: _entry(org, ns, t, ids, base=True) for k, t in read.base.terms.items()}
     mismatch = None
     if read.file.scope is not None and read.file.scope != (org, ns):
-        mismatch = _TEXT["scope_mismatch"].format(
-            org=read.file.scope[0], namespace=read.file.scope[1]
-        )
+        from_org, from_ns = read.file.scope
+        from_scope = f"org {from_org}" if from_ns == ORG_LAYER else f"{from_org}/{from_ns}"
+        mismatch = _TEXT["scope_mismatch"].format(scope=from_scope)
+    layers = await onto.base_of(org, rows.own, rows.org, layer=_layer(input))
     opts = Options(
         mode=input.mode,
         prune=input.prune,
@@ -969,6 +997,7 @@ async def _plan(
         only=None if input.only is None else frozenset((t.kind, t.name) for t in input.only),
         retarget=input.retarget,
         scope_mismatch=mismatch is not None,
+        inherited=_inherited_org_terms(input, rows, stored, layers),
     )
     planned = ontology_plan.plan(base, loom, file, opts)
     planned = _created_status(planned, input.status, loom)
@@ -978,7 +1007,7 @@ async def _plan(
         for p in planned
     ]
     planned = ontology_plan.apply_expect(planned, expect)
-    working = await _working(input, planned, rows)
+    working = _working(input, planned, rows, layers)
     # counted before the first row is checked over the view, whose terms lay the scope's
     # rows on the shared base rather than merge every org row again
     types_accepted = sum(1 for _ in working.terms.accepted("entity_type"))
@@ -1066,16 +1095,21 @@ async def _refusals(
     return out
 
 
-async def _working(input: OntologyFileInput, planned: Sequence[Planned], rows: _Rows) -> PlanView:
+def _layer(input: OntologyFileInput) -> Layer:
+    return "org" if input.namespace == ORG_LAYER else "namespace"
+
+
+def _working(
+    input: OntologyFileInput, planned: Sequence[Planned], rows: _Rows, base: onto.LayersView | None
+) -> PlanView:
     """The view a plan's rows are checked over (`_checked`): the rows read, laid on the
-    shared view of the org layer's (`onto.base_of`), with the entity types the plan adds."""
+    shared view of the org layer's (`base`, `onto.base_of`), with the entity types the
+    plan adds."""
     added = frozenset(
         p.key[1] for p in planned if p.key[0] == "entity_type" and p.action == "add" and p.writes
     )
-    layer: Layer = "org" if input.namespace == ORG_LAYER else "namespace"
-    base = await onto.base_of(input.org, rows.own, rows.org, layer=layer)
     return PlanView(
-        [dict(r) for r in rows.own], types_added=added, org=rows.org, layer=layer, base=base
+        [dict(r) for r in rows.own], types_added=added, org=rows.org, layer=_layer(input), base=base
     )
 
 
@@ -1205,24 +1239,32 @@ def _check_seed_move(
     working: PlanView,
 ) -> None:
     """What a set_inherited action refuses of a seed relation's move: a decision relation
-    is never hidden, and a show or a follow must not bring back a spelling another term
-    took meanwhile."""
+    is never hidden, the copy of a relation the org hides is not dropped while the row
+    leaves the relation shown, and a show or a follow must not bring back a spelling
+    another term took meanwhile."""
     kind, name = p.key
     if not onto.seed_name(kind, name):
         return
+    scope = onto.scope_words(input.org, input.namespace)
     was_hidden = stored is not None and is_hidden(str(stored["status"]))
     if is_hidden(str(row["status"])) and not was_hidden and relations.is_reserved(name):
-        scope = onto.scope_words(input.org, input.namespace)
         text = _TEXT["relation_reserved"].format(name=name, namespace=scope)
         raise ValidationError(text, reason="relation_reserved", field="hide")
     before = working.terms.get(kind, name)
+    if before is None:
+        return
     after = term_of(row)
+    if ontology_layers.drops_org_hidden_copy(before, after):
+        # a `follow: seed` row, or a prune that leaves the copy out: as `transition`
+        # refuses the follow
+        text = _TEXT["org_hidden_copy"].format(name=name, org=input.org, namespace=scope)
+        raise ValidationError(text, reason="not_inherited", field="name")
     action = None
-    if before is not None and before.hidden and not after.hidden:
+    if before.hidden and not after.hidden:
         action = "show"
-    elif before is not None and before.copy_of and not after.copy_of:
+    elif before.copy_of and not after.copy_of:
         action = "follow"
-    if action is None or before is None:
+    if action is None:
         return
     moved = NamespaceSetInheritedOntologyInput.model_validate(
         {
@@ -1244,7 +1286,10 @@ def _check_seed_move(
 
 async def _counts(input: OntologyFileInput, rows: Sequence[Planned]) -> dict[str, int] | None:
     """{stored form: stored facts} of the spellings the plan's rows start reading as their
-    relation, one read; None when it fails, noted on the answer."""
+    relation, one read; None when it fails, noted on the answer, and for the org layer,
+    which holds no facts: they are each namespace's."""
+    if input.namespace == ORG_LAYER:
+        return None
     forms = sorted(
         {
             f
@@ -1643,7 +1688,7 @@ def term_audit_subject(
         "action": action,
         "status_before": before,
         "status_after": after,
-        "layer": "org" if input.namespace == ORG_LAYER else "namespace",
+        "layer": _layer(input),
         "source_class": _source_class(input),
         "commit": input.commit or "",
         "starter": input.starter or "",

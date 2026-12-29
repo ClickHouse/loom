@@ -11,12 +11,15 @@ import httpx
 import pytest
 import yaml
 from adapters.second import SecondPlatform
-from loom_chat_app import inventory
+from decision_lines import DECISIONS, HISTORY, decided, history_citations
+from loom_chat_app import inventory, sources
 from loom_chat_app.adapters.base import Target
 from loom_chat_app.adapters.slack import SlackAdapter
 from loom_chat_app.adapters.slack.calls import WebApi
 from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.config import UiConfig
 from loom_chat_app.inventory import InventoryError
+from loom_chat_app.loom_client import AnswerResult
 from loom_chat_app.renderer import ir
 
 ENTRY = """
@@ -290,6 +293,33 @@ def test_every_adapter_previews_the_composed_answer_as_its_messages(platform: An
     assert "Release calendar" in json.dumps(part)
 
 
+def _decision_blocks() -> dict[str, ir.Block]:
+    """The blocks a live answer posts for the decision lines of the fixture the dashboard
+    and the server read, by entry: its `full` decision's source line, and the heading and
+    first line of the change history of an answer citing the history's versions in the
+    order of its citations."""
+    full = decided("decision:7a1b", DECISIONS["full"])
+    [source] = sources.source_lines(
+        sources.Numbered(1, full), ui=UiConfig(), run_id="run-1", home="handbook"
+    )
+    cited = tuple(history_citations())
+    text = " ".join(c.text for c in cited)
+    answer = AnswerResult(text, "run-1", "ok", cited, decision_history=(HISTORY,))
+    heading, first, *_ = sources.history_blocks(answer, sources.number(text, cited)[1])
+    return {
+        "source_decision": source,
+        "decision_history_header": heading,
+        "decision_history_line": first,
+    }
+
+
+@pytest.mark.parametrize("platform", _adapters(), ids=lambda a: str(a.name))
+def test_the_decision_entries_preview_as_a_live_answer_posts_them(platform: Any) -> None:
+    for entry, block in _decision_blocks().items():
+        live = platform.render(ir.Document(entry, "thread", (block,), {}))
+        assert inventory.preview(platform.name, entry) == dict(live.body)
+
+
 def test_a_lines_node_is_a_block_a_line_and_a_markdown_node_parses_the_operator_s_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -363,6 +393,104 @@ def test_a_home_entry_renders_as_a_home_view_on_the_first_platform() -> None:
     ],
 )
 def test_the_command_lines_read_as_written(entry: str, vars: dict[str, str], text: str) -> None:
+    assert inventory.text(entry, vars) == text
+
+
+# The page of Loom where a person revokes a bot's reading as them.
+REVOKE_PLACE = "Settings → Connected accounts → Bots that read as you"
+CONSENT = "https://loom.example.com/consent?request=1"
+
+
+@pytest.mark.parametrize(
+    ("entry", "text"),
+    [
+        (
+            "consent_line",
+            "To include documents only you can open, let the app read as you here: "
+            f'{CONSENT}. The link works for a short time; send "sources" here for a new '
+            "one. The app reads as you only in this conversation, and you can revoke this "
+            f"in Loom under {REVOKE_PLACE}.",
+        ),
+        (
+            "renewal_line",
+            f"Your permission for the app to read as you ends soon. Renew it: {CONSENT}",
+        ),
+    ],
+)
+def test_the_consent_and_renewal_lines_read_as_written(entry: str, text: str) -> None:
+    assert inventory.text(entry, {"link": CONSENT, "sources_word": "sources"}) == text
+
+
+def test_the_consent_line_names_the_sources_word_the_operator_set() -> None:
+    shown = inventory.preview("testing", "consent_line", {"sources_word": "fuentes"})
+    assert 'send "fuentes" here for a new one' in shown["text"]
+
+
+CONNECT = "https://loom.example.com/settings/connected-accounts?kind=wiki"
+TEAM_SPACES = {"name": "Team spaces", "kind": "wiki"}
+CONNECT_TO = "Open Settings → Connected accounts in Loom."
+
+
+@pytest.mark.parametrize(
+    ("entry", "vars", "text"),
+    [
+        (
+            "connect_line",
+            {"source": "Team spaces", "link": CONNECT},
+            "You can let Loom read Team spaces as you, so answers here include what you can "
+            f"open there: {CONNECT}",
+        ),
+        (
+            "connect_line_nolink",
+            {"source": "Team spaces"},
+            "You can let Loom read Team spaces as you, so answers here include what you can "
+            f"open there. {CONNECT_TO}",
+        ),
+        (
+            "sources_observed_heading",
+            {"sources": "Team spaces (wiki): connected", "consent": "The app can read."},
+            "Sources you can connect\nTeam spaces (wiki): connected\nThe app can read.",
+        ),
+        ("sources_observed_connected", TEAM_SPACES, "Team spaces (wiki): connected"),
+        (
+            "sources_observed_unconnected",
+            TEAM_SPACES | {"link": CONNECT},
+            f"Team spaces (wiki): not connected — {CONNECT}",
+        ),
+        (
+            "sources_observed_unconnected_nolink",
+            TEAM_SPACES,
+            f"Team spaces (wiki): not connected. {CONNECT_TO}",
+        ),
+        (
+            "sources_observed_unknown",
+            TEAM_SPACES | {"link": CONNECT},
+            f"Team spaces (wiki) — {CONNECT}",
+        ),
+        ("sources_observed_unknown_nolink", TEAM_SPACES, f"Team spaces (wiki). {CONNECT_TO}"),
+        ("sources_observed_none", {}, "No sources to connect."),
+        (
+            "sources_consent_live",
+            {"date": "2026-12-31"},
+            "The app can read as you here until 2026-12-31.",
+        ),
+        ("sources_consent_none", {"link": CONSENT}, f"The app cannot read as you yet: {CONSENT}"),
+        ("sources_consent_unavailable", {}, "The app cannot read as you in this deployment."),
+        (
+            "sources_consent_unreachable",
+            {},
+            "Your permission could not be checked right now; try again in a minute.",
+        ),
+        (
+            "sources_unavailable_line",
+            {},
+            "Sources you can connect could not be listed right now; try again in a minute.",
+        ),
+    ],
+)
+def test_the_observed_source_lines_read_as_written(
+    entry: str, vars: dict[str, str], text: str
+) -> None:
     assert inventory.text(entry, vars) == text
 
 

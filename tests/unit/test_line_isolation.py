@@ -6,6 +6,7 @@ compares only rows of one scope key."""
 from __future__ import annotations
 
 import asyncio
+from contextlib import nullcontext
 from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
@@ -117,14 +118,13 @@ async def test_scoped_dropped_until_fleet_at_migration(monkeypatch: pytest.Monke
     asked: list[int] = []
     ready = {"now": False}
 
-    async def fleet_state(ch: Any, migration: int) -> bool:
+    async def fleet_state_cached(migration: int) -> bool:
         asked.append(migration)
         return ready["now"]
 
     recorded: list[tuple[Any, ...]] = []
-    monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
     monkeypatch.setattr(drops, "record_drop", lambda *a, **kw: recorded.append((*a, kw)))
-    instances._fleet.clear()
 
     def facts() -> list[dict[str, Any]]:
         return [
@@ -138,14 +138,12 @@ async def test_scoped_dropped_until_fleet_at_migration(monkeypatch: pytest.Monke
     assert [f["key"] for f in state.extracted_facts] == ["a"]
     assert recorded == [("o", "n", "extract.scope", "fleet_not_ready", {"n": 2})]
     assert asked == [fact_scope.SCOPE_MIGRATION]
-    # Once every replica runs the migration (read again after the cache's 30 s), stamped.
-    instances._fleet.clear()
+    # Once every replica runs the migration, stamped.
     ready["now"] = True
     state = _state(extracted_facts=facts())
     await line_isolation.hold_scoped_until_fleet(state)
     assert [f["key"] for f in state.extracted_facts] == ["a", "b", "c"]
     # A capture with no scoped fact reads no fleet.
-    instances._fleet.clear()
     asked.clear()
     await line_isolation.hold_scoped_until_fleet(_state(extracted_facts=facts()[:1]))
     assert asked == []
@@ -263,6 +261,7 @@ def bulk_write(monkeypatch: pytest.MonkeyPatch) -> Any:
     return run
 
 
+@pytest.mark.usefixtures("no_key_versions")
 async def test_scoped_keys_two_windows(held: Any, bulk_write: Any) -> None:
     """Window 1 stored "always run the tests" as `test_policy`, everywhere, under the
     capture identity. Window 2's override is written as `test_policy_this_session`, never
@@ -283,6 +282,7 @@ async def test_scoped_keys_two_windows(held: Any, bulk_write: Any) -> None:
     assert [e.memory_key for e in await bulk_write([again])] == ["test_policy_this_session"]
 
 
+@pytest.mark.usefixtures("no_key_versions")
 async def test_scoped_keys_one_batch_newest_wins(
     held: Any, bulk_write: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -302,6 +302,7 @@ async def test_scoped_keys_one_batch_newest_wins(
     assert not [a for a in seen if "superseded_in_batch" in a]
 
 
+@pytest.mark.usefixtures("no_key_versions")
 async def test_scoped_keys_one_batch_keeps_both(held: Any, bulk_write: Any) -> None:
     """Two notes of one branch on one key in one batch, under a policy that keeps both:
     the second takes the next key free of other scopes' rows, never the write's own
@@ -1034,6 +1035,11 @@ async def test_value_update_peers_everywhere_only(monkeypatch: pytest.MonkeyPatc
         return len(ids)
 
     monkeypatch.setattr(store, "write_versions_by_ids", fake_write)
+    monkeypatch.setattr(
+        value_updates,
+        "_review_update",
+        lambda org, ns, link, ch: nullcontext(({link.newer_id: 1}, 0.0)),
+    )
 
     def dated(mid: str, value: str, dist: float, tags: list[str]) -> dict[str, Any]:
         return _peer(mid, value, dist, tags, valid_at=datetime(2026, 9, 1), session_id="-")
@@ -1086,10 +1092,17 @@ async def test_intra_batch_pairs_one_scope(monkeypatch: pytest.MonkeyPatch) -> N
         return state
 
     write = NS(org="o", namespace="n", agent="a")
-    assert await bulk_set._bulk_intra_batch_pairs(None, write, batch([])) == [("old", "new")]
-    state = batch(SESSION)
-    assert await bulk_set._bulk_intra_batch_pairs(None, write, state) == []
-    assert [r["status"] for r in state.memory_rows] == ["active", "active"]
+    from contextlib import AsyncExitStack
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(bulk_set.conflicts_store, "allowlist_pairs", AsyncMock(return_value={}))
+    async with AsyncExitStack() as locks:
+        assert await bulk_set._bulk_intra_batch_pairs(None, write, batch([]), locks) == [
+            ("old", "new")
+        ]
+        state = batch(SESSION)
+        assert await bulk_set._bulk_intra_batch_pairs(None, write, state, locks) == []
+        assert [r["status"] for r in state.memory_rows] == ["active", "active"]
 
 
 # ---- a batch's identity duplicates and restatements

@@ -24,6 +24,10 @@ sensitivity. `auth_on` tells whether the server checks bearers, and
 builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
 a sync helper.
 `from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
+`SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
+`add_insert_settings` adds settings to a client's inserts, such as `compatibility =
+LEVEL_WITH_THE_VIEW_SETTING_OFF`, the newest level whose default for a view's deduplication
+is 0.
 """
 
 from __future__ import annotations
@@ -115,17 +119,19 @@ _DECLARATIONS = ("labels", "derived_from", "derived_from_run")
 @functools.cache
 def _declaring_ops() -> tuple[frozenset[str], frozenset[str]]:
     """The ops that compute a write's label from its request's declaration, and those
-    that compute one for each bulk entry from the entry's: from the registry."""
+    that compute one for each bulk entry from the entry's: from the registry. A write
+    that takes `derived_from_run` declares, `memory.record.write` among them, which stores
+    no content of its own; an ingest op stands on its implicit `labels: []`."""
     from server.operations.registry import ALL_OPERATIONS
 
     writes: set[str] = set()
     bulk: set[str] = set()
     for op in ALL_OPERATIONS:
-        if not op.stores_content:
-            continue
         fields = op.input_model.model_fields
-        if "labels" in fields:
+        if "derived_from_run" in fields and not op.ingest:
             writes.add(op.name)
+            continue
+        if not op.stores_content:
             continue
         (entry,) = typing.get_args(fields["entries"].annotation)
         if "labels" in entry.model_fields:
@@ -198,9 +204,10 @@ def auth_on_sync(url: str) -> bool:
 
 def require_mirrored_sources(url: str, token: str) -> None:
     """Skip unless the server takes new mirrored sources, as `ops.capabilities` answers:
-    one with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED off refuses a new mirrored assignment
-    with `mirrored_sources_off`. CI runs the cases that make one on servers with the
-    setting on; `make test` runs against one with it off (docs/development/testing.md)."""
+    one with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED off, or whose mirror readiness is not
+    green, refuses a new mirrored assignment with `mirrored_sources_off`. CI runs the cases
+    that make one on servers with the setting on; `make test` runs against one with it off
+    (docs/development/testing.md)."""
     caps = httpx.post(
         f"{url}/v1/ops.capabilities",
         json={},
@@ -209,7 +216,23 @@ def require_mirrored_sources(url: str, token: str) -> None:
     )
     assert caps.status_code == 200, caps.text[:300]
     if caps.json().get("mirrored_sources") is not True:
-        pytest.skip("needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true")
+        pytest.skip(
+            "needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true and mirror "
+            "readiness green"
+        )
+
+
+def mirrored_sources_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mirrored sources on in this process: the switch set and mirror readiness kept green,
+    as on a deployment past its fleet mark, so a handler run here serves them whatever the
+    fleet this test's ClickHouse records."""
+    import math
+
+    from server.knowledge.app import mirror_readiness
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(mirror_readiness, "_kept", (math.inf, True))
 
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:
@@ -280,6 +303,39 @@ def ch_target() -> dict[str, Any]:
         "database": os.environ.get("LOOM_CH_DATABASE", "loom"),
         "secure": port == 8443 or os.environ.get("LOOM_CH_SECURE", "").lower() == "true",
     }
+
+
+# Insert settings for a client whose rows a test reads back at once: each insert is
+# stored before it returns, and no block is dropped as a duplicate, since two identical
+# event rows are two events.
+SYNCHRONOUS_INSERTS: typing.Final = {
+    "async_insert": 0,
+    "wait_for_async_insert": 1,
+    "insert_deduplicate": 0,
+}
+
+
+# The newest `compatibility` level at which the server's default for
+# `deduplicate_blocks_in_dependent_materialized_views` is 0. A setting an insert names
+# itself wins over the level.
+LEVEL_WITH_THE_VIEW_SETTING_OFF: typing.Final = "26.1"
+
+
+def add_insert_settings(
+    client: Any, monkeypatch: pytest.MonkeyPatch, added: dict[str, Any], into: str | None = None
+) -> None:
+    """Make `client`'s inserts into the table `into`, or all of them without one, send
+    `added` over the settings each names."""
+    send = client.insert
+
+    async def insert(
+        table: str, rows: list[dict[str, Any]], settings: Any = None, **kw: Any
+    ) -> None:
+        if into is None or table == into:
+            settings = {**(settings or {}), **added}
+        await send(table, rows, settings, **kw)
+
+    monkeypatch.setattr(client, "insert", insert)
 
 
 def ch_client_from_env(**kwargs: Any) -> Any:

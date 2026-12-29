@@ -552,8 +552,17 @@ def test_a_task_needs_documents_or_datasets_each_with_an_alias_of_its_own() -> N
     ]
 
 
-async def test_a_synthesis_over_a_facets_dataset_is_refused_before_any_read(
+@pytest.mark.parametrize(
+    ("dataset", "message"),
+    [
+        ({"kind": "facets", "fields": ["component"]}, "read a facets dataset with knowledge.query"),
+        ({"kind": "documents"}, "count documents with knowledge.query"),
+    ],
+)
+async def test_synthesis_refuses_live_counts_before_any_read(
     monkeypatch: pytest.MonkeyPatch,
+    dataset: dict[str, Any],
+    message: str,
 ) -> None:
     from server.knowledge.app import synthesize
     from tests.unit.ch_fake import RecordingCH
@@ -564,12 +573,12 @@ async def test_a_synthesis_over_a_facets_dataset_is_refused_before_any_read(
             "org": "acme",
             "namespace": "eng",
             "task": "Summarize the components",
-            "datasets": [{"kind": "facets", "fields": ["component"]}],
+            "datasets": [dataset],
         }
     )
     with pytest.raises(ValidationError) as refused:
         await synthesize.handle_knowledge_synthesize(ask)
-    assert refused.value.extra == {"reason": "facets_not_served"}
-    assert "read a facets dataset with knowledge.query" in refused.value.message
-    assert refused.value.headers() is None  # not retried: knowledge.query reads a facets dataset
+    assert refused.value.extra == {"reason": f"{dataset['kind']}_not_served"}
+    assert message in refused.value.message
+    assert refused.value.headers() is None
     assert ch.calls == []

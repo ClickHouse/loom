@@ -36,12 +36,14 @@ Hard constraints:
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any
 
 from server.memory.domain import code_change
+from server.memory.domain.fact_quality import can_suppress, fact_words
 from server.memory.domain.memory_kinds import served_by_its_head
 from server.memory.domain.memory_stage import may_be_undecided
-from server.memory.domain.search_types import hit_row, is_replaced
+from server.memory.domain.search_types import hit_row, hit_row_key, is_replaced
 from server.memory.domain.transcript_rows import is_hint_key
 
 # Token budget for the verbatim-chunk tail. A module constant, NOT a wire knob —
@@ -80,6 +82,7 @@ _DENSE_SOURCES = frozenset(
 # dropped. derived/computed are injected elsewhere as pool_max+1 evidence rows;
 # observation is the current-state knowledge-update lever, additive here.
 _TIER0_SOURCES = frozenset({"derived", "computed", "observation"})
+_SUMMARY_SOURCES = ("summary", "entity_summary")
 
 # Sole-carrier signal extraction. NARROW by design: a too-broad signal (every
 # capitalized word) would protect every chunk and the budget would never bite;
@@ -144,6 +147,17 @@ def is_tier0(hit: Any) -> bool:
 
 def _rank_of(hit: Any) -> float:
     return float(getattr(hit, "rank_score", 0.0) or 0.0)
+
+
+def is_named_match(hit: Any) -> bool:
+    """Only a row the identifier step scored can hold a named answer's place."""
+    return bool((getattr(hit, "score_components", None) or {}).get("named_match"))
+
+
+def _block_rank(hit: Any) -> tuple[bool, float]:
+    """A named fact also leads references added after its score was lifted,
+    such as facts from digest descent. Tier zero has its own seats."""
+    return is_named_match(hit), _rank_of(hit)
 
 
 def _raw_rank_of(hit: Any) -> float:
@@ -278,6 +292,18 @@ def is_chunk_hit(hit: Any) -> bool:
     return str(getattr(hit, "memory_key", "") or "").startswith("chunk:")
 
 
+def surplus_chunks(
+    final: list[Any], *, top_k: int, max_share: float, held_chunks: int = 0
+) -> list[Any]:
+    """Lowest ranked chunks that can give a place to an eligible fact."""
+    k = max(1, int(top_k))
+    allowed = max(0, int(k * max(0.0, min(1.0, float(max_share)))) - held_chunks)
+    chunks = [h for h in final if is_chunk_hit(h)]
+    if len(chunks) <= allowed:
+        return []
+    return sorted(chunks, key=_rank_of)[: len(chunks) - allowed]
+
+
 def cap_chunk_share(
     final: list[Any],
     pool: list[Any],
@@ -294,10 +320,8 @@ def cap_chunk_share(
     period digests are never displaced or admitted here, nor is a replaced row the block
     left to the row that holds its text (`without_held_values`). Returns
     (block, rows_replaced); the block keeps its rank order."""
-    k = max(1, int(top_k))
-    allowed = int(k * max(0.0, min(1.0, float(max_share))))
-    chunks = [h for h in final if is_chunk_hit(h)]
-    if len(chunks) <= allowed:
+    surplus = surplus_chunks(final, top_k=top_k, max_share=max_share)
+    if not surplus:
         return final, 0
     in_block = {id(h) for h in final}
     candidates = [
@@ -308,7 +332,6 @@ def cap_chunk_share(
     if not candidates:
         return final, 0
     candidates.sort(key=lambda h: (-_rank_of(h), float(getattr(h, "distance", 1.0) or 1.0)))
-    surplus = sorted(chunks, key=_rank_of)[: len(chunks) - allowed]
     replace = min(len(surplus), len(candidates))
     if replace <= 0:
         return final, 0
@@ -319,9 +342,14 @@ def cap_chunk_share(
 
 
 def keeps_served_place(hit: Any) -> bool:
-    """A row a step that reorders the served rows leaves where it is: computed evidence or
-    an observation, a governed definition, and a row `code_change.holds_place` names."""
-    return is_tier0(hit) or bool(getattr(hit, "governed", False)) or code_change.holds_place(hit)
+    """Keep a named answer in place after the search has settled whether
+    the fact is current and applies to the caller."""
+    return (
+        is_tier0(hit)
+        or bool(getattr(hit, "governed", False))
+        or is_named_match(hit)
+        or code_change.holds_place(hit)
+    )
 
 
 def session_of_hit(hit: Any) -> str:
@@ -393,6 +421,27 @@ def without_held_values(ranked: list[Any]) -> list[Any]:
     return [h for h in ranked if not is_replaced(h) or (hit_row(h), h.content_excerpt) not in held]
 
 
+def _key_group(hit: Any, settled_only: bool, namespace: str = "") -> tuple[str, str, bool, bool]:
+    return (
+        hit_row_key(hit, namespace).namespace,
+        str(getattr(hit, "memory_key", "") or ""),
+        is_replaced(hit),
+        settled_only and may_be_undecided(hit),
+    )
+
+
+def _newest_rows(
+    rows: list[Any], settled_only: bool, namespace: str = ""
+) -> dict[tuple[str, str, bool, bool], Any]:
+    newest: dict[tuple[str, str, bool, bool], tuple[str, Any]] = {}
+    for hit in rows:
+        date = hit_date_key(hit)
+        key = _key_group(hit, settled_only, namespace)
+        if date and (key not in newest or date > newest[key][0]):
+            newest[key] = (date, hit)
+    return {key: hit for key, (_, hit) in newest.items()}
+
+
 def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False) -> list[Any]:
     """`ranked` with at most `cap` rows of one (namespace, memory_key), the key's
     best-ranked, each in its place; a cap of 0 caps nothing. A key holds a row per writer
@@ -419,46 +468,145 @@ def cap_rows_per_key(ranked: list[Any], cap: int, *, settled_only: bool = False)
     if cap <= 0:
         return ranked
     seats: dict[tuple[str, str, bool, bool], list[int]] = {}
-    newest: dict[tuple[str, str, bool, bool], tuple[str, Any]] = {}
     out: list[Any] = []
     for h in ranked:
-        ident = (
-            str(getattr(h, "namespace", "") or ""),
-            str(getattr(h, "memory_key", "") or ""),
-            is_replaced(h),
-            settled_only and may_be_undecided(h),
-        )
-        date = hit_date_key(h)
-        if date and (ident not in newest or date > newest[ident][0]):
-            newest[ident] = (date, h)
+        ident = _key_group(h, settled_only)
         held = seats.setdefault(ident, [])
         if len(held) < cap:
             held.append(len(out))
             out.append(h)
     if cap > 1:
-        for ident, (_date, h) in newest.items():
+        for ident, h in _newest_rows(ranked, settled_only).items():
             held = seats[ident]
             if not any(out[i] is h for i in held):
                 out[held[-1]] = _seated(h, _rank_of(out[held[-1]]))
     return out
 
 
-def next_rows(ranked: list[Any], block: list[Any], count: int, namespace: str) -> list[Any]:
+def repeats_of_named(hits: list[Any], confirmed: set[int], *, quality_filter: bool) -> set[int]:
+    """Only a named fact that survived the head read and still leads can
+    suppress another answer. Apply the block's exact check and the optional
+    fact filter now that both answers have had a chance to take its place."""
+    repeated: set[int] = set()
+    seen: set[str] = set()
+    claims: list[frozenset[str]] = []
+    for h in hits:
+        if is_replaced(h) or getattr(h, "governed", False):
+            continue
+        current = id(h) in confirmed
+        if not current and not seen:
+            continue
+        exact = _norm(h.content_excerpt)
+        if not exact:
+            continue
+        if exact in seen and not _holds_newest_seat(h):
+            repeated.add(id(h))
+            continue
+        if current:
+            seen.add(exact)
+        if not quality_filter or is_hint_key(h.memory_key):
+            continue
+        words = fact_words(h)
+        if not words:
+            continue
+        if h.source == "fact":
+            if any(words <= prev or prev <= words for prev in claims):
+                repeated.add(id(h))
+            elif current:
+                claims.append(words)
+        elif any(len(prev) >= 2 and prev <= words for prev in claims):
+            repeated.add(id(h))
+    return repeated
+
+
+def next_rows(
+    ranked: list[Any],
+    block: list[Any],
+    count: int,
+    namespace: str,
+    *,
+    per_key_cap: int = 0,
+    summary_cap: int = 0,
+    session_cap: int = 0,
+    speaker_quota: int = 0,
+    settled_only: bool = False,
+) -> list[Any]:
     """The first `count` rows of `ranked` that repeat neither the memory (`hit_row`, in a read
     of `namespace`) nor the text of a row of `block` or of one taken before it. A replaced
     row of `block` keeps no row out."""
 
     def names(hit: Any) -> set[tuple[str, ...]]:
-        return {hit_row(hit, namespace), (_norm(hit.content_excerpt),)}
+        row = hit_row_key(hit, namespace)
+        if is_named_match(hit):
+            # A different writer or session can answer under the same key.
+            # The head read can reject a replacement as well as the original.
+            return {row}
+        # An ID-only result has no excerpt to compare.
+        keys = {row, hit_row(hit, namespace)}
+        if text := _norm(hit.content_excerpt):
+            keys.add((text,))
+        return keys
 
+    # A duplicate cannot take a place from its session. A row with no
+    # place under any one limit cannot suppress a later copy either.
     seen = {name for hit in block if not is_replaced(hit) for name in names(hit)}
+    fixed = {id(hit) for hit in block}
+    candidates = [hit for hit in ranked if id(hit) not in fixed and seen.isdisjoint(names(hit))]
+    all_rows = [*block, *candidates]
+    newest = _newest_rows(all_rows, settled_only, namespace) if per_key_cap > 1 else {}
+    if speaker_quota:
+        candidates = [h for h in apply_speaker_quota(all_rows, speaker_quota) if id(h) not in fixed]
+    keys: Counter[tuple[str, str, bool, bool]] = Counter()
+    sessions: Counter[tuple[str, str]] = Counter()
+    summaries = 0
     out: list[Any] = []
-    for h in ranked:
-        if len(out) >= count:
+    for i, hit in enumerate([*block, *candidates]):
+        held = i < len(block)
+        if not held and len(out) >= count:
             break
-        if seen.isdisjoint(names(h)):
-            seen |= names(h)
-            out.append(h)
+        key = _key_group(hit, settled_only, namespace)
+        if not held:
+            if per_key_cap > 0 and keys[key] >= per_key_cap:
+                continue
+            if not seen.isdisjoint(names(hit)):
+                continue
+            # Only a new place can go to the newest row. An answer that
+            # already passed its head read cannot lose its place.
+            if keys[key] + 1 == per_key_cap and (last := newest.get(key)) is not None:
+                if last is not hit and id(last) not in fixed and seen.isdisjoint(names(last)):
+                    hit = _seated(last, _rank_of(hit))
+        # A recent or pinned result may carry its session only in the row identity.
+        row = hit_row_key(hit, namespace)
+        sid = session_of_hit(hit) or row.session_id
+        session = (row.namespace, "" if sid == "-" else sid)
+        summary = _source_of(hit) in _SUMMARY_SOURCES
+        if not held:
+            if not _holds_newest_seat(hit):
+                if summary and summary_cap > 0 and summaries >= summary_cap:
+                    continue
+                if session[1] and session_cap > 0 and sessions[session] >= session_cap:
+                    continue
+            seen.update(names(hit))
+            out.append(hit)
+        keys[key] += 1
+        summaries += int(summary)
+        if session[1]:
+            sessions[session] += 1
+    return out
+
+
+def cap_summaries(ranked: list[Any], cap: int) -> list[Any]:
+    """Count summaries already served when choosing a replacement as well."""
+    if cap <= 0:
+        return ranked
+    count = 0
+    out = []
+    for hit in ranked:
+        if _source_of(hit) in _SUMMARY_SOURCES:
+            if count >= cap and not _holds_newest_seat(hit):
+                continue
+            count += 1
+        out.append(hit)
     return out
 
 
@@ -563,13 +711,11 @@ def assemble_context_block(
     # below is stable, so facts keep their baseline order among themselves and
     # summaries interleave purely by their normalised relevance — they can never
     # displace a fact.
-    _SUMMARY_SOURCES = ("summary", "entity_summary")
-    _DIGEST_SOURCES = ("summary", "entity_summary")
     summaries = [h for h in rest if _source_of(h) in _SUMMARY_SOURCES]
     facts = [h for h in rest if _source_of(h) not in _SUMMARY_SOURCES]
     if summaries:
         _calibrate_digests(summaries, facts)
-    ranked = sorted(_bound_lifts(rest, bound_component_lifts), key=_rank_of, reverse=True)
+    ranked = sorted(_bound_lifts(rest, bound_component_lifts), key=_block_rank, reverse=True)
     ranked = without_held_values(ranked)
 
     # Per-key cap: the (k+1)-th row of a key steps aside for the next key, and the key's
@@ -582,16 +728,7 @@ def assemble_context_block(
     if int(per_speaker_quota) > 0:
         ranked = apply_speaker_quota(ranked, int(per_speaker_quota))
     # Digest cap: the (n+1)-th summary row steps aside for the next fact.
-    if int(summary_cap) > 0:
-        n_digests = 0
-        kept_rows: list[Any] = []
-        for h in ranked:
-            if _source_of(h) in _DIGEST_SOURCES:
-                if n_digests >= int(summary_cap) and not _holds_newest_seat(h):
-                    continue
-                n_digests += 1
-            kept_rows.append(h)
-        ranked = kept_rows
+    ranked = cap_summaries(ranked, int(summary_cap))
 
     ranked = cap_rows_per_session(ranked, int(per_session_cap))
     # Breadth bound (constraint #1): the tier-1 tail is the baseline top_k slice.
@@ -619,7 +756,7 @@ def assemble_context_block(
         # text, tokens and cost still count for the rows after it.
         seated = _holds_newest_seat(h)
         # A row the caller may drop later counts for no row after it.
-        counts = not (settled_only and may_be_undecided(h))
+        counts = can_suppress(h, settled_only=settled_only)
         # An exact-duplicate excerpt collapses (constraint #3 carve-out).
         if text and exact in seen_exact and not seated:
             continue

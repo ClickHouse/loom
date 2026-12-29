@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -27,6 +27,7 @@ from server.core.cursors import (
     encode_bound_cursor,
     encode_cursor,
 )
+from server.core.datetimes import parse_iso_aware, to_naive_utc_second
 from server.core.diagnostics import private_work
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -224,6 +225,47 @@ async def rolling_window(
     name = str(metadata.get("source_name") or "")
     src = await source_store.get_source(org, namespace, name) if name else None
     return rolling.document_rolling(metadata, src)
+
+
+# A copy a decision rests on: (document namespace, source name, address, revision, when
+# the edge citing it was first written, None unknown).
+CitedCopy = tuple[str, str, str, int, datetime | None]
+
+
+async def copy_window_ends(org: str, copies: Collection[CitedCopy]) -> dict[CitedCopy, datetime]:
+    """The end of the window of each copy of `copies` whose source is rolling and recorded
+    its revision before mining it (`rolling.MINED_KEY`, `rolling.window_end`), as the
+    decisions mined from it carry it. A copy of another source, or one no recorded range
+    judges (one mined before mining was turned on, the backfill's revision 0 on an edge
+    written before then, or one whose range was dropped once its decisions were stamped),
+    has none. One read of the source and one of its ranges for
+    each source named; a failed read raises."""
+    from server.knowledge.store import sources as source_store
+
+    by_source: dict[tuple[str, str], set[CitedCopy]] = {}
+    for copy in copies:
+        if copy[1]:
+            by_source.setdefault(copy[:2], set()).add(copy)
+    ends: dict[CitedCopy, datetime] = {}
+    for (namespace, name), cited in sorted(by_source.items()):
+        src = await source_store.get_source(org, namespace, name)
+        window = rolling.rolling_of(src) if src is not None else None
+        if src is None or window is None:
+            continue
+        uris = sorted({copy[2] for copy in cited})
+        states = await source_store.read_states(
+            org, namespace, {name: src.source_id}, entries={name: {rolling.MINED_KEY: uris}}
+        )
+        mined = rolling.mined_map(json_object((states.get(name) or {}).get("detail", "")))
+        since = parse_iso_aware(src.mining_enabled_at)
+        for copy in cited:
+            _ns, _name, uri, revision, written_at = copy
+            end = rolling.window_end(
+                mined.get(uri, []), revision, window, written_at=written_at, since=since
+            )
+            if end is not None:
+                ends[copy] = end
+    return ends
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
@@ -2045,7 +2087,8 @@ async def document_copy(
     in: '' for the namespace's own, else a mirrored copy's `<mirror>/<source id>`. With
     `copy`, that copy alone is read, so another document that later appears at the same
     address never stands in for it. `publish` retains a mirrored copy's proof for a
-    response that serves what the read found, as a get does."""
+    response that serves what the read found, as a get does. Its callers check the
+    document's revision and hash and serve no text, so a mirrored copy is not noted as served."""
     from server.knowledge.app import source_access, source_documents
 
     plan = await source_access.prepare(org, [namespace])
@@ -2060,7 +2103,7 @@ async def document_copy(
     if not plan.marked:
         return None
     pair = _copy_pair(source_uri, copy) if copy else None
-    checked = await source_documents.get(plan, namespace, source_uri, copy=pair)
+    checked = await source_documents.get(plan, namespace, source_uri, copy=pair, serves=False)
     if checked is None:
         return None
     if publish:
@@ -2140,24 +2183,20 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     )
 
 
-# What `readable_heads` answers of a mirrored copy, as of a namespace's own document.
-_LABEL_COLUMNS = ("source_uri", "namespace", "label_set_id", "input_namespaces", "reach_removed")
-
-
 async def readable_heads(
     org: str, namespace: str, source_uris: Sequence[str]
 ) -> list[dict[str, Any]]:
     """The address, namespace and label columns (`documents.head_reach`) of the live
     documents `knowledge.get` serves the caller at `source_uris`, read together and without
     noting them as served (a write's label reads them, `server.memory.app.labels`): the
-    namespace's own, else the admitted copy of a mirror the namespace marks; an address
-    that holds neither is left out. Raises `StampsUnread` when what the namespace withholds
-    could not be read (`copy_freshness.served` with `strict`), and `LabelStateUnavailable`
-    when a mirror's check could not be read, so a document the caller may read is never
-    answered as missing."""
+    namespace's own, else the admitted copy of a mirror the namespace marks
+    (`_admitted_copy_heads`); an address that holds neither is left out. Raises
+    `StampsUnread` when what the namespace withholds could not be read
+    (`copy_freshness.served` with `strict`), and `LabelStateUnavailable` when a mirror's
+    check could not be read, so a document the caller may read is never answered as
+    missing."""
     # not served: the label reads the rows' namespace and label columns
-    from server.auth.namespace_labels import LabelStateUnavailable
-    from server.knowledge.app import source_access, source_documents
+    from server.knowledge.app import source_access
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris, strict=True)
@@ -2168,13 +2207,48 @@ async def readable_heads(
     if missing:
         plan = await source_access.prepare(org, [namespace])
         if plan.marked:
-            for uri in missing:
-                checked = await source_documents.get(plan, namespace, uri)
-                if checked is None and (plan.failed or plan.unread):
-                    raise LabelStateUnavailable("A mirrored copy's access check could not be read.")
-                if checked is not None:
-                    found[uri] = {c: getattr(checked.row, c) for c in _LABEL_COLUMNS}
+            found.update(await _admitted_copy_heads(plan, namespace, missing))
     return list(found.values())
+
+
+async def _admitted_copy_heads(
+    plan: ReadPlan, namespace: str, source_uris: Sequence[str]
+) -> dict[str, dict[str, Any]]:
+    """{address: head} for each of `source_uris` a mirror `namespace` marks holds an
+    admitted copy of: the newest such copy, as `knowledge.get` picks it
+    (`source_documents.get`), its address, namespace and label columns. Every copy's
+    access is decided from metadata together (`source_documents.admitted_copies`) and each
+    mirror's heads are read once; no text is read and no mirror is noted as served.
+    Raises `LabelStateUnavailable` when a mirror's check could not be read."""
+    from server.auth.namespace_labels import LabelStateUnavailable
+    from server.knowledge.app import source_documents
+    from server.knowledge.store import documents as documents_repo
+
+    original = {
+        (mirror, f"{uri}#{source}"): uri
+        for (mirror, source), held_by in plan.discovery_sources.items()
+        if held_by == namespace
+        for uri in source_uris
+    }
+    admitted = await source_documents.admitted_copies(plan, namespace, list(original))
+    if plan.failed or plan.unread:
+        raise LabelStateUnavailable("A mirrored copy's access check could not be read.")
+    newest: dict[str, tuple[datetime, str, str]] = {}
+    for item in admitted:
+        mirror, copy_uri = item.candidate["namespace"], item.candidate["source_uri"]
+        rank = (to_naive_utc_second(item.document["ingested_at"]), mirror, copy_uri)
+        uri = original[(mirror, copy_uri)]
+        newest[uri] = max(newest.get(uri, rank), rank)
+    by_mirror: dict[str, dict[str, str]] = {}
+    for uri, (_at, mirror, copy_uri) in newest.items():
+        by_mirror.setdefault(mirror, {})[copy_uri] = uri
+    found: dict[str, dict[str, Any]] = {}
+    for mirror, uris in sorted(by_mirror.items()):
+        for copy_uri, head in (
+            await documents_repo.head_reach(plan.org, mirror, list(uris))
+        ).items():
+            found[uris[copy_uri]] = head
+    return found
 
 
 def missing_answer(source_uri: str) -> KnowledgeGetOutput:

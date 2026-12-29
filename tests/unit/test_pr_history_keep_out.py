@@ -8,6 +8,7 @@ commands, whose audit rows name the operator who ran them."""
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -208,12 +209,10 @@ async def test_a_kept_out_authors_issue_is_written_without_its_title(
     assert world["audit"] == []
 
 
-async def test_without_a_web_address_each_change_keeps_its_own_audit_rows(
+async def test_an_entry_named_with_its_host_audits_the_changes_of_its_remote(
     world: dict[str, Any],
 ) -> None:
-    """An entry whose repository names its host has no web address for a change: each
-    change is keyed by the repository id and its number, so no two changes share one
-    count."""
+    """The web address of a change is its remote's, whatever the entry is named."""
     hosted = repo_config(
         org=ORG,
         namespace=NS,
@@ -229,10 +228,8 @@ async def test_without_a_web_address_each_change_keeps_its_own_audit_rows(
     ]
     await keep.blank("code_gh_items", rows)
     await keep.audit()
-    repo_id = repo_id_of_entry(hosted)
-    assert repo_id
     assert sorted(a["address_sha256"] for a in world["audit"]) == sorted(
-        address_sha256(f"{repo_id}#{n}") for n in (3, 4)
+        address_sha256(f"https://github.com/acme/app/{page}") for page in ("issues/3", "pull/4")
     )
 
 
@@ -296,7 +293,7 @@ async def test_a_pass_with_nothing_to_write_reads_no_keep_out(
     keep = w.KeepOut(CFG, w.WORKER_ACTOR)
     assert await w._sync_repo(CFG, repo, w.CodePrHistoryResult(), keep) is True
     repo.get_state.return_value = "2026-12-01"  # the walk's day cursor
-    repo.pr_numbers_merged_on.return_value = set()
+    repo.prs_merged_on.return_value = set()
     assert (await w.walk_window(CFG, repo, months=1, max_prs=2)).prs == 0
     assert world["reads"] == 0 and written == {}
 
@@ -313,7 +310,7 @@ async def test_the_merged_change_walk_writes_a_kept_out_change_without_its_text(
     monkeypatch.setattr(w, "_searched", {})
     repo, written = _repo()
     repo.get_state.return_value = "2026-12-01"  # the walk's day cursor
-    repo.pr_numbers_merged_on.return_value = set()
+    repo.prs_merged_on.return_value = set()
     step = await w.walk_window(CFG, repo, months=1, max_prs=2)
     assert step.prs == 2
     prs = {r["pr_number"]: r for r in written["code_pr_history"]}
@@ -418,3 +415,76 @@ async def test_backfill_items_writes_a_kept_out_authors_items_without_their_titl
         [(_issue(3), "item"), (_change(4), "item")]
     )
     assert world["actors"] == ["cli:dana"]
+
+
+FORK = replace(CFG, git_remote="https://github.com/fork/app.git", git_branch="main")
+
+
+async def test_a_renamed_entrys_description_is_read_as_its_sync_takes_it(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The closing links' second read, for an entry with another name than its remote: the
+    remote's description by a kept author, none by one kept out, none merged into another
+    branch and none of a PR it lacks, each in one read with no files; a repository the
+    token cannot read answers nothing."""
+
+    def pull(author: str, branch: str = FORK.git_branch) -> dict[str, Any]:
+        at = "2026-12-01T10:00:00Z"
+        return {
+            "number": 3, "title": "t", "body": "Fixes #33", "user": {"login": author},
+            "merged_at": at, "updated_at": at, "base": {"ref": branch},
+        }  # fmt: skip
+
+    api = "https://api.github.com/repos/fork/app"
+    answers: dict[str, Any] = {}
+    asked: list[str] = []
+
+    async def get(url: str, _token: str, _params: Any = None) -> Any:
+        asked.append(url)
+        if (answer := answers.get(url)) is None:
+            raise gh.GitHubError("404 Not Found", status=404)
+        return answer
+
+    monkeypatch.setattr(gh, "_get", get)
+
+    async def described(answer: dict[str, Any] | None) -> str | None:
+        answers[f"{api}/pulls/3"] = answer
+        refetch = await w._refetch(FORK)
+        assert refetch is not None
+        return await refetch({"pr_number": 3, "author": "ben-ops"})
+
+    assert await described(pull("ben-ops")) == "Fixes #33"
+    assert await described(pull("ana-dev")) is None
+    assert await described(pull("ben-ops", "release")) is None
+    assert asked == [f"{api}/pulls/3"] * 3
+    with pytest.raises(gh.GitHubError):
+        await described(None)
+    answers[api] = {"id": 1}
+    assert await described(None) is None
+
+
+async def test_the_item_sync_carries_the_head_of_the_same_change_alone(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored rows 7 and 8 have a head and files; the change 8 synced now was opened at
+    another time, so it is another repository's and takes none of them."""
+
+    async def items(*_a: Any, **_kw: Any) -> list[GhItem]:
+        return [
+            GhItem(n, True, "closed", "", "ben-ops", f"Change {n}", [], AT, AT, None, AT)
+            for n in (7, 8)
+        ]
+
+    repo, written = _repo()
+    head = {"head_sha": "a" * 40, "base_sha": "b" * 40, "files": ["original.py"]}
+    repo.pr_heads_by_number.return_value = {
+        7: {**head, "opened_at": AT},
+        8: {**head, "opened_at": AT.replace(hour=9)},
+    }
+    repo.get_state.return_value = ""
+    monkeypatch.setattr(gh, "github_items_since", items)
+    await w._sync_items(FORK, repo, w.CodePrHistoryResult(), w.KeepOut(FORK, w.WORKER_ACTOR))
+    got = {
+        r["number"]: (r["head_sha"], r["base_sha"], r["files"]) for r in written["code_gh_items"]
+    }
+    assert got == {7: ("a" * 40, "b" * 40, ["original.py"]), 8: ("", "", [])}

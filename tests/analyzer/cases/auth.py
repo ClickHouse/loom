@@ -5,10 +5,10 @@ copy and its delete, the JIT registry reads, the standing of a delegated token's
 and of a connected account's owner, the token list, SCIM's user, subject and
 revocation reads, the ClickHouse statements of the Postgres authority's paths for the
 tokens and bots, the bots listing's read of each bot's use on the ledger, and the label
-state of the namespaces a request names (their settings and incarnations), and the bot a
-public client's URL is registered to. The OAuth
-exchange and grant change claims are leases (`server.core.leases`), whose statements are
-recorded with the leases."""
+state of the namespaces a request names (their settings and incarnations), the bot a
+public client's URL is registered to, the refresh grant a refresh and a logout read, and
+the pages of `loom cell scim`'s provisioning census. The OAuth exchange and grant change
+claims are leases (`server.core.leases`), whose statements are recorded with the leases."""
 
 from __future__ import annotations
 
@@ -132,6 +132,20 @@ async def _label_facts(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await namespace_labels.facts(ORG, [NS, "n2"])
 
 
+async def _kept_count(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The kept count's reads: the org's live label sets that hold a person's kept entry,
+    and the live rows of some shadows under some of them, less those a removal entry the
+    request does not hold leaves out, to a cap."""
+    from server.auth import namespace_labels
+    from server.core.label_scope import LabelScope
+    from server.memory.store import reads
+
+    await namespace_labels.kept_sets(ORG, "ana")
+    label = LabelScope(targets=(NS, "n2"), unheld={NS: ("team#0:everyone",)})
+    sets = {f"{NS}~derived": {3, 4}, "n2~derived": {5}}
+    await reads.set_row_counts(ORG, sets, label=label, cap=10_000)
+
+
 async def _public_clients(ch: RecordingCH, _c: dict[str, Any]) -> None:
     """The public client reads: the bot of an org registered under a client ID URL, and
     whether any org registers the URL, which the authorization endpoint reads first."""
@@ -140,6 +154,25 @@ async def _public_clients(ch: RecordingCH, _c: dict[str, Any]) -> None:
     url = "https://app.example.com/oauth/client.json"
     await machines.by_client_id_url(ORG, url)
     await machines.client_id_url_registered(url)
+
+
+async def _refresh_grant(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """The grant of a refresh token, a sign-in session's or a public client's."""
+    from server.auth.oauth_store import ClickHouseStore
+
+    await ClickHouseStore().refresh_grant("rid")
+
+
+async def _scim_census(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    """A page of each source the census reads before a cell requires SCIM, after a cursor:
+    the accounts, the refresh grants' sessions of either type and the service tokens."""
+    import time
+
+    from server.cli import cell_scim
+
+    cursor = {"bytes": 4096, "started": 1, "after0": "", "after1": "r1"}
+    for kind in cell_scim._SOURCES:
+        await cell_scim._page(ch, kind, cursor, time.monotonic() + 60)
 
 
 def _scim_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -167,5 +200,8 @@ def cases() -> list[Case]:
         Case("postgres_mode_token_reads", "server.auth", _postgres_mode, {}),
         Case("bots_listing_use", "server.identity.store.bot_use", _bots_use, {}),
         Case("namespace_label_facts", "server.auth.namespace_labels", _label_facts, {}),
+        Case("kept_count_reads", "server.auth.namespace_labels", _kept_count, {}),
         Case("public_client_reads", "server.auth.machines", _public_clients, {}),
+        Case("oauth_refresh_grant", "server.auth.oauth_store", _refresh_grant, {}),
+        Case("scim_census_pages", "server.cli.cell_scim", _scim_census, {}),
     ]

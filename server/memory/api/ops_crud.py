@@ -46,6 +46,7 @@ from server.memory.api.models_crud import (
     MemoryVerifyInput,
     MemoryVerifyOutput,
 )
+from server.memory.api.models_labels import disclosure_sent, no_disclosure
 from server.memory.app.amend import amend_audit_subject, handle_memory_amend
 from server.memory.app.apply_everywhere import handle_memory_apply_everywhere
 from server.memory.app.apply_ops import (
@@ -58,7 +59,7 @@ from server.memory.app.clean_up import handle_memory_clean_up
 from server.memory.app.curation import handle_memory_redact
 from server.memory.app.handlers import (
     handle_memory_clear,
-    handle_memory_delete,
+    handle_memory_delete_op,
     handle_memory_delete_version,
     handle_memory_get_by_id_op,
     handle_memory_get_op,
@@ -111,6 +112,12 @@ memory_set = Operation(
     # A removed field: served and named in `ignored_args`, never refused as a misspelled
     # `wait_for_verdict`.
     discarded_args=frozenset({"await_verdict"}),
+    # A disclosure is a person's decision, made in the dashboard.
+    person_fields=disclosure_sent,
+    # A call that names `disclosure` keeps no stored answer: only a person's own dashboard
+    # session discloses, which the handler alone checks, so a keyed call sent again is
+    # decided again, the preview and the confirm alike. Any other call keeps its answer.
+    keeps_answer=no_disclosure,
 )
 
 memory_pin = Operation(
@@ -143,7 +150,7 @@ memory_delete = Operation(
     name="memory.delete",
     input_model=MemoryDeleteInput,
     output_model=MemoryDeleteOutput,
-    handler=handle_memory_delete,
+    handler=handle_memory_delete_op,
     idempotent=True,
     required_role=Role.WRITER,
     audit=True,  # delete is auditable
@@ -268,6 +275,13 @@ memory_update_by_id = Operation(
     required_role=Role.WRITER,
     audit=False,  # The handler writes the hash-only row, in the row's namespace
     row_scoped=True,  # The handler authorizes the row's namespace
+    # A disclosure is a person's decision, made in the dashboard.
+    person_fields=disclosure_sent,
+    # A call that names `disclosure` keeps no stored answer: only a person's own dashboard
+    # session discloses, which the handler alone checks, as it alone reads the row for the
+    # caller, so a keyed call sent again is decided again, the preview and the confirm
+    # alike. Any other call keeps its answer.
+    keeps_answer=no_disclosure,
 )
 
 memory_apply_everywhere = Operation(

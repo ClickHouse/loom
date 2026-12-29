@@ -249,7 +249,9 @@ then the same call with `preview_sha256=<hash>` in place of `dry_run:=true`. The
 holds a SHA-256 of each email and display name salted by the org, with no secret in it,
 never the address: `namespace.get` and `collection.list` read it back to an administrator
 as a masked hint (`a•••@example.com`) and when each person was added, and as null to
-anyone else. Only an administrator changes it too: the owner completing a first write's
+anyone else, an administrator under an audience that narrows the request included
+([audience-scoped retrieval](../guides/audience-scoped-retrieval.md)), since that
+audience reads the answer too. Only an administrator changes it too: the owner completing a first write's
 registration ([registering a namespace](#registering-a-namespace)), who sets the
 namespace's other settings, is refused 403 `AUTH_INSUFFICIENT` on a call that sends either
 field, its dry run included, before anything is counted. Removing a person does not bring
@@ -345,9 +347,10 @@ sending `include_per_item: true` is served from the collection:
   `memory.export_evidence`, `namespace.snapshot`). No bulk read reads a mirrored
   document, so this limit binds the memories derived from the collection's documents
   ([labels](../architecture/labels.md#per-item-entries)). A bulk read that does not send
-  `true` serves none of those memories. A snapshot sent `true` holds another writer's
-  memory that carries a document of the collection only when this limit admits the
-  caller; the caller's own are held either way
+  `true` serves only the caller's own of those memories, and one that sends `false`
+  none. A snapshot sent `true` holds another writer's memory that carries a document of
+  the collection only when this limit admits the caller; the caller's own are held
+  either way
   ([per-item memories in a snapshot](memory/history-and-provenance.md#per-item-memories-in-a-snapshot)).
 
 Each takes `any`, every caller; `people`, a call with a person behind its credential: a
@@ -358,25 +361,37 @@ delegated token or an impersonation; or `off`, no caller. Empty, the default, ap
 deployment's `knowledge_recall_per_item_default` or `knowledge_bulk_per_item_default`,
 `any` unless a platform admin narrows it ([configuration](../reference/configuration.md)).
 A value this build does not know reads as `off`. Neither limit binds a caller's own rows
-read by key or listed (`memory.get`, `memory.bulk_get`, `memory.list`, `memory.keys`), a
-question or keyed read an agent calls without the automatic mark, a person's own reads on
-the dashboard or a person's data export (`erasure.export` of a `user_id`). The dashboard
-asks for per-item content on the bulk and recall reads and on the reads an earlier
-release's clients make on their own, so a person sees there what their access admits.
+read by key, listed, searched or read for a file (`memory.get`, `memory.bulk_get`,
+`memory.list` with no time field, `memory.keys`, `memory.search` with no time field,
+`memory.for_file`), exported with their links and chunks (`memory.export_evidence`) or
+served among the pinned and recent memories of the memory stack (`memory.stack`,
+`context.pack`) or in the profile (`profile.render`), a question or keyed read an agent
+calls without the automatic mark, a person's own reads on the dashboard or a person's data
+export (`erasure.export` of a `user_id`). A `memory.list` with `as_of` or `known_as_of` and
+`memory.proposals` read no writer, so a limit leaves out the caller's own rows there too.
+The dashboard asks for per-item content on the bulk and recall reads and on the reads an
+earlier release's clients make on their own, so a person sees there what their access
+admits.
 
 A read that a limit refuses leaves the collection's per-item content out: its documents
 and the memories derived from them, except the memories the caller wrote, on the reads
-above; a search serves none of them. The reads that count what they leave out, the
-document searches (`knowledge.search`, `search.query`) and the knowledge of
-`context.pack`, then answer the `include_per_item` entry of `applied` with
-`reason: "clamped"` and the limit's name in `setting` ([the read
-envelope](../reference/read-envelope.md)); any other read, such as `knowledge.get` or
-`knowledge.list`, leaves the collection's documents out and answers no entry. The entry
-names the limit whether or not any of the collection's documents matched, and counts in
-`left_out` only the documents the caller's own access admits, never a memory, so when a
-limit leaves out memories the caller's access admits, the entry answers `left_out: null`.
-A failed read of the limits serves no per-item content, notes `mirror_unread` in
-`degraded` and answers `left_out: null`.
+above. So `memory.search` still finds the caller's own memories, and an evidence export
+still exports their links and chunks, while a document search serves none of the
+collection's documents. The reads that count what they leave out, the document searches
+(`knowledge.search`, `search.query`) and the knowledge of `context.pack`, then answer the
+`include_per_item` entry of `applied` with `reason: "clamped"` and the limit's name in
+`setting` ([the read envelope](../reference/read-envelope.md)), and so do `memory.list`,
+`memory.keys`, `memory.bulk_get`, `memory.export_evidence`, the memories of
+`context.pack`, `profile.render` and `namespace.snapshot` when a label set they read
+carries a document the limit refuses. `memory.get` and `memory.search` answer the entry
+whatever they matched, and name the limit when a memory their label scope reads carries a
+document it refuses. A search's entry counts the memories its memory legs leave out with
+its documents. Any other read, such as `knowledge.get` or `knowledge.list`, leaves the
+collection's content out and answers no entry. The entry names the limit whether or not
+any of the collection's documents or memories matched, and counts in `left_out` only what
+the caller's own access admits: each such document once, whether the document, a memory or
+a profile section carrying it was left out. A failed read of the limits serves no per-item
+content and answers `left_out: null`; a document read notes `mirror_unread` in `degraded`.
 
 An administrator of the collection sets them through `collection.settings_set`, from a
 person's credential: an MCP call is refused. A call that sends the stored values changes
@@ -432,6 +447,7 @@ answers, as [the attribution opt-out](#attribution-opt-out) shows.
 | `label_person_writes`                                   | Governance | admin     | no      | `label_person_writes=true`                 |
 | `declassify_review`                                     | Governance | admin     | no      | `declassify_review=true`                   |
 | `decision_categories`                                   | Governance | admin     | no      | `decision_categories:='["billing"]'`       |
+| `mine_uploads`                                          | Governance | admin     | no      | `mine_uploads=true`                        |
 
 The five label fields are explained in [labels](../architecture/labels.md#default-label):
 `working_for` needs a default label, `declassify_role` takes `group:<id>` on a collection
@@ -557,9 +573,9 @@ every live replica reads public grants, the call answers 503 `OVERLOADED` with
 
 The grant takes two calls. The first, with `dry_run: true` or without `preview_sha256`,
 grants nothing: it answers `granted: false` and a `preview` of what the grant opens and
-what stays withheld, counted over what the caller reads. A grant to any other subject has
-no dry run: sent with `dry_run` or `preview_sha256`, it is refused with 422
-`reason: "nothing_to_preview"` and grants nothing.
+what stays withheld, counted over what the caller reads. A grant to any other subject
+takes the pair only to renew a collection-wide source's acknowledgement
+([renewing an acknowledgement](#renewing-an-acknowledgement)).
 
 | Field                    | Holds                                                                                                                                                                                                                                                                                                                                                     |
 | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -630,6 +646,39 @@ loom call grants.create org=acme namespace=col-handbook subject=public role=view
 `grants.revoke` of `public` stays callable everywhere, since it only narrows; its dry run
 lists what the revoke withholds, as for `everyone`. The design is in
 [sharing](../architecture/sharing.md#public-grants).
+
+### Renewing an acknowledgement
+
+A source read by every reader of its collection, whose upstream restricts items per
+person, keeps a person's acknowledgement of how many people read it
+([acknowledging a collection-wide source](knowledge.md#acknowledging-a-collection-wide-source)).
+A grant that adds a reader past that count renews it in the same call, so no grant widens
+the source without a person accepting the new count. `grants.create`, `grants.invite` and
+`grants.approve` take the same two calls a public grant takes:
+
+- sent with `dry_run: true`, the call writes nothing and answers `renewal`: `renewals`,
+  each source (`namespace`, `name`) with its stored `reader_count` and the
+  `reader_count_after` the grant leaves, at most 200 (`renewals_truncated` past them), and
+  the `preview_sha256` that confirms them. A grant that widens nothing answers an empty
+  list;
+- sent with that `preview_sha256` by a person over HTTP, it stores each source's
+  acknowledgement at its new count and grants, and answers `renewed`;
+- sent without it, or by an agent, a service account or a bot, while it would widen a
+  source, it is refused with 409 `reason: "acknowledgement_stale"`, naming the sources in
+  `sources`, and grants nothing; with a hash the counts no longer match, 409
+  `reason: "preview_changed"`, and a new dry run answers the new counts.
+
+A grant to an agent, a service account or `public` adds no person and renews nothing, and
+neither does a grant to a source on a collection a `public` grant on that collection
+opens. A `public` grant opens only the collection it names, so a grant that adds a reader
+to a collection under it still renews. A `namespace.join` that would widen such a source
+waits for an admin's approval, which renews it. The dashboard asks in the grant's own
+confirm (**Renew and add**, **Renew and grant**, **Renew and approve**), listing each
+source with both counts. Until every live replica runs the build that keeps
+acknowledgements, no grant is checked and the dashboard sends no `dry_run`, which an older
+replica would run as the grant itself. While the versions the live replicas run cannot be
+read, a grant to a person, a group or `everyone` is refused with a retryable 503
+`BACKEND_UNAVAILABLE` (`fleet_unread`) and grants nothing.
 
 ## Share across namespaces
 
@@ -1114,15 +1163,16 @@ What its members can then count on:
   carries that repository's `repo:<id>` tag, so it is not printed for a file of the same
   path in another repository; a rule with no `repo:` tag holds for the path wherever it is.
 
-Two figures say whether the team uses it, and both need `viewer`. The writers and new
-memories of each week come from [`insights.query`](../reference/operations/insights.md#insightsquery)
-over the `memory` table:
+Two figures say whether the team uses it, and both need `viewer`. The weekly counts
+of writers and new memories use [`insights.query`](../reference/operations/insights.md#insightsquery)
+over the `memory` table. This example requires a full server with
+`LOOM_CH_ANALYSIS_ENABLED=true`.
 
 ```python
 from loom import Agent
 
 WRITERS_BY_WEEK = """
-SELECT toStartOfWeek(created_at, 1) AS week, uniqExact(actor) AS writers, count() AS memories
+SELECT toStartOfWeek(created_at) AS week, uniqExact(actor) AS writers, count() AS memories
 FROM memory
 WHERE status IN ('active', 'conflicted')
 GROUP BY week
@@ -1324,7 +1374,7 @@ member's own namespace starts with the team's standing rules without asking for 
 | Operation                                                                                      | Answers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | [`namespace.inventory`](../reference/operations/namespace.md#namespaceinventory)               | What the namespace holds and who appears in it: live counts and newest write for memories, records, documents, runs and integrations; the member count; the agents, authors and subjects observed on memory rows; whether a real model and embedder serve the process that answered.                                                                                                                                                                                                                               |
-| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind (conflicts, disputed definitions, changed evidence, open reports, stale verifications, reviews, decisions that wait for review, proposals, duplicates, learnings, drafted answers, skill drafts, suite drafts, channels waiting for their notice, then corrections), a kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                    |
+| [`namespace.worklist`](../reference/operations/namespace.md#namespaceworklist)                 | What waits for a person's decision, by kind in a fixed order that starts with the conflicts, each kind of memory rows with its most served key first, with each kind's whole count and the operation that settles it ([below](#the-worklist)).                                                                                                                                                                                                                                                                     |
 | [`namespace.findings_history`](../reference/operations/namespace.md#namespacefindings_history) | The finding counts stored once a day for the last 30 days, 90 at most: each day's counts by rule, the codes that rose against the previous stored day, and the rules that did not run ([below](#stored-findings)).                                                                                                                                                                                                                                                                                                 |
 | `namespace.summary`                                                                            | Counts by memory type, top entities, recent writes and recalls, memories served to agents in seven days (`served_7d`), distinct agents, last activity ([below](#memories-served-to-agents)).                                                                                                                                                                                                                                                                                                                       |
 | `namespace.validate`                                                                           | An integrity report: stuck conflicts, low-confidence rows, rows still waiting for an embedding. Run it after a batch of writes or when a recall looks wrong. `keys` scopes the report to at most 200 memory keys, and a list that renders past 64 KiB (200 keys that average more than about 323 bytes) is refused with 422: send fewer or shorter keys.                                                                                                                                                           |
@@ -1570,13 +1620,28 @@ channels a source follows by name that wait for an admin to post and confirm the
 source's notice ([below](#channels-waiting-for-their-notice-in-the-worklist)), the
 `channel_proposed` kind the public Slack channels a source's propose item offered that
 wait for an admin to confirm them ([below](#channels-a-propose-item-offered-in-the-worklist)),
+the `observed_waiting` kind the observed sources where people wait to be listed
+([below](#people-waiting-on-an-observed-source-in-the-worklist)),
+the `accountable_person_needed` kind the bots' audience bindings whose accountable person
+is no longer an active person of the org
+([below](#bindings-that-need-an-accountable-person-in-the-worklist)), the
+`acknowledgement_due` and `declaration_due` kinds the sources read by every reader of
+the namespace that are due an acknowledgement or a declaration
+([below](#sources-due-an-acknowledgement-in-the-worklist)),
 the `question` kind the questions agents asked
 a person that wait for the answer ([below](#questions-in-the-worklist)), and the
 `correction` kind the
 [corrections](../architecture/corrections.md) that stopped or whose change plan waits
 for review ([below](#corrections-in-the-worklist)), and the `labelled_output` kind the
 runs whose labelled rows, or whose Declared complete writes into a target that asks for
-review, wait for the caller's review ([below](#labelled-outputs-in-the-worklist)). The
+review, wait for the caller's review ([below](#labelled-outputs-in-the-worklist)), the
+`publication_requested` kind the memories kept for a person who asks the caller to publish
+them to this namespace, the `publication_declined` kind the caller's own requests to
+publish that were declined
+([publication requests](../architecture/labels.md#publication-requests)), and the
+`label_item_gone` and `kept_person_inactive` kinds the memories that read for nobody, as an
+item of their label left Loom or as they are kept for a person who left
+([below](#memories-that-read-for-nobody-in-the-worklist)). The
 `link_suggestion` kind is the
 pending [link and kind suggestions](memory/link-suggestions.md) that a writer accepts or
 rejects with `memory.suggestion_decide`
@@ -1589,11 +1654,14 @@ every answer keeps it: conflicts, disputed definitions, memories contradicted by
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
 sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
 decisions that wait for review, decisions whose owner left, proposals, link suggestions,
-change requests, duplicates, learnings, drafted answers, skill drafts, document drafts,
-suite drafts, extractor audits, channels waiting for their notice, channels a propose item
-offered, questions, corrections, labelled outputs, then memories that name something of a
-replaced decision, so what is served wrong comes first, then what waits unserved, then what
-may only need a look.
+change requests, duplicates, learnings, drafted answers, proposed live operations, skill
+drafts, document drafts, suite drafts, extractor audits, channels waiting for their notice,
+channels a propose item offered, observed sources where people wait, bindings that need an
+accountable person, sources due an acknowledgement, sources due a declaration, questions,
+corrections, labelled outputs, publication requests, declined publications, memories whose
+items left, memories kept for people who left, then memories
+that name something of a replaced decision, so what is served wrong comes first, then what
+waits unserved, then what may only need a look.
 The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1603,9 +1671,12 @@ by default, at most 100), why its rows wait (`reason`), the operation and role t
 settle one (`settle_op`, `settle_role`), the lowest role that may list it
 (`listing_role`), and `capped` when its read stopped at a scan cap, so that `total` is a
 floor. On the assistant connection `truncated` is also set when rows of the kind were
-dropped to fit the tool result bound, and an answer that lists rows carries each kind it
-lists no row of as its counts, without `reason`, `settle_op`, `settle_role` and
-`listing_role` ([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). An
+dropped to fit the tool result bound, an answer that lists rows carries each kind it lists
+no row of as its counts, without `reason`, `settle_op`, `settle_role` and `listing_role`,
+and an answer that lists no rows leaves each null count out of every kind and, where it is
+over the bound or the reply budget of its call, carries kinds as their counts until it
+fits, the kinds with nothing waiting first
+([the assistant toolset](../reference/mcp.md#the-assistant-toolset)). An
 item names one row by its key, id, version and identity columns, with
 `source_class`, `sensitivity` and `updated_at`, and never carries its value. Under every
 kind it also carries who verified the row and when (`verified_by`, `verified_at`): empty
@@ -1639,10 +1710,12 @@ read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
-`skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
-`entity_suggestion`, `stale_term`, `report`, `answer_report`, `duplicate`,
-`curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
-`channel_pending_notice` and `channel_proposed`, which are listed to an admin.
+`decision_owner_inactive`, `skill_draft`, `document_draft` and `correction`, which are
+listed to a writer, and `entity_suggestion`, `stale_term`, `report`, `answer_report`,
+`duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
+`channel_pending_notice`, `channel_proposed`, `observed_waiting`,
+`accountable_person_needed`, `kept_person_inactive`, `acknowledgement_due` and
+`declaration_due`, which are listed to an admin.
 
 A server process runs one read of a kind of entries at a time for one namespace, limit,
 read scope and label scope (two under the Postgres memory authority, where a call that
@@ -1782,7 +1855,14 @@ its owner tags, never by a name. Each
 entry has `target_kind` `memory`, `state` `open`, in `open_count` the person's open
 decisions, in `waiting_since` the oldest one's said time, in `target_key`, `agent` and
 `ref` that decision's key, writer agent and id, which `loom review show` reads, and in
-`label` the owner's name as its record quotes it. Besides `entity_suggestion`, no other
+`label` the owner's name as its record quotes it. The entry names in `source_class` the
+class that name is read by: the copied class (`imported` or `external`) of a decision
+copied from outside Loom, and `imported` when a source named the owner, quoted from it or
+read from its own field, or when its record stores no basis for the owner. Over MCP the
+label of such an entry is fenced
+([provenance](provenance.md#copied-text-reaching-a-model)). An entry whose owner a writer
+or a person signed in named, on a decision written in Loom, carries no `source_class`,
+and neither does one whose record quotes no owner. Besides `entity_suggestion`, no other
 kind's entry carries `open_count`. `loom worklist` names
 `loom review list --kind owner_inactive`, which lists every open decision whose owner
 left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
@@ -2391,6 +2471,68 @@ then waits for the app, shown on the source's details and `inspect`, and is read
 first sync after a person adds the app. A channel not to be read leaves the kind at once
 when an exclude pattern of the propose item matches its name, nothing joined or read.
 
+#### People waiting on an observed source in the worklist
+
+The `observed_waiting` kind lists the namespace's
+[observed sources](knowledge.md#observed-sources) where people presented their own
+account while the source's rate could not list them beside its presenters at its
+`listing_cadence_s`, so they wait and nothing is listed through their account. The kind
+is listed to an admin of the namespace (`listing_role: admin`), the role that sets a
+source's cadence; a writer or a viewer gets it in `not_listed` with `cause: role`.
+
+Each source is one entry, with `target_kind` `source`, `target_key` the source's name,
+`state` `waiting`, `waiting_since` when the first of those waiting presented, and a
+`label` that names the smallest cadence, in seconds, that lists every presenter and every
+waiting person, as inspect's `observed.smallest_cadence_s` does. It names no person and
+counts none. An admin settles it (`settle_op: knowledge.source.update`,
+`settle_role: admin`) by setting `kind_options.listing_cadence_s` to at least that
+cadence; the next sync pass admits those waiting, in the order they presented, and the
+source leaves the kind once nobody waits. When that cadence is above the most an update
+takes, half of `LOOM_KNOWLEDGE_SOURCE_ACL_STALE_SECONDS` and a day at most, the label says
+instead that no cadence lists everyone: the admin declares a higher rate for the source,
+or, while the bound is what holds the cadence below a day, an operator raises the bound.
+
+#### Bindings that need an accountable person in the worklist
+
+The `accountable_person_needed` kind lists the bindings of the bots enrolled on the
+namespace's sources ([per-item content under an audience bound to a
+bot](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot))
+whose accountable person is no longer an active person of the org: their account has no
+verified address, SCIM deactivated one, or a user erasure wrote `<erased>` in their place.
+While a binding's accountable person is inactive the bot reads none of the source's per-item
+items under that binding's group audience. The kind is listed to an admin of the namespace (`listing_role: admin`); a
+writer or a viewer gets it in `not_listed` with `cause: role`.
+
+Each binding is one entry, with `target_kind` `binding`, the source as `target_key`, the
+bot as `ref`, the group audience as `label`, `state` `accountable_person_inactive`, and
+`waiting_since` when the source's registration was last written. No entry names the
+person. A binding leaves the kind when an admin names a new accountable person for it or
+removes it (`settle_op: knowledge.source.update` with `audience_admission`, after its dry
+run; `settle_role: admin`).
+
+#### Sources due an acknowledgement in the worklist
+
+The `acknowledgement_due` kind lists the namespace's sources that every reader of it
+reads and that need a person's acknowledgement of what they expose, holding none that
+covers them now; the `declaration_due` kind lists its sources assigned to a worker that
+have not declared whether their upstream restricts items per reader (`upstream_rights`).
+Both are listed to an admin of the namespace (`listing_role: admin`); a writer or a viewer
+gets them in `not_listed` with `cause: role`.
+
+Each source is one entry, the earliest deadline first, with `target_kind` `source`,
+`target_key` the source's name, `state` `ack_due` or `declaration_due` before its
+deadline and `withheld` from it, `waiting_since` when the source was added, and a `label`
+that names the deadline. A source stored before every live process kept
+acknowledgements is due with no deadline until the first `knowledge_source_retire` pass
+after that stamps one, `knowledge_collection_wide_ack_grace_days` ahead. Past it the
+source is withheld: it serves nothing, its sync stores nothing new and no decision is
+mined from it, while its deletions still apply, and a search of the namespace names it
+in a `source_withheld` coverage note. A person admin settles it over HTTP
+(`settle_op: knowledge.source.update`, `settle_role: admin`): Renew on the source's card,
+or `knowledge.source.update` with `dry_run` and then `collection_wide_ack`, acknowledges
+it; a declaration in the source's Edit assignment, or `upstream_rights` on the update,
+declares it. The source serves again within 30 seconds.
+
 #### Questions in the worklist
 
 The `question` kind lists the namespace's open
@@ -2444,6 +2586,37 @@ A correction leaves the kind when its plan is accepted whole
 (`settle_op: knowledge.corrections.apply`, `settle_role: admin`; the accepter is a
 signed-in admin who did not prepare the plan), when its opener or an admin rejects the
 plan or cancels a correction that stopped, or when its host writes to it again.
+
+#### Memories that read for nobody in the worklist
+
+The `label_item_gone` kind lists the memories whose label carries an item that left Loom:
+its document was deleted, its source or mirror removed, or an erasure took it
+([labels](../architecture/labels.md#when-items-leave)). Such a memory reads for nobody,
+the person it is kept for included, until the item is shared again with a list that admits
+them. An entry is one memory, named by its id (`target_key` and `ref`) and never by its
+key, content or item, with its writer agent, `state` `kept` or `labelled`, and since when
+the `label_item_upkeep` worker found it in `waiting_since`. A memory kept for the caller
+is listed to the caller, with the label "kept in your own scope"; an admin of the
+namespace also sees each labelled one, with no label, each one kept for a writer that
+names no person, and each one kept for a person who left, labelled with the person. When
+the read of who left fails, those last are left out, the kind is `capped`, and `degraded`
+names `departed_unread`. The `kept_person_inactive` kind lists to the namespace's admins
+one entry per memory kept in the namespace for a person whose account was deactivated or
+removed, whether or not its items are there: named by its id in `target_key` and `ref`,
+with the person in `label` and when the person left in `waiting_since`, the person's first
+entry counting the person's memories in `open_count`.
+
+Both are settled by `memory.delete_unreadable`: `label_item_gone` declares
+`settle_role: viewer` and `kept_person_inactive` `admin`. The op deletes one memory by its
+id without reading its content, only for the memory's person or an admin of the namespace
+as the kind says, and answers `deleted: false`, as for a missing memory, to anyone else.
+Unlike `memory.delete`, it does not refuse the memory's content to later writes: the
+memory goes because nobody can read it, not because its writer took it back. A lock on the
+memory does not stop it, since nobody can read the memory to unlock it. Its audit row
+takes the memory's label, so it is served only to the readers the memory is. It is not
+served over MCP and the dashboard deletes nothing: `loom worklist --kind label_item_gone`
+and `--kind kept_person_inactive` print under each entry the `settle:` command that
+deletes it.
 
 #### Labelled outputs in the worklist
 
@@ -2514,11 +2687,16 @@ loom worklist --namespace <ns> --kind suite_draft          # the suites whose dr
 loom worklist --namespace <ns> --kind extractor_audit_due  # the source extractors whose links serve as leads, for an admin
 loom worklist --namespace <ns> --kind channel_pending_notice  # the followed channels waiting for their notice, for an admin
 loom worklist --namespace <ns> --kind channel_proposed     # the channels a propose item offered, for an admin
+loom worklist --namespace <ns> --kind observed_waiting     # the observed sources where people wait to be listed, for an admin
+loom worklist --namespace <ns> --kind accountable_person_needed  # the audience bindings whose accountable person left, for an admin
+loom worklist --namespace <ns> --kind acknowledgement_due  # the sources due an acknowledgement, for an admin
+loom worklist --namespace <ns> --kind declaration_due      # the worker sources due a declaration, for an admin
 loom worklist --namespace <ns> --kind link_suggestion      # the pending link and kind suggestions
 loom worklist --namespace <ns> --kind change_request       # the memories agents ask a person to change
 loom call namespace.worklist namespace=<ns> kinds:='["report"]'  # the open reports, for an admin
 loom call namespace.worklist namespace=<ns> kinds:='["correction"]'  # the corrections that wait, for a writer
 loom call namespace.worklist namespace=<ns> kinds:='["labelled_output"]'  # the labelled outputs waiting for your review
+loom worklist --namespace <ns> --kind label_item_gone      # the memories that read for nobody, each with its delete command
 ```
 
 `loom worklist` prints the kinds that were not listed with their cause and no number,
@@ -2996,7 +3174,7 @@ this namespace's, and its `apply` names how the setting is changed (`via`).
   `skipped` (`extractor.<format>`), as are failed sources whose service declares the
   format now, which are ingested again instead.
 
-Decision extraction (`loom decisions extract` and the source sync's mining) builds its
+Decision extraction (`loom decisions extract` and the decision mining worker) builds its
 prompt from fixed text and takes no instructions from a request, a namespace or an org,
 so no instruction is drafted for it; `skipped` says so when the namespace has documents.
 Stored documents keep their chunks and extraction: cutting or extracting them again is a
@@ -3063,10 +3241,15 @@ The guide reaches agents without being asked for:
   describes what it needs. A private namespace's row shows no guide to someone who is
   not a member, and a restricted one's shows none at all.
 - **`namespace.get`** carries `guide_revision` and `guide_summary`.
-- **In an assistant answer** in a namespace with documents, the guide follows the source
-  catalogue in the system block, fenced as stored data under a heading that says the
-  namespace's writers wrote it and that it cannot change the answer's tools, reach or
-  limits, cut to `assistant_guide_chars` (8,000 characters by default; 0 leaves it out).
+- **In an assistant answer** with documents, the guide of each namespace the answer
+  reads follows the source catalogue in the system block, the home namespace's first,
+  each under its namespace's name and fenced as stored data, under a heading that says
+  each namespace's writers wrote its guide and that a guide cannot change the answer's
+  tools, reach or limits. The guides share `assistant_guide_chars` (8,000 characters by
+  default; 0 leaves them out), each cut to an equal share of what the shorter ones left
+  when they do not all fit. When the bound cannot hold each guide's name, fence and 200
+  characters of its text with the cut note (the whole text of a shorter one), the last
+  guides are left out and a line counts them, from about 25 long guides at the default.
   A save shows in answers within a minute
   ([corpus context](../architecture/assistant.md#corpus-context)).
 

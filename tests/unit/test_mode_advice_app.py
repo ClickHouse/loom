@@ -87,7 +87,7 @@ def _standing(choice: Rung | None, data_sets: Iterable[str] = ("documents",)) ->
     caps = capabilities_from(held, report, DIGEST)
     sets = tuple(DataSet(n, held) for n in data_sets)
     terms = Terms("allowed")
-    flags = {"team_namespace": False, "permissioned": False}
+    flags = modes.ModeFlags(team_namespace=False, access="namespace")
     contract = Contract(
         version=2,
         engine="native",
@@ -613,17 +613,20 @@ def test_the_governance_pass_runs_the_advice_leg_last_with_its_own_stop(
     ("failing", "skips"),
     [
         ({"advice"}, True),
+        ({"floor"}, True),
+        ({"floor", "advice"}, True),
         ({"sources", "advice"}, False),
-        ({"floor", "advice"}, False),
+        ({"sources", "floor"}, False),
+        ({"optout"}, False),
         (set(), False),
     ],
 )
-def test_a_pass_whose_only_failures_are_the_advice_legs_waits_the_interval(
+def test_a_pass_whose_only_failures_are_the_floor_and_advice_legs_waits_the_interval(
     monkeypatch: pytest.MonkeyPatch, failing: set[str], skips: bool
 ) -> None:
-    """A failed advice namespace is due again a day later: no sooner pass repeats the
-    other legs for it, while any other leg's failure, the floor leg's included, keeps the
-    sooner retry."""
+    """A failed advice namespace is due again a day later and the floor leg's gauge keeps
+    its last count until it ages out: no sooner pass repeats the other legs for either,
+    while any other leg's failure keeps the sooner retry."""
     _legs(monkeypatch, mode_advice.Tally(), failing=failing)
 
     async def run() -> pass_context.PassContext:

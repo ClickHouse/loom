@@ -27,15 +27,16 @@ def mark_fetched(git_dir: str) -> None:
         pass
 
 
-# When each shared mirror last fetched its extra branches
+# When each shared mirror last fetched the extra branches of each glob list
 # (monotonic seconds). Several entries can share one mirror; the first entry
-# of a pass fetches, the rest skip within the pass interval.
-_EXTRA_FETCHED_AT: dict[str, float] = {}
+# of a pass with a list fetches it, the rest with that list skip within the
+# pass interval, and an entry with another list fetches its own.
+_EXTRA_FETCHED_AT: dict[tuple[str, tuple[str, ...]], float] = {}
 
 
-def _extra_fetch_due(git_dir: str, now: float) -> bool:
+def _extra_fetch_due(key: tuple[str, tuple[str, ...]], now: float) -> bool:
     gap = max(30.0, float(settings.code_ingest_interval_seconds) * 0.9)
-    return now - _EXTRA_FETCHED_AT.get(git_dir, -1e12) >= gap
+    return now - _EXTRA_FETCHED_AT.get(key, -1e12) >= gap
 
 
 async def _publish_clone_head(repo: Any, org: str, ns: str, head: str, branch: str) -> None:
@@ -50,7 +51,7 @@ async def _publish_clone_head(repo: Any, org: str, ns: str, head: str, branch: s
 async def fetch_extra_branches(cfg: Any, git_dir: str, result: CodeIngestResult) -> int:
     """The mirror carries every remote branch the entry's globs name
     (`git_extra_branches`): one `ls-remote`, one `fetch
-    --stdin`, no `--prune`, once per mirror per pass. A failure is counted
+    --stdin`, no `--prune`, once per mirror and glob list per pass. A failure is counted
     and logged, never fatal — the configured branch is already fetched and
     the pass indexes it. Returns the number of branches fetched (0 = unset,
     not due, or failed)."""
@@ -60,9 +61,10 @@ async def fetch_extra_branches(cfg: Any, git_dir: str, result: CodeIngestResult)
     if not globs:
         return 0
     now = time.monotonic()
-    if not _extra_fetch_due(git_dir, now):
+    key = (git_dir, tuple(globs))
+    if not _extra_fetch_due(key, now):
         return 0
-    _EXTRA_FETCHED_AT[git_dir] = now  # a failing remote is retried next pass, not next entry
+    _EXTRA_FETCHED_AT[key] = now  # a failing remote is retried next pass, not next entry
     try:
         remote = await gitrepo.remote_branches(
             git_dir,

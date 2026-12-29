@@ -75,7 +75,7 @@ class _FakeAgent:
         self.memory = memory
         self.agent = "bot"
         self.namespace = "support"
-        self.transport = SimpleNamespace(session_protection=None)
+        self.transport = SimpleNamespace(session_protection=None, automatic_per_item="own")
         self.closed_on: asyncio.AbstractEventLoop | None = None
 
     async def automatic_read(

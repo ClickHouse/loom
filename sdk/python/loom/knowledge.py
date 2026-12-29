@@ -15,12 +15,15 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from loom._not_applied import DOWNLOAD_ROUTE
+from loom._not_applied import DOWNLOAD_ROUTE, not_applied, not_applied_error
 from loom.errors import LoomError
 from loom.ops import (
     CodeLink,
+    CollectionListBody,
+    CollectionListOutput,
     DecisionChangeOut,
     DerivedFromOut,
+    KnowledgeSourceListOutput,
     PartOut,
     TextOwner,
     UseGuidance,
@@ -466,8 +469,11 @@ class KnowledgeClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
-    def _scope(self) -> dict[str, Any]:
-        return {"org": self._agent.org, "namespace": self._agent.namespace}
+    def _scope(self, namespace: str | None = None) -> dict[str, Any]:
+        return {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace if namespace is None else namespace,
+        }
 
     def _file_scope(self) -> dict[str, Any]:
         """The scope of an upload or a download, which run outside the op routes
@@ -711,6 +717,7 @@ class KnowledgeClient:
         self,
         source_uri: str,
         *,
+        namespace: str | None = None,
         include_superseded: bool = False,
         lines: tuple[int, int] | None = None,
         chars: CharSpan | None = None,
@@ -728,7 +735,10 @@ class KnowledgeClient:
         links: Mapping[str, Any] | None = None,
         explain: Literal["facets"] | None = None,
     ) -> dict[str, Any] | None:
-        """Fetch a single document by source_uri. Returns None when missing, unless a
+        """Fetch a single document by source_uri. Pass the namespace from list() when
+        reading a collection outside the agent's default namespace.
+
+        Returns None when missing, unless a
         live document replaces the address (a rename) or you hold an open draft there (a
         new document held for review): then the answer, with `found: False` and
         `replaced_by` naming that document as you may know of it, or `your_draft`.
@@ -784,15 +794,20 @@ class KnowledgeClient:
         `machine_authored`.
 
         `fields` keeps only those answer fields, beside `found`, `source_uri`,
-        `namespace`, `source_class`, the fields that say which answer it is
-        (`replaced_by`, `your_draft`, `draft`, and with `known_as_of` or `revision`
+        `namespace`, `source_class` and the rest of the document's information-flow label
+        (`audience_label`, `machine_authored`, `_meta`), the fields that say which answer
+        it is (`replaced_by`, `your_draft`, `draft`, and with `known_as_of` or `revision`
         `as_recorded`, `since` and `history_coverage`), so a rename or a draft is still
-        told from a miss, and the fields that say which span the answer holds and how it
+        told from a miss, the fields that say which span the answer holds and how it
         continues (`range`, `complete`, `evidence`, `body_total`, `truncated`, `cut`,
-        `set_changed`), a labelled document's `label`, and with `links` its `graph`. An
-        unknown name is refused (`ValidationError`, reason `unknown_field`); without
-        `content` the answer covers the whole span. A server a release behind names
-        `fields` in `ignored_args` and answers every field.
+        `set_changed`), a labelled document's `label`, with `fresh` what the source read
+        now or why it was not read (`fresh`, `fresh_unavailable`), with `links` its
+        `graph` and how it was read (`applied`, `ignored_args`, `namespaces_unread_count`;
+        a read at another time names in `ignored_args` what it does not read), and the
+        `audience` the answer was served for. An unknown name is refused
+        (`ValidationError`, reason `unknown_field`); without `content` the answer covers
+        the whole span. A server a release behind names `fields` in `ignored_args` and
+        answers every field, which this method raises as `NotAppliedError`.
 
         `fresh=True` also reads the document from its source now, through the source's
         own credential: the answer's `fresh` holds what the source holds now (`read_at`,
@@ -826,7 +841,7 @@ class KnowledgeClient:
         its rule, input, and, for a value read from the revision served, its span and an
         excerpt of the text there. A read with `known_as_of` or `revision`, or a server
         that does not know `explain`, raises `NotAppliedError`."""
-        payload = self._scope()
+        payload = self._scope(namespace)
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
@@ -868,6 +883,7 @@ class KnowledgeClient:
         self,
         source_uri: str,
         *,
+        namespace: str | None = None,
         chars: CharSpan | None = None,
         lines: tuple[int, int] | None = None,
         reply_chars: int | None = None,
@@ -895,7 +911,7 @@ class KnowledgeClient:
         its first page again. `fields` projects every page as `get` does, and each
         `cut.next` carries it on. `fresh=True` reads the document from its source with the
         first page, as `get` does; a later page does not read it again."""
-        payload = self._scope()
+        payload = self._scope(namespace)
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
         payload.update(_span(chars, lines, reply_chars))
@@ -938,8 +954,8 @@ class KnowledgeClient:
         `truncated: True` with that answer's `cut`. The answer's `degraded` and
         `ignored_args` gather those of every answer the server sent. `reply_chars` bounds
         each answer the server sends; without it an answer over HTTP holds every item
-        whole. `fields` keeps only those fields of each item, as `get` does, and
-        `include_hidden` and `include_superseded` apply to every item.
+        whole. `fields` keeps only those fields of each item, beside `deferred` and what
+        `get` keeps, and `include_hidden` and `include_superseded` apply to every item.
 
         `links` (as `get` takes it) also returns one `graph` walked from every item you
         may read. A server that does not walk from several items names `links` in
@@ -1240,9 +1256,37 @@ class KnowledgeClient:
         )
         return resp.content
 
+    async def collections(
+        self, *, cursor: str | None = None, include_document_counts: bool = True
+    ) -> CollectionListOutput:
+        """Find readable document collections in this org, including My files.
+
+        Use a row's namespace for list, get or sources. Titles can repeat.
+        Counts exclude child collections and mirrored copies. Even when the
+        count is zero, list(namespace=...) can return documents this caller
+        can read. Pass next_cursor for the next page.
+        """
+        body: CollectionListBody = {"include_document_counts": include_document_counts}
+        if cursor is not None:
+            body["cursor"] = cursor
+        page = await self._agent.client.collection.list(body)
+        if fields := not_applied(page, body):
+            raise not_applied_error("collection.list", fields, False, answer=page)
+        return page
+
+    async def sources(self, *, namespace: str | None = None) -> KnowledgeSourceListOutput:
+        """List document connections and sync status in one namespace or collection.
+
+        Defaults to the agent's namespace. Use list to browse the documents themselves.
+        """
+        return await self._agent.client.knowledge.source_list(
+            {} if namespace is None else {"namespace": namespace}
+        )
+
     async def list(
         self,
         *,
+        namespace: str | None = None,
         tags: list[str] | None = None,
         tags_every: bool = False,
         include_superseded: bool = False,
@@ -1270,7 +1314,10 @@ class KnowledgeClient:
         protected: bool = False,
         deleted_only: bool = False,
     ) -> dict[str, Any]:
-        """Paginated listing of this namespace's documents, or several namespaces' as one.
+        """List documents in one namespace or collection, or several as one.
+
+        Set `namespace` to a row's namespace from collections() to browse just that
+        collection. It defaults to the agent's namespace.
 
         Returns {"rows": [...], "next_cursor": str | None, "checked": [...],
         "mine_note": str}; each row names its namespace. Walk pages by threading
@@ -1339,7 +1386,7 @@ class KnowledgeClient:
         `stale`, `repo`, `cause`, `rests_on`, `mine`, `holds_hidden_text`,
         `hidden_not_checked`, `exclude_replaced`, `has_open_draft`, `my_drafts`,
         `protected` or `deleted_only`."""
-        payload = self._scope()
+        payload = self._scope(namespace)
         payload.update(
             {
                 "tags": tags or [],

@@ -16,7 +16,7 @@ reply budget, and how `render_next` renders a continuation for each transport.
 | Field                     | Type                    | Meaning                                                                                                                                                                                                                                                                    |
 | ------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `coverage`                | object or null          | What the read covered and what it may leave out ([coverage](#coverage)).                                                                                                                                                                                                   |
-| `applied`                 | list of objects         | Request options served differently from how they were asked.                                                                                                                                                                                                               |
+| `applied`                 | list of objects         | Request options served differently from how they were asked, and on a write the options whose default it took.                                                                                                                                                             |
 | `truncated`               | boolean                 | The answer was shortened.                                                                                                                                                                                                                                                  |
 | `cut`                     | object or null          | Where the reply was cut, what it left out and the call that reads the rest.                                                                                                                                                                                                |
 | `ignored_args`            | list of strings or null | Request fields this server does not read.                                                                                                                                                                                                                                  |
@@ -26,19 +26,21 @@ reply budget, and how `render_next` renders a continuation for each transport.
 
 An `applied` entry:
 
-| Field       | Meaning                                                                                                               |
-| ----------- | --------------------------------------------------------------------------------------------------------------------- |
-| `field`     | The input field, or the read parameter derived from the request, that was limited, such as `probes`.                  |
-| `requested` | The value the request sent, or the value derived for the read parameter.                                              |
-| `served`    | The value the read used.                                                                                              |
-| `setting`   | The setting that bounded it, when one did, by its settings field name, such as `knowledge_live_search_timeout_max_s`. |
-| `reason`    | Why it was served differently, as a code, such as `no_query`.                                                         |
-| `left_out`  | The `include_per_item` entry's count: the per-item items the caller may read that the read left out, 0 when none.     |
+| Field       | Meaning                                                                                                                                                                          |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `field`     | The input field, or the read parameter derived from the request, that was limited, such as `probes`.                                                                             |
+| `requested` | The value the request sent, or the value derived for the read parameter.                                                                                                         |
+| `served`    | The value the read used.                                                                                                                                                         |
+| `setting`   | The setting that bounded it, when one did, by its settings field name, such as `knowledge_live_search_timeout_max_s`.                                                            |
+| `reason`    | Why it was served differently, as a code, such as `no_query`; `default` for a default a write took, where `requested` equals `served` when the request sent the default's value. |
+| `left_out`  | The `include_per_item` entry's count: the per-item items the caller may read that the read left out, 0 when none.                                                                |
 
 The `include_per_item` entry's `served` is `{items, rows}`: which per-item documents the
 read served (`none`, `admitted`) and which rows carrying per-item entries (`none`, `own`,
 `admitted`) ([which reads serve per-item
-content](../architecture/access-lists.md#which-reads-serve-per-item-content)). Its
+content](../architecture/access-lists.md#which-reads-serve-per-item-content)). It adds
+`own_sections`, the labels of the profile sections the caller wrote that carry per-item
+entries, when the read served any. Its
 `left_out` counts what a read that served those documents would gather before its page
 is cut. The count does not read their text, so it can differ from what a call that sends
 `true` gathers where that read decides by the documents it found: a search that reads
@@ -46,11 +48,15 @@ its private namespaces first, and the wider width of the memory stack's knowledg
 passages. `left_out` is `null` when the count is incomplete: a read of the count failed,
 a read that counts did not finish (a `context.pack` section that failed or that its
 `deadline_ms` cut), or another read of the call left per-item content out without
-counting it, such as the memories a collection's limit leaves out. Its `reason` is
-`left_out`, or `clamped` when a collection's limit left the collection's per-item
-documents out, with the limit, `recall_per_item` or `bulk_per_item`, in `setting`
-([per-item limits of a
-collection](../features/namespaces-and-sharing.md#per-item-limits-of-a-collection)).
+counting it. Its `reason` is `left_out`, or `clamped` when a collection's limit left the
+collection's per-item documents, or the memories another writer derived from them, out,
+with the limit, `recall_per_item` or `bulk_per_item`, in `setting` ([per-item limits of a
+collection](../features/namespaces-and-sharing.md#per-item-limits-of-a-collection)). A
+memory left out because its label carries a per-item document, a profile section
+included, is counted by the documents it carries, under a collection's limit only those
+of the collections the limit refuses, each once whether the document or a memory carrying
+it was left out. A `memory.list` call that sends `"own"` or `false` counts the memories it
+leaves out instead, one each.
 
 `cut`:
 
@@ -77,7 +83,7 @@ the present and always carries `complete`, `legs`, `sources`, `withheld`, `trimm
 | `legs`                | One entry per corpus or source the read searched ([legs](#legs)).                                                                                                         |
 | `sources`             | The sources the read drew on and how current each copy is ([sources](#sources)).                                                                                          |
 | `sources_current`     | How many current sources the summary view left out of `sources`.                                                                                                          |
-| `sources_more`        | How many more sources that are not current the summary view left out.                                                                                                     |
+| `sources_more`        | How many more sources that are not current the summary view left out, or a [page](#parked-continuation) counts for the answer it continues.                               |
 | `withheld`            | Items held back, counted by reason ([withheld and trimmed](#withheld-and-trimmed)).                                                                                       |
 | `trimmed`             | Items a request option left out, counted by reason. A trim never makes the answer incomplete.                                                                             |
 | `gaps`                | What a read of another time leaves out.                                                                                                                                   |
@@ -87,7 +93,7 @@ the present and always carries `complete`, `legs`, `sources`, `withheld`, `trimm
 | `source_withheld`     | Sources in scope an admin withheld until they acknowledge what the source exposes.                                                                                        |
 | `rechecked`           | How many of the top hits the read rechecked live.                                                                                                                         |
 | `recheck_unavailable` | The refs of served hits whose access could not be rechecked live. No view cuts it.                                                                                        |
-| `source_notes_more`   | How many entries of `connect_to_read` and `source_withheld` the summary view left out.                                                                                    |
+| `source_notes_more`   | How many entries of `connect_to_read` and `source_withheld` the summary view left out, or a [page](#parked-continuation) counts for the answer it continues.              |
 | `summary`             | The block in one fixed sentence ([summary sentence](#summary-sentence)).                                                                                                  |
 
 Coverage counts only what the caller may read. A namespace the caller cannot read is
@@ -103,7 +109,7 @@ never named, and an item whose access list excludes the caller is counted nowher
 | `hits`                       | Hits the leg returned, when it reports them. For `links_expand`, the hits the expansion gave linked items, counted before the reply budget, which may leave a counted hit with neither `linked` nor `linked_cut`.                                                                                                              |
 | `ms`                         | Milliseconds the leg took.                                                                                                                                                                                                                                                                                                     |
 | `retry_after_s`              | Seconds until a rate-limited or broken upstream takes the leg's next call.                                                                                                                                                                                                                                                     |
-| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns.                                                                                                                                                                                                                                                                     |
+| `namespaces`                 | The readable namespaces a fan-out or scope limit concerns, or the ones a `tier_stop` names.                                                                                                                                                                                                                                    |
 | `namespaces_more`            | How many more names the summary view left out of `namespaces`.                                                                                                                                                                                                                                                                 |
 | `held_back`                  | `{count, reason}`: hits held back behind a leading answer.                                                                                                                                                                                                                                                                     |
 | `vector`                     | `{namespace, method, skipped}` per namespace: the vector index method used, or why it was not. A namespace the audience cut, which the leg counts and never serves, has no entry.                                                                                                                                              |
@@ -153,6 +159,7 @@ slow, else `warm`; it is absent when no vector read ran or none was measured
 | `breaker_open`            | Paused after repeated failures.                                                 | no      |
 | `fanout_limit`            | Too many namespaces; `namespaces` names the readable ones left out.             | no      |
 | `scope_ceiling`           | The scope is past its limit.                                                    | no      |
+| `tier_stop`               | The vector search of the question ended before the names in `namespaces`.       | no      |
 | `namespace_bound`         | A bound trimmed a `searched` leg; `namespaces` names those past it.             | no      |
 | `not_configured`          | The leg is not configured.                                                      | no      |
 | `sources_unread`          | Source states could not be read.                                                | no      |
@@ -172,11 +179,21 @@ slow, else `warm`; it is absent when no vector read ran or none was measured
 | `namespace_unavailable`   | Namespaces being restored or erased were left out; `namespaces` names them.     | no      |
 | `input_unavailable`       | A part this composite part reads from did not return.                           | no      |
 | `input_empty`             | A part this composite part reads from found nothing.                            | yes     |
+| `page_short`              | The page's head check refused more candidates than its refill rounds replaced.  | no      |
 | `policy`                  | An access rule denies the leg.                                                  | no      |
 
 A leg `skipped` for a reason that narrows was left out by the request: it is listed, but
 not selected, so it never makes the answer incomplete. A corpus the request did not ask
 for is not listed.
+
+A memory leg `partial` with `tier_stop` ran the vector search of the question over a
+scoped token's namespaces, one at a time in the token's order
+([tiers](../concepts/identities-and-namespaces.md#reading-several-namespaces)), and ended
+it at the first whose best match reached `LOOM_MEMORY_SEARCH_TIER_STOP_SIMILARITY`:
+`namespaces` names the readable namespaces it ended before. The legs that read every
+namespace in scope still read them, so a hit of one can still be served. A leg carries
+one reason: when a fan-out or scope limit also left namespaces out, the leg has the
+limit's reason and `namespaces` holds both groups, the limit's first, each name once.
 
 Under an audience ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)),
 a leg searched whole while the read lost a namespace to the audience is `partial` with
@@ -214,21 +231,21 @@ floor and `answer_first` for the rest.
 
 These reads list one leg per corpus:
 
-| Read                    | Legs                                                                                          | States and reasons                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| ----------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `search.query`          | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `live`, those it ran | `partial` with `fanout_limit` (or `scope_ceiling` on memory) and the names left unread, with `lexical_capped` or `sources_unread` on `knowledge`, or with `timeout` on `live` when its own bound left sources unasked; `searched` on `catalog` with `namespace_bound` and the namespaces of its scope (the knowledge section's) past its line bound, `partial` with `fanout_limit` when the knowledge section's fan-out left names unread, naming those, and those past it, or with the error code when the question could not be embedded, still naming them; `cut_off` with `deadline` when the search's deadline stopped the leg, `timeout` when its own bound did; `unavailable` with the error code; `skipped` with `filtered_out`, `identity`, `no_query`, `order_recent`, `not_at_record_time`, `not_permitted` or `not_configured` |
-| `conversation.search`   | `conversations`                                                                               | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `knowledge.search`      | `knowledge`                                                                                   | `searched`, or `partial` with `fanout_limit` and the names left unread, with `lexical_capped`, or with `sources_unread` when the source states could not be read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `memory.search`         | `memory`                                                                                      | `searched`, or `partial` with `fanout_limit` (or `scope_ceiling`) and the names left unread                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `memory.get`            | `memory`                                                                                      | `searched`, or `partial` with `audience`; `hits` counts the rows served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `memory.get_by_id`      | `memory`                                                                                      | `searched`, `hits` 1 for the row served and 0 for none; never `partial` with `audience`: the id's holders are judged under the audience, so a row held where it does not read answers as an id nothing holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `memory.list`           | `memory`                                                                                      | `searched`, or `partial` with `audience`; `hits` counts the rows served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `memory.history`        | `memory`                                                                                      | `searched`, or `partial` with `audience`; `hits` counts the rows served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `memory.record.query`   | `memory`                                                                                      | `searched`, or `partial` with `audience`; `hits` counts the rows served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `memory.record.history` | `memory`                                                                                      | `searched`, or `partial` with `audience`; `hits` counts the rows served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `context.pack`          | one per section the request asked for, in pack order                                          | `searched`; `partial` with `sources_unread` on `knowledge`; `cut_off` with `deadline` for a section the pack's deadline cut, or with `not_ready` for `mentor` or `namespace_health` when the other sections finished before its read did; `unavailable` with the error code; `skipped` with `filtered_out` under `reviewed_only`, with `identity` on `conversations` and `runs` under a narrowed request, or with `no_query` for a section without the words it searches by                                                                                                                                                                                                                                                                                                                                                                |
-| `skill.list`            | `skills`                                                                                      | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `code.search`           | `code`, only when an audience cut some of its namespaces                                      | `partial` with `audience`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Read                    | Legs                                                                                          | States and reasons                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ----------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `search.query`          | `memory`, `knowledge`, `profile`, `conversations`, `tracker`, `catalog`, `live`, those it ran | `partial` with `fanout_limit` (or `scope_ceiling` on memory) and the names left unread, with `tier_stop` on memory and the names the vector search of the question ended before, with `lexical_capped` or `sources_unread` on `knowledge`, or with `timeout` on `live` when its own bound left sources unasked; `searched` on `catalog` with `namespace_bound` and the namespaces of its scope (the knowledge section's) past its line bound, `partial` with `fanout_limit` when the knowledge section's fan-out left names unread, naming those, and those past it, or with the error code when the question could not be embedded, still naming them; `cut_off` with `deadline` when the search's deadline stopped the leg, `timeout` when its own bound did; `unavailable` with the error code; `skipped` with `filtered_out`, `identity`, `no_query`, `order_recent`, `not_at_record_time`, `not_permitted` or `not_configured` |
+| `conversation.search`   | `conversations`                                                                               | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `knowledge.search`      | `knowledge`                                                                                   | `searched`, or `partial` with `fanout_limit` and the names left unread, with `lexical_capped`, or with `sources_unread` when the source states could not be read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `memory.search`         | `memory`                                                                                      | `searched`, or `partial` with `fanout_limit` (or `scope_ceiling`) and the names left unread, or with `tier_stop` and the names the vector search of the question ended before                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `memory.get`            | `memory`                                                                                      | `searched`, or `partial` with `audience`; `hits` counts the rows served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `memory.get_by_id`      | `memory`                                                                                      | `searched`, `hits` 1 for the row served and 0 for none; never `partial` with `audience`: the id's holders are judged under the audience, so a row held where it does not read answers as an id nothing holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `memory.list`           | `memory`                                                                                      | `searched`, or `partial` with `audience`; `hits` counts the rows served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `memory.history`        | `memory`                                                                                      | `searched`, or `partial` with `audience`; `hits` counts the rows served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `memory.record.query`   | `memory`                                                                                      | `searched`, or `partial` with `audience`; `hits` counts the rows served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `memory.record.history` | `memory`                                                                                      | `searched`, or `partial` with `audience`; `hits` counts the rows served                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `context.pack`          | one per section the request asked for, in pack order                                          | `searched`; `partial` with `sources_unread` on `knowledge`; `cut_off` with `deadline` for a section the pack's deadline cut, or with `not_ready` for `mentor` or `namespace_health` when the other sections finished before its read did; `unavailable` with the error code; `skipped` with `filtered_out` under `reviewed_only`, with `identity` on `conversations` and `runs` under a narrowed request, or with `no_query` for a section without the words it searches by                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `skill.list`            | `skills`                                                                                      | `searched`, or `partial` with `fanout_limit` and the names left unread                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `code.search`           | `code`, only when an audience cut some of its namespaces                                      | `partial` with `audience`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 The sections of `context.pack` are `skills`, `other_namespaces`, `working_memory`,
 `profile`, `namespace_health`, `namespace_guide`, `mentor`, `memory_stack`, `memories`,
@@ -249,13 +266,14 @@ search](../features/unified-search.md#sections-the-deadline-and-coverage)).
 
 ### Sources
 
-| Field            | Meaning                                                      |
-| ---------------- | ------------------------------------------------------------ |
-| `name`, `kind`   | The source and its reader.                                   |
-| `mode`           | How it is read: indexed, a rolling window, cached or live.   |
-| `state`          | `current`, `behind`, `not_syncing`, `paused` or `unknown`.   |
-| `last_synced_at` | When the source last synced.                                 |
-| `lag_bound_s`    | Seconds the source may go unsynced and still read `current`. |
+| Field            | Meaning                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `name`, `kind`   | The source and its reader.                                                                                                                             |
+| `mode`           | How it is read: indexed, a rolling window, cached or live.                                                                                             |
+| `state`          | `current`, `behind`, `not_syncing`, `paused` or `unknown`.                                                                                             |
+| `last_synced_at` | When the source last synced.                                                                                                                           |
+| `lag_bound_s`    | Seconds the source may go unsynced and still read `current`.                                                                                           |
+| `mining_queued`  | Documents whose decisions wait for the source's daily mining budget ([mining budget](../features/knowledge.md#a-sources-mining-budget-and-selection)). |
 
 `search.query`, `knowledge.search` and `context.pack` list the active sources of the
 namespaces their documents leg read: a source shown to every reader of its namespace,
@@ -294,6 +312,17 @@ have passed. A search whose read is still running 100 ms after it answered, or a
 deadline of its section when that comes first, reports the same, and the read runs on to
 keep the states for the next search. A worker turn that verifies its source drops the
 states kept for its namespace, so the next search on that replica reads them again.
+
+`mining_queued` counts the source's documents queued for its spent or paused daily
+mining budget; it is left out while none is queued. The count reads every mining row of
+the namespace's sources, and what it counts changes only in the decision mining worker's
+passes, so each server counts apart from the states and no search waits for a count: a
+search lists the count the server holds when it answers, and a states read counts the
+namespace again in the background once its count is two minutes old, or when the server
+holds none. A count is held for 20 minutes after it is taken, and one that cannot be read
+leaves the one before; with none held, as on a server's first search of the namespace,
+the sources are listed with their states and without it. `degraded` does not name it: the
+count is a figure beside the source, not a part of what the search read.
 
 ### Withheld and trimmed
 
@@ -374,6 +403,29 @@ not finish inside the fan-out's deadline. Except for a symbol-shaped question or
 refused `pattern`, the count is a lower bound on what the search would have read there
 whenever the vector leg would fill its pool of 200, and otherwise for a search without
 `expand` ([audiences and code](../architecture/sharing.md#audiences-and-code)).
+A `live.query` reply also counts one under `audience` for each `live` part of a composite
+call that the audience cut
+([running a composite read](../features/knowledge.md#running-a-composite-read)).
+
+`label` counts the rows of a namespace's derived shadow that a read under an audience
+left out for their label: one that names a namespace the caller reads and the audience
+does not, or the caller's own person entry, which the audience does not hold
+([labels](../architecture/labels.md#reading-a-shadow)). A search counts them by vector
+reads alone: a `memory.search` over the caller's namespaces ranks them with the fact leg of
+its main vector search, as it ranks the namespaces the audience cut, and the documents leg
+ranks them in one scan beside its vector leg's page, while each of its ranked reads counts
+`audience`. Each counts those at or above its page's last row, in the shadows of the
+namespaces the search reads and of those the audience cut. `memory.record.query` counts
+the records of those labels updated no earlier than the last row of its full page, or
+every one its page could hold when the page is shorter, and `memory.record.history` the
+versions of the record; a record of one user, which neither serves to an audience, leaves
+the leg `partial` with `audience`. A count reads only the labels whose every entry the
+caller holds, so it counts no row the caller could not read. The leg reads `partial` with
+`audience` when no count read them (a keyword-only search, a search of one memory
+namespace, a list other than the record reads), when the count fails, runs past its wait
+or is not sent for want of a free pool slot, and when their label carries mirrored items
+or the shadow holds more labels than one read loads or one statement binds. A narrowed
+summary states no `label` count, as it states no `audience` count.
 
 `labelled_namespace` counts namespaces, not items: the namespaces a read over several
 left out because their caller reads every namespace of their default label and the
@@ -399,15 +451,22 @@ caller nothing:
 | `namespace` | The collection that holds it, which the caller reads.                                                    |
 | `link`      | `connect_to_read` only: the dashboard's Connected accounts page for the source's kind. Absent otherwise. |
 
+`connect_to_read` names each observed source in a collection the search reads that the
+caller's person does not present to, and only for a person's own sign-in session or a
+token that reads as the person who minted it: a bot, a service token, a delegated call
+and one acting for someone else get no such note.
+
 A note carries no item of the source, no title and no count, and a source is listed once
 per reason. Either list makes the answer incomplete. `recheck_unavailable` names only hits
 the answer serves: each was admitted by its stored access list and is served as last
 synced, so it leaves `complete` alone, and a hit the recheck found the caller can no
-longer read is dropped with no trace in coverage. An answer served from several searches
-follows one rule per search. Under a code scope, `search.query` and `knowledge.search`
-carry the notes of the scoped repository's search beside the base search's whenever the
-repository search answered, whether or not one of its hits is served, so a repository
-source the caller must connect to read is named even when that search found nothing.
+longer read is dropped with no trace in coverage. A hit of an observed source in one of
+the first `rechecked` places is always named: no credential of the source rechecks it. An
+answer served from several searches follows one rule per search. Under a code scope,
+`search.query` and `knowledge.search` carry the notes of the scoped repository's search
+beside the base search's whenever the repository search answered, whether or not one of
+its hits is served, so a repository source the caller must connect to read is named even
+when that search found nothing.
 With `glossary`, `knowledge.search` carries the notes of the glossary's pass beside the
 ordinary search's once a passage of the pass is served.
 
@@ -511,14 +570,15 @@ written again. `synced_from.synced_at` is a string, `""` when unknown, never `nu
 
 `matched_by` lists each kind once, in this order:
 
-| Kind      | The hit matched                                                                                                       |
-| --------- | --------------------------------------------------------------------------------------------------------------------- |
-| `literal` | the request's literal string (`contains`), which every hit holds, or an identifier of the query the literal leg found |
-| `words`   | the query's words, in the BM25 leg                                                                                    |
-| `meaning` | the query's meaning, in the vector leg                                                                                |
-| `key`     | an identifier the query names, in the exact-key leg                                                                   |
-| `title`   | the item's title; no leg of `knowledge.search` reports it                                                             |
-| `filter`  | only the request's filters: a hit of a listing by date whose query holds no word and that sends no `contains`         |
+| Kind             | The hit matched                                                                                                                                                                           |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `literal`        | the request's literal string (`contains`), which every hit holds, or an identifier of the query the literal leg found                                                                     |
+| `words`          | the query's words, in the BM25 leg                                                                                                                                                        |
+| `meaning`        | the query's meaning, in the vector leg                                                                                                                                                    |
+| `key`            | an identifier the query names, in the exact-key leg                                                                                                                                       |
+| `title`          | the item's title; no leg of `knowledge.search` reports it                                                                                                                                 |
+| `filter`         | only the request's filters: a hit of a listing by date whose query holds no word and that sends no `contains`                                                                             |
+| `citation_prior` | no part of the query: the request's `citation_prior` weighed the distinct citers of its document ([citation credits](../architecture/read-receipts.md#citation-credits)), after its kinds |
 
 A hybrid hit lists each leg that ranked it. A page served by one leg lists that leg's
 kind, and a search ordered by date lists `words` when its query has words, else `literal`
@@ -713,6 +773,48 @@ HTTP, as the search is; for anyone else the documents leg is `refused`. Under
 `lifecycle: exclude_archived` a page leaves out a hit whose source was archived after the
 cut; when the archives cannot be read it serves the hits as `include` would and says so in
 `applied`, as a search does.
+
+A page reads nothing the answer it continues left unread. Every leg that answer did not
+search whole, such as a memory leg `partial` past a namespace limit or a tier stop, is
+parked beside the hits the cut left out, whichever section those hits are of, and every
+page of the list lists it with the same state and reason and with the page's own `hits`, 0
+for a leg the page serves no hit of, so a page that lists one is not `complete`. Of the
+`namespaces` the list holds for a leg, a page names those its caller reads when the page
+is served. A cut holds the names that answer's view listed, and the list an answer or a
+page ordered by date stores to name its next documents holds the names its own view
+listed, so a page restates no name a view cut to a count. The count the list holds in
+`namespaces_more` is not checked again. A leg `skipped` for a reason that narrows is not
+listed again, and a leg's `ms`, `retry_after_s`, `held_back`, `vector`, `rerank`,
+`lexical`, `literal` and `tier` are that answer's alone. A section whose read fails on the
+page is listed as that read ended. On a page of a search ordered by date, the documents
+leg of the page's own search past its hits and its own `links_expand` leg stand in place
+of the first answer's when they are not `searched`, and take that answer's state, reason
+and `namespaces` when they are, since the page reads nothing before its cursor. The
+`facet_counts` leg of the page's own count, which covers the whole filter set, stands in
+place of the first answer's, so a page whose count is whole lists none. The page such a
+search names for its next documents when no cut parks one restates the legs of the answer
+that names it, a first answer's `links_expand` leg among them. Over MCP a page names the
+namespaces on the lines the first answer names them on; a memory leg that names both the
+names a limit left unread and those the vector search ended before has them all on the
+`Not read` line, since a page lists no `namespaces_searched`. A page's count line prints
+no zero for a section read partly of which the page serves no hit and its reply budget cut
+none.
+
+Nor is a page more complete for what else kept that answer from `complete`: a source that
+was not current, a source listed in `connect_to_read` or `source_withheld`, or a count it
+withheld. The list holds them as counts and holds no name, and every page of the list
+answers them, so such a page is not `complete`: under `withheld`, for each reason, the
+larger of the list's count and the page's own, never a sum, since the page's own search
+can count what the first answer counted; the sources that were not current in
+`sources_more`; and the listed ones in `source_notes_more`. A page names no source of the
+answer it continues: who is shown a source is not read again on a page. A page of a search
+ordered by date lists the sources of its own search past its hits, and its two counts are
+its list's less those it lists as not current or in `connect_to_read` and
+`source_withheld`. So a count is never a sum over the pages of a list: one rises only when
+a page's own search counts more than its list holds. The hits a page counts in
+`changed_since_page` are its own and are not held for the page after it. The summary
+states the withheld counts as a search's does; the two source counts are in the block
+alone.
 
 Under a reply budget a page reads its list in two windows at most. The first holds as many
 hits as the first answer kept, scaled by the page's budget against the first answer's, and

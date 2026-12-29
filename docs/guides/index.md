@@ -34,6 +34,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 
 ## Put Loom to work
 
+- [Trim `AGENTS.md` or `CLAUDE.md` without losing a rule's source](prune-agents-md-without-losing-rules.md).
+  Audit a line by its `loom:` marker, and record a removal with `decline N` or `keep N`.
 - [Import chat history](import-chat-history.md). Copy an account export or a local
   session file onto the conversation plane, then search it.
 - [Use Loom with Claude Code auto memory or Codex memories](use-loom-with-native-memory.md).
@@ -58,6 +60,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   and agent lessons into knowledge a later session can verify.
 - [Run the other cases of the knowledge factory example](knowledge-factory-cases.md).
   Cite a report from two collections, with a third outside the reply's audience.
+- [Best knowledge base for AI coding agents](best-knowledge-base-for-ai-coding-agents.md).
+  Docs, runbooks and lessons linked to the symbols they describe, on one self-hosted ClickHouse server.
 - [Answer repository questions without a checkout](repository-questions.md).
   Retrieve code and cite its file, lines, and revision.
 - [Make the agent use the code index in Cursor, Copilot CLI, Gemini CLI and OpenCode](code-hook-in-other-clients.md).
@@ -124,7 +128,9 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   The shared memory and the code index for a software factory. The proposed pilot reports no result.
 - [ClickHouse Loom vs code index and code graph tools](best-code-index-for-coding-agents.md).
   CodeGraphContext, Claude Context and codebase-memory-mcp, from each project's README.
-- [Shared code index and self-hosted code graph MCP server for coding agents](shared-code-index-and-code-graph-mcp.md).
+- [Best self-hosted code graph for AI coding agents](best-self-hosted-code-graph-for-ai-coding-agents.md).
+  One shared graph against a graph on one laptop, from each project's README.
+- [Coding agents: shared code index and self-hosted code graph](shared-code-index-and-code-graph-mcp.md).
   Compare ClickHouse Loom with SpannerCG, Graphify, Repowise, Sourcegraph MCP, CodeGraph, codebase-memory-mcp, Serena and CodeGraphContext, with Streamable HTTP MCP quickstart.
 
 ## Evaluate a workflow
@@ -135,6 +141,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   What each tool's own docs say it is for, where ClickHouse Loom fits, and where another tool fits.
 - [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
   Self-hosting, symbol links, commit staleness, a shared code graph, team memory, and a solo local setup.
+- [Best knowledge base for AI coding agents](best-knowledge-base-for-ai-coding-agents.md).
+  Self-hosting, open source, links to code, drift detection, agent access and team access scoping, from each project's own docs.
 - [ClickHouse Loom vs Mem0](loom-vs-mem0.md),
   [ClickHouse Loom vs claude-mem](loom-vs-claude-mem.md) and
   [ClickHouse Loom vs Supermemory](loom-vs-supermemory.md).

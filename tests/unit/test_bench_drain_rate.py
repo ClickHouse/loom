@@ -202,7 +202,7 @@ def _claims(monkeypatch: pytest.MonkeyPatch, publish: Any) -> list[Any]:
     monkeypatch.setattr(pg_memory, "release", release)
     monkeypatch.setattr(pg_memory, "hold_back", release)
     monkeypatch.setattr(app, "_publish_marked", publish)
-    claim = {"org": "o", "attempts": 0, "taken_over": False, "isolate": False}
+    claim = {"org": "o", "attempts": 0, "taken_over": False, "isolate": False, "undecoded": None}
     return [
         SimpleNamespace(
             **claim, namespace=ns, seq=i, suspect=suspect, deadline=time.monotonic() + 30

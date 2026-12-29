@@ -153,6 +153,14 @@ def test_a_label_at_the_right_end_moves_inside_the_image() -> None:
     assert all(w.x + len(w.text) * charts.CHAR_W / 2 <= charts.WIDTH for w in labels)
 
 
+def test_a_number_axis_label_at_the_right_end_moves_inside_the_image() -> None:
+    orders = [{"x": x, "y": 1} for x in (0, 60_000, 120_000)]
+    numbered = {"x": {"field": "x", "type": "quantitative", "title": "orders"}}
+    labels = x_labels(charts.layout(of("line", orders, **numbered)))
+    assert labels[-1].text == "120,000"
+    assert all(w.x + len(w.text) * charts.CHAR_W / 2 <= charts.WIDTH for w in labels)
+
+
 def test_a_pie_draws_a_slice_per_row_in_its_category_s_colour_and_lists_it_once() -> None:
     rows: list[dict[str, Any]] = PIE["chart"]["spec"]["data"]["values"]
     drawn = charts.layout(AssistantChart(**PIE["chart"]))

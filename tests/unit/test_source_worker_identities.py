@@ -273,6 +273,18 @@ def test_an_identity_turn_comes_first_and_draws_on_its_own_method_class(
     assert _claim().status == "none"
 
 
+def test_an_identity_claim_names_the_page_step_the_settings_hold(
+    world: _World, upstream_budgets: FakeBudgets, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an identity claim answers the model's default floor and retries rather
+    than the live settings at the claim, which a document claim answers."""
+    _identity_source(world, mirrored=False)
+    monkeypatch.setattr(settings, "knowledge_page_size_floor", 5)
+    monkeypatch.setattr(settings, "knowledge_page_retries", 0)
+    source = _identity_claim().source
+    assert (source.page_size_floor, source.page_retries) == (5, 0)
+
+
 def test_an_identity_turns_renewal_and_pages_draw_on_its_own_method_class(
     world: _World, upstream_budgets: FakeBudgets, stream: Any
 ) -> None:

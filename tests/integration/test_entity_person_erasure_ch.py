@@ -314,9 +314,9 @@ async def test_a_users_erasure_leaves_the_census_nothing_and_their_admin_decisio
 async def test_an_address_the_account_only_claims_reaches_no_ones_entity_rows(
     ch_client: Any,
 ) -> None:
-    """The directory ties the user to another person's email without verifying it: the
-    erasure leaves that person's records, suggestions and mention links, and the census of
-    the entity tables still counts nothing of the user."""
+    """The user's account stores another person's email unverified: the user's spellings
+    hold no such address, the erasure leaves that person's records, suggestions and
+    mention links, and the census of the entity tables still counts nothing of the user."""
     org = unique_org("entity-person-tie")
     register(ch_client, org, "eng")
     cy = _keys(org, "cy@example.com")
@@ -330,7 +330,7 @@ async def test_an_address_the_account_only_claims_reaches_no_ones_entity_rows(
         await put(org, "eng", "catalog:hr/list", "cy", email=["cy@example.com"])
         await pairs_store.insert([_suggestion(org, "eng", "c-y", "cy", cy)])
         await mention(org, "eng", "ada", "cy")
-        assert "cy@example.com" in await saga_steps.folded_spellings(org, ADA)
+        assert "cy@example.com" not in await saga_steps.folded_spellings(org, ADA)
         await saga_steps._step_erase_entity_person_by_user(org, ADA)
         residue = await census.table_residue(
             org,

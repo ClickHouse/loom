@@ -274,6 +274,51 @@ async def test_an_admin_restores_into_an_unregistered_target_in_use(wire, monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("taken_in", [ORG, "rival"])
+async def test_a_restore_names_where_its_snapshot_was_taken_only_in_its_scoped_row(
+    wire, monkeypatch, taken_in: str
+) -> None:
+    """A payload says where it was taken, and its caller sends it. Fails when the
+    namespace row a restore creates, which every member of the target reads, names that
+    org or namespace, or when the restore's audit row keeps them in fields its readers
+    do not scope."""
+    from server.erasure.domain.failure_reason import caller_audit_subject
+    from server.observability import audit as _audit
+
+    install, _grants = wire
+    ch = install(None, "kim@x", Role.WRITER)
+    recorded: list[dict[str, Any]] = []
+
+    async def _record(**row: Any) -> str:
+        recorded.append(row)
+        return ""
+
+    monkeypatch.setattr(_audit, "emit_strict", _record)
+    inp = _restore_input()
+    payload = inp.payload.model_copy(update={"org": taken_in})
+    out = await namespace_snapshot.handle_namespace_restore(
+        inp.model_copy(update={"payload": payload})
+    )
+    assert out.restored
+    [created] = ch.rows_for("loom.namespaces")
+    assert (created["namespace"], created["owner_email"]) == (NS, "kim@x")
+    assert created["description"] == "Restored from a snapshot"
+    [row] = recorded
+    assert (row["event_type"], row["org"], row["namespace"]) == ("namespace.restore", ORG, NS)
+    subject = row["subject"]
+    assert (subject["source_org"], subject["source_namespace"]) == (taken_in, "elsewhere")
+    stored = json.dumps(subject)
+    reads = frozenset({"elsewhere"})
+    whole = caller_audit_subject(row["event_type"], stored, readable_names=reads, org=ORG)
+    # Only a reader of the source in the target's own org gets the row as stored.
+    assert (whole == stored) is (taken_in == ORG)
+    for answered in (whole, caller_audit_subject(row["event_type"], stored, org=ORG)):
+        if answered != stored:
+            assert "elsewhere" not in answered and "rival" not in answered
+            assert json.loads(answered)["counts"] == subject["counts"]
+
+
+@pytest.mark.asyncio
 async def test_a_restore_refuses_an_unregistered_target_in_use(wire, monkeypatch) -> None:
     install, _grants = wire
     _in_use(monkeypatch)
@@ -864,3 +909,103 @@ async def test_a_restore_refusal_carries_the_hash_of_a_high_row(wire, monkeypatc
     (entry,) = refused.value.extra["held"]
     assert entry["content_sha256"] == sha256_value(_HELD_TEXT)
     assert sha256_value(_HELD_TEXT) in refused.value.message
+
+
+@pytest.mark.asyncio
+async def test_a_restore_stamps_what_its_grants_widen_before_and_after_them(
+    wire, monkeypatch
+) -> None:
+    """Fails when a restore whose snapshot grants a new person writes the grant with no
+    stamp of a source read by every reader of the target before it (a crash after the
+    write would leave the source widened unstamped) or after it (a grant landing in
+    between would go unseen)."""
+    from server.identity.api.models import _SnapshotGrantRow
+    from server.knowledge.app import collection_wide_ack
+
+    install, grants = wire
+    _in_use(monkeypatch)
+    grants[(ORG, NS, "kim@x")] = Role.ADMIN
+    ch = install(None, "kim@x", Role.VIEWER)
+    stamps: list[tuple[str, Any, int]] = []
+    found = collection_wide_ack.Widening.unread(NS)
+
+    async def stamp_widened(org: str, namespace: str, subjects: Any) -> Any:
+        stamps.append(("before", list(subjects), len(ch.inserts)))
+        return found
+
+    async def stamp_written(org: str, *checked: Any) -> list[Any]:
+        stamps.append(("after", list(checked), len(ch.rows_for("loom.namespace_grants"))))
+        return []
+
+    monkeypatch.setattr(collection_wide_ack, "stamp_widened", stamp_widened)
+    monkeypatch.setattr(collection_wide_ack, "stamp_written", stamp_written)
+    restore = _restore_input()
+    payload = restore.payload.model_copy(
+        update={
+            "grants": [_SnapshotGrantRow(subject="dee@x", role="viewer", granted_by="ops")],
+            "grant_count": 1,
+        }
+    )
+    out = await namespace_snapshot.handle_namespace_restore(
+        restore.model_copy(update={"payload": payload})
+    )
+    assert out.restored
+    granted = [r["subject"] for r in ch.rows_for("loom.namespace_grants")]
+    assert "dee@x" in granted
+    # The first over the subjects before any write, the namespace row included, the
+    # second after every grant row, from what the first found.
+    assert stamps == [("before", ["kim@x", "dee@x"], 0), ("after", [found], len(granted))]
+
+
+@pytest.mark.asyncio
+async def test_a_restore_its_stamp_refuses_writes_nothing_and_its_resend_completes(
+    wire, monkeypatch
+) -> None:
+    """Fails when a restore into a new target writes its namespace row before the stamp
+    of what its grants widen: refused there while the versions the live processes run
+    cannot be read, it would leave a namespace its caller owns with no admin grant, and
+    the resend, which refuses an owner who holds no admin, could never finish it."""
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import collection_wide_ack
+
+    install, grants = wire
+    _in_use(monkeypatch)
+    grants[(ORG, NS, "kim@x")] = Role.ADMIN
+    ch = install(None, "kim@x", Role.VIEWER)
+
+    async def unread() -> bool:
+        raise BackendUnavailableError("versions unread", reason="fleet_unread", retryable=True)
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", unread)
+    with pytest.raises(BackendUnavailableError):
+        await namespace_snapshot.handle_namespace_restore(_restore_input())
+    assert ch.inserts == []
+
+    async def not_kept() -> bool:
+        return False
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", not_kept)
+    out = await namespace_snapshot.handle_namespace_restore(_restore_input())
+    assert out.restored
+    [admin] = ch.rows_for("loom.namespace_grants")
+    assert (admin["subject"], admin["role"]) == ("kim@x", "admin")
+
+
+@pytest.mark.asyncio
+async def test_a_restore_its_checks_refuse_stamps_nothing(wire, monkeypatch) -> None:
+    """Fails when the stamp before a restore's writes runs ahead of the target's checks:
+    a caller who may not restore into a namespace would stamp its sources due."""
+    from server.knowledge.app import collection_wide_ack
+
+    install, _grants = wire
+    stamped: list[str] = []
+
+    async def stamp_widened(org: str, namespace: str, subjects: Any) -> Any:
+        stamped.append(namespace)
+        return collection_wide_ack.Widening.inert(namespace)
+
+    monkeypatch.setattr(collection_wide_ack, "stamp_widened", stamp_widened)
+    ch = install(_deleted_row(active=True), "mallory@x", Role.VIEWER)
+    with pytest.raises(AuthInsufficientError):
+        await namespace_snapshot.handle_namespace_restore(_restore_input())
+    assert (stamped, ch.inserts) == ([], [])

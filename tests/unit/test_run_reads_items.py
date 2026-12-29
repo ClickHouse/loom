@@ -191,7 +191,10 @@ async def test_two_items_of_one_mirror_are_two_rows_with_the_reader_and_audience
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     bound = SimpleNamespace(
-        mode="delegated", person="ana@example.com", audience=SimpleNamespace(wire=lambda: "")
+        mode="delegated",
+        person="ana@example.com",
+        audience=SimpleNamespace(wire=lambda: ""),
+        bot_for_group=False,
     )
     monkeypatch.setattr(run_reads.reach, "current", lambda: bound)
 
@@ -248,7 +251,9 @@ async def test_a_new_context_records_the_item_again(
     store: _CH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     await _record(_bot(), _served(DOC))
-    bound = SimpleNamespace(mode="own", person="", audience=SimpleNamespace(wire=lambda: "g1"))
+    bound = SimpleNamespace(
+        mode="own", person="", audience=SimpleNamespace(wire=lambda: "g1"), bot_for_group=False
+    )
     monkeypatch.setattr(run_reads.reach, "current", lambda: bound)
     await _record(_bot(), _served(DOC))
     assert [r["audience"] for r in _item_rows(store)] == ["", "g1"]

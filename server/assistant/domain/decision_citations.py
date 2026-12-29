@@ -1,8 +1,9 @@
 """The decision a verified memory citation names: where it came from, its source's title,
 the speaker, time and offset of its quote, the link that opens the quote, who decided it
-and who owns it, and the one line every client shows for it. Read off the decision rows
-and search hits the citation matched; a field those reads lack is '', null or false,
-never a guess. Pure: no I/O."""
+and who owns it, whether the version is current or superseded, and the one line every
+client shows for it. Read off the decision rows, search hits and history versions the
+citation matched; a field those reads lack is '', null or false, never a guess. Pure: no
+I/O."""
 
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from server.core.invisible_chars import INVISIBLE
 from server.knowledge.domain.discussion import clock_text
 from server.knowledge.domain.source_fields import display_link
 from server.memory.domain.decision_schema import BASES
-from server.memory.domain.lineage import ORIGINS
+from server.memory.domain.lineage import AUTHOR_STANCES, ORIGINS
 
 NAME_CHARS: Final = 80  # not a setting: the longest name or title the line shows
 # The bases of a person no one confirmed: a source's own field named them, or a writer
@@ -25,6 +26,11 @@ NAME_CHARS: Final = 80  # not a setting: the longest name or title the line show
 LEAD_BASES: Final = frozenset({"field", "asserted"})
 # The people a decision row names, each with the words that open its part of the line.
 _PEOPLE: Final = (("decision_maker", "decided by"), ("owner", "owner"))
+# The states a `memory.history` read gives a decision's version, by the flag it sets.
+_STATES: Final = ("current", "superseded")
+# The key of a history version's state in the read `history_version` builds, which no op
+# serves, so it also marks that read.
+_STATE_KEY: Final = "version_state"
 _MONTHS: Final = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 # The zero width non-joiner and joiner, which a script's words and an emoji sequence need
 # and which reorder no text: `_one_line` keeps them.
@@ -67,11 +73,13 @@ class CitedDecision(NamedTuple):
 
 def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
     """The decision a memory citation names, off `reads`, the items that hold its version
-    in the order the answer read them; None when none names a known `origin`. Its quote's
-    fields and link come from the decision whose quote is fullest (`_quote_rank`, the
-    first of equals), its source title from the first quote that names one, which only a
-    `search.query` hit serves, and each person field by field off the reads that name
-    them (`_people`). A field of the wrong shape reads as absent."""
+    in the order the answer read them, a `memory.history` row as `history_version` gives
+    it; None when none names a known `origin`. Its quote's fields and link come from the
+    decision whose quote is fullest (`_quote_rank`, the first of equals), its source title
+    from that quote's source (`_source_title`), its said time from the quote, else from
+    the reads (`_said_at`), each person field by field off the reads that name them
+    (`_people`), which a history version never does, and its state from the first history
+    version, the one read that states it. A field of the wrong shape reads as absent."""
     decisions = [read for read in reads if read.get("origin") in ORIGINS]
     if not decisions:
         return None
@@ -79,24 +87,66 @@ def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
     quote = as_mapping(node.get("quote"))
     offset = _ms(quote.get("offset_start_ms"))
     recording = _recording_file(quote)
-    quotes = (as_mapping(read.get("quote")) for read in decisions)
     fields = {
         "origin": node["origin"],
-        "source_title": next((t for q in quotes if (t := _one_line(q.get("source_title")))), ""),
+        "source_title": _source_title(quote, decisions),
         "speaker": _one_line(quote.get("speaker")),
-        # When the quoted words were said, else the row's `valid_at`: when the decision was
-        # made, for one mined from a meeting or a chat when its outcome was said.
-        "said_at": as_iso(quote.get("said_at")) or as_iso(node.get("valid_at")),
+        "said_at": _said_at(quote, node, decisions),
         "offset_ms": offset,
         "recording_file": recording,
         **_people(decisions),
         "version": _version(node),
+        "state": next((st for r in decisions if (st := r.get(_STATE_KEY)) in _STATES), ""),
     }
     link = link_at(
         display_link(as_text(quote.get("link"))) or "",
         offset if _plays_from_offset(quote, recording) else None,
     )
     return CitedDecision({**fields, "line": citation_line(fields)}, link)
+
+
+def history_version(row: Mapping[str, Any], versions: object) -> dict[str, Any] | None:
+    """The decision read a `memory.history` row is, for `decision_fields`: the version of
+    `versions`, that read's `decision_versions`, whose `memory_versions` lists the row's
+    version; None when none does. Its quote is the source of the version's `lineage`, of a
+    known origin, that said it (`_source_rank`), and its origin that source's, `recorded`
+    with none. Its `valid_at` is when the version was said. It names no people: a version
+    serves none, and the row's `value` is the decision's statement. Its state is the
+    version's flag, '' with neither set."""
+    cited = _version(row)
+    found = (
+        next(
+            (v for v in map(as_mapping, versions) if cited in _texts(v.get("memory_versions"))),
+            None,
+        )
+        if cited and isinstance(versions, list)
+        else None
+    )
+    if found is None:
+        return None
+    lineage = found.get("lineage")
+    known = [
+        s
+        for s in map(as_mapping, lineage if isinstance(lineage, list) else ())
+        if s.get("origin") in ORIGINS
+    ]
+    source = max(known, key=_source_rank, default=None)
+    return {
+        "origin": source["origin"] if source else "recorded",
+        "quote": None
+        if source is None
+        else {
+            "source_title": source.get("source_title"),
+            "speaker": source.get("speaker"),
+            "said_at": source.get("said_at"),
+            "offset_start_ms": source.get("offset_ms"),
+            "recording_file": source.get("recording_file"),
+            "link": source.get("link"),
+        },
+        "valid_at": found.get("said_at"),
+        "version_text": cited,
+        _STATE_KEY: next((st for st in _STATES if found.get(st) is True), ""),
+    }
 
 
 def link_at(link: str, offset_ms: int | None) -> str:
@@ -140,6 +190,59 @@ def citation_line(d: Mapping[str, Any]) -> str:
     return line + "".join(_person(d, role, words) for role, words in _PEOPLE)
 
 
+def _source_rank(source: Mapping[str, Any]) -> tuple[bool, bool, bool, float]:
+    """A lineage source's rank as the quote of its version, the highest cited (the first of
+    equals): one that stated the version (`AUTHOR_STANCES`) above one that said it again,
+    which may have been said after a later version was, then one the reader can open
+    (`_opens`) above one they cannot, then, of those that open alike, the later said, one
+    with no said time below one with a time."""
+    said = clean_datetime(source.get("said_at"))
+    authored = source.get("stance") in AUTHOR_STANCES
+    return authored, _opens(source), said is not None, said.timestamp() if said else 0.0
+
+
+def _opens(source: Mapping[str, Any]) -> bool:
+    """Whether the reader can open `source`: the history blanks the address and link, with
+    the title, of a document the reader cannot read."""
+    return bool(as_text(source.get("address")) or as_text(source.get("link")))
+
+
+def _said_at(
+    quote: Mapping[str, Any], node: Mapping[str, Any], decisions: Sequence[Mapping[str, Any]]
+) -> str:
+    """When the quoted words were said, else the first `valid_at` of a history version
+    (when the version was said, `history_version`), of `node`, then of the other reads of
+    `decisions` (when the decision was made, for one mined from a meeting or a chat when
+    its outcome was said); '' when none names a time."""
+    versions = (read for read in decisions if _STATE_KEY in read)
+    dated = (as_iso(read.get("valid_at")) for read in (*versions, node, *decisions))
+    return as_iso(quote.get("said_at")) or next(filter(None, dated), "")
+
+
+def _source_title(quote: Mapping[str, Any], decisions: Sequence[Mapping[str, Any]]) -> str:
+    """The title of the source `quote` is from, as the first quote of `decisions` from that
+    source (by speaker and said time), `quote` among them, names it; '' when none does. A
+    `memory.get` quote names none, and a quote from another source, such as a history
+    version's restatement, never gives one. A quote that names neither a speaker nor a
+    said time says nothing of its source, so only its own title counts."""
+    source = _source_of(quote)
+    if source == ("", ""):
+        return _one_line(quote.get("source_title"))
+    quotes = (as_mapping(read.get("quote")) for read in decisions)
+    return next(
+        (t for q in quotes if _source_of(q) == source and (t := _one_line(q.get("source_title")))),
+        "",
+    )
+
+
+def _source_of(quote: Mapping[str, Any]) -> tuple[str, str]:
+    return _one_line(quote.get("speaker")), as_iso(quote.get("said_at"))
+
+
+def _texts(value: object) -> list[str]:
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
 def _quote_rank(decision: Mapping[str, Any]) -> int:
     """How fully `decision` serves its quote: 2 for a quote that states how precisely its
     time is known (`memory.get`'s, whose link can open at its offset), 1 for one that does
@@ -166,8 +269,8 @@ def _plays_from_offset(quote: Mapping[str, Any], recording_file: int) -> bool:
 def _recording_file(quote: Mapping[str, Any]) -> int:
     """The recording file the quote's offset counts from (1-based) when its meeting was
     recorded in several files; 0 for one file or none, and for the first file of a quote
-    that names no file count, as a `search.query` hit's does: file 1 alone does not say
-    the meeting had several."""
+    that names no file count, as a `search.query` hit's and a history version's source's
+    do: file 1 alone does not say the meeting had several."""
     file, files = as_count(quote.get("recording_file")), as_count(quote.get("recording_files"))
     return file if file >= 2 or (file and files >= 2) else 0
 
@@ -177,8 +280,8 @@ def _people(decisions: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     that name them, which all hold the cited version: the name from the first, the basis
     from the first that serves one, which a `memory.get` projected to some fields leaves
     out, and whether it resolved to a person the reader can read from whether any names
-    the reader's address of them (`*_address`), which only a `memory.get` row serves; '',
-    None and False for one none names."""
+    the reader's address of them (`*_address`), which a `memory.get` row or a
+    `memory.chain` seed's decision record serves; '', None and False for one none names."""
     fields: dict[str, Any] = {}
     for role, _ in _PEOPLE:
         named = [(name, read) for read in decisions if (name := _one_line(read.get(role)))]
@@ -290,6 +393,7 @@ __all__ = [
     "CitedDecision",
     "citation_line",
     "decision_fields",
+    "history_version",
     "link_at",
     "said_date",
 ]

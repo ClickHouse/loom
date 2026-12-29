@@ -22,6 +22,7 @@ import pytest
 from server.core import instances
 from tests.integration import _in_process
 from tests.integration._resources import unique_org
+from tests.unit._fleet import lowest_live
 
 pytestmark = pytest.mark.asyncio
 
@@ -39,10 +40,7 @@ async def ns(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("needs LOOM_CH_HOST")
     from server.memory.app import names_replaced
 
-    async def every_replica_current(ch: Any, migration: int) -> bool | None:
-        return True  # this process sends no heartbeat
-
-    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    lowest_live(monkeypatch, instances.schema_version())  # this process sends no heartbeat
     names_replaced._LISTS.clear()
     async with _in_process.stores():
         yield f"sessions-{uuid.uuid4().hex[:8]}"

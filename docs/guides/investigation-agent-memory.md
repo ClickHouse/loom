@@ -1,12 +1,108 @@
 # Store an investigation agent's memory
 
 An investigation agent produces several kinds of state, and Loom has a plane for each. This
-page says which plane each kind goes to. Over MCP, an op your toolset does not list is called
-by name through `loom_op`.
+page says which plane each kind goes to. A writer on the `core` MCP toolset can
+call unlisted operations by name through `loom_op`.
 
 > **Warning:** one JSON blob per checkpoint through `memory.set` breaks recall. The embedded
 > text is a JSON prefix, the claim sits past the embed clip, and questions abstain.
 > `namespace.audit` flags this shape; see [optimize a namespace](optimize-namespace.md).
+
+## Hand off a support case
+
+For a team, choose [Connect an agent](../features/integrations/mcp-clients.md#connect-an-agent)
+in Settings. Give the person who confirms resolutions **Read and save** and
+the investigator **Read only**. Share the case key and the writer's agent name.
+Use the generated setup on its own. The manual options below cover a case
+launcher that already has the key and needs automatic recall.
+
+No code index is required. Connect the writer and reader to the same server
+and team namespace. Give each its own token. The [client setup table](../features/integrations/mcp-clients.md#which-settings-do-i-need)
+shows what to set for each client.
+
+### Save the finding
+
+Use a writer token with `toolset=coding` or `toolset=core`. Call
+`loom_memory_set` with a stable key for the finding. For example, in the
+team's default namespace, save this lead for a single case.
+
+```json
+{
+  "memory_key": "cases/OPS-42",
+  "memory_type": "semantic",
+  "value": {
+    "topic": "OPS-42",
+    "lead": "Replica recovery stopped on a full disk. Check free space and the latest allocation error.",
+    "evidence": "Recovery log, failed allocation during replica startup"
+  }
+}
+```
+
+Use `semantic` for findings other tickets should match. An [episodic
+entry](../features/memory/writing.md) can be read by key but stays out of
+memory search. Keep the lead short. Put the affected component and version,
+evidence references, completed checks and open hypotheses in separate fields.
+Keep sensitive material out. Give independent investigations distinct keys and
+store full reports as documents.
+
+### Choose one way to read
+
+- **The agent chooses when to look up a finding.** Give it a viewer token and one
+  plain [`/mcp?toolset=recall` entry](../features/integrations/mcp-clients.md#choosing-a-toolset).
+  Check that `tools/list` returns only `loom_memory_get` and `loom_search`. Keep
+  the writer connection and plugin hooks out of this session. Omit
+  `X-Loom-Code-Scope` to keep repository decisions out of the results.
+- **The plugin loads a known case.** Set the [Claude Code](../features/integrations/claude-code.md#one-case-per-session)
+  or [Codex](../features/integrations/codex.md#one-case-per-session) plugin to memory
+  mode and pass `LOOM_CASE_KEY=cases/OPS-42` for that session. Start the prompt
+  with a request such as “Investigate OPS-42. Writes have stopped.” The first
+  qualifying prompt naming just that case triggers one exact read. The plugin
+  quotes the matching `lead` as unverified and adds nothing on a miss. It skips
+  broad startup recall. Other hooks, including capture, keep their own settings.
+- **The launcher loads a known case.** If the launcher already reads Loom, use
+  [one lookup before starting the agent](#look-up-a-known-case-before-starting-the-agent).
+  This also works for keys that lack the case ID format the plugin expects.
+
+For the same case on plain MCP, call `loom_memory_get` once with
+`{"memory_key":"cases/OPS-42"}` in the team's default namespace. Pass the
+writer's `agent` when known. For a user or session key, include the writer's
+`agent`, `user_id` and `session_id`. If the addressed row is missing, the lookup
+can return another readable row with the same key from another writer or
+session. Check the case and scope in the finding. A miss ends the exact lookup.
+
+For a different ticket, call `loom_search` on a connection whose default
+namespace holds the team's findings. For example, try
+`{"query":"replica recovery failed allocation disk full"}`. Include the
+component and version when known. Use a component tag shared across
+incidents. An exact case tag would exclude other tickets.
+
+### Check the handoff
+
+Reuse only team findings. A reader with access to personal notes can get a
+private note when the team key is absent. Exclude `private: true` results and
+`memory.private_results` from a search. Compare the lead with current evidence.
+Reuse a completed check only when its scope, inputs and evidence still match.
+Always verify mutable state and required runbook checks. On a miss, conflict or
+stale finding, follow the normal investigation.
+
+### Look up a known case before starting the agent
+
+The launcher can call `loom_memory_get` once with the reader's permissions
+and the full key, such as `{"memory_key":"cases/OPS-42"}`. Pass a short,
+clearly marked lead only on a matching team hit. Keep the original prompt
+on a miss or private result and record errors separately. Remove any
+instruction to look up the key again. If the agent needs only the case files
+after this read, start it without an MCP connection or recall hooks.
+
+Count the launcher's lookup time. A lookup before the first prompt can save
+a model turn when the agent would otherwise wait for the lookup alone.
+An agent that asks for the finding and the first file together may take the
+same number of turns.
+
+When evaluating a handoff, score applicable findings, misleading leads and
+misses separately. Compare repeated checks, model requests, elapsed time and
+cost per correct diagnosis. Check that both clients see a corrected finding
+with the [shared memory checks](../getting-started/evaluate.md#shared-memory-across-clients).
 
 ## Where each kind of state goes
 
@@ -22,8 +118,9 @@ by name through `loom_op`.
 A small resume cursor (the ids already done) fits a working-memory block instead of a blob;
 see [trace and resume](trace-and-resume.md).
 
-Put the agent's **read contract** (how to navigate all of this) in a `profile.set` section, so
-every session loads it through `context.pack`.
+For sessions that use `context.pack`, put the agent's **read contract** (how to
+navigate this state) in a `profile.set` section. The `recall` toolset omits
+profiles and packs. Give its reader the case key directly.
 
 ## Keys and tags
 
@@ -80,8 +177,9 @@ while the writer is changed. It deletes nothing.
 | "Resume attempt N"                 | `context.fetch blob_key=sre/steps/<case>/<attempt>`                                                                                                |
 | "Load everything for this session" | `context.pack` with a `token_budget`                                                                                                               |
 
-Over MCP, [`loom_search`](../features/unified-search.md#loom_search) answers the first row: it searches memory, knowledge and
-conversations in one call.
+On the `core` toolset, [`loom_search`](../features/unified-search.md#loom_search)
+can search memory, knowledge and conversations in one call. On `recall` it
+searches memory alone by default.
 
 ## Related
 

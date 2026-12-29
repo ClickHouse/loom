@@ -35,7 +35,6 @@ from server.core import instances
 from server.core.ch import CHClient
 from server.core.datetimes import naive_utc_now_ms
 from server.erasure.store import census, mutations, steps_ledgers
-from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.trust import actor_for
 from server.observability import budget, capture_consent
 from server.settings import settings
@@ -44,7 +43,7 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 HOME, READ = "support", "policies"
-# Every column a judge row writes (`answer_judge._judge_row`).
+# Every column a judge row writes (`feedback_store.judge_row`).
 JUDGE_COLUMNS = (
     "answered_at",
     "ts",
@@ -209,8 +208,14 @@ async def test_the_judges_share_of_the_cap_is_read_from_the_spend_ledger(w: Worl
     assert stored is not None
     fp = aj.fingerprint(aj.config_for(JUDGE_MODEL, 32_000, 400))
     verdicts = dict.fromkeys(aj.CRITERIA, "yes")
-    with pipeline_actor(aj.JUDGE_ACTOR):
-        written = aj._judge_row(other, "correct", verdicts, stored=stored, judge=fp)
+    written = feedback_store.judge_row(
+        other.org,
+        stored,
+        label="correct",
+        verdicts=verdicts,
+        fingerprint=fp,
+        actor=aj.JUDGE_ACTOR,
+    )
     assert set(written) == set(JUDGE_COLUMNS)
     assert await _judge_rows(w, other.run_id) == [written]
     assert w.judge.calls == 6

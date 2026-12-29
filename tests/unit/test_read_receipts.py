@@ -2453,7 +2453,8 @@ class _Selected:
         self.stored = stored
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-        selected = set(re.findall(r"\w+", sql.split("FROM")[0]))
+        outer = sql.split(") AS picked", 1)[-1]  # past the recent layer's pick, if any
+        selected = set(re.findall(r"\w+", outer.split("FROM")[0]))
         return [
             {name: value for name, value in row.items() if name in selected} for row in self.stored
         ]
@@ -2495,6 +2496,7 @@ def test_a_file_lookup_records_the_stored_revision_of_the_rows_it_selects(
 
     stored = {
         "memory_id": "id-k",
+        "namespace": "n",
         "memory_key": "k",
         "memory_type": "semantic",
         "value": '"v"',
@@ -2529,6 +2531,7 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
     def stored(key: str) -> dict[str, Any]:
         return {
             "memory_id": f"id-{key}",
+            "namespace": "n",
             "memory_key": key,
             "memory_type": "semantic",
             "value": '"v"',
@@ -2574,8 +2577,9 @@ def test_a_file_row_behind_its_head_leaves_no_receipt(
 
 
 def _fact_hit(key: str, *, version: int) -> Any:
-    """A fact hit as its leg leaves it: its writer, and the hash of the body it read."""
-    hit = _hit(key, version=version)
+    """A fact hit as its leg leaves it: its writer, the class of its row, which a later
+    page compares with its head's, and the hash of the body it read."""
+    hit = _hit(key, version=version, source_class="asserted")
     hit._row_identity = ("a", "-", "-")
     hit._row_content_sha256 = SHA
     return hit

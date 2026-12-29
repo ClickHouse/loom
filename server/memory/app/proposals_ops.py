@@ -243,8 +243,10 @@ async def _admit_proposals(org: str, namespace: str) -> bool:
 
     if not pg.enabled():
         return False
-    # A copy rule can propose into the destination's readable shadow.
-    namespaces = label_scope.read_names(await label_scope.scope(org, [namespace]))
+    # A copy rule can propose into the destination's readable shadow, and the statements it
+    # guards read the caller's own kept captures there (`own`, or a set a limit clamps).
+    scope = await label_scope.scope(org, [namespace])
+    namespaces = label_scope.read_names(scope, table="loom.memory")
     return await pg_validation.admit_review_rows(org, namespaces)
 
 
@@ -539,8 +541,10 @@ async def _name_replaced(
     (`split_peers`). Any other row counts the peers of its `conflict_with` still live or
     waiting, which an accept of it flags (`live_peers`). A peer the caller's label scope
     leaves out is counted, as a keep replaces it (unless its standing outranks the kept
-    row) or flags it all the same, and never named. A read that fails fails the listing: a
-    keep would replace rows the answer did not name."""
+    row) or flags it all the same, and never named. The peers are rows of `namespace`
+    itself (`capture_review.peer_heads`), never of its derived shadow, so the label scope
+    leaves one out only by a removal. A read that fails fails the listing: a keep would
+    replace rows the answer did not name."""
     heads = await capture_review.peer_heads(org, namespace, rows, follow=own, ch=ch)
     in_scope = {
         memory_id: head

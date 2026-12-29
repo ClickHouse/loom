@@ -91,8 +91,16 @@ Mining a document is a derivation leg (`server.workers.derivation_census.DERIVAT
 each decision it writes carries the label derived from the document into the rows'
 namespace (`labels.derive_label`), so a decision mined from a document whose namespace
 carries a removal carries the same removal. A document whose derived label names a
-namespace is not mined, since a decision's record is kept only in the namespace itself;
-nor is a document of an access mirror, which its own access list serves.
+namespace is not mined, since a decision's record is kept only in the namespace itself.
+
+A document of an access mirror (a per-item item) is mined into the mirror, once every live
+server reads a decision there through its item's list (`decision_gates.per_item_ready`):
+its scope is its list origin (`decision_scope.item_scope`), so its decisions are placed
+only onto the extractor's decisions of that list origin, each new one keyed by it
+(`decision_scope.item_key`) and recording the list origin and the item it came from, and
+joined to no decision of the collection or of another list origin, not even by a link
+(`decision_lineage_write.link_scopes`). Such a decision carries the mirror's label and no
+item entry: who reads it is the item's list.
 """
 
 from __future__ import annotations
@@ -104,7 +112,7 @@ import logging
 import secrets
 import time
 from collections import defaultdict
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, tzinfo
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
@@ -114,22 +122,23 @@ import httpx
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from server.auth import machines
 from server.auth.authz import row_in_scope
+from server.auth.context import current_auth
 from server.code.app.prose_candidates import CodeDiscovery, discover_candidates
 from server.code.domain.extract.lang_markdown import is_markdown_path
 from server.code.domain.index.repos import derived_once
 from server.core.background import TaskSet, bounded_gather
 from server.core.ch import decision_reads, own_write_reads
 from server.core.datetimes import as_aware_utc
-from server.core.errors import LoomServerError
+from server.core.errors import LoomServerError, PreconditionFailedError
 from server.core.listed_names import quoted_name
 from server.core.naming import is_mirror_name
 from server.core.pg_lease import PublicationPending
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.knowledge.app import discussion_reads
 from server.knowledge.domain.discussion import Turn, TurnMap
-from server.knowledge.domain.rolling import may_be_rolling
+from server.knowledge.domain.removals import PRIVACY_CAUSES
+from server.knowledge.domain.rolling import Recorded, may_be_rolling
 from server.knowledge.domain.slack import MiningHold
 from server.knowledge.domain.source_fields import ITEM_TYPE_KEY
 from server.llm import customer
@@ -139,6 +148,7 @@ from server.memory.app import decision_lineage_write as placing
 from server.memory.app import decisions as svc
 from server.memory.app.check_flag_inputs import entity_names, glossary_terms
 from server.memory.app.decision_people_resolve import from_display_name, from_turn
+from server.memory.app.decision_scope_keys import other_stores, revised_keys
 from server.memory.domain import decision_attribution as attribution
 from server.memory.domain import decision_extract as dx
 from server.memory.domain import decision_versions
@@ -151,8 +161,11 @@ from server.memory.domain.decision_schema import (
     PROPOSED_TAG,
     SCHEMA_NAME,
     SOURCE_CHANGED_TAG,
+    WINDOW_TAG,
+    window_tag,
+    windowed,
 )
-from server.memory.domain.decision_scope import scope_of
+from server.memory.domain.decision_scope import Scope, disambiguated, item_scope, scope_of
 from server.memory.domain.decision_statement import alternatives, collapse_ws
 from server.memory.domain.delete_marks import DELETE_VERSION_TRACE
 from server.memory.domain.files import detect_value_files, normalize_files
@@ -161,6 +174,7 @@ from server.memory.domain.lineage import (
     DISCUSSION_ORIGINS,
     EXTRACTOR_AGENT,
     SUPPORTING_STATES,
+    WINDOW_CAUSE,
     CheckFlag,
     LineageEdge,
     Quote,
@@ -174,6 +188,7 @@ from server.memory.domain.lineage import (
 )
 from server.memory.domain.provenance import DeclaredSourceClass
 from server.memory.domain.quote_turns import locate_quotes, said_time, speaker_person_keys
+from server.memory.domain.record_kinds import state_writer
 from server.memory.domain.review_state import standing_reject
 from server.memory.domain.trust import confirmed, row_content_sha256, verification_state
 from server.memory.store import (
@@ -189,7 +204,7 @@ from server.memory.store import (
     memory_rows_by_identity_keys,
     records,
 )
-from server.observability import degradations
+from server.observability import cost_accumulator, degradations
 from server.observability.genai import llm_stage
 from server.operations.base import Role
 from server.settings.budgets import llm_max_tokens
@@ -206,7 +221,7 @@ EXTRACTED_CONFIDENCE = 0.5
 # no address and a refused one a decision a person marked wrong.
 _OWN_EDGE_STATES = ("live", "kept", "retired")
 # What lets a Slack copy `extract_document` refused be mined, by why its channel's notice
-# holds it (`slack_sources.copy_mining_hold`).
+# holds it (`mining_notice.copy_mining_hold`).
 _NOTICE_HELD: Final[dict[MiningHold, str]] = {
     "notice": "post the source's notice that names decision mining in the channel and "
     "confirm it first",
@@ -276,8 +291,15 @@ class RecordReport:
     race: str = ""
     # Why a placement left the candidate for a mining of the same revision (its target's
     # lease was busy, or the target or this document's edge on it moved since the read):
-    # reported as a transient refusal too, so the source's sync mines the document again.
+    # reported as a transient refusal too, so the mining worker mines the document again.
     retry: str = ""
+    # The decision its placement found is being stated again after a privacy removal
+    # (`placing.Placed.rederiving`): the run reports it as its re-derivation wait.
+    rederiving: bool = False
+    # The reason of the 503 the label of the decisions its placement found answered
+    # (`placing.Placed.label_wait`), or that of the decisions of another scope it was
+    # compared with (`placing.scope_match`): the run reports it as its label wait.
+    label_wait: str = ""
     # Preview evidence only: semantic hits never enter body["files"] or stored links.
     code_discovery: CodeDiscovery | None = None
 
@@ -367,13 +389,32 @@ class ExtractReport:
     # The reason of the 503 the document's label answered (`_label`): `rollout_incomplete`
     # until every live build applies removals and keeps a decision's on its record,
     # `derivation_pending` while the label state cannot be read; `document_revised` when
-    # the document was written again while the run read it (`_moved`); '' for none. The
-    # run wrote nothing and called no model; a caller that retries waits for it, as for a
-    # hold, rather than count a failed try.
+    # the document was written again while the run read it (`_moved`); '' for none. That
+    # run wrote nothing and called no model. Also the reason of a candidate's, the label
+    # of the decisions its placement or its link scopes' search found
+    # (`RecordReport.label_wait`): the run wrote its other candidates and left that one,
+    # or that one's link, after its model calls (`windows`). A caller that retries waits
+    # for it, as for a hold, rather than count a failed try.
     label_wait: str = ""
     # Whether the wait may be this document's alone: its own label carries an entry or a
-    # removal. One that carries none waits with every document of its namespace.
+    # removal, or a candidate waits. One that carries none waits with every document of
+    # its namespace.
     label_wait_own: bool = False
+    # A candidate was left because the decision its placement found is being stated again
+    # after a privacy removal (`RecordReport.rederiving`), which may last until the
+    # removal's deadline: the run wrote its other candidates, and a caller that retries
+    # waits for it, counting no try, until a run places the candidate.
+    rederive_wait: bool = False
+    # What the placement's model calls spent (`_lineage_call`), part of the run's spend:
+    # the mining worker books it to the source apart from the extraction's.
+    lineage_usd: float = 0.0
+    lineage_calls: int = 0
+    # Keys of the decisions another link scope asked to compare again
+    # (`ExtractSource.compare_again`) that the run left standing on the document without
+    # comparing them: the model did not state one again, or the run flagged it, proposed
+    # a change to it or left it to a person. The mining worker keeps them for the
+    # document's next mining (`_asked_left`).
+    asked_left: list[str] = field(default_factory=list)
 
     def reads_stopped(self) -> bool:
         return self.held is not None or self.out_of_time
@@ -529,18 +570,45 @@ def _may_go_on(report: ExtractReport, may_write: Callable[[], bool] | None) -> b
 @dataclass(frozen=True)
 class Target:
     """Where a run reads and writes: the namespace holding the document, the one whose code
-    index resolves its names, the one its rows go to, and the repository's `repo:<id>` tag
-    (empty with no repository, or one with no remote)."""
+    index resolves its names, the one its rows go to, the repository's `repo:<id>` tag
+    (empty with no repository, or one with no remote), the end of the window of a rolling
+    copy the decision mining worker recorded (None for any other document), the window
+    tag of each decision the run writes or tags (`_window_tags`), and for a per-item
+    document, its list origin's scope in the collection's mirror (`item`)."""
 
     doc_namespace: str
     code_namespace: str
     rows_namespace: str
     repo_tag: str = ""
+    window_end: datetime | None = None
+    window_tags: Mapping[str, str] | None = None
+    item: Scope | None = None
+
+    @property
+    def scope(self) -> Scope:
+        """The scope the run's decisions are placed in: the per-item document's list
+        origin, else the namespace its rows go to."""
+        return self.item or scope_of(self.rows_namespace)
+
+    @property
+    def source_namespace(self) -> str:
+        """The namespace that registers the document's source: the per-item document's
+        collection, else the document's own namespace, wherever its rows go."""
+        return self.item.namespace if self.item else self.doc_namespace
+
+    def key_of(self, category: str, scenario: str) -> str:
+        """The key a new decision of the run with `category` and `scenario` takes."""
+        return self.scope.key(category, scenario)
 
     @property
     def row_tag(self) -> str:
         """The tag the rows carry: the repository's, unless they are in its own namespace."""
         return "" if self.rows_namespace == self.code_namespace else self.repo_tag
+
+    def window_tag_of(self, key: str) -> str | None:
+        """The window tag the row at `key` carries (`decision_schema.WINDOW_TAG`), '' for
+        none; None when the run leaves the row's as it is."""
+        return None if self.window_tags is None else self.window_tags.get(key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -580,14 +648,21 @@ class ExtractSource:
     # An issue thread's one assignee, its decisions' owner lead (`_people_of`); None for
     # any other source.
     assignee: PersonRef | None = None
-    # What each decision is written with: the removals of the label derived from the
-    # document (`labels.derive_label`); None when it drops no namespace, and for a PR.
+    # The label derived from the document (`placing.decision_label`): its removals; None
+    # when it drops no namespace, and for a PR. A decision takes it joined with the
+    # labels of the decisions its placement reads (`placing.CandidateReads`).
     label: LabelSet | None = None
+    # The document's served row, which that label is derived from; None for a PR.
+    head: labels.SourceRef | None = None
+    # Keys of the document's decisions a mining of another link scope asked to compare
+    # again (`placing.ask_compare`): each is compared with the link scopes as one that runs
+    # no `decided_in` from the document yet, and asks nothing in turn.
+    compare_again: frozenset[str] = frozenset()
 
     @property
     def removals(self) -> frozenset[str]:
         """The removals of `label`, which each decision mined from the source carries."""
-        return frozenset(self.label.reach_removed) if self.label else frozenset()
+        return placing.label_removals(self.label)
 
     def cite(self, doc_namespace: str, section: str) -> str:
         """A row's source_resource_id: the PR citation itself, or a document section's
@@ -632,6 +707,8 @@ async def _target(
     # First, so nothing about the document's namespace reaches a caller who cannot read it.
     if not await _may(org, namespace, Role.VIEWER):
         return f"not allowed to read {org}/{namespace}"
+    if is_mirror_name(namespace) and (refused := await _per_item_refusal(repo, into)):
+        return refused
     if into not in (None, "repo", "source"):
         return f"--into is repo or source, not {into!r}"
     if not repo:
@@ -663,6 +740,11 @@ async def _target(
 
 
 async def _may(org: str, namespace: str, role: Role) -> bool:
+    """Whether the caller may act on `namespace` at `role`. A mirror opens to no token, so
+    only a run with no caller (the mining worker, the operator's CLI) reads or writes
+    one."""
+    if is_mirror_name(namespace):
+        return current_auth() is None
     try:
         # The refusal is the whole answer: an unverifiable grant counts as the server's.
         return await row_in_scope(org, namespace, role)
@@ -685,6 +767,8 @@ async def extract_document(
     may_write: Callable[[], bool] | None = None,
     writes: TaskSet | None = None,
     notice_checked: bool = False,
+    compare_again: Collection[str] = (),
+    rolling_copy: Recorded | None = None,
 ) -> ExtractReport:
     """Mine `source_uri`, a document in `namespace`, into decision records; `repo` names
     the repository its code names resolve in and `into` where the rows go (`_target`).
@@ -695,23 +779,25 @@ async def extract_document(
     pass is not stopped and it holds the source's lease); each such unit runs whole, held
     in `writes` (a fresh set when none is given) for `finish_writes`. A copy of a rolling
     source (`document_reads.rolling_window`) is refused before any chunk read or model
-    call, a dry run too: a decision would outlive the copy's window, and the model's
-    answer cache would keep text derived from it. So is a Slack copy whose channel's
-    members were not told that a model reads it (`slack_sources.copy_mining_hold`), unless
-    `notice_checked`: the sync worker's leg left such copies out already. A document of an
-    access mirror is refused before any read, and one whose decisions cannot take the
-    label derived from it (`_label`) before any chunk read. One written again while the run
-    read it waits (`_moved`)."""
+    call, a dry run too, unless `rolling_copy` is the copy as the decision mining worker
+    recorded it, so its decisions are purged with the copy's window: a copy written again
+    since waits (`document_revised`), and each decision resting on it carries the end of
+    its window, or an earlier one (`_window_tags`). So is a Slack copy whose channel's
+    members were not told that a model reads it (`mining_notice.copy_mining_hold`), unless
+    `notice_checked`: the mining worker left such copies out already. A document of an
+    access mirror is mined into the mirror under its list origin's scope, once every live
+    server runs the scope gate (`_per_item_refusal`, which refuses it before then and with
+    `--repo` or `--into`), and only for a source that may mine (`copy_refusal`, which
+    refuses a copy of a person's connected account before any chunk read, a dry run's
+    too). One whose decisions cannot take the label derived from it
+    (`_label`) is refused before any chunk read. One written again while the run
+    read it waits (`_moved`). `compare_again` names decisions of the document a mining of
+    another link scope asked to compare again (`ExtractSource.compare_again`)."""
     from server.knowledge.api.models_knowledge import KnowledgeGetInput
-    from server.knowledge.app.document_reads import document_chunks, ordinary_read, rolling_window
-    from server.knowledge.app.slack_sources import copy_mining_hold
+    from server.knowledge.app.document_reads import document_chunks, ordinary_read
+    from server.knowledge.app.mining_notice import copy_mining_hold, copy_refusal
 
     report = ExtractReport(source_uri, dry_run)
-    if is_mirror_name(namespace):
-        # A mirrored document is read through its own access list, which no decision row
-        # carries: every reader of the namespace would read what is mined from it.
-        report.error = "a document of an access mirror is not mined"
-        return report
     if error := no_model_error():
         report.error = error
         return report
@@ -727,16 +813,22 @@ async def extract_document(
             report.error = f"no live document {source_uri!r} in {org}/{namespace}"
             return report
         meta = doc.metadata or {}
-        if (window := await rolling_window(org, namespace, meta)) is not None:
-            report.error = (
-                f"{source_uri!r} is a copy of the rolling source "
-                f"{str(meta.get('source_name') or '')!r}: its terms (source_terms: rolling) "
-                f"bound each derived copy to a {window.days}-day window, so it is not mined "
-                "for decisions"
-            )
+        if is_mirror_name(namespace):
+            t = replace(t, item=await _item_scope(org, namespace, source_uri, head.access_json))
+            if why := await copy_refusal(
+                org, t.doc_namespace, t.source_namespace, source_uri, head.tags
+            ):
+                report.error = f"{source_uri!r}: {why}"
+                return report
+        if refused := await _rolling_refusal(
+            org, t.source_namespace, source_uri, meta, head, rolling_copy
+        ):
+            report.error, report.label_wait, report.label_wait_own = refused
             return report
+        if rolling_copy is not None:
+            t = replace(t, window_end=rolling_copy.ends)
         if not notice_checked and (
-            hold := await copy_mining_hold(org, namespace, source_uri, meta)
+            hold := await copy_mining_hold(org, t.source_namespace, source_uri, meta)
         ):
             report.error = (
                 f"{source_uri!r} is a copy of a Slack channel whose members were not told that "
@@ -762,13 +854,12 @@ async def extract_document(
         from server.identity.app import decision_categories
         from server.settings import settings
 
-        meta = doc.metadata or {}
         item_type = _item_type(meta)
         profile = dx.profile_for(item_type)
         categories: tuple[str, ...] = ()
         if profile == "discussion":
             try:
-                categories = await decision_categories.of(org, t.rows_namespace)
+                categories = await decision_categories.of(org, t.scope.namespace)
             except _REPORTED_ERRORS as e:
                 # Before any model call: a conversation's decisions take its categories.
                 report.error = f"could not read the decision categories: {_refusal(e)}"
@@ -796,6 +887,8 @@ async def extract_document(
             categories=categories,
             assignee=_assignee(item_type, located),
             label=label,
+            head=head,
+            compare_again=frozenset(compare_again),
         )
         report = await extract_source(
             org,
@@ -811,6 +904,63 @@ async def extract_document(
         return report
 
 
+async def _rolling_refusal(
+    org: str,
+    namespace: str,
+    uri: str,
+    meta: Mapping[str, Any],
+    head: _ServedRow,
+    copy: Recorded | None,
+) -> _Unlabelled | None:
+    """Why the copy at `uri` with `meta` is not mined now as a rolling copy, or None: one of
+    a rolling source mined with no `copy` the decision mining worker recorded, and one
+    derived again since the worker recorded it, which waits as the document's own
+    (`_revised`), since no recorded range holds the revision its decisions would cite."""
+    from server.knowledge.app.document_reads import rolling_window
+
+    if copy is not None:
+        return _revised() if head.revision != copy.revision else None
+    if await rolling_window(org, namespace, meta) is None:
+        return None
+    return _Unlabelled(
+        f"{uri!r} is a copy of the rolling source {str(meta.get('source_name') or '')!r}: a "
+        "rolling source's copies are mined only by the decision mining worker, which tracks "
+        "each mined revision's window"
+    )
+
+
+# The error of an extraction of a document of an access mirror before every live server
+# reads its decisions through the item's list.
+_PER_ITEM_ROLLOUT_REFUSAL: Final = (
+    "a document of an access mirror is mined only once every live server reads a decision "
+    "there through its item's list; run it again once every server runs this version"
+)
+
+
+async def _per_item_refusal(repo: str, into: Into | None) -> str:
+    """Why a document of an access mirror is not mined now: a repository or a destination
+    named (`repo`, `into`), since a per-item decision goes only to the mirror and is filed
+    under no repository's code names, or a live server that reads no decision in a mirror
+    (`decision_gates.per_item_ready`); '' when it is mined."""
+    if repo or into:
+        return (
+            "a document of an access mirror is mined into the mirror, never with --repo or --into"
+        )
+    if not await decision_gates.per_item_ready():
+        return _PER_ITEM_ROLLOUT_REFUSAL
+    return ""
+
+
+async def _item_scope(org: str, mirror: str, source_uri: str, access_json: str) -> Scope:
+    """The scope of the per-item document at `source_uri` in `mirror`, from the access list
+    its served row stores (`access_json`): the list origin it names, else the document's
+    own address, in the collection the mirror belongs to."""
+    from server.knowledge.app.mirrors import home_of
+    from server.knowledge.domain.access_list import from_json
+
+    return item_scope(await home_of(org, mirror), mirror, from_json(access_json).origin, source_uri)
+
+
 class _Unlabelled(NamedTuple):
     """Why a document's decisions are not mined (`ExtractReport.error`); the reason a
     caller waits out rather than count a failed try (`ExtractReport.label_wait`), and
@@ -821,10 +971,14 @@ class _Unlabelled(NamedTuple):
     own: bool = False
 
 
+# The label wait for every live build to keep removals: it lasts until the fleet mark.
+_FLEET_WAIT: Final = "rollout_incomplete"
+# The note of a candidate left while its decision is being stated again.
+_REDERIVING: Final = "its remaining sources are stating it again after a privacy removal"
 # What a label that cannot be stored or read yet waits for, by the reason its 503 names,
 # and what a document written again while the run read it waits for (`_moved`).
 _LABEL_WAITS: Final[dict[str, str]] = {
-    "rollout_incomplete": (
+    _FLEET_WAIT: (
         "a live build does not store this label or keep it on a decision's record; "
         "run it again once every build runs this version"
     ),
@@ -854,6 +1008,12 @@ async def _moved(
     now = await ordinary_row(address)
     if newest <= head.revision and now is not None and _served_as(now) == _served_as(head):
         return None
+    return _revised()
+
+
+def _revised() -> _Unlabelled:
+    """The wait of a document written again since a revision of it was read: the
+    document's own, so the next run reads the new revision."""
     reason = "document_revised"
     return _Unlabelled(
         f"could not label its decisions yet ({reason}): {_LABEL_WAITS[reason]}", reason, True
@@ -866,29 +1026,25 @@ def _served_as(row: _ServedRow) -> tuple[int, int, RowLabel]:
 
 
 async def _label(org: str, t: Target, head: labels.SourceRef) -> LabelSet | _Unlabelled | None:
-    """What each decision mined from the document `head` is written with: the label
-    derived from it into the rows' namespace (`labels.derive_label`) when it drops a
-    namespace, None when it drops none; else why nothing is mined. A label that names a
-    namespace is refused, since a decision's record is kept only in the namespace itself,
-    never in its derived shadow, and so is one that cannot be computed. One that cannot be
-    stored or read yet (503) is a wait (`_label_wait`), and so are removals until every
-    live build keeps them on a decision's record (`decision_gates.removals_ready`): an
-    older build's rewrite of the decision writes its record without them."""
+    """What each decision mined from the document `head` is written with, before the
+    decisions its placement reads join it: the label derived from it into the rows'
+    namespace (`placing.decision_label`) when it drops a namespace, None when it drops
+    none; else why nothing is mined. A label that names a namespace is refused, since a
+    decision's record is kept only in the namespace itself, never in its derived shadow,
+    and so is one that cannot be computed. One that cannot be stored or read yet (503),
+    removals before every live build keeps them on a decision's record included, is a wait
+    (`_label_wait`)."""
     try:
-        label = await labels.derive_label(org, t.rows_namespace, (head,))
+        label = await placing.decision_label(org, t.rows_namespace, (head,))
     except LoomServerError as e:
         if e.status_code == 503:
             return _label_wait(e, head)
         return _Unlabelled(f"could not label its decisions: {_refusal(e)}")
-    if label.stored_apart:
+    if label is not None and label.stored_apart:
         return _Unlabelled(
             f"its decisions would be labelled {', '.join(label.names)}, and a decision "
             "is recorded only where every reader of its namespace may read it: not mined"
         )
-    if not label.reach_removed:
-        return None
-    if not await decision_gates.removals_ready():
-        return _label_wait(machines.rollout_refusal(), head)
     return label
 
 
@@ -955,11 +1111,18 @@ async def extract_source(
             "answered nothing and failed when read again"
         )
     if report.error:
-        # Held, out of time or nothing read: such a run must not write or retire anything.
+        # Held, out of time, its keys unread or nothing read: such a run must not write or
+        # retire anything.
         return report
-    state.located = source.located
+    try:
+        t = replace(t, window_tags=await _window_tags(org, t, source, state, own))
+    except _REPORTED_ERRORS as e:
+        # Before any write: a decision would carry a window it does not have.
+        report.error = f"could not read the windows its decisions rest on: {_refusal(e)}"
+        return report
+    state.located, state.rolling = source.located, t.window_end is not None
     if not dry_run:
-        await _link_state(org, t, state, report)
+        await _link_state(org, t, state, report, source.compare_again)
     # An empty TaskSet is falsy: the caller's is told apart from none by `is None`.
     units = TaskSet() if writes is None else writes
     written = await _write_kept(org, t, source, state, dry_run, report, may_write, units)
@@ -969,13 +1132,88 @@ async def extract_source(
         await _retire(report, own, state, written, t.row_tag, may_write, units)
     if not dry_run:
         await _assert_links(org, t, state, report)
+        report.asked_left = _asked_left(source, state, report)
     return report
 
 
-async def _link_state(org: str, t: Target, state: _Kept, report: ExtractReport) -> None:
+async def _window_tags(
+    org: str,
+    t: Target,
+    source: ExtractSource,
+    state: _Kept,
+    own: Sequence[tuple[MemoryRow, Any]],
+) -> dict[str, str] | None:
+    """Memory key -> the window tag of each decision of the run's candidates, which a run
+    that writes it, or finds it still stated, moves its edge here to this revision for
+    (`_window_of`). None, leaving each row's tag as it is, for a run of a document under no
+    window none of whose rows carries a window tag."""
+    if t.window_end is None and not any(windowed(row.tags) for row, _record in own):
+        return None
+    return await _window_of(org, t, source.source_uri, state.keys)
+
+
+async def _window_of(org: str, t: Target, uri: str, keys: Collection[str]) -> dict[str, str]:
+    """Memory key -> the window tag of the decision at each of `keys` once this document's
+    edge on it cites this revision: the earliest end of the windows of the rolling copies
+    it rests on (`window_tag`), this one's (`Target.window_end`) and those its edges on
+    other documents cite at their revisions (`document_reads.copy_window_ends`), since the
+    governance pass stamps each edge by its own copy's range and the cascade purges a
+    decision at its first stamped edge; '' for one that rests on none."""
+    from server.knowledge.app.document_reads import CitedCopy, copy_window_ends
+
+    idents = sorted((t.rows_namespace, EXTRACTOR_AGENT, "-", "-", key) for key in keys)
+    stored = await decision_sources.edges_of_decisions(org, idents)
+    here = (t.doc_namespace, uri)
+    others = [e for es in stored.values() for e in es if e.state != "deleted" and e.address != here]
+
+    def cited(e: LineageEdge) -> CitedCopy:
+        return (e.doc_namespace, e.source_name, e.source_uri, e.doc_revision, e.first_written_at)
+
+    ends = await copy_window_ends(org, {cited(e) for e in others})
+    found = {key: [t.window_end] if t.window_end else [] for key in keys}
+    for e in others:
+        end = ends.get(cited(e))
+        if end is not None and e.key[4] in found:
+            found[e.key[4]].append(end)
+    return {key: window_tag(min(at)) if at else "" for key, at in found.items()}
+
+
+async def _tag_placed(org: str, t: Target, source: ExtractSource, rec: RecordReport) -> None:
+    """Set the window tag (`_window_of`) of the decision a candidate of a recorded rolling
+    copy was placed onto (`rec.memory_key`), on which this document's edge now cites this
+    revision: the placement writes its version or edge as any caller, which keeps the row's
+    reserved tag as stored. Under the decision's review lease, which a placement holds
+    too: of two copies placed onto it at once, the later to take it reads both edges."""
+    from server.memory.app.decision_review import review_lease
+
+    if t.window_end is None:
+        return
+    key = rec.memory_key
+    ident = decision_current.extractor_identity(org, t.rows_namespace)
+    row = await get_by_key(ident, key, scope=WHOLE_NAMESPACE, fresh=True, strong=True)
+    if row is None:
+        return  # deleted since the placement: no row carries a tag
+    async with review_lease(org, str(row.memory_id)):
+        window = (await _window_of(org, t, source.source_uri, [key]))[key]
+        await _reconcile_tags(rec, row, False, "", clears=False, window=window)
+
+
+def _asked_left(source: ExtractSource, state: _Kept, report: ExtractReport) -> list[str]:
+    """The keys of `source.compare_again` whose decision the run leaves on this document
+    without comparing it with the link scopes (`state.compared`): one of its own rows
+    that the retire step kept, the model having stated it no more, or one the run
+    flagged, proposed a change to or left to a person. A decision gone from the document
+    (`_retired_keys`) is not, nor is one a person marked wrong."""
+    return sorted((source.compare_again & state.own_keys) - state.compared - _retired_keys(report))
+
+
+async def _link_state(
+    org: str, t: Target, state: _Kept, report: ExtractReport, compare_again: Collection[str]
+) -> None:
     """What the run's lineage links start from, read once before its writes: whether they
     are written at all (`decision_lineage_links.ready`); then, together, the decisions
-    this document states whose set was never sent, which run no `decided_in` from it yet
+    this document states whose set was never sent, which run no `decided_in` from it yet,
+    with those of `compare_again`, which another link scope asked to compare again
     (`decision_lineage_links.unlinked`), and, for a run that places its candidates, its
     link scopes (`placing.link_scopes`; None when unread). Decisions that cannot be read
     leave `state.unlinked` unread, and none is compared with the link scopes again. A run
@@ -992,7 +1230,9 @@ async def _link_state(org: str, t: Target, state: _Kept, report: ExtractReport) 
 
     async def unlinked() -> dict[str, datetime] | None:
         try:
-            return await decision_lineage_links.unlinked(org, t.rows_namespace, state.edges)
+            return await decision_lineage_links.unlinked(
+                org, t.rows_namespace, state.edges, also=compare_again
+            )
         except Exception as e:  # noqa: BLE001 — the run's writes must not wait on its links
             log.warning("decisions extract: unlinked decisions unread: %s", e)
             return None
@@ -1000,7 +1240,7 @@ async def _link_state(org: str, t: Target, state: _Kept, report: ExtractReport) 
     async def link_scopes() -> list[str] | None:
         if state.classify is None:
             return []
-        return await placing.link_scopes(org, scope_of(t.rows_namespace))
+        return await placing.link_scopes(org, t.scope)
 
     state.unlinked, scopes = await asyncio.gather(unlinked(), link_scopes())
     state.link_scopes = None if scopes is None else tuple(scopes)
@@ -1043,13 +1283,19 @@ def _linked_keys(report: ExtractReport, state: _Kept) -> set[str]:
     wrote, revised, restated or placed a version onto, or left unchanged or with its
     outcome known with no set holding this document's link sent yet (`_unlinked`: a
     decision mined before its links were kept gains them), and those whose row or source
-    the retire step dropped; less those whose comparison with the link scopes was
-    deferred (`state.undecided`), whose sets keep the mark a mining of the same revision
-    compares them by."""
+    the retire step dropped (`_retired_keys`); less those whose comparison with the link
+    scopes was deferred (`state.undecided`), whose sets keep the mark a mining of the same
+    revision compares them by."""
     keys = {r.memory_key for r in report.records if _sends(state, r)}
-    keys.update(report.retired, report.retired_sources)
+    return (keys | _retired_keys(report)) - state.undecided
+
+
+def _retired_keys(report: ExtractReport) -> set[str]:
+    """The keys whose row or source on this document the retire step dropped: no longer
+    stated, stated under another key now, or stated by another document alone."""
+    keys = {*report.retired, *report.retired_sources}
     keys.update(line.split(" -> ", 1)[0] for line in report.replaced)
-    return keys - state.undecided
+    return keys
 
 
 def _sends(state: _Kept, r: RecordReport) -> bool:
@@ -1080,13 +1326,30 @@ async def _assert_links(org: str, t: Target, state: _Kept, report: ExtractReport
     until a set holding this document's `decided_in` is sent: another document's mining
     that restates the decision or places a version onto it, or a cascade act on it,
     before the document is mined again sends one, and the decision is not compared again.
-    Any other set not sent waits for its decision's next lineage event."""
+    A candidate that waits for a label (`RecordReport.label_wait`) sends no set either;
+    the worker counts no try for it until the row has waited out its passes. First of
+    all, the run asks the mining of other link scopes to compare the decisions each
+    standing candidate could not be shown (`state.asks`, `_asked`); a candidate whose
+    asks were not sent sends neither its scope link nor its set, so the mining of the same
+    revision asks again. Any other set not sent waits for its decision's next lineage
+    event."""
     from server.memory.app import decision_lineage_links as lineage_links
 
     if not state.links:
         return
     standing = {r.memory_key for r in report.records if r.action in _STANDING}
-    joined = [(key, m) for key, m in sorted(state.scope_links.items()) if key in standing]
+    waiting = {r.memory_key for r in report.records if r.label_wait}
+    asks = {
+        k: rows
+        for k, rows in sorted(state.asks.items())
+        if k in standing and k not in waiting | state.undecided
+    }
+    unasked = await _asked(org, t, asks, report)
+    joined = [
+        (key, m)
+        for key, m in sorted(state.scope_links.items())
+        if key in standing and key not in unasked
+    ]
     got = await bounded_gather(
         lineage_links.SENDS_AT_ONCE,
         (lineage_links.link_scope(org, m.owner_namespace, m.owner_key, m.link) for _, m in joined),
@@ -1101,7 +1364,7 @@ async def _assert_links(org: str, t: Target, state: _Kept, report: ExtractReport
     owned = {
         key for key, m in joined if (m.owner_namespace, m.owner_key) == (t.rows_namespace, key)
     }
-    keys = sorted(_linked_keys(report, state) - owned - unsent)
+    keys = sorted(_linked_keys(report, state) - owned - unsent - waiting - unasked)
     got = await bounded_gather(
         lineage_links.SENDS_AT_ONCE,
         (lineage_links.assert_set(org, t.rows_namespace, key) for key in keys),
@@ -1110,6 +1373,30 @@ async def _assert_links(org: str, t: Target, state: _Kept, report: ExtractReport
     for key, sent in zip(keys, got, strict=True):
         if isinstance(sent, BaseException):
             log.warning("decisions extract: lineage links of %s not sent: %s", key, sent)
+
+
+async def _asked(
+    org: str, t: Target, asks: Mapping[str, Sequence[MemoryRow]], report: ExtractReport
+) -> set[str]:
+    """Send the run's asks to compare decisions of other link scopes with its own again
+    (`placing.ask_compare`); answers the keys whose asks were not sent, so their sets are
+    held back and a mining of the same revision compares them and asks again: a label
+    that cannot be derived or kept yet (503) is the run's label wait, as a candidate's
+    is, and any other failure a refused write of the run."""
+    if not asks:
+        return set()
+    try:
+        await placing.ask_compare(org, t.rows_namespace, asks)
+    except Exception as e:  # noqa: BLE001 — an ask not sent holds its candidates back, retried with the document
+        if isinstance(e, LoomServerError) and e.status_code == 503:
+            _waits(report, str(e.extra.get("reason") or _code(e)))
+        else:
+            log.warning("decisions extract: asks to compare again not sent: %s", e)
+            report.refused += [
+                f"{key}: failed: its asks to compare again were not sent" for key in asks
+            ]
+        return set(asks)
+    return set()
 
 
 def _item_type(meta: Mapping[str, Any]) -> str:
@@ -1160,7 +1447,7 @@ async def _record_edges(
     `edges_moved`, and a failure lists every key of the batch in `edges_unwritten`, since
     it may come after part of the batch landed: the rows stand, and a later run (or, for
     a document, the lineage worker) writes a missing edge."""
-    cands = {svc.decision_key(c.category, c.scenario): c for c, _section, _texts in state.kept}
+    cands = {state.key_of(t, c.category, c.scenario): c for c, _section, _texts in state.kept}
     bodies = {
         r.memory_key: r.body
         for r in report.records
@@ -1249,6 +1536,7 @@ async def _wanted_edges(
                 said_at=said_time(quotes, loc.item_time if loc else None),
                 speaker=quotes[0].speaker if quotes else "",
                 speaker_keys=speaker_person_keys(quotes, loc.turn_map if loc else None),
+                scope=t.scope.value,
                 stance="states",
             )
         if flags.whole or stored is None:
@@ -1387,10 +1675,10 @@ async def _write_kept(
         for key, heir in state.heirs.items()
         if state.still.get(key) is not False and state.still.get(heir) is not True
     }
-    for cand, section, texts in _cap_order(source, state):
+    for cand, section, texts in _cap_order(t, source, state):
         if not _may_go_on(report, may_write):
             return None
-        key = svc.decision_key(cand.category, cand.scenario)
+        key = state.key_of(t, cand.category, cand.scenario)
         if key in kept_by:
             report.dropped.append(
                 Dropped(section, f"restates {kept_by[key]}, not found gone", cand.quote)
@@ -1446,10 +1734,7 @@ async def _write_kept(
             report.races.append(f"{rec.memory_key}: {rec.race} since the run read it")
         if rec.action == "row_changed":
             continue
-        if rec.retry:
-            # A transient refusal: the source's sync mines the document again for it.
-            reason = f"{rec.memory_key}: deferred: {rec.retry}"
-            report.dropped.append(Dropped(section, reason, cand.quote, refused=True))
+        _note_left(report, rec, section, cand.quote)
         if rec.action in _HOLDS_A_ROW:
             on_record.add(rec.memory_key)
         if dry_run and not rec.body.get("files"):
@@ -1459,6 +1744,33 @@ async def _write_kept(
         if rec.action == "flagged":
             report.flagged.append(rec.memory_key)
     return written
+
+
+def _note_left(report: ExtractReport, rec: RecordReport, section: str, quote: str) -> None:
+    """Note on the run's report what the candidate of `rec` left for a later run, which
+    the mining worker mines the document again for: a label it waits for, a transient
+    refusal, or a decision its remaining sources are stating again."""
+    if rec.label_wait:
+        _waits(report, rec.label_wait)
+    if rec.retry:
+        # A transient refusal: the mining worker mines the document again for it.
+        reason = f"{rec.memory_key}: deferred: {rec.retry}"
+        report.dropped.append(Dropped(section, reason, quote, refused=True))
+    if rec.rederiving:
+        # A wait, never a failed try: the mining worker mines the document again until the
+        # re-derivation ended and a run places the candidate.
+        report.rederive_wait = True
+
+
+def _waits(report: ExtractReport, reason: str) -> None:
+    """Note on the run's report that a candidate waits for a label (`reason`): a wait, as
+    for the document's own label, which the mining worker counts no try for until it has
+    waited out its passes. A wait for the fleet mark stays the run's whatever a later
+    candidate waits for: the worker mines such a row again only once the mark holds, with
+    no model call before."""
+    if report.label_wait != _FLEET_WAIT:
+        report.label_wait = reason
+    report.label_wait_own = True
 
 
 def _handled(rec: RecordReport, state: _Kept, written: set[str]) -> None:
@@ -1487,7 +1799,9 @@ _HOLDS_A_ROW: Final[frozenset[Action]] = frozenset(
 )
 
 
-def _cap_order(source: ExtractSource, state: _Kept) -> list[tuple[dx.Candidate, str, list[str]]]:
+def _cap_order(
+    t: Target, source: ExtractSource, state: _Kept
+) -> list[tuple[dx.Candidate, str, list[str]]]:
     """The kept candidates in the order `_write_kept` reconciles them: under a cap the
     own rows' first, in the reply's order, so a revision of a row the text edited keeps
     its place before a new decision takes it, under the row's key or, when the text
@@ -1500,7 +1814,7 @@ def _cap_order(source: ExtractSource, state: _Kept) -> list[tuple[dx.Candidate, 
         if key in state.own_keys and state.still.get(key) is False
     }
     return sorted(
-        state.kept, key=lambda k: svc.decision_key(k[0].category, k[0].scenario) not in first
+        state.kept, key=lambda k: state.key_of(t, k[0].category, k[0].scenario) not in first
     )
 
 
@@ -2147,6 +2461,16 @@ class _Kept:
     heir_votes: dict[str, list[tuple[bool, str]]] = field(default_factory=dict)
     # Keys this run recorded (written or revised), which can take a retired row's place.
     recorded: set[str] = field(default_factory=set)
+    # The keys of the document's own rows, of the run's new decisions and of the store's
+    # decisions of the run's scope a candidate restates (`_take_revised`): one recorded
+    # beside a decision of the collection's other store holds its key's disambiguated
+    # form (`key_of`).
+    taken: set[str] = field(default_factory=set)
+    # The candidate keys `_take_revised` read, which a later window does not read again,
+    # and whether the run's collection has another store, read at its first such window
+    # (`decision_scope_keys.other_stores`): with none, no key is disambiguated.
+    revisions_read: set[str] = field(default_factory=set)
+    beside_other_store: bool | None = None
     # Candidate keys that write nothing (`_held`): a candidate the support check names as
     # a line of the PR's unedited block, as a team decision a run linked to the PR
     # recorded, or as a decision a person deleted; `deleted` starts with the deleted keys.
@@ -2184,6 +2508,10 @@ class _Kept:
     reviews: _ReviewGuards = field(default_factory=lambda: _ReviewGuards())
     # The mined document as the run read it, set before the writes.
     located: Located | None = None
+    # Whether the run mines a rolling copy the decision mining worker recorded
+    # (`Target.window_end`), set before the writes: the retire step stamps this document's
+    # edges it lets go of (`_stamp_window`).
+    rolling: bool = False
     # key -> the located quotes of the candidate written under it, outcome first
     quotes: dict[str, tuple[Quote, ...]] = field(default_factory=dict)
     # key -> the people a conversation's quotes state of the candidate kept under it
@@ -2196,6 +2524,13 @@ class _Kept:
     # Keys of decisions found standing whose comparison with the link scopes was deferred
     # to a mining of the same revision: their sets are held back.
     undecided: set[str] = field(default_factory=set)
+    # key -> the decisions of other link scopes its comparison could not be shown
+    # (`placing.ScopeCompared.unseen`), whose own mining the run asks to compare them again
+    # once its writes are done (`placing.ask_compare`)
+    asks: dict[str, tuple[MemoryRow, ...]] = field(default_factory=dict)
+    # Keys of this document's decisions the run compared with the link scopes again
+    # (`_compare_again`): an ask another scope made for one is answered.
+    compared: set[str] = field(default_factory=set)
     # Whether the run sends lineage links (`decision_lineage_links.ready`), read once.
     links: bool = False
     # Keys of `edges` whose edge here runs no `decided_in` link yet, each with when the
@@ -2205,6 +2540,14 @@ class _Kept:
     # The namespaces of the run's link scopes (`placing.link_scopes`), read once for a run
     # that places its candidates; None when they could not be read.
     link_scopes: tuple[str, ...] | None = ()
+
+    def key_of(self, t: Target, category: str, scenario: str) -> str:
+        """The key of the run's decision with `category` and `scenario`: `t`'s, or its
+        disambiguated form when the decision holds that one (`taken`), recorded beside a
+        decision of the collection's other store under it."""
+        key = t.key_of(category, scenario)
+        moved = disambiguated(key, t.scope)
+        return moved if moved in self.taken else key
 
 
 @dataclass(frozen=True, slots=True)
@@ -2355,7 +2698,7 @@ async def _candidates(
         recorded=asked,
     )
     read_support = functools.partial(_read_support, llm, profile=profile, deadline=deadline)
-    state = _Kept(max_per_section, deleted={d.key for d in deleted})
+    state = _Kept(max_per_section, deleted={d.key for d in deleted}, taken=set(statements))
     stored = [(key, statements[key]) for key, _c, _s in known]
     # Read only with candidates to compare them to: none of them is the extractor's row.
     others = (
@@ -2387,14 +2730,65 @@ async def _candidates(
         if report.reads_stopped():
             break
         if verdicts is not None:
-            _check_window(org, t, source, grounded, verdicts, state, report)
-    if not report.reads_stopped():
+            support = _support_checked(source, grounded, verdicts)
+            try:
+                await _take_revised(org, t, [c for c, _notes in support if c is not None], state)
+            except _REPORTED_ERRORS as e:
+                # Before any of the window's keys is kept: a decision recorded at its
+                # disambiguated key would be placed, and written, beside it.
+                report.error = f"could not read the keys its decisions stand at: {_refusal(e)}"
+                break
+            _check_window(org, t, source, grounded, support, verdicts, state, report)
+    if not report.reads_stopped() and not report.error:
         await _confirm_gone(read_support, sent, stored, state, report)
     if report.held is not None:
         report.error = _held_error(org, report.held)
     elif report.out_of_time:
         report.error = "the run's time to read the document ran out; nothing was written"
     return state, answered
+
+
+def _support_checked(
+    source: ExtractSource,
+    grounded: list[tuple[dx.Candidate, str, list[str]]],
+    verdicts: dx.Verdicts,
+) -> list[tuple[dx.Candidate | None, list[str]]]:
+    """Each of a window's `grounded` candidates as the support check keeps it, with only
+    its supported claims, or None when it is dropped, and what was left out
+    (`dx.supported`). A decision read from a PR description is kept only with a
+    supported reason."""
+    out: list[tuple[dx.Candidate | None, list[str]]] = []
+    for i, (cand, _section, _texts) in enumerate(grounded):
+        checked, notes = dx.supported(i, cand, verdicts)
+        if checked is not None and source.profile == "pr_description" and not checked.reasons:
+            notes.append(dx.PR_NO_SUPPORTED_REASON)
+            checked = None
+        out.append((checked, notes))
+    return out
+
+
+async def _take_revised(org: str, t: Target, kept: list[dx.Candidate], state: _Kept) -> None:
+    """Add to `state.taken` the disambiguated key of each of a window's `kept` candidates,
+    those the support check keeps (`_support_checked`), whose decision of the run's scope
+    stands there (`revised_keys`), before any of their keys is read, so the run places and
+    reconciles it at the key its record revises. A key the run already holds or read, or
+    that names nothing, is not read: one read for the window's keys, none without one or
+    in a collection with no other store, which the run's first window with a key reads."""
+    keys: set[str] = set()
+    for cand in kept:
+        try:
+            key = state.key_of(t, cand.category, cand.scenario)
+        except ValueError:
+            continue  # nothing to key on: `_duplicate_or_unfit` drops it
+        if key not in state.taken and key not in state.revisions_read:
+            keys.add(key)
+    if not keys:
+        return
+    if state.beside_other_store is None:
+        state.beside_other_store = bool(await other_stores(org, t.scope))
+    if state.beside_other_store:
+        state.taken |= await revised_keys(org, keys, t.scope)
+    state.revisions_read |= keys
 
 
 def _sent(source: ExtractSource, w: Window) -> _Sent:
@@ -2444,22 +2838,20 @@ def _check_window(
     t: Target,
     source: ExtractSource,
     grounded: list[tuple[dx.Candidate, str, list[str]]],
+    support: list[tuple[dx.Candidate | None, list[str]]],
     verdicts: dx.Verdicts,
     state: _Kept,
     report: ExtractReport,
 ) -> None:
-    """Keep each grounded candidate of one window that the support check supports, with
-    only its supported claims, in `state`, reporting each dropped one and each left-out
-    claim; and record the window's verdicts on the stored rows. A verdict on a block
-    line, a run's decision or a deleted decision is no stored row's: the candidate it
-    names as the same is held (`_held`)."""
+    """Keep each grounded candidate of one window that the support check keeps
+    (`support`, from `_support_checked`), with only its supported claims, in `state`,
+    reporting each dropped one and each left-out claim; and record the window's verdicts
+    on the stored rows. A verdict on a block line, a run's decision or a deleted decision
+    is no stored row's: the candidate it names as the same is held (`_held`)."""
     keys: dict[int, str] = {}
-    for i, (cand, section, texts) in enumerate(grounded):
-        checked, notes = dx.supported(i, cand, verdicts)
-        if checked is not None and source.profile == "pr_description" and not checked.reasons:
-            # A decision read from a PR description states its reason.
-            notes.append(dx.PR_NO_SUPPORTED_REASON)
-            checked = None
+    for i, ((cand, section, texts), (checked, notes)) in enumerate(
+        zip(grounded, support, strict=True)
+    ):
         for note in notes:
             report.dropped.append(Dropped(section, note, cand.quote))
         if checked is None:
@@ -2503,7 +2895,7 @@ def _duplicate_or_unfit(
 ) -> tuple[str, str]:
     """(why a candidate the support check kept is still dropped, or ''; its key)."""
     try:
-        key = svc.decision_key(cand.category, cand.scenario)
+        key = state.key_of(t, cand.category, cand.scenario)
     except ValueError:
         # No letter or digit (punctuation, symbols or marks alone): nothing to key on.
         return "no letters or digits to build a key from", ""
@@ -2591,7 +2983,7 @@ def _same_row(row: MemoryRow, inp: DecisionRecordInput, label: LabelSet | None) 
         sorted(row.files) == sorted(inp.files or [])
         and row.source_resource_id == inp.source_resource_id
         and _own_tags(row.tags) == _own_tags(inp.tags)
-        and (label is None or set(label.reach_removed) <= set(row.reach_removed))
+        and placing.carries(row, placing.label_removals(label))
     )
 
 
@@ -2847,7 +3239,9 @@ async def _candidate(
         # Only the PR's files, those the candidate names first.
         files = dx.pr_files_for(files, source.files, cand.quotes())
     inp = _record_input(org, t, source, cand, section, normalize_files(files))
-    key = svc.decision_key(inp.category, inp.scenario)
+    key = state.key_of(t, inp.category, inp.scenario)
+    if window := t.window_tag_of(key):
+        inp = inp.model_copy(update={"tags": [*inp.tags, window]})
     inp = _said(inp, key, cand, state)
     rec = RecordReport(
         key, "written", record_body(inp), signals, unresolved, quotes=tuple(cand.quotes())
@@ -2883,123 +3277,224 @@ async def _reconcile(
         rolling=may_be_rolling(source.metadata),
     )
     names = cand.named_entities()
-    placed = await _place(org, t, source, inp, key, section, texts, state, hits, names)
+    # Every row the candidate writes carries the label of what it was read from.
+    reads = placing.CandidateReads(source.label)
+    placed = await _place(org, t, source, inp, key, section, texts, state, hits, reads, names)
     if placed is not None:
-        return _placed_report(rec, placed)
+        rec = _placed_report(rec, placed)
+        if placed.kind != "deferred":
+            await _tag_placed(org, t, source, rec)
+        return rec
     writer = await live_writer_record(org, t.rows_namespace, key)
-    if writer is None:
-        left = await _left_unwritten(org, t, source, rec, inp, section, texts, state, hits)
-        if left is not None:
-            return left
-        people = _people_of(source, state, key, {})
-    else:
-        row = await get_by_key(
-            Identity(
-                org=org,
-                namespace=t.rows_namespace,
-                agent=writer.agent,
-                user_id=writer.user_id,
-                session_id=writer.session_id,
-            ),
-            key,
-            scope=WHOLE_NAMESPACE,
-            fresh=True,
-            strong=True,
+    if writer is not None:
+        return await _reconcile_stored(
+            org,
+            t,
+            source,
+            cand,
+            section,
+            texts,
+            dry_run,
+            still=still,
+            state=state,
+            rec=rec,
+            inp=inp,
+            writer=writer,
+            complete=complete,
+            names=names,
+            reads=reads,
         )
-        if row is None:
-            # The live row behind the writer record was deleted between the two reads: a
-            # race the next run settles.
-            rec.race = "deleted"
-            rec.action = "row_changed"
-            return rec
-        if not complete:
-            # The code index did not answer for every name: keep the files the row has
-            # rather than drop one an earlier run resolved.
-            inp = inp.model_copy(update={"files": list(row.files)})
-            rec.body["files"] = list(row.files)
-        extractor = _is_extractor(writer.agent, writer.user_id, writer.session_id)
-        # An edge here naming versions makes this document one source of a decision that
-        # holds several: the run never revises it in place.
-        a_source = extractor and _source_of_versions(row, state)
-        ours = _on_this_document(row, state) and extractor and not a_source
-        record = svc.parse_record_json(writer.record_json)
-        same = ours and still is True
-        if same:
-            inp = _restated(rec, inp, record, row)
-        # A stated person this run's reply leaves out is kept only while the run restates
-        # the decision as stored: a changed one names only the people its quotes state.
-        restated = same or (ours and still is None and _same_words(record, inp))
-        people = _people_of(source, state, key, record if restated else {})
-        # Our own row is revised for its files, source, constraint or repository tag, or a
-        # removal its document now passes on, too: a document extracted before its code was
-        # indexed gains its files on a later run, and a decision mined before every server
-        # kept people, or restated in a thread that has since named its owner, gains them.
-        frozen = _frozen_reason(row, record, state) if ours else ""
-        stale_row = (
-            ours
-            and not frozen
-            and (not _same_row(row, inp, source.label) or await _people_changed(people, record))
-        )
-        stored = _in_stored_words(inp, record, row)
-
-        async def compared(done: RecordReport) -> RecordReport:
-            # Once the run knows what it does to the decision: as `stored`, or as `inp`
-            # when the run writes it (`_compare_again`).
-            return await _compare_again(org, t, source, done, stored, inp, section, texts, state)
-
-        if left := await _left_by_review(
-            rec, row, t, state, stored, ours=ours, frozen=bool(frozen), dry_run=dry_run
-        ):
-            return await compared(left)
-        if a_source:
-            done = await _a_source(
-                rec,
-                org,
-                t,
-                source,
-                inp,
-                row,
-                record,
-                writer,
-                section,
-                texts,
-                state,
-                still=still,
-                dry_run=dry_run,
-                names=names,
-            )
-            return await compared(done)
-        if same and not stale_row:
-            return await compared(
-                await _unchanged(rec, row, t, dry_run=dry_run, frozen=bool(frozen))
-            )
-        if ours and still is None:
-            again = await _unjudged(
-                rec, row, record, inp, t, source.label, dry_run=dry_run, state=state
-            )
-            if again is None:
-                return await compared(rec)
-            inp = again
-        if frozen:
-            return await _flag_frozen(rec, row, t, dry_run, frozen)
-        if not ours:
-            return _not_ours(rec, writer, row)
-        if svc.has_outcome(record):
-            return await compared(await _outcome_known(rec, row, t, dry_run=dry_run, same=same))
-        rec.action = "revised"
-        names = names or _kept_names(row, record, inp, cand, state.edges[key])
-        await compared(rec)
+    left = await _left_unwritten(org, t, source, rec, inp, section, texts, state, hits, reads)
+    if left is not None:
+        return left
     if not dry_run:
-        await _record_decision(inp, key, names, people, source.label)
+        people = _people_of(source, state, key, {})
+        sets_window = t.window_tag_of(key) is not None
+        rec.memory_key = await _record_decision(
+            inp,
+            key,
+            names,
+            people,
+            reads.label,
+            t.scope,
+            source.source_uri,
+            sets_window=sets_window,
+        )
+        state.taken.add(rec.memory_key)
+    return rec
+
+
+async def _reconcile_stored(
+    org: str,
+    t: Target,
+    source: ExtractSource,
+    cand: dx.Candidate,
+    section: str,
+    texts: list[str],
+    dry_run: bool,
+    *,
+    still: bool | None,
+    state: _Kept,
+    rec: RecordReport,
+    inp: DecisionRecordInput,
+    writer: Any,
+    complete: bool,
+    names: list[str],
+    reads: placing.CandidateReads,
+) -> RecordReport:
+    """`_reconcile` for a candidate whose key holds a live decision, whose writer record is
+    `writer`: the candidate `inp` (its files `complete` when the code index answered for
+    every name, naming the entities `names`) is compared with the stored row and written
+    over it, with the label of `reads`, unless `dry_run` or the run leaves the row."""
+    key = rec.memory_key
+    row = await get_by_key(
+        Identity(
+            org=org,
+            namespace=t.rows_namespace,
+            agent=writer.agent,
+            user_id=writer.user_id,
+            session_id=writer.session_id,
+        ),
+        key,
+        scope=WHOLE_NAMESPACE,
+        fresh=True,
+        strong=True,
+    )
+    if row is None:
+        # The live row behind the writer record was deleted between the two reads: a
+        # race the next run settles.
+        rec.race = "deleted"
+        rec.action = "row_changed"
+        return rec
+    if not complete:
+        # The code index did not answer for every name: keep the files the row has
+        # rather than drop one an earlier run resolved.
+        inp = inp.model_copy(update={"files": list(row.files)})
+        rec.body["files"] = list(row.files)
+    extractor = _is_extractor(writer.agent, writer.user_id, writer.session_id)
+    # An edge here naming versions makes this document one source of a decision that
+    # holds several: the run never revises it in place.
+    a_source = extractor and _source_of_versions(row, state)
+    ours = _on_this_document(row, state) and extractor and not a_source
+    record = svc.parse_record_json(writer.record_json)
+    same = ours and still is True
+    if same:
+        inp = _restated(rec, inp, record, row)
+    # A stated person this run's reply leaves out is kept only while the run restates
+    # the decision as stored: a changed one names only the people its quotes state.
+    restated = same or (ours and still is None and _same_words(record, inp))
+    people = _people_of(source, state, key, record if restated else {})
+    frozen = _frozen_reason(row, record, state) if ours else ""
+    # A row the run leaves as it is, whatever the document says now; one that lacks a
+    # removal of the document's label stands whole.
+    as_is = ours and (bool(frozen) or svc.has_outcome(record))
+    if as_is and row.status != "rejected" and not placing.carries(row, source.removals):
+        return _short_of_label(rec)
+    # Our own row is revised for its files, source, constraint or repository tag, or a
+    # removal its document now passes on, too: a document extracted before its code was
+    # indexed gains its files on a later run, and a decision mined before every server
+    # kept people, or restated in a thread that has since named its owner, gains them.
+    stale_row = (
+        ours
+        and not frozen
+        and (not _same_row(row, inp, reads.label) or await _people_changed(people, record))
+    )
+    stored = _in_stored_words(inp, record, row)
+
+    async def compared(
+        done: RecordReport, fixed: Sequence[str] | None = row.reach_removed
+    ) -> RecordReport:
+        # Once the run knows what it does to the decision: as `stored`, or as `inp`
+        # when the run writes it (`_compare_again`). A row it leaves as it stands takes
+        # no removal from the comparison (`fixed`, its own); one it writes takes them.
+        return await _compare_again(
+            org, t, source, done, stored, inp, section, texts, state, reads, fixed=fixed
+        )
+
+    if left := await _left_by_review(
+        rec, row, t, state, stored, ours=ours, frozen=bool(frozen), dry_run=dry_run
+    ):
+        return await compared(left)
+    # A row of this document the run would leave as it stands is compared before that
+    # is settled, as it stands: a removal the comparison passes on revises it.
+    first = (
+        ours
+        and not as_is
+        and (
+            (same and not stale_row)
+            or (still is None and _left_unjudged(row, record, inp, reads.label, state=state))
+        )
+    )
+    if first:
+        rec.action = "unchanged"
+        await compared(rec, None)
+        stale_row = stale_row or not placing.carries(row, reads.removals)
+    if a_source:
+        done = await _a_source(
+            rec,
+            org,
+            t,
+            source,
+            inp,
+            row,
+            record,
+            writer,
+            section,
+            texts,
+            state,
+            still=still,
+            dry_run=dry_run,
+            names=names,
+        )
+        return await compared(done)
+    if same and not stale_row:
+        done = await _unchanged(rec, row, t, dry_run=dry_run, frozen=bool(frozen))
+        return done if first else await compared(done)
+    if ours and still is None:
+        again = await _unjudged(rec, row, record, inp, t, reads.label, dry_run=dry_run, state=state)
+        if again is None:
+            return rec if first else await compared(rec)
+        inp = again
+    if frozen:
+        return await _flag_frozen(rec, row, t, dry_run, frozen)
+    if not ours:
+        return _not_ours(rec, writer, row)
+    if svc.has_outcome(record):
+        return await compared(await _outcome_known(rec, row, t, dry_run=dry_run, same=same))
+    rec.action = "revised"
+    names = names or _kept_names(row, record, inp, cand, state.edges[key])
+    if not first:
+        await compared(rec, None)
+    if not dry_run:
+        # A row recorded again is the extractor's own on this document, in words the
+        # document states, so it takes the document's class as a first run would and not
+        # the class its row held: `decision.kept_class` is for text kept of another source.
+        sets_window = t.window_tag_of(key) is not None
+        await _record_decision(
+            inp,
+            key,
+            names,
+            people,
+            reads.label,
+            t.scope,
+            source.source_uri,
+            sets_window=sets_window,
+        )
     return rec
 
 
 def _placed_report(rec: RecordReport, placed: placing.Placed) -> RecordReport:
     """The candidate's report line once placed: the placement's kind as its action, under
-    the key of the decision it went onto."""
+    the key of the decision it went onto, and the label wait that deferred it."""
     rec.action = placed.kind
     rec.retry = placed.retry
-    if placed.key and placed.key != rec.memory_key:
+    rec.label_wait = placed.label_wait
+    rec.rederiving = placed.rederiving
+    if wait := placed.label_wait:
+        rec.note = f"could not label it yet ({wait}): {_LABEL_WAITS.get(wait, wait)}"
+    elif placed.rederiving:
+        rec.note = f"under {placed.key}: {_REDERIVING}, so a run after that places it"
+    elif placed.key and placed.key != rec.memory_key:
         rec.note = f"under {placed.key}"
     rec.memory_key = placed.key or rec.memory_key
     return rec
@@ -3015,18 +3510,21 @@ async def _place(
     texts: list[str],
     state: _Kept,
     hits: placing.CandidateHits,
+    reads: placing.CandidateReads,
     names: list[str],
 ) -> placing.Placed | None:
     """The candidate, naming the entities `names`, placed among the extractor's decisions
     of its scope (`decision_lineage_write`), those of its `hits`, or None when it is new
-    and the run writes it under `key`: for a source that places nothing (`state.classify`
-    unset: a dry run, or a pull request's description) and for a key this document
-    already holds an edge on, whose row the run reconciles."""
+    and the run writes it under `key` with the label of `reads`: for a source that places
+    nothing (`state.classify` unset: a dry run, or a pull request's description) and for
+    a key this document already holds an edge on, whose row the run reconciles."""
     if state.classify is None or key in state.cited:
         return None
     ctx = _place_context(org, t, source, section, texts, state, state.classify)
+    quotes = state.quotes.get(key, ())
+    people = _people_of(source, state, key, {})
     return await placing.place_candidate(
-        ctx, inp, state.quotes.get(key, ()), _people_of(source, state, key, {}), hits, names=names
+        ctx, inp, quotes, people, hits, reads, key=key, names=names
     )
 
 
@@ -3035,29 +3533,60 @@ async def _match_scope(
     t: Target,
     source: ExtractSource,
     inp: DecisionRecordInput,
-    key: str,
+    rec: RecordReport,
     section: str,
     texts: list[str],
     state: _Kept,
+    reads: placing.CandidateReads,
     *,
     said_at: datetime | None = None,
+    fixed_removals: Sequence[str] | None = None,
 ) -> str | None:
-    """Keep under `key` the decision of another scope that the decision `inp`, said at
-    `said_at` (`placing.scope_match`), states again or changes, for a run that places its
-    candidates and has link scopes: the run joins the two once it wrote `inp`
-    (`_assert_links`). Why the comparison could not be made, for a mining of the same
-    revision to make it (the link scopes unread, or the comparison's own deferral), else
-    None. Unread link scopes defer only a candidate the comparison would be made for
-    (`placing.compares_scopes`)."""
+    """Keep under the key of `rec` the decision of another scope that the decision `inp`,
+    said at `said_at` and labelled as `reads` says (`placing.scope_match`), states again or
+    changes, for a run that places its candidates and has link scopes: the run joins the
+    two once it wrote `inp` (`_assert_links`), and the decisions of the scopes it could not
+    be shown, which the run asks their own mining to compare again (`state.asks`).
+    `fixed_removals`: the removals of a stored row the run leaves as it is, None for one
+    it writes. Why the comparison could not be made, for a mining of the same revision to
+    make it (the link scopes unread, or the comparison's own deferral), else None. Unread
+    link scopes defer only a candidate the comparison would be made for
+    (`placing.compares_scopes`) whose label carries no removal: one that carries a removal
+    is compared only where a link scope holds it. A label the decisions found there
+    cannot take yet is the candidate's label wait (`rec.label_wait`), named in its note:
+    the run sends no set of the key, so the next mining compares it again."""
     if state.link_scopes == ():
         return None
     ctx = _place_context(org, t, source, section, texts, state, state.classify)
     if not placing.compares_scopes(ctx):
         return None
     if state.link_scopes is None:
-        return _SCOPES_UNREAD
+        return None if reads.removals else _SCOPES_UNREAD
+    key = rec.memory_key
     quotes = state.quotes.get(key, ())
-    match = await placing.scope_match(ctx, key, inp, quotes, state.link_scopes, said_at=said_at)
+    compared = await placing.scope_match(
+        ctx,
+        key,
+        inp,
+        quotes,
+        state.link_scopes,
+        reads,
+        said_at=said_at,
+        fixed_removals=fixed_removals,
+    )
+    # A decision compared again at another scope's ask asks nothing in turn: the scopes it
+    # cannot be shown asked their own when they were written, or saw it then.
+    if compared.unseen and key not in source.compare_again:
+        state.asks[key] = compared.unseen
+    match = compared.match
+    if isinstance(match, placing.LabelWait):
+        rec.label_wait = match.reason
+        _add_note(
+            rec,
+            f"its link to a decision of another scope waits ({match.reason}): "
+            f"{_LABEL_WAITS.get(match.reason, match.reason)}",
+        )
+        return None
     if isinstance(match, placing.ScopeMatch):
         state.scope_links[key] = match
         return None
@@ -3074,19 +3603,21 @@ async def _left_unwritten(
     texts: list[str],
     state: _Kept,
     hits: placing.CandidateHits,
+    reads: placing.CandidateReads,
 ) -> RecordReport | None:
     """The report of a new decision the run does not write, or None: a frozen decision
     under another key reads as it (printed, never written), or its comparison with the
     link scopes could not be made (`_match_scope`), which leaves it for a mining of the
     same revision, as a deferred placement is (`rec.retry`: '' for a lost call, which the
-    call reports)."""
+    call reports). One the run writes takes the label of `reads`, which the comparison
+    joined."""
     key = rec.memory_key
     peer = await _frozen_restatement(org, t.rows_namespace, key, hits)
     if peer is not None:
         rec.action = "already_recorded"
         rec.note = f"already recorded by {peer.agent} under {peer.memory_key}"
         return rec
-    retry = await _match_scope(org, t, source, inp, key, section, texts, state)
+    retry = await _match_scope(org, t, source, inp, rec, section, texts, state, reads)
     if retry is None:
         return None
     rec.action = "deferred"
@@ -3105,26 +3636,48 @@ async def _compare_again(
     section: str,
     texts: list[str],
     state: _Kept,
+    reads: placing.CandidateReads,
+    *,
+    fixed: Sequence[str] | None,
 ) -> RecordReport:
     """Compare this document's decision of `rec`, whose set holding its `decided_in` was
-    never sent (mined before the links were kept, or its scope link was not sent), with
-    the link scopes again once the run knows what it does to it: left standing as it
+    never sent (mined before the links were kept, or its scope link was not sent) or that
+    another link scope asked to compare again (`ExtractSource.compare_again`), with the
+    link scopes again once the run knows what it does to it: left standing as it
     stands (`_AS_STORED`), as its active version `stored` reads, said when
     `state.unlinked` holds; revised or given a new current version (`_AS_WRITTEN`), as
-    the run writes it (`written`), said when its quotes were. One the run flags, defers
-    or leaves to a person is not compared: its set is not sent either, so its mark stays
-    for a run that leaves it standing. A comparison that could not be made holds its set
-    back (`state.undecided`) and leaves the document for a mining of the same revision
+    the run writes it (`written`), said when its quotes were. `fixed`: the removals of a
+    row the run does not write after the comparison, which takes no other, so it is shown
+    only the namespaces whose removals it carries; None for one the run then writes with
+    the label of `reads`, which the comparison joins. One the run flags, defers or leaves
+    to a person is not compared: its set is not sent either, so its mark stays for a run
+    that leaves it standing, as another scope's ask does (`_asked_left`). A comparison
+    made is kept in `state.compared`; one that could not be made holds its set back
+    (`state.undecided`) and leaves the document for a mining of the same revision
     (`rec.retry`). Answers `rec`."""
     key = rec.memory_key
     said = (state.unlinked or {}).get(key)
     if said is None or rec.action not in _STANDING:
         return rec
     current, said_at = (stored, said) if rec.action in _AS_STORED else (written, None)
-    retry = await _match_scope(org, t, source, current, key, section, texts, state, said_at=said_at)
+    retry = await _match_scope(
+        org,
+        t,
+        source,
+        current,
+        rec,
+        section,
+        texts,
+        state,
+        reads,
+        said_at=said_at,
+        fixed_removals=fixed,
+    )
     if retry is not None:
         rec.retry = retry
         state.undecided.add(key)
+    elif not rec.label_wait:
+        state.compared.add(key)
     return rec
 
 
@@ -3140,7 +3693,7 @@ def _place_context(
     loc = state.located
     return placing.PlaceContext(
         org=org,
-        scope=scope_of(t.rows_namespace),
+        scope=t.scope,
         doc_namespace=t.doc_namespace,
         source_uri=source.source_uri,
         section=section,
@@ -3155,6 +3708,7 @@ def _place_context(
         turn_map=loc.turn_map if loc else None,
         check_flags=functools.partial(_placed_flags, org, t, loc),
         removals=source.removals,
+        head=source.head,
     )
 
 
@@ -3198,11 +3752,13 @@ async def _a_source(
 ) -> RecordReport:
     """A decision this document is one source of (`_source_of_versions`), never revised
     in place. Still stated, its edge is refreshed and the row gains the repository's tag
-    (`restated`); its text and files stay its current version's. Not judged, it is left
-    for a run that judges it (`deferred`), and so is a row short of one of the source's
-    removals (`placing.carries`): the document's words reach no reader its label leaves
-    out. Stated otherwise, the candidate is placed onto it as a change by said time
-    (`placing.place_change`; none in a dry run). Once placed, the retire step still
+    and its window tag (`Target.window_tag_of`, `restated`); its text and files stay its
+    current version's. Not judged, it is left for a run that judges it
+    (`deferred`), and so is a row short of one of the source's removals
+    (`placing.carries`): the document's words reach no reader its label leaves out. Stated
+    otherwise, the candidate is placed onto it as a change by said time
+    (`placing.place_change`; none in a dry run), and the row takes the window tag of a
+    recorded rolling copy's edge (`_tag_placed`). Once placed, the retire step still
     judges the row (`state.placed_onto`) and retires a version this document no longer
     supports. A change not placed (`deferred`: the placement deferred, or a dry run)
     leaves the row, its versions and this document's edge to the next run: the document
@@ -3226,7 +3782,9 @@ async def _a_source(
         rec.action = "restated"
         rec.note = "this document is one of its sources and still states it"
         state.restating.add(key)
-        await _reconcile_tags(rec, row, dry_run, t.row_tag, clears=False)
+        await _reconcile_tags(
+            rec, row, dry_run, t.row_tag, clears=False, window=t.window_tag_of(key)
+        )
         return rec
     if still is None:
         rec.action = "deferred"
@@ -3246,10 +3804,14 @@ async def _a_source(
     )
     rec.action = placed.kind
     rec.retry = placed.retry
-    if placed.kind == "deferred":
+    rec.rederiving = placed.rederiving
+    if placed.rederiving:
+        rec.note += f"; {_REDERIVING}, so its edge stands until a run after that places it"
+    elif placed.kind == "deferred":
         rec.note += "; its placement was deferred, so its edge stands until a run places it"
     else:
         state.placed_onto.add(key)
+        await _tag_placed(org, t, source, rec)
     return rec
 
 
@@ -3260,16 +3822,19 @@ async def _lineage_call(report: ExtractReport, system: str, user: str, section: 
     stops the run's writes, and the run retires nothing."""
     from server.llm.client import get_llm_client
 
-    got = await _call(
-        get_llm_client(),
-        system,
-        user,
-        section,
-        report,
-        cap=llm_max_tokens("decision_support"),
-        stage="decision_support",
-        deadline=None,
-    )
+    with cost_accumulator.watch_costs() as watch:
+        got = await _call(
+            get_llm_client(),
+            system,
+            user,
+            section,
+            report,
+            cap=llm_max_tokens("decision_support"),
+            stage="decision_support",
+            deadline=None,
+        )
+    report.lineage_usd += watch.cost_usd
+    report.lineage_calls += watch.llm_calls
     if got is None and report.held is not None:
         raise report.held
     return None if got is None else got[0]
@@ -3297,11 +3862,21 @@ async def _record_decision(
     entities: list[str],
     people: People,
     label: LabelSet | None,
-) -> None:
+    scope: Scope,
+    source_uri: str,
+    *,
+    sets_window: bool = False,
+) -> str:
     """decision.record of `inp` under `key` with the `entities` its quotes name, the
-    `people` the run checked and the label derived from its source, then its audit row. A
-    decision whose publication is pending under Postgres is committed with its record,
-    edges and supersedes, so it is audited as written."""
+    `people` the run checked and the label derived from its source, then its audit row; a
+    per-item decision with its `scope`'s list origin and the item at `source_uri` it was
+    mined from, which a decision recorded again keeps as stored. Answers the key it was
+    recorded under: a new decision whose key the collection's other store holds takes a
+    disambiguated one, where a decision of its scope recorded so is revised
+    (`decision_scope_keys.recorded_key`). A decision whose publication is pending under
+    Postgres is committed with its record, edges and supersedes, so it is audited as
+    written. Its reserved window tag is written as `inp.tags` holds it when `sets_window`,
+    else kept as stored."""
     from server.memory.app.decision import handle_decision_record
 
     # decision.record takes no precondition: a decision.outcome that lands between the run's
@@ -3309,12 +3884,28 @@ async def _record_decision(
     # decision answers no question, whichever transport runs the pass, and names only the
     # people its quotes state: never the extractor as its maker.
     try:
-        await handle_decision_record(
-            inp, provenance=DecisionProvenance(), entities=entities, people=people, label=label
-        )
-    except PublicationPending:
+        with _window_writer(sets_window):
+            out = await handle_decision_record(
+                inp,
+                provenance=DecisionProvenance(),
+                entities=entities,
+                people=people,
+                label=label,
+                key=key,
+                scope=scope,
+                origin_item=source_uri if scope.per_item else "",
+            )
+        key = out.memory_key
+    except PublicationPending as e:
+        key = str(e.extra.get("memory_key") or key)
         log.warning("decisions extract: %s is written; its publication is pending", key)
     await _audit("decision.record", inp)
+    return key
+
+
+def _window_writer(sets_window: bool) -> contextlib.AbstractContextManager[None]:
+    """The extractor's write of a row's window tag (`WINDOW_TAG`), reserved to it."""
+    return state_writer((WINDOW_TAG,)) if sets_window else contextlib.nullcontext()
 
 
 def _restated(
@@ -3348,9 +3939,11 @@ async def _unjudged(
     verdict clears nothing."""
     if _left_unjudged(row, record, inp, label, state=state):
         rec.action = "unchanged"
-        rec.note = "the support check gave no verdict on the row; left as it is"
+        _add_note(rec, "the support check gave no verdict on the row; left as it is")
         rec.body = record_body(_in_stored_words(inp, record, row))
-        await _reconcile_tags(rec, row, dry_run, t.row_tag, clears=False)
+        await _reconcile_tags(
+            rec, row, dry_run, t.row_tag, clears=False, window=t.window_tag_of(row.memory_key)
+        )
         return None
     if _same_words(record, inp):
         inp = _in_stored_words(inp, record, row)
@@ -3376,6 +3969,25 @@ def _left_unjudged(
     return _same_words(record, inp) and _same_row(row, inp, label)
 
 
+def _add_note(rec: RecordReport, note: str) -> None:
+    """Add `note`, when there is one, to the report line's note, after the one it holds."""
+    if note:
+        rec.note = f"{rec.note}; {note}" if rec.note else note
+
+
+def _short_of_label(rec: RecordReport) -> RecordReport:
+    """The extractor's own row on this document that the run leaves as it is (frozen, or
+    holding an outcome) and that lacks a removal of the document's label: left whole, its
+    edge included (`deferred`), so the document's newer words reach no reader the label
+    leaves out."""
+    rec.action = "deferred"
+    rec.note = (
+        "a person or its recorded outcome keeps it as it is, and it lacks a removal of the "
+        "document's label, so it and its edge stand as they are"
+    )
+    return rec
+
+
 def _not_ours(rec: RecordReport, writer: Any, row: MemoryRow) -> RecordReport:
     """Another writer's record or another document's row under the key: printed, never
     written."""
@@ -3394,8 +4006,8 @@ async def _outcome_known(
     """The extractor's own row on this document whose outcome is recorded: never recorded
     again, since decision.record rebuilds the record from the body and would drop the
     outcome. Its tags are reconciled when the document says what it says again (`same`),
-    and it is flagged otherwise."""
-    rec.note = "its outcome is recorded; re-recording would lose it"
+    and it is flagged otherwise. A note the line holds (a link-scope wait) stays first."""
+    _add_note(rec, "its outcome is recorded; re-recording would lose it")
     rec.action = "outcome_known" if same else await _flag(rec, row, dry_run, t.row_tag)
     if same:
         # Only its row fields are stale.
@@ -3408,9 +4020,11 @@ async def _unchanged(
 ) -> RecordReport:
     """The extractor's own row on this document, still stated: nothing is written but
     tags. A row that is not frozen reached here with its repository and constraint tags
-    the same already; only a `source-changed` tag can still be cleared."""
+    the same already; only a `source-changed` tag can still be cleared, and its window tag
+    set (`Target.window_tag_of`)."""
     rec.action = "unchanged"
-    await _reconcile_tags(rec, row, dry_run, t.row_tag if frozen else "")
+    window = t.window_tag_of(row.memory_key)
+    await _reconcile_tags(rec, row, dry_run, t.row_tag if frozen else "", window=window)
     return rec
 
 
@@ -3469,9 +4083,10 @@ async def _flag_frozen(
 ) -> RecordReport:
     """A frozen row of this document (`reason`, from `_frozen_reason`) the document now
     contradicts: flagged, and the new body printed in the run's report under the row's
-    identity (a pinned writer row refuses decision.record)."""
+    identity (a pinned writer row refuses decision.record). A note the line holds (a
+    link-scope wait) stays first."""
     rec.body.update(agent=row.agent, user_id=row.user_id, session_id=row.session_id)
-    rec.note = _FROZEN_NOTES[reason]
+    _add_note(rec, _FROZEN_NOTES[reason])
     rec.action = await _flag(rec, row, dry_run, t.row_tag)
     return rec
 
@@ -3582,12 +4197,17 @@ async def symbol_definitions(org: str, namespace: str, name: str) -> list[tuple[
     return [(u.path, u.symbol) for u in out.definitions]
 
 
-def _tags_for(row: MemoryRow, *, source_changed: bool, repo_tag: str) -> list[str]:
-    """The row's tags with `source-changed` set or dropped and `repo_tag` added when the row
-    carries no `repo:` tag yet."""
+def _tags_for(
+    row: MemoryRow, *, source_changed: bool, repo_tag: str, window: str | None = None
+) -> list[str]:
+    """The row's tags with `source-changed` set or dropped, `repo_tag` added when the row
+    carries no `repo:` tag yet, and `window` (`Target.window_tag_of`) in place of its
+    window tag: '' drops it, None leaves it."""
     tags = [t for t in row.tags if t != SOURCE_CHANGED_TAG]
     if repo_tag and not any(t.startswith("repo:") for t in tags):
         tags.append(repo_tag)
+    if window is not None:
+        tags = [*(t for t in tags if not t.startswith(WINDOW_TAG)), *([window] if window else [])]
     return [*tags, SOURCE_CHANGED_TAG] if source_changed else tags
 
 
@@ -3597,27 +4217,35 @@ def _tag_note(row: MemoryRow, tags: list[str], dry_run: bool) -> str:
     if SOURCE_CHANGED_TAG in row.tags and SOURCE_CHANGED_TAG not in tags:
         notes.append("would clear source-changed" if dry_run else "source-changed cleared")
     for tag in tags:
-        if tag.startswith("repo:") and tag not in row.tags:
+        if tag.startswith(("repo:", WINDOW_TAG)) and tag not in row.tags:
             notes.append(f"would tag {tag}" if dry_run else f"tagged {tag}")
+    for tag in row.tags:
+        if tag.startswith(WINDOW_TAG) and tag not in tags:
+            notes.append(f"would drop {tag}" if dry_run else f"dropped {tag}")
     return "; ".join(notes)
 
 
 async def _reconcile_tags(
-    rec: RecordReport, row: MemoryRow, dry_run: bool, repo_tag: str, *, clears: bool = True
+    rec: RecordReport,
+    row: MemoryRow,
+    dry_run: bool,
+    repo_tag: str,
+    *,
+    clears: bool = True,
+    window: str | None = None,
 ) -> None:
-    """On a row the document still states: drop its `source-changed` tag and add the
-    repository's tag. A row the run does not record again gets the tag this way, so the
-    pre-edit block serves it too. One that `clears` no flag (not judged, or one of several
-    sources) keeps its `source-changed` tag."""
+    """On a row the document still states: drop its `source-changed` tag, add the
+    repository's tag and set its `window` tag (`_tags_for`). A row the run does not record
+    again gets the tags this way, so the pre-edit block serves it too. One that `clears`
+    no flag (not judged, or one of several sources) keeps its `source-changed` tag."""
     flag = not clears and SOURCE_CHANGED_TAG in row.tags
-    tags = _tags_for(row, source_changed=flag, repo_tag=repo_tag)
+    tags = _tags_for(row, source_changed=flag, repo_tag=repo_tag, window=window)
     if set(tags) == set(row.tags):
         return
-    if not dry_run and (moved := await _set_tags(row, tags)):
+    if not dry_run and (moved := await _set_tags(row, tags, sets_window=window is not None)):
         rec.race = moved  # reported once, in `races`
         return
-    note = _tag_note(row, tags, dry_run)
-    rec.note = f"{rec.note}; {note}" if rec.note else note
+    _add_note(rec, _tag_note(row, tags, dry_run))
 
 
 async def _flag(rec: RecordReport, row: MemoryRow, dry_run: bool, repo_tag: str) -> Action:
@@ -3629,19 +4257,19 @@ async def _flag(rec: RecordReport, row: MemoryRow, dry_run: bool, repo_tag: str)
     if not dry_run and (moved := await _set_tags(row, tags)):
         rec.race = moved
         return "row_changed"
-    if note := _tag_note(row, tags, dry_run):
-        rec.note = f"{rec.note}; {note}" if rec.note else note
+    _add_note(rec, _tag_note(row, tags, dry_run))
     # The tag was there already when only the repository's tag was missing.
     return "already_flagged" if SOURCE_CHANGED_TAG in row.tags else "flagged"
 
 
-async def _set_tags(row: MemoryRow, tags: list[str]) -> str:
+async def _set_tags(row: MemoryRow, tags: list[str], *, sets_window: bool = False) -> str:
     """Write a row's tags, tags only, so the pin and the value stay: '' when written,
     "deleted" or "rewritten" when the row was deleted or rewritten since the run read it (a
     race). The write is a new version by the extractor: the row's actor and age move to
     it. By its memory_id: memory.update reads a `-` user or session as any, so a key two
     identities hold would be ambiguous there. In the row's own namespace: a namespace
-    restored from it holds the id and the same value, which the hash would match."""
+    restored from it holds the id and the same value, which the hash would match. Its
+    reserved window tag is written as `tags` holds it when `sets_window`, else kept."""
     from server.memory.api.models_crud import MemoryUpdateByIdInput
     from server.memory.app.update import handle_memory_update_by_id
     from server.memory.app.write import served_sha256
@@ -3649,16 +4277,17 @@ async def _set_tags(row: MemoryRow, tags: list[str]) -> str:
     # Conditional on the value read, so a value changed since is not tagged from the old one;
     # the hash covers the value only, so a tags-only edit since the read is overwritten.
     try:
-        out = await handle_memory_update_by_id(
-            MemoryUpdateByIdInput(
-                org=row.org,
-                memory_id=row.memory_id,
-                tags=tags,
-                char_limit=row.char_limit,  # None would drop the row's cap
-                if_match_sha256=served_sha256(row),
-            ),
-            in_namespace=row.namespace,
-        )
+        with _window_writer(sets_window):
+            out = await handle_memory_update_by_id(
+                MemoryUpdateByIdInput(
+                    org=row.org,
+                    memory_id=row.memory_id,
+                    tags=tags,
+                    char_limit=row.char_limit,  # None would drop the row's cap
+                    if_match_sha256=served_sha256(row),
+                ),
+                in_namespace=row.namespace,
+            )
     except HTTPException as e:
         # A hash mismatch carries the live hash; a busy key's refusal does not.
         if isinstance(e.detail, dict) and "current_sha256" in e.detail:
@@ -3761,10 +4390,21 @@ async def _retire_gone(
     stays. With none, the row goes as it always did:
     deleted when not frozen and with no outcome, under its heir's key when this run wrote
     one (replaced), else tagged `source-changed`. A delete drops every live edge read
-    here first (`_delete_row`), another document's naming a proposal included."""
+    here first (`_delete_row`), another document's naming a proposal included.
+
+    A row resting on a rolling copy keeps a mark the cascade purges it by, early rather
+    than when the copy's range comes due (`_stamp_window`): a delete writes its live edges
+    `retired` in place of dropping them (`_on_window`, `_let_go`), and a run on such a copy
+    retires no version of a decision another document supports, since a retired version's
+    record would keep the copy's text where no edge leads, but stamps its edge here, so the
+    cascade purges, version by version, what rested on the copy. That holds for a decision
+    it placed a change onto too, once a version the copy's edge named before the run is
+    left with no source: the copy's edge is the one mark of its address, so the change it
+    now states goes with it, and its next mining places that change again."""
     from server.memory.app.decision_review import review_lease
 
     key = row.memory_key
+    window = _on_window(row, state)
     edge = state.edges.get(key)
     lease = (
         contextlib.nullcontext() if report.dry_run else review_lease(row.org, str(row.memory_id))
@@ -3774,13 +4414,19 @@ async def _retire_gone(
             row.org, decision_lineage.memory_key_of(row), row.memory_id
         )
         supporting = [e for e in edges if e.state in SUPPORTING_STATES]
+        here = next((e for e in edges if edge is not None and e.address == edge.address), None)
+        mine = [here] if here is not None else []
         if key in state.placed_onto:
             held = await decision_current.held_versions(row.org, row.namespace, key)
+            stated = edge.record_ids if edge is not None else ()
+            if state.rolling and any(r.record_id in stated for r in _unsupported(held, supporting)):
+                await _stamp_window(row, mine)
+                report.retired_sources.append(key)
+                return
             await _retire_versions(
                 report, row, record, held, supporting, edges, repo_tag, state=state
             )
             return
-        here = next((e for e in edges if edge is not None and e.address == edge.address), None)
         others = [e for e in supporting if e is not here]
         held = await decision_current.held_versions(row.org, row.namespace, key) if others else []
         active = next((r.record_id for r in held if r.status == "active"), None)
@@ -3789,7 +4435,9 @@ async def _retire_gone(
             for e in others
             for r in held
         ):
-            if not report.dry_run:
+            if state.rolling and not report.dry_run:
+                await _stamp_window(row, mine)
+            elif not report.dry_run:
                 if not await _retire_versions(
                     report, row, record, held, others, edges, repo_tag, state=state
                 ):
@@ -3806,10 +4454,17 @@ async def _retire_gone(
         # outcome, and so is one a person stands behind.
         keep = _frozen(row, record, state) or svc.has_outcome(record)
         if heir in state.recorded and not keep:
-            if await _delete_row(report, row, edges):
+            if await _delete_row(report, row, edges, window=window):
                 report.replaced.append(f"{key} -> {heir}")
             return
-        await _retire_row(report, row, edges, keep=keep, repo_tag=repo_tag)
+        await _retire_row(report, row, edges, keep=keep, repo_tag=repo_tag, window=window)
+
+
+def _on_window(row: MemoryRow, state: _Kept) -> bool:
+    """Whether the retire step writes the edges of `row` it lets go of `retired` rather
+    than drop them (`_let_go`): the run mines a recorded rolling copy, or the row's window
+    tag says its text rests on one."""
+    return state.rolling or windowed(row.tags)
 
 
 async def _retire_versions(
@@ -3828,16 +4483,13 @@ async def _retire_versions(
     makes the version said latest current and re-tiles the rest), and tag the row
     `source-changed` when such a version stays because one did. With no version left the
     row is deleted, every live edge of `edges` (the decision's own, read under its lease)
-    dropped first. The versions are settled even with none to retire, so a row an earlier
-    settle's row write left stating a retired version states the current one again; a row
-    a person or a process stands behind keeps its text. Whether the row stays."""
+    let go of first (`_on_window`). The versions are settled even with none to retire, so
+    a row an earlier settle's row write left stating a retired version states the current
+    one again; a row a person or a process stands behind keeps its text. Whether the row
+    stays."""
     active = next((r.record_id for r in held if r.status == "active"), None)
     frozen = _frozen(row, record, state)
-    unsupported = [
-        r
-        for r in held
-        if not any(decision_versions.supports(e, r.record_id, active_id=active) for e in sources)
-    ]
+    unsupported = _unsupported(held, sources)
     kept = [
         r
         for r in unsupported
@@ -3853,9 +4505,20 @@ async def _retire_versions(
         row.org, row.namespace, row.memory_key, retire, move_row=not frozen
     )
     if current is None:
-        await _retire_row(report, row, edges, keep=False, repo_tag=repo_tag)
+        window = _on_window(row, state)
+        await _retire_row(report, row, edges, keep=False, repo_tag=repo_tag, window=window)
         return False
     return True
+
+
+def _unsupported(held: Sequence[KindRecord], sources: Sequence[LineageEdge]) -> list[KindRecord]:
+    """The versions of `held` that none of `sources` supports."""
+    active = next((r.record_id for r in held if r.status == "active"), None)
+    return [
+        r
+        for r in held
+        if not any(decision_versions.supports(e, r.record_id, active_id=active) for e in sources)
+    ]
 
 
 async def _retire_row(
@@ -3865,12 +4528,13 @@ async def _retire_row(
     *,
     keep: bool,
     repo_tag: str,
+    window: bool = False,
 ) -> None:
-    """Delete the extractor's row by its writer, its live `edges` dropped first, or tag it
-    `source-changed` (and `repo_tag`) when it is to be kept. Reported only once written: a
-    refused write is reported as refused instead."""
+    """Delete the extractor's row by its writer, its live `edges` let go of first
+    (`_delete_row`, `window`), or tag it `source-changed` (and `repo_tag`) when it is to be
+    kept. Reported only once written: a refused write is reported as refused instead."""
     if not keep:
-        if await _delete_row(report, row, edges):
+        if await _delete_row(report, row, edges, window=window):
             report.retired.append(row.memory_key)
         return
     await _retire_tags(report, row, True, repo_tag)
@@ -3894,28 +4558,36 @@ async def _retire_tags(
         report.linked.append(row.memory_key)
 
 
-async def _delete_row(report: ExtractReport, row: MemoryRow, edges: Sequence[LineageEdge]) -> bool:
+async def _delete_row(
+    report: ExtractReport,
+    row: MemoryRow,
+    edges: Sequence[LineageEdge],
+    *,
+    window: bool = False,
+) -> bool:
     """Delete the extractor's row at the version read (nothing in a dry run), its live
-    `edges` first (the decision's own, read under its lease: this source's, and another
-    source's that names a proposal or no held version): a tombstone under a live edge
-    naming the row reads as a person's delete (`lineage.deleted_by_principal`), which
+    `edges` let go of first (the decision's own, read under its lease: this source's, and
+    another source's that names a proposal or no held version): a tombstone under a live
+    edge naming the row reads as a person's delete (`lineage.deleted_by_principal`), which
     would hold the decision back once a source states it again. The store drops only a
     live edge, and keeps an erasure-stamped one, the mark that purges the key's versions.
-    Once the tombstone lands, the key's pending proposals turn `superseded`. A drop that
-    fails leaves the row, reported as refused. A tombstone that does not land (the row
-    deleted or rewritten since the read) is reported as a race, and may put the dropped
-    edges back (`_put_back`); a tombstone write that fails leaves the row without its
-    edges, and the next run's backfill gives back this source's. False when the row was
-    not deleted."""
+    With `window`, for a row resting on a rolling copy, they are written `retired` instead
+    (`_let_go`), so the cascade purges the tombstoned key (R2p). Once the tombstone lands,
+    the key's pending proposals turn `superseded`. A drop or stamp that fails, or misses an
+    edge rewritten since its read, leaves the row, reported as refused. A tombstone that
+    does not land (the row deleted or rewritten since the read) is reported as a race, and
+    may put the dropped edges back (`_put_back`); a tombstone write that fails leaves the
+    row without its edges, and the next run's backfill gives back this source's. False
+    when the row was not deleted."""
     from server.memory.api.models_crud import MemoryDeleteVersionInput
     from server.memory.app.handlers import handle_memory_delete_version
 
     if report.dry_run:
         return True
     try:
-        dropped = await decision_sources.drop_edges(row.org, edges)
+        dropped = await _let_go(row, edges, window=window)
     except Exception as e:  # noqa: BLE001 — the row stays, with its edges, for the next run
-        log.warning("decisions extract: edges of %s not dropped: %s", row.memory_key, e)
+        log.warning("decisions extract: edges of %s not let go of: %s", row.memory_key, e)
         report.refused.append(f"{row.memory_key}: {_refusal(e)}")
         return False
     inp = MemoryDeleteVersionInput(
@@ -3936,6 +4608,62 @@ async def _delete_row(report: ExtractReport, row: MemoryRow, edges: Sequence[Lin
     if dropped:
         await _put_back(report, row, dropped)
     return False
+
+
+async def _let_go(
+    row: MemoryRow, edges: Sequence[LineageEdge], *, window: bool
+) -> list[LineageEdge]:
+    """Let go of the live `edges` of a row the retire step deletes: dropped
+    (`decision_sources.drop_edges`), or with `window`, for a row resting on a rolling copy,
+    written `retired`, the rolling leg finding the copy's decisions by their edges: dropped,
+    they would leave the versions holding its text with nothing to purge them. Each is
+    stamped with the copy's window where it can be (`_stamp_window`), and one a legal hold
+    covers takes no cause, which the rolling leg stamps once the hold is released; either
+    way the row's tombstone does not read as a person's delete
+    (`lineage.deleted_by_principal`). The edges dropped."""
+    if not window:
+        return await decision_sources.drop_edges(row.org, edges)
+    await _retired(row, await _stamp_window(row, edges))
+    return []
+
+
+async def _stamp_window(row: MemoryRow, edges: Sequence[LineageEdge]) -> list[LineageEdge]:
+    """Write each live edge of `edges`, of a row resting on a rolling copy, `retired` with
+    the copy's window (`lineage.WINDOW_CAUSE`) when it carries no privacy cause and no legal
+    hold covers its document, so the cascade purges what rests on it at its next pass,
+    early rather than when the copy's range comes due: a tombstoned key whole (R2p), else
+    version by version. One another removal marked is left: the cascade purges by its mark
+    already. The live edges with no privacy cause a hold covers, every one while the
+    namespace's holds cannot be read: the rolling leg stamps them once the hold is
+    released, as it does every edge of the source."""
+    from server.knowledge.app import legal_holds
+    from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable
+
+    live = [e for e in edges if e.state == "live" and e.cause not in PRIVACY_CAUSES]
+    holds: dict[str, HeldSet | None] = {}
+    for ns in sorted({e.doc_namespace for e in live}):
+        try:
+            holds[ns] = await legal_holds.held_set(row.org, ns)
+        except HoldsUnreadable:
+            holds[ns] = None
+    free: list[LineageEdge] = []
+    held: list[LineageEdge] = []
+    for e in live:
+        found = holds[e.doc_namespace]
+        (held if found is None or found.covers(e.source_name, e.source_uri) else free).append(e)
+    await _retired(row, free, cause=WINDOW_CAUSE)
+    return held
+
+
+async def _retired(row: MemoryRow, edges: Sequence[LineageEdge], *, cause: str = "") -> None:
+    """Write the `edges` of `row` `retired` with `cause`. One rewritten since its read is
+    missed (`decision_sources.set_edge_state`), which raises: the next run reads it again."""
+    if not edges:
+        return
+    if await decision_sources.set_edge_state(edges, state="retired", cause=cause) < len(edges):
+        raise PreconditionFailedError(
+            f"an edge of decision {row.memory_key!r} changed since it was read; mine it again"
+        )
 
 
 async def _supersede_proposals(report: ExtractReport, row: MemoryRow) -> None:

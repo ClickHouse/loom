@@ -36,10 +36,20 @@ import { OPEN_STATUSES } from "../../../lib/tasks";
 import { stateWord } from "../../../lib/trust";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
 import {
+  ASKED_TO_PUBLISH,
+  ASKS_TO_PUBLISH,
+  DECLINED,
+  ITEMS_GONE,
+  KEPT_FOR_PEOPLE_WHO_LEFT,
+  keptCount,
   LIST_ALL,
   listAllName,
   NOTHING_IN_WHAT_WAS_READ,
   openSuiteName,
+  PERSON_LEFT,
+  PUBLICATION_DECLINED,
+  PUBLICATION_REQUESTS,
+  READS_FOR_NOBODY,
   REST_UNREAD,
   RETRY,
   retryName,
@@ -154,7 +164,29 @@ export function auditRef(ref: string): { source: string; extractor: string } | n
 /** The address of one correction's record: the Review queue's Corrections tab at it. */
 const correctionQuery = (id: string) => ({ tab: "corrections", correction: id });
 
+/** A due source's state in words: due before its deadline, withheld from it. */
+const ACK_STATE: Record<string, string> = {
+  ack_due: "Acknowledgement due",
+  declaration_due: "Declaration due",
+  withheld: "Withheld",
+};
+
+/** A source due an acknowledgement or a declaration: the Library's document sources, where
+ *  an admin renews the acknowledgement on the source's card or declares in its Edit
+ *  assignment. Its label names the deadline. */
+const dueSource = (label: string, act: string): KindSpec => ({
+  label,
+  link: (e) => ({
+    view: "knowledge",
+    query: { sources: "open" },
+    name: `Open Document sources to ${act} ${e.target_key}`,
+  }),
+  stateWords: (state) => ACK_STATE[state] ?? state,
+  fact: (e) => `source ${e.target_key}`,
+});
+
 const KINDS: Record<string, KindSpec> = {
+  acknowledgement_due: dueSource("Sources due an acknowledgement", "acknowledge"),
   // A chat channel a source's follow item found that waits for its notice, or a read one
   // that waits for the notice that names decision mining: the Library's document sources,
   // where an admin confirms it in the source's details.
@@ -232,6 +264,7 @@ const KINDS: Record<string, KindSpec> = {
     }),
     stateWords: decisionState,
   },
+  declaration_due: dueSource("Sources due a declaration", "declare the upstream rights of"),
   // A person who left with open decisions they own, named by the entry's label: the
   // Decisions tab filtered to every decision whose owner left.
   decision_owner_inactive: {
@@ -279,6 +312,22 @@ const KINDS: Record<string, KindSpec> = {
     fact: (e) => `${e.target_kind === "declared_complete" ? "declared complete" : "labelled rows"} in ${e.target_key}`,
     stateWords: () => WAITING_FOR_REVIEW,
   },
+  // A memory whose label carries an item that left Loom, shown by its id after who it is
+  // kept for (no one for a labelled memory): it reads for nobody, so no drawer opens it,
+  // and the card offers no delete; `loom worklist` prints the command that deletes it.
+  label_item_gone: {
+    label: ITEMS_GONE,
+    stateWords: (state) => sentenceCase(state),
+    fact: () => READS_FOR_NOBODY,
+  },
+  // A memory kept here for a person who left, shown by its id after the person, the
+  // person's first one with the count of the person's memories: as above, nothing opens it
+  // and `loom worklist` prints the command that deletes it.
+  kept_person_inactive: {
+    label: KEPT_FOR_PEOPLE_WHO_LEFT,
+    stateWords: () => PERSON_LEFT,
+    fact: (e) => (e.open_count === undefined ? null : keptCount(e.open_count)),
+  },
   learning: {
     label: "Learnings",
     // The Learnings tab, which lists every producer's candidates; only a drafted answer's
@@ -322,7 +371,40 @@ const KINDS: Record<string, KindSpec> = {
     }),
     stateWords: () => WAITING_FOR_REVIEW,
   },
+  // An observed source whose rate cannot list everyone who presented to it at its cadence:
+  // the Library's document sources, where an admin raises the source's listing cadence.
+  observed_waiting: {
+    label: "People waiting on observed sources",
+    link: (e) => ({
+      view: "knowledge",
+      query: { sources: "open" },
+      name: `Open Document sources to change the listing cadence of ${e.target_key}`,
+    }),
+    stateWords: () => "Waiting to be listed",
+    fact: (e) => `source ${e.target_key}`,
+  },
   proposal: { label: "Proposals", opens: "proposal" },
+  // A person's request to publish a memory kept for them, naming the caller: the Review
+  // queue's Labelled outputs tab on its Requests list, which publishes or declines it.
+  publication_requested: {
+    label: PUBLICATION_REQUESTS,
+    link: (e) => ({
+      view: "admin:review_queue",
+      query: { tab: "labelled", labelled_view: "requests" },
+      name: `Open the publication request of ${e.label} in the Review queue`,
+    }),
+    name: (e) => e.label,
+    fact: () => ASKS_TO_PUBLISH,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
+  // The caller's request a holder declined, named by its target; the memory's drawer shows
+  // it, which the entry, holding the memory's id and not its key, cannot open.
+  publication_declined: {
+    label: PUBLICATION_DECLINED,
+    name: (e) => e.label,
+    fact: () => ASKED_TO_PUBLISH,
+    stateWords: () => DECLINED,
+  },
   // A question an agent asked a person: the Tasks page at it, in its inbox, where a writer
   // answers it.
   question: {

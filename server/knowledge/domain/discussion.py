@@ -118,6 +118,10 @@ class Turn:
     # One of AUTHOR_KINDS; '' when the store does not say (a meeting, a map written before
     # the author was kept).
     author_kind: AuthorKind | Literal[""] = ""
+    # `event` for a tracker's field change (an issue's status, resolution or assignee
+    # changed), whose text names the field, its old and new value and who changed it; ''
+    # for a message: a comment, a chat message or a spoken turn.
+    turn_kind: Literal["", "event"] = ""
 
 
 @dataclass(frozen=True, slots=True)

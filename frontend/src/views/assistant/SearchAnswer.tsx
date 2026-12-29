@@ -167,6 +167,7 @@ export function SearchAnswer({
             numbers={numbers}
             idPrefix={rowPrefix}
             namespace={about}
+            decisionHistory={turn.decisionHistory}
           />
         )}
         {/* What the namespace's default set left unread, as the panel says it. */}

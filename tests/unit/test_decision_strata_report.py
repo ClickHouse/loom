@@ -637,7 +637,7 @@ async def test_a_stored_correction_reaches_the_people_figures_through_the_review
     """The report folds each sampled decision's stored review records itself: a person's
     correction at the current content counts the decision as correct and each people field
     it changed, named as its record names it, as a miss of that field's figure."""
-    monkeypatch.setattr(app.decision_sample, "reviews", READ_REVIEWS)
+    monkeypatch.setattr(decision_sample, "reviews", READ_REVIEWS)
     items = [
         _precision(n, "meeting", "calls")
         | {"memory_id": f"00000000-0000-4000-8000-{n:012d}"}

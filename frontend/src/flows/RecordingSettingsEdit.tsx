@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { updateKnowledgeSource } from "../api/knowledgeSources";
+import type { ModalProps } from "../components/ui/Modal";
 import { humanizeError } from "../lib/errorWords";
 import { ApiError } from "../lib/errors";
 import { useMounted } from "../lib/hooks";
@@ -12,11 +13,12 @@ import {
   recordingProblems,
   recordingRefusal,
   type KnowledgeSource,
+  type SetField,
 } from "../lib/knowledgeSources";
 import { notApplied, notAppliedLine } from "../lib/notApplied";
 import { useStore } from "../lib/state";
 import { RecordingAttestation } from "./SlackNotice";
-import { RecordingFields, type SetField } from "./SourceRegistrationFields";
+import { RecordingFields } from "./SourceRegistrationFields";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
 
 interface Props {
@@ -27,6 +29,8 @@ interface Props {
   onClose: () => void;
   onUpdated: () => void;
   onCloseAutoFocus?: (event: Event) => void;
+  /** `confirm` where it opens over the source's details. */
+  layer?: ModalProps["layer"];
 }
 
 /** A recording update the server answered with the notice: the change reads more people or
@@ -48,6 +52,7 @@ export function RecordingSettingsEdit({
   onClose,
   onUpdated,
   onCloseAutoFocus,
+  layer,
 }: Props) {
   const mounted = useMounted();
   // An ended session keeps the dialog and its input; a save waits for sign-in.
@@ -104,6 +109,7 @@ export function RecordingSettingsEdit({
   return (
     <DialogFrame
       open
+      layer={layer}
       onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(open) => {
         if (!open && !busy) onClose();

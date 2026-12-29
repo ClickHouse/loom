@@ -30,6 +30,7 @@ from server.knowledge.app import read_item, read_item_github, source_sync
 from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
 from server.knowledge.app.read_item_github import item_read, read_github_item
 from server.knowledge.domain.kinds import github
+from server.knowledge.domain.kinds.issues import default_event_fields
 from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store import sources as source_store
 from server.live.app import fresh
@@ -43,6 +44,7 @@ from tests.unit.upstream_budget_fake import FakeBudgets
 
 API, WEB = "acme/api", "acme/web"
 ISSUE = github.address(API, 1)
+DEFAULT_FIELDS = default_event_fields("github")
 LOOKUP = f"/repos/{API}/issues/1"
 MOVED = "https://api.github.com/repositories/{}/issues/9"
 
@@ -149,7 +151,7 @@ async def test_an_ignore_list_moves_the_revision_as_the_turn_stamps_it(
     item = _item(API, ignore_labels=["wontfix"])
     got = await _read(key, src=_source(items=[item]))
     assert isinstance(got, ItemRead)
-    assert got.revision == f"{at(10)}#{github.ignore_digest(item)}"
+    assert got.revision == f"{at(10)}#{github.revision_digest(item, DEFAULT_FIELDS)}"
 
 
 def _turned(world: _World, key: tuple[str, Any], item: dict[str, Any]) -> KnowledgeSource:

@@ -27,13 +27,13 @@ from typing import Final
 
 from server.core import pg
 from server.core.ch import decision_reads
-from server.core.ifc import copied_class
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quoted_runs
 from server.knowledge.domain.discussion import normalize_name
 from server.knowledge.domain.speaker_text import SPEAKER_ERASURE_ACTOR
 from server.memory.app import decision_purge, decision_versions_read
 from server.memory.app import records as record_writes
+from server.memory.app.decision import read_class
 from server.memory.app.decision_lineage import frozen_by, served
 from server.memory.app.decisions import parse_record_json
 from server.memory.domain.decision_people import key_tags
@@ -57,7 +57,7 @@ from server.memory.domain.lineage import (
     LineageEdge,
     MemoryKey,
 )
-from server.memory.domain.provenance import pipeline_actor
+from server.memory.domain.provenance import pipeline_actor, strictest_of
 from server.memory.domain.redaction_lineage import ERASURE_SCRUB_REASON
 from server.memory.domain.trust import row_content_sha256
 from server.memory.store import MemoryRow, memory_rows_by_identity_keys, pg_memory, records
@@ -79,7 +79,8 @@ class FoundDecision:
     frozen_by: str  # why the row stays when its document leaves, '' when it does not
     quoting: bool  # its current version quotes the person, as far as this page tells
     naming: bool  # its current version does not quote them, and a version names them
-    # The row's class when it was copied from outside Loom (`copied_class`), else ''.
+    # The copied class its text is read by (`decision.read_class`): its writer's row's and
+    # that of the record of its current version, the row's alone with no record version.
     source_class: str = ""
     # The addresses of the judged documents its served edges cite: its own sources there.
     sources: tuple[str, ...] = ()
@@ -139,15 +140,21 @@ async def _rows(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, Memory
 
 async def _by_namespace(
     org: str, keys: Iterable[MemoryKey]
-) -> AsyncIterator[tuple[str, list[MemoryKey], dict[MemoryKey, dict[str, object]]]]:
-    """Per namespace of `keys`, in order: its keys, sorted, and key -> the parsed active
-    record of each that has one. One record read a namespace."""
+) -> AsyncIterator[tuple[list[MemoryKey], list[tuple[MemoryKey, records.DecisionRecord]]]]:
+    """Per namespace of `keys`, in order: its keys, sorted, and each active record under
+    them with the decision key of its writer, as the read answers them. One record read
+    a namespace."""
     for ns, found in sorted(by_namespace(keys).items()):
         active = await records.active_decision_records(org, ns, sorted({k[4] for k in found}))
-        record_of = {
-            (ns, *r.identity, r.memory_key): parse_record_json(r.record_json) for r in active
-        }
-        yield ns, sorted(found), record_of
+        yield sorted(found), [((ns, *r.identity, r.memory_key), r) for r in active]
+
+
+def _stored_class(classes: Iterable[str]) -> str:
+    """The class `read_class` takes for a writer's active records at one key: the
+    strictest of those that store one (`provenance.strictest_of`), '' when none does. A
+    writer holds two after two writes that raced."""
+    stated = [c for c in classes if c]
+    return strictest_of(*stated) if stated else ""
 
 
 async def find_decisions(
@@ -168,7 +175,9 @@ async def find_decisions(
     (address, revision) -> the person's turns in the map of that revision. `edges`: what
     `served_edges` answered for documents that include those of `runs`, when the caller
     read them already. One edge read unless given, one row read, then per namespace of the
-    decisions one version read and one author read."""
+    decisions one version read and one author read. Each found decision names the class
+    its text is read by (`decision.read_class`), from its row and the record of its
+    current version, which the version read holds."""
     if edges is None:
         edges = await served_edges(org, doc_namespace, list(runs))
     words = PersonWords(doc_namespace, runs, person_labels, person_turn_ids, frozenset(person_keys))
@@ -234,7 +243,7 @@ def _judged(
             frozen_by=frozen_by(row, edge, content_author=author),
             quoting=judgement == "quoting",
             naming=judgement == "naming",
-            source_class=copied_class(row.source_class),
+            source_class=read_class(current.source_class if current else "", row),
             sources=tuple(sorted({e.source_uri for e in edges})),
             turn_quotes=_turn_quotes(edges, words.labels, words.turn_ids),
             runs=quoted_runs(texts, person_runs),
@@ -254,7 +263,8 @@ async def texts_of(org: str, keys: Collection[MemoryKey]) -> dict[MemoryKey, lis
         return {}
     edges = await store.edges_of_decisions(org, sorted(rows))
     out: dict[MemoryKey, list[str]] = {}
-    async for _ns, found, record_of in _by_namespace(org, rows):
+    async for found, active in _by_namespace(org, rows):
+        record_of = {k: parse_record_json(r.record_json) for k, r in active}
         for k in found:
             serving = [e for e in edges.get(k, ()) if e.state in _SERVED_EDGES]
             out[k] = _texts(record_of.get(k, {}), serving)
@@ -329,11 +339,22 @@ async def cited_documents(org: str, keys: Sequence[MemoryKey]) -> dict[MemoryKey
 async def served_outcomes(
     org: str, keys: Collection[MemoryKey]
 ) -> dict[MemoryKey, tuple[str, str, str]]:
-    """key -> (memory id, the outcome a listing shows, its `copied_class`) of each served
-    decision of `keys`."""
+    """key -> (memory id, the outcome a listing shows, the class its text is read by) of
+    each served decision of `keys`: the row's text, under `decision.read_class` of the row
+    and its writer's active record, the strictest class where that writer holds two. One
+    row read, then one record read a namespace."""
+    rows = await _rows(org, keys)
+    stored: dict[MemoryKey, list[str]] = defaultdict(list)
+    async for _found, active in _by_namespace(org, rows):
+        for k, r in active:
+            stored[k].append(r.source_class)
     return {
-        k: (row.memory_id, _value_text(row)[:OUTCOME_CHARS], copied_class(row.source_class))
-        for k, row in (await _rows(org, keys)).items()
+        k: (
+            row.memory_id,
+            _value_text(row)[:OUTCOME_CHARS],
+            read_class(_stored_class(stored.get(k, ())), row),
+        )
+        for k, row in rows.items()
     }
 
 

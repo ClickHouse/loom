@@ -516,6 +516,11 @@ async def test_every_source_answer_states_its_access_rule(
         "permission_lag_bound_s": None,
         "capped": False,
         "recheck_after_s": None,  # a crawl source takes no recheck age
+        # A source read per item takes no acknowledgement.
+        "acknowledged_at": None,
+        "reader_count": None,
+        "acknowledgement": None,
+        "public_grant": False,
     }
     assert added.access_rule is not None and added.access_rule.model_dump() == rule
     for operator in (True, False):

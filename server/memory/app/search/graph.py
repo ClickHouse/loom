@@ -161,10 +161,15 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
     from the query via LLM, then look up memory_keys whose stored triples
     match. Matches get a rank_score boost above graph_overlap and
     entity_boost — typed relations are higher-signal than co-occurrence. A namespace whose
-    graph the request reads none of (`graph_support.withheld`) matches no key."""
+    graph the request reads none of (`graph_support.withheld`) matches no key, and a
+    request that reads none of any namespace's graph makes no LLM call."""
     input = ctx.input
     # An LLM-free read makes no LLM call; graph expansion still runs.
     if input.search_mode != "graph" or ctx.llm_free:
+        return
+    withheld = await graph_support.withheld(input.org, ctx.namespaces)
+    readable = [ns for ns in ctx.namespaces if ns not in withheld]
+    if not readable:
         return
     from server.memory.app.search_llm import expand_verb_synonyms, extract_query_triples_llm
 
@@ -201,10 +206,7 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
     }
     verb_sets = [synonyms[stem] for stem in stems]
     _ch_t = _get_ch_t()
-    withheld = await graph_support.withheld(input.org, ctx.namespaces)
-    for ns in ctx.namespaces:
-        if ns in withheld:
-            continue
+    for ns in readable:
         matched = await fetch_triple_matched_memories(
             _ch_t,
             org=input.org,

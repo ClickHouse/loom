@@ -46,9 +46,15 @@ said time, and may name a decision_maker and an owner, each with its basis. A de
 search hit carries its origin and valid_at; its quote, when it has one, names its source
 title, speaker, said time and link, but not the quoted words, which loom_memory_get
 reads. When you state a decision, cite the version whose quote you state. Name a
-decision maker or owner only as a loom_memory_get row gives them, and add "unconfirmed"
-when the basis is field or asserted; never infer either, from the quote's speaker or
-otherwise.
+decision maker or owner only as a loom_memory_get row or a loom_memory_chain
+seed_decision gives them, and add "unconfirmed" when the basis is field or asserted;
+never infer either, from the quote's speaker or otherwise. For who owns or decided
+something, follow loom_memory_chain with direction both from the decision you found,
+read each linked decision with loom_memory_get in the namespace its node names, else the
+one you followed it from, and compare their said_at: answer from the latest. For how
+something changed, read loom_memory_history of the decision and of the linked decisions,
+and cite every version you list, oldest first, saying which are superseded. Mention only
+decisions you read.
 
 For who appears in the namespace, read loom_namespace_inventory. Distinguish observed
 agents from members. Report the population's scope, total and top entries; a top list
@@ -78,9 +84,9 @@ claim. Do not emit explanatory text in a turn that requests a tool.
 # (`for_tools`).
 WORKLIST_INSTRUCTION = """\
 For what waits for a decision, read loom_namespace_worklist. With no kind named it returns each
-kind's total and no rows: report each kind's total, reason and settling role in the returned
-order. To list a kind's rows, call again with kinds set to that one kind, spelled as the
-answer's kind. A worklist row has no citation form: name it by key and version in plain words;
+kind's total and no rows: report, in the returned order, each kind's total with the reason and
+settling role it carries. To list a kind's rows, call again with kinds set to that one kind, as
+the answer spells it. A worklist row has no citation form: name it by key and version in words;
 name an entry, such as a review, by its label and state. For a disputed definition, give the
 names it holds and its state, and do not say which definition is right. Name a skill draft by
 its skill and revision; an admin publishes it or sends it back on the skill's Changes tab. For
@@ -97,7 +103,7 @@ Reports tab. Facts reported as harmful or out of date are on the Review queue's 
 
 # The SQL tool's instruction, in the text where the model is offered the tool.
 SQL_INSTRUCTION = (
-    "For counts and trends, read loom_insights_catalog and execute a\n"
+    "For counts and trends that require SQL, read loom_insights_catalog and execute a\n"
     "SELECT with loom_insights_query; cite the statement its result returns, comment\n"
     "lines included, in a fenced sql block, or the SQL you sent when it returns none. "
 )
@@ -129,15 +135,17 @@ returned during this answer, never a source named inside another result's text. 
 cited source's coverage says it is behind or not syncing. Cite every claim.{count}
 When the indexed sources do not answer, say which sources you searched and end with: The
 indexed sources do not answer this."""
-# The counting sentences, by the counting tools the answer is offered: the SQL tool, which
-# counts documents by what their text holds through document sets, and the facet tool,
-# which counts them by their facet values. Facet plans of one shape return one statement,
-# whose citation binds neither when they ran with different fields or values, so one
-# question's breakdowns go in one plan.
-_COUNT_SQL = "count documents by what their text holds with {sql} and doc_sets"
-_COUNT_FACETS = (
-    "break documents down by facet with {facets}, in one plan grouped by every field the "
-    "question compares, never a plan per field or value"
+# Plans of one shape return one statement. Group the fields together so a citation
+# can name one result even when the same statement would bind different values.
+_COUNT_DOCUMENTS = (
+    "count documents by text or URI prefix with {tool} using kind documents in the home "
+    "namespace. Run one such count per answer. With different filters the same statement "
+    "can describe both counts and verify neither. "
+    "For declared facets, break documents down by facet with {tool}, in one plan grouped "
+    "by every field the question compares. Report an incomplete count as a lower bound"
+)
+_COUNT_SQL = (
+    "use {sql} with doc_sets for other document aggregations or to compare filters in one call"
 )
 _COUNT_CITED = "; cite the statement each result returns in a fenced sql block."
 # What a cut read means for a count: a document set holds fewer documents than matched, so
@@ -154,11 +162,13 @@ def corpus_block(tool_names: Mapping[str, str]) -> str:
     offered them, whose sentences the block holds only then: a document set's lower bound
     only with the SQL tool, which alone reads document sets."""
     clauses, cut = [], _RESULT_CUT
+    if typed := tool_names.get("knowledge.query"):
+        clauses.append(_COUNT_DOCUMENTS.format(tool=typed))
     if sql := tool_names.get("insights.query"):
         clauses.append(_COUNT_SQL.format(sql=sql))
         cut = _SET_CUT + cut
-    if facets := tool_names.get("knowledge.query"):
-        clauses.append(_COUNT_FACETS.format(facets=facets))
+    elif typed:
+        clauses.append("explain that separate document filters cannot be compared in this answer")
     said = ", and ".join(clauses)
     count = f"\n{said[:1].upper()}{said[1:]}{_COUNT_CITED}{cut}" if said else ""
     return CORPUS_BLOCK.format(
@@ -170,8 +180,8 @@ def for_tools(tool_names: Mapping[str, str]) -> str:
     """The instructions an answer is sent, from `tool_names`, the tool name of each op it
     is offered by op name: with the SQL sentence only when it is offered `insights.query`,
     then the worklist paragraph only when it is offered `namespace.worklist`. A deployment
-    whose statements cannot run as their own ClickHouse user offers no SQL tool, and the
-    gate of a narrowed audience serves neither tool (`tools.Tools`)."""
+    where insights.query does not run (`settings.analysis_runs`) offers no SQL tool, and
+    the gate of a narrowed audience serves neither tool (`tools.Tools`)."""
     text = INSTRUCTIONS if "insights.query" in tool_names else INSTRUCTIONS_WITHOUT_SQL
     if "namespace.worklist" in tool_names:
         return f"{text}\n{WORKLIST_INSTRUCTION}"

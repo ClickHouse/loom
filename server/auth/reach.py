@@ -35,13 +35,17 @@ by an audience that reads the trunk.
 
 Under a narrowed reach (an audience that is not the person read as, or any audience of a
 trusted caller acting for a person by attribution) a read also leaves out personal
-collections, rows of one user, mirrored documents and live reads of a connected account.
+collections, rows of one user, mirrored documents and live reads of a connected account,
+and a read inside the session reach (`server.knowledge.app.session_reach`) takes no turn
+of a session that only its writers read.
 
 A bot registered to require an audience (`require_audience`) reads content only under
-one: a content read that names none is refused before anything is read for it. A bot
-registered to read as people with their consent may read for a person before they
-consent, with its own token under the person's audience: the reply's coverage then says
-`delegation: absent` (`coverage_delegation`).
+one: a content read that names none is refused before anything is read for it. A public
+client on a person's device reads for no other person: a person audience naming anyone
+but the person who signed in to it is refused. A bot registered to read as people with
+their consent may read for a person before they consent, with its own token under the
+person's audience: the reply's coverage then says `delegation: absent`
+(`coverage_delegation`).
 
 Nothing outside a request binds a reach, so a worker never narrows.
 """
@@ -126,6 +130,12 @@ _PINNED_REFUSED_NO_PERSON = (
     "an audience-scoped read serves shared rows only, and this token reads one user's rows "
     "as no person: send it without an audience"
 )
+# A public client's refusal of a person audience but the person who signed in to it: an
+# answer for another person's reach would tell the device what that person reads.
+_PUBLIC_CLIENT_REFUSED = (
+    "a client on a person's device reads only for the person who signed in to it: send "
+    "user:<that person>, a group, everyone, public or no audience"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +206,14 @@ class Reach:
         return self.mode == "attribution" or not (
             self.audience.kind == "user" and self.person and self.audience.name == self.person
         )
+
+    @property
+    def bot_for_group(self) -> bool:
+        """Whether a bot reads under a group audience, which always narrows: the one read
+        under an audience that may serve a per-item copy, through its source's bindings
+        (`audience_admission.audience_read`), whose items the group's members read and no
+        one person (`run_reads.item_reader`)."""
+        return bool(self.bot) and self.audience.kind == "group"
 
 
 class AudienceWithheld(PermissionError):
@@ -322,7 +340,10 @@ async def resolve(
     the server resolves for reads of its own, which answer no request). A bot registered to
     require an audience whose request names none by field, header or claim is refused 400
     `audience_required` (`AudienceRequiredError`), which the caller counts in
-    `loom.auth.refusals`."""
+    `loom.auth.refusals`. A public client's token, which reads as the person who signed in
+    to the client, is refused 403 `audience_not_permitted` under a person audience that
+    resolves to anyone else: an answer bounded by another person's reach would tell the
+    device what that person reads. Its other audiences narrow it as any caller's."""
     quiet = _METERED.set(metered and _METERED.get())
     try:
         return await _resolve(auth, org, field, header, content=content, pinned=pinned)
@@ -374,7 +395,15 @@ async def _resolve(
     if pinned and not _names_the_caller(base, requested):
         words = _PINNED_REFUSED if _reads_as_a_person(base) else _PINNED_REFUSED_NO_PERSON
         raise _refused(AuthInsufficientError(words, reason="audience_user_rows"))
-    return await _resolved(base, requested)
+    resolved = await _resolved(base, requested)
+    if resolved.mode == "delegated" and resolved.audience.kind == "user" and resolved.narrowed:
+        from server.auth import bot_flags
+
+        if await bot_flags.is_public_client(org, resolved.bot):
+            raise _refused(
+                AuthInsufficientError(_PUBLIC_CLIENT_REFUSED, reason="audience_not_permitted")
+            )
+    return resolved
 
 
 def _reads_as_a_person(base: Reach) -> bool:
@@ -708,30 +737,51 @@ def note_unlisted() -> None:
         held.unlisted = True
 
 
-# Marks partial the count open around this read of what the audience withheld
-# (`counting_uncounted`); None outside one.
-_UNCOUNTED: ContextVar[Callable[[], None] | None] = ContextVar("loom_reach_uncounted", default=None)
+@dataclass(frozen=True)
+class _OpenCount:
+    """The count open around a read of what the audience withheld (`counting_uncounted`):
+    `mark` marks it uncounted, `label_withheld` notes shadows a count can settle."""
+
+    mark: Callable[[], None]
+    label_withheld: Callable[[frozenset[str]], None]
+
+
+# The count open around this read of what the audience withheld; None outside one.
+_OPEN_COUNT: ContextVar[_OpenCount | None] = ContextVar("loom_reach_open_count", default=None)
 
 
 @contextmanager
-def counting_uncounted(mark: Callable[[], None]) -> Iterator[None]:
-    """Call `mark` for each `note_uncounted` of a read inside the block, in the tasks it
-    starts too: the reads of one answer's leg, which count what the audience withheld
-    from them (`coverage_tally.collect`). An inner block marks its own count alone."""
-    token = _UNCOUNTED.set(mark)
+def counting_uncounted(
+    mark: Callable[[], None], label_withheld: Callable[[frozenset[str]], None]
+) -> Iterator[None]:
+    """Call `mark` on each `note_uncounted` of a read inside the block, and
+    `label_withheld` with the shadows of each `note_label_withheld`, in the tasks it starts
+    too: the reads of one answer's leg, which count what the audience withheld from them
+    (`coverage_tally.collect`). An inner block marks its own count alone."""
+    token = _OPEN_COUNT.set(_OpenCount(mark, label_withheld))
     try:
         yield
     finally:
-        _UNCOUNTED.reset(token)
+        _OPEN_COUNT.reset(token)
 
 
 def note_uncounted() -> None:
-    """Note, on the count open around this read (`counting_uncounted`), that the audience
-    cut rows no read counts: the labelled rows of a label set that names a namespace the
-    caller reads and the audience does not. Nothing outside one."""
-    mark = _UNCOUNTED.get()
-    if mark is not None:
-        mark()
+    """Mark the count open around this read (`counting_uncounted`): the audience cut
+    labelled rows no read counts, those of a label set that carries items or of a shadow
+    whose sets were read short. Nothing outside one."""
+    count = _OPEN_COUNT.get()
+    if count is not None:
+        count.mark()
+
+
+def note_label_withheld(shadows: frozenset[str]) -> None:
+    """Note `shadows` on the count open around this read (`counting_uncounted`): the rows
+    of their label sets the caller reads and the audience does not, which stay uncounted
+    until a count of the answer reads them (`coverage_tally.labels_counted`). Nothing
+    outside one."""
+    count = _OPEN_COUNT.get()
+    if count is not None:
+        count.label_withheld(shadows)
 
 
 def withheld_namespaces(reason: WithheldReason | None = None) -> frozenset[str]:
@@ -787,6 +837,7 @@ __all__ = [
     "header_names_audience",
     "login_handle",
     "narrowed",
+    "note_label_withheld",
     "note_served",
     "note_uncounted",
     "note_unlisted",

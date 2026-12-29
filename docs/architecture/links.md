@@ -378,6 +378,7 @@ with `origin: namespace`; its `origin` input lists one of the two.
 | `mentions`     | `mentioned_by`  | item       | item or entity | authority `lead`: a mention is a lead |
 | `member_of`    | `has_member`    | any        | any            | attributes `status`, family `field.*` |
 | `moved_to`     | `moved_from`    | item       | item           |                                       |
+| `continues`    | `continued_by`  | item       | item           | a thread's part to the part before it |
 | `decided_in`   | `decided_from`  | item       | decision       | reserved; direction item to decision  |
 | `supersedes`   | `superseded_by` | decision   | decision       | reserved                              |
 | `restates`     | `restated_by`   | decision   | decision       | reserved                              |
@@ -570,6 +571,17 @@ two addresses are canonical, with no suffix. `link_row` refuses an end address t
 not canonical (`address_not_canonical`), and so does `alias_row` for an alias's target,
 except an item's own `lookup_form` alias, whose target is the item's stored address.
 
+### Deleted rows
+
+A retraction is a tombstone row that stays in `item_links` and `item_link_ends`, and
+likewise for aliases and facets: a merge keeps the newest version of each key, so a
+deleted key keeps one row until a privacy purge or an erasure deletes it, and every scan
+and `FINAL` read of the table reads it. The `knowledge_derived_share` worker reads each
+table's share of tombstone rows once an hour, from its tombstone column and the delete
+mask of a part that has one, and exports it with the tombstone count by `table`;
+[`LoomDerivedTableDeletedShare`](../operations/alerts.md#loomderivedtabledeletedshare)
+warns above `knowledge_derived_deleted_share_alert`.
+
 ## Addresses
 
 `server/knowledge/domain/addresses.py` holds the canonical form of an address and its
@@ -665,7 +677,10 @@ strong links first, and counts the rest as capped.
 `assert_exact` is the single-key form beside `assert_links`: it writes the assertions it
 is given and tombstones the owned keys it names, touching no other row of the owner, so
 one person's assertion is written or retracted beside another person's of the same
-class. Each assertion passes the registry as above; the per-item cap does not apply. An
+class. Each assertion passes the registry as above; the per-item cap does not apply.
+With `relabel` it also writes again each other row of the owner, tombstones too, that
+carries other label columns than the item's, at a new version with the item's and its
+writer and payload kept. An
 agent's finding, a record of a schema that declares `link`
 ([findings as links](../features/memory/writing.md#findings-as-links)), is owned by its
 record's address, `record:<namespace>/<schema>/<key>`. A record write asserts the agent's
@@ -1546,6 +1561,16 @@ it resolves on the next read, with no job:
   keeping the proofs its own end rests on. The `revision` a link names marks the node
   `revised` only when that link's own end found the item the node shows.
 
+The same alias read and head reads also look for the item each namespace asserting a link
+stores at the address the link's rows are read from, by that address's key and stored
+forms. It decides no end: the link's edge is masked under it
+([field classes](sharing.md#field-classes)) when the reader may read it and an item of
+its namespace that asserts the link. A row the item read itself asserts names its address
+for this lookup only where a row of the same relation, direction and other end key
+carries an attribute: an edge with none holds no text to mask. Nothing is looked for at
+the address of an entity, a board, a finding's record or a decision. A page whose ends
+are no items makes the two reads for it.
+
 Each end key is bound as one parameter of its arm, 128 arms to a statement. The alias
 keys and a namespace's head addresses are cut to what one form field carries
 (`ch_params.chunks`). The statements of each kind run four at once. The owner
@@ -1577,18 +1602,38 @@ refuses it, as for every other read that serves a copy.
 
 A finding's address, `record:<namespace>/<schema>/<key>`, resolves to its record rather
 than a document head, as an owner and as an other end (`findings.resolve_records`): one
-keyed head read of the records for every finding address of the batch and one schema read
-per distinct schema, gathered, and neither when the batch holds no finding address. The
-record is a live node of kind `record` in its own namespace, titled with its title
-field's text (at most 200 characters) or `<schema>/<key>`. It resolves only in a
-namespace of the reader's own (`scope.namespaces`: a mirror or a shadow holds no record)
-whose rows the reader's label scope leaves none out of (`LabelScope.leaves_out`: the
-record's own label columns are not read), only for a token not bounded to one user, since
-records are keyed with no user, and only while the record is active. Otherwise, and when
-either read fails, the finding's links are dropped and the read still answers; when a read
-fails, `degraded` names `knowledge: finding_records_unread`. A row a finding owns is kept
-when its record resolves in the row's namespace, which then counts as the namespace of an
-item asserting the link the reader may read.
+keyed read of the records for every finding address of the batch and one schema read per
+distinct schema, gathered, and neither when the batch holds no finding address. The record
+is a live node of kind `record` in its own namespace, titled with its title field's text
+(at most 200 characters) or `<schema>/<key>`. It resolves only in a namespace of the
+reader's own (`scope.namespaces`: a finding address names its namespace), only for a token
+not bounded to one user, since records are keyed with no user, only while the record is
+active, and only to the version the namespace itself holds that the reader's label scope
+admits (`memory_records.target_records`): the read takes the label condition over the
+namespaces' own rows, so a record that carries a removal the reader does not hold resolves
+nothing, and a version in the namespace's derived shadow is never read. Under the Postgres
+authority the read takes the namespaces' heads, each judged by its writer's memory row at
+the key, as the record write judges the head it folds onto. Otherwise, and when either
+read fails, the finding's links are dropped and the read still answers; when a read fails,
+`degraded` names `knowledge: finding_records_unread`. A row a finding owns is kept when its
+record resolves in the row's namespace, which then counts as the namespace of an item
+asserting the link the reader may read.
+
+A finding's links come only from the version of its record the namespace itself holds.
+A record write asserts the agent's link only while the version it stored is that version
+(`findings.record_written`), and the link row copies that version's removals with
+`label_set_id = 0`. The write decides on that version whatever its writer's label scope
+admits, as every write decides on the rows it replaces: a version hidden from its writer
+still moves the agent's link and retracts the stale confirmations, which a reader who
+holds its entries would otherwise resolve against it. A confirmation reads the same
+version under the person's label scope, before the finding's lease and again under it,
+answers a hidden or missing one with the one 404 body of a missing finding, and copies its
+removals onto the person's link. An equal assertion writes no row, so both then write
+again every other row of the finding that carries other removals, with that version's,
+at a new version and with its writer and payload kept (`assert_exact` with `relabel`): a
+rewrite by the same user leaves no row with the removals of the version that last
+changed its payload. A link is served only while both its row and its record pass the
+reader's label scope.
 
 A decision's address, and a version's, resolves the same way to the extractor's mined
 decision (`server/memory/app/decision_ends.py`): per namespace named, one keyed read of
@@ -1597,12 +1642,14 @@ gathered with the findings read, and none when the batch holds no decision addre
 decision is a live node of kind `decision` in the namespace that stores it, titled with
 the outcome of the version it names (at most 120 characters; none for a decision whose
 row is `high`), of the source class its record stores (`imported` for a record that
-stores none, so its text is fenced as copied). It resolves under the same conditions as
-a record, while the extractor's row is served (not deleted, tombstoned or marked wrong),
-the decision holds an active record and, for a version, that version is held; a decision
-whose rows live in a mirror resolves nothing. A lineage row is kept when its decision
-resolves in the row's namespace. When a read fails, the decision links are dropped and
-`degraded` names `knowledge: decisions_unread`
+stores none, so its text is fenced as copied). It resolves in a namespace of the reader's
+own, only for a token not bounded to one user, while the extractor's row is served (not
+deleted, tombstoned or marked wrong), the decision holds an active record and, for a
+version, that version is held; a decision whose rows live in a mirror resolves nothing. A
+decision's own label columns are not read: it resolves only in a namespace whose rows the
+reader's label scope leaves none out of (`LabelScope.leaves_out`). A lineage row is kept
+when its decision resolves in the row's namespace. When a read fails, the decision links
+are dropped and `degraded` names `knowledge: decisions_unread`
 ([lineage links](decision-lineage.md#lineage-links)).
 
 ### Joining, order and cursors
@@ -1901,10 +1948,29 @@ scope and the one authority rule, through `node_links`; a filter sent and not co
 keeps no document.
 
 - `linked_to` seeds `node_links` with the item at its address in its namespace
-  (`seed_refs`) and `want` `knowledge_links_traverse_max_nodes`; a degree past it
-  refuses. Each live end it resolves is the copy kept, an entity end none. The item's
-  namespace widens this read's scope alone, so the links `not_linked` counts do not
-  depend on it.
+  (`seed_refs`), or, at a board's address (`github_boards.board_at`), with the board
+  (`board_seed`), and `want` `knowledge_links_traverse_max_nodes`; a degree past it
+  refuses. A board is no item: its seed is keyed by its address alone, owns no alias
+  and is stored at no address, so every row read from it has its owner checked. The
+  board is the seed at its address even where a document is stored there, as a links
+  read resolves an end at that address to the board node. With `attributes` it keeps
+  only the logical links whose attributes, those a links read serves on the edge
+  (`collapse`), hold each value named, a list any one of its values. Each name must be
+  one a relation of `relations` declares, plain or as a member of a family
+  (`relations.declared_attribute`); another is refused with `attribute_unknown` before any
+  read. The attributes are matched as the reader is served them: masked by field class
+  (`field_masking.masked_attributes`) under the items an edge of the link records
+  (`item_links_read.masked_under`: the items [field classes](sharing.md#field-classes)
+  lists for a link's edge), joined, as a links read or a search's expansion masks the
+  edge. An attribute under a name hidden from the reader, or holding
+  a value a hidden class covers, matches only as `masked`, so a filter confirms no value
+  the reader is not shown; a masking that cannot be read refuses the search with 503
+  `field_classes_unavailable`. The degree that refuses counts every link, matched or
+  not, since the match is made on the links read; at a board's address the refusal
+  names the setting alone, as its items' `member_of` links all run toward the board, so
+  neither relations nor a direction narrows them. Each live end it resolves is the copy
+  kept, an entity end none. The item's namespace widens this read's scope alone, so the
+  links `not_linked` counts do not depend on it.
 - `not_linked` reads all its candidates first, in two reads, each a page of 1,000 at a
   time in key order (`witness_candidates`). The first reads the live documents of the
   namespaces searched, under the label scope, the withhold bound of unverified copies
@@ -1934,6 +2000,23 @@ keeps no document.
   share an address key (two copies of one address) are read in separate calls
   (`disjoint`), since a call gives a key's rows to one seed. More holders than
   `knowledge_links_traverse_max_nodes` refuses.
+
+A filter reads mirrored copies under the plan of its own links read (`scope_for`), and a
+`linked_to` item in a namespace outside that scope under a second one, not under the
+search's plan: a links scope is the addressed namespace and the fan-out, where a search's
+plan binds the namespaces searched. The terms carry those plans, and every search run
+that takes the terms continues them before its first read (`ReadPlan.follow`, from
+`knowledge_search._reading` and `parked_reads.written_since`). Where one of them failed
+or could not be read, it admits no mirrored copy from then on, so a link counts for
+neither filter where a copy that asserts it or that it ends at is checked after that, and
+the search's plan, when it reads mirrors, is failed as a failed candidate read fails it:
+it serves and counts no mirrored copy, names no number for what the per-item scope leaves
+out where it leaves a source out, and adds no entry of its own to `degraded`. The facet
+counts' leg reads `sources_unread`, and a listing page's `set_changed` reads unknown
+where its scope digests as on the first page and no document of the namespaces' own was
+written since, named `search.query: set_changed_unread (mirror_unread)`, as under any
+failed plan. The asks of the search's plan wait what the filters' plans left of
+`knowledge_live_search_timeout_s`: its waited time starts at the sum of theirs.
 
 Every refusal names the field and the narrowing to send; one past a count also names the
 count, and the setting that holds it when one does. `search.query` compiles the filters
@@ -2434,27 +2517,31 @@ namespace and address; a mirrored copy's is its home namespace and address witho
 `#<source id>` suffix, so a copy held in two mirrors counts once.
 
 A mirrored copy joins the count set only when its access list is admitted. The mirrors'
-copies are grouped by mirror, source and access-list hash, the largest groups first, at
-most `knowledge_facet_count_access_lists_max` plus one
-(`document_facets.mirror_groups`), and a group counts when it holds one list, the
-reader's plan admits that list (`ReadPlan.admits`), and, under the Postgres authority,
-the source's committed head still carries it. The admitted hashes become a term of the
-count set. The hash covers the whole stored list, the time a worker read it upstream
-(`checked_at`) included, so copies that name the same readers but were read at different
-times are separate groups. That time is part of the admission: a worker's list admits
-only while it was read within its source's bound, so two such copies can be judged
-differently, and one group for both would either admit a stale copy or leave out a fresh
-one. The cost is more groups when lists are read again often. A group past the bound, or
-one with two lists under a hash, is left out with the leg `facet_counts` `partial`
-(`access_lists`); a plan that failed or could not read
-its sources admits none (`sources_unread`). The lists are judged 256 at a time, and those
-not yet judged when the search comes within the reserve of its cut are left out with the
-leg `partial` (`deadline`). A failed counts read answers the leg
-`unavailable` and leaves the hits as they are; a failed ranked search cancels the counts
-and waits for them to end. Under a caller that cuts the search at a deadline
-(`search.query`'s sections, `cut_deadline`), counts still running a reserve before the
-cut are cancelled and answer the leg `cut_off` (`deadline`), so the hits are served
-before the section is cut.
+copies are grouped by mirror, source and access-list hash and read from one streamed
+statement, the largest groups first (`document_facets.mirror_groups`), 256 groups a check
+as they are read. A group counts when it holds one list, the reader's plan admits that
+list (`ReadPlan.admits`), and, under the Postgres authority, the source's committed head
+still carries it. The admitted hashes become a term of the count set. The hash covers the
+whole stored list, the time a worker read it upstream (`checked_at`) included, so copies
+that name the same readers but were read at different times are separate groups. That
+time is part of the admission: a worker's list admits only while it was read within its
+source's bound, so two such copies can be judged differently, and one group for both
+would either admit a stale copy or leave out a fresh one. The cost is more groups when
+lists are read again often. `knowledge_facet_count_access_lists_max` bounds the groups
+the plan admits: the bound falls after the check, so a group whose list does not admit
+the reader takes no place in it, and the read is closed at the first admitted group past
+it. That group and the ones after it, a group with two lists under a hash and a group
+whose list its committed head no longer carries are left out with the leg `facet_counts`
+`partial` (`access_lists`); a plan that failed or could not read its sources admits none
+(`sources_unread`). Groups not yet judged when the search comes within the reserve of its
+cut, or the read within the reserve of the read class's timeout, are left out with the
+leg `partial` (`deadline`). The stream holds one of the process's stream slots
+(`STREAM_SLOTS`) until it is closed. A failed counts read answers the leg `unavailable`
+and leaves the hits as they are; a failed ranked search cancels the counts and waits for
+them to end. Under a caller that cuts the search at a deadline (`search.query`'s
+sections, `cut_deadline`), counts still running a reserve before the cut are cancelled
+and answer the leg `cut_off` (`deadline`), so the hits are served before the section is
+cut.
 
 The counts add no time to the answer when they end before the hits render. With
 mirrored copies in scope, both share the request's one access plan (`ReadPlan`), which
@@ -2993,7 +3080,10 @@ answer as `NotAppliedError` naming `links`, and an HTTP or MCP caller sees `link
 
 A build that predates the search filters names `linked_to` and `not_linked` in
 `ignored_args` and searches unfiltered; a cursor or a parked page of a filtered search
-crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
+crosses the builds as [rolling upgrades](rolling-upgrades.md) states. A build that
+predates `linked_to.attributes` refuses a filter that sends them with 422, as an unknown
+key, and keeps no document for a `linked_to` at a board's address, where no item is
+stored; a cursor digests a filter that sends no attributes alike on both builds.
 
 A build that does not expand a later page of a `search.query` listing by date serves
 that page without `linked` and without a `links_expand` leg. The page's `next` that

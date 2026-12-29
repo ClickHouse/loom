@@ -1,0 +1,10 @@
+{
+  "op": "memory.set",
+  "answer": {
+    "version": 1,
+    "memory_id": "mem-pricing",
+    "namespace": "platform-team",
+    "status": "created",
+    "label_checked": true
+  }
+}

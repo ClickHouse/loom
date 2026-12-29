@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
-import { OP_MIN_ROLE, RANK, type GatedOp, type MinRole } from "./canCall";
+import { OP_MIN_ROLE, allows, type GatedOp, type MinRole } from "./canCall";
 import { rolePerRow, starOnly } from "./role";
 import {
   canWrite,
@@ -203,14 +203,16 @@ export const PAGE_OP_MIN_ROLE = {
   "conflicts.resolve": "admin",
   "conflicts.allowlist_remove": "admin",
   "learnings.review": "admin",
+  "memory.consolidate": "writer",
+  "memory.consolidate_apply": "writer",
   "memory.dedup_list": "admin",
   "knowledge.dedup_list": "admin",
   "memory.definitions.list": "admin",
   "curator.status": "admin",
   // The Proposals tab's "Get opinions…".
   "curator.opinions_request": "admin",
-  // The settings dialog's Document vector search block reads on open; an admin builds and
-  // removes the index from it.
+  // The settings dialog's Vector search tab and Health read the methods; an admin changes a
+  // scope's method from the tab.
   "knowledge.vector_search_status": "viewer",
   "knowledge.vector_search_set": "admin",
   "memory.set": "writer",
@@ -355,6 +357,7 @@ export const PAGE_OP_MIN_ROLE = {
   "code.repo.set_documents": "admin",
   // The card's audience grants (`canCallOn`): Add group, Remove and the public grant.
   "code.repo.set_access": "admin",
+  "code.repo.update": "admin",
   // The card's Check documents (`canCallOn`), and the Library's Checks and the Assistant
   // page's documents card (`callReason`).
   "knowledge.inspect": "viewer",
@@ -371,12 +374,6 @@ function minOf(op: GatedNamespaceOp): MinRole {
   return op in PAGE_OP_MIN_ROLE
     ? PAGE_OP_MIN_ROLE[op as keyof typeof PAGE_OP_MIN_ROLE]
     : OP_MIN_ROLE[op as GatedOp].min;
-}
-
-/** `canCall` for a control that needs `min`: a known role reaching it. No role read allows
- *  nothing: the role read is where an admin claim becomes a role (`roleOnNamespace`). */
-function allows(min: MinRole, role: HeldRole | null): boolean {
-  return role !== null && RANK[role] >= RANK[min];
 }
 
 /** `canCall` for a read or a control of a page: an op of either table. */
@@ -447,8 +444,8 @@ export function roleGap(
 
 /** Why the caller may not manage `name` once its grants are read and show it no admin: the
  *  server decides for a scoped token with no direct grant row there (`scopedUnseen`), else the
- *  role managing takes (`needsRole`, with `held`, the role read there: `rowRole`, or a
- *  repository's `roleOnRepository`). The members dialog, the namespace picker's Invite, the
+ *  role managing takes (`needsRole`, with `held`, the role read there: `roleOnNamespace`, or
+ *  a repository's `roleOnRepository`). The members dialog, the namespace picker's Invite, the
  *  settings dialog, the reminder inbox setting and a repository's Access tab say it. */
 export function manageLine(
   whoami: WhoAmI | null,
@@ -546,15 +543,15 @@ export function codeMember(read: NamespaceRoleRead, namespace: string): boolean 
 
 /** Why the caller cannot write each namespace, for controls that send a write to documents
  *  of several (a group confirm): `needsRole("writer", …)` for a role known to be below
- *  writer, else null, so an unknown role never locks a control. `name` and `isCode` name a
- *  repository's trunk by its label, in its words. */
-export function useWriterReason(): (namespace: string, name?: string, isCode?: boolean) => string | null {
+ *  writer, else null, so an unknown role never locks a control. A repository's trunk reads
+ *  its own role and words (`lib/trunkRepository.ts::useTrunkWriterReason`). */
+export function useWriterReason(): (namespace: string) => string | null {
   const whoami = useStore((s) => s.whoami);
   const { rows } = useNamespaceRoleRead(undefined);
   return useCallback(
-    (namespace: string, name = namespace, isCode = false) => {
+    (namespace: string) => {
       const role = roleOnNamespace(whoami, rows, namespace);
-      return canWrite(role) ? null : needsRole("writer", name, whoami, role, isCode);
+      return canWrite(role) ? null : needsRole("writer", namespace, whoami, role);
     },
     [whoami, rows],
   );

@@ -24,6 +24,7 @@ from server.assistant.domain.citations import (
     section_path,
 )
 from server.assistant.domain.corrections import REASON_TEXT, Failure
+from server.assistant.domain.decision_citations import history_version
 from server.assistant.domain.feedback import MAX_CITED_ITEMS, CitedItem
 from server.core import quotes
 from server.knowledge.api.models_docset import DocSetSpec
@@ -252,9 +253,9 @@ def _candidates(citation: Citation, receipt: Receipt) -> Iterator[tuple[dict[str
     """Each item of `receipt`'s result that names `citation`'s source, with whether it
     returned the cited section (always, for a citation that names none): a composite
     fetch part's graph nodes, the `memory.history` rows of its version, a `search.query`
-    section's hits, the document a `knowledge.get` read, else each walked node (a memory,
-    a search hit, a grep line, a code unit). A statement is bound across every receipt
-    (`_sql_match`)."""
+    section's hits, a `memory.chain` seed's decision record, the document a
+    `knowledge.get` read, else each walked node (a memory, a search hit, a grep line, a
+    code unit). A statement is bound across every receipt (`_sql_match`)."""
     result, op = receipt.result, receipt.op
     if op == live_cites.LIVE_OP:
         if citation.kind == "doc":
@@ -262,6 +263,12 @@ def _candidates(citation: Citation, receipt: Receipt) -> Iterator[tuple[dict[str
         return
     if op == "search.query":
         yield from _search_hits(citation, result)
+        return
+    if op == "memory.chain":
+        # Its nodes name keys, not versions: only the seed's decision record names one.
+        seed = result.get("seed_decision")
+        if citation.kind == "memory" and isinstance(seed, dict) and _memory_node(citation, seed):
+            yield seed, True
         return
     if citation.kind == "memory" and op == "memory.history":
         rows = result.get("rows")
@@ -411,6 +418,14 @@ def match(citation: Citation, pool: Pool, *, require_quotes: bool) -> Match:
             return Match(None, receipt, node, quote=quotes.held_form(citation.quote, folded))
         failure = "quote_not_found"
     return Match(failure)
+
+
+def _decision_read(receipt: Receipt, node: dict[str, Any]) -> Mapping[str, Any]:
+    """`node` as `display_fields` reads it for a decision: a `memory.history` row as the
+    version of its decision it holds the text of (`history_version`), else as served."""
+    if receipt.op != "memory.history":
+        return node
+    return history_version(node, receipt.result.get("decision_versions")) or node
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -641,12 +656,21 @@ Matched = tuple[Citation, Receipt, dict[str, Any]]
 
 
 def _memory_reads(
-    citation: Citation, receipts: Sequence[Receipt], node: dict[str, Any]
-) -> list[dict[str, Any]]:
+    citation: Citation, receipts: Sequence[Receipt], found: Receipt, node: dict[str, Any]
+) -> list[Mapping[str, Any]]:
     """The items of every read that holds a memory citation's version, `node`, the one
-    that verified it, first: a later read can serve its decision more fully
+    of `found` that verified it, first, each as a decision is read off it
+    (`_decision_read`): a later read can serve its decision more fully
     (`display_fields`)."""
-    return [node, *(n for r in receipts for n, _ in _candidates(citation, r) if n is not node)]
+    return [
+        _decision_read(found, node),
+        *(
+            _decision_read(r, n)
+            for r in receipts
+            for n, _ in _candidates(citation, r)
+            if n is not node
+        ),
+    ]
 
 
 def _verified(
@@ -698,7 +722,9 @@ def _verified(
             # A statement's display fields name its document sets as the op applied them.
             args = _applied(receipt.arguments) if citation.kind == "sql" else receipt.arguments
             reads = (
-                _memory_reads(citation, pool.reads, found.node) if citation.kind == "memory" else ()
+                _memory_reads(citation, pool.reads, receipt, found.node)
+                if citation.kind == "memory"
+                else ()
             )
             fields = display_fields(receipt.op, found.node, receipt.result, args, reads)
             quote = found.quote

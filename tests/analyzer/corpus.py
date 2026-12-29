@@ -153,7 +153,8 @@ class _Row(dict[str, Any]):
 
 class RecordingCH:
     """Async stub for `server.core.ch.CHClient`: records every statement, returns
-    what `rows(sql, params)` says (default: nothing)."""
+    what `rows(sql, params)` says (default: nothing, but the grant map's read answers its
+    one row: no grants)."""
 
     def __init__(self, rows: Callable[[str, dict[str, Any]], list[dict[str, Any]]] | None = None):
         self.calls: list[tuple[str, str, dict[str, Any], ExternalData | None]] = []
@@ -161,9 +162,10 @@ class RecordingCH:
         self.inserts: list[tuple[str, int]] = []
 
     def _answer(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        if self._rows is None:
-            return []
-        return [r if isinstance(r, _Row) else _Row(r) for r in self._rows(sql, params)]
+        rows = [] if self._rows is None else self._rows(sql, params)
+        if not rows and "groupArray((namespace, rank, classes))" in sql:
+            rows = [{"grants": [], "expires_at": None}]
+        return [r if isinstance(r, _Row) else _Row(r) for r in rows]
 
     async def query_all(
         self,
@@ -311,8 +313,12 @@ def _drop_read_caches() -> None:
     to minutes) answer from the cache when anything earlier in the same
     process filled it (a previous case, a second render, unit tests
     collected into the same run), and the statement behind them would drop
-    out of the corpus as "gone". Every combo starts from empty caches."""
+    out of the corpus as "gone". Every combo starts from empty caches. The
+    grant cache is one of them: it keeps an org's value for
+    `grant_cache_ttl_seconds`, so a read an earlier case filled would send
+    its statement only in a render slow enough for the value to lapse."""
     from server.auth import aliases
+    from server.core import grant_cache
     from server.identity.app import namespace_classification, namespace_kinds, namespace_visibility
     from server.insights.app import agents
     from server.knowledge.app import copy_freshness
@@ -337,6 +343,7 @@ def _drop_read_caches() -> None:
     key_axis._KEY_AXIS_AUTO.clear()
     copy_freshness.reset()
     scan_ceiling.reset()
+    grant_cache.clear()
 
 
 async def run_case(case: Case) -> CaseRun:

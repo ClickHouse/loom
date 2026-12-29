@@ -140,7 +140,15 @@ export function summarize(event_type: string, subject: Record<string, unknown>, 
       const dropped = Array.isArray(subject["dropped"])
         ? subject["dropped"].filter((d): d is string => typeof d === "string")
         : [];
-      return `Declassified ${s("count") || "0"} rows in ${s("target")} (dropped ${dropped.join(", ") || "none"})`;
+      // The row names only the dropped namespaces its reader reads, and counts the others.
+      const hidden = typeof subject["dropped_hidden"] === "number" ? subject["dropped_hidden"] : 0;
+      const unseen = hidden > 0 ? `${hidden} ${hidden === 1 ? "namespace" : "namespaces"} you cannot see` : "";
+      const named = [dropped.join(", "), unseen].filter(Boolean).join(" and ");
+      return `Declassified ${s("count") || "0"} rows in ${s("target")} (dropped ${named || "none"})`;
+    }
+    case "memory.disclosed": {
+      const count = Number(subject["item_count"]) || 0;
+      return `Disclosed ${count} ${count === 1 ? "item" : "items"} to ${s("target")}`;
     }
     case "namespace.cancel_request": {
       const ns = s("namespace");

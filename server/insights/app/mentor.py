@@ -76,8 +76,8 @@ from typing import Any
 from server.auth import fail_closed, namespace_labels, org_host, reach
 from server.auth.context import current_auth, org_quota_key, set_current_auth
 from server.auth.jwt import AuthInfo
-from server.core import ch, cut_deadline, label_scope, pg
-from server.core.background import create_deferred_task, outside_request
+from server.core import ch, label_scope
+from server.core.background import create_deferred_task, shared_load_context
 from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import public_diagnostics
 from server.core.errors import BackendUnavailableError
@@ -436,8 +436,7 @@ class _Read:
         self.facts.update(await self.store.outcomes())
 
     async def late_duplicates(self) -> None:
-        # Under the Postgres authority no write answers `pending`.
-        self.facts["late_dup_sets"] = 0 if pg.enabled() else await self.store.late_duplicates()
+        self.facts["late_dup_sets"] = await self.store.late_duplicates()
 
     async def credited_keys(self) -> None:
         """What the agent said it relied on: a chunk id credited is credit landing on a
@@ -852,12 +851,13 @@ async def mentor_profile(
     hit = _kept(*identity, auth, window_seconds)
     if hit is not None:
         return hit.profile
-    # The caller's context, for its host (`_profile_key`), quota key, statement timeout and
-    # label scope; without its request blocks or cut, since the read outlives the caller.
+    # The caller's context keeps its host (`_profile_key`), quota key, statement timeout and
+    # label scope. The read runs as no request's work, since it outlives the caller and
+    # every caller of the key takes the answer.
     return await _telling.run(
         _profile_key(identity, window_seconds, auth),
         lambda: _tell_and_keep(identity, window_seconds, auth),
-        context=cut_deadline.leave_cuts(outside_request()),
+        context=shared_load_context(),
     )
 
 

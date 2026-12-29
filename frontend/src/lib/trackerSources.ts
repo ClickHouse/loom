@@ -1,6 +1,7 @@
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { joinState, joinsThroughCreator, type JoinPolicy, type JoinState } from "./joinActions";
-import { adminOn, rowRole, tokenRolesUnread, wieldedRoles } from "./role";
+import { roleOnRow } from "./namespaceUpdate";
+import { tokenRolesUnread, wieldedRoles } from "./role";
 
 /**
  * tracker sources on the Repositories page.
@@ -416,15 +417,16 @@ export function advancedText(filled: TrackerStoreSpec | null | undefined, field:
   return v === undefined || v === null ? "" : JSON.stringify(v, null, 2);
 }
 
-/** The namespaces a tracker on Loom's store may read, as the dialogs offer them: those the
- *  caller administers by the role the server's gate gives its token there (an admin claim
- *  that reaches the namespace, `adminOn`, else the row's own `rowRole`), every one while
- *  list_mine did not read the token's roles (`tokenRolesUnread`, and the server decides),
- *  never a pending or a tracker namespace, and those it reads now. */
+/** The namespaces of `org` a tracker on Loom's store may read, as the dialogs offer them:
+ *  those the caller administers by the role the server's gate gives its token there
+ *  (`roleOnRow`, a repository's own for a row of kind `code`), every one while list_mine did
+ *  not read the token's roles (`tokenRolesUnread`, and the server decides), never a pending
+ *  or a tracker namespace, and those it reads now. */
 export function readNamespaceChoices(
   whoami: WhoAmI | null,
   mine: MyNamespaceEntry[] | null,
   read: readonly string[],
+  org: string,
 ): string[] {
   const rows = mine ?? [];
   const unread = !!whoami && tokenRolesUnread(whoami, rows);
@@ -434,7 +436,7 @@ export function readNamespaceChoices(
         n.status !== "pending" &&
         n.kind !== "qa" &&
         n.kind !== "tracker" &&
-        (unread || adminOn(whoami, n.namespace) || (!!whoami && rowRole(whoami, n, rows) === "admin")),
+        (unread || roleOnRow(whoami, rows, n, org) === "admin"),
     )
     .map((n) => n.namespace);
   return [...new Set([...read, ...admin])].sort((a, b) => a.localeCompare(b));

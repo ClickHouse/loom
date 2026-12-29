@@ -43,6 +43,7 @@ from server.knowledge.app import (
     crawl_authority,
     crawl_delegation,
     crawl_expansion,
+    mirror_readiness,
     source_draw,
     source_gates,
 )
@@ -147,7 +148,7 @@ class _Draft:
         if time.monotonic() >= self.deadline:
             raise TimeoutError("crawl registration deadline")
         await self.permit.validate(source.org, fresh=fresh)
-        if not settings.knowledge_mirrored_sources_enabled or not settings.auth_actually_required():
+        if not await mirror_readiness.serving() or not settings.auth_actually_required():
             raise unavailable()
         await ops._require_source_namespace(source.org, source.namespace)
         await ops._require_no_erasure(source.org, source.namespace)
@@ -283,6 +284,8 @@ async def add(
             source_id=str(uuid.uuid4()),
             config=config,
             items=items,
+            # A rolling kind that takes no kind options, so never mined: no default applies.
+            mine_decisions=False,
             access=domain.MIRRORED_ACCESS,
             credential_mode="crawl",
             crawl_options=_options(input.crawl_options.model_dump()),
@@ -361,8 +364,9 @@ async def update(
             and input.crawl_options is None
             and not ops._names_items(input)
         ):
-            # A crawl source is never mined, so the switch alone is no change, and an
-            # update registers the source again: its approval and sync state would go.
+            # A crawl source copies a rolling kind and is never mined, so the switch alone
+            # is no change, and an update registers the source again: its approval and
+            # sync state would go.
             raise BadConfigError("name an item, a link, include or crawl_options to change")
         added = ops._items_of("gdrive", input.add_items, input.add_links, "add_", held=source)
         removed = ops._as_held(

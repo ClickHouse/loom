@@ -15,8 +15,9 @@ not record it, recall the turns that carry the event phrase, render them dated, 
 synthesize once more with the turns as source evidence. The turn's date is the day it
 was said; a relative phrase inside it resolves against that day. The same second reading
 runs for any question; a when-question keeps its own note. While the ask holds unattested
-`external` rows out of its pool, a turn `memory.recall` names `external` is not among the
-turns, and a kept turn copied from outside Loom is fenced as a memory's text is.
+`external` rows out of its pool, the recall reads no turn whose evidence row stores
+`external`, and every kept turn is fenced as a memory's text is, whatever class its row
+stores.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from server.memory.domain.probation import turn_is_probationary
+from server.memory.domain.probation import HELD_TURN_CLASS
 from server.memory.domain.prompt_fence import fence, new_nonce, turn_role
 from server.memory.domain.sensitivity import without_high
 from server.observability import degradations
@@ -102,14 +103,12 @@ class DatedTurn:
     day: str  # YYYY-MM-DD or "" when the turn carries no date
     role: str
     content: str
-    # The copied class `memory.recall` names for the turn: `imported`, also for a row
-    # that stores no class Loom knows, or `external`; '' for a turn written in Loom.
-    source_class: str = ""
 
 
 def render_turns(turns: list[DatedTurn], *, max_chars: int = 320) -> str:
-    """One line a turn, dated with the day it was said. A turn copied from outside Loom
-    (`source_class`) is fenced as a memory's text is in the window (`prompt_fence.fence`),
+    """One entry a turn, dated with the day it was said. A turn is words a conversation's
+    speaker chose, whatever class its row stores, so every turn is fenced as a memory's
+    text is in the window (`prompt_fence.fence`), cut to `max_chars` before it is fenced,
     the nonce drawn from the turns so the same turns render the same text. The role stands
     outside the fence and is named from a closed set (`prompt_fence.turn_role`), `user`
     for a turn that stores none."""
@@ -119,10 +118,10 @@ def render_turns(turns: list[DatedTurn], *, max_chars: int = 320) -> str:
         body = " ".join((t.content or "").split())
         if len(body) > max_chars:
             body = body[: max_chars - 1] + "…"
-        if t.source_class:
-            body = fence("turn", body, nonce)
         stamp = t.day or "date unknown"
-        lines.append(f"[turn @ {stamp}] {turn_role(t.role or 'user')}: {body}")
+        lines.append(
+            f"[turn @ {stamp}] {turn_role(t.role or 'user')}: {fence('turn', body, nonce)}"
+        )
     return "\n".join(lines)
 
 
@@ -226,14 +225,16 @@ ORDER_TURNS_NOTE = (
 
 async def _recall_turns(kwargs: dict[str, Any], *, held_out: bool) -> list[DatedTurn]:
     """One memory.recall call rendered as dated turns; fail-open to none. When `held_out`
-    (the ask's pool holds probationary rows out), a turn the recall names `external` is
-    left out: its evidence row has no attestation, so no such turn is an attested one. A
-    held turn still takes one of the recall's `top_k`."""
+    (the ask's pool holds probationary rows out), the recall's statement leaves out a
+    turn whose evidence row stores `external`: the row has no attestation, so no such
+    turn is an attested one, and none takes one of the recall's `top_k`."""
     try:
         from server.memory.api.models_temporal import MemoryRecallInput
         from server.memory.app.recall import handle_memory_recall
 
-        out = await handle_memory_recall(MemoryRecallInput(**kwargs))
+        out = await handle_memory_recall(
+            MemoryRecallInput(**kwargs), exclude_class=HELD_TURN_CLASS if held_out else None
+        )
     except Exception as e:  # noqa: BLE001 — the first answer stands when recall fails
         degradations.partial("memory.ask", "dated_turns_dropped", e)
         log.warning("ask when-evidence recall failed (open): %s", e)
@@ -241,8 +242,7 @@ async def _recall_turns(kwargs: dict[str, Any], *, held_out: bool) -> list[Dated
     turns: list[DatedTurn] = []
     for t in getattr(out, "turns", None) or []:
         content = str(getattr(t, "content", "") or "").strip()
-        source_class = str(getattr(t, "source_class", "") or "")
-        if not content or (held_out and turn_is_probationary(source_class)):
+        if not content:
             continue
         observed = str(getattr(t, "observed_at", "") or "")
         turns.append(
@@ -250,7 +250,6 @@ async def _recall_turns(kwargs: dict[str, Any], *, held_out: bool) -> list[Dated
                 day=observed[:10],
                 role=str(getattr(t, "role", "") or ""),
                 content=content,
-                source_class=source_class,
             )
         )
     # A turn that reads as high never reaches the synthesis prompt. A turn can be

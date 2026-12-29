@@ -47,13 +47,15 @@
             "declared": true,
             "proven": true,
             "proven_at": "2026-12-01T09:30:00Z",
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "list_changes": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           }
         },
         "clocks": {
@@ -107,13 +109,15 @@
               "declared": true,
               "proven": true,
               "proven_at": "2026-12-01T09:30:00Z",
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             },
             "list_changes": {
               "declared": true,
               "proven": false,
               "proven_at": null,
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             }
           },
           "lag_bounds": {
@@ -307,13 +311,15 @@
             "declared": true,
             "proven": true,
             "proven_at": "2026-12-01T09:30:00Z",
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "list_changes": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           }
         },
         "clocks": {
@@ -359,13 +365,15 @@
               "declared": true,
               "proven": true,
               "proven_at": "2026-12-01T09:30:00Z",
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             },
             "list_changes": {
               "declared": false,
               "proven": false,
               "proven_at": null,
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             }
           },
           "lag_bounds": {
@@ -526,13 +534,15 @@
             "declared": true,
             "proven": true,
             "proven_at": "2026-12-01T09:30:00Z",
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "list_changes": {
             "declared": true,
             "proven": false,
             "proven_at": null,
-            "reason": "no_report"
+            "reason": "no_report",
+            "enumeration_complete": null
           }
         },
         "clocks": {
@@ -586,13 +596,15 @@
               "declared": true,
               "proven": true,
               "proven_at": "2026-12-01T09:30:00Z",
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             },
             "list_changes": {
               "declared": true,
               "proven": false,
               "proven_at": null,
-              "reason": "no_report"
+              "reason": "no_report",
+              "enumeration_complete": null
             }
           },
           "lag_bounds": {
@@ -653,13 +665,15 @@
                 "declared": true,
                 "proven": true,
                 "proven_at": "2026-12-01T09:30:00Z",
-                "reason": ""
+                "reason": "",
+                "enumeration_complete": null
               },
               "list_changes": {
                 "declared": true,
                 "proven": false,
                 "proven_at": null,
-                "reason": "no_report"
+                "reason": "no_report",
+                "enumeration_complete": null
               }
             },
             "link_pattern": {
@@ -849,13 +863,15 @@
             "declared": true,
             "proven": true,
             "proven_at": "2026-12-01T09:30:00Z",
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           },
           "list_changes": {
             "declared": false,
             "proven": false,
             "proven_at": null,
-            "reason": ""
+            "reason": "",
+            "enumeration_complete": null
           }
         },
         "clocks": {
@@ -913,13 +929,15 @@
               "declared": true,
               "proven": true,
               "proven_at": "2026-12-01T09:30:00Z",
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             },
             "list_changes": {
               "declared": false,
               "proven": false,
               "proven_at": null,
-              "reason": ""
+              "reason": "",
+              "enumeration_complete": null
             }
           },
           "lag_bounds": {

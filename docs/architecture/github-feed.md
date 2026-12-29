@@ -292,7 +292,11 @@ copies, and the worker's log counts the tag left out.
 The composer also returns the issue's turns, for a reader that cites one comment: the
 body is one turn, cited by the issue's link, and each comment the text holds is one
 more, in code points of the text. Their map is the `chat` kind with `source_item_type`
-`issue_thread` ([discussion contract](discussion-contract.md)).
+`issue_thread` ([discussion contract](discussion-contract.md)). The record stores no
+field changes, so a feed document ends with its comments and holds no `History`; a
+`github` or `linear` source's issue documents list the changes of the fields its
+`issue_event_fields` names after the comments
+([issue history](discussion-contract.md#issue-history)).
 
 A publication composes, under the same writer lease and before the stream's cursor, the
 documents of the issues it wrote and of the issues whose comments it wrote. A turn cut

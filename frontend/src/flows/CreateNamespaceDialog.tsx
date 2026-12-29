@@ -10,8 +10,15 @@ import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { Alert, fieldError } from "../components/ui";
 import { humanizeError } from "../lib/errorWords";
-import { createNamespace, PROTECT_LATER, setsProtection, takenLine, useNameTaken } from "../lib/memoryProtection";
-import { existedLine, NAMESPACE_NAME } from "../lib/namespace";
+import {
+  createNamespace,
+  PROTECT_LATER,
+  setsProtection,
+  existedLine,
+  takenLine,
+  useNameTaken,
+} from "../lib/memoryProtection";
+import { NAMESPACE_NAME } from "../lib/namespace";
 
 interface Props {
   open: boolean;

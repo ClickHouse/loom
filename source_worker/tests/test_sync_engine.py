@@ -28,6 +28,7 @@ import jsonschema
 import loom_source_worker
 import pytest
 from loom_source_worker import sync
+from loom_source_worker.conformance.harness import Subject
 from loom_source_worker.loom_client import ToolCallerLoom
 from loom_source_worker.page_step import PageStep
 from loom_source_worker.sync import OBSERVATIONS_PER_COMMIT, SyncLimits, TurnReport, run_turn
@@ -63,6 +64,7 @@ _NO_COUNTS = dict.fromkeys(
         "access_missing",
         "acl_stale",
         "withheld_n1",
+        "mailbox_refused",
         "links_invalid",
         "facets_invalid",
         "links_capped",
@@ -177,11 +179,18 @@ class _Server:
         self.holds_absent = False
         self.answers_held = True
         self.held = 0
+        # The partitions whose `absent` observations the server holds by name, as one
+        # whose claim lists `partitions` does; and the absent count it holds of each.
+        self.holds_partitions: set[str] = set()
+        self.held_by: dict[str, int] = {}
         # The claim answer's `server_features`, and the turn's `access` and
         # `permission_lag_bound_s`: None leaves each out, as a build before them does.
         # A mirrored source stores no upload without an access list, and a namespace
         # source refuses one that carries a list.
         self.features: list[str] | None = None
+        # A mail source's mailboxes, each with why it is withheld: None leaves them out,
+        # as for a source that is no mail source.
+        self.mailboxes: list[dict[str, str]] | None = None
         self.access: str | None = None
         self.lag_bound_s: int | None = None
         # Whether put_batch is served: a build before it answers the op as unknown.
@@ -200,6 +209,9 @@ class _Server:
         # checkpoint gives all of them back.
         self.proven: list[str] | None = None
         self.hold_left: int | None = None
+        # The turn's `qualify`: None leaves it out, as a claim that asks for no
+        # qualification does.
+        self.qualify: dict[str, Any] | None = None
         # The turn's `item_floor`: None leaves it out, as a build before it does. A put
         # before it stores nothing unless the source holds a copy at its id, or at the
         # listed id it names as `moved_from`.
@@ -235,12 +247,14 @@ class _Server:
         *,
         searchable: bool = True,
         checked_at: str = "",
+        partition: str = "",
     ) -> None:
         self.copies[document_id] = {
             "revision": revision,
             "sha": _sha(text),
             "searchable": searchable,
             "checked_at": checked_at,
+            "partition": partition,
         }
 
     def sent(self, op: str) -> list[dict[str, Any]]:
@@ -307,6 +321,7 @@ class _Server:
             return _ok({"status": "none", "retry_after_s": 45, "attention": [waiting]})
         self.claims += 1
         self.seq = self.held = 0
+        self.held_by = {}
         self.claim = f"w1.1.secret-claim-{self.claims}"
         source = {
             "namespace": "team",
@@ -334,8 +349,12 @@ class _Server:
             source["proven"] = list(self.proven)
         if self.hold_left is not None:
             source["cursor_hold_left"] = self.hold_left
+        if self.qualify is not None:
+            source["qualify"] = self.qualify
         if self.item_floor is not None:
             source["item_floor"] = self.item_floor
+        if self.mailboxes is not None:
+            source["mailboxes"] = list(self.mailboxes)
         answer = {
             "status": "claimed",
             "claim": self.claim,
@@ -364,6 +383,7 @@ class _Server:
                 "content_sha256": self.copies[held]["sha"],
                 "searchable": self.copies[held]["searchable"],
                 "access_checked_at": self.copies[held]["checked_at"],
+                "partition": self.copies[held]["partition"],
             }
             for _, held in page
         ]
@@ -391,6 +411,7 @@ class _Server:
         if listed is None and self.access == "mirrored":
             return _ok({"status": "access_missing", "reason": "absent"})
         checked_at = listed["checked_at"] if listed is not None else ""
+        partition = arguments.get("partition", "")
         kept_out = (
             held is None
             and arguments.get("moved_from", "") not in self.copies
@@ -408,12 +429,14 @@ class _Server:
         ):
             if held is not None and listed is not None:
                 held["checked_at"] = checked_at  # the list is written to the copy alone
+            if held is not None:
+                held["partition"] = partition  # and so is the partition
             return _ok({"status": "unchanged", "source_uri": "source://" + key})
         if held is None and len(self.copies) >= self.cap:
             return _ok({"status": "over_cap", "source_uri": ""})
         if self.over_budget:
             return _ok({"status": "over_budget", "source_uri": ""})
-        self.hold(key, revision, text, checked_at=checked_at)
+        self.hold(key, revision, text, checked_at=checked_at, partition=partition)
         self.copies[key]["access"] = listed
         self.copies[key]["text"] = text
         self.copies[key]["tags"] = arguments["tags"]
@@ -466,6 +489,18 @@ class _Server:
         if absent and self.holds_absent:
             self.held = arguments["counts"]["absent"]
             seen = [one for one in seen if one["kind"] != "absent"]
+        # A partition's observations are held by the partition of the copy they name.
+        declared = arguments["counts"].get("absent_by_partition", {})
+        stopped = [
+            one
+            for one in absent
+            if self.copies.get(one["document_id"], {}).get("partition") in self.holds_partitions
+        ]
+        for one in stopped:
+            partition = self.copies[one["document_id"]]["partition"]
+            self.held_by[partition] = declared[partition]
+        seen = [one for one in seen if one not in stopped]
+        self.held = self.held or sum(self.held_by.values())
         retired = sum(self.copies.pop(one["document_id"], None) is not None for one in seen)
         if self.hold_left is not None:
             if arguments["checkpoint"] != self.checkpoint:
@@ -479,7 +514,15 @@ class _Server:
         answer = {"status": "ok", "next_due_s": 0, "source_id": "source-1", "retired": retired}
         if self.answers_held:
             answer["absent_held"] = self.held
+        if self.held_by:
+            answer["held_partitions"] = [
+                {"partition": partition, "absent": absent, "copies": self._in(partition)}
+                for partition, absent in sorted(self.held_by.items())
+            ]
         return _ok(answer)
+
+    def _in(self, partition: str) -> int:
+        return sum(copy["partition"] == partition for copy in self.copies.values())
 
 
 class _Upstream:
@@ -506,6 +549,8 @@ class _Upstream:
         # The ids the listing's first page reports removed.
         self.listed_gone: list[str] = []
         self.titles: dict[str, str] = {}
+        # The mailbox an email thread is read from, by its id.
+        self.mailboxes: dict[str, str] = {}
         # The time a document is listed as last changed at; '' for one not named.
         self.modified: dict[str, str] = {}
         # The tags and the access list a document is fetched with, and what every
@@ -514,6 +559,8 @@ class _Upstream:
         self.access: dict[str, SyncAccess] = {}
         # The creation time and author a document is fetched with.
         self.dates: dict[str, tuple[str, str]] = {}
+        # The partition a document is listed and fetched with.
+        self.partitions: dict[str, str] = {}
         self.mime_type = "text/plain"
         self.link = "https://docs.example.test/"
         # The code the listing raises instead of a page, and the pages it lists first.
@@ -528,6 +575,12 @@ class _Upstream:
         self.fetch_s = 0.0
         # The documents each page says the listing names, when it says.
         self.estimate: int | None = None
+
+    @property
+    def thread_type(self) -> str:
+        """The media type of its documents when they are thread records, as a reader of
+        threads names it (`sync_types.ReadsThreads`)."""
+        return "" if self.mime_type.startswith("text/") else self.mime_type
 
     def revision(self, document_id: str) -> str:
         text = self.documents[document_id].encode(errors="backslashreplace")
@@ -556,6 +609,7 @@ class _Upstream:
                     self.modified.get(key, ""),
                     "Title of " + key,
                     "",
+                    partition=self.partitions.get(key, ""),
                 )
                 for key in chunk
             ]
@@ -585,6 +639,8 @@ class _Upstream:
                 access=self.access.get(document_id),
                 created_at=self.dates.get(document_id, ("", ""))[0],
                 author=self.dates.get(document_id, ("", ""))[1],
+                mailbox=self.mailboxes.get(document_id, ""),
+                partition=self.partitions.get(document_id, ""),
             )
 
     async def removed(
@@ -610,7 +666,7 @@ class _Backend:
     async def still_bound(self, binding: SyncBinding) -> bool:
         return self.bound
 
-    def qualification_plan(self, binding: SyncBinding) -> None:
+    def qualification_plan(self, binding: SyncBinding) -> Subject | None:
         return None
 
     def declared_contract(self, binding: SyncBinding) -> None:
@@ -1379,6 +1435,43 @@ async def test_questions_whether_copies_are_still_held_end_at_the_turns_deadline
     assert server.observed() == [] and "absence_cut" not in server.commits[-1]
 
 
+@pytest.mark.parametrize("named", [True, False])
+async def test_a_held_partition_stops_alone_while_the_others_are_reported(named: bool) -> None:
+    """Fails when the commits that follow a complete listing do not declare the absent
+    count of each partition; when the engine goes on reporting copies of a partition the
+    server holds by name, or stops reporting the other partitions' copies; or when a
+    hold that names no partition does not stop every further observation."""
+    upstream, server = _four(), _Server()
+    server.features = ["partitions"]
+    for n in range(100):
+        server.hold(f"old-{n:03d}", "r-1", "text", partition="east" if n % 2 else "west")
+    for n in range(4):
+        server.hold(f"loose-{n}", "r-1", "text")
+    if named:
+        server.holds_partitions = {"east"}
+    else:
+        server.holds_absent = True
+
+    report = await _turn(server, upstream)
+
+    reporting = [commit for commit in server.commits if commit["observations"]]
+    declared = [commit["counts"].get("absent_by_partition") for commit in server.commits]
+    assert declared[:2] == [None, None]
+    assert all(one == {"east": 50, "west": 50} for one in declared[2:])
+    assert report.counts["absent"] == 104 and report.outcome == "done"
+    if named:
+        # The first commit names both; the server holds east's, and every later commit
+        # names only what east does not hold.
+        assert [len(commit["observations"]) for commit in reporting] == [40, 32]
+        later = [seen["document_id"] for seen in reporting[1]["observations"]]
+        assert all(server.copies.get(one) is None for one in later)
+        assert sum(copy["partition"] == "east" for copy in server.copies.values()) == 50
+        assert report.retired == 54 and len(server.copies) == 54
+    else:
+        assert [len(commit["observations"]) for commit in reporting] == [40]
+        assert report.retired == 0 and len(server.copies) == 108
+
+
 async def test_a_later_full_turn_reports_what_left_the_listing() -> None:
     upstream, server = _four(), _Server()
     first = await _turn(server, upstream)
@@ -1560,6 +1653,72 @@ async def test_a_put_carries_dates_and_an_author_only_to_a_server_that_stores_th
             "c": (None, "Cy Example"),
             "d": (None, None),
         }
+
+
+@pytest.mark.parametrize("features", [None, ["put_dates"], ["partitions"]])
+async def test_a_put_carries_a_partition_only_to_a_server_that_judges_partitions(
+    features: list[str] | None,
+) -> None:
+    """Fails when a put sends `partition` to a server whose claim does not list
+    `partitions`, which would refuse it, or leaves it out for one that does; when a
+    partition with a control character is sent; or when one is not cut to the put's
+    bound."""
+    upstream, server = _four(), _Server()
+    server.features = features
+    upstream.partitions = {"a": "east", "b": "p" * 200, "c": "bad\tname"}
+
+    report = await _turn(server, upstream)
+
+    assert report.outcome == "done" and report.counts["uploaded"] == 4
+    sent = {put["document_id"]: put.get("partition") for put in server.sent("put")}
+    if features is None or "partitions" not in features:
+        assert sent == dict.fromkeys("abcd")
+    else:
+        assert sent == {"a": "east", "b": "p" * 128, "c": None, "d": None}
+
+
+async def test_a_copy_held_under_another_partition_is_put_again_once() -> None:
+    """Fails when a copy the source holds at the listed revision, put under another
+    partition than the one the reader names now, is not put again to a server that
+    judges partitions; when that put counts as an upload; or when a later turn puts it
+    again, or a server that judges none is sent it at all."""
+    for features in (None, ["partitions"]):
+        upstream, server = _four(), _Server()
+        server.features = features
+        for key, text in upstream.documents.items():
+            server.hold(key, upstream.revision(key), text)
+        upstream.partitions = {"a": "east"}
+
+        report = await _turn(server, upstream)
+
+        moved = features is not None
+        assert [put["document_id"] for put in server.sent("put")] == (["a"] if moved else [])
+        assert report.counts["unchanged"] == 4 and report.counts["uploaded"] == 0
+        assert server.copies["a"]["partition"] == ("east" if moved else "")
+        server.requests.clear()
+        again = await _turn(server, upstream)
+        assert server.sent("put") == [] and again.counts["unchanged"] == 4
+
+
+async def test_partition_moves_count_within_the_turn_document_bound() -> None:
+    """Fails when a put that only moves a copy's partition is left out of
+    `documents_per_turn`: a partition column added to a source would put every copy again
+    in one turn, each on the namespace's write rate, rather than a turn's bound a turn."""
+    upstream, server = _four(), _Server()
+    server.features = ["partitions"]
+    for key, text in upstream.documents.items():
+        server.hold(key, upstream.revision(key), text)
+    upstream.partitions = dict.fromkeys(upstream.documents, "east")
+    limits = SyncLimits(documents_per_turn=2)
+
+    first = await _turn(server, upstream, limits=limits)
+    moved = [put["document_id"] for put in server.sent("put")]
+    second = await _turn(server, upstream, limits=limits)
+
+    assert (moved, first.listing) == (["a", "b"], "partial")
+    assert [put["document_id"] for put in server.sent("put")] == list("abcd")
+    assert second.listing == "complete"
+    assert all(copy["partition"] == "east" for copy in server.copies.values())
 
 
 async def test_a_refused_tag_fails_one_document_and_the_turn_goes_on() -> None:

@@ -32,7 +32,7 @@ Identity is optional: a client discovers the surface with whatever token it hold
 | `hidden_text_unchecked` | `list[str]` | Additive: the checked formats whose extractor does not detect hidden text: their documents are not checked, and text hidden in them reaches agents. |
 | `egress` | `Literal['off', 'report', 'pending', 'enforced']` | Additive: how outbound hosts are checked: `off`, `report` (an unlisted host is logged and called), `enforced` (it is refused, EGRESS_REFUSED) or `pending` (enforce is set, but a live process runs no check or still lists endpoint hosts). |
 | `access_lists` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process stores and checks a document's access list (a worker's put on a mirrored source); `pending` before, or when that is unread. |
-| `mirrored_sources` | `bool \| None` | Additive: whether this deployment takes new mirrored sources (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED`); false refuses a new mirrored assignment or a switch to one. |
+| `mirrored_sources` | `bool \| None` | Additive: whether this deployment takes new mirrored sources (`LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED` on and mirror readiness green); false refuses a new mirrored assignment or a switch to one. |
 | `bot_flags` | `Literal['pending', 'enforced']` | Additive: whether every replica enforces bot flags; `pending` while one does not, and no input sets a flag before then. |
 | `audience` | `Literal['pending', 'enforced']` | Additive: `enforced` once every live process narrows a content read to its audience and reads `public` as the public principal; `pending` before, or when that is unread. |
 | `assistant_audience` | `Literal['unsupported', 'enforced']` | Whether the assistant answers under an audience: `enforced` from the release that enforces it; an audience is answered once `audience` also reads `enforced`. |
@@ -41,7 +41,7 @@ Identity is optional: a client discovers the surface with whatever token it hold
 
 ## `ops.health`
 
-Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts, op mix, procedure plane, workers) and report each as ok, warn or fail.
+Run the deployment's self-checks (schema contracts, embedding stubs, ClickHouse parts, capacity class, op mix, procedure plane, workers) and report each as ok, warn or fail.
 
 `POST /v1/ops.health` · not served over MCP · role `org_admin` · idempotent · stable
 
@@ -72,11 +72,11 @@ Whether Loom is degraded now, from its checks, providers, workers and calls.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `status` | `Literal['ok', 'degraded']` | `degraded` when an incident is listed, else `ok`; `sources`, failing or waiting for a notice, are no incident. |
+| `status` | `Literal['ok', 'degraded']` | `degraded` when an incident is listed, else `ok`; `sources`, failing, waiting for a notice or holding a partition, are no incident. |
 | `incidents` | `list[OpsIncident]` | Errors first, at most 20. |
 | `window_minutes` | `int` | Minutes of history a `provider` or `requests` incident reads. |
 | `requests` | `Literal['read', 'not_permitted', 'unread']` | Whether the org's call counts were read, so `ok` covers its calls only with `read`: `not_permitted` when the call names no single org or the caller does not read the org whole (a member, a narrowed, pinned or delegated token, a restricted… |
-| `sources` | `OpsIncidentSources` | The org's document sources whose last sync failed and its Slack sources with a channel waiting too long for its notice, for its admins to settle; by default none, unread… |
+| `sources` | `OpsIncidentSources` | The org's document sources whose last sync failed, its Slack sources with a channel waiting too long for its notice and the partitions of its worker sources whose absent documents are held, for its admins to settle; by default none, unread… |
 | `objectives` | `list[OpsObjective] \| None` | The org's request objectives when `requests` is `read` on a ClickHouse-only deployment: `server_faults` once the org has calls in the last 6 hours, then `latency` for each SLO class with ok calls in them; null otherwise (under the Postgres… |
 
 ## `ops.projection_failures.list`

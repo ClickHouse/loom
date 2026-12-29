@@ -1,0 +1,47 @@
+{
+  "op": "knowledge.source.update",
+  "answer": {
+    "name": "shared-drive",
+    "audience_admission": {
+      "enrolments": [
+        {
+          "bot": "team-bot",
+          "bindings": [
+            {
+              "group": "group:platform-team",
+              "conversation": "channel-1",
+              "host_enforced": true,
+              "accountable": "lead@example.com"
+            }
+          ]
+        }
+      ],
+      "min_members": 2,
+      "max_members": 50,
+      "bindings": [
+        {
+          "bot": "team-bot",
+          "group": "group:platform-team",
+          "conversation": "channel-1",
+          "host_enforced": true,
+          "accountable": "lead@example.com",
+          "conversation_state": "private",
+          "members": 8,
+          "members_within_bounds": true,
+          "items": 30,
+          "items_admitted": 22,
+          "items_members": 22,
+          "items_accountable": 25,
+          "warnings": []
+        }
+      ],
+      "bots": [
+        {
+          "bot": "team-bot",
+          "isolates_contexts": true,
+          "write_cost": "none"
+        }
+      ]
+    }
+  }
+}

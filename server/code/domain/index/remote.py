@@ -391,7 +391,7 @@ def public_provider(remote: str) -> str:
 def pr_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) -> str:
     """The web page of pull request `number`, by where the entry's PR history is read
     (`RepoConfig.pr_source`): Forgejo's `/pulls/N` on the host and port of its
-    `git_remote`, the API's own; GitHub's `/pull/N` for an `owner/name` GitHub entry.
+    `git_remote`, the API's own; GitHub's `/pull/N` for a GitHub entry (`remote_repo`).
     '' for any other source, whose server's link form is not known, and without a
     repository or number."""
     page = "pulls" if pr_source == "forgejo" else "pull"
@@ -404,6 +404,19 @@ def issue_web_url(repo: str, number: int, *, git_remote: str, pr_source: str) ->
     return _web_url(repo, number, "issues", git_remote=git_remote, pr_source=pr_source)
 
 
+def remote_repo(repo: str, git_remote: str) -> str:
+    """The repository GitHub is asked about for an entry named `repo`: the one its
+    `git_remote` names, whatever the entry is named. `repo` where the remote names none (a
+    path on the server) or names the same one in another letter case."""
+    if not remote_host(git_remote):
+        return repo
+    try:
+        named = parse_remote(git_remote).repo
+    except ValueError:
+        return repo
+    return repo if named.lower() == repo.lower() else named
+
+
 def _web_url(repo: str, number: int, page: str, *, git_remote: str, pr_source: str) -> str:
     if not number:
         return ""
@@ -413,6 +426,7 @@ def _web_url(repo: str, number: int, page: str, *, git_remote: str, pr_source: s
         except ValueError:
             return ""
         return f"{origin}/{owner}/{name}/{page}/{number}"
+    repo = remote_repo(repo, git_remote)
     if pr_source != "github" or not repo or "." in repo.split("/", 1)[0]:
         return ""
     return f"https://github.com/{repo}/{page}/{number}"

@@ -73,14 +73,17 @@ PG_FENCE_SCOPE_VALUE = (
 UNFINISHED_SINCE = """(status != 'completed'
     OR completed_at >= fromUnixTimestamp({since:Int64}) - INTERVAL {margin:UInt32} SECOND)"""
 
+# A saga the recovery worker gave up on, left out when `skip_abandoned`: resumed, it is
+# in progress again. Binds `skip_abandoned` and `abandoned` (ABANDONED_REASON_PREFIX).
+NOT_ABANDONED = """NOT ({skip_abandoned:Bool} AND status = 'failed'
+                       AND startsWith(failure_reason, {abandoned:String}))"""
+
 # The erasures unfinished since `since` that may reach a row of the namespace `ns`: its
 # own, the user scopes of `uid` (of every user with `any_user`), and every other scope
 # but a session's, which the caller parses (namespace lists). A session saga deletes raw
-# turns, which none of these readers serves (`scopes.may_cover`). `skip_abandoned` leaves
-# out a saga the recovery worker gave up on.
+# turns, which none of these readers serves (`scopes.may_cover`).
 UNFINISHED_REACHING = f"""org = {{org:String}} AND {UNFINISHED_SINCE}
-              AND NOT ({{skip_abandoned:Bool}} AND status = 'failed'
-                       AND startsWith(failure_reason, {{abandoned:String}}))
+              AND {NOT_ABANDONED}
               AND ((scope_type = 'namespace' AND scope_value = {{ns:String}})
                    OR (scope_type = 'user_id'
                        AND ({{any_user:Bool}} OR scope_value = {{uid:String}}))

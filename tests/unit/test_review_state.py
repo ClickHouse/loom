@@ -21,12 +21,15 @@ from server.memory.domain.review_state import (
     ADMIN_REQUIRED,
     AS_ADMIN,
     AS_AGENT,
+    BASE_ACTIONS,
     CORRECTABLE_FIELDS,
     MINED_ORIGINS,
     NO_PARTICIPANT_EMAILS,
     NOT_PARTICIPANT,
     PERSON_REQUIRED,
     PROPOSED_REVISION_STALE,
+    REDERIVING,
+    REVIEW_ACTIONS,
     WRITER_REQUIRED,
     Projection,
     ReviewRecord,
@@ -498,6 +501,21 @@ def test_a_viewer_is_told_why_they_may_not_review() -> None:
     )
 
 
+def test_every_action_waits_while_the_remaining_sources_state_the_decision_again() -> None:
+    """A version being stated again from its remaining sources holds no text to review:
+    no caller, writer, admin or participant, may take any action on it until it ends."""
+    for caller, proposed in itertools.product((A, P, ""), (False, True)):
+        shown = REVIEW_ACTIONS if proposed else BASE_ACTIONS
+        assert offered(
+            caller=caller,
+            can_write=True,
+            is_admin=True,
+            participant=True,
+            proposed=proposed,
+            rederiving=True,
+        ) == ([], dict.fromkeys(shown, REDERIVING))
+
+
 def test_a_writer_accepts_or_declines_a_pending_revision_and_a_stale_one_only_declines() -> None:
     assert offered(can_write=True, proposed=True) == (
         ["confirm", "correct", "reject", "accept", "decline"],
@@ -580,7 +598,7 @@ def test_no_actions_on_a_row_that_is_no_decision() -> None:
 
 def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
     """allowed_actions over every caller kind, role, participant flag, item, origin, status,
-    record set and proposed revision a read meets."""
+    record set, proposed revision and re-derivation a read meets."""
     out = []
     for (
         can_write,
@@ -592,6 +610,7 @@ def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
         status,
         records,
         (proposed, stale),
+        rederiving,
     ) in itertools.product(
         (False, True),
         (False, True),
@@ -608,6 +627,7 @@ def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
             [rec("reject", B, 1)],
         ),
         ((False, False), (True, False), (True, True)),
+        (False, True),
     ):
         out.append(
             offered(
@@ -621,6 +641,7 @@ def _every_offer() -> list[tuple[list[str], dict[str, str]]]:
                 status=status,
                 proposed=proposed,
                 stale=stale,
+                rederiving=rederiving,
             )
         )
     return out

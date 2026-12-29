@@ -24,7 +24,7 @@ from tests.unit.sql_strings import Literal, literals
 # `loom` or a replacement field (a command's configured database, `{quoted(database)}`);
 # the table is a name, or the replacement field that names it, as written.
 _MUTATION_RE = re.compile(
-    r"ALTER\s+TABLE\s+(?:(?:loom|\{[^{}]+\})\.(?P<table>[A-Za-z_]+|\{[^{}]+\})"
+    r"ALTER\s+TABLE\s+(?:(?:loom|\{[^{}]+\})\.(?P<table>\w+|\{[^{}]+\})"
     r"|\{(?P<field>\w+(?:\.\w+)?)\})\s+"
     r"(?P<operation>UPDATE|DELETE|DROP\s+PARTITION)\b"
 )
@@ -140,6 +140,9 @@ _EXPECTED_MUTATIONS = Counter(
         # The leader's sweep, every ten minutes, of the heartbeat keys of processes gone an hour:
         # KeeperMap keys, not a MergeTree part.
         ("server/core/instances.py", "instances", "DELETE"): 1,
+        # The capture inbox's entries, once their rows land or are refused for good:
+        # KeeperMap keys, not a MergeTree part.
+        ("server/memory/store/capture_inbox.py", "capture_inbox", "DELETE"): 1,
         # Sign-in state, a KeeperMap key per pending login: a compare-and-swap on the key's
         # value under strict mode, its drop when the login ends, the sweep of expired keys,
         # and the drop of the keys the copy into Postgres moved.
@@ -225,6 +228,11 @@ _EXPECTED_MUTATIONS = Counter(
         # ClickHouse stops searching the graph of a part that holds a deleted row. The
         # drop is done when the statement returns; nothing waits on system.mutations.
         ("server/erasure/store/steps_index_vectors.py", "chunk_vectors", "DROP PARTITION"): 1,
+        # The same for the other document graph tables, one of which holds a namespace's
+        # index once its build placed it there.
+        ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_2", "DROP PARTITION"): 1,
+        ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_3", "DROP PARTITION"): 1,
+        ("server/erasure/store/steps_index_vectors.py", "chunk_vectors_4", "DROP PARTITION"): 1,
         # The same for the memory index table and the memory chunk index table.
         ("server/erasure/store/steps_index_vectors.py", "memory_vectors", "DROP PARTITION"): 1,
         (
@@ -348,6 +356,11 @@ _UNREAD_MUTATIONS = Counter(
         # A corpus-statistics rebuild's aggregate table of one namespace (`_REBUILD_SQL`,
         # `spelling_rollup_sql.TABLE`), emptied before it is written again.
         ("server/memory/store/term_freq.py", "_delete", "DELETE"): 1,
+        # A cell move at its target (`server/cli/cell_move_copy.py`): the run's own staging
+        # table's partition emptied before a staged unit's insert, and the org's rows
+        # deleted from a table of the move's inventory that carries a projection.
+        ("server/cli/cell_move_copy.py", "_write", "DROP PARTITION"): 1,
+        ("server/cli/cell_move_copy.py", "clear_ch", "DELETE"): 1,
     }
 )
 
@@ -1129,6 +1142,21 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # The tracker feed's deletes, from tables of the record database a feed writes and
         # not of Loom's: `test_the_tracker_record_deletes_are_classified` checks them.
         ("server/tracker/store/github_feed.py", "delete_items"): 4,
+        # A content namespace's space under one model on a content shard, module constants
+        # `delete_space` sends: its vectors, queued chunks, centres and codes, tables of the
+        # shard's database, none of which carries a projection.
+        ("server/knowledge/store/content_vectors.py", ""): 4,
+        # The bitmap rows a deleted access group's index left, a statement
+        # `rebuild_bitmaps` builds for its holders, on `access_principal_groups`, a table
+        # of the shard's database, which carries no projection.
+        ("server/knowledge/store/vector_codes.py", "rebuild_bitmaps"): 1,
+        # Module constants of a content slice's training, on tables of the shard's
+        # database, none of which carries a projection: a training's deletes of every
+        # generation but the one it keeps (`delete_centres_but`, `delete_codes_but`, on
+        # `vector_centres` and `vector_codes`), and the centre rows a recompute replaced
+        # (`replace_centres`, on `vector_centres`). Outside the masking pass's hourly
+        # mutations: one pair a training, one a recompute.
+        ("server/knowledge/store/vector_codes.py", ""): 3,
         # The deployment move and instance absorb commands' own records, in the database
         # the store is configured with: rows of `deployment_moves` and `move_partitions`,
         # neither of which carries a projection.
@@ -1137,6 +1165,12 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         ("server/cli/consolidate_ch.py", "forget_absorb"): 1,
         ("server/cli/deployment_move.py", "forget_moves"): 1,
         ("server/cli/instance_absorb.py", "_forget_move"): 1,
+        # A cell move's deletes at its target, from a table the move's inventory names: the
+        # org's rows of a unit or of the whole table, by lightweight delete only on a table
+        # that carries no projection (one that does takes `ALTER TABLE ... DELETE`), and the
+        # Postgres unit's delete inside its copy transaction.
+        ("server/cli/cell_move_copy.py", "clear_ch"): 1,
+        ("server/cli/cell_move_copy.py", "copy_pg_unit"): 1,
     }
 )
 
@@ -1650,7 +1684,7 @@ GOVERNANCE_PATHS = (
 
 def test_governance_adds_no_in_place_path() -> None:
     """Fails on a lightweight UPDATE or an ALTER mutation added on a governance path: the
-    retention restamp's stamp rewrite, the redaction's scrubs and the index and staging
+    retention restamp's stamp rewrite, the redaction's scrubs and the graph and staging
     partitions an erasure drops are the only ones."""
     paths = sorted(
         path
@@ -1687,6 +1721,9 @@ def test_governance_adds_no_in_place_path() -> None:
                     ("server/erasure/store/steps_index_vectors.py", table, "DROP PARTITION")
                     for table in (
                         "chunk_vectors",
+                        "chunk_vectors_2",
+                        "chunk_vectors_3",
+                        "chunk_vectors_4",
                         "memory_vectors",
                         "memory_chunk_vectors",
                         "chunk_vectors_staging",

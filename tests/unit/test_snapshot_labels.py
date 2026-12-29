@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.core import naming, per_item_scope, set_ids
+from server.core import label_scope, naming, per_item_scope, set_ids
 from server.core.errors import OverloadedError
 from server.identity.api.models import _SnapshotMemoryRow
 from server.memory.app import snapshot_rows
@@ -347,6 +347,39 @@ async def test_a_restored_key_retires_its_version_under_the_other_name(
     pinned["value"] = True
     assert await snapshot_rows.supersede_other_names(rows) == 0
     assert len(retired) == 1
+
+
+async def test_a_kept_version_neither_retires_the_shared_one_nor_is_retired_by_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restored kept version sits beside the key's shared version under the other name,
+    and a restored shared version leaves a kept version there live: a person's kept
+    version is never one current version's loser."""
+    import server.memory.store as memory_repo
+    from server.memory.app import handlers
+
+    kept = [label_scope.kept_entry("x@example.com")]
+    asked: list[Any] = []
+    retired: list[Any] = []
+
+    async def heads(keys: Any, **_: Any) -> dict[Any, Any]:
+        asked.extend(keys)
+        return {k: _head(k[1], input_namespaces=kept) for k in keys}
+
+    async def tombstone(rows: Any, **_: Any) -> list[Any]:
+        retired.extend(rows)
+        return list(rows)
+
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(handlers, "tombstone_unannounced", tombstone)
+    assert (
+        await snapshot_rows.supersede_other_names(_rows(_payload_row("k", input_namespaces=kept)))
+        == 0
+    )
+    assert asked == []
+    # A restored plain row asks for the shadow's head, which is kept and stays.
+    assert await snapshot_rows.supersede_other_names(_rows(_payload_row("k"))) == 0
+    assert asked == [("o", naming.shadow_of("dest"), "a", "-", "-", "k")] and retired == []
 
 
 async def test_a_payload_with_a_key_under_both_names_keeps_its_newest(

@@ -41,8 +41,10 @@ SKILL_MD = "---\nname: deploy-notes\ndescription: How this team deploys.\n---\n\
 # it answers this finding, and a save that wrote prints it first.
 # What a written save answers comes next: the namespace's one other administrator publishes.
 NEXT = (
-    "The draft is not served until it is published. second-admin@example.com can publish "
-    "it from the dashboard, the CLI or an SDK; an agent's tool connection does not publish."
+    "Only writers can read this draft. second-admin@example.com can publish it from the "
+    "dashboard, the CLI or an SDK. Other writers may review it. Approval by an administrator "
+    "who did not contribute lets a contributor publish this revision. Agents cannot approve or "
+    "publish via MCP."
 )
 NAMED = (
     "finding    literal_namespace        SKILL.md line 3: the checked namespace's own name; "
@@ -1143,7 +1145,7 @@ def _saved(**fields: Any) -> dict[str, Any]:
 
 
 # What a save prints next from a server one release behind, which answers no `next`.
-WAITS = "The draft is not served until an administrator of team publishes it."
+WAITS = "Only writers can read this draft. Publish it to share it with all readers."
 
 
 def test_saved_line_names_cause_and_remedy(

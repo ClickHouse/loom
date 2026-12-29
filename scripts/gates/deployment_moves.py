@@ -71,7 +71,8 @@ from scripts.gates.mixed_version import (  # noqa: E402
     CH_PASSWORD,
     _free_port,
     base_tree,
-    clickhouse_run_args,
+    clickhouse_options,
+    container,
 )
 from server.core.moved_away import lite_release  # noqa: E402
 
@@ -176,12 +177,19 @@ class Stores:
         self.keep = keep
         self.names: list[str] = []
         self.prefix = f"loom-moves-{os.getpid()}"
+        self._stack = contextlib.ExitStack()
+
+    def start(self, name: str, options: list[str]) -> None:
+        """`docker create` with `options`, then `docker start`. A failed start removes the
+        container at once; a started one is removed by `close`. Neither happens under
+        `keep`."""
+        self._stack.enter_context(container(name, options, self.keep))
+        self.names.append(name)
 
     def clickhouse(self, label: str, image: str = CH_IMAGE) -> int:
         port = _free_port()
         name = f"{self.prefix}-ch-{label}"
-        subprocess.run([*clickhouse_run_args(name, port), image], check=True, capture_output=True)
-        self.names.append(name)
+        self.start(name, [*clickhouse_options(name, port), image])
         _wait(
             lambda: httpx.get(f"http://127.0.0.1:{port}/ping", timeout=2).status_code == 200,
             f"ClickHouse {label}",
@@ -191,14 +199,12 @@ class Stores:
     def postgres(self, label: str, image: str) -> str:
         port = _free_port()
         name = f"{self.prefix}-pg-{label}"
-        subprocess.run(
-            ["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:5432"]
+        self.start(
+            name,
+            ["--name", name, "-p", f"127.0.0.1:{port}:5432"]
             + ["-e", "POSTGRES_USER=loom", "-e", f"POSTGRES_PASSWORD={CH_PASSWORD}"]
             + ["-e", "POSTGRES_DB=loom", image, "-c", "wal_level=logical"],
-            check=True,
-            capture_output=True,
         )
-        self.names.append(name)
         # The image's init serves the socket alone first; TCP answers once it is done.
         ready = [
             "docker",
@@ -221,12 +227,7 @@ class Stores:
         """An S3-compatible store; its endpoint. Each stage of a run starts its own."""
         port = _free_port()
         name = f"{self.prefix}-s3-{port}"
-        subprocess.run(
-            ["docker", "run", "-d", "--name", name, "-p", f"127.0.0.1:{port}:5000", S3_IMAGE],
-            check=True,
-            capture_output=True,
-        )
-        self.names.append(name)
+        self.start(name, ["--name", name, "-p", f"127.0.0.1:{port}:5000", S3_IMAGE])
         endpoint = f"http://127.0.0.1:{port}"
         _wait(lambda: httpx.get(endpoint, timeout=2).status_code == 200, "the S3 store")
         return endpoint
@@ -234,10 +235,7 @@ class Stores:
     def close(self) -> None:
         if self.keep:
             print("kept: " + " ".join(self.names))
-            return
-        for name in self.names:
-            # `-v`: both images keep their data in an anonymous volume.
-            subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True)
+        self._stack.close()
 
 
 def _wait(ok: Callable[[], bool], what: str, seconds: float = 120) -> None:

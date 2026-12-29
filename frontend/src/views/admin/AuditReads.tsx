@@ -25,8 +25,9 @@ import { isRolloutIncomplete, ROLLOUT_LINE } from "../../lib/errorWords";
 import { utcDate } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { adminOn, hasOrgAdminClaim, rowRole, tokenRolesUnread } from "../../lib/role";
+import { tokenRolesUnread } from "../../lib/role";
 import { setViewParam, urlParam, useStore } from "../../lib/state";
+import { administered } from "./administered";
 
 const PAGE_SIZE = 50;
 const DAY_MS = 86_400_000;
@@ -81,21 +82,16 @@ export function firstInput(org: string, f: ReadFilters, since: Date, until: Date
   return input;
 }
 
-/** The namespaces the Namespace filter offers: those list_mine says the caller administers
- *  (`rowRole`) and those an admin claim reaches (`adminOn`), or every active row for an org
- *  admin claim, and while list_mine did not read the token's own roles
- *  (`tokenRolesUnread`), where the server decides. */
-function administered(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null): string[] {
-  if (!whoami || !mine) return [];
-  const everywhere = hasOrgAdminClaim(whoami) || tokenRolesUnread(whoami, mine);
-  const names = mine
-    .filter(
-      (row) =>
-        row.status !== "pending" &&
-        (everywhere || adminOn(whoami, row.namespace) || rowRole(whoami, row, mine) === "admin"),
-    )
-    .map((row) => row.namespace);
-  return [...new Set(names)].sort();
+/** The namespaces the Namespace filter offers: those the caller administers
+ *  (`administered`), which is what `audit.reads` answers, or every active row while
+ *  list_mine did not read the token's own roles (`tokenRolesUnread`), where the server
+ *  decides. */
+function offered(whoami: WhoAmI | null, mine: MyNamespaceEntry[] | null, org: string): string[] {
+  if (!whoami || !mine || !tokenRolesUnread(whoami, mine)) return administered(whoami, mine, org);
+  return mine
+    .filter((row) => row.status !== "pending")
+    .map((row) => row.namespace)
+    .sort();
 }
 
 type Column = keyof typeof words.RECEIPT_COLUMNS;
@@ -217,7 +213,7 @@ export function AuditReads({
 }) {
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
-  const namespaces = useMemo(() => administered(whoami, mine), [whoami, mine]);
+  const namespaces = useMemo(() => offered(whoami, mine, org), [whoami, mine, org]);
   // `?run_id=` opens the tab filtered by that run, as a labelled output's "Reads of this
   // run" link asks; the address then names the run filter in force.
   const [seeded] = useState<ReadFilters>(() => ({ ...NO_FILTERS, run: urlParam("run_id") ?? "" }));

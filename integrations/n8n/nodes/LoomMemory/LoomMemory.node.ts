@@ -7,7 +7,7 @@ import {
   type ISupplyDataFunctions,
   type SupplyData,
 } from "n8n-workflow";
-import { identityProperties, memoryClient } from "../client";
+import { conversation, identityProperties, memoryClient, workflowProtection } from "../client";
 import { LoomChatHistory } from "./LoomChatHistory";
 
 export class LoomMemory implements INodeType {
@@ -54,7 +54,7 @@ export class LoomMemory implements INodeType {
           { name: "Own Only", value: "own" },
         ],
         description:
-          "Sent with the history's reads as include_per_item. A turn drawn from documents served through their own access lists comes back under All Readable alone, when the token may read each of them, within each collection's limit",
+          "Sent with the history's reads as include_per_item. A turn drawn from documents served through their own access lists comes back when the token may read each of them: under All Readable, within each collection's limit, and under Own Only when this token saved it",
       },
     ],
   };
@@ -68,14 +68,15 @@ export class LoomMemory implements INodeType {
       throw new NodeOperationError(this.getNode(), "Session ID must be a non-empty string or number");
     }
     const sessionId = String(rawSessionId);
-    const history = new LoomChatHistory(agent, JSON.stringify([this.getWorkflow().id, sessionId]), userId, {
+    const history = new LoomChatHistory(agent, conversation(this.getWorkflow().id, sessionId), userId, {
       reader,
       perItem,
+      protection: workflowProtection(this),
       // Into the execution's memory log, where the workflow's author sees it, and the n8n log.
-      warn: (message) => {
+      warn: (message, action) => {
         const memory = NodeConnectionTypes.AiMemory;
-        const { index } = this.addInputData(memory, [[{ json: { action: "saveContext" } }]]);
-        this.addOutputData(memory, index, [[{ json: { action: "saveContext", warning: message } }]]);
+        const { index } = this.addInputData(memory, [[{ json: { action } }]]);
+        this.addOutputData(memory, index, [[{ json: { action, warning: message } }]]);
         this.logger.warn(message);
       },
     });

@@ -82,7 +82,10 @@ from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
     ASSISTANT_NAMED_AGENT_OPS,
+    ASSISTANT_TOOLSET,
     MCP_ASSISTANT_OPS,
+    MCP_RECALL_OPS,
+    RECALL_TOOLSET,
     cap_assistant_lists,
 )
 from server.tasks.app.run_resolve import claimed_active_run
@@ -111,7 +114,6 @@ from server.transport.arg_feedback import (
 )
 from server.transport.lean_results import (
     STRUCTURED_READERS,
-    fit_for_assistant,
     keep_coverage,
     lean_result,
     search_reply_is_places,
@@ -173,6 +175,7 @@ from server.transport.mcp_tools import (
     _emit_mcp_event,
     assistant_connection,
     hint_naming,
+    recall_connection,
 )
 from server.transport.namespace_resolve import UNKNOWN_NAMESPACE
 from server.transport.next_render import (
@@ -355,6 +358,7 @@ async def _address_away(arguments: dict[str, Any], auth: Any, request_id: str) -
     try:
         # The screen refused an org the token may not act in (ORG_MISMATCH), so this
         # checks only the subject and the org's cell.
+        tenancy.serving("read")
         await tenancy.acted_for_and_held(org, auth)
         fanout = await resolve_fanout(org)
     except PermissionError:
@@ -533,8 +537,7 @@ async def _call_tool(
         # refusal.
         return _ok(req_id, await forbidden_result(op, e, auth, arguments.get("org"), None))
     except LoomServerError as e:
-        # Ledgered where raised (`_address_away`, or the defaults read): the caller's own
-        # error is a tool error, a read that failed the error a gate's 503 gets.
+        # Ledgered where raised (`_address_away`, or the defaults read).
         return gate_answer(req_id, op.name, e)
 
     source = await _address_private(req_id, op, arguments, auth, request_id) or (
@@ -723,7 +726,12 @@ async def _handled_within_budget(
         _with_argument_clamps(result)
         elapsed_ms = request_work.ms_since(began)
         hinted = private_notes.team_part(result)  # its code is in the ledger row
-        mentor_hint = _mentor_hint(op.name, arguments, hinted, call.mcp_session_id, namer)
+        # A case lookup ends on a miss. The mentor can suggest tools outside this roster.
+        mentor_hint = (
+            None
+            if recall_connection(call.toolset)
+            else _mentor_hint(op.name, arguments, hinted, call.mcp_session_id, namer)
+        )
         try:
             response = await _success_response(call, result, elapsed_ms, idem, mentor_hint)
         except (ReplyBudgetTooSmallError, ReceiptsUnavailable) as e:
@@ -1014,17 +1022,18 @@ async def _bind_session_run(
         log.debug("mcp session run failed for %s (non-fatal): %s", op.name, _run_err)
 
 
-def _assistant_refusal(req_id: Any, name: str, auth: Any) -> dict[str, Any] | None:
-    """The refusal for a tool the assistant toolset does not carry, None for one it does.
-    The token may allow more; this connection serves only the toolset's reads."""
+def _roster_refusal(req_id: Any, name: str, auth: Any, roster: str) -> dict[str, Any] | None:
+    """A fixed read roster admits only its own reads, even for a writer token."""
     op = TOOLS_BY_NAME.get(name)
-    if op is not None and op.name in MCP_ASSISTANT_OPS and op.read_only:
+    allowed = MCP_ASSISTANT_OPS if roster == ASSISTANT_TOOLSET else MCP_RECALL_OPS
+    if op is not None and op.name in allowed and op.read_only:
         return None
     if op is not None:
         # A registry op the toolset leaves out is ledgered by its name; an unknown name,
         # chosen by the client, is not written to the ledger at all.
-        emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP, consumer=ASSISTANT_CONSUMER)
-    msg = f"Tool {quoted_name(name)} is not available on the assistant toolset."
+        consumer = ASSISTANT_CONSUMER if roster == ASSISTANT_TOOLSET else ""
+        emit_token_refusal(op.name, auth, error_code=UNKNOWN_OP, consumer=consumer)
+    msg = f"Tool {quoted_name(name)} is not available on the {roster} toolset."
     body = {"error": msg, "code": UNKNOWN_OP}
     if shown_name(name) is not None:
         body["tool"] = name
@@ -1068,22 +1077,25 @@ async def _resolve_connection_tool(
     toolset: str | None,
     schema_profile: str | None = None,
 ) -> Operation | dict[str, Any]:
-    """`_resolve_tool`, and on the assistant toolset first its refusal of any tool it does
-    not carry, then its refusal of a list over the connection's cap (`cap_assistant_lists`),
-    then its forced arguments and consumer stamped over the model's own and the arguments
-    it drops (`run_id`) removed (in place), so the model cannot argue any of them away. A
-    token whose `consumer` claim names another consumer keeps its claim
-    (`resolve_consumer_and_source`)."""
+    """Refuse tools outside a fixed read roster and apply recall defaults before
+    identity binding. The assistant also caps lists, stamps its forced arguments
+    and consumer, and drops run_id. A token's consumer claim takes precedence."""
     on_assistant = assistant_connection(toolset)
     set_assistant_call(on_assistant)
+    if on_assistant or recall_connection(toolset):
+        roster = ASSISTANT_TOOLSET if on_assistant else RECALL_TOOLSET
+        refused = _roster_refusal(req_id, name, auth, roster)
+        if refused is not None:
+            return refused
+        if not on_assistant:
+            # Search clamps top_k and chooses a workspace before model validation.
+            for key, value in mcp_argument_defaults(TOOLS_BY_NAME[name].name, roster).items():
+                arguments.setdefault(key, value)
     if not on_assistant:
         return await _resolve_tool(req_id, name, auth, client_name, toolset, schema_profile)
-    refused = _assistant_refusal(req_id, name, auth)
-    if refused is not None:
-        return refused
     # The roster carries `memory.search`, which the other listings hide in favour of
     # `loom_search`: an investigation reads one plane at a time.
-    tool = await _resolve_tool(req_id, name, auth, client_name, toolset, allow_hidden=True)
+    tool = await _resolve_tool(req_id, name, auth, client_name, toolset, on_assistant=True)
     if not isinstance(tool, dict):
         over = cap_assistant_lists(tool.name, arguments)
         if over is not None:
@@ -1108,7 +1120,7 @@ async def _resolve_tool(
     toolset: str | None = None,
     schema_profile: str | None = None,
     *,
-    allow_hidden: bool = False,
+    on_assistant: bool = False,
 ) -> Operation | dict[str, Any]:
     """The tool resolution of `_call_tool`: the tool name → its registry op, or the
     whole JSON-RPC response when the call ends here (`loom_activate` ran, or a read its
@@ -1130,11 +1142,8 @@ async def _resolve_tool(
                 auth, client_name, op_name, toolset, schema_profile
             )
         except LoomServerError as e:
-            # A read the primer makes failed (the caller's defaults past the grant cache's
-            # stale window, a 503): ledgered in the token's org under the name the primer's
-            # own row has and the request id its statements carry, then answered as the
-            # error a gate's 503 gets, which names the tool, so a batch keeps its other
-            # answers. A 4xx is the caller's to fix, and a tool error.
+            # A read the primer makes failed: its row has the name the primer's own row has
+            # and the request id its statements carry, and its answer names the tool.
             emit_token_refusal(
                 op_name, auth, error_code=e.code, request_id=request_id_var.get() or ""
             )
@@ -1149,7 +1158,7 @@ async def _resolve_tool(
         )
 
     op = TOOLS_BY_NAME.get(name)
-    if op is None or (is_hidden(op.name) and not allow_hidden):
+    if op is None or is_hidden(op.name, on_assistant=on_assistant):
         # Return a result-with-isError, not a JSON-RPC error frame: some
         # clients drop conversation state on JSON-RPC errors (surfaces as
         # "Tool result could not be submitted"). Both are spec-legal.
@@ -1196,18 +1205,15 @@ async def _another_cells_org(
     try:
         # The sign-up org, served to an org-wide or org-less token, is checked with no
         # principal, as the middleware checks it: recorded or refused, never placed.
+        tenancy.serving(tenancy.call_class(f"/v1/{op.name}"))
         await tenancy.acted_for_and_held(org, auth, principal=org == auth.org)
     except PermissionError as e:
         emit_token_refusal(op.name, auth, error_code=gates.ROLE_REFUSAL_CODE, org=org)
         ns = present(arguments.get("namespace"))
         return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
     except LoomServerError as e:
-        # The cell could not tell (a 503): counted against the server, and answered as the
-        # error a gate's 503 gets, so a batch keeps its other answers. A 4xx (another
-        # cell's org, one the registry refuses, a new org's name past its limit) is the
-        # caller's to fix, and a tool error. The identity is not bound yet: the row names
-        # the org, which the ledger blanks with the rest of the tuple
-        # (`events.for_this_cell`).
+        # The identity is not bound yet: the row names the org, which the ledger blanks
+        # with the rest of the tuple (`events.for_this_cell`).
         failed = e.status_code >= 500
         emit_token_refusal(op.name, auth, error_code=e.code, org=org, server_fault=failed)
         return gate_answer(req_id, op.name, e)
@@ -1226,6 +1232,7 @@ async def _bind_code_source(
     if source is None or source.basis != "none" or not source.unindexed:
         return source
     try:
+        tenancy.serving(tenancy.call_class(f"/v1/{op.name}"))
         await tenancy.acted_for_and_held(
             gates.org_for_op(op.name, arguments.get("org"), auth), auth
         )
@@ -1474,9 +1481,7 @@ async def _idempotency_gate(
         # A cut answer is replayed as it was served, not trimmed (`_success_response`).
         leaned = stored if served_cut(stored) else lean_result(stored, arguments)
         leaned = keep_coverage(op.output_model, stored, leaned)
-        cached = fit_for_assistant(
-            op.name, render_nexts(leaned, continuation_places(op.name), call.listing)
-        )
+        cached = render_nexts(leaned, continuation_places(op.name), call.listing)
         # Timed from the request's start, as a handler's run is.
         elapsed_ms = request_work.ms_since(request_work.request_began())
         request_work.mark_replayed()  # no handler ran: the usage meter bills it once
@@ -1521,11 +1526,7 @@ async def _named_input(
         org = gates.resolve_org(op, arguments.get("org"), auth)
         ns = str(arguments.get("namespace") or "")
         return _ok(req_id, await forbidden_result(op, e, auth, org, ns))
-    except LoomServerError as e:
-        # UNKNOWN_BRANCH, or any other 4xx the read check raises, is the caller's to fix
-        # and a tool error. A read the check could not make past its cache (a 503) is
-        # counted against the server, then answered as the error a gate's 503 gets, so a
-        # batch keeps its other answers.
+    except LoomServerError as e:  # UNKNOWN_BRANCH, or an error the read check raised
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
         return gate_answer(req_id, op.name, e)
     if named is not arguments:
@@ -1624,9 +1625,9 @@ async def _call_reach(
     refused before any call (`mcp_auth._audience_header_refused`), so no argument
     conflicts with one. Returns both, or the refusal as a tool result: VALIDATION_FAILED
     (`audience_unresolved`, and `audience_required` for a bot that must name an audience
-    and named none), AUTH_INSUFFICIENT (`audience_bound`, or `audience_user_rows` for a
-    token pinned to one user's rows); for a bot row that cannot be read, the error a gate's
-    503 gets."""
+    and named none), AUTH_INSUFFICIENT (`audience_bound`, `audience_not_permitted` for a
+    public client reading for another person, or `audience_user_rows` for a token pinned
+    to one user's rows); for a bot row that cannot be read, the error a gate's 503 gets."""
     try:
         return await gates.audience(op, auth, input_obj, None, transport="mcp")
     except LoomServerError as e:
@@ -1774,9 +1775,6 @@ async def _authorize_call(
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id)
         return _ok(req_id, refusal_result(e))
     except LoomServerError as e:
-        # A read the gate could not make past its cache (a 503): counted against the
-        # server, then answered as the error a gate's 503 gets, so a batch keeps its other
-        # answers. A 4xx no arm above names is the caller's to fix, and a tool error.
         _emit_refused(op.name, arguments, error_code=e.code, request_id=request_id, error=e)
         return gate_answer(req_id, op.name, e)
     if (wildcard := gates.wildcard_refusal(op, target)) is not None:

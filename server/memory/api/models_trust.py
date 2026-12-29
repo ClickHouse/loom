@@ -325,9 +325,9 @@ class DecisionPeopleOut(DecisionPeopleFields):
     omitted_when_empty: ClassVar[tuple[str, ...]] = (*PEOPLE_OMITTED_WHEN_EMPTY, "unlinked")
 
     # The person fields (`decision_maker`, `owner`) stored as a name alone, linked to no
-    # person, a `self` decision maker excepted: an email of someone with a Loom account, or
-    # a person's address, links the person; other text is kept as a name. Left out when
-    # empty.
+    # person, a `self` decision maker excepted: an email a Loom account holds verified, or
+    # a person address you can read, links the person; other text is kept as a name. Left
+    # out when empty.
     unlinked: list[str] = Field(default_factory=list)
 
     def set_people(
@@ -376,14 +376,23 @@ _ASKED_FOR = (
     "caller_review",
 )
 # The single-row reads' extra fields, left out with them: a row with no origin served.
-DECISION_ROW_EXTRAS = ("quote", "source_gone")
+DECISION_ROW_EXTRAS = ("quote", "source_gone", "rederiving")
 
 
 class DecisionTrustOptional(BaseModel):
     """The decision row's fields on a model that serves rows of every type: set on a
     decision, left out of the answer for any other row, and a people field also on a
-    decision whose record names no one in it. A model with a serializer of its own calls
-    `without_unset_trust` in it."""
+    decision whose record names no one in it. A model that names a `source_class` names
+    there, on a decision row read with its record's people, the copied class that record
+    is read by (`imported` or `external`) when a copy from outside Loom wrote the record,
+    whatever class the row stores (`decision_trust.apply_trust`). A model with a
+    serializer of its own calls `without_unset_trust` in it."""
+
+    # Whether the model's `source_class` is the class its row stores, '' for a row that
+    # stores none (a listing's row), where any other model names the class the row is
+    # read by: the record's class is then joined to the one that row is read by
+    # (`decision_trust.apply_trust`).
+    names_stored_class: ClassVar[bool] = False
 
     @model_serializer(mode="wrap")
     def _omit_unset_trust(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -438,9 +447,9 @@ class DecisionAddressesOptional(BaseModel):
 
 def without_unset_trust(data: dict[str, Any], row: BaseModel) -> dict[str, Any]:
     """`data`, a dump of `row`, without the trust fields `row` leaves unset, its people
-    fields among them, without `quote` and `source_gone` when it serves no origin, and
-    without an unset `kind_state` (`without_unset_kind`): every model serving rows of every
-    type calls this."""
+    fields among them, without `quote`, `source_gone` and `rederiving` when it serves no
+    origin, and without an unset `kind_state` (`without_unset_kind`): every model serving
+    rows of every type calls this."""
     for name in (*DECISION_TRUST_FIELDS, *_ASKED_FOR):
         if getattr(row, name, None) is None:
             data.pop(name, None)

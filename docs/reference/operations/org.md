@@ -515,7 +515,7 @@ Register an org term every namespace of the org inherits, or change one (status 
 | `sha256` | `str` | Digest of the entry now stored, as org.list_ontology serves it. |
 | `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
 | `layer_effect` | `Literal['follows', 'copies'] \| None` | On a seed relation: whether the saved row follows the seed's relation fields or keeps a copy of them; null on the org's own terms. |
-| `dry_run` | `bool` | True when nothing was saved: entry, sha256 and layer_effect then answer what the save would store, and written is false. |
+| `dry_run` | `bool` | True when the save was only previewed (echoes the request): entry, sha256 and layer_effect then answer what the save would store, and written is false. |
 | `reach` | `Reach \| None` | With dry_run, where the change reaches; null otherwise. |
 
 ## `org.retention`
@@ -602,7 +602,7 @@ Follow, hide or show a seed relation for the whole org, or choose whether memory
 | `name` | `str` | required | Name of the inherited term. |
 | `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts']` | required | follow drops the org's copy; hide and show turn the relation off and on across the org; the memory-facts actions set its use where a namespace chose none. |
 | `if_match_sha256` | `str \| None` | `None` | Digest from the listing; the change is refused when the term changed since. |
-| `dry_run` | `bool` | `False` | Answer what the change would do, and refuse as the change would, without saving it. |
+| `dry_run` | `bool` | `False` | Answer what the change would do and where it reaches (reach), and refuse as the change would, without saving it. |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
 | Output field | Type | Meaning |
@@ -616,7 +616,7 @@ Follow, hide or show a seed relation for the whole org, or choose whether memory
 | `entry` | `_OntologyEntry` | The term as org.list_ontology serves it after the change (with dry_run, as it would). |
 | `previous` | `_OntologyEntry` | The term before the change, with its memory-facts use, which an undo sends back. |
 | `written` | `bool` | False when the term already had the asked state (hide on a hidden term), or with dry_run: nothing was stored. |
-| `consequence` | `str` | What the change does here, in one sentence, with the stored facts it reads differently when they could be counted. |
+| `consequence` | `str` | What the change does, in one sentence, with no count of stored facts, which are each namespace's; with dry_run, reach says how many namespaces the change reaches. |
 | `folds` | `list[str]` | The spellings (aliases, inverse) a memory-facts action starts or stops reading as the relation; empty when the relation is hidden or its use stays as it was. |
 | `dry_run` | `bool` | True when the change was only previewed (echoes the request). |
 | `reach` | `Reach \| None` | With dry_run, where the change reaches; null otherwise. |

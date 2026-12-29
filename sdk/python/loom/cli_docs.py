@@ -2,6 +2,9 @@
 `loom knowledge`, in the server package, manages their sources and schema checks;
 `loom docs` needs only the SDK and reaches any server you signed in to.
 
+  loom docs collections
+  loom docs ls --namespace col-handbook --order recent
+  loom docs sources --namespace col-handbook
   loom docs ls docs/adr/
   loom docs cat docs/adr/0001.md --lines 10:40 -n
   loom docs grep -i 'token validation' docs/
@@ -19,7 +22,11 @@
   loom docs publish --row 1
   loom docs deleted docs/
 
-Every command acts in `--namespace` (default: your token's default namespace, as
+A collection groups documents and controls who can read them. Use its namespace
+from `collections` with `ls` for stored documents or `sources` for connections and
+sync status. `collections` lists your whole org's readable collections.
+
+Every other command acts in `--namespace` (default: your token's default namespace, as
 `loom call` reads it; for `from-code`, the repository's trunk). `ls`, `grep`, `covering`
 and `search` take a comma-separated list there (`--namespace docs,docs-internal`): they act
 in the first name and also read the others; every other command takes one name. `--repo`
@@ -323,6 +330,23 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.review.policy_apply": "nothing was changed; to set it, run {cmd}",
     "cli.review.policy_prompt": "Set document review of {namespace} to {policy}? [y/N] ",
     "cli.review.policy_done": "{namespace}: document review is now {policy}",
+    "cli.collections.columns": "Namespace\tRole\tDirect documents\tParent\tTitle",
+    "cli.collections.personal": "My files",
+    "cli.collections.empty": (
+        "No readable collections. Browse your default namespace with {command}."
+    ),
+    "cli.collections.next": "More collections with {command}",
+    "cli.collections.hint": (
+        "Counts exclude child collections and mirrored copies. "
+        "Use {browse} to see what you can read even when the count is zero. "
+        "Check connections with {sources}."
+    ),
+    "cli.sources.columns": "Source\tKind\tStatus",
+    "cli.sources.paused": "paused",
+    "cli.sources.live": "live",
+    "cli.sources.off": "Source sync is turned off on this server.",
+    "cli.sources.empty": "No document sources in {namespace}.",
+    "cli.sources.hint": "Browse stored documents with {command}.",
     "cli.files.ls_stopped": "loom docs ls: stopped after {n} entries; list a deeper prefix",
     "cli.files.replaced": "loom docs cat: {address}: replaced by {replacer}: read that one instead",
     "cli.files.replaced_unreadable": (
@@ -650,6 +674,26 @@ def add_parser(sub: Any) -> None:
         "rest are read too (default: your token's default namespace)"
     )
     actions = p.add_subparsers(dest="action", required=True)
+    collections = add_command(
+        actions,
+        common_options(None),
+        "collections",
+        "find readable document collections and their namespaces",
+        description="List collections you can read in this org. Counts exclude child collections "
+        "and mirrored copies. Use the namespace with loom docs ls to see readable documents, "
+        "even when the count is zero, or loom docs sources to check connections. "
+        "A dash means no value.",
+    )
+    collections.set_defaults(namespace=None)
+    collections.add_argument("--cursor", help="next_cursor of the preceding collection.list page")
+    add_command(
+        actions,
+        common,
+        "sources",
+        "check connections that supply documents and their sync status",
+        description="List document sources for a namespace or collection. "
+        "Find a collection with loom docs collections. Use loom docs ls for stored documents.",
+    )
     cli_docs_files.add_ls_parser(actions, listing)
     cli_docs_files.add_cat_parser(actions, common)
     cli_docs_files.add_grep_parser(actions, listing)
@@ -674,10 +718,11 @@ AUDIENCE_HELP = (
 )
 
 
-def common_options(namespace_help: str) -> argparse.ArgumentParser:
+def common_options(namespace_help: str | None) -> argparse.ArgumentParser:
     """The options every `loom docs` command takes, with what `--namespace` means for it."""
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--namespace", help=namespace_help)
+    if namespace_help is not None:
+        common.add_argument("--namespace", help=namespace_help)
     common.add_argument("--org", help="its org (default: the token's)")
     common.add_argument("--audience", help=AUDIENCE_HELP)
     common.add_argument(
@@ -841,6 +886,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     )
 
     commands: dict[str, tuple[Runner, Done]] = {
+        "collections": (run_collections, "listed"),
+        "sources": (run_sources, "listed"),
         "ls": (cli_docs_files.run_ls, "listed"),
         "cat": (cli_docs_files.run_cat, "printed"),
         "grep": (cli_docs_files.run_grep, "searched"),
@@ -876,7 +923,10 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
             code = args.action == "from-code"
             later = not args.namespace and _names_document(args)
             async with docs_session(
-                args, base_url, defaults_namespace=not (code or later), plane=code
+                args,
+                base_url,
+                defaults_namespace=not (code or later or args.action == "collections"),
+                plane=code,
             ) as agent:
                 return await runner(args, agent)
         except Stop as e:
@@ -887,6 +937,90 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
             return fail(args.action, e)
 
     return asyncio.run(go())
+
+
+async def run_collections(args: argparse.Namespace, agent: Agent) -> int:
+    from loom.cli_output import option, print_notes, session_words, shell_command
+
+    page = await agent.knowledge.collections(cursor=args.cursor)
+    rows = page["collections"]
+    if args.json:
+        print(json.dumps(page, indent=2))
+    else:
+        session = session_words(args)
+        if rows:
+            say("cli.collections.columns")
+            for row in rows:
+                count = row.get("document_count")
+                title = (
+                    CLI_TEXT["cli.collections.personal"] if row["personal"] else row.get("title")
+                )
+                print(
+                    "\t".join(
+                        _escaped(field)
+                        for field in (
+                            row["namespace"],
+                            row["role"],
+                            "-" if count is None else count,
+                            row["parent"] or "-",
+                            title or "-",
+                        )
+                    )
+                )
+            warn(
+                "cli.collections.hint",
+                browse=shell_command(
+                    ["loom", "docs", "ls", "--namespace", "NAME", "--order", "recent"], session
+                ),
+                sources=shell_command(["loom", "docs", "sources", "--namespace", "NAME"], session),
+            )
+        if cursor := page.get("next_cursor"):
+            command = shell_command(
+                ["loom", "docs", "collections", *option("--cursor", cursor)], session
+            )
+            warn("cli.collections.next", command=command)
+        elif not rows:
+            warn("cli.collections.empty", command=shell_command(["loom", "docs", "ls"], session))
+        print_notes(page)
+    return EXIT_OK if rows else EXIT_NEGATIVE
+
+
+async def run_sources(args: argparse.Namespace, agent: Agent) -> int:
+    from loom.cli_output import option, print_notes, session_words, shell_command
+
+    page = await agent.knowledge.sources()
+    sources = page.get("sources", [])
+    if args.json:
+        print(json.dumps(page, indent=2))
+    else:
+        if page.get("enabled") is False:
+            warn("cli.sources.off")
+        if sources:
+            say("cli.sources.columns")
+            for source in sources:
+                worker = source.get("worker")
+                if source.get("paused"):
+                    status = CLI_TEXT["cli.sources.paused"]
+                elif worker:
+                    status = worker.get("status") or (
+                        CLI_TEXT["cli.sources.live"] if worker.get("mode") == "live" else "-"
+                    )
+                else:
+                    status = (source.get("sync") or {}).get("status") or "-"
+                print("\t".join(_escaped(v) for v in (source["name"], source["kind"], status)))
+        else:
+            warn("cli.sources.empty", namespace=agent.namespace)
+        browse = [
+            "loom",
+            "docs",
+            "ls",
+            *option("--namespace", agent.namespace),
+            "--order",
+            "recent",
+        ]
+        warn("cli.sources.hint", command=shell_command(browse, session_words(args)))
+        print_notes(page)
+    return EXIT_OK if sources else EXIT_NEGATIVE
 
 
 def _names_document(args: argparse.Namespace) -> bool:

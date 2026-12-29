@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 
-from server.assistant.app import answer_judge
 from server.assistant.domain.feedback import AnswerRecord, CitedItem, FinishedAnswer
 from server.assistant.store import feedback as feedback_store
 from server.core import ch
@@ -93,25 +92,23 @@ _NOT_HELD = {
 
 
 def _judge_row() -> dict[str, object]:
-    item = answer_judge.QueuedAnswer(
-        org="acme",
-        namespace="support",
-        namespaces_read=("support", "policies"),
-        carried=frozenset(),
-        run_id=ANSWER.run_id,
-        answered_at=datetime(2026, 3, 1),
-        answer_sha256="a" * 64,
-        user_id="ada@example.com",
-        question="",
-        answer="",
-        evidence=(),
-    )
-    return answer_judge._judge_row(
-        item,
-        "correct",
-        {"grounded": "pass"},
-        stored={"ts": datetime(2026, 3, 1), "retention_days": 90},
-        judge="f" * 16,
+    stored = {
+        "answered_at": datetime(2026, 3, 1),
+        "ts": datetime(2026, 3, 1),
+        "namespace": "support",
+        "run_id": ANSWER.run_id,
+        "answer_sha256": "a" * 64,
+        "namespaces_read": ["support", "policies"],
+        "user_id": "ada@example.com",
+        "retention_days": 90,
+    }
+    return feedback_store.judge_row(
+        "acme",
+        stored,
+        label="correct",
+        verdicts={"grounded": "pass"},
+        fingerprint="f" * 16,
+        actor="process:answer-judge",
     )
 
 

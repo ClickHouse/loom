@@ -92,17 +92,26 @@ type SearchHit struct {
 	ContentExcerpt string  `json:"content_excerpt"`
 	Similarity     float64 `json:"similarity"`
 	Version        int64   `json:"version"`
-	// Origin says where a decision came from: meeting, chat, document or recorded; empty
-	// on any other row.
+	// Origin says where a decision came from: meeting, chat, email, issue, document or
+	// recorded; empty on any other row.
 	Origin string `json:"origin,omitempty"`
 	// Confirmation says whether a person stands behind a decision at its current content;
-	// a meeting or chat decision whose State is unconfirmed is a lead to check. Nil on any
-	// other row.
+	// a decision from a meeting or a chat, email or issue thread whose State is
+	// unconfirmed is a lead to check. Nil on any other row.
 	Confirmation *Confirmation `json:"confirmation,omitempty"`
 	// CheckFlags are a meeting decision's words to check against the recording: an empty
 	// list on another decision, nil on any other row. A pointer, so SearchHit stays
 	// comparable.
 	CheckFlags *[]CheckFlagOut `json:"check_flags,omitempty"`
+	// DecisionMaker is who decided, Owner who carries the decision out and Due the date
+	// the owner committed to (YYYY-MM-DD). Each Basis says how it is known: stated, field,
+	// asserted, reviewed or, for the decision maker only, self. Empty when unknown and on any other row.
+	DecisionMaker      string `json:"decision_maker,omitempty"`
+	DecisionMakerBasis string `json:"decision_maker_basis,omitempty"`
+	Owner              string `json:"owner,omitempty"`
+	OwnerBasis         string `json:"owner_basis,omitempty"`
+	Due                string `json:"due,omitempty"`
+	DueBasis           string `json:"due_basis,omitempty"`
 }
 
 // SearchResult is what memory.search answers.

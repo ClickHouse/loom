@@ -263,8 +263,10 @@ describe("the kept warning", () => {
     // Kept in the namespace the store reads, it is read back.
     [{ withheld: withheld("support") }, undefined, 0],
     [{ written: [{ withheld: withheld("support") }] }, undefined, 0],
-    // A store whose reads name a user reads back only the rows kept under it.
+    // A recall that names a user reads back only the rows kept under it; one that names none
+    // reads the namespace's under any user.
     [{ withheld: withheld("support", {}, "alice@example.com") }, "alice", 1],
+    [{ withheld: withheld("support", {}, "alice@example.com") }, undefined, 0],
     [{ withheld: withheld("support", {}, "alice") }, "alice", 0],
     // An answer without the field, or with another shape, says nothing.
     [{}, "alice", 0],
@@ -272,7 +274,21 @@ describe("the kept warning", () => {
     [{ withheld: { reason: "x" } }, "alice", 0],
     [{ withheld: "x", written: ["x", { withheld: { kept_in: "x" } }] }, undefined, 0],
   ])("keptElsewhere(%j, %s) names %i rows", (answer, userId, count) => {
-    expect(keptElsewhere(answer, "support", userId)).toHaveLength(count);
+    expect(keptElsewhere(answer, "support", "own", userId)).toHaveLength(count);
+    expect(keptElsewhere(answer, "support", true, userId)).toHaveLength(count);
+  });
+
+  // A kept row carries the items it was drawn from, and no read at `false` serves one, under
+  // any user.
+  it.each<[unknown, number]>([
+    [{ withheld: withheld() }, 1],
+    [{ withheld: withheld("support", {}, "alice") }, 1],
+    [{ written: [{ withheld: withheld("support") }, {}, { withheld: withheld() }] }, 2],
+    [{}, 0],
+    [{ withheld: { reason: "x" } }, 0],
+  ])("at false keptElsewhere(%j) names every kept row, %i", (answer, count) => {
+    expect(keptElsewhere(answer, "support", false, "alice")).toHaveLength(count);
+    expect(keptElsewhere(answer, "support", false)).toHaveLength(count);
   });
 
   it("the message names the rows, where they are kept and the ways forward", () => {
@@ -297,15 +313,19 @@ describe("the kept warning", () => {
     expect(() => keptMessage("LoomStore", [])).toThrow(LoomError);
   });
 
-  // The stores that warn when each save answers `withheld`, the session scoped to `userId`.
-  async function warners(kept: Kept, userId?: string): Promise<string[]> {
+  // The stores that warn when each save answers `withheld`, on a client at `setting`, the
+  // session scoped to `userId`.
+  async function warners(kept: Kept, setting: AutomaticPerItem, userId?: string): Promise<string[]> {
     const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     const one = { version: 1, status: "active", withheld: kept };
-    const { agent } = harness({
-      "memory.get": { found: false },
-      "memory.set": one,
-      "memory.set_from_messages": { written: [{ memory_key: "k", withheld: kept }] },
-    });
+    const { agent } = harness(
+      {
+        "memory.get": { found: false },
+        "memory.set": one,
+        "memory.set_from_messages": { written: [{ memory_key: "k", withheld: kept }] },
+      },
+      { automaticPerItem: setting },
+    );
     await new LoomStore(agent).put(["u"], "k", { seat: "aisle" });
     await new LoomMemoryStore(agent).add("Alice prefers aisle seats");
     const now = new Date("2026-09-16T10:00:00Z");
@@ -317,20 +337,70 @@ describe("the kept warning", () => {
     return warned.map(([message]) => String(message).split(":")[0]);
   }
 
-  it("each store's save warns when it was kept where the store does not read it", async () => {
-    expect(await warners(withheld())).toEqual(["LoomStore", "LoomMemoryStore", "LoomMemoryStorage", "Session"]);
-    // Kept in the namespace under the storage's user, only the LangGraph store, which reads
-    // under no user, misses it; under a person's user the storage misses it too.
-    expect(await warners(withheld("support"))).toEqual(["LoomStore"]);
-    expect(await warners(withheld("support", {}, "alice@example.com"))).toEqual(["LoomStore", "LoomMemoryStorage"]);
-    expect(await warners(withheld("support", {}, "-"))).toEqual(["LoomMemoryStorage"]);
-    // A session that names a user: `resume()` reads its flush's memories under that user
-    // alone. "-" names none.
-    const person = withheld("support", {}, "alice@example.com");
-    expect(await warners(person, "alice")).toEqual(["LoomStore", "LoomMemoryStorage", "Session"]);
-    expect(await warners(withheld("support"), "alice")).toEqual(["LoomStore"]);
-    expect(await warners(person, "-")).toEqual(["LoomStore", "LoomMemoryStorage"]);
+  it("at false each store's save warns of every row kept, wherever it is kept", async () => {
+    const all = ["LoomStore", "LoomMemoryStore", "LoomMemoryStorage", "Session"];
+    // A kept row carries the items it was drawn from, and no read at `false` serves one,
+    // whatever namespace and user it is kept under and the store reads.
+    for (const kept of [withheld(), withheld("support"), withheld("support", {}, "-")]) {
+      expect(await warners(kept, false)).toEqual(all);
+      expect(await warners(kept, false, kept.kept_in.user_id)).toEqual(all);
+    }
   });
+
+  it.each<AutomaticPerItem>(["own", true])(
+    "at %s each store's save warns when it was kept where the store does not read it",
+    async (setting) => {
+      expect(await warners(withheld(), setting)).toEqual([
+        "LoomStore",
+        "LoomMemoryStore",
+        "LoomMemoryStorage",
+        "Session",
+      ]);
+      // Kept in the namespace: the LangGraph store's reads, made on the client's own, serve
+      // the token's own kept rows whatever user they name, and a search and a session that
+      // name no user read every user's; the Mastra storage reads only its resource's user.
+      expect(await warners(withheld("support"), setting)).toEqual([]);
+      const person = withheld("support", {}, "alice@example.com");
+      expect(await warners(person, setting)).toEqual(["LoomMemoryStorage"]);
+      expect(await warners(withheld("support", {}, "-"), setting)).toEqual(["LoomMemoryStorage"]);
+      // A session that names a user: `resume()`'s pack reads its flush's memories under that
+      // user alone. "-" names none.
+      expect(await warners(person, setting, "alice")).toEqual(["LoomMemoryStorage", "Session"]);
+      expect(await warners(withheld("support"), setting, "alice")).toEqual([]);
+      expect(await warners(person, setting, "-")).toEqual(["LoomMemoryStorage"]);
+    },
+  );
+
+  it.each<[AutomaticPerItem, string | undefined, string, number]>([
+    // At `false` its reads serve no kept row, under any user.
+    [false, "alice", "alice@example.com", 1],
+    [false, "alice", "alice", 1],
+    [false, undefined, "alice", 1],
+    [false, undefined, "-", 1],
+    // At `"own"` and `true` they serve the token's own kept rows whatever user they name.
+    ["own", "alice", "alice@example.com", 0],
+    ["own", undefined, "alice", 0],
+    [true, "alice", "alice@example.com", 0],
+    [true, undefined, "alice", 0],
+  ])(
+    "an OpenAI Agents session at %s under %s warns of an addition kept under %s %i times",
+    async (setting, userId, keptUser, count) => {
+      const emit = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+      const { agent } = harness(
+        {
+          "ops.capabilities": { ops: [{ name: "memory.append_batch" }] },
+          "memory.append_batch": { written: [{ memory_key: "k", withheld: withheld("support", {}, keptUser) }] },
+        },
+        { automaticPerItem: setting },
+      );
+      await new LoomSession(agent, "s", { userId }).addItems([{ role: "user", content: "hi" }]);
+      const warned = emit.mock.calls.filter(
+        ([, options]) => (options as { type?: string })?.type === KEPT_WRITE_WARNING,
+      );
+      emit.mockRestore();
+      expect(warned).toHaveLength(count);
+    },
+  );
 
   it.each<[string, string, number]>([
     ["alice", "alice@example.com", 1],
@@ -366,7 +436,7 @@ describe("the kept warning", () => {
     const proc = globalThis.process;
     vi.stubGlobal("process", undefined);
     try {
-      warnKept(new LoomStore(harness({}).agent), { withheld: withheld() }, "support", log as never);
+      warnKept(new LoomStore(harness({}).agent), { withheld: withheld() }, "support", "own", log as never);
     } finally {
       vi.stubGlobal("process", proc);
     }

@@ -36,15 +36,15 @@ def _numeric(node: ast.AST) -> bool:
 
 
 def _marked(lines: list[str], node: ast.AST) -> bool:
-    """`# not a setting: <reason>` on one of the node's lines, or in the comment lines
-    directly above it, a reason of several lines included (a marker ending the statement
-    before covers that one only, and so does a comment above the statement before)."""
+    """`# not a setting: <reason>`, in any letter case, on one of the node's lines, or in the
+    comment lines directly above it, a reason of several lines included (a marker ending the
+    statement before covers that one only, and so does a comment above the statement before)."""
     first = node.lineno - 1  # type: ignore[attr-defined]
     last = getattr(node, "end_lineno", None) or first + 1
     above = first
     while above > 0 and lines[above - 1].lstrip().startswith("#"):
         above -= 1
-    return any("# not a setting: " in line for line in lines[above:last])
+    return any("# not a setting: " in line.lower() for line in lines[above:last])
 
 
 def _constants(tree: ast.Module, lines: list[str]) -> list[str]:
@@ -112,6 +112,8 @@ def test_the_walk_sees_a_tunable_number() -> None:
         "E_TIMEOUT = 5\n"
         "F_TIMEOUT = 6\n"
         "# not a setting: a blank line apart covers nothing\n\nG_TIMEOUT = 7\n"
+        "# Not a setting: a marker that opens a sentence counts too\n"
+        "H_TIMEOUT = 8\n"
     )
     assert _constants(ast.parse(src), src.splitlines()) == [
         "A_TTL",

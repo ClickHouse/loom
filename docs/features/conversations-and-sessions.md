@@ -112,6 +112,20 @@ read untitled, so its `title_refused` mark never replaces the caller's keys.
   the mark, and the titler then asks once more and marks the thread again.
   `conversation.get` and `conversation.list` still serve the turn in its thread
   ([sensitivity](../architecture/security.md#sensitivity)).
+- **A turn drawn from a per-item read is its reader's.** A turn that
+  `conversation.append`, `conversation.import` or `conversation.save_message` writes after
+  its writer read an item behind a source's permission lists is stored with that read's
+  outcome: kept for its writer (`withheld` with `kept_in`), or stored for the readers every
+  item's list admits (`withheld_from_readers`). `per_item_outcome` (`auto`, `labelled` or
+  `kept`) asks for one, and `applied` says when it was served otherwise. A save of a turn
+  kept for its writer names them by their login handle, as the saved-message reads and
+  `conversation.unsave_message` find it. Such a turn under a msg_id whose vector another
+  reader's live such turn already holds gets no vector of its own. Its answer is the one
+  any new turn gets, so it shows nothing of the other turn: an append answers
+  `not_indexed: "pending"`, and an import, a save or a later re-send `indexed: true`.
+  Search finds it by its words.
+  In a shared conversation the other readers do not read such a turn, and their reads of
+  the thread do not count or number it ([labels](../architecture/labels.md#a-conversation-turn-drawn-from-per-item-reads)).
 
 ### Saving single messages
 
@@ -190,7 +204,15 @@ message timestamp. It is the first view of a "Saved" panel; the search
 narrows it once the user types. `conversation.saved_status` (viewer) takes one
 `conversation_id` and up to 500 `message_ids` and answers which of them this user has
 saved, so a client draws every message's saved state when it opens a conversation in
-one call.
+one call. Both read inside the caller's
+[session reach](../architecture/security.md#session-reach), as the search does: where
+only the caller's own sessions are read, all three answer only from the saved turns the
+caller wrote. A saved turn outside that reach stays stored:
+`conversation.unsave_message` still withdraws it by its message id, and an erasure by
+user removes it. A save of a turn outside that reach (another writer's, or one with no
+writer) flags it for the user and leaves its writer as stored, so it answers `indexed`
+true (`duplicate` when the turn is already saved) while the caller's listing, status and
+search still leave the turn out.
 
 `conversation.unsave_message` (writer) withdraws a saved message from its owner's
 search. Where the namespace records transcripts, the turn stays in the transcript with
@@ -263,6 +285,39 @@ text that reads as high: each turn is checked whole. Read the turns around any h
 `conversation.list`, each of whose messages carries `by` (who wrote the turn when it is not
 the caller), labelled as a hit's. A kept turn (`source: "evidence"`) belongs to no recorded
 thread: read around it by its `ref`.
+
+#### Sketching a conversation
+
+Use `mode="sketch"` on `conversation.get` to sample a recorded thread without a model
+call. For example, read the last 500 messages with a budget of 1,200 characters of text.
+
+```json
+{
+  "op": "conversation.get",
+  "arguments": {
+    "thread_id": "9f3c1a2b",
+    "mode": "sketch",
+    "order": "desc",
+    "limit": 500,
+    "max_chars": 1200
+  }
+}
+```
+
+With `thread_id`, `order`, `offset` and `limit` select the page as for message replay
+(the first 100 messages by default). With `ref`, `window` selects the range around the hit.
+The sketch returns `turns` in chronological order and leaves `messages` empty.
+
+The sketch keeps the first user turn (or the first turn if no user speaks) and the
+last turn. It collapses repeated text and turns with nearly the same words, then
+samples evenly between the two ends. An empty range gives no turns. A single turn
+appears once.
+
+The selected turns share `max_chars` characters of `content` (40 to 8,000, default 2,000).
+Short turns leave more room for long ones. Each turn keeps its full `ref` and sets
+`truncated` when cut. Pass that `ref` to `conversation.get` without `mode` to read around it.
+If a sampled reference cannot fit the existing ref input contract, sketch asks the caller
+to use the default read instead of returning a reference that cannot be replayed.
 
 #### Reading around a hit
 
@@ -382,7 +437,9 @@ older matches were left out says so.
     that acts as them (the writer list of [session reach](../architecture/security.md)).
     A caller who wrote none of it gets 404, as for a missing session. One who wrote part
     of it gets 403: a session that holds another writer's turns, or turns from before
-    Loom recorded writers, needs an admin.
+    Loom recorded writers, needs an admin. Only the turns the caller reads count: a turn
+    drawn from a per-item read that is another reader's neither refuses the delete nor
+    shows, and it is erased with the session.
   - **How.** The delete runs a [session erasure](./memory/retention-and-erasure.md#one-session)
     before it answers, and names it (`erasure_id`, `status`). One that has not finished
     (`in_progress`, `failed`) is retried by the recovery worker, and `erasure.status`

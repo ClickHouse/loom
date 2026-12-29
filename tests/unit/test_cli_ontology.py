@@ -287,6 +287,30 @@ def test_list_prints_one_line_per_term_of_every_status(
     assert refused.value.code == 2
 
 
+def test_list_retired_keeps_only_the_retired_and_rejected_terms(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--retired` prints a term hidden here or a seed relation the org hides:
+    the wire's tombstoned holds both, but STATUS calls them hidden and hidden at org, not
+    retired. `--hidden` keeps every term hidden here, an org term's too."""
+    rejected = _term("draft", status="tombstoned", rejected=True)
+    org_hidden = _term("blocks", "relation_verb", "tombstoned", origin="seed", off_at_org="hidden")
+    hidden_org_term = _term("invoice", status="tombstoned", origin="org", hidden=True)
+    server = wired(CUSTOMER, RETIRED, rejected, HIDDEN_COPY, org_hidden, hidden_org_term)
+    for flags in (["--retired"], ["--status", "retired"]):
+        code, out, _ = _run(capsys, "list", *flags)
+        assert code == 0
+        assert _sent(server.bodies(LIST)[-1]) == {"status": "tombstoned"}
+        assert [line.split()[1:3] for line in out.splitlines()[1:]] == [
+            ["customers", "retired"],
+            ["draft", "rejected"],
+        ]
+    code, out, _ = _run(capsys, "list", "--retired", "--json")
+    assert [e["name"] for e in json.loads(out)["entries"]] == ["customers", "draft"]
+    code, out, _ = _run(capsys, "list", "--hidden", "--json")
+    assert [e["name"] for e in json.loads(out)["entries"]] == ["caused_by", "invoice"]
+
+
 def test_list_counts_prints_about_how_many_entities_each_type_holds(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1771,17 +1795,38 @@ def test_hide_unhide_and_follow_dry_run_then_apply_over_the_term_as_read(
         ("follow", "not_copied", "billing does not keep a copy of blocks; nothing to follow"),
     ],
 )
+@pytest.mark.parametrize("hidden", [False, True])
 def test_nothing_to_unhide_or_follow_exits_0(
     wired: Callable[..., Server],
     capsys: pytest.CaptureFixture[str],
     command: str,
     reason: str,
     said: str,
+    hidden: bool,
 ) -> None:
-    server = wired(BLOCKS)
+    """Fails when a refusal that leaves nothing to do exits 1, or when the follow of a hidden
+    term that keeps no copy names an unhide, after which the follow is refused again."""
+    server = wired(BLOCKS | {"status": "tombstoned", "hidden": True} if hidden else BLOCKS)
     server.refusal = (422, {"detail": {"code": "VALIDATION_FAILED", "reason": reason}})
     code, out, err = _run(capsys, command, "blocks")
     assert (code, out, err) == (0, "", f"loom ontology {command}: {said}\n")
+
+
+def test_follow_of_a_hidden_copy_names_its_unhide_first(
+    wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the follow of a hidden copy, which the server refuses as `not_copied`,
+    exits 0 saying there is no copy, though the copy comes back on unhide."""
+    server = wired(HIDDEN_COPY)
+    server.refusal = (422, {"detail": {"code": "VALIDATION_FAILED", "reason": "not_copied"}})
+    code, out, err = _run(capsys, "follow", "caused_by")
+    assert (code, out) == (1, "")
+    assert err == (
+        "loom ontology follow: caused_by is a hidden copy in billing; show it with `loom "
+        "ontology unhide caused_by --kind relation_verb --org acme --namespace billing "
+        "--apply`, then follow with `loom ontology follow caused_by --kind relation_verb "
+        "--org acme --namespace billing --apply`\n"
+    )
 
 
 @pytest.mark.parametrize("flag", ["--memory-facts", "--no-memory-facts", "--inherit-memory-facts"])

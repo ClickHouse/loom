@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import inspect
 import json
 import time
 from datetime import datetime
@@ -622,6 +623,20 @@ async def test_a_row_left_out_for_one_file_but_served_for_another_is_not_counted
 
 
 @pytest.mark.asyncio
+async def test_a_shadow_row_and_a_target_row_of_one_key_serve_one_lesson(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the lessons key a row of a namespace's derived shadow, which the listing
+    answers under the shadow's name, apart from the namespace's own row of the same key:
+    both would be served, where a reader sees one namespace and one key."""
+    from server.core.naming import shadow_of
+
+    rows = [_hit("note/shared"), _hit("note/shared", shadow_of("mem-home"))]
+    found = await _lessons(monkeypatch, {"a.py": rows}, ["a.py"])
+    assert [r["memory_key"] for r in found] == ["note/shared"]
+
+
+@pytest.mark.asyncio
 async def test_the_token_cap_holds_on_serialized_rows_without_cutting_notes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1091,10 +1106,10 @@ def test_every_code_result_op_is_wrapped_with_its_files() -> None:
     }
     for name, (inner, paths_of) in wanted.items():
         op = OPERATIONS_BY_NAME[name]
-        # A receipted op's read-receipt wrapper holds it (code.search's), outside the lessons.
-        held = op.handler
-        if not isinstance(held, result_lessons.WithLessons):
-            held = held.__wrapped__
+        # The wrappers that count what the read leaves out and that write its read receipts
+        # (code.search's) hold it, outside the lessons.
+        held = inspect.unwrap(op.handler, stop=lambda f: isinstance(f, result_lessons.WithLessons))
+        assert isinstance(held, result_lessons.WithLessons), name
         assert held.handler is inner, name
         assert held.paths_of is paths_of, name
         assert {"include_lessons", "lesson_namespaces"} <= set(op.input_model.model_fields)

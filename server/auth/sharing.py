@@ -285,7 +285,12 @@ async def principals(auth: AuthorizationClaims, org: str) -> list[str]:
 
 def owns_personal(auth: AuthorizationClaims, org: str, namespace: str) -> bool:
     """True when `namespace` is the personal collection of the end user `auth` runs as."""
-    return bool(principal_id(auth.subject, USER)) and namespace == personal_name(org, auth.subject)
+    return owns_personal_subject(org, auth.subject, namespace)
+
+
+def owns_personal_subject(org: str, subject: str, namespace: str) -> bool:
+    """True when `namespace` is the personal collection of the end user `subject`."""
+    return bool(principal_id(subject, USER)) and namespace == personal_name(org, subject)
 
 
 def _best(
@@ -386,6 +391,22 @@ async def granted_role(org: str, subject: str, namespace: str) -> Role | None:
         return None
     maps, public = await _subject_maps(org, await _held_by(org, subject))
     return _best(maps, collections.lineage(namespace), public)
+
+
+async def person_role(org: str, person: str, namespace: str) -> Role | None:
+    """The role `person`'s own grants give them on `namespace`, read with no request auth,
+    for a pass that decides for a person who is not calling: admin on their own personal
+    collection, `granted_role` on a shared collection, and on any other namespace the best
+    live grant under the spellings the directory ties to them. A failed read raises, the
+    directory's included (`aliases.aliases_of`), so a pass never takes a read that failed
+    for a person who holds nothing."""
+    if is_personal(namespace):
+        return Role.ADMIN if owns_personal_subject(org, person, namespace) else None
+    if is_collection(namespace):
+        return await granted_role(org, person, namespace)
+    from server.auth import aliases, authz  # authz imports this module
+
+    return await authz.read_grant_role(org, namespace, await aliases.aliases_of(org, person))
 
 
 async def granted_classes_of(org: str, subject: str, namespace: str) -> frozenset[str]:
@@ -495,8 +516,9 @@ async def audience_collections(org: str, principals: Sequence[str]) -> set[str]:
 async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
     """Every collection of `org` the request may read, sorted; none (but the
     user's own) when the tree or a grant cannot be read. Under a request's narrowed
-    audience (`reach`) only those the audience reads too, and never a personal one: the
-    rest are noted as withheld. A collection whose default label the request does not hold
+    audience (`reach`) only those the audience reads too, or that are working collections
+    of the bot whose own read it is, and never a personal one: the rest are noted as
+    withheld. A collection whose default label the request does not hold
     is left out, as the gate reads it as missing (`namespace_labels.hidden_names`). Raises
     `LabelStateUnavailable` when the label state cannot be read."""
     from server.auth import namespace_labels, reach
@@ -529,23 +551,26 @@ async def readable(auth: AuthorizationClaims | None, org: str) -> list[str]:
         )
         note_unreadable()
         return [] if reach.narrowed() else sorted(found)
-    kept = await _for_audience(org, found | shared)
+    kept = await _for_audience(auth, org, found | shared)
     return sorted(kept.difference(await namespace_labels.hidden_names(auth, org, kept)))
 
 
-async def _for_audience(org: str, names: set[str]) -> set[str]:
+async def _for_audience(auth: AuthorizationClaims, org: str, names: set[str]) -> set[str]:
     """`names` cut to what the bound request's narrowed audience reads, each one cut noted
-    as withheld; `names` as they are under no audience."""
-    from server.auth import reach
+    as withheld; a working collection of the bot whose own read the request is stays, for
+    the label step to decide, as the gate's audience step leaves it
+    (`working.own_working`). `names` as they are under no audience."""
+    from server.auth import reach, working
 
     bound = reach.current()
     if bound is None or not bound.narrowed:
         return names
     shared = {n for n in names if not is_personal(n)}
-    kept = await reach.audience_allows(org, shared, bound.audience)
+    kept = set(await reach.audience_allows(org, shared, bound.audience))
+    kept.update(await working.own_working(auth, org, sorted(shared - kept)))
     for ns in sorted(names - kept):
         reach.note_withheld(ns)
-    return set(kept)
+    return kept
 
 
 def claim_cap(

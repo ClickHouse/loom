@@ -130,9 +130,10 @@ async def coordinate_once(rows: list[dict[str, Any]]) -> None:
     if candidate is None:
         return
     # A build before `VECTORS_IN_COPY_MIGRATION` publishes the coded copy of the document
-    # vectors empty, and this build reads every namespace's vectors from it. While one
-    # serves, this process neither acknowledges a change nor runs its steps, so an older
-    # coordinator, whose barrier waits for every participant, cannot run them either.
+    # vectors empty, and this build reads the vectors of every namespace but a derived shadow
+    # from it, an access mirror's per-item read aside. While one serves, this process neither
+    # acknowledges a change nor runs its steps, so an older coordinator, whose barrier waits
+    # for every participant, cannot run them either.
     if not await instances.fleet_at_cached(VECTORS_IN_COPY_MIGRATION):
         return
     transition = UUID(str(candidate["config_id"]))

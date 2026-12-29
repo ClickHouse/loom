@@ -57,6 +57,7 @@ The options each MCP listing of this op leaves out; a call that sends one is ser
 | `charts` | `list[AssistantChart]` | The charts the answer declared over its query results, in order. |
 | `charts_dropped` | `list[ChartDropped]` | The charts it declared and left out, each once, with why. |
 | `clarification` | `Clarification \| None` | What the answer asks in place of answering, under the clarify option: a question, its choices and the recommended one; null for an answer. |
+| `decision_history` | `list[DecisionHistory]` | The change history of each decision the answer cites two or more versions of, in the order of its first citation, at most 20; empty by default. |
 | `completion` | `AssistantCompletion \| None` | How the answer ran: its cost, time, usage, ids and outcome. |
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
 | `namespaces_unread_count` | `int \| None` | The namespaces of the answer's set (those named, or the home namespace's default set) left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
@@ -126,7 +127,7 @@ Label an assistant answer's run: correct, partly_correct, wrong, unsure, or retr
 | `label` | `Literal['correct', 'partly_correct', 'wrong', 'unsure', 'retracted']` | The label stored. |
 | `labeler_kind` | `Literal['person', 'automation']` | person or automation, from the credential. |
 | `recorded_at` | `datetime` | When the server stored the label. |
-| `drafts_opened` | `int` | Review drafts (knowledge reports on the items the answer cited) this submit filed or found, whatever their state, on the items still at their cited version in a namespace the labeler reads; 0 for any label but a person's wrong. |
+| `drafts_opened` | `int` | Review drafts this submit filed or found, whatever their state, on the cited items that pass every check now: still at their cited version, in a namespace the labeler reads whose rules admit the call; 0 for any label but a person's wrong. |
 | `answer_report` | `bool` | True when the label waits for the home namespace's admins as an answer report. |
 
 <!-- prettier-ignore-end -->

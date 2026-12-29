@@ -17,7 +17,7 @@ from itertools import chain
 from typing import Any, Literal, Protocol
 
 from server.core.hashing import sha256_text, sha256_value
-from server.core.principals import UNMAPPED, USER
+from server.core.principals import SERVICE_ACCOUNT, UNMAPPED, USER
 from server.erasure.domain.person_hash import (
     HashedNeedles,
     Needles,
@@ -66,9 +66,10 @@ UPSTREAM_KINDS = USER_ID_KINDS
 # selection keeps or leaves them as it does a name, so a listed document always has one.
 UNNAMED = "(unnamed)"
 # How one of the person's upstream ids was found: beside the person's email on a stored
-# item or on a participant whose stored identity holds its person key (S10), by a chat
+# item or on a participant whose stored identity holds its person key (S10), by a
+# code-host, tracker or wiki source's user directory under the email, by a chat
 # workspace's member lookup of the email, or given in the request.
-Step = Literal["email", "slack_id", "supplied"]
+Step = Literal["email", "directory", "slack_id", "supplied"]
 # What the person is to a listed document: a speaker of a meeting or chat, the author of a
 # written item's body, a commenter on it, or a participant with no turn of their own.
 DocRole = Literal["authored", "commented", "spoke", "participant"]
@@ -142,6 +143,28 @@ def resolve(
     for ident in supplied:
         found[ident] = MatchedId(CHAT_KIND, ident, "supplied")
     return found
+
+
+def resolve_item_ids(
+    supplied: Iterable[tuple[str, str]],
+    stored: Collection[tuple[str, str]],
+    listed: Collection[tuple[str, str]],
+) -> tuple[MatchedId, ...]:
+    """The person's user ids of the kinds whose items key their authors by one, each
+    (kind, id) once with the step that found it: each id given (`supplied`), in its order,
+    which keeps `supplied` wherever else it was found; then each one a participant whose
+    stored identity holds an email's person key holds (S10, `stored`, step `email`); then
+    each one a source's user directory holds under an email (`listed`, step `directory`),
+    each step by kind and id. An id both found keeps `email`."""
+    found = {(kind, ident): MatchedId(kind, ident, "supplied") for kind, ident in supplied}
+    steps: tuple[tuple[Collection[tuple[str, str]], Step], ...] = (
+        (stored, "email"),
+        (listed, "directory"),
+    )
+    for ids, step in steps:
+        for kind, ident in sorted(ids):
+            found.setdefault((kind, ident), MatchedId(kind, ident, step))
+    return tuple(found.values())
 
 
 class PersonKeys(Protocol):
@@ -351,6 +374,43 @@ def receipt_spellings(
         elif "@" in v and person.has_email(v):
             addresses.add(v.lower())
     return frozenset(unmapped), frozenset(addresses)
+
+
+def _other_principal(value: str, spellings: Collection[str]) -> bool:
+    """`value` names someone other than the person: no one, a bot or an unmapped id
+    aside, a Loom user id. The person's end-user principal (`user:<s>`, an end-user
+    token's subject) names the person, as `predicates.SPEAKER_NAMES` reads it."""
+    folded = value.lower()
+    return (
+        value not in ("", "-")
+        and not value.startswith((SERVICE_ACCOUNT, UNMAPPED))
+        and folded not in spellings
+        and not (folded.startswith(USER) and folded[len(USER) :] in spellings)
+    )
+
+
+def run_read_is_persons(row: Mapping[str, Any], spellings: Collection[str]) -> bool:
+    """Whether a run's row whose `subjects` hold one of `spellings` (the person's, folded
+    by `str.lower()` as `receipt_spellings` folds them), or one as the person's end-user
+    principal (`user:<s>`), names no Loom user id in a role of the person read for:
+    `predicates.SPEAKER_RUN_READ_SQL`'s rule, folded here as the spellings were, whatever
+    a column's collation folds. The roles are the end user (`user_id`), the token's
+    subject (`actor`, `user:<s>` for the person's end-user token), an item entry's person
+    read as (`reader_person`) and the one it was read for (`delegator`), and a `user:`
+    audience. An unmapped person's row skips the trusted caller acting as itself: its
+    `actor` and the person read as."""
+    other = {k: _other_principal(str(row.get(k) or ""), spellings) for k in _RUN_READ_ROLES}
+    if other["user_id"] or other["delegator"]:
+        return False
+    if not str(row.get("user_id") or "").startswith(UNMAPPED) and (
+        other["actor"] or other["reader_person"]
+    ):
+        return False
+    audience = str(row.get("audience") or "").lower()
+    return not (audience.startswith(USER) and audience[len(USER) :] not in spellings)
+
+
+_RUN_READ_ROLES = ("user_id", "actor", "reader_person", "delegator")
 
 
 @dataclass(frozen=True, slots=True)
@@ -1147,6 +1207,7 @@ __all__ = [
     "removed_turn_keys",
     "resembles",
     "resolve",
+    "resolve_item_ids",
     "role_of",
     "runs_record",
     "selected_runs",

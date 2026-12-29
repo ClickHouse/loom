@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from server.core import label_scope, pg
+from server.core import pg
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app import for_file as mff
 from server.memory.app.search import guidance
@@ -285,11 +285,7 @@ async def test_the_file_and_lesson_reads_name_no_value_json(
         seen.append(sql)
         return []
 
-    async def where(_params: Any, *, org: str, targets: Any) -> str:
-        return "1"
-
     monkeypatch.setattr(code_plane_reads, "query_all_sliced", sliced)
-    monkeypatch.setattr(label_scope, "where", where)
 
     await code_plane_reads.served_excerpts(
         "o", ["n"], [("n", "a", "-", "-", "k", "00000000-0000-0000-0000-000000000001")], limit=3

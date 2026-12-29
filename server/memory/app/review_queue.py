@@ -18,6 +18,10 @@ and actions are judged on, so a failed read of either fails the request; a faile
 the items' facts, of the caller's roles or of the turns around a quote serves the rows
 without what it decides, named in `degraded`.
 
+A decision whose remaining sources are stating a version again after a privacy removal
+leaves every view and count but its `memory_key` filter, which lists it with every review
+action refused (`rederiving`) until that ends.
+
 A document in another namespace than the decision's serves its facts, links and turns only
 to a caller who may read that namespace; its recorded participant emails and person keys
 decide only whether the caller took part, and are never served.
@@ -46,7 +50,7 @@ from server.core.errors import (
 )
 from server.core.hashing import served_content_sha256
 from server.knowledge.api.models_discussion import LowConfidenceSpan
-from server.knowledge.app import discussion_reads
+from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.domain.removals import PRIVACY_CAUSES
@@ -59,6 +63,7 @@ from server.memory.api.models_decision import (
 )
 from server.memory.api.models_trust import Origin, QuoteOut
 from server.memory.app import decision_owners
+from server.memory.app.decision import read_class
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decision_review import review_fleet_ready
 from server.memory.app.decision_trust import (
@@ -81,6 +86,7 @@ from server.memory.app.decision_trust import (
     owners_left,
     quote_out,
     recording_files,
+    rederiving_of,
     review_choice,
     revision_docs,
     revision_out,
@@ -101,7 +107,6 @@ from server.memory.domain.lineage import (
     Quote,
     parse_citation,
 )
-from server.memory.domain.provenance import copied_of
 from server.memory.domain.review_copy import OPEN_TO_REVIEW
 from server.memory.domain.review_state import (
     DEFAULT_KINDS,
@@ -157,13 +162,15 @@ def _writer(head: MemoryRow) -> _Writer:
 
 
 class _Parts(NamedTuple):
-    """A decision record's statement parts and its people fields, and the record."""
+    """A decision record's statement parts and its people fields, the record, and the class
+    it stores; '' for a record that stores none, and with no record."""
 
     outcome: str
     category: str
     scenario: str
     people: People = People()
     active: ActiveRecord | None = None
+    source_class: str = ""
 
 
 @dataclass(slots=True)
@@ -230,6 +237,10 @@ class _Context(NamedTuple):
     guidance: Mapping[str, UseGuidance]  # memory_id -> its use guidance, where decided
     addresses: Mapping[str, PeopleAddresses]  # memory_id -> its persons' addresses
     revisions: Mapping[tuple[str, str], RevisionDoc]  # a proposal's document, by address
+    # The memory ids whose remaining sources are stating a version again, every action
+    # refused, read under the `memory_key` filter alone: every other view leaves them
+    # out. None when that read failed, which leaves the rows it lists without actions.
+    rederiving: frozenset[str] | None
 
 
 class _Position(NamedTuple):
@@ -635,7 +646,7 @@ def _fold(head: MemoryRow, read: decision_reviews.RecordsRead) -> _Kept | None:
 
 async def _statement_parts(org: str, namespace: str, keys: Sequence[str]) -> dict[_Writer, _Parts]:
     """The outcome, category, scenario and people fields of the active decision record of
-    every writer under `keys`, with the record."""
+    every writer under `keys`, with the record and the class it stores."""
     if not keys:
         return {}
     found = await active_decision_records(org, namespace, sorted(set(keys)))
@@ -649,6 +660,7 @@ async def _statement_parts(org: str, namespace: str, keys: Sequence[str]) -> dic
             str(rec.get("scenario") or ""),
             active.people,
             active,
+            r.source_class,
         )
     return out
 
@@ -683,8 +695,15 @@ async def _turn_context(
     org: str, wanted: Mapping[str, set[tuple[str, int]]]
 ) -> tuple[dict[_DocRevision, TurnMap], dict[_DocRevision, str]]:
     """The turn maps of the quoted revisions and the text each indexes, per document
-    namespace side by side; nothing, named in `degraded`, when a read fails."""
+    namespace side by side; nothing, named in `degraded`, when a read fails or the field
+    classes of the texts cannot be read. A revision whose text, or whose turn line as
+    served (`_reads_whole`), spells a value of a field class the request does not read
+    is left out, as one that cannot be read: the turns and the low-confidence spans of
+    its quotes are placed by offsets into the stored text. Its text and its turn lines
+    are not served, so the masking counts nothing."""
     namespaces = sorted(wanted)
+    maps: dict[_DocRevision, TurnMap] = {}
+    texts: dict[_DocRevision, str] = {}
     try:
         found = await asyncio.gather(
             *(
@@ -695,15 +714,28 @@ async def _turn_context(
                 for n in namespaces
             )
         )
+        for n, (by_pair, text_by_pair) in zip(namespaces, found, strict=True):
+            maps.update({(n, *pair): m for pair, m in by_pair.items()})
+            texts.update({(n, *pair): t for pair, t in text_by_pair.items()})
+        masking = await field_masking.page_masking(org, [], also={(n, uri) for n, uri, _ in texts})
     except Exception as e:  # noqa: BLE001 — a row without its turns is still a row to review
         degradations.partial("decision_trust", "turn_context_unread", e)
         return {}, {}
-    maps: dict[_DocRevision, TurnMap] = {}
-    texts: dict[_DocRevision, str] = {}
-    for n, (by_pair, text_by_pair) in zip(namespaces, found, strict=True):
-        maps.update({(n, *pair): m for pair, m in by_pair.items()})
-        texts.update({(n, *pair): t for pair, t in text_by_pair.items()})
-    return maps, texts
+    if masking is None:
+        return maps, texts
+    return maps, {at: t for at, t in texts.items() if _reads_whole(masking, at, t, maps.get(at))}
+
+
+def _reads_whole(
+    masking: field_masking.PageMasking, at: _DocRevision, text: str, tmap: TurnMap | None
+) -> bool:
+    """Whether a quoted revision spells no value of a field class the request does not
+    read, in its stored text and in the line each turn of its map is served as: a line
+    collapses the whitespace of its turn and may name its speaker, so it is compared
+    as it reads before the cut."""
+    key = at[:2]
+    lines = "\n".join(_words(t, text) for t in tmap.turns) if tmap is not None else ""
+    return masking.text(key, text) == text and masking.text(key, lines) == lines
 
 
 async def _served(
@@ -718,9 +750,11 @@ async def _served(
 ) -> list[QueueRow]:
     """The rows `kept` as served, after one round of reads side by side: the turns around
     their quotes in the namespaces the caller reads, the addresses of the persons of the
-    rows that serve them, within what the request's budget leaves, and their use
-    guidance's inputs, within that and at most GUIDANCE_TIMEOUT_S. `docs` holds the
-    documents the rows cite and those their edges quote."""
+    rows that serve them, within what the request's budget leaves, under the `memory_key`
+    filter the decisions whose remaining sources are stating a version again
+    (`rederiving_of`; every other view leaves them out in its statement), and their use
+    guidance's inputs, within that budget and at most GUIDANCE_TIMEOUT_S. `docs` holds
+    the documents the rows cite and those their edges quote."""
     wanted: dict[str, set[tuple[str, int]]] = {}
     for r in kept:
         e = r.edge
@@ -739,12 +773,15 @@ async def _served(
             people[mid] = part.people
     left = request_time_left_s(_OP)
     guided = min(GUIDANCE_TIMEOUT_S, left)
-    (maps, texts), guidance, addresses = await asyncio.gather(
+    (maps, texts), guidance, addresses, rederiving = await asyncio.gather(
         _turn_context(input.org, wanted) if wanted else skipped(({}, {})),
         decision_guidance(input.org, [r.head for r in kept], trusted, timeout_s=guided, op=_OP),
         served_addresses(
             input.org, list(people.values()), timeout_s=None if math.isinf(left) else left
         ),
+        rederiving_of(input.org, [r.head for r in kept])
+        if input.memory_key
+        else skipped(frozenset[str]()),
     )
     ctx = _Context(
         caller,
@@ -760,6 +797,7 @@ async def _served(
         guidance,
         dict(zip(people, addresses, strict=True)),
         revisions,
+        rederiving,
     )
     return [_queue_row(r, ctx, include_quotes=input.include_quotes) for r in kept]
 
@@ -817,7 +855,8 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         memory_id=mid,
         namespace=head.namespace,
         memory_key=head.memory_key,
-        source_class=copied_of(head.source_class),
+        # The row's class and, where the record its text is read from stores one, that too.
+        source_class=read_class(parts.source_class, head),
         sensitivity=head.sensitivity or "",
         content_sha256="" if high else r.facts.current_sha256,
         version=int(head.version or 0),
@@ -840,7 +879,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         row.proposed_revision = masked_revision(revision) if high else revision
     doc_ns = edge.doc_namespace if edge is not None else r.cite[0] if r.cite else ""
     unread = r.origin in MINED_ORIGINS and doc_ns in ctx.docs.unread
-    if ctx.ids is None or ctx.grants is None or unread:
+    if ctx.ids is None or ctx.grants is None or ctx.rederiving is None or unread:
         return row  # a read that could not decide the actions offers none
     choice = review_choice(
         caller=ctx.caller,
@@ -849,7 +888,7 @@ def _queue_row(r: _Kept, ctx: _Context, *, include_quotes: bool) -> QueueRow:
         is_admin=ctx.grants.admin,
         origin=r.origin,
         facts=facts,
-        row=r.facts,
+        row=replace(r.facts, rederiving=True) if mid in ctx.rederiving else r.facts,
         records=r.records,
         revision=row.proposed_revision,
         source=ctx.facts[mid].source,
@@ -988,12 +1027,20 @@ def _around(q: Quote, tmap: TurnMap | None, text: str | None) -> tuple[str, str]
     return _line(turns.get(q.turn_id - 1), text), _line(turns.get(q.turn_id + 1), text)
 
 
-def _line(turn: Turn | None, text: str) -> str:
-    if turn is None:
-        return ""
+def _words(turn: Turn, text: str) -> str:
+    """A turn as its line reads before the cut: its text with each whitespace run
+    collapsed to one space, after its speaker's label where the text does not start
+    with it."""
     words = " ".join(text[turn.char_start : turn.char_end].split())
     if turn.speaker and not words.startswith(f"{turn.speaker}:"):
         words = f"{turn.speaker}: {words}"
+    return words
+
+
+def _line(turn: Turn | None, text: str) -> str:
+    if turn is None:
+        return ""
+    words = _words(turn, text)
     return words if len(words) <= CONTEXT_CHARS else words[: CONTEXT_CHARS - 1] + "…"
 
 

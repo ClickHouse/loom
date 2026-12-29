@@ -8,6 +8,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -87,9 +88,10 @@ import { GatedItem, menuReasons } from "../components/ui/GatedItem";
 import { GatedIconButton } from "../components/ui/GatedIconButton";
 import { LeaveOutOfChecks } from "../components/LeaveOutOfChecks";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
-import { canWrite, needsRole, roleOnNamespace, useNamespaceRoleRead } from "../lib/namespaceRole";
+import { canWrite, needsRole, roleOnNamespace } from "../lib/namespaceRole";
 import { ROLE_LOADING, callReason, canCallPage, needsLine, roleReason } from "../lib/callReason";
 import { useTrunkRepository, useTrunkWriterReason } from "../lib/trunkRepository";
+import { useRoleRead } from "../lib/useGrantRows";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
@@ -490,7 +492,9 @@ export function Documents() {
   // so nothing flips from available to locked; a role the dashboard cannot know once read
   // (unread, a `*` claim over a lower grant, a scoped token with no row) keeps the writes and
   // the server decides.
-  const roleRead = useNamespaceRoleRead(picked.namespace);
+  // A repository's trunk reads the repository's own role, as its memory page does: an org or
+  // platform admin's own reach covers no repository.
+  const roleRead = useRoleRead(picked.org, picked.namespace, trunk.repository !== "");
   const whoami = useStore((s) => s.whoami);
   // Who the tree remembers folds for. App draws no page before whoami answers (with auth off
   // it is the server's single user), so it is "" only for a token that names no subject.
@@ -530,6 +534,7 @@ export function Documents() {
     whoami?.org === identity.org &&
     (shown ? shown.role === "writer" || shown.role === "admin" : canCallPage("knowledge.source.add", roleRead.role));
   const [sourcesPanel, setSourcesPanel] = useState<HTMLDivElement | null>(null);
+  const [historySlot, setHistorySlot] = useState<HTMLSpanElement | null>(null);
   const sourcesOpen = useUrlParam("sources") === "open";
   // The gaps tile lists other people's questions: an admin of the place shown sees it.
   const seesGaps = shown ? shown.role === "admin" : canCallPage("knowledge.gaps.list", roleRead.role);
@@ -1262,14 +1267,14 @@ export function Documents() {
     reloadAfterWrite();
   };
   // Whether the caller may add a row's source's exclusion rules (a namespace admin): an
-  // admin claim reaches no collection, so only the collection's own role decides. On a
-  // row's namespace other than the header's the page reads no role: only an admin claim
-  // that reaches it counts, which the role read answers with no rows.
+  // admin claim reaches no collection, so only the collection's own role decides. A row's
+  // namespace other than the header's goes by the caller's role there, from the rows the
+  // page read: an admin claim that reaches it, or an admin grant on it.
   const addsRules = (r: KnowledgeEntry): boolean => {
     const ns = placeOf(r).namespace;
     const c = byName.get(ns);
     if (c) return c.role === "admin";
-    const held = ns === picked.namespace ? roleRead.role : roleOnNamespace(whoami, null, ns);
+    const held = ns === picked.namespace ? roleRead.role : roleOnNamespace(whoami, roleRead.rows, ns);
     return canCallPage("knowledge.source.set_rules", held);
   };
   // Excludes a source's copy from its source: the copy is retired and later syncs skip
@@ -1703,7 +1708,7 @@ export function Documents() {
   const templateOf = useLinkTemplates(identity.org, checked);
   // A namespace's writer, as Still accurate, the document's panels and the stale list's group
   // confirms ask it: on a trunk its maintainer.
-  const writerReason = useTrunkWriterReason(repository ? picked.namespace : "", repository);
+  const writerReason = useTrunkWriterReason(picked.org, repository ? picked.namespace : "", repository);
   const previewCollection = byName.get(previewNs);
   const previewIn = previewCollection ? collectionTitle(previewCollection) : previewNs;
   const previewLink = displayLink(previewEntry?.source_link);
@@ -2448,6 +2453,8 @@ export function Documents() {
     </>
   );
 
+  const showHistory = seesGaps && !resolving && !all;
+  const historyToggle = showHistory && <span className="contents" ref={setHistorySlot} />;
   const listSkeleton = (
     <LoadingSkeleton label="Loading documents">
       <div className="space-y-2">
@@ -2570,7 +2577,6 @@ export function Documents() {
     <PageContainer>
       <PageHeader
         title={repository ? `Documents in ${repository}` : "Documents"}
-        description={collection === null ? "Browse documents and find the passages your agents can cite." : undefined}
         tab={
           all
             ? "All documents"
@@ -2607,7 +2613,7 @@ export function Documents() {
               </Suspense>
             )}
             {/* My files hold no source and read no source list: the button is the way to add
-                one elsewhere. Its icon alone on a phone, as Sources. */}
+                one elsewhere. Its icon alone on a phone. */}
             {!resolving &&
               !all &&
               shown?.personal &&
@@ -2618,9 +2624,7 @@ export function Documents() {
                   Add a source
                 </Button>
               ))}
-            {/* A disclosure toggle: its icon alone in a phone's header, as Sources; wider, the
-                line of figures under the title holds it, since the title row has no room
-                for it beside the scope and the other actions. */}
+            {/* A phone keeps the checks and history beside the primary actions. */}
             {seesChecks && !resolving && !all && phone && (
               <IconButton
                 icon="check-in-circle"
@@ -2630,42 +2634,24 @@ export function Documents() {
                 onClick={toggleChecks}
               />
             )}
-            {seesGaps && !resolving && !all && (
-              <QueryHistorySources
-                key={`${identity.org}/${identity.namespace}`}
-                org={identity.org}
-                namespace={identity.namespace}
-                panel={sourcesPanel}
-              />
-            )}
-            {/* In the header from the `sm` width up, where the toolbar beside the tree has no
-                room for it; a phone has it under the toolbar. */}
-            {!phone && datesButton}
+            {phone && historyToggle}
             {share.button}
-            {/* The empty state's own Add is the one primary while it shows. "Add" beside the
-                title Documents says enough, and at 1400 px the title row has no room for more. */}
             {!emptyLibrary && !resolving && !repository && (
-              <Unavailable reason={writeReason}>
+              <Unavailable reason={writeReason} tip={phone ? "Add document" : undefined}>
                 <Button
                   type="primary"
                   htmlType="button"
-                  iconLeft="plus"
+                  iconLeft={phone && headerCollection ? undefined : "plus"}
                   aria-label="Add document"
                   onClick={() => setAddOpen(true)}
                 >
-                  Add
+                  {phone ? "Add" : "Add document"}
                 </Button>
               </Unavailable>
             )}
           </>
         }
-      >
-        {/* The phone's top bar names the namespace; the title row keeps its action beside it. */}
-        <span className="hidden sm:contents">
-          {/* On a collection the select or the path below names where the documents are. */}
-          {!shown && !resolving && !all && <ScopeBadge kind="namespace" value={picked.namespace} />}
-        </span>
-      </PageHeader>
+      />
       {picker}
       {seesGaps && !resolving && !all && <KnowledgeGaps org={identity.org} namespace={identity.namespace} />}
       {/* One line: who can see the collection shown, the page's figures once they are read,
@@ -2685,18 +2671,16 @@ export function Documents() {
                   ...(aggregateStats.withBlob > 0 ? [formatBytesShort(aggregateStats.bytes)] : []),
                   ...(across && report ? [placesRead(report.read.length, everyPlace.length, placesKnown)] : []),
                 ].join(" · ")
-              : "Reference docs your agents can read."}
+              : emptyLibrary
+                ? "No documents"
+                : ""}
           </span>
-          <IconButton
-            icon="info-in-circle"
-            size="xs"
-            label="About documents"
-            tooltip="Documents are files and pages; a collection groups them and is what you share. Memories are what an agent remembered; documents are what you gave it to read."
-          />
         </span>
         {/* Its negative margin keeps the line the height of its text. */}
         {!phone && (
-          <span className="-my-1 ml-auto flex items-center gap-x-3">
+          <span className="-my-1 ml-auto flex flex-wrap items-center gap-x-2">
+            {historyToggle}
+            {datesButton}
             {filterMenu}
             {deletedButton}
             {seesChecks && !resolving && !all && (
@@ -2729,12 +2713,21 @@ export function Documents() {
       )}
 
       {/* The Sources button opens the place's sources here, so a closed list costs the rows
-          no room. The rail's Document sources opens the panel on any place: one with no
+          no room. A direct link can open the panel on any place: one with no
           sources of its own says so here. */}
       {sourcesOpen && !resolving && (all || shown?.personal || repository) && (
         <NoSourcesPanel line={all ? NO_SOURCES.all : shown?.personal ? NO_SOURCES.personal : NO_SOURCES.repository} />
       )}
       <div ref={setSourcesPanel} />
+      {/* Only the toggle moves on resize. The form and any pending save stay mounted. */}
+      {showHistory && (
+        <QueryHistorySources
+          key={`${identity.org}/${identity.namespace}`}
+          org={identity.org}
+          namespace={identity.namespace}
+          toggleHost={historySlot}
+        />
+      )}
 
       {/* The search, the sort and the count, in the one bar that stays at the top as the list
           scrolls, in every state: nothing moves when the rows land. A tag picked from a row
@@ -2780,10 +2773,8 @@ export function Documents() {
             ref={searchRef}
             value={query}
             onChange={(value) => setQuery(value)}
-            // The short form on a phone and beside the tree, whose column leaves the field
-            // narrow.
             placeholder={
-              phone || besideTree ? "Search, or tag:specs" : "Search title, filename, description, or tag (tag:specs)"
+              phone || besideTree ? "Title, file or tag:specs" : "Search titles, filenames, descriptions or tags"
             }
             aria-label="Search documents"
           />
@@ -3048,14 +3039,14 @@ export function Documents() {
               : all && knownReadOnly
                 ? "Nothing has been added to the places you read yet. Open a collection you write to add documents there."
                 : knownReadOnly
-                  ? "Nothing has been added yet. Its members who write can add documents."
+                  ? "A writer or admin can add documents here."
                   : kinds === ""
                     ? "This deployment reads no document files yet: add a document by pasting its text, and your agents search it. An operator of this deployment can turn file reading on."
                     : all
                       ? `Upload a ${kinds ?? "document"} file to ${placeLabel(identity.namespace)}, or open a collection and add it there: the server extracts each, and your agents search them.`
                       : folderTree
-                        ? `Upload a ${kinds ?? "document"} file, or a folder of them: the server extracts each, your agents search them, and you can download the originals back any time.`
-                        : `Upload a ${kinds ?? "document"} file: the server extracts it, your agents search it, and you can download the original back any time.`
+                        ? `Upload a ${kinds ?? "document"} file or a folder. You and your agents can search the text. You can download the originals at any time.`
+                        : `Upload a ${kinds ?? "document"} file. You and your agents can search the text. You can download the original at any time.`
           }
           // One Add, unavailable with why to a role that cannot add or is still loading, so it
           // keeps its focus as the role resolves.
@@ -3082,8 +3073,7 @@ export function Documents() {
         >
           {/* A skill folder is not a document: the page that lists skills is one link away. */}
           <p className="mt-3 text-xs text-text-muted">
-            Instructions an agent loads are skills, not documents.{" "}
-            <SkillsLink>See the skills this server holds</SkillsLink>
+            Looking for agent instructions? <SkillsLink>See the skills this server holds</SkillsLink>
           </p>
         </ListState>
       )}
@@ -3130,7 +3120,7 @@ export function Documents() {
       {newDocsShown && <NewDocuments docs={matchedNewDocs} onOpen={openNewDraft} />}
 
       {rows !== null && rows.length > 0 && shownRows && shownRows.length > 0 && (
-        <div ref={listRef} className="space-y-2" aria-busy={reading || undefined}>
+        <div ref={listRef} className="library-documents" aria-busy={reading || undefined}>
           {shownRows.map((r) => (
             <DocRow
               key={rowKeyOf(r, across)}
@@ -3139,6 +3129,7 @@ export function Documents() {
               active={!!previewEntry && rowKeyOf(previewEntry, across) === rowKeyOf(r, across)}
               checked={selected.has(rowKeyOf(r, across))}
               selecting={selected.size > 0}
+              showChunkCount={sortBy === "chunks"}
               activeTags={activeTags}
               actions={rowActions}
               writeReason={reasonFor(r)}
@@ -3883,6 +3874,7 @@ interface DocRowProps {
   checked: boolean;
   /** Some row is checked: a click on the row checks it instead of previewing it. */
   selecting: boolean;
+  showChunkCount: boolean;
   activeTags: ReadonlySet<string>;
   actions: DocRowActions;
   /** Why the row's writes are unavailable (its place's role, or still loading), or null; they
@@ -3934,6 +3926,7 @@ const DocRow = memo(function DocRow({
   active,
   checked,
   selecting,
+  showChunkCount,
   activeTags,
   actions,
   writeReason,
@@ -3949,6 +3942,8 @@ const DocRow = memo(function DocRow({
   const listingTitled = recordingLinks !== undefined && !!r.topic && LISTING_TITLE.test(r.title);
   const titled = listingTitled ? `${r.topic} · ${r.title}` : r.title;
   const name = titled || r.original_filename || r.source_uri;
+  const countId = useId();
+  const chunks = `${(r.chunk_count ?? 0).toLocaleString()} chunk${r.chunk_count === 1 ? "" : "s"}`;
   const file = r.title ? r.original_filename || r.source_uri : "";
   const { replace, edit, remove, move } = actions;
   const toggle = writeReason === null && !reviewOnly ? actions.toggle : undefined;
@@ -4047,6 +4042,7 @@ const DocRow = memo(function DocRow({
         onClick={() => (selecting && toggle ? toggle(rowKey) : actions.open(r))}
         className="list-row-open block w-full"
         aria-label={`Preview ${name}`}
+        aria-describedby={countId}
       >
         {/* Line 1: the document and its state; right, how much is indexed and when. */}
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -4095,8 +4091,14 @@ const DocRow = memo(function DocRow({
             )}
           </span>
           {/* The meta slot: flush right; under 640 px its own line. */}
-          <span className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0">
-            {(r.chunk_count ?? 0).toLocaleString()} chunk{r.chunk_count === 1 ? "" : "s"} ·{" "}
+          <span
+            title={showChunkCount ? undefined : chunks}
+            className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0"
+          >
+            <span id={countId} className={showChunkCount ? undefined : "sr-only"}>
+              {chunks}
+            </span>
+            {showChunkCount && " · "}
             {/* The date of its source when it has one, else when it was uploaded. */}
             {r.source_modified_at ? (
               <>
@@ -4109,8 +4111,8 @@ const DocRow = memo(function DocRow({
         </span>
         {/* Line 2: the file it came from and what it is about. */}
         {(file || r.description) && (
-          <span className="mt-1 block truncate text-xs text-text-muted">
-            {file && <span className="font-mono">{file}</span>}
+          <span className="mt-1 block truncate text-sm text-text-muted">
+            {file && <span className="text-xs">{file}</span>}
             {file && r.description && " · "}
             {r.description}
           </span>

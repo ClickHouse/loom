@@ -44,13 +44,14 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerCommitInput,
     KnowledgeSourceWorkerPutInput,
     KnowledgeSourceWorkerStoredInput,
+    KnowledgeSourceWorkerWordResult,
 )
 from server.knowledge.api.models_sources import (
     KnowledgeSourceInspectInput,
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
-from server.knowledge.app import conformance, source_push_turns, source_sync, suite_checks
+from server.knowledge.app import conformance, source_push_turns, suite_checks
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import source_worker_turns as turns
@@ -58,7 +59,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import access_list, source_contract
+from server.knowledge.domain import access_list, email_thread, source_contract
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
@@ -267,6 +268,11 @@ class _World:
     ) -> int:
         return 0
 
+    async def count_assigned_documents_by_partition(
+        self, org: str, namespace: str, source_id: str, *, besides: str, limit: int
+    ) -> tuple[int, dict[str, int]]:
+        return 0, {}
+
     async def assigned_copies(
         self, org: str, namespace: str, source_id: str, after: str, limit: int
     ) -> list[str]:
@@ -320,6 +326,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
     # Under `fleet_at` and its cached form alike.
     monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", lambda m: fleet_state(None, m))
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -333,6 +340,13 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         return True
 
     monkeypatch.setattr(turns.revocation_purge, "queue", queue_purge)
+
+    async def no_heads(org: str, namespace: str, uris: Any) -> dict[str, Any]:
+        """No document is stored unless the test has a `library`: a retirement finds no
+        email thread's head."""
+        return {}
+
+    monkeypatch.setattr(documents_repo, "head_facts", no_heads)
 
     async def no_media_jobs(org: str, namespace: str, source_id: str, *, besides: str = "") -> int:
         """No source here has a media job open: a commit's retirement cancels none."""
@@ -1155,6 +1169,7 @@ def test_the_lease_row_the_log_and_the_audit_row_hold_no_claim(
                 "access_missing",
                 "acl_stale",
                 "withheld_n1",
+                "mailbox_refused",
                 "fields_dropped",
                 "redactions_domain",
                 "redactions_mask",
@@ -1497,12 +1512,9 @@ def test_the_claim_lists_upstream_disabled_once_every_process_takes_it(world: _W
     """Fails when a claim lets a worker commit `upstream_disabled` while a live process
     of an older build, which refuses the code, may serve the commit, or never lets it
     once every process takes the code."""
-    from server.core import ttl_cache
-
     world.assign()
     assert "upstream_disabled" not in _claim().server_features
     world.fleet.add(domain.UPSTREAM_DISABLED_MIGRATION)
-    ttl_cache.clear_all()  # the fleet answer a process keeps
     assert _claim().server_features[-1] == "upstream_disabled"
 
 
@@ -2152,6 +2164,8 @@ class _Library:
         self.stored_reads: list[tuple[str, str, int]] = []
         # Each read of the copies at named addresses: the source's id and the addresses.
         self.stored_at_reads: list[tuple[str, list[str]]] = []
+        # How many times the copies were counted by partition.
+        self.partition_counts = 0
         self.embedder = _Embedder()
         # Under the Postgres authority: the copies whose newest commit has not reached
         # ClickHouse yet (`_postgres`).
@@ -2166,8 +2180,15 @@ class _Library:
         )
 
     def seed(self, source_id: str, document_id: str, **fields: Any) -> str:
-        """A searchable copy of `document_id`, as an earlier turn uploaded it."""
+        """A searchable copy of `document_id`, as an earlier turn uploaded it, in the
+        `partition` it names ('' for none)."""
         uri = assigned_uri(source_id, document_id)
+        metadata = {
+            "source_document_id": document_id,
+            "source_revision": fields.pop("revision", "r1"),
+        }
+        if partition := fields.pop("partition", ""):
+            metadata["source_partition"] = partition
         row = documents_repo.build_document_row(
             prior=None,
             org=ORG,
@@ -2176,9 +2197,7 @@ class _Library:
             content=f"The text of {document_id[:40]}.",
             actor=domain.SYNC_WORKER_ACTOR,
             version=1,
-            metadata=json.dumps(
-                {"source_document_id": document_id, "source_revision": fields.pop("revision", "r1")}
-            ),
+            metadata=json.dumps(metadata),
             **fields,
         )
         self.docs[uri] = dict(row)
@@ -2202,6 +2221,10 @@ class _Library:
             for uri in uris
             if uri in self.docs and self.docs[uri].get("superseded_at") is None
         }
+
+    async def head_facts(self, org: str, namespace: str, uris: Any) -> dict[str, dict[str, Any]]:
+        """The live heads at `uris`; a retired copy leaves none here."""
+        return {uri: self.docs[uri] for uri in uris if uri in self.docs}
 
     async def insert_one(self, row: Any, **_: Any) -> None:
         self.writes += 1
@@ -2246,6 +2269,31 @@ class _Library:
     ) -> int:
         return sum(uri != besides for uri in self.copies(source_id))
 
+    def _partition(self, uri: str) -> str:
+        return str(json.loads(self.docs[uri]["metadata"]).get("source_partition", ""))
+
+    async def count_assigned_documents_by_partition(
+        self, org: str, namespace: str, source_id: str, *, besides: str, limit: int
+    ) -> tuple[int, dict[str, int]]:
+        """As the statement counts them: an email thread's later parts left out."""
+        self.partition_counts += 1
+        documents = [
+            uri
+            for uri in self.copies(source_id)
+            if uri != besides
+            and not email_thread.later_part(json.loads(self.docs[uri]["metadata"]))
+        ]
+        counts: dict[str, int] = {}
+        for uri in documents:
+            counts[self._partition(uri)] = counts.get(self._partition(uri), 0) + 1
+        largest = sorted(counts.items(), key=lambda counted: (-counted[1], counted[0]))
+        return len(documents), dict(largest[:limit])
+
+    async def assigned_partitions(
+        self, org: str, namespace: str, source_id: str, uris: list[str]
+    ) -> dict[str, str]:
+        return {uri: self._partition(uri) for uri in self.copies(source_id) if uri in uris}
+
     async def assigned_copies(
         self, org: str, namespace: str, source_id: str, after: str, limit: int
     ) -> list[str]:
@@ -2287,7 +2335,11 @@ class _Library:
             "access_checked_at": access.checked_at,
             "document_id": metadata.get("source_document_id", ""),
             "source_revision": metadata.get("source_revision", ""),
+            "source_partition": metadata.get("source_partition", ""),
             "content_sha256": row["content_sha256"],
+            # As JSONExtractString and JSONExtractUInt read them: '' and 0 for none.
+            "item_type": str(metadata.get("source_item_type", "")),
+            **{k: v if type(v := metadata.get(k)) is int else 0 for k in ("part", "parts")},
             # As `has_live_chunks_sql` reads it: live chunks of the row's version or of
             # its revision, so a row written alone keeps its chunks.
             "searchable": any(
@@ -2314,6 +2366,8 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
 
     for name in (
         "count_assigned_copies",
+        "count_assigned_documents_by_partition",
+        "assigned_partitions",
         "assigned_copies",
         "assigned_held",
         "assigned_stored",
@@ -2324,6 +2378,7 @@ def library(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Library:
     monkeypatch.setattr(documents_repo, "get_one", fake.get_one)
     monkeypatch.setattr(documents_repo, "get_many_by_uris", fake.get_many)
     monkeypatch.setattr(documents_repo, "head_reach", fake.head_reach)
+    monkeypatch.setattr(documents_repo, "head_facts", fake.head_facts)
     monkeypatch.setattr(documents_repo, "insert_one", fake.insert_one)
     monkeypatch.setattr(documents_repo, "insert_many", fake.insert_many)
     monkeypatch.setattr(knowledge_repo, "insert_chunks", fake.insert_chunks)
@@ -3344,23 +3399,14 @@ def test_a_needed_sign_in_keeps_the_copies(world: _World, library: _Library) -> 
     assert world.detail()["status"] != "revoked"
 
 
-def test_a_worker_document_is_never_mined(
-    world: _World, library: _Library, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when the sync's mining leg reads an assigned source's documents, or an
-    upload writes anything but the document and its chunks."""
+def test_a_worker_document_is_never_mined(world: _World, library: _Library) -> None:
+    """Fails when the decision mining worker counts an assigned source that does not mine
+    as one that does, or an upload writes anything but the document and its chunks."""
+    from server.knowledge.domain import mining
+
     src = world.assign()
     assert domain.is_assigned(src) and not domain.served(src)
-
-    async def read(*args: Any, **kwargs: Any) -> Any:
-        raise AssertionError("an assigned source's documents were read for mining")
-
-    monkeypatch.setattr(source_sync, "store", world)
-    world.source_revisions = read  # type: ignore[attr-defined]
-    run = source_sync.Pass(source_sync._budget(), 40)
-    result = source_sync.PassResult()
-    asyncio.run(source_sync._extract_pending([src], run, result))
-    assert (result.failed, result.errors) == (0, [])
+    assert not mining.mines(src, "")
     claim = _claim().claim
     assert _put(claim).status == "stored"
     assert library.writes == 2  # the chunks and the document row
@@ -4046,14 +4092,14 @@ def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World
     refusal echoes what was sent."""
     world.assign()
     claim = _claim().claim
-    fourteen = _qualification()
-    fourteen["results"] = [*fourteen["results"], {"word": "facets", "outcome": "not_claimed"}]
+    past_words = _qualification()
+    past_words["results"] = [*past_words["results"], {"word": "facets", "outcome": "not_claimed"}]
     twice = _qualification()
     twice["results"][1] = {"word": "listing", "outcome": "not_claimed"}
     shouting = _qualification()
     shouting["results"][0] = {"word": "listing", "outcome": "failed", "reason": "Failed-cnry"}
     for bad in (
-        fourteen,
+        past_words,
         twice,
         shouting,
         _qualification(extra="cnry-value"),
@@ -4064,6 +4110,46 @@ def test_a_report_outside_its_bounds_is_refused_without_its_values(world: _World
         for sent in ("cnry", "e" * 63, claim):
             assert sent not in str(invalid.value)
     assert conformance.REPORT_KEY not in world.detail()
+
+
+def test_the_claim_lists_person_listing_once_every_process_reads_it(world: _World) -> None:
+    """Fails when a claim lists `person_listing` while a process that refuses a report
+    naming the word may run, or not once none does; a worker sends the word only then."""
+    assert _claim().server_features == list(turns.WORKER_FEATURES)
+    world.fleet.add(conformance.PERSON_LISTING_MIGRATION)
+    assert _claim().server_features == [*turns.WORKER_FEATURES, "person_listing"]
+
+
+def test_a_proven_person_listing_is_stored_with_its_flag(world: _World) -> None:
+    world.assign()
+    claim = _claim().claim
+    report = _qualification()
+    at = source_contract.WORDS.index("person_listing")
+    report["results"][at] = {
+        "word": "person_listing",
+        "outcome": "proven",
+        "fixture": "fixtures",
+        "enumeration_complete": False,
+    }
+    assert _done(claim, 2, qualification=report).qualification == "stored"
+    held = world.detail()[conformance.REPORT_KEY]["results"][at]
+    assert (held["outcome"], held["enumeration_complete"]) == ("proven", False)
+    assert "enumeration_complete" not in world.detail()[conformance.REPORT_KEY]["results"][0]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"word": "listing", "outcome": "proven", "enumeration_complete": True},
+        {"word": "person_listing", "outcome": "failed", "enumeration_complete": False},
+        {"word": "person_listing", "outcome": "not_claimed", "enumeration_complete": True},
+    ],
+)
+def test_the_enumeration_flag_rides_a_proven_person_listing_alone(result: dict[str, Any]) -> None:
+    """Fails when the flag is admitted on another word or on an unproven result: the
+    stored report would then say something the proof did not."""
+    with pytest.raises(pydantic.ValidationError, match="proven person_listing alone"):
+        KnowledgeSourceWorkerWordResult.model_validate(result)
 
 
 def test_the_report_reads_as_no_misspelling_to_the_build_before() -> None:

@@ -34,6 +34,7 @@ from typing import Any
 import pytest
 
 from server.cli import code_backfill_workers as pool
+from tests.unit.claims_fake import HeldLease
 
 # --- the hand-out, against threads on real pipes -------------------------------------
 
@@ -204,7 +205,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     from server.code.app.index import bootstrap, repo_registry
     from server.code.store.index import CodeRepo
     from server.core import ch as ch_mod
-    from server.core import pg_profile, settings_overrides
+    from server.core import leases, pg_profile, settings_overrides
     from server.core.ch import sequential_reads_active
     from server.embedding import embedder
     from server.embedding.fake import FakeNGramEmbedder
@@ -370,6 +371,9 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _open(cls: object, repo: object, cfg: Any, args: Any, head: str, **kw: Any) -> Any:
         return _Run(repo, cfg, args, kw)
 
+    async def _take(name: str, **_k: Any) -> HeldLease:
+        return HeldLease(name)
+
     async def _head(*_a: object) -> str:
         return "f" * 40
 
@@ -378,6 +382,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
         return paths, paths
 
     ch_mod.get_client = lambda: client
+    leases.take = _take  # the entry's refresh lease the command holds
     pg_profile.check_configured = _noop
     _ch.check_acceptance = _noop
     settings_overrides.refresh = _noop

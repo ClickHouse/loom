@@ -50,13 +50,18 @@ class CodeIngestResult:
     # changed the name table they depend on, and declined sites bound
     # directly when their name gained its single definition
     dependents_reingested: int = 0
-    dependents_queued: int = 0  # overflow beyond the per-commit cap
+    dependents_queued: int = 0  # for the drain: past the per-commit cap, kept, or to retry
     dependents_drained: int = 0  # queued paths the drain leg re-extracted this pass
     closure_resolved: int = 0
     dependents_ms: int = 0
     closure_ms: int = 0
-    # Precomputed risk rows written for the commits' changed
-    # files and the files their calls reach; refreshes that failed
+    # Files a walked commit kept because a newer commit wrote them (`newer_content`): a
+    # changed file, a deleted file, a dependent queued for the drain at the head
+    kept_newer_files: int = 0
+    kept_newer_deletes: int = 0
+    kept_newer_dependents: int = 0
+    # Precomputed risk rows written for the commits' changed files and the files whose amp
+    # or callees their edges moved; refreshes that failed
     unit_risk_rows: int = 0
     unit_risk_failed: int = 0
     # The pass's units, planned up front and counted as done,
@@ -81,6 +86,9 @@ class CodeIngestResult:
     # Every (org, namespace) a cut or a held model call stopped this pass before it was
     # served in full: its parser tier is not known healthy from this pass.
     unserved: set[tuple[str, str]] = field(default_factory=set)
+    # Every (org, namespace) whose commits did not wait this pass: it landed one, or its
+    # watermark was at the fetched head.
+    unblocked: set[tuple[str, str]] = field(default_factory=set)
     budget_s: float = 0.0
     elapsed_s: float = 0.0
     # Per-file resolution reads the rounds answered from memory / sent on.
@@ -108,8 +116,7 @@ class CodeIngestResult:
         self.tier_failed(cfg, "fetch", why if refused else f"{step} {remote}: {why}")
 
     def held(self, cfg: RepoConfig) -> None:
-        """A held model call, or a refresh lease held elsewhere, stopped the entry this
-        pass: no failure, not served."""
+        """A held model call stopped the entry this pass: no failure, not served."""
         self.unserved.add((cfg.org, cfg.namespace))
 
     def cut(self, where: str, *, cfg: RepoConfig) -> None:

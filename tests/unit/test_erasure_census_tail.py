@@ -45,6 +45,17 @@ def no_verified_emails(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(saga_steps, "verified_contact_keys", none)
 
 
+@pytest.fixture(autouse=True)
+def no_waiting_erasure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A completing erasure reads the erasures of its scope left waiting for a reconcile:
+    this ledger holds none."""
+
+    async def none(*a: Any, **kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(erasure_ledger, "waiting", none)
+
+
 class _CH:
     """Records every statement; counts come from `count`, mutations poll done."""
 
@@ -756,6 +767,7 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.chunks",
         "loom.code_chunks",
         "loom.code_summaries",
+        "loom.content_term_stats",  # term counts its step deletes, uncounted (STEP_ONLY_TABLES)
         "loom.conversation_embeddings",
         "loom.conversation_states",  # counted under the Postgres authority alone
         "loom.document_rules",  # configuration its step deletes, uncounted (STEP_ONLY_TABLES)
@@ -763,6 +775,9 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.erasure_hold_waits",  # held addresses an erasure skipped (STEP_ONLY_TABLES)
         "loom.instance_transfer_parts",  # dropped with its transfer, counted by its org rows
         "loom.instance_transfers",
+        # A registration, retired rather than deleted; its versions that named an erased
+        # accountable person go uncounted (STEP_ONLY_TABLES).
+        "loom.knowledge_sources",
     }:
         assert t in erasure_census.census_tables("namespace"), t
 

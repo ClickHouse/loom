@@ -1,5 +1,6 @@
 """server/auth/sign_in_client.py: only the dashboard's three sign-in mints write the
-`cl` claim, and only a token carrying it reads as a dashboard session."""
+`cl` claim, only the authorization page binds claims under it without a token, and only
+claims carrying it read as a dashboard session."""
 
 from __future__ import annotations
 
@@ -17,8 +18,8 @@ from server.operations.base import Role
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _mints_that_name_the_client() -> set[tuple[str, str, str]]:
-    """(file, enclosing function, the value passed) of each `mint_token(` call under
+def _calls_that_name_the_client(callee: str) -> set[tuple[str, str, str]]:
+    """(file, enclosing function, the value passed) of each call of `callee` under
     `server/` that passes `sign_in_client`."""
     found: set[tuple[str, str, str]] = set()
     for path in sorted((ROOT / "server").rglob("*.py")):
@@ -31,7 +32,7 @@ def _mints_that_name_the_client() -> set[tuple[str, str, str]]:
                     continue
                 func = call.func
                 name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
-                if name != "mint_token":
+                if name != callee:
                     continue
                 for keyword in call.keywords:
                     if keyword.arg == "sign_in_client":
@@ -42,10 +43,24 @@ def _mints_that_name_the_client() -> set[tuple[str, str, str]]:
 
 def test_only_the_three_dashboard_sign_ins_write_the_claim() -> None:
     dashboard = "sign_in_client.DASHBOARD"
-    assert _mints_that_name_the_client() == {
+    assert _calls_that_name_the_client("mint_token") == {
         ("server/auth/oauth.py", "_dashboard_signed_in", dashboard),
         ("server/auth/login.py", "login", dashboard),
         ("server/auth/self_signup.py", "_claim_checked", dashboard),
+    }
+
+
+# Fails when claims built without a token carry the mark anywhere but on the authorization
+# page: the restricted gate then counts them as naming every restricted namespace.
+def test_only_the_authorization_page_binds_the_mark_without_a_token() -> None:
+    assert _calls_that_name_the_client("AuthInfo") == {
+        ("server/auth/delegation_page.py", "_person", "sign_in_client.DASHBOARD"),
+        # What a verified token's own claim says.
+        (
+            "server/auth/jwt.py",
+            "verify_token",
+            "_optional_str_claim(decoded, SIGN_IN_CLIENT_CLAIM)",
+        ),
     }
 
 

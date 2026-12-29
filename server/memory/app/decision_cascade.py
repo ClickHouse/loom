@@ -20,14 +20,14 @@ stops the cascade at the next pass; the backfill goes on.
 Before the ring, the review leg (`decision_review.review_records_leg`) brings each
 org's decision attestations in line with their review records and stores an upgrade
 record for each attestation no record explains; it takes at most REVIEW_SHARE of the
-pass. Then the decision maker backfill (`decision_backfill.maker_leg`) empties the
-extractor from the decision maker of the records an older build mined, for at most
-MAKER_SHARE of the pass and never past REVIEW_SHARE + MAKER_SHARE of it. Once the ring's
-cursor and counts are stored, the pass counts the open decisions whose owner left past
-the alert days over every org of the namespace directory it may take, for their gauge and
-a log line that names where they wait (`decision_owners.aged_open`), round-robin from the
-cursor's `owners_after` until OWNERS_STOP_SHARE of the deadline, so a ring cut at
-STOP_SHARE still counts them."""
+pass. After the ring, the decision maker backfill (`decision_backfill.maker_leg`) empties
+the extractor from the decision maker of the records an older build mined, for at most
+MAKER_SHARE of the pass and never past STOP_SHARE of it, so it takes only the time the
+ring's retirements and purges leave. Once the ring's cursor and counts are stored, the pass
+counts the open decisions whose owner left past the alert days over every org of the
+namespace directory it may take, for their gauge and a log line that names where they wait
+(`decision_owners.aged_open`), round-robin from the cursor's `owners_after` until
+OWNERS_STOP_SHARE of the deadline, so a ring cut at STOP_SHARE still counts them."""
 
 from __future__ import annotations
 
@@ -48,6 +48,7 @@ from server.core import leases, namespace_write_marks, org_registry
 from server.core.background import bounded_gather
 from server.core.ch import own_write_reads
 from server.core.datetimes import as_aware_utc, utc_now
+from server.core.naming import is_mirror_name
 from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.assigned_source import is_copy_address
@@ -57,6 +58,7 @@ from server.memory.app import (
     decision_backfill,
     decision_causes,
     decision_gates,
+    decision_governing,
     decision_lineage,
     decision_lineage_links,
     decision_owners,
@@ -69,6 +71,7 @@ from server.memory.app.decision_cascade_acts import (
     act_deletes,
     act_versions,
     by_version,
+    note_gone_whole,
     retire_for_privacy,
     verdict_of,
 )
@@ -134,6 +137,8 @@ PUBLIC: Final = frozenset(
         "versions_retired",
         "owners_capped_orgs",
         "owners_unread_orgs",
+        "makers_emptied",
+        "versions_rederiving",
     }
 )
 REVIEW_SHARE: Final = 0.3  # not a setting: the share of the pass the review leg may use
@@ -259,11 +264,6 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
         namespaces = await _namespaces(refused, cursor)
         counts: Counter[str] = Counter()
         await _review_leg(refused, namespaces, cursor, counts, started + REVIEW_SHARE * deadline)
-        maker_stop = min(
-            started + (REVIEW_SHARE + MAKER_SHARE) * deadline,
-            time.monotonic() + MAKER_SHARE * deadline,
-        )
-        await decision_backfill.maker_leg(refused, cursor, counts, maker_stop)
         order = sorted(namespaces)
         after = _after(cursor)
         start = bisect.bisect_right(order, after) if after else 0
@@ -297,6 +297,9 @@ async def run(worker: str = WORKER) -> dict[str, Any]:
             pass_context.set_cursor(json.dumps(cursor))
         if finished:
             cursor.pop("after", None)
+        # The ring's retirements and purges come first: the backfill takes what it leaves.
+        maker_stop = min(started + STOP_SHARE * deadline, time.monotonic() + MAKER_SHARE * deadline)
+        await decision_backfill.maker_leg(refused, cursor, counts, maker_stop)
         if counts["page_cut"]:
             pass_context.mark_behind()
         _record_lags(lags, ring, reached)
@@ -596,7 +599,9 @@ async def cascade_namespace(
     org: str, namespace: str, doc_namespaces: Sequence[str], counts: Counter[str]
 ) -> SweepResult:
     """Decide and act on the namespace's candidate keys, at most ROWS_PER_NAMESPACE, in
-    batches of CASCADE_BATCH; one audit insert per batch."""
+    batches of CASCADE_BATCH; one audit insert per batch. In a mirror, a per-item decision
+    the act leaves whose governing item left every read is handed to the item that governs
+    it now (`decision_governing.reassign`), whose handoffs take one more audit insert."""
     rows = await store.candidates(
         org,
         namespace,
@@ -618,6 +623,18 @@ async def cascade_namespace(
             actor=CASCADE_ACTOR,
             subjects=batch.batch.subjects,
         )
+        if is_mirror_name(namespace):
+            # After the batch's audit: a failed handoff leaves no landed act unaudited.
+            b = batch.batch
+            await decision_governing.reassign(
+                org,
+                namespace,
+                [r.memory_key for r in part],
+                b.edges,
+                b.heads,
+                batch.facts,
+                pass_id=pass_id,
+            )
     return res
 
 
@@ -626,15 +643,16 @@ class _Read(NamedTuple):
     records: Mapping[tuple[str, str], Sequence[Removal]]
     authors: Mapping[str, str]
     others: set[str]
+    facts: Mapping[tuple[str, str], HeadFacts]
 
 
 async def _read_batch(
     org: str, namespace: str, rows: Sequence[Candidate], pass_id: str, counts: Counter[str]
 ) -> _Read:
     """Everything a batch decides on: the keys' edges as stored, their heads, the
-    documents they cite where the last write is (any owner), the removal records of the
-    gone ones, each gone edge's cause, the served heads' authors, and for each revive
-    candidate whether another writer holds the key."""
+    documents they cite where the last write is (any owner, `facts`), the removal records
+    of the gone ones, each gone edge's cause, the served heads' authors, and for each
+    revive candidate whether another writer holds the key."""
     keys = [(namespace, EXTRACTOR_AGENT, "-", "-", r.memory_key) for r in rows]
     with own_write_reads():
         stored = await store.edges_of_decisions(org, keys)
@@ -680,7 +698,7 @@ async def _read_batch(
         for key in _revive_candidates(batch)
         if await decision_lineage.other_writer(org, namespace, key)
     }
-    return _Read(batch, removed, authors, others)
+    return _Read(batch, removed, authors, others, facts)
 
 
 def _address(e: LineageEdge) -> tuple[str, str]:
@@ -901,12 +919,14 @@ async def _relink(batch: Batch, memory_keys: Sequence[str]) -> None:
 async def _delete_batch(
     batch: Batch, deletes: Sequence[tuple[Candidate, Verdict]], now: datetime, res: SweepResult
 ) -> None:
-    """The deletes of `_decide_batch`: out of every read at once, then purged."""
+    """The deletes of `_decide_batch`: out of every read at once, the versions their
+    remaining sources could have stated again noted purged, then purged."""
     done = await retire_for_privacy(batch, [(r.memory_key, v) for r, v in deletes])
     res.leave([r for r, _v in deletes if r.memory_key not in done])
     ready = [(r, v) for r, v in deletes if r.memory_key in done]
     if not ready:
         return
+    await note_gone_whole(batch, [(r.memory_key, v) for r, v in ready])
     if await decision_purge.mutations_behind():
         batch.counts["purge_deferred"] += len(ready)  # R2p next pass
         res.wait_purge([r for r, _v in ready], batch.heads)

@@ -335,16 +335,22 @@ async def _typed(
 async def _entities(
     input: MemorySearchInput, hits: Sequence[_MemorySearchHit], by_ns: dict[str, list[int]]
 ) -> dict[int, list[str]]:
-    """The entities of each hit `by_ns` lists: those a later step filled or the fact leg
-    read with the row (`_row_entities`), else its row's, point-read once per namespace
+    """Use the entities read with each version, including an empty set. For hits
+    without them, take those filled later or point-read the row once per namespace
     holding such hits within the request's read scope (`row_entities`) and matched by the
     row the hit serves (`_row_identity`). A hit whose row is gone has none. A failed read
     refuses the search (503 `entity_types_unread`)."""
-    found = {
-        i: list(hits[i].entities or hits[i]._row_entities) for ids in by_ns.values() for i in ids
-    }
-    missing = {ns: [i for i in ids if not found[i]] for ns, ids in by_ns.items()}
-    missing = {ns: ids for ns, ids in missing.items() if ids}
+    found: dict[int, list[str]] = {}
+    missing: dict[str, list[int]] = {}
+    for ns, ids in by_ns.items():
+        for i in ids:
+            hit = hits[i]
+            if hit._row_entities is not None:
+                found[i] = list(hit._row_entities)
+            elif hit.entities:
+                found[i] = list(hit.entities)
+            else:
+                missing.setdefault(ns, []).append(i)
 
     async def read(ns: str) -> RowEntities:
         try:

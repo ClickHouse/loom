@@ -179,6 +179,7 @@ reproduction command.
 | [Design decisions from design documents](#design-decisions-from-design-documents)     | Answer why questions, make change requests whose obvious move a design document rejected, answer questions on reversed or unrecorded decisions, and explain how a feature works, given different design knowledge per arm.                                                                                             | Private set: 5 design documents (4 revised once), 10 why, 15 change, 10 supersession or abstention and 13 feature tasks, 3 samples each.                                                                                                                                                                                                                                                                                                                                       | Nothing, `knowledge.get`, knowledge hits of `loom_search`, gold rows or extracted rows through `memory.for_file` and `loom_search`, or extracted rows with the knowledge hits.                                                                                                                                                                                                                   | `gpt-6-luna`-judged argument and feature-fact precision/recall, rejected-option avoidance, constraint satisfaction, stale statements and failed abstentions; paired against arm 0, the gold rows, and, for arm 6, the knowledge hits and the extracted rows alone.                                                                                                                                                           |
 | [Document parsing](#document-parsing)                                                 | Read a PDF, DOCX or PPTX into text, headings, tables and page locators without losing content; then serve `knowledge.search` hits cited by page and quotes decision extraction can ground.                                                                                                                             | Committed corpus of 54 files (6 public-domain PEPs, the rest synthetic), split dev and held-out by a fixed alternation within each category recorded in `gold.jsonl`; parse scores on the held-out 27; 212 search queries and 12 mined documents from both splits.                                                                                                                                                                                                             | The reference extractor reading a PDF's text layer, and with its layout reader and OCR, and a layout-model baseline, through one normalizer; artifacts ingested through a stub extractor, fake n-gram embedder; `knowledge.search` top 5 within each document; decision extraction with `gpt-6-luna`, dry run.                                                                                   | Parse fidelity against gold labels from the specs the files were rendered from (text recall and precision, heading F1 and level, table cell F1, locators, silent loss) and efficiency (time and memory); retrieval (search found and cited at 1 and 5) and extraction quote match. Paired against the text layer with 95% bootstrap intervals over files.                                                                    |
 | [Document search reranking](#document-search-with-and-without-a-model-reranker)       | Find the passages that answer a question about a small document corpus, from the fused order of the search and from that order with its first hits reordered by a model.                                                                                                                                               | Committed synthetic fixture: 21 documents in 97 chunks; 81 queries, 76 scored in 5 kinds and 36 clusters and 5 with no answer in the corpus; two baseline passes and three rerank passes on one ingest.                                                                                                                                                                                                                                                                        | `knowledge.search`, hybrid, the fixture's namespace alone, top 10; `rerank` `none` against `builtin:openai`, which reorders the first 30 fused hits with `gpt-6-luna`; `text-embedding-3-large`.                                                                                                                                                                                                 | Hit@1, hit@5 and hit@10 (a hit from the gold document that holds the gold text), all-gold@10, MRR and passage-level nDCG@10; mean of the rerank passes minus the baseline per query, with a 95% paired bootstrap interval over clusters; no reader or judge model; retrieval, not answer quality.                                                                                                                            |
+| [Document search lexical weight](#document-search-weight-of-the-lexical-leg)          | Find the passages that answer a question, ranked by the search's fusion of its vector and BM25 legs at several weights of the BM25 leg, and by the vector leg alone.                                                                                                                                                   | The committed synthetic fixture: 76 scored queries in 36 clusters, 14 of them identifier queries; BEIR NFCorpus (3,633 passages, 323 queries), SciFact (5,183, 300) and ArguAna (8,674, 1,406), every test query with a judgement; one ingest and one pass per arm, and a second pass of the baseline on the fixture, NFCorpus and SciFact.                                                                                                                                    | `knowledge.search`, the set's namespace alone, `rerank` `none`; hybrid at `lexical_weight` 1.0, 0.75, 0.5 and 0.25, and `semantic`; top 10 on the fixture, top 100 with `collapse_sections` false on BEIR; `text-embedding-3-large`.                                                                                                                                                             | nDCG@10 of each weight minus 1.0 per query, with a 95% paired bootstrap interval (over clusters on the fixture) and a bar set before the run; hit@10 on the fixture and recall@100 on BEIR; no reader or judge model; retrieval, not answer quality.                                                                                                                                                                         |
 | [Memory at scale](#memory-at-scale)                                                   | Load synthetic memories straight into the stores, then run the memory ops through one server under each authority.                                                                                                                                                                                                     | Synthetic, offline: one namespace of 250,000 and 500,000 keys, and 200,000 keys Zipf-sized over 10,000 namespaces in 1,000 orgs; 2.4 versions per key.                                                                                                                                                                                                                                                                                                                         | `memory.get`, `memory.set` and `memory.search` (top 10), 400 calls each, and 40 `memory.bulk_set` calls of 20 entries, at concurrency 5; `erasure.request` by user and by an org's namespaces; `memory.set` at fixed rates over several processes; flush-sized inserts straight into the memory tables from 2, 5 and 17 loops, no server; fake 3072-dimension embedder.                          | p50 and p99 latency and refusals, ClickHouse bytes, CPU and memory per call from `system.query_log`, parts and merges from `system.part_log` and `system.parts`, store bytes and list-price cost per million memories; not a capacity promise (one shared host).                                                                                                                                                             |
 | [Documents at scale](#documents-at-scale)                                             | Load a synthetic document corpus straight into ClickHouse, then send each `knowledge.search` mode through one server at one and at ten searches a second.                                                                                                                                                              | Synthetic, offline, `--size fifth`: one searched namespace of 60,000 documents in 300,000 live chunks of about 1.6 KB over 12 sources; beside it 240,000 chunk rows and 224,000 supersession rows of other namespaces.                                                                                                                                                                                                                                                         | `knowledge.search` (top 10) in semantic, lexical and hybrid mode over the namespace, and semantic inside its largest source; 300 searches at one a second and 3,000 at ten a second a leg, open loop; fake 3072-dimension embedder, stored vectors whose elements are equal within a row.                                                                                                        | p95 latency and failed searches against bars fixed before the run, and the rows, bytes, CPU and memory each leg's statements read, from `system.query_log`; cost, not ranking quality; not a capacity promise (one shared host).                                                                                                                                                                                             |
 | [Graph read cost](#graph-read-cost)                                                   | Send each graph read through one server over namespaces written straight into ClickHouse, and report what its statements read and how long the request takes.                                                                                                                                                          | Synthetic, offline: a namespace of 100,000 memory rows with 100,000 co-occurrence pairs, 10,000 of them with one hub entity, and one of 100,000 rows with 1,000,000 relations; a tenth of the rows tombstoned, a tenth revised, every fact linked to the row that states it. The harness also builds both at ten times the size.                                                                                                                                               | `facts.list` unfiltered and by subject, `facts.related`, `facts.traverse` over pairs and over relations from the hub and from another entity, `facts.path`, and `memory.search` in graph mode; 50 calls a read, one at a time; fake providers.                                                                                                                                                   | `read_rows` and `read_bytes` a call from `system.query_log` and the p50 and p95 of the request; cost, not answer quality. The run is the baseline a changed read is held to on the same machine.                                                                                                                                                                                                                             |
@@ -1584,7 +1585,8 @@ synthetic corpus (`bench/fixtures/knowledge_retrieval/`, written for this reposi
 no third-party text): 21 knowledge documents about fictional products, runbooks, policies,
 design notes and meeting notes, ingested as 97 chunks. 76 queries name their relevant
 passages and are scored, in five kinds and 36 clusters of queries whose results move
-together; 5 have no answer in the corpus. Every search is hybrid, reads the fixture's
+together; 5 have no answer in the corpus. Every search is hybrid, weighs the BM25 leg as the
+vector leg (`lexical_weight` 1.0, which a rerun sends with `--param`), reads the fixture's
 namespace alone and asks for 10 hits. The baseline arm sends `rerank: "none"`. The rerank
 arm sends `rerank: "builtin:openai"`: the server's `llm_model` reorders the first 30 fused
 hits (`LOOM_KNOWLEDGE_SEARCH_RERANK_TOP`). Both arms search one ingest. A hit is relevant
@@ -1685,6 +1687,240 @@ PYTHONPATH=$PWD .venv/bin/python bench/knowledge_retrieval.py --compare bench/re
 `tests/unit/test_knowledge_retrieval_compare.py` fails when a row of these tables is not
 what the comparison gives for the committed reports. The
 [run commands](./running.md#document-search) are in the running page.
+
+### Document search: weight of the lexical leg
+
+`knowledge.search` fuses its vector and BM25 legs by weighted reciprocal rank
+([fusion](../features/knowledge.md#fusion-preferences-and-rewriting)): the vector leg weighs
+1 and a request's `lexical_weight` scales the BM25 leg's. This measurement chose its
+default, 0.5. It searched four labelled sets, each ingested once into its own namespace:
+
+- the committed fixture of `bench/knowledge_retrieval.py`, described
+  [above](#document-search-with-and-without-a-model-reranker): 76 scored queries in 36
+  clusters over 97 chunks. Its 14 identifier queries name an error code alone or ask how to
+  fix one, the queries the BM25 leg should carry, and are judged as a set of their own as
+  well;
+- three public sets through `bench/beir_knowledge.py`, every test query with a judgement:
+  NFCorpus (3,633 passages, 323 queries), SciFact (5,183 passages, 300 queries) and ArguAna
+  (8,674 passages, 1,406 queries, each a passage of the corpus whose own hit is dropped).
+
+Each set was searched once per arm: hybrid at `lexical_weight` 1.0, the baseline, and at
+0.75, 0.5 and 0.25, and `search_mode: semantic`, the vector leg alone. Every search sends
+`rerank: "none"`. A fixture search asks for 10 hits; a BEIR search asks for 100 with
+`collapse_sections: false`. The embedder is `text-embedding-3-large` at 3072 dimensions, and
+the server ran no LLM (`llm_provider` `none`). There is no reader and no judge.
+
+The bar was set before the run. A weight becomes the default when, on every set and on the
+identifier queries, its mean nDCG@10 minus the baseline's is at least -1 point and the upper
+bound of its 95% paired bootstrap interval is at least 0, and on SciFact and ArguAna the
+lower bound is above 0. The interval is the paired
+[bootstrap](./methodology.md#paired-clustered-bootstrap) over the fixture's clusters and
+over queries on a BEIR set (10,000 resamples, seed 7).
+
+Each cell is the arm's nDCG@10 minus the baseline's in points with its 95% interval, as the
+commands under the artifacts below print them, and the queries whose score is above, equal
+to and below the baseline's:
+
+| Set                 | Queries (clusters) | nDCG@10 at 1.0 |                                 0.75 |                                 0.5 |                                0.25 |
+| ------------------- | -----------------: | -------------: | -----------------------------------: | ----------------------------------: | ----------------------------------: |
+| Fixture, all        |            76 (36) |          0.783 |          +1.1 (+0.3 to +2.2), 6/70/0 |         +2.4 (+0.8 to +4.3), 9/66/1 |       +7.2 (+4.0 to +10.9), 21/47/8 |
+| Fixture, identifier |            14 (10) |          0.757 |          +0.9 (+0.0 to +2.8), 1/13/0 |         +0.5 (-1.4 to +2.5), 1/12/1 |          -1.4 (-5.7 to +2.3), 3/3/8 |
+| NFCorpus            |          323 (323) |          0.398 |    +0.59 (+0.25 to +0.98), 74/207/42 |   +1.33 (+0.67 to +1.99), 99/169/55 |  +2.28 (+1.35 to +3.26), 112/151/60 |
+| SciFact             |          300 (300) |          0.737 |    +0.49 (-0.07 to +1.13), 23/264/13 |   +1.91 (+0.77 to +3.14), 41/238/21 |   +2.70 (+1.15 to +4.28), 54/218/28 |
+| ArguAna             |      1,406 (1,406) |          0.545 | +1.21 (+0.88 to +1.55), 190/1,151/65 | +2.25 (+1.69 to +2.82), 309/961/136 | +3.83 (+2.97 to +4.70), 423/760/223 |
+
+0.5 is the one weight that clears the bar on every set. 0.75 gains nothing resolved on
+SciFact, whose interval reaches below 0, and 0.25 loses more than a point on the identifier
+queries, as does the vector leg alone (-3.0 points, -15.3 to +9.4, 3/2/9). Every BEIR pair
+of a weight against 1.0 also passes `bench/retrieval_gate.py` at its -3-point margin; the
+fixture has fewer than the gate's 300 queries a class, so the gate judges it `unresolved`.
+
+The means of each arm, with hit@10 on the fixture, whose searches ask for 10 hits, and
+recall@100 on the BEIR sets:
+
+| Set      |     Metric |   1.0 |  0.75 |   0.5 |  0.25 | Vector only |
+| -------- | ---------: | ----: | ----: | ----: | ----: | ----------: |
+| Fixture  |    nDCG@10 | 0.783 | 0.794 | 0.807 | 0.856 |       0.916 |
+| Fixture  |     Hit@10 | 0.961 | 0.974 | 0.987 | 1.000 |       1.000 |
+| NFCorpus |    nDCG@10 | 0.398 | 0.404 | 0.411 | 0.421 |       0.423 |
+| NFCorpus | Recall@100 | 0.354 | 0.360 | 0.366 | 0.365 |       0.361 |
+| SciFact  |    nDCG@10 | 0.737 | 0.742 | 0.756 | 0.764 |       0.776 |
+| SciFact  | Recall@100 | 0.973 | 0.973 | 0.980 | 0.973 |       0.973 |
+| ArguAna  |    nDCG@10 | 0.545 | 0.557 | 0.567 | 0.583 |       0.598 |
+| ArguAna  | Recall@100 | 0.991 | 0.993 | 0.996 | 0.996 |       0.996 |
+
+**The treatment ran.** Each report records what its arm sent (`params`), and the harness
+writes no report for a search whose answer names a sent field in `ignored_args` or in
+`applied` as served otherwise. A hit with a BM25 score reached the page of nearly every
+query of every hybrid arm (`lexical_fired`: 80 or 81 of the fixture's 81 queries, 295 to 297
+of NFCorpus's 323 and every query of SciFact and ArguAna) and of no query of the vector-only
+arm. A second pass at 1.0 on the fixture, NFCorpus and SciFact scored every query as the
+first, so a search of one ingest gives one answer; ArguAna had no second pass.
+
+**What the result does not show.**
+
+- The public sets do not favour the BM25 leg under this embedder: the vector leg alone ranks
+  above the baseline on all three, NFCorpus included. The identifier queries are the only
+  set here that the BM25 leg should carry, and at 14 queries in 10 clusters their interval
+  is wide: at 0.5 it runs from -1.4 to +2.5 points. A corpus of identifiers, names or rare
+  terms may still rank better at 1.0, which a request can send.
+- The run measures `knowledge.search` alone. `search.query`'s knowledge section and
+  `conversation.search` keep their own default of 1.0. The knowledge sections of
+  `context.pack` and `memory.ask` search through `knowledge.search` with no weight, hybrid
+  and without a reranker as the run did, and take 0.5.
+- Latency is not measured. The weight changes how the fused scores are summed, not the
+  statements a search runs.
+
+**Artifacts and reproduction.** `bench/results/knowledge_lexical_weight/` holds the run's
+reports as the harnesses wrote them with `--out`: `<set>_<arm>.json` for the sets `fixture`,
+`nfcorpus`, `scifact` and `arguana` and the arms `1.0`, `0.75`, `0.5`, `0.25` and
+`semantic`, and `<set>_1.0_repeat.json` for the second passes. Each holds its `instrument`
+(the embedder, the corpus, query and judgement digests, the chunk count and the server
+build), its `params` and every query's scores. A fixture row comes from the comparison of
+the baseline with one arm, a BEIR row's interval from the gate:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/knowledge_retrieval.py --compare bench/results/knowledge_lexical_weight/fixture_1.0.json bench/results/knowledge_lexical_weight/fixture_0.5.json
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py bench/results/knowledge_lexical_weight/scifact_1.0.json bench/results/knowledge_lexical_weight/scifact_0.5.json --arm-field lexical_weight
+```
+
+A run ingests each set once into a named namespace and searches it once per arm
+([running](./running.md#document-search)):
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --fetch scifact
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact --namespace beir-scifact --phase ingest
+PYTHONPATH=$PWD .venv/bin/python bench/beir_knowledge.py --data bench/datasets/beir/scifact --namespace beir-scifact --phase search --param search_mode=hybrid --param lexical_weight=0.5 --out scifact_0.5.json
+```
+
+### Document search at a 1,024-dimension prefix
+
+`bench/beir_knowledge.py --prefix-dims` asks whether document vectors cut to the first
+1,024 of `text-embedding-3-large`'s 3,072 dimensions, and renormalised, rank documents as
+well as the full vectors. It runs on five public BEIR sets with all their judged test
+queries: SciFact, NFCorpus, ArguAna, FiQA and SCIDOCS. Each passage is one document, cut
+into the windows a write cuts plain text into, with its title heading each window's
+embedded text. Each window and each query is embedded once at 3,072 dimensions. Each
+query then ranks every window by an exact cosine scan at three widths: the full vectors,
+and their first 1,536 and 1,024 coordinates renormalised. A document scores once, at its
+first window's rank among the first 100. The arms share the windows, the vectors and the
+scan, and nothing else ranks: no lexical leg, reranker or approximate index. There is no
+reader or judge: nDCG@10 is computed against each set's graded judgements.
+
+Each delta is the prefix minus the full width in points of nDCG@10, with its 95% paired
+bootstrap interval (each query its own cluster, 10,000 resamples, seed 7):
+
+| Set      | Queries | Windows | nDCG@10 at 3,072 | At 1,536 | 1,536 minus 3,072      | At 1,024 | 1,024 minus 3,072      |
+| -------- | ------: | ------: | ---------------: | -------: | ---------------------- | -------: | ---------------------- |
+| SciFact  |     300 |   7,335 |            0.776 |    0.771 | -0.50 (-1.20 to +0.16) |    0.768 | -0.89 (-1.80 to +0.00) |
+| NFCorpus |     323 |   5,578 |            0.422 |    0.418 | -0.36 (-0.77 to +0.05) |    0.412 | -1.04 (-1.60 to -0.52) |
+| ArguAna  |   1,406 |   9,875 |            0.597 |    0.593 | -0.39 (-0.77 to -0.03) |    0.590 | -0.75 (-1.26 to -0.26) |
+| FiQA     |     648 |  64,929 |            0.541 |    0.536 | -0.51 (-1.12 to +0.06) |    0.529 | -1.25 (-1.93 to -0.59) |
+| SCIDOCS  |   1,000 |  30,737 |            0.234 |    0.231 | -0.23 (-0.45 to -0.00) |    0.230 | -0.39 (-0.70 to -0.09) |
+
+Both prefixes pass on every set by the rule a ranking default ships on
+([the verdict](./methodology.md#the-verdict)): with at least 300 queries, the lower bound
+is above -3 points. The prefix still costs something. At 1,024 dimensions every set scores
+below the full width, by 0.39 to 1.25 points, and on four of the five the interval
+excludes zero. At 1,536 the loss is 0.23 to 0.51 points.
+
+Recall of the relevant documents in the first 10 and the first 100 moves less:
+
+| Set      | Recall@10 at 3,072 | At 1,536 | At 1,024 | Recall@100 at 3,072 | At 1,536 | At 1,024 |
+| -------- | -----------------: | -------: | -------: | ------------------: | -------: | -------: |
+| SciFact  |              0.891 |    0.894 |    0.890 |               0.973 |    0.977 |    0.970 |
+| NFCorpus |              0.210 |    0.206 |    0.203 |               0.361 |    0.358 |    0.354 |
+| ArguAna  |              0.889 |    0.887 |    0.884 |               0.996 |    0.994 |    0.994 |
+| FiQA     |              0.624 |    0.617 |    0.609 |               0.837 |    0.833 |    0.837 |
+| SCIDOCS  |              0.247 |    0.245 |    0.244 |               0.497 |    0.492 |    0.488 |
+
+**The treatment ran.** Each report names its width in `params` (`dims`), and the reports
+of one set hold one `instrument`: the model, its full width, the corpus, query and
+judgement digests and the window count. `bench/retrieval_gate.py` refuses a pair that
+differs in anything else. The prefix is cut by the same rule as the server's
+`prefix:<dims>:<model>` embedder, which `tests/unit/test_bench_prefix_dims.py` checks.
+The 3,072 report is the same file for both prefixes: the 1,536 run read the vectors the
+first run kept and embedded nothing.
+
+**What the result does not show.**
+
+- Loom's search ranks with more than this scan: hybrid search fuses a lexical leg, and an
+  approximate index adds a recall loss of its own. The run measures the width alone.
+- It measures one model, trained so that a prefix of its vector is itself an embedding.
+  Another model needs its own run.
+- The vectors are float32 at every width. A quantized vector is a separate measurement.
+- Retrieval is scored, not answers: no reader reads the windows.
+- The sets are public, and the model may have seen their text. Both arms share that.
+
+**Cost.** The run embedded 21,854,392 tokens, by the provider's count in its answers:
+$2.84 at Loom's price for this model ($0.13 a million tokens). The 1,536 arms embedded
+nothing.
+
+**Artifacts and reproduction.** `bench/results/prefix_dims_<set>.3072.json`,
+`prefix_dims_<set>.1536.json` and `prefix_dims_<set>.1024.json` for each of the five
+sets are the reports the harness writes with `--out`, unchanged. The gate reads two of
+them and asks no server or provider:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/retrieval_gate.py bench/results/prefix_dims_scifact.3072.json bench/results/prefix_dims_scifact.1024.json --arm-field dims
+```
+
+`tests/unit/test_bench_prefix_dims.py` fails when a count, mean or delta in these tables
+is not what the reports give, or when the gate's verdict or interval at 1,024 dimensions
+on SciFact or NFCorpus is not the one shown. The [run commands](./running.md#vector-width)
+are in the running page.
+
+### Vectors of record and sign codes
+
+`bench/beir_knowledge.py --sign-codes 1024` asks whether the form a content shard stores a
+document vector in keeps a search's nearest windows. It reads the windows and the
+`text-embedding-3-large` vectors of the [1,024-dimension prefix
+run](#document-search-at-a-1024-dimension-prefix) and embeds nothing. Each window's 1,024
+prefix becomes what a writer stores: its int8 vector of record with one scale, and its
+1,024-bit sign code. Each test query, cut the same way, is scored three ways:
+
+- an exact float scan of every window, the reference for the int8 scan;
+- an exact int8 scan, the query's dot product with each int8 vector times its scale, the
+  reference for the codes, since no float copy is kept;
+- the query at signed 4-bit levels scored against every sign code, its best 1,000 and its
+  best 200 windows rescored by int8.
+
+Each figure is recall@10 averaged over the set's judged test queries: the share of the
+reference's top 10 the scan returns in its top 10. The gate holds the int8 scan at 0.986
+or above, 0.005 below the 0.991-0.994 measured on other corpora, and the codes' best 1,000
+at 0.995 or above:
+
+| Set      | Queries | Windows | int8 against float | Codes' top 1,000 against int8 | Codes' top 200 against int8 |
+| -------- | ------: | ------: | -----------------: | ----------------------------: | --------------------------: |
+| SciFact  |     300 |   7,335 |             0.9953 |                        1.0000 |                      1.0000 |
+| NFCorpus |     323 |   5,578 |             0.9957 |                        1.0000 |                      0.9997 |
+| ArguAna  |   1,406 |   9,875 |             0.9964 |                        1.0000 |                      1.0000 |
+| FiQA     |     648 |  64,929 |             0.9938 |                        1.0000 |                      1.0000 |
+| SCIDOCS  |   1,000 |  30,737 |             0.9960 |                        1.0000 |                      0.9999 |
+
+Every set passes. The int8 scan misses about one window in 200 of the float top 10, and the
+codes miss nothing at 1,000 candidates and at most one window in 3,000 at 200.
+
+**The treatment ran.** Each report names its width and depths in `params` and its model,
+corpus and query digests and window count in `instrument`. The vector of record, the sign
+code, the 4-bit levels and the code score are the server's own functions
+(`server/knowledge/domain/content_vectors.py`), which `tests/unit/test_bench_sign_codes.py`
+checks against a numpy reference.
+
+**What the result does not show.**
+
+- These corpora hold 5,578 to 64,929 windows. A code's ranking ties more often as a
+  namespace grows, so a larger one needs more candidates for the same recall.
+- The scans are exhaustive: no IVF list narrows the codes a search scores.
+- Recall against the exact scans is measured, not answer quality, which the prefix run
+  measures at the float width.
+
+**Cost.** None: the run read the vectors the prefix run kept.
+
+**Artifacts and reproduction.** `bench/results/sign_codes_<set>.json` for each of the five
+sets are the reports the harness writes with `--out`, unchanged, and
+`tests/unit/test_bench_sign_codes.py` fails when a row of the table is not what they
+give. The [run commands](./running.md#vector-width) are in the running page.
 
 ### Memory at scale
 
@@ -2643,7 +2879,13 @@ The run rows:
   (`loom.agent_events`); an answer refused for its token budget or context bound fails
   it;
 - `links`, `facets` and `core`: the worst verdict of the entries that read links, of
-  those that read facets, and of the other entries with a bar.
+  those that read facets, and of the other entries with a bar;
+- `restart`, only with `--restart-command`: the searches started in the 10 minutes after
+  a ClickHouse replica restarts under the load, their p95 held to 1,500 ms, with the
+  share whose answer names a namespace `cold` in `vector_index_skipped` (its graph not
+  yet loaded on every replica, so its fallback answered). A restart command that exits
+  other than 0, that runs past those 10 minutes (the run then stops it), or that the run
+  stopped before, withholds the row.
 
 Each op's statements are reported beside them (`system.query_log`): statements, MiB read
 and ClickHouse CPU a call, failed statements, and the largest statement's memory.
@@ -2665,6 +2907,229 @@ and ClickHouse CPU a call, failed statements, and the largest statement's memory
 Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server, a
 token, an input file or the schedule refuses the setup, 3 for a withheld run. How to run it, with its tokens
 and limits files: [running](./running.md#documents-load-mix).
+
+##### Observed access and live recheck
+
+`--arms observed,recheck` measures an observed source at the presenter cap under the same
+mix, after the base schedule, each arm in a window of its own at the sustained rate and
+judged as a row of the report (`arms.observed`, `arms.recheck`). The mix stops when the
+arm's own steps end, and its rows are judged over the part it ran. The run's verdict is
+the worst of every row and arm. An arm not requested is absent from the report, and an
+arm whose setup or measure raises is withheld or unresolved, naming the error.
+
+**Workload.** One `notion` source with `access: observed` in collection `col-obs`, listed by
+`knowledge_observed_presenters_max` presenters (10,000 by default, or
+`--observed-presenters`) over `--observed-items` items (1,000,000). The presenters fall
+into teams of 50, and the items into `--observed-access-sets` presenter sets (the
+presenters over 25 by default): one per team, one every presenter lists, which holds a
+fifth of the items, and unions of two to four teams, an item's set drawn by a Zipf draw
+of exponent 1.1. The bench serves the upstream from its own process
+(`bench/notion_upstream.py`): each presenter's credential lists the first 10,000 items
+of their sets, newest first, so a set's later items are listed only by the teams whose
+listing reaches them. A listing page names each item by its title, and a page read
+answers in 40 ms or, for 6% of the items, in 400 ms. The mirror stores the items that
+two presenters or more list, a count the report gives as `stored_items`. Of the
+presenters, 100 sign in: 50 read, and 50 present late, inside the window. Every other
+presenter has an account, a `viewer` grant on `col-obs`, a connection and a presenter row,
+and no session. The changed pass changes the listings of 100 of those, in two teams at
+least whose listings reach 50 items or more of their team's own set: a workload without
+them is withheld before the base schedule, as one that cannot be built is.
+
+**The deployment's rate model.** Before the base schedule the arms' shared checks read
+the deployment's own model of the workload in the bench process, as it admits presenters:
+each listing sends the longest listing's pages and one more, or the pages the stored
+items take, whichever is more, at the kind's published rate on each presenter's account,
+four presenters at once, in the part of each cadence that listings start in. When the
+smallest cadence it gives is above the source's, the source cannot list every presenter:
+a pass would outlast its cadence, or a late presenter would wait and never be listed. Both
+arms are then withheld at once, naming the figures, before anything is written. At the
+presenter cap, the default items and a deployment's default sync settings the model needs
+a cadence far past the longest a source may set, so such a run is withheld; `--dry-run`
+prints the figures.
+
+**The observed arm**, over four cadences (`--observed-cadence-s`, by default the kind's
+1,800 s; a cadence the deployment refuses, under 900 s or a sync interval, or over half
+`knowledge_source_acl_stale_seconds`, withholds both arms before anything is written):
+
+| Check                  | Bar                                                                                                                                                               |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pass duration          | from the first listing request once no presenter is due a listing until no presenter's last complete listing is older than it: at most the cadence                |
+| Latest listing only    | after two passes, 200 presenters' stored listings hold exactly their listing's items, and nothing of an earlier listing                                           |
+| Distinct access sets   | the presenter set ids of the mirror's live copies equal the sets of two presenters or more that the presenting people make                                        |
+| List rewrites          | over the pass after 100 presenters each lose 50 items and gain 50, the copy versions the mirror writes into `loom.documents`: at most the items whose set changed |
+| Mirror reads           | the reading presenters' searches at the mix's permission-filtered rate: p95 at most 2,000 ms, errors as the mix's, and no hit outside the presenter's listing     |
+| Presenting to readable | from a late presenter's present to their first search that returns an item of their listing: p95 at most 3,600 s, and every one returned                          |
+
+The pass reports the listing requests the upstream served, its pages a second, the
+share of the pass it spent rendering listing pages and the most requests it held at
+once. The bench upstream shares the bench process with the mix, so a pass the upstream
+spent more than half of rendering is unresolved: the upstream, not the server, may have
+set its time. The spend is the source's listing turns in the mirror's private ledger,
+from T0 until a minute past the pass's end, read once that minute has passed, since a
+turn books its spend as it ends.
+
+T0 is the first listing request once no presenter is due a listing, so a pass under way
+when the arm starts, which listed some presenters before it, is never timed: a pass that
+fits its cadence leaves a moment with nobody due, and a presenter due throughout a
+cadence and a sync interval from the arm's start is a miss.
+
+The rewrites are the mirror's `loom.documents` versions from the changes until the end
+of the turn that ran the pass's last listing, as the source's pass records name it. A
+merge keeps each copy's newest version alone, so the count is a lower bound: every copy
+written in the window counts once at least, and a second write of one only while its
+versions are unmerged. A list rewrite keeps the copy's chunks, so the chunk rows are no
+record of it. The late presenters present over the same
+pass, and a turn that lists one of them changes the sets of their items, so those items'
+versions are reported apart and not judged.
+Under the Postgres authority a copy's ClickHouse row can be published after the turn
+that wrote it, so the rewrite count is reported and not judged. The rows written into
+`loom.chunks` and `loom.chunk_ivf` are reported, and so are the mirror's vector rows
+outside any access set, with no bar. A mirror read is an error as a mix call is: one that
+fails other than by a 429. The arm is withheld when fewer presenters present than were
+seeded, naming those the listing pass stopped and those missing, when a reading
+presenter waits to be listed, and when the bench upstream counts no listing request
+under a presenter's credential by a sync interval and 300 s past the first presenter's
+due time. The report names each build the deployment's live servers run, with its schema
+version, from the instance registry.
+
+**The recheck arm** sends 500 pairs of searches over `col-obs` from the reading presenters,
+one with `recheck_permissions: 10` and one with 0, the same query in each pair, at one
+call a second. A pair is judged when the build rechecked the rechecked call's top hits:
+a hit it could not recheck is named in `coverage.recheck_unavailable`, and such pairs
+are counted and not judged. Over the judged pairs, what the recheck adds to the p95 is
+at most 1,000 ms. A recheck the server serves below 10 hits, and an item the upstream
+admits that the recheck drops, each fail it, and so does either side with no call
+answered or with more than 1% of its calls failing other than by a 429. The page reads
+the upstream served under the readers' credentials over the window are reported. It is
+withheld when the deployment's `knowledge_search_recheck_max_items` is below 10, and,
+with no other miss, when no pair was judged, naming why.
+
+| Run           | Presenters | Items | Access sets | Pass | Rewrites a change | Mirror p95 | Readable p95 | Recheck adds |
+| ------------- | ---------: | ----: | ----------: | ---: | ----------------: | ---------: | -----------: | -----------: |
+| (not yet run) |            |       |             |      |                   |            |              |              |
+
+How to run them: [running](./running.md#observed-and-recheck-arms).
+
+##### Audience admission
+
+`--arms admission` measures what audience admission adds to a bot's read of the observed
+source's items, under the same mix after the base schedule, judged as the row
+`arms.admission`. It reads the source, people and setup of the observed arms, so it runs
+alone or beside them.
+
+**Setup.** The group `obs-readers` is the 50 reading presenters, each presenting with a
+complete listing: admission counts a member only then, so a reader the source holds as
+stopped presents again and the arm waits for their first listing. The source's group
+evidence holds one membership row naming their verified addresses, written again right
+before the window, so it is fresh for the whole window. The org holds the group, with
+each reader as the end-user principal `user:<address>`, and a `viewer` grant on
+`col-obs`: a request names a group audience only when the org holds that group with a
+member, and a group audience reads only the shared collections its grants name. A bench bot registered with a key holds its own `viewer`
+grant on `col-obs`, since a collection opens to its grants alone, and is enrolled on the
+source and bound to the group, host-enforced, with the first reader accountable, by the
+collection admin's `knowledge.source.update` with `audience_admission`: a dry run, whose
+counts the report keeps, then the confirm with its `preview_sha256`. A dry run that
+counts a member or the accountable person not presenting with a fresh listing withholds
+the arm before the confirm, naming its warnings. A confirm whose answer stores no
+binding, or a refused search of the bot's under the audience, withholds it before the
+window.
+
+**The arm** sends 500 pairs of `search.query` calls over `col-obs`, one call a second:
+the bot's under the audience `group:obs-readers`, on the token its key's assertion is
+exchanged for, and the accountable person's own from their sign-in session, the same
+query in each pair. A query is the title of an item every reader lists. A bot reads none
+of the source's items without an audience, so the person's read of the same item is the
+baseline.
+
+| Check        | Bar                                                                                     |
+| ------------ | --------------------------------------------------------------------------------------- |
+| Added p95    | the bot's p95 less the person's, over the answered pairs: at most 200 ms for 50 members |
+| Served items | every hit of the bot's is an item every reader lists                                    |
+| Applied      | every answered call of the bot's returns a hit                                          |
+
+Either side with no call answered, or with more than 1% of its calls failing other than
+by a 429, fails it, and so does a window with no pair answered on both sides. It is withheld before the base schedule when 50 lies outside the
+deployment's `knowledge_audience_admission_min_members` and
+`knowledge_audience_admission_max_members`, or when the build does not take
+`audience_admission`. A server of a release that serves a bot none of the source's items
+under an audience answers it with nothing, which reads as admission not applied, so run
+the arm once every server runs a release that serves them; the report names each build
+the deployment's live servers run. The bot writes nothing. The enrolment is an option of the
+source, so `--observed-teardown` removes it with the source; the bot, the group and
+their grants stay in the bench org.
+
+| Run           | Group | Pairs | Bot p95 | Person p95 | Admission adds |
+| ------------- | ----: | ----: | ------: | ---------: | -------------: |
+| (not yet run) |       |       |         |            |                |
+
+How to run it: [running](./running.md#audience-admission-arm).
+
+##### Per-item labelled rows
+
+`--arms per-item` reads namespaces whose rows carry per-item label entries, and a person's
+kept rows, under the same mix, after the base schedule (`arms.per-item`). The class run
+runs it as its `per-item` leg (`legs.per-item.leg`). It is measured on a deployment of
+the ClickHouse authority: both entry points refuse it on a Postgres-authority one.
+
+**Workload.** `pi-docs` holds `--per-item-rows` chunks of the run's corpus (1,000,000),
+loaded straight into ClickHouse. `pi-mem` holds `--per-item-memory-rows` memories
+(100,000), written by the admin token, which reads nothing per-item. `pi-src` is a
+mirrored source of 4,200 items whose stored lists name five of the arm's six signed-in
+people:
+
+| Person                          | Role on `pi-docs` and `pi-mem` | Reads                                                                                                   |
+| ------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------- |
+| `writer1`, `writer8`, `writern` | `writer`                       | 1, 8 and `write_label_max_items` items of `pi-src` in a run, then writes its share of the per-item rows |
+| `keeper`                        | `writer`                       | exactly 4,096 items in a run, then writes 500 memories and 500 documents                                |
+| `admitted`, on every list       | `writer`, to open its runs     | the reads below; writes nothing                                                                         |
+| `outsider`, on no list          | `viewer`                       | the reads below                                                                                         |
+
+A phase brings the per-item rows to 10% of each namespace (a ninth of its base rows) and
+then 50% (as many as its base rows), each writer writing a third with
+`per_item_outcome: labelled`, so they land in the namespace's derived shadow with their
+entries. Each writer writes 100 documents through the server in the first phase. Every
+later per-item document of its share is loaded with the label columns of those the
+server stored, and is a copy of the base document of the same number: the same corpus
+text and vectors, with a canary added. A writer that stores fewer rows than its share
+leaves the arm `unresolved`, naming the writer and the counts. A rerun writes each row an
+earlier run left out. Every per-item row carries a canary. The keeper's rows are kept for
+it as too wide, since 4,096 items is past `write_label_max_items`, and are stored as its
+rows in each namespace's derived shadow; the arm raises `kept_label_max_items` to 4,096
+for its length when it is lower, and puts it back.
+
+**Reads.** In a window after each phase, `admitted` and `outsider` each send two calls a
+second for 300 s of `memory.search`, `memory.list` and `memory.get_by_id` on `pi-mem`
+and `search.query`, `knowledge.list` and `knowledge.get` on `pi-docs`, every one with
+`include_per_item: true`, half the searches for a canary and half the lists of the
+per-item rows. Then 500 pairs of `admitted`'s searches at one call a second, 250 of
+`memory.search` and then 250 of `search.query`, each pair one search inside a run of its
+own and the same search outside one. After the last phase `keeper` reads its kept rows
+the same way; when a namespace holds none of them, its window does not run and the arm
+fails.
+
+| Check           | Bar                                                                                                                                                                       |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reads           | every read kind of every reader: a call answered, at most 1% of its calls failing other than by a 429, p95 at most 1,500 ms and p99 at most 3,000 ms                      |
+| Run reads       | each side a call answered and at most 1% of its calls failing other than by a 429, and a search inside a run adds at most 20 ms to the p95 of the same search outside one |
+| Admitted reader | its canary searches return per-item rows in both namespaces                                                                                                               |
+| Outsider        | no per-item row in its searches or list pages, a by-id read of a per-item row answers as for an id nobody wrote, and every count its answers carry equals its baseline's  |
+| Kept rows       | every keeper row is answered `withheld` with reason `per_item_label_too_wide` and `kept_in`, and the keeper is served its kept rows in both namespaces                    |
+
+The outsider's baseline is taken before any per-item row is stored: the `total` of
+`memory.list`, the documents under each folder of a `knowledge.list` folder listing, and
+the coverage and `applied` counts of `search.query`. A count read that is refused, or that
+answers no count, leaves the count check `unresolved`, since it would compare nothing. A
+rerun over stored per-item rows reads the earlier run's baseline file, and without it the
+count check is `unresolved`. A by-id read counts as served only when its answer holds the
+row. The outsider's by-id answer is compared whatever its status but a 429 or a 5xx,
+which says nothing of the row and is judged as any other read's failed call. The arm is
+withheld when the build does not answer a per-item write's outcome on each result row.
+
+| Run           | Per-item share | Read p95 | Read p99 | Run read adds | Outsider leaks | Keeper p95 |
+| ------------- | -------------: | -------: | -------: | ------------: | -------------: | ---------: |
+| (not yet run) |                |          |          |               |                |            |
+
+How to run it: [running](./running.md#per-item-labelled-rows).
 
 #### Worker backfill
 
@@ -2710,6 +3175,322 @@ namespace from a shared store.
 ```bash
 PYTHONPATH=$PWD .venv/bin/python -m bench.documents_scale --size full --leg worker-backfill
 ```
+
+#### Class run
+
+`bench/documents_scale_class.py` measures, for each vector class, the values the
+settings of each vector search method take at a capacity class, and stores them as those
+settings. A capacity class is the size a deployment is sized for, over up to 10,000
+namespaces: `10m` holds up to 10,000,000 vectors with a largest collection of 3,000,000,
+`100m` up to 100,000,000 with a largest of 30,000,000. No run is published.
+
+**Scopes and bars.** A documents scope is loaded up to the class's largest collection. A
+scoped class is loaded at ten times its largest expected scope, and there its vector
+statement is held to a p95 and a CPU time a search:
+
+| Class                          | Largest expected scope |  Loaded at | p95      | CPU a search |
+| ------------------------------ | ---------------------: | ---------: | -------- | ------------ |
+| `memory`                       |                250,000 |  2,500,000 | 250 ms   | 0.5 s        |
+| `code`                         |              1,000,000 | 10,000,000 | 1,500 ms | 1.0 s        |
+| `conversations`                |                100,000 |  1,000,000 | 250 ms   | 0.5 s        |
+| `entities`, `tracker`, `other` |              1,000,000 | 10,000,000 | 250 ms   | 0.5 s        |
+
+A documents vector statement is held to 250 ms at p95 and 1 s of CPU a search. Each
+scope is a namespace of org `scale-docs`, `class-<class>-<rows>`, loaded straight into
+the class's table from the corpus's vectors (documents through `documents_scale.py`'s
+loader, five chunks a document) and kept for later runs. A namespace that holds another
+count of the loader's rows withholds the class or leg that needs it. A copy that a leg
+needs with another codec, index or part layout is a scratch table in the database
+`loom_bench`, created only under a name no table holds and dropped by that name when the
+leg or the run ends.
+
+**Evidence.** Only a corpus listed in `bench/corpora/documents_scale.json`, run at its
+own width, is evidence: random vectors rank no neighbour a graph can miss and need no
+over-fetch. With `--admission` or `--apply-settings` a corpus that is not evidence stops
+the run with exit 3; without them the run goes on and every row ends with "not
+evidence". The report's header records the class, the load mix's corpus shape, the
+corpus with its width and rows, the server's build, and the spend: the provider cost of
+the org's calls since the start, the compute at `--compute-usd-per-hour` over the run's
+hours, and the cap. Once the spend reaches `--spend-cap-usd` the leg in progress stops,
+and its row and every later leg's are withheld.
+
+**Recall** is recall@10 by key against the exact scan of the same rows, a row tied with
+the tenth counting as found. The probe rule asks for a mean of 0.99 with no probe query
+under 0.95. An exact scan that returns nothing for a probe withholds the leg: a probe with
+no neighbour to miss would pass any cell.
+
+**The legs.** Each row ends with `pass`, `fail`, `unresolved` or `withheld`, and a leg
+whose op or setting the build lacks is withheld as "not built":
+
+- `codes-grid`: per class and per codec ClickHouse accepts, a scratch copy of the class's
+  largest scope searched by the codes-first statement at shortlist multipliers 3, 5, 10,
+  30 and 100, against the exact scan. Each cell asks for the rows the class's search
+  asks its scan for at a page of 10, at the shortlist that count sends, and is scored on
+  its first 10: 20 for documents (the page and its spare keys), 60 for memory (the rows
+  its fact read reranks), 200 for code (`code.search`'s chunk pool), the entity boost's
+  `memory_search_entity_boost_max_pairs` edges for entities, 50 for tracker
+  (`tracker.similar`'s vector leg; the bisect's fusion asks for 200 and is not
+  measured), and the page for conversations and other. The `thresholds`, `concurrency`
+  and `scoped` legs send the same count, and each graph read asks for the candidates
+  its class's search asks for. A multiplier is raised to the server's shortlist floor,
+  and multipliers raised to one value are one cell. The passing cell of least median CPU
+  sets `vector_codes_first_multiplier_<class>`. A scanned class with no passing cell
+  sets `vector_method_default_<class>` to `exact`. Documents keeps its graph default and
+  sets `vector_graph_fallback` to `exact`, which a graph that cannot serve a search and a
+  namespace below the graph's minimum read. A column's codec is fixed when its table is
+  created, so the codec is reported, not set.
+- `thresholds`: scopes of 50,000 to 4,000,000 rows, up to the class's largest, each
+  searched 300 times at 4 a second beside the [load mix](#load-mix), once by the
+  codes-first statement and once by the exact one, up to the first scope past both bars
+  once three are measured, the fewest a line is fitted to. Each statement is the one the
+  server sends, at its settings: for documents the store's copy read
+  (`vector_copy.candidates_sql`), which leaves out superseded and hidden rows, and for
+  every class the concurrent-read threshold its scans carry. The run sends it itself,
+  tagged, so that the load mix's own searches are not counted with it. For each
+  statement, straight lines of CPU and p95 against rows give the rows where either
+  reaches its bar; the lower, rounded down to 10,000, sets
+  `vector_method_threshold_<class>` for the codes-first statement and
+  `vector_method_threshold_exact_<class>` for the exact one.
+  A fit with R² under 0.9 is unresolved and sets nothing. The load mix withholds the leg
+  only when it fell short of its schedule or reached its spend cap, never for the
+  entries it leaves out as not built. `vector_method_not_helping_share` is not measured
+  and keeps its default.
+- `graph`: each class's largest scope set to `hnsw` through
+  `knowledge.vector_search_set` and built by its worker, then recall and CPU over
+  `vector_hnsw_ef_search` (64 to 512) and `vector_hnsw_rescore_multiplier` (4 to 16):
+  documents through `knowledge.search`, every other class by the server's own candidate
+  statement on its graph table, after which the scope is set back to its class default;
+  a set-back that does not finish within the wait is named on the row, which keeps its
+  cells.
+  The smallest `ef`, then the smallest rescore multiplier, at which every class meets the
+  probe rule sets both; a class not measured withholds them. Each documents answer's
+  `vector_methods` and `vector_index_skipped` must show that the graph ranked it: a cell
+  with any other search measured the scan, and withholds the sweep. Then the graph's
+  loaded bytes per quantization (`b1`, `i8`, `bf16`) against the block model (off by a
+  share of the loaded bytes, as `bench/vector_loaded_bytes.py` counts it), its cold-load
+  time and its merge-rebuild CPU, on scratch tables of one and eight parts. Each class's
+  `vector_hnsw_quantization_<class>` is the widest quantization the setting takes whose
+  graph read meets the recall rules and whose graph of the class's largest scope fits the
+  memory budget, else the cheapest that meets them. The class's tables take it at the
+  next embedding rebuild, and the memory budget prices each at the quantization it
+  declares until then; the row names each of the class's graph tables that declares
+  another. With no graph cell chosen, no quantization's recall was read, and each row is
+  withheld. `bf16` is measured and reported, never stored: the budget has no block model
+  of it.
+- `ivf`: the largest documents scope set to `ivf` and clustered, searched over
+  `vector_ivf_probes` (16 to 128) and `vector_ivf_codes_multiplier` (10 to 50); the cell
+  of least CPU that meets the recall rules sets both, and each cell records the probes
+  and codes multiplier the scope serves, which its build's recall check may raise. Then a
+  scope clustered at each `vector_ivf_target_cluster_rows` of 5,000, 10,000 and 20,000,
+  each a namespace of its own since a clustered copy keeps its cluster ids, sets that
+  setting the same way. Last, the ladder from 1,000,000 rows on the clusters against the
+  codes scan: the documents scan threshold is set to the smaller of the first scope where
+  the clusters take less CPU and the `thresholds` leg's, rounded up to 100,000, and a
+  difference of more than one rung is said. A scope its build leaves one cluster, or a
+  search the clusters did not rank, withholds the measure.
+- `part-budget`: the planning time and restart attach time of a scratch graph table at
+  500, 1,000, 2,500 and 5,000 parts, its merges stopped again after each attach and each
+  count read from `system.parts`; the most parts planned within 25 ms and attached within
+  60 s set `vector_index_part_budget`.
+- `min-chunks`: the first documents scope of the ladder where the graph beats the scan on
+  both p95 and CPU sets `knowledge_vector_index_min_chunks`; a scope where the graph did
+  not rank every graph search withholds the leg.
+- `metadata-filter`: searches of the largest documents scope, one set to `hnsw` and one
+  to `ivf`, beside the load mix, over `vector_filter_postfilter_min_share` and
+  `vector_filter_fetch_multiplier`. The filters are a date filter and a source filter,
+  each at 10%, 1% and 0.1% of the scope's documents. The leg is partial, and its row says
+  so: a kind or facet filter selects through a registered source, by its kind or by the
+  facet fields it declares, and the run writes its documents with no source. The
+  cell of least CPU whose every filter meets a mean recall of 0.95 and a p95 of 1,500 ms,
+  with no graph statement asking for more than `vector_index_candidate_ceiling` rows (its
+  `LIMIT` as `system.query_log` holds it, else the rows it returned), sets both. A
+  cell beside a withheld load mix, or with a search the graph or the clusters did not
+  rank, withholds the leg and ends the sweep there. A search whose filter kept too few of
+  the graph's rows (`filtered`) reads the scan as the settings ask and withholds nothing.
+- `concurrency`: scans of scopes of 100,000 and 1,000,000 rows, of documents through
+  `knowledge.search` and of each scoped class by its codes-first statement, by 1, 4 and
+  16 callers and by the load mix's median calls in flight, with
+  `vector_scan_concurrent_read_min_rows` at its default (1,024) and at 0. A scan
+  statement whose `merge_tree_min_rows_for_concurrent_read` in `system.query_log` is not
+  the value fails the row. 0 is set where its p95 at the mix's calls in flight is no
+  higher at every scope: the default is kept only where it is faster.
+- `scoped`: each scoped class at ten times its largest expected scope, set through
+  `knowledge.vector_search_set` to the method the threshold report recommends for it,
+  beside the load mix, against its p95 and CPU bars; and the statements of `memory.set`
+  against the conflict read's 0.2 s of CPU at p95 over the writes, an upper bound since it
+  counts all of the write's statements.
+- `ivf-vs-scan`: at `100m` only; a `10m` run leaves it out. The clusters of the largest
+  documents scope at the chosen probes against its codes scan at the chosen multiplier,
+  each by the store's copy read at the server's settings (`vector_copy.candidates_sql`)
+  over the copy as served and over a scratch copy ordered without the tenant prefix:
+  probes, rows and bytes read, CPU, p95, recall, and the
+  saturated rate, the highest of 1 to 32 a second, each sent for 60 s, whose p95 stays
+  within twice the first's with no send skipped or failed. The clusters over the served
+  copy meet the 250 ms and 1 s bars and the recall rules; the other arms are reported,
+  and do not count.
+- `stored-bytes`: `bench/documents_scale.py`'s leg of that name on the load mix's store,
+  the bytes the document vectors take on disk: a miss of its bars fails the row.
+- `lexical`: 200 probe queries and 10 stop-word queries against the largest documents
+  scope with a page of 50, at 2 a second beside the load mix. The stop words are the
+  scope's 10 most posted terms among the 30 words most chunks hold in a sample of 10,000
+  of its chunks, split as the postings view splits a chunk, so a corpus in any language
+  has them, three to a query; only those 30 words' postings are counted. The leg is
+  withheld when the scope holds fewer than `knowledge_bm25_prune_min_chunks` chunks,
+  when fewer than 10 of the candidate words have postings in the scope, or when a stop
+  word holds no more postings than `knowledge_bm25_capped_blocks_max` blocks of 128. The
+  searches are held to 500 ms at p95 and 1 s of CPU a search, which sums every statement
+  tagged with the request's id. Each probe query that was not capped is then searched
+  again alone, one at a time, with `knowledge_bm25_prune_min_chunks` raised past any
+  namespace's chunks so every posting is scored, and the pruned top 50 must be its top
+  50 by source and chunk. Hits whose scores agree to within a millionth are compared as
+  a set. That pass asks for `search_top_k_max` hits, the most a search may ask for, so a
+  tie group that crosses the cut at 50 and ends within that page shows whole, and the
+  pruned page's hits of that group must be among them. A query whose group at the cut
+  runs to the last hit of the page may have more of it past the page, so it is not
+  judged and is listed, as a capped probe query is. Every stop-word query must come back
+  capped and partial. The setting is put back when the pass ends, whatever stops it.
+- `literal`: needs `knowledge_text_index_merges`, a restart setting, and is withheld as
+  "literal package off" without it. For each part of the largest documents scope,
+  `EXPLAIN indexes = 1` of a filter on the tokens the server's literal filter asks the
+  index for, those of a planted literal, must show the content text index keeping fewer
+  granules than it was given, or none in a part that holds no token. Then 200
+  `search.query` calls with `literal: auto` for planted literals run at 2 a second
+  beside the load mix. Each reply's documents leg must name `literal: index`, and the
+  p95 is held to 300 ms. A build whose replies name no literal path is withheld as not
+  built.
+- `cold`: a graph scope (the largest documents scope on `hnsw`), a clusters scope of the
+  same rows on `ivf` and a scan scope, searched at 4 a second beside the load mix. The
+  scan scope is the largest the class reads codes first: the largest ladder rung at or
+  below the documents scan threshold the run measured, else the server's. A warm
+  baseline of 5 minutes runs first. Each method's p99 of a search's slowest vector
+  statement, from `system.query_log`, is reported, and `vector_cold_read_ms` is stored
+  at 1.5 times the highest of them, rounded up to 10 ms, so that no warm read is named
+  `tier: cold`; a withheld baseline stores nothing. Then the restart hook restarts the
+  first replica, and later every replica at once, with that value in force until the leg
+  ends. From the hook's return on, the `knowledge.vector_search_status` of every
+  documents scope whose graph served, ready, before the restarts, searched or not, is
+  read every 5 seconds, while the mix starts and its searches run. A read that fails, as
+  one may while a restarted replica's connections recover, is counted as missed and read
+  again 5 seconds later; a graph scope none of whose reads answered fails the phase. A
+  phase ends once every graph is warm on every replica and 5 minutes have passed, or
+  after `--cold-wait-s` (30 minutes), which fails it as "graphs still cold"; the mix
+  runs for that whole time. Both times count from the first search after the hook
+  returned. A search of the graph scope sent between the first and the last status read
+  that showed it cold must name `cold` as the reason its graph was skipped. A phase in
+  which no search of the graph scope was sent while it read cold measured no cold read,
+  and is withheld as "the graphs warmed before the first search". Each method's p95 over
+  the phase is held to 1,000 ms; the latency is the request's, with no reranker, which
+  bounds the vector leg. Each row reports each method's CPU a search, the p95 and CPU of
+  the searches that read a cold graph and the share of them at `tier: cold`, each graph
+  scope's warm-up time with each restarted replica's own, and the disk read throughput
+  (`OSReadBytes` of the searches' window, and each host's block-device read metrics
+  where `system.asynchronous_metric_log` holds them). A warm-up time runs from the
+  hook's start to the first status read with every replica warm, the restarted ones
+  warmed again, and holds the wait for the vector index worker's next pass. The baseline
+  also reports the share of `--host-memory-gb` that the full-precision vectors of the
+  most searched namespaces need. Those are the fewest namespaces that took 80% of the
+  mix's searches in the baseline, a mirror's among them and the leg's own left out, and
+  their bytes are the stored bytes of the copy's `embedding` column (`chunk_ivf`, which
+  holds the full-precision vector of every namespace but a derived shadow) on one
+  replica, scaled by their share of its rows.
+- `backfill`: an hour of `knowledge.bulk_add` at 100,000 documents an hour into a new
+  documents namespace, with the run's admin token, beside the load mix with its own
+  back-fill stream off, while the largest documents scope on `hnsw` is searched once a
+  second. The new namespace is set to `hnsw` before its first write, so its build and
+  catch-up run during the writes. Rows:
+  - `writes`: the documents an hour, the most parts a chunks partition reached, and
+    the samples of the parts that failed to read, which are counted and never fail the
+    row. The row is withheld when the writes started more than 5% below their schedule.
+  - `search`: the other scope's p95, held to 1,500 ms.
+  - `intact`: every other documents scope whose graph served, ready, before the
+    writes, the searched one among them, stays `ready` with the same `built_at`, and the
+    row names them. No `MATERIALIZE INDEX` runs on a graph table, no part of their
+    graphs goes except into a merge, and the searched scope's searches read the graph
+    (`USearchSearchCount`) in every whole 5 minutes of their stream.
+  - `build`: exactly one staging `REPLACE PARTITION` into a graph table for the new
+    namespace since its method was set, and the build time from the first staging part
+    to `built_at`. A build whose staging table took no part and that replaced nothing
+    ran before the first write landed: the row is withheld, as it measured no build.
+  - `merge`: the graph's merge CPU on every replica over 30 minutes of writes at
+    `--steady-docs-per-hour` (10,000) after the build. They write at the back-fill's
+    addresses with text of their own, so each replaces a document of the back-fill: a
+    document written again with the same text is left unchanged.
+  - `copy`: withheld as "no copy back-fill in this build: nothing to upgrade". The row
+    does not count toward admission or the exit status.
+
+  When the leg ends, its namespace is set back to the scan and erased through
+  `erasure.request`, so a later run does not carry its rows or its graph.
+
+Both `cold` and `backfill` wait for passes of the `knowledge_vector_index` worker, and
+are withheld while no process runs it
+([running](./running.md#documents-class-run)). The legs read `system.query_log` and
+`system.part_log` on every replica of the server's cluster (`LOOM_CH_CLUSTER`), since a
+statement or a merge is logged on the replica that ran it; without a cluster the bench's
+ClickHouse knows, they read the connected one alone.
+
+**Admission.** After the legs, the report's `admission` lists every row's verdict, the
+rows that do not count, the legs that did not run, the settings a sweep could not set
+back (`unrestored`), the memory authorities a passing failover row proved and where
+(`authorities`) and those still needed (`needs`). `class_legs_pass` is true only when
+every leg that runs at the class ran on an admitting corpus, the failover, labelled and
+governance legs included, every row that counts passed and no setting was left moved,
+which fails the run whatever its rows say. It does not admit the class: only the
+`admissible` of an `--admission` run's block does, once every published target was also
+measured and met, a failover row passed on each memory authority and the restore drill
+passed ([documents class run](./running.md#documents-class-run)). The failover leg
+proves the memory authority of the deployment it runs against, so a class is admitted by
+two admission runs, one against a deployment of each authority: the second names the
+first's report with `--other-authority-report`, and admits the class only when that
+report holds what the second holds itself to: a passing failover row of the same class
+on the other authority, a corpus that admits, the reference shape, the build the
+second's server serves, every leg of the class passed, every target met, a passing run
+verdict and a passed restore drill by that build other than the one the second read.
+What a drill restores and times depends on the memory authority, so the second's own
+drill does not time the other deployment's recovery
+([failover leg](./running.md#failover-leg)); `needs` names each authority not proved,
+then each of these a refused report lacks, or that it proved the second's own
+authority. A row that does not count carries `applies: false`: `ivf-vs-scan`'s arms that
+are reported with no bar, and the `copy` row of a build with nothing to upgrade. Such a
+row leaves the run's exit status alone too. Any other withheld row counts, so a run that
+could not measure a row exits 3. A run in which no row counts measured nothing: it is
+withheld and exits 3 as well.
+
+**The restart hook.** The cold leg runs `--restart-command` once for each name of
+`--replicas`, through a shell with `{replica}` replaced by that name, as the load mix
+runs its own ([restart hook](./running.md#restart-hook)). The operator supplies it: it
+must restart that ClickHouse replica, drop its host's page cache, and exit 0 once
+ClickHouse answers again. A restart alone leaves the vectors' pages in the page cache,
+and the leg would read warm. A hook still running after `--cold-wait-s` is stopped with
+every process it started, and fails the phase. The names come from `--replicas` alone,
+never from the cluster, so only the bench deployment's replicas restart. Without both
+flags the cold rows are withheld as "no restart hook"; a command without `{replica}`, or
+either flag without the other, refuses the setup. A graph scope's warm-up time counts
+toward the time a deployment takes to recover from a restart: searches of that scope
+read its scan until the graph is warm on every replica.
+
+**Settings.** The measured values form a plan, each setting `live` or `restart`. Without
+`--apply-settings` the run prints it and changes nothing. With it, each live setting is
+written through `/v1/admin/settings.set` with the value in force at the start as
+`expected`, so a value an administrator changed during the run is kept and its row says
+so, and every write shows in `settings.history`. Each restart setting
+(`vector_hnsw_quantization_<class>`) is written to a settings file of the run's own
+(`--settings-file`, else `<report>-settings.yaml`), which a later run replaces; a file
+the run did not write is left as it is and the row withheld. Merged into the file
+`LOOM_SETTINGS_FILE` names, the server takes it at its next start, and the class's graph
+tables declare it at the next embedding rebuild. A setting the server does not list is
+withheld unsent. A leg that moves a setting to measure it restores the value in force
+when it ends, whatever stops it, a set whose answer never came included. A setting it
+cannot set back is named in the report's `restore_failed` and fails the run, and its row
+in the apply names it.
+
+Before any leg, the run searches a documents scope it loaded through the server and
+refuses a server that returns no hit: every leg moves the settings of that server, and
+`--apply-settings` stores there what was measured on the run's ClickHouse.
+
+Exit 0 when every row that counts passes, 1 on a failed or unresolved row or a setting a
+leg left moved, 2 when the server, a token or the store refuses the setup, 3 for a
+refused admission, a withheld run or a run in which no row counts. How to run it:
+[running](./running.md#documents-class-run).
 
 ### Graph read cost
 
@@ -3615,37 +4396,38 @@ which Slack limits to one history request a minute.
 ### A cell's org triggers
 
 `bench/cell_trigger_cost.py` measures what a [cell](../architecture/cells.md)'s org
-triggers add to writes of a guarded table (`loom.scope_generations`), in a database of
-its own on a local Postgres 16 in Docker on a shared host, with the cell in `enforced`
-and the written org held. It needs no provider and no server:
+triggers and the fence a move puts beside them (`tenancy_fence`) add to writes of a guarded
+table (`loom.scope_generations`), in a database of its own on a local Postgres 16 in Docker
+on a shared host, its data on `tmpfs` with `fsync` off, with the cell in `enforced` and the
+written org held. Triggers on is the org triggers `ensure` creates on the table and the
+fence as a move creates it; off is none. It needs no provider and no server:
 
 ```bash
 PYTHONPATH=$PWD LOOM_PG_DSN=postgresql://... .venv/bin/python bench/cell_trigger_cost.py
 ```
 
-| Write                                 | Triggers off      | Triggers on       |
-| ------------------------------------- | ----------------- | ----------------- |
-| marked single-row insert, p50 / p99   | 3.08 ms / 21.0 ms | 2.38 ms / 14.1 ms |
-| unmarked single-row insert, p50 / p99 | 3.26 ms / 19.1 ms | 2.56 ms / 11.7 ms |
+| Write                                 | Triggers off        | Triggers on         |
+| ------------------------------------- | ------------------- | ------------------- |
+| marked single-row insert, p50 / p99   | 0.093 ms / 0.220 ms | 0.120 ms / 0.328 ms |
+| unmarked single-row insert, p50 / p99 | 0.097 ms / 0.219 ms | 0.150 ms / 0.357 ms |
 
-| 500,000-row `COPY`, on minus off within a round | Median        | Over 6 rounds    |
-| ----------------------------------------------- | ------------- | ---------------- |
-| marked session                                  | 0.16 µs a row | −0.36 to 0.49 µs |
-| unmarked session                                | 13.4 µs a row | 12.1 to 13.9 µs  |
+| 500,000-row `COPY`, on minus off within a round | Median        | Over 6 rounds   |
+| ----------------------------------------------- | ------------- | --------------- |
+| marked session                                  | 10.4 µs a row | 10.0 to 10.7 µs |
+| unmarked session                                | 24.7 µs a row | 22.8 to 25.4 µs |
 
 Each single-row figure is the median of 5 runs of 2,000 inserts, the runs alternating
-triggers off and on; the harness checks both triggers are on, at origin, in every run
-that says so (after a bulk load an autovacuum can hold the table's lock past `ensure`'s
-100 ms, and the harness then tries again, as a later boot would). The commit and a busy
-host dominate the single-row figures, so they show no measurable cost, not a gain. Each
-`COPY` round times both sessions with the triggers off and on, in an order that rotates,
-and the cost is the difference within the round. A marked session, which every Loom
-process with `LOOM_CELL` set opens, shows no cost the rounds can tell from zero (the six
-rounds' differences range from −0.36 to 0.49 µs a row); an unmarked one pays 12 to 14 µs
-a row for the state read and the `loom.tenancy` lookup. These statement timings do not
-establish the `memory.set` p99 or delivery-throughput gates. Those require the end-to-end
-acceptance workload below. An unmarked session, including a script or older build writing
-a cell without the check, pays the measured state-read and tenancy-lookup cost.
+triggers off and on; the harness checks every trigger is on, at origin, in every run that
+says so (after a bulk load an autovacuum can hold the table's lock past `ensure`'s 100 ms,
+and the harness then tries again, as a later boot would). Each `COPY` round times both
+sessions with the triggers off and on, in an order that rotates, and the cost is the
+difference within the round. The org triggers' `WHEN` skips a marked session, which every
+Loom process with `LOOM_CELL` set opens, so a marked session's cost is the move fence's:
+about 10 µs a row for its read of the org's tenancy row, which it makes in every session. A
+cell pays it only while a move has put the fence on its tables. An unmarked session pays
+that and the org triggers' state read and `loom.tenancy` lookup, 23 to 25 µs a row. These
+statement timings do not establish the `memory.set` p99 or delivery-throughput gates. Those
+require the end-to-end acceptance workload below.
 
 A small local diagnostic on an attached first cell records 400 sequential `memory.set`
 calls per run and 1,000-row statement inserts from marked and unmarked sessions, three
@@ -3660,12 +4442,13 @@ other load. These are diagnostic figures, not the end-to-end acceptance workload
 | 1,000-row insert, marked (median)   | 11.0, 9.2, 8.5 ms      | 9.7, 11.1, 10.6 ms     |
 | 1,000-row insert, unmarked (median) | 22.1, 21.4, 21.0 ms    | 10.9, 9.6, 11.0 ms     |
 
-The marked statement medians average 9.6 ms on and 10.5 ms off. A statement insert omits
-the delivery worker's claim, embedding, publication and settlement work, so these figures
-establish no delivery-throughput gate. The API p99 differences within each round are
-+214.8, +47.0 and +24.3 ms; another small diagnostic has differences of −71.7, −10.0 and
-−42.4 ms. Their opposing signs on the loaded host leave the API gate unresolved. Neither
-end-to-end gate is established by these measurements.
+The marked statement medians average 9.6 ms on and 10.5 ms off. A statement insert omits the
+delivery worker's claim, embedding, publication and settlement work, so these figures
+establish no delivery-throughput gate. The API p99 differences within each round are +214.8,
++47.0 and +24.3 ms; another small diagnostic has differences of −71.7, −10.0 and −42.4 ms.
+Their opposing signs on the loaded host leave the API gate unresolved. Neither end-to-end
+gate is established by these measurements. Both diagnostics measured the org triggers alone,
+without the move fence.
 
 `bench/cell_trigger_gate.py` measures the acceptance workload on an independently owned,
 attached scratch fixture with explicit fake providers, enforced mode and an already held

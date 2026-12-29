@@ -9,6 +9,12 @@ import { Agent } from "./agent.js";
 import { LoomClient } from "./client.js";
 import { NotAppliedError } from "./errors.js";
 import {
+  BATCH_THREADS,
+  EMAIL_THREAD_MEDIA_TYPE,
+  EMAIL_THREAD_PUT,
+  GZIP_ABOVE_BYTES,
+  ISSUE_THREAD_MEDIA_TYPE,
+  ISSUE_THREAD_PUT,
   OBSERVATIONS_PER_COMMIT,
   PUSH_PROFILE_DIGEST,
   type PushDocument,
@@ -118,6 +124,26 @@ function harness(fake = new FakeTurn()) {
 
 function doc(id: string, revision = "r1"): PushDocument {
   return { id, title: `Page ${id}`, text: `the text of ${id}`, revision };
+}
+
+const RECORD = {
+  title: "Export fails",
+  opened_at: "2026-03-01T09:00:00Z",
+  number: "ENG-7",
+  comments: [{ created_at: "2026-03-02T10:00:00Z", body: "Reproduced." }],
+};
+
+function thread(id: string): PushDocument {
+  return { id, title: "", revision: "r1", shape: "issue_thread", thread: RECORD };
+}
+
+const EMAIL = {
+  mailbox: "help@example.com",
+  messages: [{ message_id: "<m0@example.com>", sent_at: "2026-03-01T09:00:00Z", body_text: "Monday?" }],
+};
+
+function email(id: string): PushDocument {
+  return { id, title: "", revision: "r1", shape: "email_thread", thread: EMAIL };
 }
 
 const OPTS: PushSessionOptions = { namespace: "docs", source: "pages" };
@@ -709,6 +735,161 @@ describe("PushSession", () => {
     expect([result.written, result.retired, result.refused]).toEqual([1, 0, { validation_failed: 1 }]);
     const done = fake.ops("knowledge.source.worker.commit").at(-1) as Json;
     expect(done.counts).toMatchObject({ listed: 2, failed: 1 });
+  });
+
+  // Fails when an issue thread is sent other than as its record's JSON with sorted keys
+  // under the record's media type, or a record the server's format refuses is counted
+  // other than `invalid_format`.
+  it("sends an issue thread as its record to a server that composes it", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT];
+    fake.putBatch = (ids) => ids.map((id) => ({ status: id === "bad" ? "invalid_format" : "stored" }));
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      await push.put(thread("eng-7"));
+      await push.put({ ...thread("bad"), thread: { ...RECORD, title: "" } });
+      return push.finish();
+    });
+    const [entry] = (fake.ops("knowledge.source.worker.put_batch")[0]?.entries ?? []) as Json[];
+    expect([entry?.mime_type, entry?.title]).toEqual([ISSUE_THREAD_MEDIA_TYPE, ""]);
+    expect(entry?.payload).toBe(
+      '{"comments":[{"body":"Reproduced.","created_at":"2026-03-02T10:00:00Z"}],"number":"ENG-7",' +
+        '"opened_at":"2026-03-01T09:00:00Z","title":"Export fails"}',
+    );
+    expect([result.written, result.refused]).toEqual([1, { invalid_format: 1 }]);
+  });
+
+  // Fails when a put_batch carries more threads, issue and email ones together, than the
+  // server takes in a call, which it writes one by one, or a batch is cut before that bound
+  // by its threads.
+  it("sends a batch once it holds its bound of threads", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT, EMAIL_THREAD_PUT];
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      for (let n = 0; n <= BATCH_THREADS; n++) {
+        await push.put(n % 2 ? thread(`eng-${n}`) : email(`conv-${n}`));
+        await push.put(doc(`page-${n}`));
+      }
+      return push.finish();
+    });
+    const sizes = fake.ops("knowledge.source.worker.put_batch").map((b) => (b.entries as Json[]).length);
+    expect([sizes, result.written]).toEqual([[2 * BATCH_THREADS - 1, 3], 2 * BATCH_THREADS + 2]);
+  });
+
+  // Fails when an issue thread is sent to a server whose claim does not list
+  // `issue_thread_put`, is hashed or compressed for it, is not counted `withheld_n1`, or
+  // goes unnamed, so a full session retires its copy.
+  it("withholds an issue thread from a server that composes none", async () => {
+    const { fake, bot } = harness();
+    stores(fake, ["eng-7"]);
+    const result = await PushSession.run(bot, { ...FULL, source: "issues" }, async (push) => {
+      // A record long enough that a put of it would be sent as gzip.
+      const long = { ...thread("eng-7"), thread: { ...RECORD, body: "x".repeat(GZIP_ABOVE_BYTES) } };
+      const digest = vi.spyOn(globalThis.crypto.subtle, "digest");
+      const gzip = vi.spyOn(globalThis, "CompressionStream");
+      try {
+        await push.put(long);
+        expect([digest.mock.calls.length, gzip.mock.calls.length]).toEqual([0, 0]);
+      } finally {
+        digest.mockRestore();
+        gzip.mockRestore();
+      }
+      await push.put(doc("a"));
+      return push.finish();
+    });
+    const sent = fake.ops("knowledge.source.worker.put_batch").flatMap((b) => b.entries as Json[]);
+    expect(sent.map((e) => e.document_id)).toEqual(["a"]);
+    expect([fake.copies.has("eng-7"), result.refused]).toEqual([true, { withheld_n1: 1 }]);
+    const done = fake.ops("knowledge.source.worker.commit").at(-1) as Json;
+    expect(done.counts).toMatchObject({ listed: 2, withheld_n1: 1 });
+  });
+
+  // Fails when a thread with another shape, a text or media type of its own, or a record
+  // that is no object of JSON values is sent, or not counted refused.
+  it.each([
+    { shape: "issue" },
+    { text: "the issue" },
+    { mimeType: "text/plain" },
+    { thread: ["not", "a", "record"] },
+    { thread: { ...RECORD, score: Number.NaN } },
+    { thread: { ...RECORD, big: 1n } },
+  ])("refuses an issue thread out of its format before it is sent: %o", async (wrong) => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT];
+    const result = await PushSession.run(bot, OPTS, async (push) => {
+      const bad = { ...thread("eng-7"), ...wrong } as unknown as PushDocument;
+      await expect(push.put(bad)).rejects.toMatchObject({ category: "input" });
+      return push.finish();
+    });
+    expect(fake.ops("knowledge.source.worker.put_batch")).toEqual([]);
+    expect(result.refused).toEqual({ validation_failed: 1 });
+  });
+
+  // Fails when an email thread is sent other than as its record's JSON with sorted keys
+  // under its media type, or a thread the server refuses for its mailbox is counted other
+  // than `mailbox_refused`, in the result and in the commit's counts.
+  it("sends an email thread as its record and counts a refused mailbox", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT];
+    fake.putBatch = (ids) =>
+      ids.map((id) =>
+        id === "other" ? { status: "mailbox_refused", reason: "mailbox_unnamed" } : { status: "stored" },
+      );
+    const result = await PushSession.run(bot, { ...OPTS, source: "mail" }, async (push) => {
+      await push.put(email("conv-1"));
+      await push.put({ ...email("other"), thread: { ...EMAIL, mailbox: "x@example.com" } });
+      return push.finish();
+    });
+    const [entry] = (fake.ops("knowledge.source.worker.put_batch")[0]?.entries ?? []) as Json[];
+    expect([entry?.mime_type, entry?.title]).toEqual([EMAIL_THREAD_MEDIA_TYPE, ""]);
+    expect(entry?.payload).toBe(
+      '{"mailbox":"help@example.com","messages":[{"body_text":"Monday?",' +
+        '"message_id":"<m0@example.com>","sent_at":"2026-03-01T09:00:00Z"}]}',
+    );
+    expect([result.written, result.refused]).toEqual([1, { mailbox_refused: 1 }]);
+    const done = fake.ops("knowledge.source.worker.commit").at(-1) as Json;
+    expect(done.counts).toMatchObject({ mailbox_refused: 1 });
+  });
+
+  // Fails when an email thread is sent to a server whose claim lists `issue_thread_put`
+  // but not `email_thread_put`, or is not counted `withheld_n1`.
+  it("withholds an email thread from a server that composes issue threads alone", async () => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", ISSUE_THREAD_PUT];
+    const result = await PushSession.run(bot, { ...OPTS, source: "mail" }, async (push) => {
+      await push.put(email("conv-1"));
+      await push.put(thread("eng-7"));
+      return push.finish();
+    });
+    const sent = fake.ops("knowledge.source.worker.put_batch").flatMap((b) => b.entries as Json[]);
+    expect(sent.map((e) => e.document_id)).toEqual(["eng-7"]);
+    expect(result.refused).toEqual({ withheld_n1: 1 });
+  });
+
+  // Fails when a session of a mail source, which asks no directory about a mailbox, reports
+  // none of the mailboxes its claim names, states a type or a credential's reach for one,
+  // reports them before its last commit, or sends the evidence to a server that does not
+  // read mail sources.
+  it.each([true, false])("reports each mailbox with no type or reach on its last commit (%s)", async (reads) => {
+    const { fake, bot } = harness();
+    fake.features = ["put_batch", "push_contract", EMAIL_THREAD_PUT, ...(reads ? ["mail_sources"] : [])];
+    fake.source = {
+      mailboxes: [
+        { address: "help@example.com", withheld: "" },
+        { address: "sales@example.com", withheld: "mailbox_pending" },
+      ],
+    };
+    await PushSession.run(bot, { ...OPTS, source: "mail" }, async (push) => {
+      await push.put(email("conv-1"));
+      return push.finish();
+    });
+    const commits = fake.ops("knowledge.source.worker.commit");
+    const last = commits.at(-1) as Json;
+    expect(commits.slice(0, -1).some((c) => "mailbox_evidence" in c)).toBe(false);
+    if (reads) {
+      expect(last.mailbox_evidence).toEqual([{ address: "help@example.com" }, { address: "sales@example.com" }]);
+    } else {
+      expect("mailbox_evidence" in last).toBe(false);
+    }
   });
 
   it("sends a long text as base64 of gzip, and the optional fields under their wire names", async () => {

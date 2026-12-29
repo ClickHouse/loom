@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isAuthDisabled, isProxyMode, storedToken, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { canCallPage } from "./callReason";
-import { OP_MIN_ROLE, RANK, canCall, canCallCodeRepos, isMinRole, type GatedOp } from "./canCall";
+import { OP_MIN_ROLE, RANK, allows, canCall, canCallCodeRepos, isMinRole, type GatedOp } from "./canCall";
 import { roleOnNamespace } from "./namespaceRole";
 import { type RepoRow, canCallOn } from "./namespaceUpdate";
 import { must } from "../test/must";
@@ -107,6 +107,32 @@ describe("canCall, and canCallPage for an op only a page asks about", () => {
   });
 });
 
+describe("allows: a held role against the role asked", () => {
+  it("admits a known role at or above the one asked, and neither no role nor an unknown one", () => {
+    expect(allows("viewer", "viewer")).toBe(true);
+    expect(allows("writer", "admin")).toBe(true);
+    expect(allows("admin", "writer")).toBe(false);
+    expect(allows("viewer", "none")).toBe(false);
+    expect(allows("viewer", null)).toBe(false);
+  });
+
+  // Fails when a source file other than canCall.ts holds the text `>= RANK[`, as a copy of
+  // this comparison spelled the same way does: a copy can leave out the unknown role or the
+  // role the server answered as none. A comparison spelled any other way passes.
+  it("no source file but canCall.ts holds the text `>= RANK[`", () => {
+    const sources = import.meta.glob<string>(["../**/*.{ts,tsx}", "!../**/*.test.{ts,tsx}"], {
+      query: "?raw",
+      import: "default",
+      eager: true,
+    });
+    expect(Object.keys(sources).length).toBeGreaterThan(50);
+    const copies = Object.entries(sources)
+      .filter(([path, text]) => path !== "./canCall.ts" && />=\s*RANK\[/.test(text))
+      .map(([path]) => path);
+    expect(copies).toEqual([]);
+  });
+});
+
 describe("isMinRole: a rank lookup takes a role an op can ask for", () => {
   it("takes viewer, writer and admin, and no other key of the rank table or of an object", () => {
     for (const role of ["viewer", "writer", "admin"]) expect(isMinRole(role)).toBe(true);
@@ -138,6 +164,14 @@ describe("canCallOn: an op on one repository row's namespace", () => {
     expect(canCallOn("knowledge.delete", row({ my_role: "viewer" }), token(["VIEWER"], ["*"]))).toBe(false);
     expect(canCallOn("knowledge.add", row(), null)).toBe(false);
     expect(canCallOn("knowledge.add", row({ my_role: "writer" }), null)).toBe(true);
+  });
+
+  // Fails if a `my_role` that names no role an op asks for counts as a grant: the gate's
+  // `none`, list_mine's claim-only `jwt`, a word another build sends, a key every object holds.
+  it.each(["none", "jwt", "owner", "constructor"])("a my_role of %s is no grant", (word) => {
+    const stated = row({ my_role: word as RepoRow["my_role"] });
+    expect(canCallOn("knowledge.inspect", stated, null)).toBe(false);
+    expect(canCallOn("knowledge.inspect", stated, token(["VIEWER"], []))).toBe(false);
   });
 
   it.each([

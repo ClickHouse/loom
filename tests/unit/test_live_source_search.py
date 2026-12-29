@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import time
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -418,6 +419,11 @@ def indexed(monkeypatch):
     from server.observability import capture_consent
     from server.settings import settings
 
+    # A server holds the op registry from boot, and the sections' deadline reads the op's
+    # budget from it (`budgets.request_time_left_s`). Loaded here, its import is no part of
+    # a search's time: a case that ran first would spend the budget on it and cut its
+    # sections.
+    importlib.import_module("server.operations.registry")
     monkeypatch.setattr(settings, "knowledge_gaps_enabled", False)
 
     async def namespaces(*args, **kwargs):
@@ -563,6 +569,7 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
     call = SimpleNamespace(
         op=OPERATIONS_BY_NAME["search.query"],
+        toolset=None,
         input_obj=request,
         arguments={"query": "question", "top_k": 2},
         rl_ns="allowed",
@@ -675,13 +682,18 @@ async def test_default_filtered_and_page_calls_do_not_start_live_work(native, in
     assert not native.started.is_set()
 
 
+@pytest.mark.asyncio(loop_scope="function")
 @pytest.mark.parametrize(
     ("second_times_out", "coarse_loop_clock"),
     [(False, False), (True, False), (True, True)],
 )
 async def test_live_search_splits_the_budget_and_cuts_only_the_late_source(
-    native, indexed, monkeypatch, second_times_out, coarse_loop_clock
+    native, indexed, monkeypatch, idle_clock, second_times_out, coarse_loop_clock
 ):
+    """The loop and the leg's clock run on `idle_clock`, so the late source's deadline
+    passes only while it waits, whatever the host's load. With `coarse_loop_clock` the
+    loop's timer fires 0.1 s before the deadline on the leg's clock, and the source is
+    cut as past its deadline all the same."""
     source_two = SimpleNamespace(
         **{
             **vars(native.source),
@@ -722,7 +734,7 @@ async def test_live_search_splits_the_budget_and_cuts_only_the_late_source(
                     await asyncio.Event().wait()
             finally:
                 if coarse_loop_clock:
-                    expired_before_deadline.append(time.monotonic() < deadline)
+                    expired_before_deadline.append(idle_clock.monotonic() < deadline)
                     loop.time = original_loop_time
                 second_closed.set()
         return live_search.live_provider_search.ProviderPage(native.hits[source.source_id])

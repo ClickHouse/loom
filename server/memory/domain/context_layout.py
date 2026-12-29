@@ -73,7 +73,7 @@ def fence_section(name: str, body: str) -> str:
 def fence_room(name: str) -> int:
     """The characters `fence_section` adds around a body of section `name`: a nonce is as
     long under any secret, and writing a link as text never lengthens it."""
-    return len(prompt_fence.fence_block("data", name, "", "0" * prompt_fence.NONCE_CHARS))
+    return len(prompt_fence.fence_block("data", name, "", prompt_fence.NO_NONCE))
 
 
 _LABEL_UNSAFE = re.compile(r'[\s\[\]=%",]')

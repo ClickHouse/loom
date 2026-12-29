@@ -23,6 +23,7 @@ from server.memory.domain.decision_statement import memory_value
 from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import EXTRACTOR_AGENT, LineageEdge, MemoryKey, Quote
 from server.memory.domain.redaction_lineage import Version
+from server.memory.store import decision_rederivations
 from server.memory.store.history import HistoryVersion
 from server.memory.store.records import KindRecord
 from server.observability import degradations
@@ -106,10 +107,22 @@ def _edge(
 
 
 def _quote(
-    speaker: str, record_id: str = "", offset: int | None = 65_000, permalink: str = ""
+    speaker: str,
+    record_id: str = "",
+    offset: int | None = 65_000,
+    permalink: str = "",
+    recording_file: int = 0,
 ) -> Quote:
     return Quote(
-        "we use the stream", 3, speaker, offset, None, None, permalink, record_id=record_id
+        "we use the stream",
+        3,
+        speaker,
+        offset,
+        None,
+        None,
+        permalink,
+        recording_file=recording_file,
+        record_id=record_id,
     )
 
 
@@ -197,9 +210,13 @@ class _Reads:
             self.cited = cited
             return CitedDocs(set(readable), dict(facts or {}), set())
 
+        async def none_pending(org: str, keys: Any) -> dict[MemoryKey, set[str]]:
+            return {}
+
         monkeypatch.setattr(decision_versions_read, "versions", versions)
         monkeypatch.setattr(past_time, "refused_texts", refused_texts)
         monkeypatch.setattr(decision_history, "cited_documents", cited_documents)
+        monkeypatch.setattr(decision_rederivations, "pending_of", none_pending)
 
 
 async def _versions(
@@ -285,6 +302,22 @@ async def test_a_source_the_caller_cannot_read_serves_no_title_address_or_link(
         65_000,
         T0 + timedelta(hours=1),
     )
+
+
+async def test_a_source_serves_the_recording_file_its_offset_counts_from(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source serves the offset of a quote in a later recording file without
+    the file, so a reader places it on the first file's timeline."""
+    only = _record("v1", "Use the stream", said=T0, at=T0, status="active")
+    edges = [
+        _edge("second.md", said=T0, quotes=(_quote("Ben", recording_file=2),)),
+        _edge("unquoted.md", said=T0 + timedelta(hours=1)),
+    ]
+    _Reads(monkeypatch, [only], edges)
+    ((second, unquoted),) = [v.lineage for v in await _versions()]
+    assert (second.offset_ms, second.recording_file) == (65_000, 2)
+    assert (unquoted.offset_ms, unquoted.recording_file) == (None, 0)
 
 
 async def test_a_version_whose_only_source_was_removed_says_so_on_itself(

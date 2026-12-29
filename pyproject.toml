@@ -97,7 +97,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Bounded in-process HTTP schema checks; not installed by the runtime or ordinary unit jobs.
-contract = ["schemathesis==4.36.1"]
+contract = ["schemathesis==4.36.4"]
 # Lemmagen3 English lemmatizer — covers irregular morphology Snowball misses
 # (went/go, mice/mouse, children/child). Matches ClickHouse's
 # lemmatize('en', ...) byte-for-byte: deploy/lemmagen3/en.bin, which ClickHouse
@@ -162,7 +162,7 @@ extractor = [
 # holds the same list. The server never imports them.
 transcriber = [
   "av>=19.1,<20",          # decoding; the image builds it from source on a decoders-only LGPL FFmpeg
-  "httpx>=0.28,<0.29",     # the openai_compatible backend's one client, in the service process
+  "httpx>=0.28,<0.30",     # the openai_compatible backend's one client, in the service process
   "numpy>=2.5,<3",
   "onnx-asr>=0.13,<0.14",  # the transducer runtime; its feature extraction is part of what a profile runs
   "onnxruntime==1.32.0",
@@ -315,6 +315,7 @@ markers = [
   "overtaken_check: a unit test that runs a document write's check for a delete that overtook it, and a delete's second look for that write's chunks (both off by default in unit)",
   "copy_stamps: a unit test that runs the withhold check's stamp read (off by default in unit)",
   "withhold_cards: a unit test that runs the native withhold's card read (off by default in unit)",
+  "ack_due: a unit test that runs the native withhold's read of the sources due an acknowledgement (off by default in unit)",
   "stamp_clauses: a unit test that runs the read of which retention TTL clauses read their stamps, and the record of the table defaults (off by default in unit)",
   "relink_cursor: a unit test that runs a graph read's read of the relink worker's cursor (off by default in unit)",
   "document_anchors: a unit test that runs a document write's record of its sections and anchors, or a read of them (off by default in unit)",

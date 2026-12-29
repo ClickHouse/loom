@@ -31,7 +31,8 @@ from server.code.app.index.round_reads import RoundReads, rounds
 from server.core.ch import sequential_reads_active
 from server.settings import settings
 from server.workers import pass_context, status_store
-from tests.unit.code_fixtures import free_leases, repo_config
+from tests.unit.claims_fake import held_leases
+from tests.unit.code_fixtures import repo_config
 
 
 class _Clock:
@@ -84,8 +85,11 @@ def _wire_run(
     cost: float = 0.0,
 ) -> list[str]:
     """`_run` over fakes: `_run_repo` returns the plan named per namespace
-    and advances the clock by `cost`; the legs record their order."""
+    and advances the clock by `cost`; the legs record their order. Each entry's refresh
+    lease is free."""
     import server.code.app.index.repo_registry as rr
+
+    held_leases(monkeypatch)
 
     order: list[str] = []
 
@@ -127,7 +131,6 @@ def _wire_run(
     monkeypatch.setattr(ingest_commit_mod, "time", clock)
     monkeypatch.setattr(ingest_stream, "time", clock)
     monkeypatch.setattr(ingest_fetch, "time", clock)
-    free_leases(monkeypatch)  # a first-index slice's refresh lease
     return order
 
 
@@ -151,116 +154,14 @@ def test_every_entrys_commits_run_before_any_bootstrap_slice_before_any_walk(
         "commits:code-b",
         "commits:code-c",
         "bootstrap:code-b",
-        "walk:code-a",
-        "walk:code-c",
-        "post:code-a",
         "post:code-b",
+        "walk:code-a",
+        "post:code-a",
+        "walk:code-c",
         "post:code-c",
     ]
     assert result.partial is False and result.resume == ""
     assert result.budget_s == 675.0
-
-
-@pytest.mark.parametrize(
-    "refresh", ["", "leased", "unleased"], ids=["poller", "code.refresh", "unleased-refresh"]
-)
-def test_a_first_index_slice_holds_the_entry_s_refresh_lease(
-    monkeypatch: pytest.MonkeyPatch, refresh: str
-) -> None:
-    """ClickHouse alone, the poller takes the entry's refresh lease for a slice, which a
-    code.refresh of the entry already holds; a refresh whose lease store did not answer
-    takes it too. The walk takes none."""
-    import contextlib
-    from collections.abc import AsyncIterator
-
-    from server.code.app.index import sandbox
-    from server.core import leases
-
-    monkeypatch.setattr(sandbox, "_available", True)  # a self-registered entry is served
-    a, b = _cfg("code-a"), _cfg("code-b", source="registry")
-    plans = {
-        "code-a": ingest_budget.RepoPass(a, object(), "h", "w", False, walk=True),
-        "code-b": ingest_budget.RepoPass(b, object(), "h", "", True, bootstrap=True),
-    }
-    order = _wire_run(monkeypatch, [a, b], plans, _Clock())
-    taken: list[str] = []
-
-    @contextlib.asynccontextmanager
-    async def cluster_lease(name: str, **_k: Any) -> AsyncIterator[None]:
-        taken.append(name)
-        yield None
-
-    monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
-    leased = refresh == "leased"
-    asyncio.run(w.run_pass("o", "code-b", leased=leased) if refresh else w.run_pass())
-    assert "bootstrap:code-b" in order
-    assert taken == ([] if leased else ["code_refresh:o/code-b"])
-
-
-@pytest.mark.parametrize("refresh", [False, True], ids=["poller", "unleased-refresh"])
-def test_a_slice_whose_lease_store_does_not_answer_does_not_run(
-    monkeypatch: pytest.MonkeyPatch, refresh: bool
-) -> None:
-    """With no watermark only a holder of a confirmed refresh lease writes the first
-    index's pin or cursor: a store that does not answer fails the slice, never runs it."""
-    import contextlib
-    from collections.abc import AsyncIterator
-
-    from server.code.app.index import sandbox
-    from server.core import leases
-
-    monkeypatch.setattr(sandbox, "_available", True)  # a self-registered entry is served
-    b = _cfg("code-b", source="registry")
-    plans = {"code-b": ingest_budget.RepoPass(b, object(), "h", "", True, bootstrap=True)}
-    order = _wire_run(monkeypatch, [b], plans, _Clock())
-    recorded: dict[tuple[str, str, str], str] = {}
-
-    @contextlib.asynccontextmanager
-    async def cluster_lease(name: str, **_k: Any) -> AsyncIterator[None]:
-        raise leases.LeaseUnavailable("the lease store did not answer", operation=name)
-        yield None
-
-    async def record(outcomes: Any) -> None:
-        recorded.update(outcomes)
-
-    monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
-    monkeypatch.setattr(w, "_record_tier_health", record)
-    result = asyncio.run(w.run_pass("o", "code-b") if refresh else w.run_pass())
-    assert "bootstrap:code-b" not in order
-    assert recorded[("o", "code-b", "ingest")]
-    assert any("LeaseUnavailable" in e for e in result.errors)
-
-
-def test_a_slice_whose_lease_is_held_elsewhere_leaves_the_entry_s_tier_health(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A busy refresh lease skips the slice: the entry was not served, so the pass records
-    no ingest outcome that would clear an earlier failure."""
-    import contextlib
-    from collections.abc import AsyncIterator
-
-    from server.code.app.index import sandbox
-    from server.core import leases
-
-    monkeypatch.setattr(sandbox, "_available", True)  # a self-registered entry is served
-    b = _cfg("code-b", source="registry")
-    plans = {"code-b": ingest_budget.RepoPass(b, object(), "h", "", True, bootstrap=True)}
-    order = _wire_run(monkeypatch, [b], plans, _Clock())
-    recorded: dict[tuple[str, str, str], str] = {}
-
-    @contextlib.asynccontextmanager
-    async def cluster_lease(name: str, **_k: Any) -> AsyncIterator[None]:
-        raise leases.LeaseBusy(name)
-        yield None
-
-    async def record(outcomes: Any) -> None:
-        recorded.update(outcomes)
-
-    monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
-    monkeypatch.setattr(w, "_record_tier_health", record)
-    asyncio.run(w.run_pass())
-    assert "bootstrap:code-b" not in order
-    assert ("o", "code-b", "ingest") not in recorded
 
 
 def test_a_spent_budget_stops_starting_units_the_pass_succeeds_partial_with_the_resume_point(
@@ -346,6 +247,9 @@ class _StateRepo:
         self, org: str, ns: str, head: str, paths: list[str], at: Any = None
     ) -> None:
         return None
+
+    async def file_rows_for_paths(self, org: str, ns: str, paths: list[str]) -> dict[str, Any]:
+        return {}
 
 
 def _wire_commits(monkeypatch: pytest.MonkeyPatch, clock: _Clock, cost: float) -> list[str]:
@@ -1105,10 +1009,10 @@ def test_entries_with_queued_dependents_drain_before_any_walk_each_in_an_equal_s
         "drain:code-a",
         "drain:code-c",
         "walk:code-a",
-        "walk:code-b",
-        "walk:code-c",
         "post:code-a",
+        "walk:code-b",
         "post:code-b",
+        "walk:code-c",
         "post:code-c",
     ]
     # the walk counts as a third turn: a third of the 675 s for the first, then half of the

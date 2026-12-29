@@ -10,20 +10,20 @@ import posixpath
 import re
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.code.app.index.cpu_gate import off_loop
 from server.code.app.index.ingest_headers import HEADER_EXTS, forget_header, header_context
 from server.code.app.index.ingest_parse import (
     _LANE_INCLUDE_LANGS,
-    CODE_ISLAND_LANGS,
     TS_LANGS,
     _code_sql_units,
-    _py_islands_on,
     _statement_records_on,
+    runs_sql_islands,
 )
 from server.code.app.index.ingest_resolve import (
     _barrel_targets_of,
+    _cached_sibling,
     _git_blob_paths,
     _git_text,
     _go_module_index,
@@ -50,6 +50,9 @@ from server.code.domain.extract.name_scope import drop_test_local_shell_defs, ga
 from server.code.domain.extract.treesitter import ParsedFile
 from server.code.store.index import CodeRepo
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.code.domain.extract.lang_sql_jinja import JinjaUnits
 
 logger = logging.getLogger("loom.code_index.ingest")
 
@@ -114,14 +117,15 @@ async def _py_lane_context(
     # (`sqlalchemy.sql .expression`), so every resolved Python include's text, not only
     # the packages'
     inits = [p for p in pf.includes if p.endswith(".py")][:_MAX_PY_INIT_TEXTS]
-    texts = {p: t for p in inits if (t := await _package_json_text(repo, org, ns, p))}
+    modules = {p: await _cached_sibling(repo, org, ns, p) for p in inits}
     roots = await _py_roots_for(repo, org, ns, pf, live)
     bases = await _py_class_bases(repo, org, ns, pf, name_table or {}, edges_only=edges_only)
     return {
         **(lane_context or {}),
         "present": live,
         "py_present": live,
-        "py_init_texts": texts,
+        "py_init_texts": {p: m.text for p, m in modules.items() if m.text},
+        "py_inexact": {p for p, m in modules.items() if not m.exact},
         "py_roots": roots,
         "py_class_bases": bases,
     }
@@ -130,6 +134,32 @@ async def _py_lane_context(
 # not a setting: the backfill's second resolution walks as many levels down as a file's
 # hierarchy read climbs (base, grandparent, great-grandparent), so the two must not drift
 PY_BASES_DEPTH = 3
+# not a setting: the rows one level of a file's hierarchy read keeps and the class ids it
+# binds, which decide the bases a file resolves
+PY_BASES_ROWS = 2000
+PY_BASES_IDS = 400
+
+
+def py_base_names(pf: ParsedFile) -> list[str]:
+    """The bare names of the bases `pf`'s heritage clauses name."""
+    return [base.rsplit(".", 1)[-1].split("::")[-1] for _derived, base in pf.inherits]
+
+
+def py_base_ids(pf: ParsedFile, name_table: dict[str, list[tuple[str, str, str]]]) -> list[str]:
+    """The ids of the classes `pf`'s heritage clauses name: the first level of its hierarchy
+    read."""
+    return [c[0] for bare in py_base_names(pf) for c in name_table.get(bare, []) if c[2] == "class"]
+
+
+def py_bases_level(ids: list[str], seen: set[str]) -> list[str]:
+    """The ids one level of a file's hierarchy read binds: those of `ids` no earlier level
+    read, the first `PY_BASES_IDS` of them."""
+    return [i for i in dict.fromkeys(ids) if i not in seen][:PY_BASES_IDS]
+
+
+def py_bases_next(rows: list[dict[str, Any]]) -> list[str]:
+    """The ids the next level reads: the bases one level's rows name."""
+    return [str(r["to_symbol_id"]) for r in rows if r.get("to_symbol_id")]
 
 
 async def _py_class_bases(
@@ -145,19 +175,17 @@ async def _py_class_bases(
     heritage clauses name and their bases, from the `inherits` rows — so
     `self.process()` in a compiler subclass reaches `Compiled.process` two files up, and
     `super().__init__()` a mixin's. One keyed edge read per level, `PY_BASES_DEPTH`
-    levels, only for files with clauses. A failed read stops the walk, except on an
-    edges-only pass, which fails the file instead: a partial hierarchy would retire the
-    live calls it no longer binds."""
+    levels, only for files with clauses; a round answers them from its own reads
+    (`RoundReads.prefetch`). A failed read stops the walk, except on an edges-only pass,
+    which fails the file instead: a partial hierarchy would retire the live calls it no
+    longer binds."""
     if not pf.inherits:
         return {}
-    ids: list[str] = []
-    for _derived, base in pf.inherits:
-        bare = base.rsplit(".", 1)[-1].split("::")[-1]
-        ids.extend(c[0] for c in name_table.get(bare, []) if c[2] == "class")
+    ids = py_base_ids(pf, name_table)
     out: dict[str, list[str]] = {}
     seen: set[str] = set()
     for _ in range(PY_BASES_DEPTH):
-        wanted = [i for i in dict.fromkeys(ids) if i not in seen][:400]
+        wanted = py_bases_level(ids, seen)
         if not wanted:
             break
         seen.update(wanted)
@@ -168,20 +196,18 @@ async def _py_class_bases(
                 wanted,
                 direction="callees",
                 edge_kinds=["inherits"],
-                limit=2000,
+                limit=PY_BASES_ROWS,
             )
         except Exception as e:  # costs recall on a full ingest; fails an edges-only file
             if edges_only:
                 raise
             logger.debug("code ingest: inherits read failed for %s: %s", pf.path, e)
             break
-        ids = []
         for r in rows:
             frm, to = str(r.get("from_qualified_name") or ""), str(r.get("to_qualified_name") or "")
             if frm and to and to not in out.setdefault(frm, []):
                 out[frm].append(to)
-            if r.get("to_symbol_id"):
-                ids.append(str(r["to_symbol_id"]))
+        ids = py_bases_next(rows)
     return out
 
 
@@ -366,12 +392,8 @@ async def _language_pass_edges(
     stats: FileIngestStats,
 ) -> list[Edge]:
     """Apply the file's language passes to the parser edges."""
-    if pf.lang == SQL_LANG and _statement_records_on():
-        edges.extend(await _sql_object_edges(repo, org, ns, pf))
-    elif pf.lang == "python" and _py_islands_on():
-        edges.extend(await _py_island_edges(repo, org, ns, pf))
-    elif pf.lang in CODE_ISLAND_LANGS:
-        edges.extend(await _py_island_edges(repo, org, ns, pf))  # same path as Python's islands
+    if (lane := await _sql_lane_for(repo, pf)) is not None:
+        edges.extend(await _sql_lane_edges(repo, org, ns, lane))
     if pf.lang in TS_LANGS:
         edges.extend(await _ts_island_edges(repo, org, ns, pf))
         edges.extend(await _ts_reference_edges(repo, org, ns, pf, names.chains))
@@ -1236,27 +1258,76 @@ async def _symbol_dialects_for(
     return out
 
 
-async def _sql_object_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
-    """Statement → table / view / function edges for a SQL file — its own definitions
-    first, then repository-unique ones from the name table gated to SQL's object kinds.
-    No misses: a query file against a live database references tables nobody creates in
-    the tree."""
+@dataclass(frozen=True)
+class SqlLane:
+    """A file's SQL edge lane up to its name read, which a round's prefetch builds under the
+    settings its parse saw (`RoundReads.sql_lanes`) and the edge pass binds."""
+
+    pf: ParsedFile
+    statements: list[Any]
+    scope: str
+    col: _ColumnAsk
+    names: frozenset[str]
+    jinja: JinjaUnits | None  # a SQL file's; None for the SQL a code file runs
+
+
+def has_sql_lane(pf: ParsedFile) -> bool:
+    """Whether the file has a SQL lane: a SQL file with statement records on, or a Python
+    (islands on), Go, Java or Ruby file whose parse joined the statements it runs to its
+    symbols. Checked on the loop, so a file without one waits for no CPU slot."""
+    if pf.lang == SQL_LANG:
+        return _statement_records_on()
+    return runs_sql_islands(pf)
+
+
+def sql_lane(pf: ParsedFile) -> SqlLane:
+    """The SQL lane of a file that has one: call it after `has_sql_lane`. CPU only: run it
+    off the loop."""
     from server.code.domain.extract.lang_python import module_scope
     from server.code.domain.extract.lang_sql import split_file
-    from server.code.domain.extract.lang_sql_jinja import jinja_edges
-    from server.code.domain.extract.lang_sql_objects import reference_names, sql_edges
+    from server.code.domain.extract.lang_sql_objects import reference_names
 
-    statements, ju = split_file(pf.path, pf.source.decode("utf-8", "replace"))
-    names = reference_names(statements) | set(ju.refs) | set(ju.macro_calls)
+    jinja = None
+    if pf.lang == SQL_LANG:
+        statements, jinja = split_file(pf.path, pf.source.decode("utf-8", "replace"))
+        scope = module_scope(pf.path)
+    elif pf.lang == "python":
+        statements, scope = py_sql_units(pf).statements, module_scope(pf.path)
+    else:
+        units = _code_sql_units(pf)
+        statements, scope = units.statements, units.scope  # the scope the parse named them by
     col = _ColumnAsk.for_statements(statements)
-    names |= col.names
-    table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
+    names = reference_names(statements) | col.names
+    if jinja is not None:
+        names |= set(jinja.refs) | set(jinja.macro_calls)
+    return SqlLane(pf, statements, scope, col, frozenset(names), jinja)
+
+
+async def _sql_lane_for(repo: CodeRepo, pf: ParsedFile) -> SqlLane | None:
+    """The lane a round's prefetch built from this parse, else one built here."""
+    held: SqlLane | None = getattr(repo, "sql_lanes", {}).get(pf.path)
+    if held is not None and held.pf is pf:
+        return held
+    if not has_sql_lane(pf):
+        return None
+    return await off_loop(sql_lane, pf)
+
+
+async def _sql_lane_edges(repo: CodeRepo, org: str, ns: str, lane: SqlLane) -> list[Any]:
+    """Statement → table / view / function / column edges for a file's SQL lane — its own
+    definitions first, then repository-unique ones from the name table gated to SQL's object
+    kinds. No misses: a query file against a live database references tables nobody creates
+    in the tree."""
+    from server.code.domain.extract.lang_sql_jinja import jinja_edges
+    from server.code.domain.extract.lang_sql_objects import sql_edges
+
+    pf = lane.pf
+    table = await repo.name_candidates(org, ns, sorted(lane.names)) if lane.names else {}
     gated = await off_loop(gate_name_table, table, SQL_LANG)
-    mod = module_scope(pf.path)
-    edges = sql_edges(pf.path, mod, statements, pf.symbols, gated, rw_kinds=True)
-    if ju.dbt:
-        edges.extend(jinja_edges(pf.path, ju, gated, rw_kinds=True))
-    edges.extend(col.edges(pf, mod, statements, gated))
+    edges = sql_edges(pf.path, lane.scope, lane.statements, pf.symbols, gated, rw_kinds=True)
+    if lane.jinja is not None and lane.jinja.dbt:
+        edges.extend(jinja_edges(pf.path, lane.jinja, gated, rw_kinds=True))
+    edges.extend(lane.col.edges(pf, lane.scope, lane.statements, gated))
     return edges
 
 
@@ -1305,26 +1376,3 @@ class _ColumnAsk:
             gated,
             rw_kinds=True,
         )
-
-
-async def _py_island_edges(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> list[Any]:
-    """Statement → table / view edges for the SQL a Python file runs, resolved like a
-    SQL file's (own definitions first, then repository-unique objects gated to SQL's
-    kinds)."""
-    from server.code.domain.extract.lang_python import module_scope
-    from server.code.domain.extract.lang_sql_objects import reference_names, sql_edges
-
-    if pf.lang == "python":
-        statements, mod = py_sql_units(pf).statements, module_scope(pf.path)
-    else:
-        units = _code_sql_units(pf)
-        statements, mod = units.statements, units.scope  # the scope the parse named them by
-    if not statements:
-        return []
-    col = _ColumnAsk.for_statements(statements)
-    names = reference_names(statements) | col.names
-    table = await repo.name_candidates(org, ns, sorted(names)) if names else {}
-    gated = await off_loop(gate_name_table, table, SQL_LANG)
-    edges = sql_edges(pf.path, mod, statements, pf.symbols, gated, rw_kinds=True)
-    edges.extend(col.edges(pf, mod, statements, gated))
-    return edges

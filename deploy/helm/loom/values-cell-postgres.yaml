@@ -11,6 +11,11 @@
 # Compiler-tier upload parts go to the bucket under `<document_s3_prefix>-scip/`: give it a
 # lifecycle rule that expires them 7 days after they are written
 # (docs/operations/backup-and-recovery.md#compiler-tier-upload-parts).
+# The content warehouses run outside the chart, as ClickHouse Cloud warehouses the cell's
+# content directory registers, each in two roles: a read-write writer service of two
+# replicas, which takes every insert, merge, masking pass, compaction and mutation of its
+# shards, and a read-only search service, which takes every search statement and merges
+# nothing (docs/operations/cell-administration.md#size-a-content-warehouses-services).
 
 # One web Deployment serves every op and /mcp, two processes a pod. The HPA's 30% of the
 # pod's 1-CPU request is 0.15 of each process's CPU, and a process's main thread at most 15%

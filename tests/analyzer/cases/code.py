@@ -493,6 +493,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # JVM base method under both member spellings
     await repo.members_of(ORG, NS, ["m::A"])
     await repo.parser_definitions(ORG, NS, qualified_names=["m::A.run", "m::A::run"])
+    await repo.symbol_definitions(ORG, NS, "m.run", file="m.py", limit=20)
     await repo.symbols_fuzzy(ORG, NS, "quo")
     await repo.symbols_fuzzy(ORG, NS, "quo", vote_only=True)
     await repo.symbols_by_ids(ORG, NS, ["s1"])
@@ -539,7 +540,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
         )
     await repo.review_brief_heads(ORG, NS, [1, 2])
     # The history walk's held PRs for one UTC day
-    await repo.pr_numbers_merged_on(ORG, NS, date(2026, 1, 1))
+    await repo.prs_merged_on(ORG, NS, date(2026, 1, 1))
     # The bisect scan's window over the ledger
     await repo.prs_touching_in_window(
         ORG,
@@ -571,8 +572,8 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.gh_pr_head(ORG, NS, 1)
     # Whether a PR whose pull head the mirror still holds was merged after the head
     await repo.merged_past_head(ORG, NS, 1)
-    # The branch ledger's merged backports of one upstream PR
-    await repo.backport_prs_titled(ORG, NS, 1)
+    # The branch ledger's merged backports of upstream PRs: one statement for all numbers
+    await repo.backport_prs_titled(ORG, NS, [1, 2])
     await repo.symbol_names_present(ORG, NS, ["DB::IColumn::insert", "loadDataParts"])
     # The hunk-level presence read — the enclosing functions and
     # the chunks carrying one of the patch's lines, on the path range
@@ -615,8 +616,17 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     # The precomputed risk row's point read and the two reads
     # its builder adds (every tested path, keyed or namespace-wide; chunk spans)
     await repo.unit_risk_rows(ORG, NS, ["u1"])
-    # The weekly leg's resume read and the two index_status fields
-    await repo.unit_risk_path_stamps(ORG, NS)
+    # The weekly leg's resume read, its check of the paths without a row for a unit, its
+    # carry of rows whose inputs held, and the two index_status fields
+    await repo.unit_risk_paths(ORG, NS)
+    await repo.unit_paths(ORG, NS, MODEL, ["src/a.py"])
+    await repo.carry_unit_risk(
+        ORG,
+        NS,
+        since=datetime(2026, 1, 1),
+        before=datetime(2026, 1, 5),
+        at=datetime(2026, 1, 8),
+    )
     await repo.unit_risk_summary(ORG, NS)
     await repo.tested_paths(ORG, NS, ["src/a.py"] if tests_flag else None)
     await repo.chunk_units_for_paths(ORG, NS, MODEL, ["src/a.py"])
@@ -856,6 +866,19 @@ async def _twin_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5, stop_at=time.monotonic() + 600)
 
 
+async def _change_fields(ch: RecordingCH, c: dict[str, Any]) -> None:
+    # The registry row of the version read, with every column `code.repo.update` writes.
+    await _repo(ch)._change_fields(
+        {"org": ORG, "namespace": NS, "version": 7},
+        {
+            "forge": "forgejo",
+            "depends_on": ["code-zlib"],
+            "org_readable": 1,
+            "github_token_enc": "sealed",
+        },
+    )
+
+
 async def _preview_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.code.store.index.preview_parts import Inventory, inventory
     from server.code.store.index.preview_rows import candidates
@@ -923,6 +946,13 @@ def cases() -> list[Case]:
         Case("code_repo.cross_repo", MODULE, _cross_repo, {}),
         Case("code_repo.agent_use", MODULE, _agent_use, {"scope": ("org", "named")}),
         Case("code_repo.bundle", MODULE, _bundle, {}),
+        Case(
+            "code_repo.change_fields",
+            MODULE,
+            _change_fields,
+            {},
+            rows=rows_by_substring({"max(version) AS v": [{"v": 7}]}),
+        ),
         Case(
             "code_repo.twin_purge",
             MODULE,

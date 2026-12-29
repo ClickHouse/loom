@@ -1,17 +1,17 @@
 """The link writer's statements on clickhouse-local, over the production tables and views
 (`server.knowledge.store.item_links`): the keyed reads answer the newest version of each
 key, tombstones included, for the owners asked in the org and namespace asked; the
-derivation records read their newest version, and a record's relabel writes it again under
-the label given, every other column kept, and nothing for an owner with none. A source's retraction marks the current
-records it wrote `pending`, then, a page of items at a time, tombstones the live rows of
-its asserter classes and every alias and facet value of those items, the end rows, the
-owner-keyed aliases and the item-keyed facets with them, and marks the page's records
-still pending retracted, last: a
-declarer's rows, another source's items and another org's or namespace's rows stay, a
-failed statement leaves the records of its page and the pages after it pending for the
-retry, which starts at that page and whose link statement sends again the tombstones a
-cut attempt wrote past the item's pending record, a record a wave wrote `current`
-meanwhile stays for the next run, and a second run writes nothing.
+derivation records read their newest version, and a record's relabel writes it again
+under the label given, every other column kept, and nothing for an owner with none. A
+source's retraction marks the current records it wrote `pending`, then, a page of items
+at a time, tombstones the live rows of its asserter classes and every alias and facet
+value of those items, the end rows, the owner-keyed aliases and the item-keyed facets
+with them, and marks the page's records still pending retracted, last: a declarer's rows,
+another source's items and another org's or namespace's rows stay, a failed statement
+leaves the records of its page and the pages after it pending for the retry, which starts
+at that page and whose link statement sends again the tombstones a cut attempt wrote past
+the item's pending record, a record a wave wrote `current` meanwhile stays for the next
+run, and a second run writes nothing.
 
 A defect these fail on: a read that keeps an older version of a key or another owner's
 rows; a tombstone that skips its end rows or loses its owner's identity; a filter that

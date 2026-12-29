@@ -1,21 +1,22 @@
 """The native kinds' specs (`server.knowledge.domain.kinds`): one per kind Loom reads
 itself, every capability word stated and the held ones those the source contract declares,
 the options the wire model carries, the author-tag switch and default, each kind's origin
-locator and `synced_at`, and the author kept only while a meeting or chat still names
-them."""
+locator and `synced_at`, the author kept only while a meeting or chat still names them,
+and the permission paths a kind offers a source."""
 
 from __future__ import annotations
 
 from datetime import UTC, date, datetime
+from types import MappingProxyType
 from typing import Any
 
 import pytest
 
 from server.core.errors import BadConfigError
 from server.knowledge.api.models_sources import KnowledgeSourceKindOptions
-from server.knowledge.domain import kinds, slack, source_contract
+from server.knowledge.domain import kinds, native_proof, slack, source_contract
 from server.knowledge.domain.discussion import Participant, Turn, TurnMap
-from server.knowledge.domain.kinds import AUTHOR_TAGS, SPECS, KindLag
+from server.knowledge.domain.kinds import AUTHOR_TAGS, SPECS, KindLag, PathOffer
 from server.knowledge.domain.source_contract import Terms
 from server.knowledge.domain.sources import KINDS, KnowledgeSource
 from server.transport import mcp_op
@@ -38,6 +39,10 @@ STORED_SAMPLES: dict[str, Any] = {
     "archived": "retire",
     "private_teams": {"access": "namespace"},
     "private_teams_attested": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
+    "issue_event_fields": ["status", "assignee"],
+    "terms_attestation": {"at": "2026-12-01T00:00:00+00:00", "sha256": "0" * 64},
+    "listing_cadence_s": 1800,
+    "single_presenter_offer": False,
 }
 
 MINUTE, HOUR = 60, 3600
@@ -82,8 +87,8 @@ def test_a_spec_states_every_capability_word(kind: str) -> None:
 @pytest.mark.parametrize("kind", sorted(set(KINDS) - {"recording"}))
 def test_a_held_word_is_one_the_source_contract_declares(kind: str) -> None:
     """Fails when a spec holds a word the source contract does not declare for its kind,
-    or leaves one out (`recording`, for which it declares none, states what its reader
-    does)."""
+    or leaves one out (`recording` declares the word its participants audience needs, which
+    its spec leaves out because a namespace audience's copies need none)."""
     words = SPECS[kind].capabilities
     assert {w for w, s in words.items() if s in ("Y", "P")} == source_contract.NATIVE_WORDS[kind]
     partial = source_contract.PARTIAL_WORDS.get(kind, frozenset())
@@ -155,7 +160,8 @@ def test_the_refusal_names_the_first_option_that_cannot_be_set() -> None:
 
 def test_entry_options_answer_declared_options_alone() -> None:
     src = _source("gdrive", kind_options={"author_tags": False, "later_option": 3})
-    rolling = {"rolling_days": 28, "rolling_rederive": True}
+    # A terms attestation is never answered: the recorded reference is the audit's.
+    rolling = {"rolling_days": 28, "rolling_rederive": True, "terms_attestation": None}
     assert kinds.entry_options(src) == {"author_tags": False, "include_comments": False, **rolling}
     # Unset answers the default: null for the author tags, whose default is per document
     # item type, never one value.
@@ -167,6 +173,30 @@ def test_entry_options_answer_declared_options_alone() -> None:
     assert kinds.entry_options(_source("gdrive", "connected")) is None
     with pytest.raises(KeyError):
         kinds.option(src, "later_option")
+
+
+def test_the_listing_cadence_is_an_option_of_an_observed_source_alone() -> None:
+    """Fails when a source that lists no presenter is shown a listing cadence."""
+    observed = _source("notion", access="observed", kind_options={"listing_cadence_s": 3600})
+    assert kinds.entry_options(observed)["listing_cadence_s"] == 3600  # type: ignore[index]
+    assert kinds.entry_options(_source("notion", access="observed"))["listing_cadence_s"] == 1800  # type: ignore[index]
+    assert "listing_cadence_s" not in (kinds.entry_options(_source("notion")) or {})
+    with pytest.raises(BadConfigError, match=r"listing_cadence_s"):
+        kinds.parse_kind_options("notion", {"listing_cadence_s": 600}, prior={})
+    with pytest.raises(BadConfigError, match=r"listing_cadence_s"):
+        kinds.parse_kind_options("notion", {"listing_cadence_s": True}, prior={})
+
+
+def test_the_single_presenter_offer_is_an_option_of_an_observed_source_alone() -> None:
+    """Fails when the offer defaults off, takes a value that is no boolean, or is shown on
+    a source that lists no presenter."""
+    observed = _source("notion", access="observed")
+    assert kinds.entry_options(observed)["single_presenter_offer"] is True  # type: ignore[index]
+    off = _source("notion", access="observed", kind_options={"single_presenter_offer": False})
+    assert kinds.entry_options(off)["single_presenter_offer"] is False  # type: ignore[index]
+    assert "single_presenter_offer" not in (kinds.entry_options(_source("notion")) or {})
+    with pytest.raises(BadConfigError, match=r"single_presenter_offer"):
+        kinds.parse_kind_options("notion", {"single_presenter_offer": "maybe"}, prior={})
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -326,3 +356,56 @@ def test_an_option_only_a_person_sends_keeps_the_update_off_an_agent_s_call(
     assert _update_person_fields(body) == ()
     monkeypatch.setattr(kinds, "PERSON_ONLY", frozenset({"author_tags"}))
     assert _update_person_fields(body) == ("author_tags",)
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_kind_states_permission_paths_only_where_it_offers_its_own(kind: str) -> None:
+    hook = SPECS[kind].permission_paths
+    assert (hook is not None) == (kind == "notion")
+
+
+PROVEN = native_proof.NativePersonListing(proven=True, reason="", enumeration_complete=False)
+FAILED = native_proof.NativePersonListing(
+    proven=False, reason="failed:revocation:dropped", enumeration_complete=None
+)
+COLLECTION_WIDE = PathOffer("namespace", needs_ack=True)
+OBSERVED = PathOffer("observed", needs_ack=False, word="person_listing")
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "mirrors_on", "offered"),
+    [
+        ({"notion": PROVEN}, True, (COLLECTION_WIDE, OBSERVED)),
+        ({"notion": PROVEN}, False, (COLLECTION_WIDE,)),
+        ({}, True, (COLLECTION_WIDE,)),
+        ({"notion": FAILED}, True, (COLLECTION_WIDE,)),
+    ],
+)
+def test_a_shared_wiki_is_offered_observed_access_only_once_its_live_verdict_proves_listing(
+    monkeypatch: pytest.MonkeyPatch,
+    verdicts: dict[str, native_proof.NativePersonListing],
+    mirrors_on: bool,
+    offered: tuple[PathOffer, ...],
+) -> None:
+    monkeypatch.setattr(native_proof, "NATIVE_PERSON_LISTING", MappingProxyType(verdicts))
+    hook = SPECS["notion"].permission_paths
+    assert hook is not None
+    assert hook(_source("notion"), mirrors_on=mirrors_on) == offered
+
+
+def test_the_word_among_the_release_s_proven_words_offers_no_observed_access(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    proven = {**native_proof.NATIVE_PROVEN, "notion": frozenset({"person_listing"})}
+    monkeypatch.setattr(native_proof, "NATIVE_PROVEN", MappingProxyType(proven))
+    monkeypatch.setattr(native_proof, "NATIVE_PERSON_LISTING", MappingProxyType({}))
+    hook = SPECS["notion"].permission_paths
+    assert hook is not None
+    assert hook(_source("notion"), mirrors_on=True) == (COLLECTION_WIDE,)
+
+
+def test_a_person_s_own_wiki_source_is_offered_no_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(native_proof, "NATIVE_PERSON_LISTING", MappingProxyType({"notion": PROVEN}))
+    hook = SPECS["notion"].permission_paths
+    assert hook is not None
+    assert hook(_source("notion", mode="connected"), mirrors_on=True) == ()

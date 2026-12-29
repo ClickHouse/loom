@@ -229,17 +229,18 @@ def ranked_sql(
     and the model bound as `org`, `nss` and `model`, as a search's scope binds them.
 
     `where` is a scope over the copy rows themselves, which carry the label columns, the
-    hidden flag, the user, the session and the address: the statement streams them as a
-    scan of `loom.chunks` does. With `keyed`, `where` is a scope over `loom.chunks`
-    instead, for a condition on a column the copy does not carry (a tag, a date, the
-    text), and the copy rows ranked are those of the chunk keys it selects. A ready copy
-    holds every version of a namespace's chunks that carries a vector, a retired one's
-    too, so the keys alone decide what is ranked, and a read at a past time ranks what it
-    read then. ClickHouse holds every selected key in memory, and the set of keys alone
-    prunes the copy's granules, through its sort key and its bloom index on `source_uri`,
-    as a separate set of their addresses would: the scope's chunks are read once. `words`
-    is a WITH clause the chunks' condition reads, and `settings` the statement's vector
-    search settings, whose bare `ORDER BY distance ASC LIMIT` it keeps."""
+    hidden flag, the user, the session and the address: the statement streams them as a scan
+    of `loom.chunks` does. With `keyed`, `where` is a scope over `loom.chunks` instead, for
+    a condition on a column the copy does not carry (a tag, a date, the text), and the copy
+    rows ranked are those of the chunk keys it selects. A ready copy holds a row for every
+    version of a namespace's chunks no erasure stamped, a retired one's too, whose write
+    carried a vector the copy can hold, though the chunk row may store it empty, so the keys
+    alone decide what is ranked, and a read at a past time ranks what it read then.
+    ClickHouse holds every selected key in memory, and the set of keys alone prunes the
+    copy's granules, through its sort key and its bloom index on `source_uri`, as a separate
+    set of their addresses would: the scope's chunks are read once. `words` is a WITH clause
+    the chunks' condition reads, and `settings` the statement's vector search settings,
+    whose bare `ORDER BY distance ASC LIMIT` it keeps."""
     scope = (
         "org = {org:String} AND namespace IN {nss:Array(String)}"
         " AND embedding_model = {model:String}"
@@ -288,8 +289,9 @@ def nearest_sql(
     ).rstrip()
 
 
-# The rows of the readable shadows bound as `shadows` alone, which hold no copy rows: a
-# read of the copy reads theirs from the chunks beside it.
+# The rows of the readable shadows bound as `shadows` alone, whose copy may lack rows
+# until its fill: a read of the copy reads theirs from the chunks beside it, and its own
+# statement leaves them out, so each key is ranked once.
 IN_SHADOWS = "has({shadows:Array(String)}, namespace)"
 
 
@@ -309,24 +311,28 @@ async def nearest(
     first applied holds two rows: the copy is ranked `CANDIDATE_SPARE_KEYS` rows past
     `places`, and each key keeps its nearest row. `shortlist`: the rows the compact-code
     read rescores, the spare rows among them (the deployment's multiplier for None). The
-    readable shadows among the names the scope binds as `nss` have no copy rows: their
-    chunks are ranked on their own vectors in a statement sent beside, and the two lists
-    merge by distance. A scope of shadows alone sends that statement only."""
+    copy of a readable shadow among the names the scope binds as `nss` may lack rows
+    until its fill: its chunks are ranked on their own vectors in a statement sent
+    beside, which the copy statement leaves out, and the two lists merge by distance,
+    each key once. A scope of shadows alone sends that statement only."""
     condition = " AND ".join([*where, *terms])
     sent = text_index_settings(where)
     depth = int(places) + CANDIDATE_SPARE_KEYS
-    sql = nearest_sql(
-        condition,
-        places=depth,
-        copy=True,
-        words=words,
-        fetch_multiplier=_multiplier(shortlist, depth),
-    )
-    bound = {**params, "places": depth}
+
+    def copy_sql(chunks_where: str) -> str:
+        return nearest_sql(
+            chunks_where,
+            places=depth,
+            copy=True,
+            words=words,
+            fetch_multiplier=_multiplier(shortlist, depth),
+        )
+
     names = params.get("nss", ())
     shadows = [name for name in names if naming.is_shadow(name)]
     if not shadows:
-        return _first_of_each_key(await ch.query_all(sql, params=bound, **sent), places)
+        rows = await ch.query_all(copy_sql(condition), params={**params, "places": depth}, **sent)
+        return _first_of_each_key(rows, places)
     beside = nearest_sql(
         f"{condition} AND {IN_SHADOWS}",
         places=places,
@@ -338,7 +344,11 @@ async def nearest(
     if len(shadows) == len(names):
         return await ch.query_all(beside, params=in_shadows, **sent)
     copied, shadowed = await gather_or_cancel(
-        ch.query_all(sql, params=bound, **sent),
+        ch.query_all(
+            copy_sql(f"{condition} AND NOT {IN_SHADOWS}"),
+            params={**params, "places": depth, "shadows": shadows},
+            **sent,
+        ),
         ch.query_all(beside, params=in_shadows, **sent),
     )
     merged = sorted([*copied, *shadowed], key=lambda r: float(r["distance"]))

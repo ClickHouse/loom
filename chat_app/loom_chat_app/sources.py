@@ -9,11 +9,14 @@ statement becomes the sentence of what it counted, or stays as written with a co
 line per document set under `ui.show_statements`. Loom leaves a statement unverified when
 the answer never ran it, so an unverified one is replaced by `UNCHECKED`.
 
-Each numbered source gets one line in the form of its kind (`source_lines`). The support
-lines say what the answer could not back, where it stopped early and, for an answer that
-found nothing, what it searched and what it did not. The leg, state and reason words are
-the coverage vocabulary's (`coverage_words`, generated from the server's), so this module
-only chooses legs. Every text is an inventory entry's.
+Each numbered source gets one line in the form of its kind (`source_lines`); a decision's
+is the line Loom built for it, as the dashboard shows it. The change history of each
+decision the answer cites two or more versions of follows (`history_blocks`), each version
+under the number its citation got here. The support lines say what the answer could not
+back, where it stopped early and, for an answer that found nothing, what it searched and
+what it did not. The leg, state and reason words are the coverage vocabulary's
+(`coverage_words`, generated from the server's), so this module only chooses legs. Every
+text is an inventory entry's.
 """
 
 from __future__ import annotations
@@ -261,10 +264,18 @@ def _query_line(num: str, s: Mapping[str, Any], run_id: str) -> ir.Context:
     return _line("source_query_set_named", {**vars, "name": str(s.get("name") or "")})
 
 
+def _decision(c: AssistantCitation, field: str) -> str:
+    """A field of the decision a citation names, as text; "" for a citation of no decision."""
+    value = (c.decision or {}).get(field)
+    return value if isinstance(value, str) else ""
+
+
 def source_lines(n: Numbered, *, ui: UiConfig, run_id: str, home: str) -> list[ir.Context]:
     """The lines of one numbered source, in the form of its kind; a statement over
-    document sets has one per set."""
+    document sets has one per set, and a decision of any kind reads as its line."""
     c, num = n.citation, str(n.number)
+    if line := _decision(c, "line"):
+        return [_line("source_decision", {"n": num, "line": line}, _web(c.link))]
     title = c.title or c.ref or c.text
     if c.kind == "doc" and c.discussion == "chat":
         when = day(c.date)
@@ -310,6 +321,55 @@ def source_lines(n: Numbered, *, ui: UiConfig, run_id: str, home: str) -> list[i
             return [_query_line(num, s, run_id) for s in sets]
         return [_line("source_query_meta", {"n": num, "run_id": run_id})]
     return [_line("source_other", {"n": num, "text": c.text})]
+
+
+def _cited_versions(
+    group: Mapping[str, Any],
+    citations: Sequence[AssistantCitation],
+    numbers: Mapping[tuple[str, ...], int],
+) -> list[tuple[Numbered, str]]:
+    """A history's versions in its order, each as its citation under the number it got and
+    its line; one whose citation is not the answer's, or got no number, is left out."""
+    versions = group.get("versions")
+    cited = []
+    for v in versions if isinstance(versions, list) else ():
+        if not isinstance(v, Mapping):
+            continue
+        i, line = v.get("citation"), v.get("line")
+        if not (isinstance(i, int) and 0 < i <= len(citations) and isinstance(line, str) and line):
+            continue
+        # An unverified citation got no number, though a verified one of its source did.
+        c = citations[i - 1]
+        if c.verified and (n := numbers.get(_key(c))) is not None:
+            cited.append((Numbered(n, c), line))
+    return cited
+
+
+def history_blocks(answer: AnswerResult, numbered: Sequence[Numbered]) -> list[ir.Block]:
+    """The change history of each decision the answer cites two or more versions of: its
+    heading, with the title of the source its first version was said in when there are
+    two or more, then one line per version in the history's order, under the number its
+    citation got (`number`), never Loom's index of it. A version whose citation got no
+    number is left out, and a history left with fewer than two versions goes."""
+    numbers = {_key(n.citation): n.number for n in numbered}
+    groups = [
+        versions
+        for group in answer.decision_history
+        if len(versions := _cited_versions(group, answer.citations, numbers)) > 1
+    ]
+    blocks: list[ir.Block] = []
+    for versions in groups:
+        first, _ = versions[0]
+        title = _decision(first.citation, "source_title") if len(groups) > 1 else ""
+        heading = inventory.text(
+            "decision_history_header", {"suffix": f" — {title}" if title else ""}
+        )
+        blocks.append(ir.Context((ir.Text(heading),)))
+        blocks += [
+            _line("decision_history_line", {"n": str(v.number), "line": line})
+            for v, line in versions
+        ]
+    return blocks
 
 
 def is_not_searched(leg: Mapping[str, Any]) -> bool:

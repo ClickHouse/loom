@@ -93,8 +93,8 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Any:
         assert migration == vi.DEFAULT_GRAPH_MIGRATION
         return True
 
-    async def width(spec: vi.IndexSpec, **_: Any) -> int:
-        return 3
+    async def declared(spec: vi.IndexSpec, **_: Any) -> tuple[int, str]:
+        return 3, "i8"
 
     async def weigh(org: str, ns: str, own_table: str, **_: Any) -> budget.Weight:
         assert (org, ns, own_table) == (ORG, methods.ORG_WIDE, DOCUMENT_INDEX.index_table)
@@ -105,8 +105,8 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Any:
             return held.others.get(spec, [])
         return await BUILD_STATES(spec, org, **kw)
 
-    async def memory_rows(org: str, namespace: str) -> int:
-        assert org == ORG
+    async def memory_rows(org: str, namespace: str, scope: str, *, chunks: bool) -> int:
+        assert (org, scope, chunks) == (ORG, "private", False)
         return held.graph_rows[("memory", namespace)]
 
     async def class_rows(cls: str, org: str, namespace: str) -> int:
@@ -115,7 +115,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     monkeypatch.setattr(org_registry, "work_refused", refused)
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(index_state, "declared_width", width)
+    monkeypatch.setattr(index_state, "declared_index", declared)
     monkeypatch.setattr(budget, "weigh", weigh)
     monkeypatch.setattr(index_state, "org_build_states", build_states)
     monkeypatch.setattr(memory_vector_index_build, "graph_rows", memory_rows)
@@ -474,7 +474,7 @@ async def test_the_discovery_queues_the_graphs_the_memory_budget_fits_the_larges
 
     monkeypatch.setattr(repo, "namespace_sizes", sized)
     monkeypatch.setattr(repo, "namespaces_past", past)
-    need = {ns: budget.graph_model_bytes([n], 3) for ns, n in live.items()}
+    need = {ns: budget.graph_model_bytes([n], 3, "i8") for ns, n in live.items()}
     assert need["small"] < need["mid"] < need["big"]
     # Room beside the loaded graphs for `big`, then `small`, and not `mid` too.
     loaded = 1 << 20
@@ -527,7 +527,7 @@ async def test_a_graph_queued_an_hour_before_weighs_until_it_loads(
     monkeypatch.setattr(repo, "namespace_sizes", sized)
     monkeypatch.setattr(repo, "namespaces_past", past)
     monkeypatch.setattr(budget, "weigh", weigh)
-    need = {ns: budget.graph_model_bytes([n], 3) for ns, n in live.items()}
+    need = {ns: budget.graph_model_bytes([n], 3, "i8") for ns, n in live.items()}
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", need["big"] + need["small"])
 
     assert await discovery.discover(ORG, model=MODEL) == discovery.Discovered(2, False)
@@ -577,7 +577,7 @@ async def test_only_a_graph_its_build_can_still_load_weighs_before_it_loads(
 
     monkeypatch.setattr(repo, "namespace_sizes", sized)
     monkeypatch.setattr(repo, "namespaces_past", past)
-    need = {ns: budget.graph_model_bytes([n], 3) for ns, n in live.items()}
+    need = {ns: budget.graph_model_bytes([n], 3, "i8") for ns, n in live.items()}
     # Room for `mid` alone, not beside `broken`.
     held.weight = budget.Weight(need["mid"], 0, 0, 0)
 
@@ -615,12 +615,14 @@ async def test_a_graph_of_another_index_still_to_load_weighs_beside_the_document
             build_age_ms=0,
             detail={"method": vi.HNSW},
             ages_ms=dict(ages),
+            # A memory graph is a scope's (`MEMORY_INDEX.scopes`).
+            scope="private" if cls == "memory" else "",
         )
 
     monkeypatch.setattr(repo, "namespace_sizes", sized)
     monkeypatch.setattr(repo, "namespaces_past", past)
     held.graph_rows = {(cls, "notes"): 3_000}
-    need = budget.graph_model_bytes([3_000], 3)
+    need = budget.graph_model_bytes([3_000], 3, "i8")
     held.weight = budget.Weight(need, 0, 0, 0)
     spec = state_spec(cls)
     held.others[spec] = [

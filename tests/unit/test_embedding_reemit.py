@@ -395,7 +395,7 @@ class _RMTCH:
         )
 
     async def query_all(self, sql, params=None):
-        if "memory_refusals" in sql:
+        if "memory_refusals" in sql or "FROM loom.memory_chunks FINAL" in sql:
             return []
         if "FROM loom.memory FINAL" in sql:
             return [r for k, r in self.heads.items() if k in (params or {}).get("keys", self.heads)]
@@ -631,25 +631,32 @@ async def test_an_older_high_set_paused_after_its_insert_does_not_retire_a_newer
     """Writer A re-sets the key as 'high' and pauses after its memory insert; writer B
     lands a newer embedded version (its vector and an entity vector a second later);
     A then retires. B's vectors stay live, the old generation's are retired."""
+    from server.embedding.embedder import served_model_label
     from server.memory.api.models_crud import MemorySetInput
     from server.memory.app import set_commit
+    from server.memory.store.embeddings import version_second
+    from server.settings import settings
 
     ch = _RMTCH()
+    live = {**_LIVE, "embedding_model": served_model_label(settings.embedding_model)}
     v_old = M.next_version()
-    ent = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "memory_key": "k"}
-    a_second = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    ch.emb.append({**_LIVE, "version": v_old})
-    ch.ent.append({**ent, "entity_text": "old", "created_at": a_second - timedelta(seconds=5)})
     v_a = M.next_version()
+    ent = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u", "memory_key": "k"}
+    a_second = version_second(v_a)
+    ch.emb.append({**live, "version": v_old})
+    ch.ent.append({**ent, "entity_text": "old", "created_at": a_second - timedelta(seconds=5)})
 
     async def insert_then_writer_b_lands(rows, **_kw):
         assert rows[0]["version"] == v_a
         if on_send := _kw.get("on_send"):
             on_send()
+        ch.remember(rows)
         if on_inserted := _kw.get("on_inserted"):
             on_inserted()
         await asyncio.sleep(0)  # A pauses here; B's whole write lands
-        ch.emb.append({**_LIVE, "content_excerpt": "B", "version": M.next_version()})
+        v_b = M.next_version()
+        ch.remember([{**ident, "version": v_b, "memory_type": "semantic", "sensitivity": ""}])
+        ch.emb.append({**live, "content_excerpt": "B", "version": v_b})
         ch.ent.append({**ent, "entity_text": "new", "created_at": a_second + timedelta(seconds=1)})
         return 1
 
@@ -670,14 +677,21 @@ async def test_an_older_high_set_paused_after_its_insert_does_not_retire_a_newer
             session_id="s",
             memory_key="k",
             value="secret",
+            sensitivity="high",
         ),
         version=v_a,
         retyped_from="",
         existing=existing,
         expires_at=None,
-        memory_row={**ident, "version": v_a},
+        memory_row={**ident, "version": v_a, "memory_type": "semantic", "sensitivity": "high"},
     )
     await set_commit._set_plain_insert(w, ch)
+    assert any(
+        r["version"] == v_a
+        and r["embedding_model"] == live["embedding_model"]
+        and r.get("tombstoned_at")
+        for r in ch.emb
+    )
     assert [r["content_excerpt"] for r in ch.live_emb()] == ["B"]
     assert [r["entity_text"] for r in ch.live_ent()] == ["new"]
 
@@ -875,6 +889,8 @@ class _SiteCH(_RMTCH):
     other loom.memory read empty."""
 
     async def query_all(self, sql, params=None):
+        if "FROM loom.conflict_allowlist" in sql or "AS peer_hash" in sql:
+            return []
         if "embeddings_status" in sql:
             return [{**_LIVE, "status": "superseded", "invalid_at": None}]
         return await super().query_all(sql, params)
@@ -1045,10 +1061,18 @@ async def _site_consolidate_merge(ch, mp):
     await consolidate._retire_merged(
         ch,
         MemoryConsolidateInput(org="o", namespace="n", agent="a", user_id="u", session_id="s"),
-        [{"memory_id": "mid", "namespace": "n", "memory_key": "k", "session_id": "s"}],
-        canonical_key="canon",
+        [
+            {
+                "memory_id": "mid",
+                "namespace": "n",
+                "memory_key": "k",
+                "session_id": "s",
+                "version": 1,
+                "content_sha256": sha256_value("text"),
+            }
+        ],
+        summary=_memory_row(memory_id="summary", memory_key="canon"),
         now_naive=datetime.now(),
-        namespace="n",
     )
 
 
@@ -1668,37 +1692,40 @@ async def test_a_merge_retires_only_the_rows_still_holding_the_text_it_read(monk
     monkeypatch.setattr("server.memory.store.tombstone_embeddings_for_key", tombstone)
     monkeypatch.setattr("server.memory.app.set_chunks.tombstone_set_chunks_fail_open", no_chunks)
     await consolidate._retire_merged(
-        object(),
+        _SiteCH(),
         MemoryConsolidateInput(org="o", namespace="n", agent="a", user_id="u", session_id="s"),
         [
             {
                 "memory_id": "m-same",
                 "namespace": "n",
+                "version": 1,
                 "memory_key": "k-same",
                 "content_sha256": sha256_value("text"),
             },
             {
                 "memory_id": "m-rewritten",
                 "namespace": "n",
+                "version": 1,
                 "memory_key": "k-rewritten",
                 "content_sha256": sha256_value("text"),
             },
             {
                 "memory_id": "m-pinned",
                 "namespace": "n",
+                "version": 1,
                 "memory_key": "k-pinned",
                 "content_sha256": sha256_value("text"),
             },
             {
                 "memory_id": "m-locked",
                 "namespace": "n",
+                "version": 1,
                 "memory_key": "k-locked",
                 "content_sha256": sha256_value("text"),
             },
         ],
-        canonical_key="canon",
+        summary=_memory_row(memory_id="summary", memory_key="canon"),
         now_naive=datetime.now(),
-        namespace="n",
     )
     assert asked["strong"] is True and retired == ["k-same"]
 

@@ -259,18 +259,12 @@ def declared_budget_ms(op_name: str, declared_ms: int) -> int:
     shape the operation does not price falls back to the base budget, so a
     stray note is harmless; an unknown op name is the base budget too."""
     from server.observability.budget_shape import current_budget_shape
+    from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 
+    # Importing the operation registry can load every handler during a timed read.
     shape = current_budget_shape()
-    if not shape:
-        return int(declared_ms)
-    try:
-        from server.operations.registry import OPERATIONS_BY_NAME
-
-        op = OPERATIONS_BY_NAME.get(op_name)
-        priced = getattr(op, "shape_budgets_p99_ms", None) or {}
-        return int(priced.get(shape, declared_ms))
-    except Exception:  # noqa: BLE001 — a budget lookup never fails a request
-        return int(declared_ms)
+    priced = OP_SHAPE_BUDGETS_P99_MS.get(op_name) if shape else None
+    return int(priced.get(shape, declared_ms) if priced else declared_ms)
 
 
 def effective_budget_ms(op_name: str, declared_ms: int, *, consumer: str | None = None) -> int:

@@ -97,6 +97,7 @@ async def test_an_event_comes_back_from_its_claim_whole(dsn: str) -> None:
     )
     expected = {**event, "task_id": str(event["task_id"])}
     expected |= {"user_id": "-", "session_id": "-", "source_class": ""}
+    expected |= {"item_set_id": 0, "kept_person": "", "readers": []}
     expected["ts"] = event["ts"].replace(microsecond=678000)  # task_events keeps ms
     assert dict(claim.row) == expected
 

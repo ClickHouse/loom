@@ -57,6 +57,7 @@ _TEXT: Final = {
     "retire": "Extraction stops offering it; stored facts and types stay.",
     "kept": "Changed in Loom since the file's base; the file does not change it.",
     "kept_create_only": "Loom's kept: already in {namespace}.",
+    "kept_inherited": "Loom's kept: {namespace} inherits it from the org.",
     "kept_choice": "Loom's version is kept.",
     "merged": "Applies the file's {theirs}; keeps Loom's {ours}.",
     "applies": "Applies the file's {theirs}.",
@@ -101,7 +102,8 @@ def _kept(row: Planned, create_only: bool, keep_loom: bool) -> str:
     """Why Loom's version stays: `create_only`, the caller's choice, or a change made in
     Loom since the base or the file's `meta.sha256`."""
     if create_only:
-        return "kept_create_only"
+        # no Loom entry: the scope inherits the term from the org and holds no row of it
+        return "kept_create_only" if row.loom is not None else "kept_inherited"
     since_base = row.base is not None or (row.file is not None and bool(row.file.meta_sha256))
     return "kept" if since_base and not keep_loom else "kept_choice"
 

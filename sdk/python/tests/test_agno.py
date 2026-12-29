@@ -5,6 +5,7 @@ import inspect
 import json
 import os
 import textwrap
+import warnings
 from abc import ABC
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -20,6 +21,7 @@ from agno.memory.manager import MemoryManager
 from loom import LoomKeptWriteWarning, SyncAgent
 from loom.errors import from_response
 from loom.integrations.agno import LoomMemoryDb
+from loom.per_item import AutomaticPerItem
 from loom.session_protection import (
     AutomaticCaptureSuppressed,
     SessionProtection,
@@ -31,6 +33,7 @@ from loom.session_protection import (
 @dataclass
 class _TransportState:
     session_protection: SessionProtection | None = None
+    automatic_per_item: AutomaticPerItem = "own"
 
 
 class FakeAgent:
@@ -285,6 +288,7 @@ def test_negative_limit_is_refused_before_read(method):
 def _protection_sync_agent(
     root: SessionProtection | None,
     reply: Callable[[str, dict[str, Any]], dict[str, Any]],
+    setting: AutomaticPerItem = "own",
 ) -> Iterator[tuple[SyncAgent, list[tuple[str, dict[str, Any]]]]]:
     posts: list[tuple[str, dict[str, Any]]] = []
 
@@ -304,6 +308,7 @@ def _protection_sync_agent(
             base_url="http://inert.invalid",
             api_key="test-token",
             session_protection=root,
+            automatic_per_item=setting,
             pacing=False,
             coalesce_sets=False,
             auto_run=False,
@@ -379,6 +384,27 @@ def test_every_read_is_an_automatic_read_and_a_kept_save_warns() -> None:
         ("memory.set", None),
         ("memory.list", "own"),
     ]
+
+
+@pytest.mark.parametrize("user", ["alice", "alice@example.com"])
+@pytest.mark.parametrize(("setting", "warned"), [("own", 0), (False, 1), (True, 0)])
+def test_a_memory_kept_in_the_namespace_warns_at_false_alone(
+    setting: AutomaticPerItem, warned: int, user: str
+) -> None:
+    """At `False` the database's reads serve no kept row, under any user; at `"own"` and
+    `True`, made on the client's own, they read the token's own kept rows of the namespace
+    back whatever user they name."""
+    kept = {"withheld": {"kept_in": {"namespace": "support", "user_id": user}}}
+
+    def reply(op: str, body: dict[str, Any]) -> dict[str, Any]:
+        return kept if op == "memory.set" else _protection_reply(op, body)
+
+    with _protection_sync_agent(None, reply, setting) as (agent, _):
+        db = LoomMemoryDb(agent, user_id="alice")
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            db.upsert_user_memory(UserMemory(memory_id="one", memory="aisle"))
+    assert [w.category for w in caught].count(LoomKeptWriteWarning) == warned
 
 
 def test_the_fake_db_reads_only_through_automatic_reads() -> None:

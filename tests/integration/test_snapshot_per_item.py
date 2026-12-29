@@ -40,8 +40,8 @@ from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
     SESSION,
     SHADOW,
     Writes,
+    administer,
     kept_entries,
-    labelled_reads,
     per_item,
     served,
     writes,
@@ -65,30 +65,7 @@ async def team(writes: Writes, mint_test_token: Any) -> Writes:  # noqa: F811
     # Content from outside Loom: a bot's write names its derivation.
     plain["labels"] = []
     await w.ok("admin", "memory.set", plain)
-    granted = {"status": "active", "granted_at": naive_utc_now(), "granted_by": "ops"}
-    await grant_rows(
-        w.store,
-        [
-            {
-                "org": w.org,
-                "namespace": ENG,
-                "subject": "x",
-                "role": "admin",
-                "version": 3,
-                "revoked_at": None,
-                **granted,
-            }
-        ],
-    )
-    w.tokens["xa"] = mint_test_token(
-        org=w.org,
-        namespaces=["*"],
-        roles=["writer", "admin"],
-        subject="x",
-        is_service_account=False,
-        session_id=SESSION,
-        first_party=True,
-    )
+    await administer(w, mint_test_token, "x", SESSION)
     return writes
 
 
@@ -139,7 +116,9 @@ async def _readers(team: Writes, namespace: str, mint_test_token: Any, org: str 
 
 
 async def _found(team: Writes, who: str, namespace: str, key: str, **more: Any) -> bool:
-    body = {"namespace": namespace, "agent": AGENT, "memory_key": key, **more}
+    """Whether `who`'s `memory.get` of `key` serves it among every row `who`'s access admits."""
+    body = {"namespace": namespace, "agent": AGENT, "memory_key": key, "include_per_item": True}
+    body |= more
     return bool((await team.w.ok(who, "memory.get", body))["found"])
 
 
@@ -180,10 +159,11 @@ async def test_a_person_on_the_list_takes_every_per_item_row_with_its_entries_an
     assert kept_entries(held["kept-note"]["input_namespaces"]) == ["user:x#kept"]
     assert all(m["version_text"] == str(m["version"]) for m in held.values())
     assert all(len(m["seal"]) == 64 for m in [*held.values(), *snap["memories"]])
-    # Without the option: the rows x wrote, its kept one alone.
+    # Without the option: the rows x wrote, its kept one alone. The two left out carry one
+    # document, which counts once.
     own = await w.ok("xa", "namespace.snapshot", {"namespace": ENG})
     assert [m["memory_key"] for m in own["labelled_memories"]] == ["kept-note"]
-    assert (own["kept_left_out"], _per_item_entry(own)["left_out"]) == (0, 2)
+    assert (own["kept_left_out"], _per_item_entry(own)["left_out"]) == (0, 1)
 
 
 async def test_a_collection_whose_bulk_limit_refuses_the_token_serves_only_its_own_rows(

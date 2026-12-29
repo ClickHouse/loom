@@ -24,6 +24,7 @@ import server.auth.self_signup as ss
 from server.erasure.store.census import census_tables, namespace_tables
 from server.identity.store import namespace_census
 from tests.unit import clickhouse_local
+from tests.unit.test_in_use_coverage import copied_org_tables
 
 
 class _CH:
@@ -320,6 +321,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.answer_feedback",  # its own predicate: an answer's record, by any namespace read
         # its own predicate: a task's rows, by its namespace or an item's; a state table here
         "loom.decision_strata",
+        "loom.decision_mining",  # its own predicate: a document's mining state, by either namespace
         "loom.document_anchors",  # beside loom.documents rows, ordered by code namespace
         "loom.document_mark_events",  # beside loom.documents rows, ordered by repository
         "loom.decision_sources",  # its own predicate: a decision's edges, by either namespace
@@ -333,6 +335,10 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.link_audit_labels",  # its own predicate: a sample, by either namespace
         "loom.run_reads",  # read back only by run key: no read serves it to the name's owner
         "loom.label_item_sets",  # its own predicate: a label's items, by their mirror
+        # beside loom.knowledge_source_presenters rows, ordered by source and presenter
+        "loom.knowledge_presenter_listing",
+        # its own predicate: a mirror's presenter sets, by their mirror
+        "loom.knowledge_presenter_sets",
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 
@@ -357,6 +363,10 @@ def test_every_table_the_lookup_reads_is_ordered_by_org_and_namespace() -> None:
         # a row per commit and pull request a run reports, kept until erasure: the org's
         # run history
         "loom.code_run_links": "org, repo_id",
+        # a row per state of each request a person of the org opened to publish a kept row
+        "loom.publication_requests": "org, request_id",
+        # a row per person who presents their account to an observed source of the org
+        "loom.knowledge_source_presenters": "org, source_id",
     }
     projected = {
         "loom.sso_links": "org, namespace",
@@ -529,6 +539,69 @@ def test_a_memory_only_postgres_holds_marks_the_name_in_use(
     assert not asyncio.run(IdentityDirectory().in_use("dev", "other"))
     assert asked == [("dev", "team"), ("dev", "other")]
     assert "FROM loom.code_repos WHERE org = $1 AND namespace = $2 AND active" in statements[0]
+
+
+class _OrgProbe:
+    """Lists `tables` as the org-keyed tables and keeps the probe's statement."""
+
+    def __init__(self, tables: set[str]) -> None:
+        self.tables = sorted(tables)
+        self.probes: list[str] = []
+
+    async def query_all(self, sql: str, params: Any = None) -> list[dict[str, str]]:
+        return [{"database": "loom", "name": t.removeprefix("loom.")} for t in self.tables]
+
+    async def query_one(self, sql: str, params: Any = None) -> None:
+        self.probes.append(sql)
+
+
+def _probe_statements(
+    monkeypatch: pytest.MonkeyPatch, *, postgres: bool
+) -> tuple[list[str], list[str]]:
+    """The ClickHouse and Postgres statements of a sign-up's org probe under the authority
+    `postgres` names."""
+    from server.core import pg
+    from server.identity.app.directory import IdentityDirectory
+
+    sent: list[str] = []
+
+    async def fetchrow(sql: str, *args: Any) -> None:
+        sent.append(sql)
+
+    probe = _OrgProbe(copied_org_tables() | {"loom.memory", "loom.agent_events"})
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    monkeypatch.setattr(namespace_census, "_default_client", lambda: probe)
+    assert not asyncio.run(IdentityDirectory().org_in_use("acme"))
+    return probe.probes, sent
+
+
+def test_under_postgres_the_org_probe_reads_no_table_a_boot_step_copied(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Once a `table_copied:` step passed, no server statement reads its ClickHouse table
+    (tests/integration/_moved_tables.py), and every serving process boots past the steps:
+    the probe leaves each such table out and Postgres answers for its rows."""
+    from server.erasure.store.steps_pg import PG_ORG_COPIES
+
+    probes, sent = _probe_statements(monkeypatch, postgres=True)
+    (statement,) = probes
+    assert "FROM loom.memory WHERE" in statement
+    assert [t for t in copied_org_tables() if f"FROM {t} WHERE" in statement] == []
+    (held,) = sent
+    for table in PG_ORG_COPIES.values():
+        assert f"FROM {table} WHERE org = $1 LIMIT 1" in held
+
+
+def test_under_clickhouse_only_the_org_probe_reads_every_org_table_but_the_logs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    probes, sent = _probe_statements(monkeypatch, postgres=False)
+    (statement,) = probes
+    for table in copied_org_tables() | {"loom.memory"}:
+        assert f"FROM {table} WHERE org = {{org:String}} LIMIT 1" in statement
+    assert "loom.agent_events" not in statement
+    assert sent == []
 
 
 def test_a_collection_name_is_not_signed_up(ch: _CH) -> None:

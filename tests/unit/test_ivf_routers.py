@@ -7,14 +7,16 @@ that fails failing the read or the write that asked; a newer serving generation,
 same number served again after an erasure, answered with the centroids loaded before;
 a generation loaded with the probes, multiplier and fresh tier its `generation` row
 records for another; the writers of a namespace set to another method still assigning
-clusters no read routes by; and a load that waits for a stream slot, which downloads
-hold for as long as their readers take, so a namespace is read as one cluster while
-they last.
+clusters no read routes by; a load that waits for a stream slot, which downloads hold
+for as long as their readers take, so a namespace is read as one cluster while they
+last; and a load that waits for Postgres with the short bound of the request that starts
+it, or is cut with it, so one request's wait is every caller's none.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Iterator
 from contextlib import AsyncExitStack
 from types import SimpleNamespace
@@ -24,7 +26,7 @@ import numpy as np
 import pytest
 
 from server.core import ch as ch_mod
-from server.core import ch_stream
+from server.core import ch_stream, cut_deadline, pg
 from server.core.vectors.index import budget, copy_routers, ivf, methods, vector_centroids
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -99,6 +101,31 @@ async def test_a_failed_load_answers_none_and_is_remembered(store: _Store) -> No
     assert store.loads == ["2:a1"]
 
 
+async def test_a_load_waits_for_postgres_as_background_work_outside_its_requests_cut(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Under the Postgres authority a load reads its `generation` row there: one request's
+    # short wait for a connection, or its cut, must not fail the load for every caller.
+    monkeypatch.setattr(settings, "pg_acquire_wait_ms", 250)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 5000)
+    seen: list[tuple[float, float]] = []
+
+    async def load(org: str, namespace: str, model: str, value: str) -> Any:
+        seen.append((pg.acquire_wait_s(), cut_deadline.left_s()))
+        return _cents(methods.generation_of(value))
+
+    monkeypatch.setattr(ivf_routers, "load_generation", load)
+
+    async def request() -> ivf.Centroids | None:
+        pg.answer_request()
+        with cut_deadline.cut_at(asyncio.get_running_loop().time() + 1):
+            assert pg.acquire_wait_s() == 0.25 and cut_deadline.left_s() <= 1
+            return await ivf_routers.centroids(ORG, NS, MODEL)
+
+    assert await asyncio.create_task(request()) is not None
+    assert seen == [(5.0, math.inf)]
+
+
 async def test_a_newer_serving_generation_is_loaded_apart(store: _Store) -> None:
     store.release.set()
     assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 2  # type: ignore[union-attr]
@@ -132,15 +159,18 @@ async def test_no_serving_generation_routes_by_none(store: _Store) -> None:
 async def test_a_namespace_of_another_method_loads_no_centroids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A namespace set to another method keeps its `generation` row: its reads route by
-    no cluster, so its writers load and assign none, but while a move from `ivf` to it
-    is still checked; a move to `ivf` routes by none until its check passed."""
+    """A namespace set to another method than `ivf` or `hnsw`, or following a default
+    whose graph is not asked for, keeps its `generation` row: its reads route by no
+    cluster, so its writers load and assign none, but while a move from `ivf` to it, a
+    cleared override included, is still checked; a move to `ivf` routes by none until
+    its check passed, nor does a namespace that follows a class default of `ivf`."""
     values = {(NS, methods.GENERATION_SLOT): "2:a1"}
     moves: dict[tuple[str, str], vi.Move] = {}
+    graphs: set[str] = set()
     loads: list[str] = []
 
     async def slot_values(spec: Any, org: str) -> index_state.SlotValues:
-        return index_state.SlotValues(values, moves=moves)
+        return index_state.SlotValues(values, moves=moves, graphs=graphs)
 
     async def load(org: str, namespace: str, model: str, value: str) -> ivf.Centroids:
         loads.append(value)
@@ -151,10 +181,31 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     monkeypatch.setattr(ivf_routers, "load_generation", load)
     copy_routers.reset_cache()
 
-    for method in ("", vi.BRUTE_FORCE, vi.HNSW):
+    for method in ("", vi.BRUTE_FORCE, "codes_first"):
         values[(NS, vi.METHOD)] = method
         assert await ivf_routers.centroids(ORG, NS, MODEL) is None
     assert loads == []
+
+    # A namespace set to `hnsw` routes by the generation its clusters build named: its
+    # writers file their rows into its clusters, which a search its graph cannot serve
+    # reads.
+    values[(NS, vi.METHOD)] = vi.HNSW
+    cents = await ivf_routers.centroids(ORG, NS, MODEL)
+    assert cents is not None and cents.generation == 2
+    assert loads == ["2:a1"]
+    loads.clear()
+    copy_routers.reset_cache()
+
+    # So does one that follows the class default, `hnsw`, once the build's discovery
+    # asked for its graph; with none asked for, it routes by none (above).
+    values[(NS, vi.METHOD)] = ""
+    graphs.add(NS)
+    cents = await ivf_routers.centroids(ORG, NS, MODEL)
+    assert cents is not None and cents.generation == 2
+    assert loads == ["2:a1"]
+    graphs.clear()
+    loads.clear()
+    copy_routers.reset_cache()
 
     # A move to `ivf` whose check has not passed: what it moves from serves.
     values[(NS, vi.METHOD)], values[(NS, vi.BUILD)] = vi.IVF, vi.QUEUED
@@ -171,6 +222,16 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     moves[(NS, vi.BUILD)] = vi.Move("exact", vi.IVF)
     assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 2  # type: ignore[union-attr]
     copy_routers.reset_cache()
+    values[(NS, vi.METHOD)] = vi.DEFAULT
+    monkeypatch.setattr(settings, "vector_method_default_documents", "exact")
+    assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 2  # type: ignore[union-attr]
+    copy_routers.reset_cache()
+
+    moves.clear()
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    for method in ("", vi.DEFAULT):
+        values[(NS, vi.METHOD)] = method
+        assert await ivf_routers.centroids(ORG, NS, MODEL) is None
 
 
 async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(

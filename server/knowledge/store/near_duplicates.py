@@ -8,9 +8,9 @@ RowBinary rows (`server.knowledge.domain.near_duplicates.decode_rows`), never de
 Python lists: pages of chunks as BFloat16 for the projection, and the full vectors of the
 candidate sections alone, summed as Float32, for the verification. With `copy` the
 vectors come from the namespace's coded copy, joined to the chunks the comparison selects
-by key, and those of a readable shadow, which has no copy, from its chunks beside; the
-caller asks for it for every namespace but a derived shadow. Every list a statement binds
-is cut to what one form field carries (`server.core.ch_params`).
+by key, and those of a readable shadow, whose copy may lack rows until its fill, from its
+chunks beside; the caller asks for it for every namespace but a derived shadow. Every
+list a statement binds is cut to what one form field carries (`server.core.ch_params`).
 """
 
 from __future__ import annotations
@@ -41,8 +41,9 @@ _SECTIONS_AT = """source_uri IN {uris:Array(String)}
 
 
 def _copied(at: str) -> str:
-    """The copy rows of the compared namespace's chunks at the addresses `at` names, one
-    row of a key: the copy holds every version that carries a vector, so the chunks' side
+    """The copy rows of the compared namespace's chunks at the addresses `at` names, one row
+    of a key: the copy holds a row for every version no erasure stamped whose write carried
+    a vector the copy can hold, though the chunk row may store it empty, so the chunks' side
     of the join decides which are compared. Every copy row holds the model's width."""
     return f"""
     SELECT {KEY}, embedding FROM {COPY_TABLE}
@@ -60,8 +61,8 @@ async def _compared(params: dict[str, Any], org: str, namespace: str) -> str:
 
 async def _beside_copy(params: dict[str, Any], org: str, namespace: str, compared: str) -> str:
     """The compared chunks whose vectors a read of the namespace's copy reads from the
-    chunks: those of its readable shadow, which has no copy, bound in `params` as
-    `shadows`; '' when the request reads none."""
+    chunks: those of its readable shadow, whose copy may lack rows until its fill, bound
+    in `params` as `shadows`; '' when the request reads none."""
     shadows = label_scope.reads_shadows(await label_scope.scope(org, [namespace]), [namespace])
     if not shadows:
         return ""

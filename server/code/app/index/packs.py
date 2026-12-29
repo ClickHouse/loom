@@ -123,15 +123,22 @@ async def build_pr_pack(
     commit_sha: str,
     changed_paths: list[str],
     changed_symbols: list[dict[str, Any]],  # qualified_name/signature/path rows
+    unlisted_files: int = 0,
     token_budget: int = _DEFAULT_BUDGET_TOKENS,
 ) -> str:
     """Render the pack for one merged PR. All reads bounded; every section
-    degrades to absence rather than failing the pack."""
-    lines: list[str] = [
-        f"# PR #{pr_number}: {title}".strip(),
+    degrades to absence rather than failing the pack. `unlisted_files` counts the changed
+    files whose symbols are not among `changed_symbols`: those an earlier pass wrote, for a
+    commit too big for one, and those the walk kept that a later commit changed again
+    (`newer_content`)."""
+    header = (
         f"merge commit: {commit_sha[:12]} · files changed: {len(changed_paths)}"
-        f" · symbols touched: {len(changed_symbols)}",
-    ]
+        f" · symbols touched: {len(changed_symbols)}"
+    )
+    if unlisted_files:
+        plural = "s" if unlisted_files != 1 else ""
+        header += f" · symbols of {unlisted_files} file{plural} not listed"
+    lines: list[str] = [f"# PR #{pr_number}: {title}".strip(), header]
 
     # Order = what a reviewer cannot get from the diff itself, first. Budget
     # trimming drops sections from the bottom, so the file list — which the
@@ -274,11 +281,15 @@ async def tracker_section_rows(
 async def tracker_on_loom_store(org: str, ns: str) -> bool:
     """Whether the tracker bound to code namespace `ns` is a binding on Loom's store, which
     answers each caller from its own reach, so nothing built for every reader of `ns`
-    holds its rows. Reads no tracker row."""
+    holds its rows. True as well while this process holds no read of the tracker links or
+    of the repository registry, since which tracker `ns` is bound to is then not known.
+    Reads no tracker row."""
+    from server.code.domain.index.repos import registry_unread
     from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
     from server.tracker.app.source import tracker_source
 
-    await refresh_overrides()
+    if not await refresh_overrides() or registry_unread():
+        return True
     tracker_ns = tracker_namespace_for(org, ns)
     return bool(tracker_ns) and await tracker_source(org, tracker_ns).reads_loom()
 

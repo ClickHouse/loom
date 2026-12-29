@@ -17,6 +17,7 @@ from server.cli import decisions as cli
 from server.clients.github import MergedPR
 from server.code.app import repo_scope
 from server.code.app.index import repo_registry
+from server.code.app.run_links import repo_id_of_entry
 from server.code.domain.index import repos
 from server.code.store.index import pr_decision_reads
 from server.code.store.index.pr_decision_reads import Head
@@ -96,6 +97,8 @@ class _Cli:
             github_token="tok",
         )
 
+        self.repo_id = repo_id_of_entry(cfg)
+
         async def refresh(**_: Any) -> list[Any]:
             return [cfg]
 
@@ -129,6 +132,7 @@ def test_extract_pr_too_short_calls_no_model(
     call no model, and neither does the command."""
     stub = _Cli(monkeypatch)
     monkeypatch.setattr(settings, "code_pr_decisions_min_chars", 280)
+    stub.queued = [Head("b" * 64, 0, datetime(2026, 9, 22, 12), 1, "elsewhere", False)]
     assert len(BLOCK) > 280 and isinstance(pr_block.find_block(BLOCK), pr_block.Found)
     assert cli._cmd_extract_pr(_args()) == 0
     out = capsys.readouterr().out
@@ -147,7 +151,7 @@ def test_a_short_edit_after_read_back_read_the_pr_is_read(
 
     stub = _Cli(monkeypatch)
     monkeypatch.setattr(settings, "code_pr_decisions_min_chars", 280)
-    stub.queued = [Head("a" * 64, 0, datetime(2026, 9, 22, 12), 1)]
+    stub.queued = [Head("a" * 64, 0, datetime(2026, 9, 22, 12), 1, stub.repo_id, False)]
     stub.report = ExtractReport("pr:github.com/acme/shop#7", True)
     assert cli._cmd_extract_pr(_args()) == 0
     assert "too short" not in capsys.readouterr().out
@@ -420,16 +424,18 @@ def test_extract_refuses_a_copy_of_a_rolling_source(
     metadata: dict[str, Any],
     extra: tuple[str, ...],
 ) -> None:
-    """Fails when `loom decisions extract` mines a copy of a rolling source, derived again
-    within the source's window, in a dry run, with --apply or into a repository: a decision
-    would outlive the copy. A copy written before the stamp existed is a Drive copy of a
-    default source, refused the same. Nothing is read past the document's head."""
+    """Fails when `loom decisions extract` mines a copy of a rolling source in a dry run,
+    with --apply or into a repository: it records no revision the window can track, so a
+    decision would outlive the copy; only the decision mining worker mines one. A copy
+    written before the stamp existed is a Drive copy of a default source, refused the
+    same. Nothing is read past the document's head."""
     from server.knowledge.domain.sources import KnowledgeSource
 
     plans = KnowledgeSource(ORG, "docs", "plans", "gdrive", "id-plans")
     code, err, chunk_reads = _extract_copy(monkeypatch, capsys, metadata, *extra, source=plans)
     assert code == 1 and chunk_reads == []
-    assert "'plans'" in err and "source_terms: rolling" in err and "28-day window" in err
+    assert "copy of the rolling source 'plans'" in err
+    assert "mined only by the decision mining worker" in err
 
 
 SLACK_COPY = "slack://T0ACME01/C0DESIGN1/1765700000.000100"

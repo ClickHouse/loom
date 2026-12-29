@@ -92,6 +92,23 @@ def test_hit_keeps_scope_and_out_of_date_event() -> None:
     assert (bare.fact_scope_ended, bare.event) == (False, None)
 
 
+def test_a_decisions_people_round_trip() -> None:
+    base = {"memory_key": "k", "memory_type": "decision", "content_excerpt": "x"}
+    base |= {"distance": 0.1, "similarity": 0.9}
+    people = {
+        "decision_maker": "Ada",
+        "decision_maker_basis": "stated",
+        "owner": "Grace",
+        "owner_basis": "field",
+        "due": "2030-01-02",
+        "due_basis": "reviewed",
+    }
+    hit = _parse_search_hit(base | people)
+    assert {name: getattr(hit, name) for name in people} == people
+    bare = _parse_search_hit(base)
+    assert {getattr(bare, name) for name in people} == {None}
+
+
 def test_superseded_and_chunk_fields_round_trip() -> None:
     base = {"memory_key": "k", "memory_type": "semantic", "content_excerpt": "x"}
     base |= {"distance": 0.1, "similarity": 0.9}

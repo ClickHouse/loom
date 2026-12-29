@@ -231,7 +231,7 @@ def _doctor_ch_reachable(settings: Any, ch_host: str) -> tuple[bool, str]:
 def _doctor_preflight_check() -> tuple[str, str, str]:
     """The `clickhouse_preflight` line: FAIL with the fix where boot would
     refuse this ClickHouse; WARN, with every reason, when boot will create the
-    database (the doctor never does), a telemetry table is unreadable or the
+    database (the doctor never does), a fail-soft system table is unreadable or the
     next migration would refuse; PASS otherwise. A missing Keeper has its own line."""
     from server.core.schema import preflight
     from server.settings import settings
@@ -565,10 +565,16 @@ def _doctor_ch_trusted_proxies_check(settings: Any) -> tuple[str, str, str]:
 
 
 _DOCTOR_PG_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+# not a setting: the share of that bound a statement may take; the rest opens the session
+_DOCTOR_PG_STATEMENT_S = 5.0
 
 
-def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
-    """`read(conn)` on a session of this deployment's Postgres, each statement bounded."""
+def _doctor_pg_read[T](
+    read: Callable[[Any], Awaitable[T]], *, statement_s: float = _DOCTOR_PG_STATEMENT_S
+) -> T:
+    """`read(conn)` on a session of this deployment's Postgres, each statement bounded by
+    `statement_s` seconds and the whole read by that and the time left to open the session
+    (`_DOCTOR_PG_READ_S` in all for the default)."""
     import asyncio
 
     from server.core import pg
@@ -580,12 +586,13 @@ def _doctor_pg_read[T](read: Callable[[Any], Awaitable[T]]) -> T:
             await connect_declared(
                 ch, org_free=reads("loom doctor reads Postgres"), check_authority=True
             )
-            async with pg.dedicated(statement_timeout_ms=5000) as conn:
+            async with pg.dedicated(statement_timeout_ms=max(1, int(statement_s * 1000))) as conn:
                 return await read(conn)
         finally:
             await disconnect(ch)
 
-    return asyncio.run(asyncio.wait_for(go(), timeout=_DOCTOR_PG_READ_S))
+    opening_s = _DOCTOR_PG_READ_S - _DOCTOR_PG_STATEMENT_S
+    return asyncio.run(asyncio.wait_for(go(), timeout=statement_s + opening_s))
 
 
 def _doctor_pg_trusted_proxies_check() -> tuple[str, str, str]:
@@ -1084,10 +1091,11 @@ def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
 _SOURCES_CAPPED_READ_S = 5.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
-def _in_force(snapshot: Any, name: str) -> Any:
+def setting_in_force(snapshot: Any, name: str) -> Any:
     """Setting `name`'s value as the server applies it, its stored override in `snapshot`
-    (`runtime_overrides.load()`) first, read on the reading line's own connection, so a
-    failed read says so on that line rather than leaving the environment's value."""
+    (a `runtime_overrides.Snapshot`, from `load()` or `stored()`) first, read on the
+    reading line's own connection, so a failed read says so on that line rather than
+    leaving the environment's value."""
     import contextlib
 
     from server.core import runtime_overrides, settings_overrides
@@ -1125,8 +1133,8 @@ def _doctor_overrides_read[T](
 ) -> T:
     """`read(client, snapshot)` on a client of the deployment the doctor checks
     (`check_authority`), `snapshot` being its stored overrides (`runtime_overrides.load()`),
-    which `read` takes in (`_in_force`, `_doctor_overrides`' adopt), all within `timeout_s`.
-    Raises what the read raises, kept when the close raises too."""
+    which `read` takes in (`setting_in_force`, `_doctor_overrides`' adopt), all within
+    `timeout_s`. Raises what the read raises, kept when the close raises too."""
     import asyncio
 
     from server.core import runtime_overrides
@@ -1161,7 +1169,7 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     from server.settings import PERMISSION_LAG_CAP_SETTING as CAP
 
     async def read(client: Any, snapshot: Any) -> tuple[int, int]:
-        cap = int(_in_force(snapshot, CAP))
+        cap = int(setting_in_force(snapshot, CAP))
         return await source_store.count_bound_above(cap, ch=client), cap
 
     try:
@@ -1196,19 +1204,73 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     )
 
 
+_ACK_DUE_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+_ACK_DUE_PAGES = 20  # not a setting: the pages of deadlines one doctor line reads at most
+
+
+def _doctor_collection_wide_ack_check() -> tuple[str, str, str]:
+    """The `collection_wide_ack` doctor line: of the sources read by every reader of
+    their namespace that hold the deadline of an acknowledgement or a declaration they
+    lack, in the orgs the registry lets work run for, how many are past it, so withheld,
+    and how many are due within `knowledge_collection_wide_ack_alert_days` of it, the days
+    the server applies, its stored override first, read on this line's own connection:
+    the count the retirement pass's metric makes (`collection_wide_ack.count_due`). Up to
+    `_ACK_DUE_PAGES` pages of them, the count marked as at least that past them. A WARN
+    while any is withheld or due soon, or while the registry cannot be read, never a FAIL:
+    a withheld source serves nothing, the narrower answer."""
+    from server.core import org_registry
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import collection_wide_ack
+    from server.settings import ACK_ALERT_DAYS_SETTING as ALERT_DAYS
+
+    async def read(client: Any, snapshot: Any) -> tuple[int, collection_wide_ack.DueCount]:
+        refused = await org_registry.work_refused()
+        if refused is None:
+            raise BackendUnavailableError("the org registry is not read", operation="org_registry")
+        days = int(setting_in_force(snapshot, ALERT_DAYS))
+        counted = await collection_wide_ack.count_due(
+            refused, alert_days=days, pages=_ACK_DUE_PAGES, ch=client
+        )
+        return days, counted
+
+    try:
+        days, counted = _doctor_overrides_read(
+            "loom doctor counts sources due an acknowledgement", _ACK_DUE_READ_S, read
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("collection_wide_ack", e, _ACK_DUE_READ_S)
+    if not (counted.withheld or counted.due_soon):
+        return (
+            "collection_wide_ack",
+            PASS,
+            "no source is withheld or due soon for an acknowledgement",
+        )
+    plus = "+" if counted.more else ""
+    return (
+        "collection_wide_ack",
+        WARN,
+        f"{counted.withheld}{plus} source(s) read by every reader of their namespace are "
+        "withheld past the deadline of an acknowledgement or an upstream_rights declaration, "
+        f"and {counted.due_soon}{plus} are due within {days} days ({ALERT_DAYS}). Fix: a "
+        "person admin of each namespace acknowledges or declares each source over HTTP; "
+        "`loom worklist --namespace <ns> --kind acknowledgement_due` and `--kind "
+        "declaration_due` list them.",
+    )
+
+
 _SETTINGS_NOTICES_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 def _doctor_settings_notices_check() -> tuple[str, str, str]:
     """The `settings_notices` doctor line: the notices Deployment settings shows beside a
     value in force (`setting_notices.standing`), each value as the server applies it, its
-    stored override first (`_in_force`). A WARN carrying each notice's sentence while any
-    holds, such as `audit_reads_required` on a two-replica self-hosted ClickHouse, which
+    stored override first (`setting_in_force`). A WARN carrying each notice's sentence while
+    any holds, such as `audit_reads_required` on a two-replica self-hosted ClickHouse, which
     refuses every read it covers while one replica is down; never a FAIL."""
     from server.insights.app import setting_notices
 
     async def read(client: Any, snapshot: Any) -> list[dict[str, Any]]:
-        in_force = functools.partial(_in_force, snapshot)
+        in_force = functools.partial(setting_in_force, snapshot)
         return await setting_notices.standing(client, in_force=in_force)
 
     try:
@@ -1222,19 +1284,51 @@ def _doctor_settings_notices_check() -> tuple[str, str, str]:
     return ("settings_notices", WARN, " ".join(n["text"] for n in notices))
 
 
+_MIRROR_READINESS_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _doctor_mirror_readiness_check() -> tuple[str, str, str]:
+    """The `mirror_readiness` doctor line: green, red or unknown, each prerequisite that is
+    not green, the rolling window while the switch is on and the fleet mark is red, and,
+    while the switch is off, the restart step of its settings refusal, in the words
+    Deployment settings shows (`mirror_readiness.describe`). A WARN while the switch is on
+    and readiness is not green, since per-item paths then stay off; never a FAIL."""
+    import asyncio
+
+    from server.knowledge.app import mirror_readiness
+
+    async def read(_client: Any) -> mirror_readiness.Readiness:
+        return await mirror_readiness.state()
+
+    try:
+        readiness = asyncio.run(
+            asyncio.wait_for(
+                _doctor_client_read("loom doctor reads mirror readiness", read),
+                timeout=_MIRROR_READINESS_READ_S,
+            )
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("mirror_readiness", e, _MIRROR_READINESS_READ_S)
+    level = PASS if mirror_readiness.settled(readiness) else WARN
+    return ("mirror_readiness", level, mirror_readiness.describe(readiness))
+
+
 _VECTOR_COPY_READ_S = 30.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
-    """The `vector_copy` doctor line: once the ledger records the migration from which a
-    document chunk's vector is stored in its coded copy alone, every copy is complete
-    (PASS). Before it, how many document namespaces' copies the previous build has
-    completed, a PASS either way: the migration's runner copies what the others lack
-    before it applies the migration. The copies counted are those of the embedder that
-    serves (`_doctor_models_served`): the environment's, or the saved configuration's
-    where that serves. A WARN marked not checked where the doctor cannot read which
-    serves, or where the saved configuration serves and does not open: the copies of no
-    model it can name are the ones searches read."""
+    """The `vector_copy` doctor line: PASS once the ledger records the migration past which,
+    once every live server process of every deployment runs it, a chunk write stores the
+    vector of every document chunk but an access mirror's and a derived shadow's in its
+    coded copy alone; every copy is then complete
+    (`server/knowledge/domain/vector_copy.py`). Before it, how many document namespaces'
+    copies the previous build has completed, a PASS either way: the migration's runner
+    completes the others before it applies the migration. The copies
+    counted are those of the embedder that serves (`_doctor_models_served`): the
+    environment's, or the saved configuration's where that serves. A WARN marked not
+    checked where the doctor cannot read which serves, or where the saved configuration
+    serves and does not open: the copies of no model it can name are the ones searches
+    read."""
     import asyncio
 
     from server.core.ch import stops_when_cut
@@ -1346,7 +1440,9 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "repo_audience_config",
                     "session_search",
                     "sources_capped",
+                    "collection_wide_ack",
                     "settings_notices",
+                    "mirror_readiness",
                     "governance_journal",
                     "backups",
                     "restore_drill",
@@ -1372,7 +1468,9 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_repo_audience_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
+        _doctor_collection_wide_ack_check(),
         _doctor_settings_notices_check(),
+        _doctor_mirror_readiness_check(),
         _doctor_governance_journal_check(),
         _doctor_backups_check(settings),
         _doctor_restore_drill_check(settings),
@@ -1845,6 +1943,7 @@ def _doctor_problems() -> list[Any]:
     grades it; with ClickHouse unconfigured or not answering, the environment's values.
     Empty when settings do not load (the `settings_load` check already says so)."""
     try:
+        from server.code.app.index import tier_health
         from server.code.app.index.sandbox import job_owed, layout_refusal, sandbox_available
         from server.code.domain.index.repos import known_repo_count
         from server.core import settings_overrides
@@ -1870,6 +1969,8 @@ def _doctor_problems() -> list[Any]:
                 ch_reader_error=detail if status == "failing" else "",
                 code_tier_failures=tiers,
                 code_tier_names="all",  # the host's own view, with the deployment's credentials
+                # the same read as `tiers`; None when it did not run
+                code_tier_passing_lags=tier_health.passing_lags() if tiers is not None else None,
                 out_of_date_gaps=event_coverage_gaps.gaps(),
                 out_of_date_names=True,  # only the operator runs the doctor
                 endpoint_names="hosts",
@@ -2160,9 +2261,13 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     if getattr(_args, "capacity", False):
         from server.cli.doctor_capacity import capacity_checks
 
-        checks += capacity_checks(_args.capacity_org, _args.capacity_namespace)
+        checks += capacity_checks(
+            _args.capacity_org, _args.capacity_namespace, check=getattr(_args, "check", False)
+        )
     elif getattr(_args, "capacity_org", None) or getattr(_args, "capacity_namespace", None):
         checks.append(("capacity_scope", FAIL, "scope selection requires --capacity"))
+    if getattr(_args, "check", False) and not getattr(_args, "capacity", False):
+        checks.append(("capacity_check", FAIL, "--check requires --capacity"))
     if getattr(_args, "stray_orgs", False):
         checks += _stray_org_checks(_args.stray_orgs_budget)
     if getattr(_args, "rollback_to", None) is not None:
@@ -2353,6 +2458,14 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         default=None,
         help="Only with --rollback-to: seconds of bot writers to list (600-2592000, default "
         "86400).",
+    )
+    p_doc.add_argument(
+        "--check",
+        action="store_true",
+        help="With --capacity: fail when a vector scope of --capacity-org (of every org "
+        "without it) is past its method's threshold in its knowledge.vector_search_report "
+        "row, read from the stores, or the vector method watch has not completed a pass in "
+        "15 minutes; warn when one is past its report share.",
     )
     p_doc.add_argument("--capacity-org", default=None, help="The single org to observe.")
     p_doc.add_argument(

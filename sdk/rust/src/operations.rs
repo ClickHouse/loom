@@ -1657,6 +1657,61 @@ impl crate::Client {
         self.call("governance.labelled_list", &request, options)
             .await
     }
+    /// Call `memory.publish_request`.
+    pub async fn memory_publish_request(
+        &self,
+        request: crate::MemoryPublishRequestInput,
+    ) -> Result<crate::MemoryPublishRequestOutput, crate::Error> {
+        self.memory_publish_request_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.publish_request` with per-request options and metadata.
+    pub async fn memory_publish_request_with_options(
+        &self,
+        request: crate::MemoryPublishRequestInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryPublishRequestOutput>, crate::CallFailure> {
+        self.call("memory.publish_request", &request, options).await
+    }
+    /// Call `memory.publish_decline`.
+    pub async fn memory_publish_decline(
+        &self,
+        request: crate::MemoryPublishDeclineInput,
+    ) -> Result<crate::MemoryPublishDeclineOutput, crate::Error> {
+        self.memory_publish_decline_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.publish_decline` with per-request options and metadata.
+    pub async fn memory_publish_decline_with_options(
+        &self,
+        request: crate::MemoryPublishDeclineInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryPublishDeclineOutput>, crate::CallFailure> {
+        self.call("memory.publish_decline", &request, options).await
+    }
+    /// Call `memory.delete_unreadable`.
+    pub async fn memory_delete_unreadable(
+        &self,
+        request: crate::MemoryDeleteUnreadableInput,
+    ) -> Result<crate::MemoryDeleteUnreadableOutput, crate::Error> {
+        self.memory_delete_unreadable_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `memory.delete_unreadable` with per-request options and metadata.
+    pub async fn memory_delete_unreadable_with_options(
+        &self,
+        request: crate::MemoryDeleteUnreadableInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::MemoryDeleteUnreadableOutput>, crate::CallFailure> {
+        self.call("memory.delete_unreadable", &request, options)
+            .await
+    }
     /// Call `memory.brief`.
     pub async fn memory_brief(
         &self,
@@ -2707,6 +2762,46 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeSourceSetRulesOutput>, crate::CallFailure> {
         self.call("knowledge.source.set_rules", &request, options)
+            .await
+    }
+    /// Call `knowledge.source.presenter_set`.
+    pub async fn knowledge_source_presenter_set(
+        &self,
+        request: crate::KnowledgeSourcePresenterSetInput,
+    ) -> Result<crate::KnowledgeSourcePresenterSetOutput, crate::Error> {
+        self.knowledge_source_presenter_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.presenter_set` with per-request options and metadata.
+    pub async fn knowledge_source_presenter_set_with_options(
+        &self,
+        request: crate::KnowledgeSourcePresenterSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourcePresenterSetOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.presenter_set", &request, options)
+            .await
+    }
+    /// Call `knowledge.source.consolidate`.
+    pub async fn knowledge_source_consolidate(
+        &self,
+        request: crate::KnowledgeSourceConsolidateInput,
+    ) -> Result<crate::KnowledgeSourceConsolidateOutput, crate::Error> {
+        self.knowledge_source_consolidate_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.source.consolidate` with per-request options and metadata.
+    pub async fn knowledge_source_consolidate_with_options(
+        &self,
+        request: crate::KnowledgeSourceConsolidateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeSourceConsolidateOutput>, crate::CallFailure>
+    {
+        self.call("knowledge.source.consolidate", &request, options)
             .await
     }
     /// Call `knowledge.source.list_org`.
@@ -7949,7 +8044,7 @@ impl crate::Client {
     pub async fn working_memory_append(
         &self,
         request: crate::WorkingMemoryAppendInput,
-    ) -> Result<crate::WorkingMemoryMutationOutput, crate::Error> {
+    ) -> Result<crate::WorkingMemoryAppendOutput, crate::Error> {
         self.working_memory_append_with_options(request, crate::CallOptions::default())
             .await
             .map(|result| result.data)
@@ -7960,7 +8055,7 @@ impl crate::Client {
         &self,
         request: crate::WorkingMemoryAppendInput,
         options: crate::CallOptions,
-    ) -> Result<crate::CallResult<crate::WorkingMemoryMutationOutput>, crate::CallFailure> {
+    ) -> Result<crate::CallResult<crate::WorkingMemoryAppendOutput>, crate::CallFailure> {
         self.call("working_memory.append", &request, options).await
     }
     /// Call `working_memory.replace`.
@@ -7980,6 +8075,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::WorkingMemoryMutationOutput>, crate::CallFailure> {
         self.call("working_memory.replace", &request, options).await
+    }
+    /// Call `working_memory.compact`.
+    pub async fn working_memory_compact(
+        &self,
+        request: crate::WorkingMemoryCompactInput,
+    ) -> Result<crate::WorkingMemoryCompactOutput, crate::Error> {
+        self.working_memory_compact_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `working_memory.compact` with per-request options and metadata.
+    pub async fn working_memory_compact_with_options(
+        &self,
+        request: crate::WorkingMemoryCompactInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::WorkingMemoryCompactOutput>, crate::CallFailure> {
+        self.call("working_memory.compact", &request, options).await
     }
     /// Call `working_memory.delete`.
     pub async fn working_memory_delete(
@@ -9331,6 +9444,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeRepoAddOutput>, crate::CallFailure> {
         self.call("code.repo.add_branch", &request, options).await
+    }
+    /// Call `code.repo.update`.
+    pub async fn code_repo_update(
+        &self,
+        request: crate::CodeRepoUpdateInput,
+    ) -> Result<crate::CodeRepoUpdateOutput, crate::Error> {
+        self.code_repo_update_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.repo.update` with per-request options and metadata.
+    pub async fn code_repo_update_with_options(
+        &self,
+        request: crate::CodeRepoUpdateInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRepoUpdateOutput>, crate::CallFailure> {
+        self.call("code.repo.update", &request, options).await
     }
     /// Call `code.repo.remove`.
     pub async fn code_repo_remove(
@@ -11327,6 +11458,25 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::VectorSearchSetOutput>, crate::CallFailure> {
         self.call("knowledge.vector_search_set", &request, options)
+            .await
+    }
+    /// Call `knowledge.vector_search_report`.
+    pub async fn knowledge_vector_search_report(
+        &self,
+        request: crate::VectorSearchReportInput,
+    ) -> Result<crate::VectorSearchReportOutput, crate::Error> {
+        self.knowledge_vector_search_report_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.vector_search_report` with per-request options and metadata.
+    pub async fn knowledge_vector_search_report_with_options(
+        &self,
+        request: crate::VectorSearchReportInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::VectorSearchReportOutput>, crate::CallFailure> {
+        self.call("knowledge.vector_search_report", &request, options)
             .await
     }
     /// Call `knowledge.grep`.

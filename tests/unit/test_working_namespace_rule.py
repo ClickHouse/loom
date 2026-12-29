@@ -528,6 +528,107 @@ async def test_a_person_who_does_not_read_the_label_withholds_it_from_the_run(
         assert reach.withheld_namespaces() == frozenset()
 
 
+# -- a bot's own read for an audience -------------------------------------------------------
+
+
+def _bot_own(subject: str = "sa:x", **roles: str) -> AuthInfo:
+    """A bot's own scoped token (`subject`: the bot's, or one of its agents'), at its
+    roles on `roles`' namespaces."""
+    ns_roles = roles or {W: "writer", K: "viewer", R: "viewer"}
+    return AuthInfo(
+        subject=subject,
+        org=ORG,
+        namespaces=tuple(ns_roles),
+        roles=(),
+        is_service_account=True,
+        ns_roles=tuple(ns_roles.items()),
+    )
+
+
+@pytest.mark.parametrize("subject", ["sa:x", "sa:x:a1"], ids=["the bot", "an agent of it"])
+async def test_a_bots_own_read_for_an_audience_reads_its_working_namespace_by_its_label(
+    world: World, subject: str
+) -> None:
+    """The group reads `k`, the working namespace's default label, and holds no grant on
+    the namespace itself: the bot's own check admits it, and the label step, not the
+    audience step, decides."""
+    auth = _bot_own(subject)
+    with reach.bound(_run(auth, GROUP)):
+        await authz.check_authorized(auth, Role.VIEWER, ORG, W)
+        await authz.check_authorized(auth, Role.WRITER, ORG, W)
+        assert reach.withheld_namespaces() == frozenset()
+
+
+async def test_a_label_the_audience_does_not_read_withholds_it_from_the_bots_own_read(
+    world: World,
+) -> None:
+    world.audience_reads = {R}
+    auth = _bot_own()
+    with reach.bound(_run(auth, GROUP)):
+        with pytest.raises(namespace_labels.LabelWithheld):
+            await authz.check_authorized(auth, Role.VIEWER, ORG, W)
+        assert reach.withheld_namespaces(reason="labelled_namespace") == {W}
+
+
+@pytest.mark.parametrize(
+    ("auth", "role"),
+    [
+        (_bot_own("sa:y"), Role.VIEWER),
+        (_own(), Role.VIEWER),
+        (_bot_own(**{W: "admin", K: "viewer"}), Role.ADMIN),
+    ],
+    ids=["a bot not named", "a person's own token", "an admin check"],
+)
+async def test_any_other_own_read_for_an_audience_is_withheld_the_working_namespace(
+    world: World, auth: AuthInfo, role: Role
+) -> None:
+    with reach.bound(_run(auth, GROUP)):
+        with pytest.raises(reach.AudienceWithheld):
+            await authz.check_authorized(auth, role, ORG, W)
+        assert reach.withheld_namespaces(reason="audience") == {W}
+
+
+async def test_the_bots_own_check_still_decides_its_working_namespace(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A flat token of the bot whose claim leaves the working namespace out, and whose
+    bot holds no grant there, reads it under no audience as missing, and so under one."""
+    from server.auth import service_accounts
+
+    async def no_creator(org: str, subject: str, **_k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
+    auth = AuthInfo(
+        subject="sa:x", org=ORG, namespaces=(K,), roles=(Role.WRITER,), is_service_account=True
+    )
+    for audience in (reach.SELF, GROUP):
+        with reach.bound(_run(auth, audience)):
+            with pytest.raises(PermissionError) as missing:
+                await authz.check_authorized(auth, Role.VIEWER, ORG, W)
+            assert not isinstance(missing.value, reach.AudienceWithheld)
+            assert reach.withheld_namespaces() == frozenset()
+
+
+async def test_the_bots_own_read_for_an_audience_keeps_its_working_collection(
+    world: World,
+) -> None:
+    """The collections the request reads are cut to the audience's apart from the gate
+    (`sharing.readable`): the bot's working collection stays for the label step, as the
+    gate's audience step leaves it, and another collection the audience does not read is
+    noted as withheld."""
+    names = {COLL, "col-other"}
+    auth = _bot_own()
+    with reach.bound(_run(auth, GROUP)):
+        assert await sharing._for_audience(auth, ORG, names) == {COLL}
+        assert reach.withheld_namespaces() == {"col-other"}
+    other = _bot_own("sa:y")
+    with reach.bound(_run(other, GROUP)):
+        assert await sharing._for_audience(other, ORG, names) == set()
+    with reach.bound(_run(auth)):
+        assert await sharing._for_audience(auth, ORG, names) == names
+
+
 async def test_the_runs_namespaces_list_its_working_namespace(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

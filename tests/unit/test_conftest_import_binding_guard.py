@@ -217,6 +217,74 @@ def test_a_provider_key_left_installed_is_gone_before_the_next_test(
     result.assert_outcomes(passed=2)
 
 
+_REQUEST_REPO_TESTS = """
+from contextvars import ContextVar
+
+import pytest
+
+from server.memory.domain import request_repo as rr
+
+# A variable the guard does not name, which it resets only by finding every ContextVar.
+rr._REQUEST_PROBE = ContextVar("loom_request_probe", default="")
+
+MODULE = ("ffffffffff", ("repo:ffffffffff",), "claude-code", "s-module", "main", "ffffffffff")
+
+
+def _publish(repo, client, lineage, branch):
+    rr.set_request_repo(f"repo:{repo}")
+    rr.set_request_repos(f"repo:{repo}")
+    rr.set_request_client(client)
+    rr.set_request_lineage(lineage)
+    rr.set_request_branch(branch)
+    rr._REQUEST_PROBE.set(repo)
+
+
+def _published():
+    return (
+        rr.current_request_repo(),
+        rr.current_request_repos(),
+        rr.current_request_client(),
+        rr.current_request_lineage(),
+        rr.current_request_branch(),
+        rr._REQUEST_PROBE.get(),
+    )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _a_request_published_for_the_module():
+    # Published before the guard's own setup for each test, so only the guard's reset keeps
+    # it from the tests; checked at the end, so a guard that does not put it back errors.
+    _publish("ffffffffff", "claude-code", "s-module", "main")
+    yield
+    assert _published() == MODULE
+
+
+def test_a_request_left_published():
+    _publish("0123456789", "codex", "s-abc", "feat/x")
+    assert _published() == (
+        "0123456789", ("repo:0123456789",), "codex", "s-abc", "feat/x", "0123456789"
+    )
+
+
+def test_the_next_test_starts_with_no_request():
+    assert _published() == ("", (), "", "", "", "")
+"""
+
+
+def test_a_request_left_published_is_gone_before_the_next_test(
+    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(_REPO))
+    pytester.makeconftest(
+        "from tests.unit.conftest import _request_repo_left_as_found  # noqa: F401\n"
+    )
+    pytester.makepyfile(test_inner=_REQUEST_REPO_TESTS)
+    result = pytester.runpytest_subprocess(
+        "-p", "no:randomly", "-p", "no:cacheprovider", timeout=600
+    )
+    result.assert_outcomes(passed=2)
+
+
 _PASS_TESTS = """
 import pytest
 

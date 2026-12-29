@@ -98,6 +98,14 @@ def _every_writer_writes_index_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(vi, "MERGE_SETTLE_SECONDS", 0)
 
 
+@pytest.fixture(autouse=True)
+def _first_graph_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every build here places its index in `loom.chunk_vectors`, the table the budget's
+    graphs and reads name: the choice among the graph tables is
+    `tests/unit/test_vector_index_placement.py`'s."""
+    monkeypatch.setattr(settings, "vector_index_tables_per_class", 1)
+
+
 class _Namespace:
     def __init__(self, org: str, ns: str = NS) -> None:
         self.org, self.ns = org, ns
@@ -126,14 +134,17 @@ async def _pass(
 ) -> engine.Pass:
     """One pass under this ClickHouse's memory budget: `graphs` is the loaded bytes of
     the ready indexes it read, and `flights` the builds it read in flight."""
+    width, quantization = await index_state.declared_index(DOCUMENT_INDEX)
     return engine.Pass(
         plane=build.DOCUMENTS,
         model=MODEL,
-        width=await index_state.declared_width(DOCUMENT_INDEX),
+        width=width,
+        quantization=quantization,
         fleet=await engine.read_fleet(DOCUMENT_INDEX),
         ready_graphs=dict(graphs or {}),
         limit=await budget.limit_bytes(),
         flights=flights or budget.Flights(),
+        tables=await index_state.graph_slots(DOCUMENT_INDEX),
     )
 
 
@@ -303,8 +314,10 @@ async def test_an_unread_budget_begins_no_build_and_weighs_none(
     assert env.limit is None and env.room is None
     assert await ns.turn(env) == "waiting"
     assert await _vector_index.state_rows(ns.org) == before
-    width = await index_state.declared_width(DOCUMENT_INDEX)
-    asked = budget.BuildRequest(ns.org, ns.ns, "documents", rows=50, dim=width)
+    width, quantization = await index_state.declared_index(DOCUMENT_INDEX)
+    asked = budget.BuildRequest(
+        ns.org, ns.ns, "documents", rows=50, dim=width, quantization=quantization
+    )
     for weigh in (budget.refusal, budget.admit):
         with pytest.raises(BackendUnavailableError):
             await weigh(asked, specs=INDEX_SPECS)
@@ -377,7 +390,7 @@ async def test_a_build_reports_the_cache_growth_its_first_load_observed(
     assert ready.detail[vi.LOADED_BY] == budget.OBSERVED, ready.detail
     parts = ready.detail["observed_parts"]
     assert sum(parts) == 10_000, parts
-    modelled = budget.graph_model_bytes(parts, await index_state.declared_width(DOCUMENT_INDEX))
+    modelled = budget.graph_model_bytes(parts, *await index_state.declared_index(DOCUMENT_INDEX))
     observed = vi.graph_bytes(ready.detail[vi.GRAPH_BYTES])
     assert abs(observed - modelled) <= 0.05 * modelled, (observed, modelled)
     admin = mint_test_token(org=ns.org, namespaces=[NS], roles=["admin"], subject="ada")

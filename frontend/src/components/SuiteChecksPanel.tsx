@@ -342,7 +342,6 @@ function Checks({ results, cases, held = false }: { results: SuiteResults; cases
           <span>{REPIN_FIRST}</span> <SuitesLink suite={results.suite} />
         </div>
       ) : rows.length === 0 ? (
-        // A div: Click UI draws the link's icon as one.
         <div className={MUTED_LINE}>
           <span>A runner records results.</span>{" "}
           <ExternalLink href={docsUrl("features/regression-suites.md", "record-results-from-a-runner")} size="sm">

@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from server.core import errors, pg
+from server.core import errors, naming, pg
 from server.core.label_scope import LabelScope
 from server.core.store import governance_outbox
 from server.knowledge.api.models_knowledge import (
@@ -574,3 +574,37 @@ def test_a_guarded_write_the_served_row_holds_answers_unchanged_over_an_unpublis
     assert store.commits == commits
     assert (out.outcome, out.written, out.conflict) == ("unchanged", False, False)
     assert store.head_reads == reads + 1
+
+
+def test_a_delete_of_a_shadow_document_asks_about_the_shadows_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the delete of a document stored in the derived shadow, gone since the
+    pair's read, asks whether its read left out a head under the target name: a target
+    head above the shadow document's version refuses the delete for nothing, and a head
+    under the shadow that the read left out is missed."""
+    shadow = naming.shadow_of("a")
+    asked: list[tuple[str, dict[str, int]]] = []
+    refused: list[str] = []
+
+    async def count_active(org: str, namespace: str, uri: str) -> int:
+        return 0
+
+    async def get_one(org: str, namespace: str, uri: str, **kw: Any) -> None:
+        return None
+
+    async def unpublished_head(org: str, namespace: str, read: dict[str, int]) -> str:
+        asked.append((namespace, read))
+        return ONE
+
+    async def head_refusal(org: str, namespace: str, uri: str) -> HeadMoved:
+        refused.append(namespace)
+        return HeadMoved(uri)
+
+    monkeypatch.setattr(kh.knowledge_repo, "count_active_for_doc", count_active)
+    monkeypatch.setattr(kh.documents_repo, "get_one", get_one)
+    monkeypatch.setattr(kh, "unpublished_head", unpublished_head)
+    monkeypatch.setattr(kh, "head_refusal", head_refusal)
+    body = KnowledgeDeleteInput(org="org-a", namespace="a", source_uri=ONE)
+    _refusal(kh._delete(body, "route", shadow))
+    assert asked == [(shadow, {ONE: 0})] and refused == [shadow]

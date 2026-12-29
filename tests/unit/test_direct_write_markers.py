@@ -475,7 +475,7 @@ async def test_a_promotion_marks_its_inserts_after_its_commit(
     monkeypatch.setattr(vector_index, "read_targets", no_targets)
     monkeypatch.setattr(vector_index, "write_index_rows", nothing)
     monkeypatch.setattr(promote, "version_over", lambda *_a: 7)
-    monkeypatch.setattr(jobs, "complete", nothing)
+    monkeypatch.setattr(jobs, "finish_held", nothing)
     source = MemoryRow(
         memory_id="11111111-1111-1111-1111-111111111111",
         org="o",
@@ -561,6 +561,7 @@ def _locked(namespace: str, targets: int) -> dict[str, Any]:
         "committed_at": COMMITTED_AT,
         "targets": targets,
         "lease_token": pg_memory.FIRST_TOKEN,
+        "vectors_follow": False,
         "lag_ms": 1.0,
     }
 

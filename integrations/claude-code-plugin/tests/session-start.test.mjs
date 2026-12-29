@@ -25,11 +25,13 @@ import {
   groupsLine,
   headerMay,
   indexStatusBody,
+  keptLine,
   instructionsRouteCode,
   localFirstBlock,
   matchNoteLine,
   notIndexedLine,
   opensConversation,
+  ownSectionsLine,
   ownsMcpEntry,
   PRIMER_BUNDLE_MAX,
   PRIMER_BUNDLE_MIN,
@@ -428,6 +430,7 @@ test("the pack of a session whose prompt recall is ahead sends no query and rest
     session_block: "session:loom",
     session_id: "s1",
     attention_slot: true,
+    kept_count: true,
     vocabulary_manifest: true,
   };
   for (const options of [{}, { recallAhead: false }]) {
@@ -1117,6 +1120,23 @@ const offerStateOf = (home) =>
   ];
 const offerJobs = (home) => fs.readdirSync(home).filter((name) => name.startsWith("loom-instructions-offer-"));
 
+test("only a memory-only case session leaves the broad startup pack out", async (t) => {
+  const { home, dir } = checkout(t);
+  for (const mode of ["memory", "both", "code"]) {
+    const loom = await fakeLoom();
+    t.after(loom.close);
+    await startSession(loom.url, dir, home, {
+      env: {
+        ...PLUGIN,
+        LOOM_MODE: mode === "memory" ? "both" : "memory",
+        LOOM_CASE_KEY: "cases/OPS-42",
+        CLAUDE_PLUGIN_OPTION_SERVER_URL: pluginEndpoint(loom.url, mode),
+      },
+    });
+    assert.equal(loom.ops.includes("context.pack"), mode === "both", mode);
+  }
+});
+
 test("SessionStart in a seeded checkout spawns no offer refresh", async (t) => {
   const { home, dir } = checkout(t);
   const loom = await fakeLoom();
@@ -1282,6 +1302,7 @@ test("SessionStart asks for collections only on eligible endpoint rosters and mo
     ["toolset=coding", true, true],
     ["toolset=readonly", true, false],
     ["toolset=assistant", false, false],
+    ["toolset=recall", false, false],
     ["toolset=unknown", true, true],
     ["toolset=coding&mode=code", false, false],
   ]) {
@@ -1617,6 +1638,75 @@ test("a paused compaction start prints the primer without stored text", async (t
   } = loom.headers["context.pack"];
   assert.deepEqual([trigger, run], ["session_start", "cc-s2"]);
   assert.deepEqual(repos.split(",").sort(), [XY_REPO, `repo:${repoIdentity(upstream).id}`].sort());
+});
+
+/** A start pack's answer whose `include_per_item` entry names `own` as own sections. */
+const owning = (own) => ({
+  applied: [
+    { field: "probes", requested: 3, served: 2 },
+    {
+      field: "include_per_item",
+      requested: "own",
+      served: { items: "none", rows: "own", ...(own && { own_sections: own }) },
+    },
+  ],
+});
+
+test("the own-sections line names the pack's own sections with per-item entries, quoted, and no item", () => {
+  assert.equal(
+    ownSectionsLine(owning(["persona"]), { ownEntry: true }),
+    '# Loom: your profile section "persona" carries restricted items: loading it is a per-item read, ' +
+      "so this session's writes carry those items too, and readers the items' access lists leave out " +
+      "cannot read those writes. To end that, set automatic_per_item to false " +
+      "(and include_per_item=false in server_url) or delete the section, and start a new session; " +
+      "the writes of a session that does not load it stop carrying those items once the server's " +
+      "per-item read window has passed since it was last loaded.",
+  );
+  // Only the plugin's own entry has a server_url option: any other client names its MCP entry's URL.
+  assert.ok(
+    ownSectionsLine(owning(["persona"])).includes(
+      "set automatic_per_item to false (and include_per_item=false in the MCP server's URL) or delete",
+    ),
+  );
+  const two = ownSectionsLine(owning(["persona", 'say "hi"']));
+  assert.ok(
+    two.startsWith('# Loom: your profile sections "persona", "say \\"hi\\"" carry restricted items: loading them is'),
+  );
+  assert.ok(two.includes("or delete the sections, and start a new session; the writes of a session"));
+  assert.ok(
+    two.endsWith(
+      "does not load them stop carrying those items once the server's per-item read window " +
+        "has passed since they were last loaded.",
+    ),
+  );
+  // Names too long to list are counted, with the verb and pronouns of that count.
+  const long = ownSectionsLine(owning(["x".repeat(3000)]));
+  assert.ok(long.startsWith("# Loom: 1 of your profile sections carries restricted items: loading it is"), long);
+  assert.ok(long.includes("or delete the section, and start"), long);
+  assert.ok(
+    ownSectionsLine(owning(["x".repeat(3000), "y"])).startsWith(
+      "# Loom: 2 of your profile sections carry restricted items: loading them is",
+    ),
+  );
+  for (const result of [owning(null), owning([]), owning([7, ""]), {}, null, undefined, { applied: "x" }]) {
+    assert.equal(ownSectionsLine(result), "");
+  }
+});
+
+test("the primer names the own sections with per-item entries the start pack served", async (t) => {
+  const { home, dir } = checkout(t);
+  const loom = await fakeLoom({
+    pack: () => ({ rendered: '<section label="persona">answer in English</section>', ...owning(["persona"]) }),
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { env: PLUGIN });
+  const primer = out.startsWith("{") ? JSON.parse(out).hookSpecificOutput.additionalContext : out;
+  assert.ok(primer.includes(ownSectionsLine(owning(["persona"]), { ownEntry: true })));
+  assert.equal(loom.packs[0].include_per_item, "own");
+  // Codex has no server_url option: its line names the MCP server's URL.
+  const codex = await startSession(loom.url, dir, home, { client: "codex", env: PLUGIN });
+  assert.ok(codex.includes(ownSectionsLine(owning(["persona"]))), codex);
+  assert.ok(!codex.includes("server_url"), codex);
 });
 
 test("the holdout says so once, to the person, and the start reads no stored text", async (t) => {
@@ -2262,6 +2352,34 @@ test("a new session on another branch than its bookmark names hears no bookmark;
   g("tag", here);
   assert.equal(g("symbolic-ref", "--short", "HEAD").toString().trim(), `heads/${here}`);
   assert.deepEqual(await start("startup"), own);
+});
+
+test("a pack asked again for another branch counts the kept rows once: the first answer's count stands", async (t) => {
+  const { home, dir } = checkout(t);
+  const key = blockKeyFor(path.basename(dir));
+  const kept = { count: 3, capped: false, link: "https://loom.example.com/memories" };
+  const loom = await fakeLoom({
+    pack: (body) => ({
+      rendered: body.session_block === key ? servedNote(key, "## feat/parser") : "",
+      ...(body.kept_count && { kept }),
+    }),
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, {
+    env: {
+      ...PLUGIN,
+      CLAUDE_PLUGIN_OPTION_SERVER_URL: `${loom.url}/mcp?toolset=coding&schema_profile=plugin&mode=memory`,
+    },
+    source: "startup",
+  });
+  assert.deepEqual(
+    loom.packs.map((body) => [body.session_block, body.kept_count]),
+    [
+      [key, true],
+      ["-", undefined],
+    ],
+  );
+  assert.ok(out.includes(keptLine(kept)), out);
 });
 
 test("a new session outside any checkout keeps a bookmark that names a branch", async (t) => {

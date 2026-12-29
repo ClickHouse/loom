@@ -351,16 +351,16 @@ def _fold_agent_stats(value: dict[str, Any], agents_ok: list[tuple[str, bool]]) 
 
 def _fold_runs_into_value(value: dict[str, Any], traces: list[Any]) -> dict[str, int]:
     """Fold traces into the row's graph / run_stats / runs in place with the
-    pure merge_run; returns the resulting run_stats."""
-    from server.memory.domain.procedure_graph import RunStats, RunTrace, merge_run
+    pure merge_runs, which copies the graph once for all of them; returns the
+    resulting run_stats."""
+    from server.memory.domain.procedure_graph import RunStats, RunTrace, merge_runs
 
     # For the graph the fold walks: the read this write is conditioned on refused a row
     # held in another shape.
     graph = refuse_unreadable(value)
     stats = RunStats.model_validate(_run_counts(value.get("run_stats")))
     runs = [RunTrace.model_validate(r) for r in value.get("runs") or []]
-    for t in traces:
-        graph, stats, runs = merge_run(graph, stats, runs, t)
+    graph, stats, runs = merge_runs(graph, stats, runs, traces)
     value["graph"] = graph.model_dump()
     value["run_stats"] = stats.model_dump()
     value["runs"] = [r.model_dump() for r in runs]
@@ -817,7 +817,9 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     revision, pending edit and rejection is reset, because a procedure proven
     by other agents in another namespace is unproven here — exactly what the
     per-agent record and the `authored` status will then say. Lineage is kept
-    in `forked_from`. The copy declares a copy's class across namespaces and, inside
+    in `forked_from`: the answer names the original to its caller, who read it, and the
+    copy's value keeps the rest, since every reader of the copy's namespace is served
+    it. The copy declares a copy's class across namespaces and, inside
     one, the class its source's row is read by where a request may declare it
     (`_fork_class`); the answer names the class it declares, which every later read of
     the copy names, and the class its source's row is read by where it declares none. A
@@ -871,10 +873,10 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
     tags = [
         t for t in served_strings(source.get("tags")) if t not in ("template", "mined", "forked")
     ]
-    forked_from = {
-        "org": from_org,
-        "namespace": input.from_namespace,
-        "memory_key": input.memory_key,
+    # The fork's audit and ledger rows keep the original's org, namespace and key: they
+    # answer the first two to a reader of that namespace (`audit_naming.FORK_EVENT`,
+    # `copy_rules.LEDGER_SOURCE_EVENTS`) and the key to every reader of the row.
+    lineage = {
         "revision": served_revision(source),
         "digest": graph_digest(src_graph),
         "template": bool(source.get("template", False)),
@@ -894,7 +896,7 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         "runs": [],
         "template": False,
         "revision": 1,
-        "forked_from": forked_from,
+        "forked_from": lineage,
     }
     crosses = (from_org, input.from_namespace) != (input.org, input.namespace)
     declared = _fork_class(read.source_class, crosses)
@@ -917,6 +919,11 @@ async def handle_procedure_fork(input: ProcedureForkInput) -> ProcedureForkOutpu
         version=int(result.version),
         name=name,
         steps=list(value["steps"]),
-        forked_from=forked_from,
+        forked_from={
+            "org": from_org,
+            "namespace": input.from_namespace,
+            "memory_key": input.memory_key,
+            **lineage,
+        },
         source_class=declared or read.source_class,
     )

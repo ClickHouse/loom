@@ -37,7 +37,7 @@ from server.identity.store import grants as grants_repo
 from server.identity.store import namespaces as namespaces_repo
 from server.memory.app import blacklist_guard
 from server.memory.app import snapshot_rows as memory_snapshot
-from server.memory.app.copy_rule_audit import audit_names
+from server.memory.app.copy_rule_audit import audit_names, held_names_shown
 from server.memory.app.namespace_types import declared_row
 from server.memory.app.provenance import writer_actor
 from server.memory.app.review_routes import refuse_non_person
@@ -141,16 +141,29 @@ async def handle_namespace_snapshot(
     # A copy's source is named only to a reader of it, in a row's lineage and in the audit
     # tail alike, with one check per source: for any other caller the row carries no
     # lineage, and a restore stores it as an uncopied row. The same check decides which
-    # namespaces of a changed default label the tail names.
+    # namespaces of a changed default label the tail names, whether it names the other
+    # end of a document move, the namespace an earlier restore's snapshot was taken from
+    # or the namespace of a forked procedure's original, and which namespaces a
+    # declassification dropped. A restricted namespace the caller reads is recorded as
+    # one the op named, as `audit.list` and `erasure.export` record it: a lineage or any
+    # of those rows can name it.
     named = await named_namespaces(
         input.org,
         [
             *(m.cross_promoted_from_namespace for m in [*memories, *labelled]),
-            *(name for event, subject in events for name in audit_names(event, subject)),
+            *(name for event, subject in events for name in audit_names(event, subject, input.org)),
         ],
         op="namespace.snapshot",
-        transport="copy_lineage",
+        transport="op",
     )
+    # The namespaces an account's, a token's or a consent's row lists as held are answered
+    # by the caller's read of the whole org, as `audit.list` and `erasure.export` answer
+    # them, beside the snapshot's own namespace, which its caller reads and the scope is
+    # not asked about: for the tail alone, since a lineage is named by the viewer check.
+    held = await held_names_shown(
+        input.org, events, op="namespace.snapshot", filed_under=[input.namespace] * len(events)
+    )
+    told = named | held | {input.namespace}
     for m in [*memories, *labelled]:
         if m.cross_promoted_from_namespace and m.cross_promoted_from_namespace not in named:
             m.cross_promoted_from_namespace = m.cross_promoted_from_memory_id = ""
@@ -162,12 +175,13 @@ async def handle_namespace_snapshot(
             event_type=event,
             actor=a.get("actor") or "",
             # An erasure failure an older build wrote with the driver's text is cut. A
-            # repository group edit's member names, and the branches a trunk access
-            # change wrote, and the documents a write cited, are withheld for every
+            # repository group edit's member names, the branches a trunk access change
+            # wrote, the admins a label settings change names (counted, as for any reader
+            # but an admin) and the documents a write cited are withheld for every
             # caller: the tail leaves the server inside the snapshot, a file read later by
             # people no scope check saw.
             subject_json=caller_audit_subject(
-                event, subject, readable_sources=named, withhold_items=True
+                event, subject, org=input.org, readable_names=told, withhold_items=True
             ),
         )
         for a, (event, subject) in zip(audit_rows, events, strict=True)
@@ -225,6 +239,23 @@ async def handle_namespace_snapshot(
         grants=grants,
         audit_tail=audit_tail,
     )
+
+
+def restore_audit_namespace(input: NamespaceRestoreInput, _response: Any) -> str:
+    """A restore's own audit row is filed under the target: a row is listed to the
+    readers of the namespace it is filed under, and the target is the one namespace the
+    gate admits the call in."""
+    return input.target_namespace
+
+
+def restore_audit_subject(input: NamespaceRestoreInput, _response: Any) -> dict[str, Any]:
+    """What a restore's own audit row records: the call as `audit.input_subject` shapes
+    it, less the org and the namespace its payload says it was taken from. The row the
+    handler writes under the target holds those two, in the fields a reader is answered
+    by who reads the namespace (`audit_naming.RESTORE_EVENT`)."""
+    subject = audit.input_subject(input)
+    kept = {k: v for k, v in subject["payload"].items() if k not in ("org", "source_namespace")}
+    return {**subject, "payload": kept}
 
 
 class _Restored(NamedTuple):
@@ -302,7 +333,6 @@ async def _write_target_row(
     """The restore's namespace row: a soft-deleted target reactivated, a missing one created
     for `caller`."""
     ch = get_client()
-    payload = input.payload
     if existing is not None and not bool(existing.get("active", False)):
         # A reactivated account's row of the router's email-to-org index, before it.
         reactivated = {**existing, "active": True, "updated_at": now}
@@ -328,7 +358,9 @@ async def _write_target_row(
         "org": input.org,
         "namespace": input.target_namespace,
         "owner_email": caller,
-        "description": f"Restored from {payload.org}/{payload.source_namespace}",
+        # Every member of the target reads it, so it says nothing of where the payload
+        # was taken: the restore's audit row names that, to a reader of it.
+        "description": "Restored from a snapshot",
         "tags": [],
         "active": True,
         "conflict_threshold": None,
@@ -356,6 +388,32 @@ async def _restore_types(ch: Any, input: NamespaceRestoreInput, now: datetime) -
     )
 
 
+async def _checked_target(
+    input: NamespaceRestoreInput, caller: str, ch: Any
+) -> dict[str, Any] | None:
+    """The target's namespace row, active or soft-deleted (namespace.delete leaves its data
+    in place), once `caller` may restore into it, before anything about the target is
+    answered: the admin and restricted check of namespace.register, less its pass for the
+    auto-registered owner (a restore writes grants), and the namespace's rule on who
+    writes. None for a fresh target, which holds no row and so no rule, checked as a new
+    name: its caller (a delegated token: its creator) becomes its admin through the
+    restore's own grant."""
+    existing = await namespaces_repo.fetch_row(input.org, input.target_namespace, ch=ch)
+    if existing is None:
+        await _registry.refuse_taken_name(input.org, input.target_namespace, caller, ch)
+        return None
+    await _registry.require_admin_of_existing(
+        existing,
+        input.org,
+        input.target_namespace,
+        caller,
+        visibility=None,
+        owner_may_complete=False,
+    )
+    await refuse_non_person(input.org, input.target_namespace)
+    return existing
+
+
 @pg_registry.landing()
 async def handle_namespace_restore(
     input: NamespaceRestoreInput,
@@ -363,9 +421,11 @@ async def handle_namespace_restore(
     """Apply a snapshot's payload to a target namespace. The target is
     auto-created if missing and the caller (a delegated token: the account
     that created it) becomes its admin; a collection is refused. One
-    provenance audit row records the source snapshot_id + namespace."""
+    provenance audit row records the source snapshot_id + namespace, which its readers
+    get by who reads that namespace (`audit_naming.NAMING_EVENTS`)."""
     import time as _time
 
+    from server.knowledge.app import collection_wide_ack  # it reads the source registry
     from server.observability import audit as _audit
 
     _registry.refuse_unwritable_name(input.target_namespace)
@@ -373,30 +433,30 @@ async def handle_namespace_restore(
     caller = _registry.resolve_subject()
     payload = input.payload
 
-    # Existing target, active or soft-deleted (namespace.delete leaves its data in place) ⇒
-    # the admin + restricted check of namespace.register, less its pass for the
-    # auto-registered owner (a restore writes grants), before anything about the
-    # target is read or answered. Fresh target ⇒ caller (a delegated token: its creator)
-    # becomes admin via the auto-grant below.
+    # Before the target's claim and any write: the checks of the target and of the grants,
+    # then the stamp of each source read by every reader of the target that the restored
+    # grants widen, so a restore they refuse stamps nothing and one the stamp refuses writes
+    # nothing. The claim checks the target again on the row it reads, and a second stamp
+    # after the grants counts a grant that landed in between.
+    await _checked_target(input, caller, ch)
+    # None is restored under the reserved subject `public` (a snapshot an older build
+    # took may hold one), nor one past its expiry. The grants' classes are written as
+    # grants.create writes them: each defined, once every live replica reads them.
+    named = [g for g in payload.grants if not is_public(g.subject)]
+    started = naive_utc_now_seconds()
+    grants = [g for g in named if g.expires_at is None or to_naive_utc(g.expires_at) > started]
+    if classes := [c for g in grants for c in g.field_classes]:
+        check_defined(classes, field="payload.grants")
+        await field_access.require_rollout()
+    subjects = [caller, *(g.subject for g in grants)]
+    found = await collection_wide_ack.stamp_widened(input.org, input.target_namespace, subjects)
+
     # Held from the read to the namespace row's write: a release landing between
     # them must not be written back over.
     async with account_change(input.org, input.target_namespace):
-        target_existing = await namespaces_repo.fetch_row(input.org, input.target_namespace, ch=ch)
-        if target_existing is None:
-            await _registry.refuse_taken_name(input.org, input.target_namespace, caller, ch)
         # A restore's audit row implies its namespace row (rewritten, never deleted), so a
         # replay below is answered only past this check.
-        if target_existing is not None:
-            await _registry.require_admin_of_existing(
-                target_existing,
-                input.org,
-                input.target_namespace,
-                caller,
-                visibility=None,
-                owner_may_complete=False,
-            )
-            # A fresh target has no row and so no rule.
-            await refuse_non_person(input.org, input.target_namespace)
+        target_existing = await _checked_target(input, caller, ch)
 
         # Idempotency: if this snapshot_id already appears as a restore
         # event on the target namespace's audit log, skip, answering its counts.
@@ -425,16 +485,6 @@ async def handle_namespace_restore(
                 snapshot_id=payload.snapshot_id,
                 counts={"erased_skipped": 0, **done},
             )
-
-        # None is restored under the reserved subject `public` (a snapshot an older build
-        # took may hold one), nor one past its expiry. The grants' classes are written as
-        # grants.create writes them: each defined, once every live replica reads them.
-        named = [g for g in payload.grants if not is_public(g.subject)]
-        started = naive_utc_now_seconds()
-        grants = [g for g in named if g.expires_at is None or to_naive_utc(g.expires_at) > started]
-        if classes := [c for g in grants for c in g.field_classes]:
-            check_defined(classes, field="payload.grants")
-            await field_access.require_rollout()
 
         version_base = _time.time_ns()
         restored = await _restore_payload(input, version_base)
@@ -485,6 +535,7 @@ async def handle_namespace_restore(
             ],
             ch=ch,
         )
+    await collection_wide_ack.stamp_written(input.org, found)
     # Count only the rows written: the insert leaves out a row that became protected
     # after the plan was checked (`late`).
     counted, left = restored.counts, {memory_snapshot.row_key(r) for r in late}
@@ -506,7 +557,9 @@ async def handle_namespace_restore(
         counts["grants_expired"] = expired
 
     # The replay check reads this row: written strictly, so a restore that fails here is
-    # retried, not taken for done.
+    # retried, not taken for done. The payload is its caller's, and so is what it says of
+    # where it was taken: a reader of the row is answered the namespace only when it
+    # reads it, and one of another org never (`audit_naming.RESTORE_EVENT`).
     await _audit.emit_strict(
         event_type="namespace.restore",
         org=input.org,

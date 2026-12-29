@@ -97,6 +97,23 @@ def test_a_seed_relation_the_org_hides_applies_only_as_a_copy() -> None:
     assert kept is not None and kept.org_hidden and kept.applies
 
 
+def test_a_namespace_s_use_of_a_seed_relation_the_org_hides_waits_for_the_org_to_show_it() -> None:
+    """Fails when a namespace's own use of a seed relation (an accepted row that sets no
+    relation field, as a starter writes) applies while the org hides the relation, or is
+    lost once the org shows it again."""
+    used = _row("blocks", "accepted", "relation_verb", description="Ours.")
+    hidden = layers.merge_key(
+        "relation_verb", "blocks", _row("blocks", "tombstoned_unused", "relation_verb"), used
+    )
+    assert hidden is not None and hidden.off_at_org == "hidden" and not hidden.applies
+    assert (hidden.status, hidden.hidden) == ("tombstoned", False)
+    shown = layers.merge_key(
+        "relation_verb", "blocks", _row("blocks", "unused", "relation_verb"), used
+    )
+    assert shown is not None and shown.off_at_org is None and shown.applies
+    assert shown.memory_facts
+
+
 def test_at_the_org_layer_its_rows_are_its_own_terms() -> None:
     terms = layers.merge([INVOICE], layer="org")
     t = terms.get("entity_type", "invoice")

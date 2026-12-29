@@ -131,6 +131,9 @@ describe("pinMemory", () => {
       "copy_rule:r1@3",
       "memory.delete_version:7",
       "memory.withdraw_version:7",
+      "amend:conversation:t1",
+      "decision_cascade:dec-1",
+      "live.proven:sample-1",
     ]) {
       expect(await pinBody({ ...row, source_trace: trace })).not.toHaveProperty("source_trace");
     }
@@ -174,6 +177,12 @@ describe("listMemories", () => {
     expect((await listBody({ undecidedOnly: true })).undecided_only).toBe(true);
     expect(await listBody({})).not.toHaveProperty("undecided_only");
     expect(await listBody({ undecidedOnly: false })).not.toHaveProperty("undecided_only");
+  });
+
+  it("asks for the reader's kept rows only when the Kept for you status is on", async () => {
+    expect((await listBody({ keptOnly: true })).kept_only).toBe(true);
+    expect(await listBody({})).not.toHaveProperty("kept_only");
+    expect(await listBody({ keptOnly: false })).not.toHaveProperty("kept_only");
   });
 });
 

@@ -116,6 +116,37 @@ def nested_unmarked(schema: dict[str, Any]) -> dict[str, Any]:
     return {**schema, "$defs": stripped}
 
 
+def without_keywords(schema: Any, keywords: frozenset[str], *, _in_properties: bool = False) -> Any:
+    """Drop the schema ``keywords`` everywhere. A key inside a ``properties`` mapping is
+    a field NAME, so a model with a field called ``title`` (``task.create``) or
+    ``required`` keeps it — only the keyword goes. What a name holds is itself a schema,
+    so a field called ``properties`` loses its keywords as any other field does."""
+    if isinstance(schema, dict):
+        return {
+            k: without_keywords(
+                v, keywords, _in_properties=(k == "properties" and not _in_properties)
+            )
+            for k, v in schema.items()
+            if _in_properties or k not in keywords
+        }
+    if isinstance(schema, list):
+        return [without_keywords(v, keywords) for v in schema]
+    return schema
+
+
+_TITLE = frozenset({"title"})
+
+
+def strip_titles(schema: Any) -> Any:
+    """Drop pydantic's auto-generated per-field `title` keys everywhere.
+
+    694 of them across the roster ("Top K", "User Id", …) — pure token
+    noise for an LLM that already sees the property name. Field semantics
+    live in `description`; titles carry nothing. The MCP listing, the action
+    manifest and the assistant's tool descriptors all drop them."""
+    return without_keywords(schema, _TITLE)
+
+
 # An input field that carries an upstream credential: a password, token or secret. No op
 # whose input holds one is served over MCP (tests/unit/test_mcp_credential_ops_hidden.py),
 # the `args` of a call's ledger row are built without the field, and the hash of a body
@@ -164,7 +195,10 @@ class _LedgerHidden:
 # is, and read by identity from the field's metadata, so the mark changes neither
 # validation nor the schema. The lists of a namespace's or collection's settings that name
 # namespaces or people carry the mark too, and the op's audit row keeps each list of
-# namespaces as how many it names, as it keeps each list of people.
+# namespaces as how many it names, as it keeps each list of people. So do the namespace a
+# document move sends its documents to and the namespaces a declassification drops: the
+# row is filed under the namespace the call addresses and names neither, and the op's
+# audit row names them only to a reader of them.
 LEDGER_HIDDEN = _LedgerHidden()
 
 
@@ -231,6 +265,14 @@ class Operation:
         stores_lines: the op stores a task or run board line, which takes the per-item
             outcome of the item reads that attribute it (`labels.line_label`) and
             answers it as an op that stores content does.
+        stores_turns: the op stores a conversation turn, which takes the per-item
+            outcome of the item reads that attribute it (`labels.turn_label`) and
+            answers it as an op that stores content does.
+        per_item_only: the op stores memory rows that take no label from the caller's
+            reads (the derivation census lists the op as unlabelled), but the per-item
+            outcome of the item reads that attribute the write (`labels.label_for_write`),
+            answered as an op that stores content answers it. An op sets at most one of
+            `stores_content`, `stores_lines`, `stores_turns` and this.
         ingest: the op stores content an upstream carries in (a source's documents):
             the same label, with an implicit `labels: []` when the request's run and its
             token's run recorded no read. An op sets at most one of the two.
@@ -294,6 +336,8 @@ class Operation:
     session_content: bool = False
     stores_content: bool = False
     stores_lines: bool = False
+    stores_turns: bool = False
+    per_item_only: bool = False
     ingest: bool = False
     # Fields that hold session content on an op whose other calls hold none (the edited
     # files of a checkout): a call that fills one is protected as `session_content` is, and
@@ -354,14 +398,20 @@ class Operation:
     # call acted in (a bundle's part, a transfer of another org's rows), and for one that
     # carries a credential, a challenge, a live claim, a read under the caller's access
     # now, the role an invitation's accepter holds now or a status that asks for a retry
-    # (`overloaded`), and for a `row_scoped` op whose handler notes no single namespace a
-    # repeat could be checked on. A read-only op stores no answer whatever it declares, and
-    # neither does a call that kept a publication proof (`request_tail.retains_publication`).
+    # (`overloaded`), for a `row_scoped` op whose handler notes no single namespace a repeat
+    # could be checked on, and for an op whose handler alone admits its caller (a person's own
+    # call). A read-only op stores no answer whatever it declares, and neither does a call
+    # that kept a publication proof (`request_tail.retains_publication`).
     replays: bool = True
     # False: the replay cache keeps no answer of a call of this op sent with `dry_run`
     # true. Such a call changes nothing and answers a read under the caller's access now,
     # so a retry sent with its key runs it again; the op's other calls follow `replays`.
     dry_run_replays: bool = True
+    # Whether the replay cache keeps an answer of a call, from its validated input, on an
+    # op only some of whose calls its handler alone decides: a call it answers false for is
+    # neither served a stored answer nor stores one, so a retry sent with its key runs it
+    # again, and the op's other calls follow `replays`. None: every call follows `replays`.
+    keeps_answer: Callable[[Any], bool] | None = None
     # The per-attempt timeout, in seconds, the TypeScript and Python SDKs give this op while
     # its caller set none; 0 leaves their own default (60 s). Set it to the longest the
     # handler can take where that outlasts the default: `PUBLISHER_WAIT_TIMEOUT_S` for an

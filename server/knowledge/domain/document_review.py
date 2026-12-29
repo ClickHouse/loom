@@ -134,6 +134,7 @@ ROUTES: tuple[Route, ...] = (
             "knowledge.source.worker.commit",
             "knowledge.source.worker.claim",
             "knowledge.source.remove",
+            "knowledge.source.consolidate",
             "knowledge.source.exclude",
             "knowledge.source.set_rules",
             "knowledge.source.held",
@@ -217,6 +218,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.worker_assign",
             "knowledge.source.push_configure",
             "knowledge.source.push_confirm",
+            "knowledge.source.presenter_set",
             "knowledge.source.worker_approve",
             "knowledge.source.worker_enroll",
             "knowledge.source.worker_link",
@@ -250,6 +252,7 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.source.locate",
             "knowledge.legal_hold.list",
             "knowledge.legal_hold.get",
+            "knowledge.vector_search_report",
         ),
         _READS,
     ),
@@ -285,8 +288,8 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
         "an access list's group entry reads, and no document"
     ),
     "knowledge.suites.decision_label": (
-        "claims, labels, adjudicates or gives back the items of a measurement sample, which "
-        "it names by reference, and writes no document"
+        "claims, reads, labels, adjudicates or gives back the items of a measurement sample, "
+        "which it names by reference, and writes no document"
     ),
     "knowledge.suites.decision_sample": (
         "draws, reads or closes a measurement sample of the namespace's mined decisions and "

@@ -471,6 +471,25 @@ flowchart LR
 
 Lanes help because a lane waits on ClickHouse round trips, not CPU.
 
+**A commit the walk reaches late.** The [heal](#reconciliation), the re-chunk and the
+backfill write at head while the walk can be behind it, so a walked commit keeps the live
+row of each file a descendant of that commit wrote, by ancestry in the mirror
+(`newer_content.newer_paths`). Such a file counts as done and gets the commit's risk
+refresh. A dependent of the commit that a newer commit wrote is queued for the drain, which
+re-resolves it at the head; a dependents step at the branch head asks nothing. The commit's
+context pack lists the live symbols of a kept file whose row holds the walked commit's blob,
+and counts the kept files a later commit changed again, whose symbols it does not list. A
+re-walk after `code.reindex` moves the watermark back keeps every file a later commit wrote,
+so the packs it writes over complete ones lack the symbols of the files a later commit
+changed again (`loom code repack` rebuilds them from the index). A review brief and a merged
+pull request's change diagram read the rows of the changed source files at one commit. A
+file whose rows hold another blob than the file at that commit is drifted, and what was
+built over it is not kept, so a read after the rows catch up builds it again. A tombstone
+keeps the commit that wrote the file, so a walked commit that changed a file a later commit
+deleted writes it live again, until the walk reaches the delete or the reconcile retires it.
+The pass counts the files and dependents it kept as `kept_newer_files`, `kept_newer_deletes`
+and `kept_newer_dependents`.
+
 **Admission.** A file is refused before parsing when it matches the denylist
 (`code/app/index/denylist.py`, `LOOM_CODE_INGEST_EXCLUDE`,
 `LOOM_CODE_INGEST_IGNORE_FILE`), is binary, or exceeds `LOOM_CODE_INGEST_MAX_FILE_BYTES`.
@@ -794,13 +813,13 @@ the name table the same way, so it runs the same step over the files it changed,
 same caps. Before each write, a commit's round of files and a reconciliation's batch record
 those files' symbols in their own `code_index_state` row (`dependents_owed`), which no queue
 writer rewrites, adding to any record already there. A backfill writes files the index has
-no row for. Once a round's files are read, it records only those that ingest may index: it
-leaves out a file the denylist refuses other than as generated and, when the round is parsed
-ahead, one its parse reads as no language, as neither writes a symbol. The step reads the
-change from the rows against that record, then drops the files it ran over from it. A worker
-that dies between the writes and the step, a commit sliced across passes, or a step that
-fails leaves them for the next commit's step or the next reconciliation. The watermark moves
-with the commit's last file whether or not its step ran.
+no row for. It records every path of a round before the round reads them: an indexed file
+rewrites its symbols, and a refused file (an oversize one included, as its blob is read) or
+one read as no language may retire those of its earlier content. The step reads the change
+from the rows against that record, then drops the files it ran over from it. A worker that
+dies between the writes and the step, a commit sliced across passes, or a step that fails
+leaves them for the next commit's step or the next reconciliation. The watermark moves with
+the commit's last file whether or not its step ran.
 
 The commit walk, retirement scan, scheduled reconciliation and `loom code reconcile --heal`
 finish an earlier record before writing new files. Each retries at the recorded revision,
@@ -926,23 +945,19 @@ every file again (`code/app/index/edge_pass.py`). `loom code backfill` does so i
 and the ingest worker in slices, whose position is in `code_index_state`
 (`backfill_edges_owed:index`). Both read the name table sequentially in the pass: its last
 rows came from other connections, and a replica that has yet to receive them would bind
-nothing. Every slice of the worker's first index, of the files and of
-their edges, reads one commit (`backfill_head:index`), which becomes the watermark; the
-commit walk then takes what the branch gained meanwhile. Each slice holds the entry's
-refresh lease, as a code.refresh and `loom code backfill` do while they write the index,
-so no other builder re-pins the commit while a slice pairs its cursor with that commit's
-tree: in Postgres mode the pass holds it for the entry, and under ClickHouse alone the
-poller, and a code.refresh whose lease store did not answer, take it for the slice. A
-slice whose lease cannot be confirmed does not run, and a backfill before the watermark
-refuses to start without the lease. Each slice first reads the
+nothing. Every slice of the worker's first index, of the files and of their edges, reads one
+commit (`backfill_head:index`), which becomes the watermark; the commit walk then takes what
+the branch gained meanwhile. The ingest pass, a code.refresh and `loom code backfill` each
+hold the entry's refresh lease while they write the index, so no other builder re-pins the
+commit while a slice pairs its cursor with that commit's tree. Each slice first reads the
 watermark sequentially and runs nothing once it is written, so a plan read from a replica
 behind the last slice does not start the index again. The pin's `detail` holds the path
-prefixes listed at that commit, so the cursor names the files it counted. Every full
-`loom code backfill` pins its commit there too and, before the watermark, resumes a cursor
-only at its pin. Beside a watermark it never resumes: a stopped run starts over at its
-commit, since the commit walk can re-ingest files before the cursor at a newer commit. A
-commit a force-push dropped is replaced by the new tip, and the first index starts over
-from its first file, as it does from a cursor no pin of the entry's prefixes names. Rows of files
+prefixes listed at that commit, so the cursor names the files it counted. Every full `loom
+code backfill` pins its commit there too and, before the watermark, resumes a cursor only at
+its pin. Beside a watermark it never resumes: a stopped run starts over at its commit, since
+the commit walk can re-ingest files before the cursor at a newer commit. A commit a
+force-push dropped is replaced by the new tip, and the first index starts over from its
+first file, as it does from a cursor no pin of the entry's prefixes names. Rows of files
 only the dropped tree had stay live through that index's edge pass, which can bind to their
 symbols, until content reconciliation retires them and resolves their dependents again. The
 Python files below a class whose bases the pass rewrote are found again in every slice; a
@@ -1081,15 +1096,19 @@ writes a new one and tombstones one the parse no longer yields; the folder-inher
 dialect row it keeps among the test facets has no contract counterpart. `ingest_file`
 runs that step for every file `is_contract_path` admits, outside the rule that lets the
 test facets ride the symbol stage: a file whose last call is removed has the row
-tombstoned. A round reads the live contract rows of those files only, one statement per
-100 paths (`RoundReads`), and an edges-only round, whose files reconcile no contract
-fact, reads none. A file that is not parsed again goes through `tombstone_file` in
-`code/app/index/ingest.py`: one deleted at the head, the old path of a rename (git
-reports a rename as a delete and an add), and one the denylist now refuses. It
-tombstones every live contract row of the path before the file row. Unlike the
-caller-guard and declined-site steps, that step is not best effort: a row left live
-names a caller at a path that no longer exists, so a failed read or insert fails the
-delete, and the next pass deletes the file again.
+tombstoned. A round reads the live contract rows of those files, one statement per 100 paths
+(`RoundReads`), with those of the paths whose rows `ingest_file` may retire; an edges-only
+round, whose files reconcile no contract fact, reads only the latter. A file that is not
+parsed again goes through `tombstone_file` in `code/app/index/ingest.py`: one deleted at the
+head, the old path of a rename (git reports a rename as a delete and an add), one the
+denylist now refuses, and one whose new content no parser reads. It tombstones every live
+contract row of the path before the file row. Unlike the caller-guard and declined-site
+steps, that step is not best effort: a row left live names a caller at a path that no longer
+exists, so a failed read or insert fails the delete, and the next pass deletes the file
+again. Each flush of a batched round writes a table's rows in one INSERT, in the order its
+buffer first took them, so a failed INSERT can drop a path's contract tombstones while its
+file-row tombstone lands; the reconcile then finds a refused path, or one no parser reads,
+missing, and the backfill's ingest retires what is left.
 
 The table is sorted `(org, namespace, facet_kind, name, path, ordinal)`, so a match by
 key is a primary-key range. The reads by path (`code/store/index/contracts.py`, 100
@@ -1889,20 +1908,23 @@ its declarations. A worker of an earlier build that is still running can index a
 again, and the next scan of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
-`LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
-stale paths through `ingest_file`; only new content is embedded. The queued dependents are
-not its to drain: each pass's drain leg takes them before the walk. By hand:
-`loom code reconcile --heal`, which re-resolves the dependents of what it healed the same
-way. The `loom.code.entries_with_stale_files` gauge counts the entries whose stale paths
-outnumber one pass's heal.
+`LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) ingests up to `LOOM_CODE_RECONCILE_HEAL_PER_PASS`
+missing and stale paths through `ingest_file`; only new content is embedded. The queued
+dependents are not its to drain: each pass's drain leg takes them before the walk. By hand,
+`loom code reconcile --heal` heals the stale paths alone and re-resolves the dependents of
+what it healed the same way. The `loom.code.entries_with_stale_files` gauge counts the
+entries whose last check left more stale paths than one check ingests.
 
-The same check then lists the paths at head inside the entry's scope that have no
-`code_files` row, such as a widened prefix list or a file the commit walk never reached, and
-ingests them with what the stale paths left of the heal batch. A file read there that ingest
-refuses (a binary, a file of no language) is recorded in `code_ingest_refusals`, one row a
-path naming the blob it refused. The next check leaves the path out while the head holds it
-at that blob, and retires the row once the head no longer holds the path, the path has a
-file row or the scope excludes it. A path whose blob changed is tried again.
+The missing paths are the paths at head inside the entry's scope that have no `code_files`
+row, such as a widened prefix list or a file the commit walk never reached. They take the
+check's budget first: a path with no row answers nothing, a stale one answers older content,
+and a commit walk that trails the branch writes such a path at the older commit's content. A
+file read there that ingest refuses (a binary, a file of no language) is recorded in
+`code_ingest_refusals`, one row a path naming the blob it refused; a round whose writes were
+dropped records none of its paths, since a refused file's retire may be among them. The next
+check leaves the path out while the head holds it at that blob, and retires the row once the
+head no longer holds the path, the path has a file row or the scope excludes it. A path
+whose blob changed is tried again.
 
 ## Watermarks and coverage
 
@@ -1926,16 +1948,21 @@ What callers see is in [freshness](../features/code-index/freshness.md).
 
 ## PR history, backports and tracker links
 
-| Table                                                  | Writer                                                                  | Holds                                                                                              |
-| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.     |
-| `code_pr_decision_reads`                               | `code_pr_history`, in a trunk whose read-back is on                     | Merged PR descriptions queued for read-back, one row per PR and stripped text.                     |
-| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                          |
-| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected. |
-| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk.                                                     |
-| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                 |
-| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.   |
-| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.         |
+| Table                                                  | Writer                                                                  | Holds                                                                                                                                                                            |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code_pr_history`, `code_pr_reviews`, `code_gh_items`  | `code_pr_history` (GitHub or Forgejo REST, or the mirror's git history) | Merged PRs with files, review comments, issues. A rate limit or 5xx leaves the cursor unmoved.                                                                                   |
+| `code_pr_decision_reads`                               | `code_pr_history`, in a trunk whose read-back is on                     | Merged PR descriptions queued for read-back, one row per PR and stripped text.                                                                                                   |
+| `code_context_packs`, `code_review_briefs`             | `code_ingest` at the merge commit, or on demand                         | Per-PR context pack and reviewer's brief.                                                                                                                                        |
+| `code_backport_gaps`                                   | `code_backport_gaps` (nightly; needs `code_pr_history`)                 | Per backport-labelled trunk PR, one row per release-branch namespace: covered, owed, not affected.                                                                               |
+| `code_test_map`, `code_symbol_stats`, `code_unit_risk` | `code_graph_stats` (weekly), `loom code crossref`                       | Test↔source map, symbol fan-in, per-unit risk. A due risk row is copied, not rebuilt, while the namespace's `unit_risk_inputs` state row holds (`server/code/app/unit_risk.py`). |
+| `code_coverage_files`                                  | `code_coverage_import` (daily), `loom code coverage-import`             | Per source file, the line ranges a per-test coverage run executed.                                                                                                               |
+| `qa_link_candidates`                                   | `tracker_links` (daily)                                                 | Top merged PRs per recent issue, ranked by BM25F, stack frames in the diff and closing mentions.                                                                                 |
+| `qa_item_embeddings`                                   | `tracker_embed`                                                         | Vectors of tracker issues and PRs in the embedding window; keys and filter facts, no text.                                                                                       |
+
+A commit's ingest rewrites the risk rows of its changed files and of the files whose caller
+counts or callee lists its edge changes moved (`unit_risk.refresh_for_commit`). Every other
+row is rewritten by the weekly pass within `code_unit_risk_max_age_s`; the unit-risk module
+docstring names what moves a row between those passes.
 
 `code.repo.set_source` links a repository to its trackers, in order; the first is the
 primary, whose numbers are the repository's issue and PR numbers. The links are the

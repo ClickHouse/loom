@@ -241,6 +241,7 @@ Rank PRs that may have introduced a bug; Loom does not test or reproduce it.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `verdict` | `str` | candidates \| no_candidates \| already_bisected \| graph_named \| unknown |
 | `candidates_from` | `str` | Where the candidates came from — `tracker` (its PR diff scan), `code_history` (loom's own PR ledger of the repository, when no tracker is linked or it holds no changed files), or `none` |
@@ -447,6 +448,7 @@ What does this symbol call — forward call edges (depth&lt;=3), tier-marked lik
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
@@ -521,6 +523,7 @@ Find callers before editing shared code; code.diagram kind=calls draws them as a
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
@@ -1017,6 +1020,7 @@ Before editing, read source, tests and notes.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
@@ -1083,6 +1087,7 @@ Batched `path:line` -> enclosing function.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
@@ -1265,6 +1270,7 @@ Literal or regex search of indexed source with enclosing symbols and coverage.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
@@ -1404,6 +1410,7 @@ Symbol-shaped (name/symbol_id) or diff-shaped (files/diff) blast radius.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
@@ -1540,6 +1547,7 @@ Health of the code index: indexed head commit, compiler-tier commit, row counts,
 | `embedding_coverage` | `float` | Embedded share of the embeddable chunks (0..1); 1.0 when the counts do not carry it. |
 | `event_coverage` | `EventCoverage \| None` | Whether memories that name this repository's PRs and issues are checked for being out of date, and if not why and who fixes it (`line`); null for a namespace no entry indexes. |
 | `groups` | `list[str]` | The repository groups holding this namespace (code.repo_group.list), in name order. |
+| `settings` | `CodeRepoSettings \| None` | The entry's settings; null in the brief answer and for a namespace no entry indexes. |
 
 ## `code.map`
 
@@ -1626,6 +1634,7 @@ Tell loom what you did with a code answer, by its trace_run_id: 'used_in_answer'
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |
@@ -1820,6 +1829,7 @@ Read path:start-end or path + [[start,end]].
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | How many rows about those files the lessons' token cap, a cut or the reply's room left out (a task briefing's reply pages its lessons instead), with the rows another row read for the answer supersedes. |
@@ -1870,7 +1880,7 @@ CI calls this right after a merge lands: run one ingest pass now instead of wait
 | `consumer` | `str` | `''` | trace attribution: which integration is calling (clickgap\|claude-code\|…) |
 | `expected_head` | `str` | `''` | The commit CI just merged; advisory, recorded in `last_refresh_detail` and never checked. |
 | `wait` | `bool` | `False` | wait=True blocks until the pass completes (CI wants a sync signal), then rechecks the memories linked to the namespace's code unless another pass is checking them or the recheck fails; default fire-and-forget returns immediately. |
-| `wait_timeout_seconds` | `int` | `300` | With `wait`: seconds to wait for the pass (10..900), and in Postgres mode first for a pass that holds the namespace's lease; the call fails when they outlast it, and a link recheck that outlasts it is left to the link worker. |
+| `wait_timeout_seconds` | `int` | `300` | With `wait`: seconds to wait for the pass (10..900), and first for the namespace's lease, whoever holds it; the call fails when they outlast it, and a link recheck that outlasts it is left to the link worker. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1972,6 +1982,15 @@ Add a repository's branch as a new read-only index.
 | `include_contrib` | `bool` | `False` | Index `contrib/` paths, which the built-in rules leave out. |
 | `include_contrib_paths` | `list[str]` | *(computed)* | `contrib/` prefixes indexed while `include_contrib` is off (`contrib/weave`). |
 | `ignore_file` | `str \| None` | `None` | The repository's own ignore file, whose patterns are never indexed; '' honours none. |
+| `forge` | `Literal['', 'forgejo', 'git']` | `''` | Where the repository's merged pull requests are read from ('' = the host says). |
+| `depends_on` | `list[str]` | *(computed)* | Namespaces this repository's code calls into (a vendored submodule indexed as its own entry): a definition missing here is looked for there, under the caller's own authorization. |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']]` | *(computed)* | Further compiler tiers over the same tree, beside `scip_producer`. |
+| `scip_ts_projects` | `list[str]` | *(computed)* | The TypeScript projects (directories) when the tree's root is not one. |
+| `org_readable` | `bool` | `False` | Every member of the org reads the index, as `org_readable` does for an operator's entry; never a restricted one's. |
+| `git_extra_branches` | `str` | `''` | Globs of the remote's branches the mirror carries besides the indexed one (`release/*`), comma-separated; fetched at each pass, never indexed by this entry. |
+| `git_fetch_pr_heads` | `bool` | `True` | Whether the entry has its mirror carry the heads of the open pull requests (the PR overlay). |
+| `trunk` | `bool` | `False` | The entry is the trunk whose readers its repository's branches take, before one on `main` or `master`. |
+| `embed_reuse_from` | `str` | `''` | A namespace the caller reads, whose vectors are copied where the content is the same. |
 | `branches` | `list[str]` | *(computed)* | More branches chosen at add time, each its own index sharing the mirror and inheriting rule, token, git proxy identity, paths and indexing fields; per-branch refusals come back in `skipped`, never undoing the ones registered. |
 | `indexer` | `Literal['local', 'external']` | `'local'` | Who builds the index: `local` (this deployment clones and indexes the repository) or `external` (another Loom instance indexes it and ships the index here with code.paths_ingest). |
 | `index_namespace` | `str` | `''` | With `indexer: external`, the namespace of the indexer's own entry, which a shipment must match; blank gives the namespace a local add would get. |
@@ -2004,6 +2023,13 @@ Index another branch of a repository the caller maintains.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `branch` | `str` | required | The branch to index as a new namespace; it must exist on the remote. |
 | `inherits_trunk_access` | `bool` | `True` | Whether the new branch takes its trunk's readers (it must also be classified as the trunk is, with a join rule no stricter); false closes the new branch to the trunk's readers from creation. |
+| `forge` | `Literal['', 'forgejo', 'git'] \| None` | `None` | What the branch takes in place of the index's own; None keeps the index's. |
+| `depends_on` | `list[str] \| None` | `None` |  |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
+| `scip_ts_projects` | `list[str] \| None` | `None` |  |
+| `org_readable` | `bool` | `False` | A branch is org-readable only when told so here, never one of a restricted index. |
+| `trunk` | `bool` | `False` | The branch is its repository's trunk, as for `code.repo.add`, and refused as there. |
+| `embed_reuse_from` | `str \| None` | `None` | A namespace the caller reads, whose vectors are copied as for `code.repo.add`: the first index copies from the nearest indexed branch, where one is nearest. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2244,6 +2270,44 @@ A maintainer sets the trackers this repository reads (the registered records of 
 | `effective_within_s` | `int` | Seconds within which every process re-reads the links. |
 | `not_covering` | `list[str]` | Linked trackers that do not list this repository (they read only the repositories they name, so they answer nothing here), and the sentence that says so |
 | `warning` | `str` | One clause per `not_covering` tracker naming the repositories it reads, and one naming the registered branches that read these links too; '' when neither. |
+
+## `code.repo.update`
+
+Change what a repository added from the page (a registry entry) says about itself without changing what is indexed: where its pull requests are read from, the namespaces it depends on, whether the…
+
+`POST /v1/code.repo.update` · not served over MCP · role `admin` · idempotent · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `forge` | `Literal['', 'forgejo', 'git'] \| None` | `None` | Applies at the next pass: the history of merged pull requests reads it then. |
+| `depends_on` | `list[str] \| None` | `None` | Applies at once (the entry is read per request); `[]` clears. |
+| `org_readable` | `bool \| None` | `None` | Applies at once; only a platform admin may set it, and a restricted index is never org-readable. |
+| `access_token` | `str \| None` | `None` | A rotation of the stored token for the entry's remote. |
+| `scip_producer` | `Literal['', 'go', 'typescript', 'clang', 'python', 'jvm'] \| None` | `None` | Refused with REMOVE_AND_ADD when named: each decides what is indexed. |
+| `scip_extra_producers` | `list[Literal['go', 'typescript', 'clang', 'python', 'jvm']] \| None` | `None` |  |
+| `scip_ts_projects` | `list[str] \| None` | `None` |  |
+| `repo` | `str \| None` | `None` |  |
+| `branch` | `str \| None` | `None` |  |
+| `path_prefixes` | `list[str] \| None` | `None` |  |
+| `exclude` | `list[str] \| None` | `None` |  |
+| `exclude_generated` | `bool \| None` | `None` |  |
+| `embed_exclude` | `list[str] \| None` | `None` |  |
+| `include_contrib` | `bool \| None` | `None` |  |
+| `include_contrib_paths` | `list[str] \| None` | `None` |  |
+| `ignore_file` | `str \| None` | `None` |  |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `repo` | `str` |  |
+| `changed` | `list[str]` | The fields written. |
+| `applies_at_once` | `list[str]` | Of `changed`: those every process applies within `effective_within_s`, and those the next ingest pass or fetch applies. |
+| `applies_next_pass` | `list[str]` |  |
+| `effective_within_s` | `int` | Seconds within which every process re-reads the entry. |
+| `refresh_pending` | `bool` | The fields are stored, but the registry could not be read after: the process that answered serves the entry as before until its next read. |
 
 ## `code.repo_group.delete`
 
@@ -2520,6 +2584,7 @@ Find implementations with `query`.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `lessons` | `list[CodeLesson]` | The memories about the answer's top files, best first, capped at `code_result_lessons_tokens`, at what a code.search page left of its `token_budget` and at the room the reply leaves; each row {path, memory_key, namespace, excerpt… |
 | `lessons_left_out` | `int` | File lessons omitted by symbol focus, a token budget, truncation or supersession. |
@@ -2681,6 +2746,7 @@ Find an exact definition by name or path:line.
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `applied` | `list[Applied]` | The `include_per_item` entry when the request counts what it leaves out: `left_out` counts the documents of the rows carrying per-item entries that its label scopes leave out and the caller's per-item check admits, 0 when none. |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `overlay_unused` | `list[OverlayUnused]` | The changed files the answer did not use, each with the reason. |
 | `overlay_changes` | `list[OverlayChangeWire]` | What the edits changed among the rows this answer read (at most 200). |

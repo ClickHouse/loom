@@ -1111,7 +1111,7 @@ def test_a_failed_shutdown_after_the_work_is_the_dispatchers_line(
 def _store_failures() -> list[tuple[Exception, str]]:
     import asyncpg
 
-    from server.core.errors import BackendTimeoutError
+    from server.core.errors import BackendTimeoutError, OverloadedError
     from server.core.pg import PgPoolBusyError, PostgresRefusedError, PostgresUnavailableError
 
     refused = asyncpg.CheckViolationError.new(
@@ -1127,6 +1127,10 @@ def _store_failures() -> list[tuple[Exception, str]]:
         (
             BackendTimeoutError("ClickHouse write statement exceeded 60 s"),
             "✗ ClickHouse write statement exceeded 60 s",
+        ),
+        (
+            OverloadedError("ClickHouse is short of memory; retry shortly"),
+            "✗ ClickHouse is short of memory; retry shortly",
         ),
         (
             PgPoolBusyError("every pooled Postgres connection of this process is in use"),

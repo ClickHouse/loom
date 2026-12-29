@@ -50,7 +50,7 @@ import {
 import { pendingKey, readWaiting, settleWaiting } from "./lib/waitingRequests";
 import { allGrants } from "./lib/grantPages";
 import { mySpellings, namesMe } from "./lib/grantSubject";
-import { RANK, isMinRole } from "./lib/canCall";
+import { allows, isMinRole } from "./lib/canCall";
 import { optionalLazy } from "./lib/optionalLazy";
 import { helpAddressDocs } from "./lib/docsLinks";
 import { VIEW_LOADERS, preloadView } from "./views/registry";
@@ -213,11 +213,17 @@ export default function App() {
   }, [view, authed, identity?.org, identity?.namespace]);
 
   const inspectedKey = useStore((s) => s.inspectedMemoryKey);
-  const inspectedNamespace = useStore((s) => s.inspectedScope?.namespace);
+  const inspectedScope = useStore((s) => s.inspectedScope);
   const inspect = useStore((s) => s.inspect);
   // A memory is read in a namespace: with none picked and none named by how it was opened,
   // there is none to read it in (memory.get requires one), and the drawer stays closed.
-  const inspecting = !!inspectedKey && !!identity && !!(inspectedNamespace ?? identity.namespace) && !denied;
+  // An exact ID can name a record stored under an empty key.
+  const inspecting =
+    inspectedKey !== null &&
+    (inspectedKey !== "" || !!inspectedScope?.memoryId) &&
+    !!identity &&
+    !!(inspectedScope?.namespace ?? identity.namespace) &&
+    !denied;
   const setAuthed = useStore((s) => s.setAuthed);
   const gateReason = useStore((s) => s.gateReason);
   const sessionExpired = useStore((s) => s.sessionExpired);
@@ -579,7 +585,7 @@ export default function App() {
               const granter = grants?.rows.find((g) => namesMe(g, spellings))?.granted_by ?? "";
               if (spellings.includes(granter.toLowerCase())) continue;
               const word = (role: string) => roleWord(row.kind, role);
-              if (isMinRole(asked) && RANK[row.role] >= RANK[asked]) {
+              if (isMinRole(asked) && allows(asked, row.role)) {
                 toast(
                   granter
                     ? `${granter} approved your ${word(asked)} request on ${ns}`

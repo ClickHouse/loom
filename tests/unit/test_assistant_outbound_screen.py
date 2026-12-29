@@ -1,27 +1,29 @@
 """An answer bound for an audience wider than its asker passes the outbound screen before
 its first byte leaves (`answer_screen.screened`): its text frames are held, a term set to
 block withholds the whole answer (`withheld.screen`, outcome `no_answer`,
-`screen_withheld`) while its ledger row keeps what it searched, one set to redact masks it
-in every frame sent, what a destination shows of a citation (every field of text but its
-addresses and fixed words, a decision's line and people included), the searches the
-answer lists and the names its coverage shows are screened with it, a citation whose
-address holds a term or an email address is left out with its marker and no longer backs
-the answer's support, while its ledger row's quality trail grades what the model wrote,
-and a long id in its link is no phone number, a coverage link or ref is read as an
-address and masked in place, a card number in a citation's locator is masked while a long
-offset is kept, a chart whose title, columns or values hold a term, or whose numbers hold
-a card number, is left out whole and listed as screened while the titles of the charts
-the answer left out are masked, a chart of long counts is no phone number, a masked
-snippet is cut to its wire bound, a citation's quote is masked with its other text, the
-answer's record keeps only the citations the screened answer carries, a screen that
-cannot run withholds, and a text a correction turn voided is never released. The same
-answer to its asker alone streams unscreened."""
+`screen_withheld`) while its ledger row keeps what it searched, one set to redact masks
+it in every frame sent, what a destination shows of a citation (every field of text but
+its addresses and fixed words, a decision's line and people included, and with them its
+change history's version lines), the searches the answer lists and the names its coverage
+shows are screened with it, a citation whose address holds a term or an email address is
+left out with its marker and no longer backs the answer's support, while its ledger row's
+quality trail grades what the model wrote, and a long id in its link is no phone number,
+a coverage link or ref is read as an address and masked in place, a card number in a
+citation's locator is masked while a long offset is kept, a chart whose title, columns or
+values hold a term, or whose numbers hold a card number, is left out whole and listed as
+screened while the titles of the charts the answer left out are masked, a chart of long
+counts is no phone number, a masked snippet is cut to its wire bound, a citation's quote
+is masked with its other text, the answer's record keeps only the citations the screened
+answer carries, a screen that cannot run withholds, and a text a correction turn voided
+is never released. A marked answer is screened alike and leaves no metric or Health
+reason. The same answer to its asker alone streams unscreened."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Literal, get_args, get_origin
+from unittest.mock import Mock
 
 import pytest
 from pydantic import BaseModel
@@ -37,6 +39,8 @@ from server.knowledge.app import outbound_screen
 from server.knowledge.domain.screen import build_terms, term_id
 from server.observability import metrics
 from server.observability.event_args import request_work_columns
+from server.settings import settings
+from tests.unit import _decision_reads as decision_reads
 from tests.unit._assistant_script import (
     NAMESPACE,
     ORG,
@@ -316,6 +320,64 @@ def test_a_term_in_a_decisions_line_and_people_is_masked(
     assert cited.decision is not None and "[removed: term]" in cited.decision.line
     assert (cited.decision.speaker, cited.decision.decision_maker) == ("Ana [removed: term]",) * 2
     assert "Diaz" not in json.dumps(events)
+
+
+def test_a_decision_citations_names_and_line_are_screened_with_its_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A term in a decision's source title and speaker is masked in the citation's title,
+    its decision's fields and line, and its change history's version lines."""
+    _terms(monkeypatch, "redact", "falcon")
+    key = "decision:0a1b"
+    versions = [
+        decision_reads.decision_version(
+            version_id=f"r{v}",
+            said_at=said,
+            current=v == 2,
+            superseded=v == 1,
+            statement="Ship it.",
+            lineage=[
+                decision_reads.lineage(
+                    origin="chat",
+                    source_title="Falcon room",
+                    speaker="Falcon bot",
+                    said_at=said,
+                    stance="states",
+                )
+            ],
+            memory_versions=[str(v)],
+        )
+        for v, said in ((1, "2026-03-02T09:00:00Z"), (2, "2026-03-06T09:00:00Z"))
+    ]
+    history = decision_reads.history(
+        [decision_reads.history_row(v, "Ship it.") for v in (2, 1)], versions
+    )
+
+    def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+        read = history if name == "loom_memory_history" else {"results": []}
+        return {**read, "audience": GROUP}
+
+    calls = [("loom_memory_history", {"memory_key": key})]
+    text = f"It ships [memory:{key}@v2], as first said [memory:{key}@v1]."
+    alone, _ = _answer(
+        monkeypatch, text=text, tools_answer=tools_answer, calls=calls, enabled=False
+    )
+    shown = [c.decision.line for c in alone.citations if c.decision is not None]
+    assert len(shown) == 2 and all("Falcon" in line for line in shown), "unscreened, it shows"
+    answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer, calls=calls)
+    assert [c.verified for c in answer.citations] == [True, True]
+    for c in answer.citations:
+        assert c.decision is not None and c.title == c.decision.source_title
+        assert (c.decision.source_title, c.decision.speaker) == (
+            "[removed: term] room",
+            "[removed: term] bot",
+        )
+    (group,) = answer.decision_history
+    assert group.versions[0].line == (
+        'Version 1, superseded: Decision, chat: "[removed: term] room", said by '
+        '"[removed: term] bot" on 2 Mar 2026'
+    )
+    assert "falcon" not in json.dumps(events).casefold()
 
 
 def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
@@ -620,6 +682,50 @@ def test_a_screen_that_cannot_run_withholds(monkeypatch: pytest.MonkeyPatch) -> 
     assert answer.screen_withheld == "unavailable"
     assert _done(events)["screen_withheld"] == "unavailable"
     assert answer.coverage is not None and answer.coverage.withheld.get("screen") == 1
+
+
+def test_a_mirrored_answer_for_a_group_is_screened_and_leaves_no_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A marked answer's text is written from mirrored copies: its screen still runs, a
+    blocking term withholding it and a text past the screen's bound withholding it too,
+    but neither ticks a `loom.outbound_screen.*` metric nor leaves a reason Health shows,
+    each of which could follow what the mirror holds. The same answer unmarked does both,
+    the control."""
+    ticks: list[tuple[str, Any]] = []
+    for name in ("_outbound_screen_verdicts", "_outbound_screen_unavailable"):
+        counter = Mock(add=lambda _n, *, attributes, name=name: ticks.append((name, attributes)))
+        monkeypatch.setattr(metrics, name, counter)
+    _terms(monkeypatch, "block")
+
+    def ticket(mirrored: bool) -> runtime.Ticket:
+        return runtime.Ticket(
+            ORG,
+            NAMESPACE,
+            "answer-token",
+            1,
+            "viewer",
+            AnswerSet(NAMESPACE, (NAMESPACE,), audience=GROUP),
+            mirrored,
+            reader_digest="reader",
+            answer_reach=reach.Reach(org=ORG, audience=reach.parse_audience(GROUP)),
+        )
+
+    # Each answer sets the bound: a setting one answer sets holds for the next.
+    bound = settings.outbound_screen_max_chars
+    blocked, events = _answer(monkeypatch, ticket=ticket(True), outbound_screen_max_chars=bound)
+    assert events[0] == {"mirrored": True} and blocked.screen_withheld == "block"
+    long, _ = _answer(monkeypatch, ticket=ticket(True), outbound_screen_max_chars=8)
+    assert long.screen_withheld == "unavailable"
+    assert ticks == [] and outbound_screen.recent_unavailable() == ""
+
+    _answer(monkeypatch, ticket=ticket(False), outbound_screen_max_chars=bound)
+    _answer(monkeypatch, ticket=ticket(False), outbound_screen_max_chars=8)
+    assert [name for name, _ in ticks] == [
+        "_outbound_screen_verdicts",
+        "_outbound_screen_unavailable",
+    ]
+    assert outbound_screen.recent_unavailable() == "too_long"
 
 
 def test_an_answer_to_its_asker_alone_is_not_screened(monkeypatch: pytest.MonkeyPatch) -> None:

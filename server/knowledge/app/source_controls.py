@@ -554,6 +554,8 @@ class GovernanceView:
     # source, whose entry keeps its own (a Slack source's, from its channels' read).
     backfill_days: int | None = None
     unfurl_json: str = ""  # the unfurl option as stored, raw; '' when unreadable
+    disclosure: str = "declassify_role"  # `off` when unreadable: no disclosure is offered
+    mining_json: str = ""  # the mining options as stored, raw; '' when unreadable
 
     def fields(self) -> dict[str, Any]:
         """The entry fields list and inspect set; `backfill_days` only when a window is
@@ -579,6 +581,7 @@ class GovernanceView:
             "secret_allow_pattern_count": self.secret_allow_pattern_count,
             "exclude_authors": self.exclude_authors,
             "bot_threads": self.bot_threads,
+            "disclosure": self.disclosure,
         }
 
 
@@ -682,7 +685,16 @@ def _rules_view(
 def _unread_view(src: KnowledgeSource) -> GovernanceView:
     controls = defaults(src.kind, src.source_id)
     return GovernanceView(
-        True, True, 0, controls.retention_scope, None, 0, 0, [], rules_unreadable=True
+        True,
+        True,
+        0,
+        controls.retention_scope,
+        None,
+        0,
+        0,
+        [],
+        rules_unreadable=True,
+        disclosure="off",
     )
 
 
@@ -751,6 +763,8 @@ def _view(
         ),
         backfill_days=controls.backfill_days,
         unfurl_json=controls.unfurl_json,
+        disclosure="off" if controls_unreadable else controls.disclosure,
+        mining_json=controls.mining_json,
     )
 
 

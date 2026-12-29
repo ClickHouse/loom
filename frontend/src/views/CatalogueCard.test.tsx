@@ -1,14 +1,16 @@
 // One catalogue card as the server answered it: its headline in words, a failed
 // registration's state, its items (the first ten, Show all, a mirrored item by name), the
-// summary line that names it, its probe for an admin and a viewer, the withheld
-// description, the admin block's spend, rate and lint, which show only when the answer
-// carries them, and what its mode advice's Apply sends for the card's source.
+// summary line that names it, its contract's link pattern, its probe for an admin and a
+// viewer, the withheld description, the admin block's spend, rate and lint, which show
+// only when the answer carries them, and what its mode advice's Apply sends for the
+// card's source.
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CatalogCard, CatalogItem, KnowledgeCatalogOutput, ModeMove } from "../api/catalog";
 import fixture from "../api/catalog.fixture.json";
 import { CLOCK_WORDS, MIRRORED_SPEND_NOTE, TIER_WORDS } from "../lib/catalogCard";
 import { rateWords } from "../lib/knowledgeSources";
+import { linkPatternLine } from "../lib/sourceContract";
 import { badgeState } from "../test/badgeState";
 import { act, cleanup, render, screen, within } from "../test/rtl";
 import { CatalogueCard, DESCRIPTION_WITHHELD } from "./CatalogueCard";
@@ -70,6 +72,28 @@ describe("CatalogueCard", () => {
     cleanup();
     const archived = { status: "archived" as const, archived_on: "2026-11-30", preferred: [] };
     expect(show({ ...RUNBOOKS, lifecycle: archived })).toHaveTextContent("ArchivedArchived on 2026-11-30.");
+  });
+
+  // Fails when the contract's link pattern reads otherwise than the Contract section and
+  // the Library row print it, or a card whose contract declares none shows the row.
+  it("shows the contract's link pattern with its fixture check", () => {
+    const contract = RUNBOOKS.contract!;
+    const linkRow = (card: CatalogCard) => within(show(card)).getByText("Link pattern").nextElementSibling;
+    expect(linkRow(RUNBOOKS)).toHaveTextContent(
+      `${contract.link_pattern!.pattern} ${linkPatternLine(contract.link_pattern!)}`,
+    );
+    cleanup();
+    const failed = {
+      pattern: "https://wiki.example.com/p/{id}",
+      proven: false,
+      proven_at: null,
+      reason: "link_pattern:no_match (fixture e0/page-2.json)",
+    };
+    expect(linkRow({ ...RUNBOOKS, contract: { ...contract, link_pattern: failed } })).toHaveTextContent(
+      `https://wiki.example.com/p/{id} Failed: ${failed.reason}`,
+    );
+    cleanup();
+    expect(show({ ...RUNBOOKS, contract: { ...contract, link_pattern: null } })).not.toHaveTextContent("Link pattern");
   });
 
   // Fails when a tier's or a clock's word is shown without what it means.

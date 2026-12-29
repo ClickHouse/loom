@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { MyNamespaceEntry } from "../api";
-import type { NamespaceRoleRead } from "./namespaceRole";
+import { useNamespaceRoleRead, type NamespaceRoleRead } from "./namespaceRole";
 import { roleOnRepository } from "./namespaceUpdate";
 import { sharedMine } from "./sharedReads";
 import { useStore } from "./state";
@@ -10,7 +10,8 @@ import { useStore } from "./state";
  *  the store's rows, else, when `enabled`, one shared list_mine of this page's own. `loading`
  *  until either answers; null rows after a failed read. */
 export function useGrantRows(org: string, enabled: boolean): { rows: MyNamespaceEntry[] | null; loading: boolean } {
-  const myNamespaces = useStore((s) => s.myNamespaces);
+  // A repository card can belong to another org. The shell's grants are for the open org only.
+  const myNamespaces = useStore((s) => (s.identity && s.identity.org !== org ? null : s.myNamespaces));
   const [read, setRead] = useState<{ org: string; rows: MyNamespaceEntry[] | null } | null>(null);
   useEffect(() => {
     if (!enabled || myNamespaces !== null) return;
@@ -38,4 +39,14 @@ export function useRepositoryRoleRead(org: string, namespace: string, enabled = 
   const whoami = useStore((s) => s.whoami);
   const read = useGrantRows(org, enabled && whoami?.authenticated !== false);
   return { ...read, role: roleOnRepository(whoami, read.rows, namespace, org) };
+}
+
+/** The role read of a place that may be a repository: the repository's own
+ *  (`useRepositoryRoleRead`) when `repository`, else the namespace's
+ *  (`useNamespaceRoleRead`). Both are asked at every render, as hooks are, and the
+ *  repository's reads nothing for a namespace that is none. */
+export function useRoleRead(org: string, namespace: string, repository: boolean): NamespaceRoleRead {
+  const namespaceRead = useNamespaceRoleRead(namespace);
+  const repositoryRead = useRepositoryRoleRead(org, namespace, repository);
+  return repository ? repositoryRead : namespaceRead;
 }

@@ -249,6 +249,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.repo.update": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.repo_group.delete": (
         "sdk_method",
         "dashboard",
@@ -1019,6 +1023,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "knowledge.source.consolidate": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.exclude": (
         "sdk_method",
         "dashboard",
@@ -1053,6 +1061,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "knowledge.source.parse_links": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "knowledge.source.presenter_set": (
         "sdk_method",
         "dashboard",
     ),
@@ -1211,6 +1223,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     "knowledge.upsert": (
         "sdk_method",
         "sdk_example",
+        "dashboard",
+    ),
+    "knowledge.vector_search_report": (
+        "sdk_method",
         "dashboard",
     ),
     "knowledge.vector_search_set": (
@@ -1393,6 +1409,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "plugin_hook",
         "dashboard",
     ),
+    "memory.delete_unreadable": ("sdk_method",),
     "memory.delete_version": (
         "sdk_method",
         "sdk_example",
@@ -1526,6 +1543,14 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "memory.publish_decline": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "memory.publish_request": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.recall": ("sdk_method",),
     "memory.record.conflicts": (
         "sdk_method",
@@ -1545,6 +1570,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "memory.redact": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "memory.reindex": (
@@ -2326,6 +2352,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "webhook.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "webhook.register": (
@@ -2341,6 +2368,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "plugin_hook",
     ),
+    "working_memory.compact": ("sdk_method",),
     "working_memory.delete": ("sdk_method",),
     "working_memory.get": (
         "sdk_method",

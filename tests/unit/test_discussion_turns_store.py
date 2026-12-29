@@ -77,8 +77,11 @@ def test_a_row_holds_every_column() -> None:
     assert row["low_confidence"] == [(30, 34, 0.42, 6000), (40, 44, 0.31, -1)]
     assert row["participant_emails"] == ["ana@acme.com"]
     assert row["speaker_keys"] == ["email:ana@acme.com", "name:ana ruiz", "name:ben"]
-    lengths = {len(row[c]) for c in row if c.startswith("turn_")}  # type: ignore[arg-type]
+    turn_columns = [c for c in row if c.startswith("turn_") and c != "turn_kind"]
+    lengths = {len(row[c]) for c in turn_columns}  # type: ignore[literal-required]
     assert lengths == {3}
+    # A map with no event turn writes no turn kind, as a build without the column does.
+    assert row["turn_kind"] == []
 
 
 def test_a_row_reads_back_as_its_map() -> None:
@@ -188,6 +191,37 @@ def test_a_row_whose_kinds_do_not_match_its_turns_reads_unknown(stored: list[str
         row["turn_author_kind"] = stored
     kinds = [t.author_kind for t in turn_map_of(row, with_turns=True).turns]
     assert kinds == (["person", ""] if stored == ["person", "robot"] else ["", ""])
+
+
+def _issue() -> TurnMap:
+    """An issue thread: the body, a comment, then one field change."""
+    return replace(
+        _chat(),
+        item_type="issue_thread",
+        turns=(
+            Turn(1, "Ana Ruiz", 0, None, None, START, 0, 20, "", None, author_kind="person"),
+            Turn(2, "Monitor", 1, None, None, START, 22, 60, "", None, author_kind="bot"),
+            Turn(3, "Ana Ruiz", 0, None, None, START, 62, 90, "", None, turn_kind="event"),
+        ),
+    )
+
+
+def test_an_event_turn_round_trips_its_kind() -> None:
+    row = turn_row(_doc(), _issue(), version=1)
+    assert row["turn_kind"] == ["", "", "event"]
+    assert turn_map_of(row, with_turns=True) == _issue()
+
+
+@pytest.mark.parametrize("stored", [None, [], ["", "event"], ["", "", "edit"]])
+def test_a_row_whose_turn_kinds_do_not_match_its_turns_reads_messages(
+    stored: list[str] | None,
+) -> None:
+    row: dict[str, Any] = dict(turn_row(_doc(), _issue(), version=1))
+    if stored is None:
+        del row["turn_kind"]  # a row read before the column existed
+    else:
+        row["turn_kind"] = stored
+    assert [t.turn_kind for t in turn_map_of(row, with_turns=True).turns] == ["", "", ""]
 
 
 @pytest.mark.asyncio

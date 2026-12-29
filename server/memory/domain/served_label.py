@@ -25,6 +25,7 @@ from server.memory.domain import decision_statement, memory_stage, record_kinds
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.event_refs import EventFlag, phrase
 from server.memory.domain.excerpt import readable_excerpt
+from server.memory.domain.lineage import DISCUSSION_ORIGINS
 from server.settings import settings
 
 UNDECIDED_PART: Final = "undecided: put forward, never decided"
@@ -147,7 +148,7 @@ def label(
     set-aside row (`not_current`, from `kind_label`; required, so no line that serves a row
     leaves it out), then an upstream change (`upstream`, from `upstream_label`). Else the
     row's words, `undecided` (with `said=assistant`) for an undecided row, then
-    `unconfirmed <kind>` for a meeting or chat decision no person confirmed (`unconfirmed`,
+    `unconfirmed <kind>` for a discussion decision no person confirmed (`unconfirmed`,
     from `unconfirmed_of`), carry the row's scope label (`scope_label`) after them,
     `(undecided, this session only)`, so the legend still tells the reader to ask or check
     before acting on it; a row with no words prints its scope label alone."""
@@ -170,18 +171,19 @@ def label(
 
 
 def unconfirmed_of(hit: Mapping[str, Any] | Any) -> str:
-    """The origin of a served decision (a model or its dump) mined from a discussion that
-    no person confirmed (`review_state.unconfirmed_kind` of its `origin` and
-    `confirmation`), else ""."""
-    # Imported here: review_state imports the erasure scopes, which import this module.
-    from server.memory.domain.review_state import unconfirmed_kind
+    """The origin of a served decision (a model or its dump) mined from a discussion
+    (`lineage.DISCUSSION_ORIGINS`) that no person confirmed (its `confirmation` state is
+    `unconfirmed`), else "". A document decision no person confirmed answers "" too: the
+    legend's sentence is about a discussion, and the decision's use_guidance says it is a
+    lead."""
 
     def get(obj: Any, name: str) -> Any:
         return obj.get(name) if isinstance(obj, Mapping) else getattr(obj, name, None)
 
     confirmation = get(hit, "confirmation")
     state = get(confirmation, "state") if confirmation is not None else ""
-    return unconfirmed_kind(str(get(hit, "origin") or ""), str(state or ""))
+    origin = str(get(hit, "origin") or "")
+    return origin if origin in DISCUSSION_ORIGINS and str(state or "") == "unconfirmed" else ""
 
 
 def line_label(

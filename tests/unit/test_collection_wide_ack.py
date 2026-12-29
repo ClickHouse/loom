@@ -1,0 +1,1518 @@
+"""The acknowledgement of a source read by every reader of its collection: which sources
+need one, what its hash binds, how a registration stores it or its due stamp, and how a
+grant that widens an acknowledged source renews it."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from server.clients import _vendor, notion
+from server.core import governance_fields
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    LoomServerError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.identity.app.collection_readers import Readers, Widened
+from server.knowledge.app import collection_wide_ack as cwa
+from server.knowledge.domain import exposure
+from server.knowledge.domain import sources as domain
+from server.knowledge.domain.kinds import ExposureRoot
+from server.knowledge.domain.mcp_worker_source import WorkerSourceHistory
+from server.knowledge.domain.sources import KnowledgeSource
+
+_PERMS = {"document_permissions": "N"}
+# The time `collection_wide_ack` reads (`_fixed_clock`), a deadline that has not come by
+# it and one that has.
+_NOW = datetime(2026, 6, 1, tzinfo=UTC)
+_LATER = (_NOW + timedelta(days=30)).isoformat()
+_PAST = (_NOW - timedelta(days=30)).isoformat()
+
+
+@pytest.fixture(autouse=True)
+def _fixed_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every deadline is judged at `_NOW`, never by the wall clock."""
+    monkeypatch.setattr(cwa, "utc_now", lambda: _NOW)
+
+
+def _native(kind: str = "notion", **fields: Any) -> KnowledgeSource:
+    return KnowledgeSource(
+        org="acme",
+        namespace="docs",
+        name="wiki",
+        kind=kind,
+        source_id="s-1",
+        config={},
+        **{
+            "items": [{"type": "page", "id": "p1", "title": "Handbook"}],
+            "credential_mode": "shared",
+            **fields,
+        },
+    )
+
+
+def _assigned(items: str = "[]", **fields: Any) -> KnowledgeSource:
+    history = WorkerSourceHistory("", "mcp", "{}", items, "{}")
+    return _native(
+        "mcp",
+        credential_mode="worker",
+        worker_subject="sa:acme:reader",
+        worker_history=history,
+        **fields,
+    )
+
+
+# -- which sources need it
+
+
+def test_the_gate_constant_names_the_acknowledgement_migration() -> None:
+    """Fails when the constant, the governance fields' mark and the file's number differ:
+    an add would be refused, or a field journalled, before every process keeps them."""
+    migrations = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
+    files = sorted(p.name for p in migrations.glob("*_collection_wide_ack_gate.sql"))
+    assert files == [f"{exposure.COLLECTION_WIDE_ACK_MIGRATION:03d}_collection_wide_ack_gate.sql"]
+    assert governance_fields._SOURCE_ACK_SINCE == exposure.COLLECTION_WIDE_ACK_MIGRATION
+
+
+def test_a_declaration_of_none_is_journalled_widening_and_per_item_restrictive() -> None:
+    """Fails when a first declaration of `none`, or a change from `per_item` to `none`, which
+    lets a withheld worker source serve its copies, is not journalled as widening, or a
+    change from `none` to `per_item`, which holds them, as restrictive."""
+    rule = governance_fields.GOVERNED_FIELDS[("loom.knowledge_sources", "upstream_rights")]
+    effects = {
+        (old, new): governance_fields.effect_of(rule, old, new)[0]
+        for old, new in (("", "none"), ("per_item", "none"), ("none", "per_item"))
+    }
+    assert effects == {
+        ("", "none"): {"widening"},
+        ("per_item", "none"): {"widening"},
+        ("none", "per_item"): {"restrictive"},
+    }
+
+
+def test_a_collection_wide_source_with_restricting_upstream_needs_one() -> None:
+    assert exposure.needs_ack(_native(), _PERMS)
+
+
+def test_a_kind_meant_for_the_whole_namespace_needs_none() -> None:
+    assert not exposure.needs_ack(_native(), {"document_permissions": "-"})
+
+
+def test_a_per_item_or_observed_source_needs_none() -> None:
+    assert not exposure.needs_ack(_native(access=domain.MIRRORED_ACCESS), _PERMS)
+    assert not exposure.needs_ack(_native(access=domain.OBSERVED_ACCESS), _PERMS)
+
+
+def test_a_chat_source_needs_one_only_for_private_channels_read_collection_wide() -> None:
+    assert not exposure.needs_ack(_native("slack"), _PERMS)
+    private = {"private_channels": {"access": "namespace"}}
+    assert exposure.needs_ack(_native("slack", kind_options=private), _PERMS)
+
+
+def test_a_worker_source_needs_one_when_it_declares_per_item_rights_or_carries_mail() -> None:
+    assert exposure.needs_ack(_assigned(upstream_rights={"value": "per_item"}), {})
+    assert not exposure.needs_ack(_assigned(upstream_rights={"value": "none"}), {})
+    assert exposure.needs_ack(_assigned(upstream_rights={"value": "none"}), {}, mail=True)
+
+
+def test_a_worker_source_read_collection_wide_declares_its_rights() -> None:
+    assert exposure.needs_declaration(_assigned())
+    assert not exposure.needs_declaration(_assigned(upstream_rights={"value": "none"}))
+    assert not exposure.needs_declaration(_assigned(access=domain.MIRRORED_ACCESS))
+
+
+# -- what the hash binds
+
+
+def _roots(*ids: str, items: int = 1) -> list[ExposureRoot]:
+    return [ExposureRoot(i, f"Root {i}", "container", items) for i in ids]
+
+
+def test_the_hash_binds_the_roots_and_the_readers_not_the_counts() -> None:
+    one = exposure.stored_exposure(_roots("a", "b"), counted=4)
+    more_pages = exposure.stored_exposure(_roots("a", "b", items=9), counted=40)
+    other_roots = exposure.stored_exposure(_roots("a", "c"), counted=4)
+    assert exposure.ack_hash(one, 3) == exposure.ack_hash(more_pages, 3)
+    assert exposure.ack_hash(one, 3) != exposure.ack_hash(one, 4)
+    assert exposure.ack_hash(one, 3) != exposure.ack_hash(other_roots, 3)
+
+
+async def test_a_worker_sources_exposure_names_the_items_of_its_history_row(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a source assigned to a worker answers no roots, its items being kept in
+    its history row rather than its items: its acknowledgement would bind the reader count
+    alone, and a change of what it reads would not refuse a confirm."""
+    one = _assigned(items='[{"id": "page-1"}]', upstream_rights={"value": "per_item"})
+    found = await cwa.preview(one, adding=True)
+    assert [r.id for r in found.exposure.roots] == ["page-1"]
+    assert one.worker_history is not None
+    two = replace(one, worker_history=replace(one.worker_history, items_json='[{"id": "p-2"}]'))
+    assert (await cwa.preview(two, adding=True)).ack_hash != found.ack_hash
+
+
+@pytest.mark.parametrize(
+    ("failure", "code"),
+    [
+        (notion.RateLimited("rate limited", status=429), "SOURCE_UNREACHABLE"),
+        (_vendor.Unreachable("no answer"), "SOURCE_UNREACHABLE"),
+        (notion.VendorError("server error", status=502), "SOURCE_UNREACHABLE"),
+        (notion.CredentialRefused("token revoked", status=401), "CREDENTIAL_REFUSED"),
+    ],
+)
+async def test_a_failed_page_store_read_is_refused_as_the_probe_refuses_it(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception, code: str
+) -> None:
+    """Fails when a rate limit, an outage or a refused token met while reading what a page
+    store source exposes, in an add's dry run or confirm or a source card's Renew, answers
+    an internal error rather than the refusal the add's probe answers."""
+    from server.knowledge.app import notion_paths
+
+    async def failing(*_: Any) -> Any:
+        raise failure
+
+    monkeypatch.setattr(notion_paths, "preview", failing)
+    monkeypatch.setattr(notion_paths, "exposure", failing)
+    for adding in (True, False):
+        with pytest.raises(LoomServerError) as refused:
+            await cwa.exposure_of(_native(), credential="ntn_example_token", adding=adding)
+        assert refused.value.to_detail()["code"] == code
+
+
+def test_the_item_roots_name_each_container_once() -> None:
+    roots = exposure.item_roots([{"id": "a", "name": "A"}, {"id": "a"}, {"url": "u", "title": "U"}])
+    assert [(r.id, r.title, r.kind) for r in roots] == [
+        ("a", "A", "container"),
+        ("u", "U", "container"),
+    ]
+
+
+def test_the_summary_keeps_the_first_roots_and_counts_the_rest() -> None:
+    found = exposure.stored_exposure(_roots(*(f"r{i:02}" for i in range(25))), counted=0)
+    kept = exposure.summary(found)
+    assert len(kept["roots"]) == exposure.SUMMARY_ROOTS
+    assert kept["more_roots"] == 5
+    assert kept["roots"][0]["id"] == "r00"
+
+
+def test_an_assigned_row_keeps_the_acknowledgement_in_its_options() -> None:
+    row = exposure.with_ack(_assigned(), rights={"value": "none"}, due="2026-01-01T00:00:00")
+    options = domain.json_object(row.worker_history.options_json)  # type: ignore[union-attr]
+    assert options[domain.UPSTREAM_RIGHTS] == {"value": "none"}
+    assert options[domain.ACK_DUE_AT] == "2026-01-01T00:00:00"
+    cleared = exposure.with_ack(row, due="")
+    assert domain.ACK_DUE_AT not in domain.json_object(cleared.worker_history.options_json)  # type: ignore[union-attr]
+
+
+def test_the_access_rule_names_the_acknowledgement() -> None:
+    acked = _native(collection_wide_ack={"at": "2026-01-01T00:00:00+00:00", "reader_count": 12})
+    rule = domain.collection_wide(acked)
+    assert (rule.reader_policy, rule.acknowledged_at, rule.reader_count) == (
+        domain.POLICY_COLLECTION_WIDE,
+        "2026-01-01T00:00:00+00:00",
+        12,
+    )
+    assert domain.collection_wide(_native()).reader_count is None
+
+
+async def test_an_update_adding_a_root_stamps_an_acknowledged_source_due(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an update that adds an item naming a new root keeps the acknowledgement
+    of the narrower source as it stood, the card reading `ok` for a collection the person
+    never saw, or when one that removes a root, a source holding none, or one holding a
+    deadline already, is stamped. Once every live process keeps acknowledgements it is
+    withheld at once; before that it is due with no deadline, which no replica withholds
+    and the first stamp pass after the mark gives one."""
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
+    held = _native(collection_wide_ack=ack)
+    wider = replace(held, items=[*held.items, {"type": "page", "id": "p2", "title": "Runbook"}])
+    _gate(monkeypatch, person=True, keeping=True)
+    stamped = await cwa.regrown(held, wider)
+    assert cwa.state(stamped) == "withheld" and stamped.collection_wide_ack == ack
+    assert await cwa.regrown(wider, held) is held
+    assert (await cwa.regrown(held, replace(wider, ack_due_at=_LATER))).ack_due_at == _LATER
+    bare = _native()
+    assert (await cwa.regrown(bare, replace(bare, items=wider.items))).ack_due_at == ""
+    _gate(monkeypatch, person=True, keeping=False)
+    due = await cwa.regrown(held, wider)
+    assert (due.collection_wide_ack, due.ack_due_at) == ({}, "")
+    assert cwa.state(due) == "ack_due" and cwa._due_unstamped(due, mail=False)
+    assert (await cwa.regrown(held, replace(wider, ack_due_at=_LATER))).ack_due_at == _LATER
+
+
+# -- a registration
+
+
+# The address an account verified, and the handle its grant is written under.
+_ALIASED = {"ada@corp.example.com": "ada"}
+
+
+@pytest.fixture
+def readers(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The people the collection's grants admit besides `ada`, who reads it too, as a
+    one-item list a test changes. Her verified address writes a grant under her handle."""
+    count = [2]
+
+    async def widened(org: str, namespaces: Any, adding: Any, **_: Any) -> dict[str, Widened]:
+        people = frozenset({f"p{i}@example.com" for i in range(count[0])} | {"ada"})
+        after = people | {s.lower() for s in adding if "@" in s}
+        return {ns: Widened(Readers(people), Readers(after), after - people) for ns in namespaces}
+
+    async def canonical(org: str, subject: str, **_: Any) -> str:
+        return _ALIASED.get(subject.lower(), subject)
+
+    monkeypatch.setattr(cwa.collection_readers, "widened_in", widened)
+    monkeypatch.setattr(cwa, "canonical_subject", canonical)
+    return count
+
+
+def _gate(monkeypatch: pytest.MonkeyPatch, *, person: bool, keeping: bool) -> None:
+    async def kept() -> bool:
+        return keeping
+
+    monkeypatch.setattr(cwa.document_rules, "person_over_http", lambda **_: person)
+    monkeypatch.setattr(cwa, "keeping", kept)
+
+
+async def test_an_unread_fleet_refuses_the_call_rather_than_skip_the_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch, _acknowledgements_not_kept: Any
+) -> None:
+    """Fails when a fleet whose versions cannot be read answers that acknowledgements are
+    not kept yet: a person's add would be stored due, and a grant land neither checked nor
+    stamped, on a transient read failure. A grant to no person, and the check after a
+    write, read no fleet, so they never refuse."""
+    state: list[bool | None] = [None]
+
+    async def fleet_state_cached(migration: int) -> bool | None:
+        assert migration == exposure.COLLECTION_WIDE_ACK_MIGRATION
+        return state[0]
+
+    monkeypatch.setattr(cwa.instances, "fleet_state_cached", fleet_state_cached)
+    monkeypatch.setattr(cwa, "keeping", _acknowledgements_not_kept)
+    with pytest.raises(BackendUnavailableError) as refused:
+        await cwa.keeping()
+    assert refused.value.to_detail()["retryable"] is True
+    with pytest.raises(BackendUnavailableError):
+        await cwa.stamp_widened("acme", "docs", ["bo@example.com"])
+    assert (await cwa.stamp_widened("acme", "docs", ["agent:ci"])).state == "inert"
+    assert await cwa.stamp_written("acme", cwa.Widening.inert("docs")) == []
+    for kept in (False, True):
+        state[0] = kept
+        assert await cwa.keeping() is kept
+
+
+async def test_a_person_without_the_hash_is_refused(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    _gate(monkeypatch, person=True, keeping=True)
+    with pytest.raises(ValidationError) as refused:
+        await cwa.register(_native(), sent=None, needs=True)
+    assert refused.value.extra["reason"] == "acknowledgement_required"
+
+
+async def test_a_person_without_a_declaration_is_refused(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    _gate(monkeypatch, person=True, keeping=True)
+    with pytest.raises(ValidationError) as refused:
+        await cwa.register(_assigned(), sent=None, needs=False, declaration_missing=True)
+    assert refused.value.extra["reason"] == "upstream_rights_missing"
+
+
+async def test_a_bot_or_an_older_fleet_stores_the_source_due(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a bot's add once every live process keeps acknowledgements serves the
+    source, or an add before then stores a deadline, which would withhold a source the
+    grace period is to keep serving: the first stamp pass after the mark stores it."""
+    for person, keeping, withheld in ((False, True, True), (True, False, False)):
+        _gate(monkeypatch, person=person, keeping=keeping)
+        out = await cwa.register(_native(), sent=None, needs=True)
+        assert bool(out.src.ack_due_at) is withheld and not out.src.collection_wide_ack
+        assert cwa.withheld(out.src) is withheld
+        assert [(a.field, a.reason) for a in out.applied] == [
+            ("collection_wide_ack", "acknowledgement_due")
+        ]
+
+
+async def test_the_dry_runs_hash_stores_the_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    _gate(monkeypatch, person=True, keeping=True)
+    src = _native("gdrive", items=[{"type": "folder", "id": "f1", "name": "Team"}])
+    sent = (await cwa.preview(src, adding=True)).ack_hash
+    out = await cwa.register(src, sent=sent, needs=True)
+    assert out.acknowledged and not out.applied
+    assert out.src.collection_wide_ack["reader_count"] == 3
+    # No person in the source's options: the journal's record of the write names them.
+    assert "person" not in out.src.collection_wide_ack
+    readers[0] = 3
+    with pytest.raises(PreconditionFailedError) as changed:
+        await cwa.register(src, sent=sent, needs=True)
+    assert changed.value.extra["reason"] == "preview_changed"
+
+
+async def test_a_stale_hash_before_the_fleet_keeps_acknowledgements_stores_the_source_due(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a person's add whose hash no longer matches is refused before every live
+    process keeps acknowledgements, when no add is refused, instead of stored due; from
+    then on it is refused 409 preview_changed."""
+    _gate(monkeypatch, person=True, keeping=False)
+    src = _native("gdrive", items=[{"type": "folder", "id": "f1", "name": "Team"}])
+    sent = (await cwa.preview(src, adding=True)).ack_hash
+    readers[0] = 3
+    out = await cwa.register(src, sent=sent, needs=True)
+    assert cwa.state(out.src) == "ack_due" and not out.src.ack_due_at
+    assert not out.src.collection_wide_ack and not out.acknowledged
+    assert [(a.field, a.requested, a.reason) for a in out.applied] == [
+        ("collection_wide_ack", sent, "acknowledgement_due")
+    ]
+
+
+async def test_a_stamp_before_the_mark_stores_no_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a stamp before every live process keeps acknowledgements, from an
+    acknowledgement's own check after its write, withholds the source at once while an
+    older replica serves it, or leaves the acknowledgement it outgrew, which reads `ok` so
+    no stamp pass after the mark gives it a deadline. A deadline held already stays, and
+    builds that cannot be read stamp as after the mark: the write has landed."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    now: list[KnowledgeSource] = []
+
+    async def get_source(*_: Any, **__: Any) -> KnowledgeSource:
+        return now[0]
+
+    written: list[KnowledgeSource] = []
+
+    async def write(row: KnowledgeSource) -> None:
+        written.append(row)
+
+    async def unread() -> bool:
+        raise BackendUnavailableError("versions unread", reason=cwa.FLEET_UNREAD)
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(cwa.store, "get_source", get_source)
+    monkeypatch.setattr(cwa, "_write", write)
+    acked = _native("gdrive", collection_wide_ack={"at": "2026-01-01T00:00:00+00:00"})
+    stale = [cwa.Stale(acked, 3, 4)]
+    _gate(monkeypatch, person=True, keeping=False)
+    now[:] = [acked]
+    assert [d.name for d in await cwa._stamp(stale)] == ["wiki"]
+    [row] = written
+    assert (row.collection_wide_ack, row.ack_due_at, cwa.state(row)) == ({}, "", "ack_due")
+    now[:] = [replace(acked, ack_due_at=_LATER)]
+    await cwa._stamp(stale)
+    assert len(written) == 1
+    monkeypatch.setattr(cwa, "keeping", unread)
+    now[:] = [acked]
+    await cwa._stamp(stale)
+    assert cwa.state(written[-1]) == "withheld"
+
+
+async def test_readers_unread_after_an_acknowledgement_stamp_the_source_due(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when readers that cannot be read again after an acknowledged write raise into
+    the call, which answers an error for a source that landed, instead of stamping the
+    source due as a widening would."""
+    stamped: list[list[cwa.Stale]] = []
+
+    async def unread(*_: Any) -> Readers:
+        raise ConnectionError("store down")
+
+    async def stamp(stale: list[cwa.Stale]) -> list[cwa.AckDue]:
+        stamped.append(stale)
+        return []
+
+    monkeypatch.setattr(cwa.collection_readers, "readers", unread)
+    monkeypatch.setattr(cwa, "_stamp", stamp)
+    src = _native(collection_wide_ack={"at": "2026-01-01T00:00:00+00:00", "reader_count": 3})
+    await cwa.recheck(src)
+    [[due]] = stamped
+    assert (due.src, due.reader_count, due.reader_count_after) == (src, 3, 3)
+
+
+async def test_a_stamp_that_fails_after_an_acknowledgement_fails_the_call(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a stamp that fails after an acknowledged write is only logged: a grant
+    that landed after the acknowledgement counted its readers, and whose own check after
+    its write ran before the acknowledgement's write landed, stamped nothing, so the call
+    would answer an acknowledgement its readers outgrew."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    _gate(monkeypatch, person=True, keeping=True)
+    monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    src = _native("gdrive", items=[{"type": "folder", "id": "f1", "name": "Team"}])
+
+    async def fresh(*_: Any) -> KnowledgeSource:
+        return src
+
+    written: list[KnowledgeSource] = []
+
+    async def write(row: KnowledgeSource) -> None:
+        written.append(row)
+        readers[0] += 1  # the grant lands after the acknowledgement counted its readers
+
+    async def failing(stale: list[cwa.Stale]) -> list[cwa.AckDue]:
+        raise ConnectionError("store down")
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "fresh_under_lease", fresh)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa, "_stamp", failing)
+    sent = (await cwa.preview(src, adding=False)).ack_hash
+    with pytest.raises(ConnectionError):
+        await cwa.acknowledge(src, sent=sent, rights=None)
+    [row] = written
+    assert row.collection_wide_ack["reader_count"] == 3 and not row.ack_due_at
+
+
+async def test_an_add_starts_its_index_before_it_reads_its_readers_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the readers read after an add runs before its index starts: a failure
+    there would leave a stored source that never syncs."""
+    from server.knowledge.app import sources as source_ops
+
+    started: list[str] = []
+
+    async def recheck(src: KnowledgeSource) -> None:
+        assert started == [src.name]
+
+    monkeypatch.setattr(source_ops.catalog_admin, "start_index", lambda s: started.append(s.name))
+    monkeypatch.setattr(cwa, "recheck", recheck)
+    await source_ops._after_add(_native())
+    assert started == ["wiki"]
+
+
+async def test_a_per_item_declaration_sent_alone_is_refused_or_stored_due(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a worker source declared `per_item` without the hash, which leaves it
+    needing an acknowledgement it does not hold, is stored with neither the
+    acknowledgement nor a due stamp: a person's declaration is refused once every live
+    process keeps acknowledgements, and stored due before."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    src = _assigned(upstream_rights={"value": "none"})
+
+    async def fresh(*_: Any) -> KnowledgeSource:
+        return src
+
+    written: list[KnowledgeSource] = []
+
+    async def write(row: KnowledgeSource) -> None:
+        written.append(row)
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    async def no_mail(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "fresh_under_lease", fresh)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa, "recheck", nothing)
+    monkeypatch.setattr(cwa, "stored_mail", no_mail)
+    _gate(monkeypatch, person=True, keeping=True)
+    with pytest.raises(ValidationError) as refused:
+        await cwa.acknowledge(src, sent=None, rights="per_item")
+    assert refused.value.extra["reason"] == "acknowledgement_required" and written == []
+    _gate(monkeypatch, person=True, keeping=False)
+    await cwa.acknowledge(src, sent=None, rights="per_item")
+    [row] = written
+    assert row.upstream_rights["value"] == "per_item"
+    assert cwa.state(row) == "ack_due" and not row.ack_due_at and not row.collection_wide_ack
+
+
+async def test_an_acknowledgement_reads_what_the_source_exposes_before_the_lease(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when the source card's Renew reads what a source exposes under the namespace's
+    sources lease, holding every other source write behind a page store's upstream reads,
+    or confirms a row changed since that read against the exposure read before it."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    _gate(monkeypatch, person=True, keeping=True)
+    monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
+    held = [False]
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        held[0] = True
+        try:
+            yield
+        finally:
+            held[0] = False
+
+    src = _native("gdrive", items=[{"type": "folder", "id": "f1", "name": "Team"}])
+    now = [src]
+
+    async def fresh(*_: Any) -> KnowledgeSource:
+        return now[0]
+
+    reads: list[tuple[bool, list[str]]] = []
+    exposure_of = cwa.exposure_of
+
+    async def recorded(s: KnowledgeSource, **kw: Any) -> Any:
+        reads.append((held[0], [i["id"] for i in s.items]))
+        return await exposure_of(s, **kw)
+
+    written: list[KnowledgeSource] = []
+
+    async def write(row: KnowledgeSource) -> None:
+        written.append(row)
+
+    async def recheck(row: KnowledgeSource) -> None:
+        return None
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "fresh_under_lease", fresh)
+    monkeypatch.setattr(cwa, "exposure_of", recorded)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa, "recheck", recheck)
+    sent = (await cwa.preview(src, adding=False)).ack_hash
+    reads.clear()
+    await cwa.acknowledge(src, sent=sent, rights=None)
+    assert reads == [(False, ["f1"])]
+    assert written[0].collection_wide_ack["reader_count"] == 3
+    # A row changed since is read again under the lease, against which the hash fails.
+    now[0] = replace(src, items=[{"type": "folder", "id": "f2", "name": "Other"}])
+    reads.clear()
+    with pytest.raises(PreconditionFailedError) as changed:
+        await cwa.acknowledge(src, sent=sent, rights=None)
+    assert changed.value.extra["reason"] == "preview_changed"
+    assert reads == [(False, ["f1"]), (True, ["f2"])]
+
+
+async def test_an_acknowledgement_that_ends_a_withhold_asks_for_a_full_sync(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a source acknowledged past its deadline, native or assigned to a worker,
+    is not asked under the lease, before its write, for the full sync that takes what its
+    turns kept out while withheld, when one that was not withheld is asked, or when a
+    request that fails lets the acknowledgement land without it."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    _gate(monkeypatch, person=True, keeping=True)
+    monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
+    leased: list[bool] = [False]
+    events: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        leased[0] = True
+        yield
+        leased[0] = False
+
+    items = [{"type": "folder", "id": "f1", "name": "Team"}]
+    now = [_native("gdrive", items=items, ack_due_at=_PAST)]
+
+    async def fresh(*_: Any) -> KnowledgeSource:
+        return now[0]
+
+    async def write(row: KnowledgeSource) -> None:
+        events.append("write")
+
+    async def nothing(*_: Any) -> None:
+        return None
+
+    async def no_mail(*_: Any) -> bool:
+        return False
+
+    asked: list[KnowledgeSource] = []
+    fail = [False]
+
+    async def request_turn_after(row: KnowledgeSource) -> None:
+        assert leased[0]
+        if fail[0]:
+            raise ConnectionError("store down")
+        events.append("asked")
+        asked.append(row)
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "fresh_under_lease", fresh)
+    monkeypatch.setattr(source_ops, "request_turn_after", request_turn_after)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa, "recheck", nothing)
+    monkeypatch.setattr(cwa, "stored_mail", no_mail)
+    assert cwa.withheld(now[0])
+    sent = (await cwa.preview(now[0], adding=False)).ack_hash
+    await cwa.acknowledge(now[0], sent=sent, rights=None)
+    [row] = asked
+    assert row.collection_wide_ack["at"] and not row.ack_due_at and not cwa.withheld(row)
+    assert events == ["asked", "write"]
+    # One due with a deadline ahead was not withheld, so its turns fetched as before.
+    now[0] = _native("gdrive", items=items, ack_due_at=_LATER)
+    await cwa.acknowledge(now[0], sent=sent, rights=None)
+    assert len(asked) == 1
+    # A worker source whose declaration ends its withhold is asked too.
+    now[0] = _assigned(ack_due_at=_PAST)
+    await cwa.acknowledge(now[0], sent=None, rights="none")
+    assert len(asked) == 2 and asked[1].upstream_rights["value"] == "none"
+    # A request that fails fails the acknowledgement before its write.
+    events.clear()
+    now[0] = _native("gdrive", items=items, ack_due_at=_PAST)
+    fail[0] = True
+    with pytest.raises(ConnectionError):
+        await cwa.acknowledge(now[0], sent=sent, rights=None)
+    assert events == []
+
+
+async def test_a_full_sync_asked_at_a_withholds_end_outlives_a_turn_already_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the request a withhold's end makes of a native source leaves a full
+    request that waits as it stands: a turn that took it read the withheld row, fetched
+    nothing, and its end clears the request it read. A worker source's request is the
+    full turn's, which a turn claimed on the withheld row cannot answer."""
+    import json
+
+    from server.knowledge.app import sources as source_ops
+
+    waiting = {"requested_at": "2026-05-31T00:00:00.000000+00:00", "full": True}
+    changes: list[dict[str, Any]] = []
+    turns: list[KnowledgeSource] = []
+
+    async def read_state(src: KnowledgeSource) -> dict[str, str]:
+        return {"state_value": "", "detail": json.dumps(waiting)}
+
+    async def update_state(src: KnowledgeSource, state: Any, change: Any, **_: Any) -> None:
+        changes.append(change)
+
+    async def request_full_turn(src: KnowledgeSource, **_: Any) -> None:
+        turns.append(src)
+
+    monkeypatch.setattr(source_ops, "_read_state", read_state)
+    monkeypatch.setattr(source_ops, "_update_state", update_state)
+    monkeypatch.setattr(source_ops, "request_full_turn", request_full_turn)
+    await source_ops.request_turn_after(_native("gdrive"))
+    [change] = changes
+    assert change["full"] is True and change["requested_at"] > waiting["requested_at"]
+    await source_ops.request_turn_after(_assigned())
+    assert [t.kind for t in turns] == ["mcp"] and len(changes) == 1
+
+
+# -- a grant
+
+
+def _acked(count: int) -> KnowledgeSource:
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": count, "preview_sha256": "a" * 64}
+    return _native("gdrive", collection_wide_ack=ack)
+
+
+@pytest.fixture
+def held(monkeypatch: pytest.MonkeyPatch, readers: list[int]) -> list[KnowledgeSource]:
+    sources = [_acked(3)]
+
+    async def below(org: str, namespace: str) -> list[str]:
+        return [namespace]
+
+    async def acknowledged_in(org: str, names: list[str]) -> list[KnowledgeSource]:
+        return [s for s in sources if s.namespace in names]
+
+    monkeypatch.setattr(cwa.collection_readers, "below", below)
+    monkeypatch.setattr(cwa.store, "acknowledged_in", acknowledged_in)
+    return sources
+
+
+async def _stale(*subjects: str) -> list[cwa.Stale]:
+    return (await cwa.widened_by("acme", "docs", subjects)).stale
+
+
+async def _renew(subject: str, *, dry_run: bool = False, sha: str = "") -> cwa.GrantRenewal:
+    return await cwa.renew_for_grant(
+        "acme", "docs", subject, "viewer", op="grants.create", dry_run=dry_run, preview_sha256=sha
+    )
+
+
+async def test_a_grant_that_adds_a_reader_lists_the_source(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    _gate(monkeypatch, person=True, keeping=True)
+    out = await _renew("bo@example.com", dry_run=True)
+    assert out.renewal is not None
+    [renewal] = out.renewal.renewals
+    assert (renewal.name, renewal.reader_count, renewal.reader_count_after) == ("wiki", 3, 4)
+    assert out.renewal.preview_sha256 and not out.renewal.renewals_truncated
+
+
+async def test_an_agent_or_a_reader_already_counted_adds_none(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    _gate(monkeypatch, person=True, keeping=True)
+    assert await _stale("agent:helper") == []
+    assert await _stale("public") == []
+    assert await _stale("p0@example.com") == []
+
+
+async def test_a_grant_that_adds_no_one_is_not_stale_after_the_count_drifted(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource], readers: list[int]
+) -> None:
+    """Fails when a grant that adds no reader is refused stale because the readers of an
+    `everyone` grant or a group grew since the count was stored: an elevation, or a grant
+    to someone who reads, would list a source it does not widen."""
+    _gate(monkeypatch, person=True, keeping=True)
+    readers[0] = 4  # five people read now, against the three acknowledged
+    assert await _stale("p0@example.com") == []
+    [stale] = await _stale("bo@example.com")
+    assert (stale.reader_count, stale.reader_count_after) == (3, 6)
+
+
+async def test_an_address_of_a_person_who_reads_adds_no_one(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    """Fails when a grant to the verified address of someone who reads, written under their
+    handle, counts the address as a new reader: the grant would be refused stale, or its
+    confirm would store a count one past who reads."""
+    _gate(monkeypatch, person=True, keeping=True)
+    assert await _stale("Ada@Corp.example.com") == []
+    out = await _renew("ada@corp.example.com", dry_run=True)
+    assert out.renewal is not None and out.renewal.renewals == []
+    stamped: list[list[cwa.Stale]] = []
+
+    async def stamp(stale: list[cwa.Stale]) -> list[cwa.AckDue]:
+        stamped.append(list(stale))
+        return []
+
+    monkeypatch.setattr(cwa, "_stamp", stamp)
+    await cwa.stamp_widened("acme", "docs", ["ada@corp.example.com", "ada"])
+    assert stamped == [[]]
+
+
+async def test_a_source_that_no_longer_takes_one_is_not_checked(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    """Fails when an acknowledgement a source kept after its need ended (a chat source back
+    to members-only private channels, a worker source declared `none`) still refuses or
+    stamps a grant."""
+    _gate(monkeypatch, person=True, keeping=True)
+    ack = held[0].collection_wide_ack
+    held[:] = [
+        _native("slack", collection_wide_ack=ack),
+        _assigned(collection_wide_ack={}, upstream_rights={"value": "none"}),
+    ]
+    assert await _stale("bo@example.com") == []
+    private = {"private_channels": {"access": "namespace"}}
+    held[:] = [_native("slack", collection_wide_ack=ack, kind_options=private)]
+    assert [s.src.kind for s in await _stale("bo@example.com")] == ["slack"]
+
+
+async def test_a_source_removed_since_its_read_is_neither_stamped_nor_renewed(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    """Fails when a grant answers 404 or 409 about a source removed, or replaced, between
+    the grant's check and its stamp or renewal: there is nothing left to stamp."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    now: list[KnowledgeSource | None] = [None]
+
+    async def get_source(*_: Any, **__: Any) -> KnowledgeSource | None:
+        return now[0]
+
+    written: list[KnowledgeSource] = []
+
+    async def write(row: KnowledgeSource) -> None:
+        written.append(row)
+
+    async def recheck(src: KnowledgeSource) -> None:
+        return None
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(cwa.store, "get_source", get_source)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa, "recheck", recheck)
+    _gate(monkeypatch, person=True, keeping=True)
+    stale = [cwa.Stale(held[0], 3, 4)]
+    assert await cwa._stamp(stale) == []
+    assert await cwa._renew(stale) == []
+    now[0] = replace(held[0], source_id="s-2")
+    assert await cwa._stamp(stale) == [] and written == []
+    now[0] = held[0]
+    assert [d.name for d in await cwa._stamp(stale)] == ["wiki"]
+    assert written and written[0].ack_due_at
+
+
+async def test_a_grant_stamp_drops_this_process_reads_of_the_namespace(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    """Fails when a grant's stamp that withholds a source leaves this process serving it
+    from the reads of its namespace it kept (`copy_freshness.forget_due`), or drops them
+    for a source that holds a deadline already, which the stamp leaves as it was."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    now = [held[0]]
+
+    async def get_source(*_: Any, **__: Any) -> KnowledgeSource:
+        return now[0]
+
+    async def write(row: KnowledgeSource) -> None:
+        return None
+
+    forgotten: list[tuple[str, ...]] = []
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(cwa.store, "get_source", get_source)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa.copy_freshness, "forget_due", lambda *key: forgotten.append(key))
+    _gate(monkeypatch, person=True, keeping=True)
+    stale = [cwa.Stale(held[0], 3, 4)]
+    await cwa._stamp(stale)
+    assert forgotten == [("acme", "docs")]
+    now[0] = replace(held[0], ack_due_at=_LATER)
+    await cwa._stamp(stale)
+    assert forgotten == [("acme", "docs")]
+
+
+async def test_a_source_changed_since_the_grants_check_is_not_renewed(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    """Fails when a grant's renewal writes an acknowledgement over a source changed between
+    the grant's check and its sources lease: one whose acknowledgement was dropped, that
+    another grant stamped due, or that no longer takes one. The person confirmed the
+    source as the check read it."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    now = [held[0]]
+
+    async def get_source(*_: Any, **__: Any) -> KnowledgeSource:
+        return now[0]
+
+    written: list[KnowledgeSource] = []
+
+    async def write(row: KnowledgeSource) -> None:
+        written.append(row)
+
+    async def recheck(src: KnowledgeSource) -> None:
+        return None
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(cwa.store, "get_source", get_source)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa, "recheck", recheck)
+    stale = [cwa.Stale(held[0], 3, 4)]
+    for changed in (
+        replace(held[0], collection_wide_ack={}),
+        replace(held[0], ack_due_at="2026-02-01T00:00:00"),
+        replace(held[0], access=domain.MIRRORED_ACCESS),
+    ):
+        now[0] = changed
+        assert await cwa._renew(stale) == [] and written == []
+    now[0] = held[0]
+    assert await cwa._renew(stale) == stale
+    [row] = written
+    assert row.collection_wide_ack["reader_count"] == 4 and not row.ack_due_at
+
+
+async def test_a_renewal_that_ends_a_withhold_asks_for_a_full_sync(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    """Fails when a grant's renewal of a source another grant left withheld stores the
+    acknowledgement without first asking for the full sync that takes what its turns kept
+    out meanwhile, or when the renewal of a source that was not withheld asks for one."""
+    import contextlib
+
+    from server.knowledge.app import sources as source_ops
+
+    @contextlib.asynccontextmanager
+    async def lease(*_: Any, **__: Any) -> Any:
+        yield
+
+    stamped = replace(held[0], ack_due_at=_PAST)
+    now = [stamped]
+
+    async def get_source(*_: Any, **__: Any) -> KnowledgeSource:
+        return now[0]
+
+    events: list[tuple[str, str]] = []
+
+    async def write(row: KnowledgeSource) -> None:
+        events.append(("write", row.ack_due_at))
+
+    async def request_turn_after(row: KnowledgeSource) -> None:
+        events.append(("asked", row.ack_due_at))
+
+    async def recheck(src: KnowledgeSource) -> None:
+        return None
+
+    monkeypatch.setattr(source_ops, "sources_lease", lease)
+    monkeypatch.setattr(source_ops, "request_turn_after", request_turn_after)
+    monkeypatch.setattr(cwa.store, "get_source", get_source)
+    monkeypatch.setattr(cwa, "_write", write)
+    monkeypatch.setattr(cwa, "recheck", recheck)
+    assert cwa.withheld(stamped)
+    stale = [cwa.Stale(stamped, 3, 4)]
+    assert await cwa._renew(stale) == stale
+    assert events == [("asked", ""), ("write", "")]
+    events.clear()
+    now[0] = held[0]
+    stale = [cwa.Stale(held[0], 3, 4)]
+    assert await cwa._renew(stale) == stale
+    assert events == [("write", "")]
+
+
+def test_the_card_states_the_acknowledgement_only_of_a_source_that_takes_one() -> None:
+    """Fails when the source card offers Renew on a collection-wide source that takes no
+    acknowledgement, which the server refuses as having nothing to preview, or reads a
+    source a grant stamped as acknowledged."""
+    acked = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
+    assert cwa.state(_native("slack")) is None
+    assert cwa.state(_native("gdrive")) == "ack_due"
+    assert cwa.state(_native("gdrive", collection_wide_ack=acked)) == "ok"
+    stamped = _native("gdrive", collection_wide_ack=acked, ack_due_at=_LATER)
+    assert cwa.state(stamped) == "ack_due"
+    assert cwa.state(_assigned()) == "declaration_due"
+    assert cwa.state(_assigned(upstream_rights={"value": "none"})) is None
+    assert cwa.state(_assigned(upstream_rights={"value": "per_item"})) == "ack_due"
+    assert cwa.state(_native("gdrive", access=domain.MIRRORED_ACCESS)) is None
+
+
+def test_a_due_source_is_withheld_from_its_deadline() -> None:
+    """Fails when a source due an acknowledgement or a declaration still serves past its
+    stored deadline, is withheld before it, or serves on a deadline that cannot be read,
+    which `state` takes for one already past."""
+    due = _native("gdrive", ack_due_at=_LATER)
+    assert cwa.state(due) == "ack_due" and not cwa.withheld(due)
+    for held in (
+        _native("gdrive", ack_due_at=_PAST),
+        _native("gdrive", ack_due_at="not a time"),
+        _assigned(ack_due_at=_PAST),
+        _native("gdrive", collection_wide_ack={"at": _PAST, "reader_count": 2}, ack_due_at=_PAST),
+    ):
+        assert cwa.state(held) == "withheld" and cwa.withheld(held), held
+    assert cwa.state(_assigned(ack_due_at=_LATER)) == "declaration_due"
+    # Due with no deadline yet: it serves until a stamp pass stores one.
+    assert not cwa.withheld(_native("gdrive"))
+    assert not cwa.withheld(_native("slack", ack_due_at=_PAST))
+
+
+def test_a_worker_source_carrying_mail_takes_one_on_its_card() -> None:
+    """Fails when a worker source that declares `none` but carries mail, which a bot stored
+    due, shows no acknowledgement row and no Renew, though its update's dry run answers
+    one: its card's mail counts, and a list that reads no card goes by the due stamp."""
+    declined = _assigned(upstream_rights={"value": "none"})
+    assert cwa.state(declined, mail=True) == "ack_due"
+    assert cwa.state(replace(declined, ack_due_at=_LATER)) == "ack_due"
+
+
+async def test_a_grant_without_the_hash_or_from_a_bot_is_stale(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    _gate(monkeypatch, person=True, keeping=True)
+    with pytest.raises(PreconditionFailedError) as stale:
+        await _renew("bo@example.com")
+    assert stale.value.extra["reason"] == "acknowledgement_stale"
+    assert stale.value.extra["sources"] == ["docs/wiki"]
+    sha = (await _renew("bo@example.com", dry_run=True)).renewal.preview_sha256  # type: ignore[union-attr]
+    _gate(monkeypatch, person=False, keeping=True)
+    with pytest.raises(PreconditionFailedError) as refused:
+        await _renew("bo@example.com", sha=sha)
+    assert refused.value.extra["reason"] == "acknowledgement_stale"
+
+
+async def test_the_confirm_renews_at_the_new_count(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    _gate(monkeypatch, person=True, keeping=True)
+    renewed: list[list[cwa.Stale]] = []
+
+    async def renew(stale: list[cwa.Stale]) -> list[cwa.Stale]:
+        renewed.append(list(stale))
+        return list(stale)
+
+    monkeypatch.setattr(cwa, "_renew", renew)
+    sha = (await _renew("bo@example.com", dry_run=True)).renewal.preview_sha256  # type: ignore[union-attr]
+    out = await _renew("bo@example.com", sha=sha)
+    assert [r.reader_count_after for r in out.renewed] == [4]
+    assert [s.reader_count_after for s in renewed[0]] == [4]
+    with pytest.raises(PreconditionFailedError) as changed:
+        await _renew("bo@example.com", sha="0" * 64)
+    assert changed.value.extra["reason"] == "preview_changed"
+
+
+async def test_nothing_is_checked_before_the_fleet_keeps_acknowledgements(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource], readers: list[int]
+) -> None:
+    """Fails when a grant checked before every live process keeps acknowledgements is
+    stamped by the check after its write once the mark lands in between: a grant before
+    the mark is neither checked nor stamped."""
+
+    async def stamp(stale: list[cwa.Stale]) -> list[cwa.AckDue]:
+        return [cwa.AckDue("docs", s.src.name, s.reader_count, s.reader_count_after) for s in stale]
+
+    monkeypatch.setattr(cwa, "_stamp", stamp)
+    _gate(monkeypatch, person=False, keeping=False)
+    renewal = await _renew("bo@example.com")
+    found = await cwa.stamp_widened("acme", "docs", ["bo@example.com"])
+    assert renewal.renewed == [] and found.stale == []
+    readers[0] = 3  # bo's grant lands: four read a source acknowledged at three
+    for keeping in (False, True):
+        _gate(monkeypatch, person=False, keeping=keeping)
+        assert renewal.found is not None
+        assert await cwa.stamp_written("acme", found, renewal.found) == []
+    # A check that read nothing while keeping counts the source acknowledged by then.
+    assert [
+        d.readers_now for d in await cwa.stamp_written("acme", cwa.Widening.unread("docs"))
+    ] == [4]
+
+
+async def test_a_write_over_several_namespaces_reads_their_sources_once(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a write of grants on several namespaces (a repository's maintainers, an
+    import) reads the acknowledged sources once per namespace, or counts the readers of a
+    namespace that holds none, before its write or after it."""
+    _gate(monkeypatch, person=False, keeping=True)
+    src = replace(_acked(3), namespace="b")
+    reads: list[list[str]] = []
+    counted: list[list[str]] = []
+    stamped: list[str] = []
+    widened = cwa.collection_readers.widened_in
+
+    async def below(org: str, namespace: str) -> list[str]:
+        return [namespace]
+
+    async def acknowledged_in(org: str, names: list[str]) -> list[KnowledgeSource]:
+        reads.append(names)
+        return [src] if src.namespace in names else []
+
+    async def counting(org: str, namespaces: Any, adding: Any, **kw: Any) -> Any:
+        counted.append(list(namespaces))
+        return await widened(org, namespaces, adding, **kw)
+
+    async def stamp(stale: list[cwa.Stale]) -> list[cwa.AckDue]:
+        stamped.extend(s.src.namespace for s in stale)
+        return []
+
+    monkeypatch.setattr(cwa.collection_readers, "below", below)
+    monkeypatch.setattr(cwa.store, "acknowledged_in", acknowledged_in)
+    monkeypatch.setattr(cwa.collection_readers, "widened_in", counting)
+    monkeypatch.setattr(cwa, "_stamp", stamp)
+    rows = [
+        {"namespace": ns, "subject": subject}
+        for ns, subject in (("a", "bo@example.com"), ("b", "bo@example.com"), ("c", "agent:x"))
+    ]
+    found = await cwa.stamp_by_namespace("acme", rows)
+    assert [(w.namespace, w.state) for w in found] == [
+        ("a", "unread"),
+        ("b", "read"),
+        ("c", "inert"),
+    ]
+    assert (reads, counted, stamped) == ([["a", "b"]], [["b"]], ["b"])
+    await cwa.stamp_written("acme", *found)
+    assert (reads[1:], counted[1:]) == ([["a", "b"]], [["b"]])
+
+
+async def test_a_public_collection_is_widened_by_no_grant(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    _gate(monkeypatch, person=True, keeping=True)
+
+    async def public(org: str, namespaces: Any, adding: Any, **_: Any) -> dict[str, Widened]:
+        before = Readers(frozenset({"a@example.com"}), public=True)
+        after = Readers(frozenset({"a@example.com", *adding}), public=True)
+        return {ns: Widened(before, after, after.people - before.people) for ns in namespaces}
+
+    monkeypatch.setattr(cwa.collection_readers, "widened_in", public)
+    assert await _stale("group:eng", "bo@example.com") == []
+
+
+class _Org:
+    """The live grants (place, subject, rank) the readers are counted from, each place's
+    lineage, each group's members, the people granted only elsewhere in the org, and the
+    people each count of the org was asked about."""
+
+    def __init__(self) -> None:
+        self.grants: list[tuple[str, str, int]] = []
+        self.lines = {"docs": ["docs"], "col-top": ["col-top"], "col-leaf": ["col-leaf", "col-top"]}
+        self.members: dict[str, list[str]] = {}
+        self.elsewhere: set[str] = set()
+        self.asked: list[list[str]] = []
+
+    def grant(self, place: str, *subjects: str, rank: int = 1) -> None:
+        self.grants += [(place, s, rank) for s in subjects]
+
+
+@pytest.fixture
+def org(monkeypatch: pytest.MonkeyPatch) -> _Org:
+    from server.auth.bot_flags import is_person_subject
+    from server.identity.app import collection_readers
+
+    o = _Org()
+
+    async def lineage(org: str, namespace: str) -> list[str]:
+        return o.lines[namespace]
+
+    async def lineage_grants(org: str, places: list[str], **_: Any) -> list[Any]:
+        return [g for g in o.grants if g[0] in places]
+
+    async def members_by_group(org: str, groups: Any) -> dict[str, list[str]]:
+        return {g: o.members.get(g, []) for g in groups if g.startswith("group:")}
+
+    async def org_people_among(org: str, candidates: list[str], **_: Any) -> Any:
+        o.asked.append(list(candidates))
+        people = {s.lower() for _, s, _ in o.grants if is_person_subject(s)} | o.elsewhere
+        return len(people), frozenset(c for c in candidates if c in people)
+
+    monkeypatch.setattr(collection_readers, "lineage", lineage)
+    monkeypatch.setattr(collection_readers.grants_repo, "lineage_grants", lineage_grants)
+    monkeypatch.setattr(collection_readers.sharing, "members_by_group", members_by_group)
+    monkeypatch.setattr(collection_readers.grants_repo, "org_people_among", org_people_among)
+    return o
+
+
+async def _widened(subject: str, place: str = "docs") -> Widened:
+    from server.identity.app import collection_readers
+
+    return (await collection_readers.widened_in("acme", [place], [subject]))[place]
+
+
+async def test_an_everyone_grant_counts_every_person_granted_in_the_org(org: _Org) -> None:
+    """Fails when the readers of a namespace open to `everyone` leave out a person granted
+    elsewhere in the org, count a grant to someone who reads already as a reader it adds,
+    or read the org's people as a list rather than ask about those the grants name."""
+    org.grant("docs", "ann", "bo", "everyone")
+    org.elsewhere = {"cy"}
+    org.members["group:eng"] = ["user:eve", "cy"]
+
+    async def counts(subject: str) -> tuple[int, int, frozenset[str]]:
+        w = await _widened(subject)
+        return w.before.count, w.after.count, w.added
+
+    assert await counts("Bo") == (3, 3, frozenset())
+    assert await counts("cy") == (3, 3, frozenset())
+    assert await counts("dee") == (3, 4, frozenset({"dee"}))
+    assert org.asked[-1] == ["ann", "bo", "dee"]
+    # A group's member granted nowhere is one more reader; one granted elsewhere is not.
+    assert await counts("group:eng") == (3, 4, frozenset({"user:eve"}))
+    org.grants.pop()  # no `everyone` grant: cy, granted elsewhere, reads nothing here
+    assert await counts("cy") == (2, 3, frozenset({"cy"}))
+
+
+async def test_a_grant_to_everyone_adds_the_people_no_grant_on_the_place_names(
+    org: _Org,
+) -> None:
+    """Fails when a grant to `everyone` adds no one the check after its write can find
+    among the readers then, though it opens the place to people no grant there names, or
+    adds someone when every person of the org reads already."""
+    org.grant("docs", "ann")
+    org.elsewhere = {"cy"}
+    w = await _widened("everyone")
+    assert (w.before.count, w.after.count, w.added) == (1, 2, frozenset({"everyone"}))
+    assert w.after.reads_any(w.added) and not w.before.reads_any(w.added)
+    org.elsewhere = set()
+    w = await _widened("everyone")
+    assert (w.after.count, w.added) == (1, frozenset())
+
+
+async def test_a_public_grant_opens_only_the_collection_it_names(org: _Org) -> None:
+    """Fails when a `public` grant on a collection above counts as opening the one under
+    it, which would let any grant there add readers past its acknowledgement unchecked and
+    name a public grant on its card, or when a grant whose role ranks no read counts its
+    subject as a reader."""
+    from server.identity.app import collection_readers
+    from server.operations.base import grant_rank
+
+    org.grant("col-top", "public", "ann", rank=grant_rank("viewer"))
+    org.grant("col-leaf", "bo")
+    org.grant("col-leaf", "zed", rank=0)
+    leaf = await collection_readers.readers("acme", "col-leaf")
+    assert (leaf.people, leaf.public) == (frozenset({"ann", "bo"}), False)
+    assert (await collection_readers.readers("acme", "col-top")).public
+    assert not await collection_readers.opened_publicly("acme", "col-leaf")
+    assert await collection_readers.opened_publicly("acme", "col-top")
+    w = await _widened("dee", "col-leaf")
+    assert (w.after.public, w.after.count, w.added) == (False, 3, frozenset({"dee"}))
+
+
+def test_the_renewal_hash_follows_the_new_count() -> None:
+    src = _acked(3)
+    assert cwa.renewal_hash(cwa.Stale(src, 3, 4)) != cwa.renewal_hash(cwa.Stale(src, 3, 5))
+    stale = [cwa.Stale(replace(src, name="b"), 3, 4), cwa.Stale(src, 3, 4)]
+    assert cwa.grant_hash("grants.create", "acme", "docs", "Bo", "viewer", stale) == cwa.grant_hash(
+        "grants.create", "acme", "docs", "bo", "viewer", stale[::-1]
+    )
+
+
+async def test_a_renewal_over_mcp_is_refused_with_the_hash(
+    monkeypatch: pytest.MonkeyPatch, held: list[KnowledgeSource]
+) -> None:
+    """Fails when a person's token over MCP, or an agent's over HTTP, renews: a renewal is
+    a person's act over HTTP, as `document_rules.require_person` admits one."""
+    person_over_http = cwa.document_rules.person_over_http
+    _gate(monkeypatch, person=True, keeping=True)
+    sha = (await _renew("bo@example.com", dry_run=True)).renewal.preview_sha256  # type: ignore[union-attr]
+    monkeypatch.setattr(cwa.document_rules, "person_over_http", person_over_http)
+    for actor, transport in (("human:ana", "mcp"), ("process:ana", "http")):
+        monkeypatch.setattr(cwa.document_rules.provenance, "acting_actor", lambda a=actor: a)
+        monkeypatch.setattr(cwa.document_rules.invocation, "call_transport", lambda t=transport: t)
+        with pytest.raises(PreconditionFailedError) as refused:
+            await _renew("bo@example.com", sha=sha)
+        assert refused.value.extra["reason"] == "acknowledgement_stale"
+
+
+# -- an assignment
+
+
+async def test_an_assignment_resending_its_declaration_keeps_the_sources_state(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when a re-send of the declaration a source holds is taken as a new one: a bot
+    would stamp an acknowledged source due, and a person be refused an acknowledgement
+    the source already holds. A declaration of `none`, a person's act since every reader
+    of the namespace then reads the source with no acknowledgement, drops it."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import assigned_sources
+
+    _gate(monkeypatch, person=False, keeping=True)
+    acked = _assigned(
+        collection_wide_ack={"at": "2026-01-01T00:00:00+00:00", "reader_count": 3},
+        upstream_rights={"value": "per_item", "at": "2026-01-01T00:00:00+00:00"},
+    )
+    plan = assigned_sources._Plan("wiki", acked, created=False, changed=False, held=acked)
+    resent: Any = SimpleNamespace(upstream_rights="per_item", collection_wide_ack=None)
+    after, registered = await assigned_sources._acknowledged(
+        plan, resent, mail=False, held_mail=False
+    )
+    assert (registered.applied, after.changed, after.row.ack_due_at) == ([], False, "")
+    declined: Any = SimpleNamespace(upstream_rights="none", collection_wide_ack=None)
+    with pytest.raises(AuthInsufficientError) as refused:
+        await assigned_sources._acknowledged(plan, declined, mail=False, held_mail=False)
+    assert refused.value.extra["refused_action"] == "upstream_rights"
+    monkeypatch.setattr(cwa.document_rules, "require_person", lambda *_a, **_k: None)
+    after, registered = await assigned_sources._acknowledged(
+        plan, declined, mail=False, held_mail=False
+    )
+    assert after.changed and after.row.upstream_rights["value"] == "none"
+    assert not after.row.collection_wide_ack and not after.row.ack_due_at
+    # Its mail still needs one: the acknowledgement stays.
+    after, _ = await assigned_sources._acknowledged(plan, declined, mail=True, held_mail=True)
+    assert after.row.collection_wide_ack["reader_count"] == 3
+    # A source a bot stored due, holding no acknowledgement, is cleared of its stamp too.
+    due = _assigned(upstream_rights={"value": "per_item"}, ack_due_at="2026-02-01T00:00:00")
+    plan = assigned_sources._Plan("wiki", due, created=False, changed=False, held=due)
+    after, registered = await assigned_sources._acknowledged(
+        plan, declined, mail=False, held_mail=False
+    )
+    assert (registered.applied, after.changed, after.row.ack_due_at) == ([], True, "")
+    assert after.row.upstream_rights["value"] == "none"
+
+
+async def test_an_assignment_adding_mail_to_a_held_source_asks_for_the_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when an assignment that adds mail to a held source declared `none`, which then
+    needs an acknowledgement it does not hold, is neither refused nor stored due: a
+    person's call is refused once every live process keeps acknowledgements, and a bot's
+    is stored due. Mail the source held already asks nothing again."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import assigned_sources
+
+    held = _assigned(upstream_rights={"value": "none", "at": "2026-01-01T00:00:00+00:00"})
+    plan = assigned_sources._Plan("wiki", held, created=False, changed=False, held=held)
+    resent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
+    _gate(monkeypatch, person=True, keeping=True)
+    with pytest.raises(ValidationError) as refused:
+        await assigned_sources._acknowledged(plan, resent, mail=True, held_mail=False)
+    assert refused.value.extra["reason"] == "acknowledgement_required"
+    _gate(monkeypatch, person=False, keeping=True)
+    after, registered = await assigned_sources._acknowledged(
+        plan, resent, mail=True, held_mail=False
+    )
+    assert after.changed and after.row.ack_due_at and not after.row.collection_wide_ack
+    assert [(a.field, a.reason) for a in registered.applied] == [
+        ("collection_wide_ack", "acknowledgement_due")
+    ]
+    _gate(monkeypatch, person=True, keeping=True)
+    after, registered = await assigned_sources._acknowledged(
+        plan, resent, mail=True, held_mail=True
+    )
+    assert (registered.applied, after.changed, after.row.ack_due_at) == ([], False, "")
+
+
+async def test_an_assignment_adding_a_root_asks_for_the_acknowledgement_again(
+    monkeypatch: pytest.MonkeyPatch, readers: list[int]
+) -> None:
+    """Fails when an assignment that adds an item to an acknowledged source keeps the
+    acknowledgement of the narrower source: its hash bound the roots, so a person's call
+    without the new hash is refused and a bot's is stored due. One that removes an item
+    asks nothing."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import assigned_sources
+
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
+    rights = {"value": "per_item", "at": "2026-01-01T00:00:00+00:00"}
+    held = _assigned(items='[{"id": "page-1"}]', collection_wide_ack=ack, upstream_rights=rights)
+    assert held.worker_history is not None
+    history = replace(held.worker_history, items_json='[{"id": "page-1"}, {"id": "page-2"}]')
+    plan = assigned_sources._Plan(
+        "wiki", replace(held, worker_history=history), created=False, changed=True, held=held
+    )
+    resent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
+    _gate(monkeypatch, person=True, keeping=True)
+    with pytest.raises(ValidationError) as refused:
+        await assigned_sources._acknowledged(plan, resent, mail=False, held_mail=False)
+    assert refused.value.extra["reason"] == "acknowledgement_required"
+    _gate(monkeypatch, person=False, keeping=True)
+    after, registered = await assigned_sources._acknowledged(
+        plan, resent, mail=False, held_mail=False
+    )
+    assert cwa.state(after.row) == "withheld" and after.row.collection_wide_ack == ack
+    assert [(a.field, a.reason) for a in registered.applied] == [
+        ("collection_wide_ack", "acknowledgement_due")
+    ]
+    # Before every live process keeps acknowledgements: due with no deadline, the
+    # acknowledgement it outgrew dropped, so the first stamp pass after the mark sets one.
+    _gate(monkeypatch, person=False, keeping=False)
+    after, registered = await assigned_sources._acknowledged(
+        plan, resent, mail=False, held_mail=False
+    )
+    assert (after.row.collection_wide_ack, after.row.ack_due_at) == ({}, "") and after.changed
+    assert cwa.state(after.row) == "ack_due" and cwa._due_unstamped(after.row, mail=False)
+    assert [(a.field, a.reason) for a in registered.applied] == [
+        ("collection_wide_ack", "acknowledgement_due")
+    ]
+    narrower = assigned_sources._Plan("wiki", held, created=False, changed=True, held=plan.row)
+    _gate(monkeypatch, person=True, keeping=True)
+    after, registered = await assigned_sources._acknowledged(
+        narrower, resent, mail=False, held_mail=False
+    )
+    assert (registered.applied, after.row.ack_due_at) == ([], "")
+
+
+async def test_an_assignments_preview_states_the_acknowledgement_its_write_stores(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a preview's `access_rule` states the acknowledgement the held source
+    holds where the assignment stores another, as a bot's call stores it: `ok` for one
+    that adds a root, or that adds the mail which needs one, which is withheld once every
+    live process keeps acknowledgements and due with no deadline before that, or for one
+    whose declaration of `none` drops it. An assignment that changes neither keeps
+    `ok`."""
+    from types import SimpleNamespace
+
+    from server.knowledge.app import assigned_sources
+
+    async def previewed(plan: Any, rights: str | None = None, mail: bool = False) -> Any:
+        carried = assigned_sources._carried(plan)
+        row = cwa.declared(carried, rights)
+        shown = await assigned_sources._as_stored(plan, carried, row, mail=mail, held_mail=False)
+        return cwa.state(shown, mail=mail)
+
+    async def written(plan: Any, mail: bool = False) -> Any:
+        sent: Any = SimpleNamespace(upstream_rights=None, collection_wide_ack=None)
+        after, _ = await assigned_sources._acknowledged(plan, sent, mail=mail, held_mail=False)
+        return cwa.state(after.row, mail=mail)
+
+    ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3}
+    rights = {"value": "per_item", "at": "2026-01-01T00:00:00+00:00"}
+    held = _assigned(items='[{"id": "page-1"}]', collection_wide_ack=ack, upstream_rights=rights)
+    assert held.worker_history is not None
+    history = replace(held.worker_history, items_json='[{"id": "page-1"}, {"id": "page-2"}]')
+    wider = assigned_sources._Plan(
+        "wiki", replace(held, worker_history=history), created=False, changed=True, held=held
+    )
+    assert cwa.state(assigned_sources._carried(wider)) == "ok"
+    declined = _assigned(upstream_rights={"value": "none"})
+    mailed = assigned_sources._Plan("wiki", declined, created=False, changed=False, held=declined)
+    for keeping, due in ((True, "withheld"), (False, "ack_due")):
+        _gate(monkeypatch, person=False, keeping=keeping)
+        assert await previewed(wider) == due == await written(wider)
+        assert await previewed(mailed, mail=True) == due == await written(mailed, mail=True)
+    same = assigned_sources._Plan("wiki", held, created=False, changed=False, held=held)
+    assert await previewed(same) == "ok"
+    assert await previewed(same, "none") is None
+
+
+def test_only_a_shared_page_store_source_reads_what_it_exposes_through_its_credential() -> None:
+    """Fails when a source of a kind that states its items as its roots, or a page store
+    source that holds no shared credential, is read through a credential for what it
+    exposes, or when a kind the readers name is not one the registry declares."""
+    from server.knowledge.domain import kinds
+
+    assert all(kinds.spec(kind) is not None for kind in cwa._EXPOSURE_READERS)
+    assert cwa._exposure_reader(_native()) is not None
+    assert cwa._exposure_reader(_native(credential_mode="connected")) is None
+    assert cwa._exposure_reader(_native("gdrive")) is None
+    assert cwa._exposure_reader(_assigned()) is None
+
+
+async def test_an_assignment_reads_the_held_cards_mail_when_the_call_read_no_card(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an assignment that sends no card field counts a held source's mail as
+    none, so a re-send drops the acknowledgement its mail takes, or when it reads a card
+    for a source it makes or one the call read already."""
+    from server.knowledge.app import assigned_sources
+
+    reads: list[str] = []
+
+    async def stored_mail(src: KnowledgeSource) -> bool:
+        reads.append(src.name)
+        return True
+
+    monkeypatch.setattr(cwa, "stored_mail", stored_mail)
+    held = _assigned(upstream_rights={"value": "none"})
+    plan = assigned_sources._Plan("wiki", held, created=False, changed=False, held=held)
+    assert await assigned_sources._held_mail(plan, None)
+    assert not await assigned_sources._held_mail(plan, cast(Any, {"mail": ""}))
+    made = assigned_sources._Plan("wiki", held, created=True, changed=True)
+    assert not await assigned_sources._held_mail(made, None)
+    assert reads == ["wiki"]

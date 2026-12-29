@@ -19,9 +19,10 @@ import httpx
 import pytest
 
 from tests import end_user_issuer
+from tests.fixtures.mining_sources import mine
 from tests.integration._eventually import acl_change_adopted, wait_until
 from tests.integration._resources import unique_org
-from tests.integration._sources import CONFIG, NAME, seed_source
+from tests.integration._sources import ATTESTED, CONFIG, NAME, seed_source
 from tests.integration._spawn import loom_server
 
 _SOURCE_CREDENTIAL = "source-registry-secret-canary"
@@ -129,7 +130,8 @@ def test_a_listed_source_states_who_reads_its_copies(
     assert seen.status_code == 200, seen.text
     # A shared-credential source of folders: every reader of the namespace reads every
     # copy, and a later pass brings in what the folders then hold. It is not mirrored, so
-    # no access list's age bounds a read.
+    # no access list's age bounds a read. Its upstream restricts items per person, and no
+    # person acknowledged it, so it takes an acknowledgement it lacks.
     assert entry["access_rule"] == {
         "reader_policy": "collection_wide",
         "reason": "",
@@ -137,7 +139,12 @@ def test_a_listed_source_states_who_reads_its_copies(
         "later_matches": True,
         "limits": [],
         "permission_lag_bound_s": None,
+        "recheck_after_s": None,
         "capped": False,
+        "acknowledged_at": None,
+        "reader_count": None,
+        "acknowledgement": "ack_due",
+        "public_grant": False,
     }
     assert seen.json()["access_rule"] == entry["access_rule"]
 
@@ -202,7 +209,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     answer = asked.json()
     starts = datetime.fromisoformat(answer.pop("starts_after"))
     assert abs(starts - datetime.now(UTC)) < timedelta(minutes=2)
-    assert answer == {"name": name, "enabled": False, "copies": ""}
+    assert answer == {"name": name, "enabled": False, "copies": "", "requeued": None}
     [state] = _query(
         ch_client,
         "SELECT state_value, detail FROM loom.code_index_state FINAL "
@@ -219,9 +226,9 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
     listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": ns})
     assert listed.json()["enabled"] is False
     [entry] = [e for e in listed.json()["sources"] if e["name"] == name]
-    # No pass has run: every field but the request is its empty value.
-    assert entry["sync"] == {
-        "requested_at": detail["requested_at"],
+    # No pass has run: every field but the request, and the source's standing under its lag
+    # bound, is its empty value.
+    empty = {
         "last_synced_at": "",
         "status": "",
         "reason": "",
@@ -230,6 +237,7 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "last_full_at": "",
         "absent_held": 0,
         "copies": 0,
+        "held_partitions": [],
         "silent": False,
         "copies_withheld_at": "",
         "copies_delete_at": "",
@@ -270,6 +278,13 @@ def test_sync_now_and_remove_write_state_and_registry_rows(
         "revoked_since": "",
         "revoked_purge_at": "",
         "repositories": [],
+    }
+    sync = entry["sync"]
+    assert sync.pop("requested_at") == detail["requested_at"]
+    assert {field: sync.get(field, "missing") for field in empty} == empty
+    assert {field: value for field, value in sync.items() if value} == {
+        "health": "behind",
+        "lag_bound_s": 2700,
     }
 
     wrong = {"org": org, "namespace": ns, "name": name, "confirm": "x"}
@@ -472,6 +487,37 @@ def test_a_recording_add_for_attendees_alone_needs_mirrored_sources(
         detail = out.json()["detail"]
         assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "mirrored_sources_off")
     listed = _post(mirrored_off_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["sources"] == []
+
+
+@pytest.mark.parametrize(
+    ("audience", "access"),
+    [("participants", "namespace"), ("namespace", "mirrored")],
+    ids=["participants-namespace", "namespace-mirrored"],
+)
+def test_a_recording_add_whose_access_differs_from_its_audience_is_refused(
+    control_plane_url: str, audience: str, access: str
+) -> None:
+    """A recording source's readers follow its config.audience: an add, or its dry run,
+    whose access names other readers is refused before the store is asked and stores
+    nothing."""
+    org = unique_org("ksrc")
+    body = {
+        "org": org,
+        "namespace": "notes",
+        "name": "team-calls",
+        "kind": "recording",
+        "config": {"provider": "zoom", "ids": ["85746065432"], "audience": audience},
+        "access": access,
+        "credential": "{}",
+    }
+    for dry_run in (True, False):
+        out = _post(control_plane_url, "knowledge.source.add", {**body, "dry_run": dry_run})
+        assert out.status_code == 422, out.text
+        detail = out.json()["detail"]
+        assert (detail["code"], detail["reason"]) == ("BAD_CONFIG", "access_audience_mismatch")
+    listed = _post(control_plane_url, "knowledge.source.list", {"org": org, "namespace": "notes"})
     assert listed.status_code == 200, listed.text
     assert listed.json()["sources"] == []
 
@@ -808,7 +854,8 @@ def test_a_name_whose_kept_sync_documents_are_live_is_refused(
 ) -> None:
     org, ns = repository.org, repository.ns
     name = repository.name()
-    seed_source(ch_client, org, ns, name)
+    # Attested, so not rolling: its removal keeps its documents rather than purging them.
+    seed_source(ch_client, org, ns, name, kind_options=ATTESTED)
     synced = _document(ch_client, repository, name, "worker:knowledge-source-sync")
     _document(ch_client, repository, name, "human:someone")  # a caller's own tagged document
     seen = _post(
@@ -1108,7 +1155,7 @@ async def _ch_connected() -> Any:
 
 
 @pytest.mark.asyncio
-async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
+async def test_a_synced_document_is_mined_into_decision_rows_by_the_mining_worker(
     control_plane_url: str,
     repository: Any,
     ch_client: Any,
@@ -1124,7 +1171,9 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
     uri = f"https://docs.example.com/document/d/{file_id}/edit"
     repository.uris.append(uri)
     key = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
-    seed_source(ch_client, org, ns, name, credential=seal("knowledge_sources.credential", key))
+    # Attested, so not rolling: its documents are mined.
+    sealed = seal("knowledge_sources.credential", key)
+    seed_source(ch_client, org, ns, name, credential=sealed, kind_options=ATTESTED)
 
     async def _token(account: Any) -> str:
         return "tok"
@@ -1136,7 +1185,9 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
     monkeypatch.setattr(gdrive, "get_client", lambda: client)
     try:
         result = await run_sync(org=org, namespace=ns, only=name)
-        assert (result.changed, result.extracted, result.failed) == (1, 1, 0), result.errors
+        assert (result.changed, result.failed) == (1, 0), result.errors
+        mined = await mine(org, only=name)
+        assert (mined.mined, mined.failed) == (1, 0), mined.errors
         rows = _query(
             ch_client,
             "SELECT memory_key, memory_type, agent, user_id, session_id, actor, source_class, "
@@ -1182,7 +1233,8 @@ async def test_a_synced_document_is_mined_into_decision_rows_in_the_same_pass(
         assert sync["last_extracted_at"]
         # The document is unchanged on the next pass: nothing is mined again.
         again = await run_sync(org=org, namespace=ns, only=name)
-        assert (again.changed, again.extracted) == (0, 0)
+        assert again.changed == 0
+        assert (await mine(org, only=name)).mined == 0
     finally:
         await client.aclose()
 
@@ -1274,7 +1326,7 @@ async def test_five_pages_under_a_document_bound_of_two(
         third = await run_sync(org=org, namespace=ns, only=name)
         sync, documents = shown()
         assert third.changed == 1, third.errors
-        # The pass may itself be cut by its mining leg; the source's turn ran to its end.
+        # The source's turn ran to its end.
         assert (sync["status"], sync["cut_reason"], len(documents)) == ("ok", "", 5)
         for file_id, word in words.items():
             found = _post(

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.errors import caller_text, stored_caller_text
+
+if TYPE_CHECKING:
+    from server.code.app.unit_risk import CallerMove
 
 
 @dataclass
@@ -63,10 +66,10 @@ class FileIngestStats:
     # database (the rest hit the pass cache).
     header_paths: tuple[str, ...] = ()
     headers_read: int = 0
-    # The symbols this file's calls reach after the edge stage — the current parse's
-    # targets and the retired edges' — so the commit's risk refresh covers the files
-    # whose amp just moved.
-    callee_symbol_ids: list[str] = field(default_factory=list)
+    # What the commit's risk refresh reads from the edge stage
+    # (`ingest_reconcile.note_risk_moves`).
+    caller_moves: list[CallerMove] = field(default_factory=list)
+    call_sources: list[str] = field(default_factory=list)
 
 
 @dataclass

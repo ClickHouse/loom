@@ -1,0 +1,535 @@
+"""The postings and term counts of a content namespace, as a writer's batch, a restore and a
+move's rebuild build them (docs/architecture/content-shards.md#postings-and-term-counts),
+and the lexical leg's plan from a scope's term statistics
+(docs/architecture/content-shards.md#the-lexical-leg).
+
+A posting's level depends on its own chunk alone, so it never changes after the write. Each
+chunk with a term also has a posting of `CORPUS_TERM`, which carries its length into the
+corpus row, so every `term_df` row, the corpus row among them, is a count of postings.
+
+Pure: no I/O."""
+
+from __future__ import annotations
+
+import bisect
+import hashlib
+import itertools
+import math
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, NamedTuple
+
+import numpy as np
+import numpy.typing as npt
+
+from server.core import bm25
+from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
+from server.knowledge.domain.hidden_text import HELD, ChunkMark
+
+# The term of a namespace's corpus row in `term_df` and of each chunk's corpus posting;
+# `term_id` never returns it.
+CORPUS_TERM = 0
+# Impact levels of a term's postings, 10 bits, 0 the heaviest.
+# not a setting: stored levels use it
+LEVELS = 1024
+# The chunk length, in words, a posting's level weight is computed at, in place of the
+# namespace's average, which changes.
+# not a setting: stored levels use it
+REFERENCE_LENGTH = 200
+# The values of a posting's document key, the first 8 bytes of the 16-byte key.
+_KEY_SPACE = 1 << 64
+# The largest values the posting columns hold.
+_TERM_COUNT_MAX = (1 << 16) - 1  # not a setting: the column is UInt16
+
+
+def words(text: str) -> list[str]:
+    """Every word of `text` as the cell's BM25 splits it, short ones included."""
+    out: list[str] = []
+    buf: list[str] = []
+    for ch in (text or "").lower():
+        if bm25.is_separator(ch):
+            if buf:
+                out.append("".join(buf))
+                buf.clear()
+        else:
+            buf.append(ch)
+    if buf:
+        out.append("".join(buf))
+    return out
+
+
+def is_term(word: str) -> bool:
+    return bm25.MIN_TERM_LEN <= len(word.encode()) <= TERM_MAX_BYTES
+
+
+def term_id(token: str) -> int:
+    """The 64-bit id of a term: the first 8 bytes of BLAKE2b over its UTF-8, big-endian;
+    never `CORPUS_TERM`."""
+    return int.from_bytes(hashlib.blake2b(token.encode()).digest()[:8], "big") or 1
+
+
+def passage_id(passage_sha256: str) -> int:
+    """A hidden passage's id as content shards store it: the first 8 bytes of the cell's
+    SHA-256 of the passage (hex), big-endian; 0 for none."""
+    return int.from_bytes(bytes.fromhex(passage_sha256)[:8], "big") if passage_sha256 else 0
+
+
+def weight(term_count: int, chunk_length: int) -> float:
+    """BM25's term-frequency weight of a posting at `REFERENCE_LENGTH`: from 0 to k1 + 1."""
+    return bm25.term(float(term_count), 1.0, dl=chunk_length, avgdl=REFERENCE_LENGTH)
+
+
+def level(term_count: int, chunk_length: int) -> int:
+    """A posting's impact level: `LEVELS` - 1 less its weight quantized to `LEVELS` even
+    steps of the weight's range, so ascending order is heaviest first."""
+    step = int(weight(term_count, chunk_length) * LEVELS / (bm25.K1 + 1.0))
+    return LEVELS - 1 - min(LEVELS - 1, step)
+
+
+def doc_key8(doc_key: bytes) -> int:
+    """A posting's document key: the first 8 bytes of the version's 16-byte key, read
+    big-endian, so integer order is the keys' byte order."""
+    return int.from_bytes(doc_key[:8], "big")
+
+
+def full_keys(key8: int) -> tuple[bytes, bytes]:
+    """The first and last 16-byte document keys that start with posting key `key8`: the
+    range a table keyed by the full key reads for a posting's document."""
+    prefix = key8.to_bytes(8, "big")
+    return prefix + bytes(8), prefix + b"\xff" * 8
+
+
+@dataclass(frozen=True)
+class Chunk:
+    """A chunk of a version: its index, its text and context, and its hidden mark as the
+    cell computes it from the original's spans with no passage shown
+    (`hidden_text.chunk_marks`); a passage a person shows later is a head change and
+    rewrites no posting."""
+
+    index: int
+    content: str
+    context: str = ""
+    mark: ChunkMark = ChunkMark()
+
+
+class Posting(NamedTuple):
+    """A `postings` row, its fields named as the table's columns."""
+
+    org_id: int
+    ns_id: int
+    term: int
+    level: int
+    doc_key8: int
+    content_version: int
+    chunk: int
+    term_count: int
+    chunk_length: int
+    group_index: int
+    hidden: int
+    hidden_passage: int
+
+
+class TermCount(NamedTuple):
+    """A `term_df` row, its fields named as the table's columns."""
+
+    org_id: int
+    ns_id: int
+    term: int
+    level: int
+    chunks: int
+    postings: int
+
+
+def postings(
+    *,
+    org_id: int,
+    ns_id: int,
+    doc_key: bytes,
+    content_version: int,
+    group_index: int,
+    chunks: Iterable[Chunk],
+) -> list[Posting]:
+    """The postings of one version's chunks under its access group's index, the version's
+    16-byte `doc_key` cut to its posting key: a posting a distinct term, and a `CORPUS_TERM`
+    posting, at level 0 with a count of 0, for each chunk that has a term. A chunk that
+    holds a held value's placeholder writes none, as the cell never embeds or indexes it,
+    and so does one with no text."""
+    key = doc_key8(doc_key)
+    rows: list[Posting] = []
+    for c in chunks:
+        if c.mark.reason == HELD or not c.content:
+            continue
+        found = [*words(c.context), *words(c.content)]
+        length = len(found)
+        counts = Counter(w for w in found if is_term(w))
+        if not counts:
+            continue
+        hidden, passage = int(c.mark.hidden), passage_id(c.mark.passage)
+        terms = [(CORPUS_TERM, 0, 0)] + [
+            (term_id(token), level(n, length), min(n, _TERM_COUNT_MAX))
+            for token, n in counts.items()
+        ]
+        for term, lv, count in terms:
+            rows.append(
+                Posting(
+                    org_id,
+                    ns_id,
+                    term,
+                    lv,
+                    key,
+                    content_version,
+                    c.index,
+                    count,
+                    length,
+                    group_index,
+                    hidden,
+                    passage,
+                )
+            )
+    return rows
+
+
+def term_counts(rows: Iterable[Posting], *, chunk_sign: int, posting_sign: int) -> list[TermCount]:
+    """The `term_df` deltas of one version's postings, a row a (term, level).
+
+    `chunk_sign`: +1 when the version starts counting (a new version of a namespace-wide
+    document with no label restriction, or a document that a head change moves into that
+    set), -1 when it stops counting (it ends, or a head change moves it out), 0 when it
+    counts neither before nor after (a mirrored, access-listed or labelled document). Only
+    chunks with `hidden = 0` count. The corpus row moves with the chunks: its `postings`
+    holds their summed length.
+
+    `posting_sign`: +1 for a new version's postings, -1 for an ended version's, 0 for a head
+    change that keeps them, under a new group index too."""
+    chunks: Counter[tuple[int, int]] = Counter()
+    found: Counter[tuple[int, int]] = Counter()
+    org_id = ns_id = 0
+    for p in rows:
+        org_id, ns_id, key = p.org_id, p.ns_id, (p.term, p.level)
+        chunks[key] += not p.hidden
+        if p.term != CORPUS_TERM:
+            found[key] += 1
+        elif not p.hidden:
+            found[key] += p.chunk_length
+    out = []
+    for key in chunks:
+        sign = chunk_sign if key[0] == CORPUS_TERM else posting_sign
+        out.append(TermCount(org_id, ns_id, *key, chunk_sign * chunks[key], sign * found[key]))
+    return [r for r in out if r.chunks or r.postings]
+
+
+def dedup_token(
+    org_id: int, ns_id: int, doc_key: bytes, content_version: int, operation: str
+) -> str:
+    """The insert deduplication token of one `term_df` delta: a retry of the same delta
+    within the table's deduplication window adds nothing. The table has one partition, so
+    the token names the namespace. `operation` names what the batch does to the version and
+    the head version that does it, so a later change of the same version (a restore after a
+    deletion) is a new token."""
+    return f"term_df:{org_id}:{ns_id}:{doc_key.hex()}:{content_version}:{operation}"
+
+
+# -- statistics ---------------------------------------------------------------------------
+
+
+Crossings = tuple[tuple[int, float, float], ...]
+
+
+@dataclass(frozen=True)
+class TermStats:
+    """A term's counts in a slice (a namespace's rows on one shard) or summed over a scope:
+    its counted chunks over every level (its document frequency), and its crossings, best
+    level first: (level, postings in the levels before it, postings in it) for each level
+    where the running count of postings reaches a power of two, and for the last level. A
+    slice's counts are whole numbers, read from its `term_df`; a scope's are the slices'
+    estimates summed (`merged`). A term keeps at most 65 levels, however many hold
+    postings."""
+
+    chunks: int
+    crossings: Crossings
+
+
+def term_stats(chunks: int, crossings: Iterable[Sequence[Any]]) -> TermStats:
+    """A `TermStats` from a statistics row's `chunks` and `crossings`."""
+    return TermStats(int(chunks), tuple((int(lv), b, n) for lv, b, n in crossings))
+
+
+def through(crossings: Crossings, level: int) -> float:
+    """The postings at `level` or before it, estimated from `crossings`: exact at each
+    kept level and just before it, and between two kept levels log-linear from the count
+    at the first to the count just before the second, which differ by less than twice."""
+    if not crossings or level < crossings[0][0]:
+        return 0.0
+    i = bisect.bisect_right(crossings, level, key=lambda c: c[0]) - 1
+    lv, before, n = crossings[i]
+    upto = before + n
+    if lv == level or i == len(crossings) - 1:
+        return float(upto)
+    following, ahead, _ = crossings[i + 1]
+    end = following - 1
+    if level >= end:
+        return float(ahead)
+    return float(upto * (ahead / upto) ** ((level - lv) / (end - lv)))
+
+
+_LEVEL_AXIS = np.arange(LEVELS, dtype=np.float64)
+
+
+def _dense(crossings: Crossings) -> npt.NDArray[np.float64]:
+    """`through` at every level."""
+    xs: list[int] = []
+    ys: list[float] = []
+    for lv, before, n in crossings:
+        if before > 0 and (not xs or xs[-1] < lv - 1):
+            xs.append(lv - 1)
+            ys.append(before)
+        xs.append(lv)
+        ys.append(before + n)
+    out = np.exp(np.interp(_LEVEL_AXIS, xs, np.log(ys)))
+    out[: crossings[0][0]] = 0.0
+    return out
+
+
+def _power(counts: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """The power of two each count has reached, -1 for a count below 1."""
+    return np.floor(np.log2(np.maximum(counts, 0.5)))
+
+
+def merged(slices: Sequence[TermStats]) -> TermStats | None:
+    """A term's counts summed over the slices of a scope: the chunks added, and the
+    crossings of the slices' estimates (`through`) summed at every level, so a scope reads
+    its term from one curve. A slice's negative chunk count, a delta not yet corrected,
+    adds nothing. None for no slice."""
+    if not slices:
+        return None
+    chunks = sum(max(s.chunks, 0) for s in slices)
+    held = [s for s in slices if s.crossings]
+    if not held:
+        return TermStats(chunks, ())
+    if len(held) == 1:
+        return TermStats(chunks, held[0].crossings)
+    total = np.zeros(LEVELS)
+    for s in held:
+        total += _dense(s.crossings)
+    before = np.concatenate(([0.0], total[:-1]))
+    levels = np.flatnonzero(total > before)
+    kept = {int(lv) for lv in levels[_power(total[levels]) > _power(before[levels])]}
+    kept.add(int(levels[-1]))
+    return TermStats(
+        chunks,
+        tuple((lv, float(before[lv]), float(total[lv] - before[lv])) for lv in sorted(kept)),
+    )
+
+
+@dataclass(frozen=True)
+class ScopeStats:
+    """A search scope's statistics, summed over its slices: the corpus rows' counted chunks
+    and their summed length, and each term asked of it that a slice holds."""
+
+    chunks: int
+    length: int
+    terms: Mapping[int, TermStats]
+
+
+@dataclass(frozen=True)
+class Summed:
+    """BM25's corpus statistics of the namespaces a search reads: N, the average chunk
+    length and each query term's IDF."""
+
+    n: int
+    avgdl: float
+    idfs: Mapping[int, float]
+
+
+def summed(scope: ScopeStats, terms: Sequence[int]) -> Summed:
+    """The scope's statistics as the cell sums each namespace's (`bm25.lexical_stats`).
+    Each namespace counts only its namespace-wide documents' visible chunks, so the sum
+    depends on no document a reader of those namespaces cannot see."""
+    n = max(scope.chunks, 0)
+    df = {t: scope.terms[t].chunks if t in scope.terms else 0 for t in terms}
+    return Summed(n, max(scope.length, 0) / n if n else 0.0, {t: bm25.idf(df[t], n) for t in terms})
+
+
+# -- the lexical leg's read ---------------------------------------------------------------
+
+
+def widening(share: float | None, *, below: float, most: float) -> float:
+    """How many times the leg's read a narrow reader reads: 1 at a readable share of at
+    least `below`, `below / share` under it, at most `most`. A share that could not be
+    estimated widens to the most."""
+    if share is None or share <= 0:
+        return most
+    return 1.0 if share >= below else min(below / share, most)
+
+
+@dataclass(frozen=True)
+class TermRead:
+    """One query term's read on every shard of a scope: its postings at levels before
+    `level`, and at `level` those whose posting key is below `key`, or all of them when
+    `key` is None; every posting of the term when `level` is None, or with `limit`, at
+    most that many of its best on each shard, in (level, key) order."""
+
+    term: int
+    level: int | None
+    key: int | None
+    limit: int | None = None
+
+
+def term_read(term: int, stats: TermStats, target: float) -> TermRead:
+    """The read of about `target` postings of a term whose scope counts are `stats`, which
+    hold postings: the first level τ at which the estimated running count reaches
+    `target`, and the share q of τ's postings that the postings before τ leave to read, as
+    the posting key `floor(q·2^64)`. Posting keys are uniform hashes, so every slice reads a
+    q share of its postings at τ, and the shards' reads together are the scope's best
+    postings in (level, key) order (docs/architecture/content-shards.md#the-lexical-leg). A
+    term of at most `target` postings is read whole."""
+    crossings = stats.crossings
+    _, before, n = crossings[-1]
+    if before + n <= target:
+        return TermRead(term, None, None)
+    lo, hi = crossings[0][0], crossings[-1][0]
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if through(crossings, mid) >= target:
+            hi = mid
+        else:
+            lo = mid + 1
+    above = through(crossings, lo - 1)
+    key = int((target - above) / (through(crossings, lo) - above) * _KEY_SPACE)
+    return TermRead(term, lo, None if key >= _KEY_SPACE else key)
+
+
+@dataclass(frozen=True)
+class LexicalPlan:
+    """What the planner sends every shard of a scope: the scope's BM25 statistics, and the
+    read of each query term the leg draws candidates from."""
+
+    summed: Summed
+    reads: tuple[TermRead, ...]
+
+
+def plan(
+    scope: ScopeStats,
+    terms: Sequence[int],
+    share: float | None,
+    *,
+    budget: int,
+    margin: float,
+    cap: float,
+    widen_below: float,
+    widen_max: float,
+) -> LexicalPlan:
+    """The leg's plan over `scope` for the query's `terms`, for a reader of `share` of the
+    scope (None: not estimated). Each term is read to `margin` × `budget` postings,
+    widened for a narrow reader (`widening`). A term in more than `cap` of the scope's
+    counted chunks draws no candidates, though its IDF stays in the statistics. A term the
+    statistics hold no postings of, one written since its slices' last refresh or in none
+    of them, is read to that many postings on each shard."""
+    terms = list(dict.fromkeys(terms))
+    target = margin * budget * widening(share, below=widen_below, most=widen_max)
+    reads: list[TermRead] = []
+    for t in terms:
+        held = scope.terms.get(t)
+        if held is None or not held.crossings:
+            reads.append(TermRead(t, None, None, math.ceil(target)))
+        elif scope.chunks <= 0 or held.chunks <= cap * scope.chunks:
+            reads.append(term_read(t, held, target))
+    return LexicalPlan(summed(scope, terms), tuple(reads))
+
+
+class Hit(NamedTuple):
+    """A row of the lexical leg: a chunk version, named by its posting key (`doc_key8`), its
+    content version and its chunk, under one access-group index, with its BM25 score over
+    the terms read, and whether the glossary leg's names alone found it (`named`)."""
+
+    ns_id: int
+    doc_key8: int
+    content_version: int
+    chunk: int
+    group_index: int
+    hidden: int
+    hidden_passage: int
+    score: float
+    named: int = 0
+
+
+# -- the daily recount --------------------------------------------------------------------
+
+LAST_TERM = (1 << 64) - 1
+
+
+class RecountStep(NamedTuple):
+    """One step of a namespace's recount: the terms `lo` to `hi` but its heavy terms, read
+    in one statement, and each heavy term with the number of document-key slices it is read
+    in."""
+
+    lo: int
+    hi: int
+    heavy: tuple[tuple[int, int], ...]
+
+
+def recount_steps(
+    postings: int, heavy: Mapping[int, int], range_postings: int, start: int, end: int
+) -> list[RecountStep]:
+    """A namespace's recount of the terms `start` to `end`. The term space is cut into even
+    ranges, as many as `range_postings` goes into the `postings` no heavy term holds: term
+    ids are uniform hashes, so a range holds about that many. A heavy term, one with more
+    postings than `range_postings` (`heavy`: term -> its postings), joins the step whose
+    range holds it, read in as many document-key slices as `range_postings` goes into its
+    postings."""
+    light = postings - sum(n for t, n in heavy.items() if t != CORPUS_TERM)
+    parts = max(1, math.ceil(max(light, 0) / range_postings))
+    width = -(-(LAST_TERM + 1) // parts)
+    steps: list[RecountStep] = []
+    lo = start
+    while lo <= end:
+        hi = min((lo // width + 1) * width - 1, end)
+        held = sorted((t, math.ceil(n / range_postings)) for t, n in heavy.items() if lo <= t <= hi)
+        steps.append(RecountStep(lo, hi, tuple(held)))
+        lo = hi + 1
+    return steps
+
+
+def key_slices(n: int) -> list[tuple[int, int]]:
+    """The posting-key space cut into `n` even slices, each as its first and last key."""
+    bounds = [i * _KEY_SPACE // n for i in range(n + 1)]
+    return [(a, b - 1) for a, b in itertools.pairwise(bounds)]
+
+
+__all__ = [
+    "CORPUS_TERM",
+    "LAST_TERM",
+    "LEVELS",
+    "REFERENCE_LENGTH",
+    "Chunk",
+    "Crossings",
+    "Hit",
+    "LexicalPlan",
+    "Posting",
+    "RecountStep",
+    "ScopeStats",
+    "Summed",
+    "TermCount",
+    "TermRead",
+    "TermStats",
+    "dedup_token",
+    "doc_key8",
+    "full_keys",
+    "is_term",
+    "key_slices",
+    "level",
+    "merged",
+    "passage_id",
+    "plan",
+    "postings",
+    "recount_steps",
+    "summed",
+    "term_counts",
+    "term_id",
+    "term_read",
+    "term_stats",
+    "through",
+    "widening",
+    "words",
+]

@@ -52,9 +52,15 @@ import { isCollectionName } from "../../lib/namespace";
 import { administered } from "./administered";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
 import { ProjectionFailuresPanel } from "./ProjectionFailures";
+import { DecisionMiningSpendPanel } from "./DecisionMiningSpend";
+import { DecisionRederiveSpendPanel } from "./DecisionRederiveSpend";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
 import { GovernanceJournalRow } from "./GovernanceJournalRow";
+import { CapacityClassIncident } from "./CapacityClassIncident";
+
+// Its own chunk, so the Health chunk stays within its budget.
+const HealthIndexMethods = lazy(() => import("./HealthIndexMethods"));
 
 // The worker whose counts are drawn in its row (`counts`, `counts_28d`).
 const RETIRE_WORKER = "knowledge_source_retire";
@@ -229,9 +235,15 @@ function parseWorkersStatus(d: unknown): { rows: WorkerRow[]; store: WorkersStor
 const HealthSources = lazy(() => import("./HealthSources").then((m) => ({ default: m.HealthSources })));
 
 // Health answers two questions, one tab each: is Loom working right now, and is what it
-// stores any good; a third lists the state of every source an admin runs. One name per tab,
-// for its trigger and the document title.
-const HEALTH_TABS = { working: "Is it working", good: "Is it good", sources: "Sources" } as const;
+// stores any good; a third lists the state of every source an admin runs, and an org admin
+// also gets the vector scopes past their method's threshold. One name per tab, for its
+// trigger and the document title.
+const HEALTH_TABS = {
+  working: "Is it working",
+  good: "Is it good",
+  sources: "Sources",
+  indexmethods: "Index methods",
+} as const;
 type HealthTab = keyof typeof HEALTH_TABS;
 const TAB_IDS = Object.keys(HEALTH_TABS) as HealthTab[];
 
@@ -241,6 +253,8 @@ const SECTION_TAB = {
   workers: "working",
   projections: "working",
   repairs: "working",
+  mining_spend: "working",
+  rederive_spend: "working",
   extraction: "good",
   opmix: "good",
   namespace: "good",
@@ -260,15 +274,16 @@ export function Health() {
   const identity = useIdentity();
   // Each operator section follows the gate of the endpoint it reads: the workers are
   // /v1/admin/workers.status (PLATFORM_ADMIN); the operation mix (ops.health) and the
-  // projection failures are ORG_ADMIN. A section for the org or the platform is hidden from
-  // a role that cannot read it.
+  // projection failures are ORG_ADMIN, and so is the decision mining spend, an org-wide
+  // cost.summary. A section for the org or the platform is hidden from a role that cannot
+  // read it.
   const whoami = useStore((s) => s.whoami);
   const seesWorkers = hasPlatformAdminClaim(whoami);
   const seesOrg = hasOrgAdminClaim(whoami);
   // Sources lists every source of the org for an org or platform admin, and those of the
   // namespaces they administer for a namespace admin; it is hidden from anyone else.
   const mine = useStore((s) => s.myNamespaces);
-  const seesSources = seesOrg || seesWorkers || administered(whoami, mine).length > 0;
+  const seesSources = seesOrg || seesWorkers || administered(whoami, mine, identity.org).length > 0;
   // The namespace's section reads memory.health (VIEWER); every repair is ADMIN, as
   // memory.sweep_expired is, and none reads on open. Both are this namespace's, so they stay
   // for every role: a role that cannot read or repair sees the section with what it needs,
@@ -287,8 +302,10 @@ export function Health() {
   useEffect(() => {
     if (urlParam("tab") !== null && asked(urlParam("tab")).tab === null) setViewParam("tab", null);
   }, []);
-  // A tab the role does not see opens the home tab.
-  const open = at.tab === "sources" && !seesSources ? home : (at.tab ?? home);
+  // A tab the role does not see opens the home tab. The index methods are ORG_ADMIN's
+  // (knowledge.vector_search_report), as the operation mix.
+  const hidden = (at.tab === "sources" && !seesSources) || (at.tab === "indexmethods" && !seesOrg);
+  const open = hidden ? home : (at.tab ?? home);
   const selectTab = (tab: HealthTab) => {
     setAt({ tab, section: null });
     setViewParam("tab", tab === home ? null : tab);
@@ -304,6 +321,7 @@ export function Health() {
           description="Whether Loom is working right now, and whether what it stores is any good."
         />
       </div>
+      <CapacityClassIncident />
       <AssistantHealthRow />
       <Tabs value={open} onValueChange={(v) => selectTab(oneOf(TAB_IDS, v) ?? home)}>
         <Tabs.TriggersList className="mb-5" aria-label="Health">
@@ -316,6 +334,11 @@ export function Health() {
           {seesSources && (
             <TabTrigger value="sources" icon="database">
               {HEALTH_TABS.sources}
+            </TabTrigger>
+          )}
+          {seesOrg && (
+            <TabTrigger value="indexmethods" icon="table">
+              {HEALTH_TABS.indexmethods}
             </TabTrigger>
           )}
         </Tabs.TriggersList>
@@ -340,6 +363,26 @@ export function Health() {
               >
                 <ProjectionFailuresPanel />
               </Section>
+            )}
+            {seesOrg && (
+              <FoldedSection
+                id="mining_spend"
+                title="Decision mining spend"
+                about="What mining decisions from each source cost over the last 7 days, in UTC. A source that spends its daily budget queues the rest for the next day: raise its budget in the source's Decision mining section, or narrow what it mines from the command line. A namespace's uploaded files spend the deployment's daily budget: raise it, or turn off the namespace's Mine uploads."
+                arrived={arrived("mining_spend")}
+              >
+                <DecisionMiningSpendPanel />
+              </FoldedSection>
+            )}
+            {seesOrg && (
+              <FoldedSection
+                id="rederive_spend"
+                title="Re-derivation after removals"
+                about="What re-deriving decisions from their remaining sources cost after a privacy removal, by source and removal, over the last 7 days in UTC. It is an erasure step, so it runs whatever a source's mining budget says."
+                arrived={arrived("rederive_spend")}
+              >
+                <DecisionRederiveSpendPanel />
+              </FoldedSection>
             )}
             <RepairsSection unavailable={repairsReason} arrived={arrived("repairs")} />
           </div>
@@ -367,7 +410,7 @@ export function Health() {
             <Section
               id="namespace"
               title="This namespace's memory"
-              about="How much of what this namespace stores is served, how often people correct their agents, the gates its searches use, its recent extractions and, for an admin, the latest report of its decision sample. Many silent memories or a rising correction rate mean what it stores needs review."
+              about="How much of what this namespace stores is served, how often people correct their agents, the gates its searches use, its recent extractions and, for an admin of the namespace, the latest report of its decision sample and each vector scope past its search method's threshold. Many silent memories or a rising correction rate mean what it stores needs review."
               arrived={arrived("namespace")}
             >
               {namespaceReason ? (
@@ -386,6 +429,20 @@ export function Health() {
             </Suspense>
           </Tabs.Content>
         )}
+        {seesOrg && (
+          <Tabs.Content value="indexmethods">
+            <p className="m-0 mb-3 text-sm text-text-muted">
+              The vector scopes whose search method is near or past the size it keeps its latency target at, or whose
+              graph serves few of their searches, ranked by their share of the scan CPU. Nothing changes on its own: an
+              admin of a namespace sets a recommended method for any of its scopes on the Vector search tab of its
+              settings, which each row of this organization links to. Every other scope follows its stored method or its
+              class's default.
+            </p>
+            <Suspense fallback={<TableSkeleton label="Loading the index methods" />}>
+              <HealthIndexMethods />
+            </Suspense>
+          </Tabs.Content>
+        )}
       </Tabs>
     </PageContainer>
   );
@@ -394,7 +451,7 @@ export function Health() {
 /**
  * One part of a Health tab: a plain heading, a sentence or two on what it shows and what to
  * do about it, then the part itself. `arrived`: the address named this section, so it scrolls
- * into view as it mounts. `fold` makes the heading fold the part (Repairs).
+ * into view as it mounts. `fold` makes the heading fold the part.
  */
 function Section({
   id,
@@ -424,25 +481,53 @@ function Section({
   );
 }
 
-/** The repairs, folded until a person opens them or the address names them: they are tools,
- *  not a state, and a healthy page stays short. The fold stays as it is across a namespace
- *  switch; the panel is mounted per org and namespace (its key), so the switch starts its
- *  inputs over. It reads nothing until a repair is pressed. */
+/** A section folded until a person opens it or the address names it. Its body mounts when
+ *  first opened, so a panel that reads as it mounts reads nothing on a page load, and stays
+ *  mounted under a later fold, so opening it again reads nothing more and keeps its inputs. */
+function FoldedSection({
+  id,
+  title,
+  about,
+  arrived,
+  children,
+}: {
+  id: SectionId;
+  title: string;
+  about: string;
+  arrived: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(arrived);
+  const [opened, setOpened] = useState(arrived);
+  const body = `health-${id}-body`;
+  const onToggle = () => {
+    setOpen((v) => !v);
+    setOpened(true);
+  };
+  return (
+    <Section id={id} title={title} about={about} arrived={arrived} fold={{ open, onToggle, controls: body }}>
+      <div id={body} hidden={!open}>
+        {opened && children}
+      </div>
+    </Section>
+  );
+}
+
+/** The repairs, folded: they are tools, not a state, and a healthy page stays short. The
+ *  fold stays as it is across a namespace switch; the panel is mounted per org and namespace
+ *  (its key), so the switch starts its inputs over. It reads nothing until a repair is
+ *  pressed. */
 function RepairsSection({ unavailable, arrived }: { unavailable: string | null; arrived: boolean }) {
   const identity = useIdentity();
-  const [open, setOpen] = useState(arrived);
   return (
-    <Section
+    <FoldedSection
       id="repairs"
       title="Repairs"
       about="Fixes run by hand by an admin of this namespace: apply expiries, re-embed, remove an extractor's facts, roll back, and snapshot or restore. Each asks before it changes anything."
       arrived={arrived}
-      fold={{ open, onToggle: () => setOpen((v) => !v), controls: "health-repairs-body" }}
     >
-      <div id="health-repairs-body" hidden={!open}>
-        <RepairsPanel key={`${identity.org}/${identity.namespace}`} unavailable={unavailable} />
-      </div>
-    </Section>
+      <RepairsPanel key={`${identity.org}/${identity.namespace}`} unavailable={unavailable} />
+    </FoldedSection>
   );
 }
 

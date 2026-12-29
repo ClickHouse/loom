@@ -4,7 +4,7 @@
 // the badge importing the assistant's client would put all of it in the boot chunk.
 import { post } from "../api";
 import type { Identity } from "../api";
-import { RANK, isMinRole } from "../lib/canCall";
+import { allows, isMinRole } from "../lib/canCall";
 import type { HeldRole } from "../lib/namespaceRole";
 
 /** Every kind the Review queue counts, in the worklist's order: the badge sums the kinds the
@@ -124,7 +124,7 @@ export async function readReviewWork(
 /** Whether `role` settles a kind whose settling role is `settleRole`: a role an op can ask
  *  for (`isMinRole`). Any other word the server sends settles nothing. */
 export function settles(role: HeldRole | null, settleRole: string): boolean {
-  return role !== null && isMinRole(settleRole) && RANK[role] >= RANK[settleRole];
+  return isMinRole(settleRole) && allows(settleRole, role);
 }
 
 /** What the badge counts: the decisions of every kind `role` settles. A role that settles

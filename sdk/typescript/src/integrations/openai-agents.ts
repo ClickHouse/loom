@@ -88,10 +88,11 @@ type ItemRow = { memory_key: string; value?: unknown; value_truncated?: boolean 
  *
  * Every read of the items is one the client makes on its own (`Agent.automaticRead`), which
  * sends the client's `automaticPerItem` (`per-item.ts`): an item that carries per-item
- * content, one Loom kept or labelled, comes back only at `true`. So do the reads behind
- * `popItem` and `clearSession`, which at `"own"` and `false` neither pop nor clear such an
- * item. An addition kept in another namespace or under another user, where the session
- * does not read it back, warns with a `LoomKeptWriteWarning`.
+ * content, one Loom kept or labelled, comes back at `true`, and at `"own"` when the
+ * client's token wrote it. So do the reads behind `popItem` and `clearSession`, which at
+ * `"own"` pop or clear only the token's own such items and at `false` none. An addition
+ * Loom kept where the session does not read it back, in another namespace or anywhere at
+ * `false`, warns with a `LoomKeptWriteWarning`.
  */
 export class LoomSession implements Session {
   private readonly prefix: string;
@@ -247,7 +248,8 @@ export class LoomSession implements Session {
     // Keep one payload and the transport's idempotency key across retries; never fall back to point writes.
     const answer = await this.agent.call("memory.append_batch", { entries }, scope, this.control(true));
     await this.requireAllowed();
-    warnKept(this, answer, this.agent.namespace, this.agent.client.transport.log, this.userId ?? "-");
+    const { automaticPerItem, log } = this.agent.client.transport;
+    warnKept(this, answer, this.agent.namespace, automaticPerItem, log);
   }
 
   async popItem(): Promise<AgentInputItem | undefined> {

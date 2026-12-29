@@ -1,6 +1,7 @@
 import userEvent from "@testing-library/user-event";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { forgetShared } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { EMPTY_NAMESPACE_HEALTH } from "../../test/namespaceHealth";
@@ -877,7 +878,8 @@ describe("WorkersPanel state, mode and details", () => {
 describe("Health tabs", () => {
   // Two tabs, one per question a reader brings: "Is it working" holds the workers, the
   // projection failures and the repairs; "Is it good" the extraction quality, the operation
-  // mix, the namespace's memory and the consolidations. A section for the org or the platform
+  // mix, the namespace's memory and the consolidations. An org admin has a third, the
+  // threshold report of the vector index methods. A section for the org or the platform
   // follows its endpoint's gate (workers.status: PLATFORM_ADMIN; ops.health and the
   // projection failures: ORG_ADMIN) and is hidden from a role that cannot read it.
   const as = (roles: string[]) =>
@@ -910,10 +912,19 @@ describe("Health tabs", () => {
     useStore.setState({ whoami: null, identity: null, myNamespaces: null });
   });
 
-  it("has a tab per question, and Sources for whoever administers a source", () => {
+  it("has a tab per question, Sources for whoever administers a source, and an org admin's Index methods", () => {
     as(["PLATFORM_ADMIN"]);
     render(<Health />);
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Is it working", "Is it good", "Sources"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual([
+      "Is it working",
+      "Is it good",
+      "Sources",
+      "Index methods",
+    ]);
+    cleanup();
+    as(["VIEWER"]);
+    render(<Health />);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Is it working", "Is it good"]);
   });
 
   // Fails when the Sources tab shows to a role that reads no source's health, or hides from
@@ -1003,6 +1014,21 @@ describe("Health tabs", () => {
     expect(heading("How agents use memory")).toBeInTheDocument();
     await settle();
     expect(paths().some((u) => u.includes("workers.status"))).toBe(false);
+  });
+
+  it("shows the capacity class row while its readiness check fails, from the health read it shares", async () => {
+    as(["ORG_ADMIN"]);
+    forgetShared("health");
+    const reason =
+      "capacity class 10m: past 80% of its vectors bound; the next class needs the 100m class run on the reference shape (docs/benchmarks/running.md), then set capacity_class to 100m";
+    respond({
+      ...EMPTY,
+      readiness: { ready: true, checks: { capacity_class: { ok: false, reason, required: false } } },
+    });
+    render(<Health />);
+    expect(await screen.findByText(/^Capacity class 10m: past 80% of its vectors bound/)).toBeInTheDocument();
+    expect(paths().some((u) => u.includes("ops.health"))).toBe(false);
+    forgetShared("health");
   });
 
   it("the operation mix says the dashboard's own calls are not counted", () => {

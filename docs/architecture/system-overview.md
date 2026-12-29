@@ -199,13 +199,13 @@ call. Its `org` and `namespace` are the ones the gate admitted the call in, and 
 not read for them. A call addressed by a row's id is filed in the namespace that holds the
 row once the handler has admitted the caller on it: `memory.get_by_id`,
 `memory.update_by_id`, `memory.verify` and `memory.apply_everywhere` by id, `memory.redact`,
-`decision.review`, `blacklist.remove` of a namespace's pattern, and `erasure.status` of the
+`decision.review`, `blacklist.remove` of a namespace's pattern, `erasure.status` of the
 erasure of a namespace or of a session, sent with a token or, on a single-user server, with
-none. `memory.copy_to` and
-`memory.cross_promote` are filed in the namespace they write to. A `memory.set` or
-`memory.pin` with `private: true` and a `memory.move_to_team` are filed in the person's own
-namespace, or under `-` while it is not known, and never in the team's
-([private notes](security.md#private-notes)). `memory.apply_everywhere`
+none, and a present of `knowledge.source.presenter_set`, in the observed source's
+collection. `memory.copy_to` and `memory.cross_promote` are filed in the namespace they
+write to. A `memory.set` or `memory.pin` with `private: true` and a `memory.move_to_team`
+are filed in the person's own namespace, or under `-` while it is not known, and never in
+the team's ([private notes](security.md#private-notes)). `memory.apply_everywhere`
 by key is filed in the namespace it names, which the gate checks, and keeps its key once
 its handler's check has admitted the caller on that namespace. An op that names a
 namespace the gate does not check is admitted under `-`, and its row is filed in that
@@ -226,19 +226,22 @@ the gate wrote none for it (`gates.handled`): once the handler has answered or f
 the ledger row is built, and never for a call answered as for an id no namespace holds. Until
 a handler has named that
 namespace, the ledger row keeps, of the call's arguments, only the measurements, counts, flags,
-modes and fixed words (`limit`, `kind`, `role`, `status` and the like, listed in
-`event_args.UNPLACED_ROW_KEYS`). That is the row of an op addressed by a row's id, of an op
+modes and fixed words its op declares, each with a value its field takes (`limit`, `kind`,
+`role`, `status` and the like, listed in `event_args.UNPLACED_ROW_KEYS`), the `consumer` tag
+and the `traffic_class` word as the server reads them of any call, and of a text sent under
+`outcome` its digest and length. That is the row of an op addressed by a row's id, of an op
 that skips the gate's namespace check and names a namespace in one of its input fields
 (`namespace`, the `from_namespace` and `to_namespace` of `memory.copy_to` and
 `memory.cross_promote`, or the `target_namespace` of `namespace.restore`), and of a code op
-that skips that check. Such a row holds no
-text-class argument (the `value` of `memory.update_by_id`, the `reason` of `memory.redact`,
-`decision.review` and `blacklist.remove`, the `rationale` of a copy, the `description` of
-`namespace.register`, the `title` and `description` of `collection.create`, the
-`description` of `code.repo_group.set` and the `query` of `code.repo.remote_branches`), no
-key, id, path, source namespace or other name, and an empty `memory_key` column; the digest
-of its arguments covers what it keeps. Of its answer's identifier entries it keeps the same
-keys, so no id, key, path, hash or version the answer states; the counts, flags and
+that skips that check. Such a row holds no text-class argument (the `value` of
+`memory.update_by_id`, the `reason` of `memory.redact`, `decision.review` and
+`blacklist.remove`, the `rationale` of a copy, the `description` of `namespace.register`, the
+`title` and `description` of `collection.create`, the `description` of `code.repo_group.set`
+and the `query` of `code.repo.remote_branches`), no key, id, path, source namespace or other
+name, and an empty `memory_key` column; the digest of its arguments covers every argument the
+row reads under those names, copied or not. Of its answer's identifier entries it keeps the
+same keys and no list under one, so no id, key, path, hash or version the answer states and
+none of the members a `code.repo_group.set` answer lists in `removed`; the counts, flags and
 measurements derived from the answer stay. When the gate admitted the call and it then failed,
 the row keeps the error's code and class and not its message, which can name a namespace, a
 rule or a value the call sent. Which namespace the call acts in, and whether a reader of
@@ -302,12 +305,12 @@ is a `2026-07-28` listen stream's list-changed notice (`mcp_listen.py`). A messa
 no `id` member is a notification whatever its method: it runs nothing and gets no answer
 (`_gate_and_observe`), alone or as a batch entry.
 
-| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                       | Negotiates the version and returns `instructions` with the primer and profile. On `core`, `atomic`, `readonly` and `all`, it adds the default namespace’s pins and recent memories the caller may read. Toolsets without `coding` except `assistant` shorten the rules. The `loom` prompt and `loom://primer` give the full primer alone. `loom_activate` can add [guides and pins](../features/integrations/mcp-clients.md). |
-| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                               |
-| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                   |
-| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                             |
+| Method                             | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `initialize`                       | Negotiates the version and returns `instructions` with the primer and profile. On `core`, `atomic`, `readonly` and `all`, it adds the default namespace’s pins and recent memories the caller may read. On `recall` the instructions cover case reads and omit the profile. Other toolsets without `coding` except `assistant` shorten the rules. The `loom` prompt and `loom://primer` give the full primer alone. `loom_activate` can add [guides and pins](../features/integrations/mcp-clients.md). |
+| `tools/list`                       | The roster for the connection's toolset (depends on the URL, never the caller).                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `tools/call`                       | One op call through the same gates as HTTP.                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `prompts/*`, `resources/*`, `ping` | The primer surfaces and liveness.                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer: `required` (default, every method
 but the `notifications/…` ones, whether or not the message carries an `id`),
@@ -317,11 +320,10 @@ OAuth server (`mcp_auth.py`).
 
 `tools/list` shows the roster chosen by `LOOM_MCP_TOOLSET` (default `core`) or `?toolset=`
 (`server/operations/toolsets.py`). The byte size of each listing is in the
-[tool-schema footprint](../reference/mcp.md#tool-schema-footprint). A roster is visibility
-only: every op stays callable by name, except the ops in `_MCP_HIDDEN_OPS`, which MCP
-neither lists nor calls (HTTP still
-serves them; `LOOM_MCP_CODE_UPLOAD_TOOLS` serves the two compiler-tier upload ops over MCP
-as well). The toolsets are in the [MCP reference](../reference/mcp.md). Three tools
+[tool-schema footprint](../reference/mcp.md#tool-schema-footprint). Most rosters leave
+unlisted operations callable by name. `assistant` and `recall` accept only their own
+reads. `context` alone accepts only reads. The [MCP reference](../reference/mcp.md)
+lists each roster and the operations hidden from MCP. Three tools
 have hand-written descriptors: `loom_search` (the `search.query` op, rendered as a text
 summary plus the lean sections), `loom_op` (calls any op by name through the same path;
 `op: "help"` lists them, `server/transport/mcp_op.py`) and `loom_activate` (the primer,
@@ -334,17 +336,19 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 
 - **Discover by task.** Curated rosters list common tools; `loom_op` help discovers
   other reachable operations without loading every schema. Instructions name tools
-  the connection can use. The assistant toolset has only its listed read tools.
+  the connection can use. The `assistant` and `recall` toolsets serve only their
+  listed reads.
   Coding instructions distinguish issue investigation, known-definition reads and
   literal searches. Code-linked project knowledge explains what retrieval adds to
   a source-file read; argument descriptions carry the inputs for each workflow.
 - **Offer an entrypoint.** The `coding` toolset requests upfront schema loading
   for the pre-edit read, literal search and, outside the compact profile, the
-  definition lookup. Every other toolset, a union such as `coding+tracker`
-  included, requests it for general and code search, the definition lookup,
-  literal search and operation discovery where listed. Other tools can be
-  discovered when needed. The loading
-  setting applies to registry operations and synthetic tools. Clearing it leaves
+  definition lookup. With automatic loading, `recall` asks the client to load
+  only `loom_memory_get` up front. Other toolsets, including a union such as
+  `coding+tracker`, request general and code search, the definition lookup,
+  literal search and operation discovery where listed. The client can discover
+  the rest when needed. The loading setting applies to registry operations and
+  synthetic tools. Clearing it leaves
   loading to the client. A loading hint never invokes a tool or widens its roster.
 - **Keep one contract.** The operation registry supplies schemas and handlers for
   every transport. Descriptions explain when to call, inputs, and useful results.
@@ -433,11 +437,10 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
    `AUTH_INSUFFICIENT` when the read check could not run, are `isError` results; a read
    the check needs that does not answer is a JSON-RPC error. A token's call is resolved
    before these phases, by the screen (`_screen_tool_call`, `mcp_auth.py`), which answers
-   the same except for a call of one of the two knowledge ops whose read check could not
-   run: it is refused `NAMESPACE_NOT_ACCESSIBLE`. Then the misspelled-argument refusal,
-   then validation. A failure is an `isError` result with the field errors, the likely
-   intended field for each unknown key, the op's arguments and an example call
-   (`arg_feedback.py`), in which a credential argument's string, array or object reads `…`
+   the same. Then the misspelled-argument refusal, then validation. A failure is an
+   `isError` result with the field errors, the likely intended field for each unknown key,
+   the op's arguments and an example call (`arg_feedback.py`), in which a credential
+   argument's string, array or object reads `…`
    ([wrong arguments](../reference/mcp.md#errors)).
 10. **Audience** (`_call_reach`). The shared gate resolves the call's `audience` argument,
     else the token's claim

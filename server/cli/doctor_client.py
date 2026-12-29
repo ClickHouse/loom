@@ -38,6 +38,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from server.cli._client import (
     AGENT_SOURCE,
@@ -57,6 +58,7 @@ from server.cli._client import (
     server_stored,
     token_refusal,
 )
+from server.cli._client import post_json as mcp_post
 from server.cli.install import printed_server, printed_token
 from server.cli.install_hooks import (
     HOOK_PLATFORM_NOTE,
@@ -76,6 +78,7 @@ from server.code.domain.index.remote import checkout_reference, identity_parts
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.core.listed_names import NAME_NOT_SHOWN, quoted_name, quoted_names
 from server.identity.app.token_clients import CODEX_OUTPUT_TOKEN_LIMIT
+from server.operations.agent_connection import CODE, SAVE, connection_tools
 
 PASS, WARN, FAIL = "PASS", "WARN", "FAIL"
 Check = tuple[str, str, str]
@@ -715,6 +718,7 @@ def claude_code_checks(
         for n, s in servers.items()
         if isinstance(s, dict) and _same_server(str(s.get("url") or ""), base_url)
     ]
+    hit.sort(key=lambda name: not _guided(servers[name]))
     plugin = claude_plugin_installed(home, project, env)
     recorded = _claude_plugin_ids(home, env)
     if hit:
@@ -737,17 +741,31 @@ def claude_code_checks(
                 base_url,
                 post_json,
                 now,
+                guided=_guided(entry),
                 absent_note=(
                     "no static bearer in the entry (OAuth or a headersHelper supplies it)"
                     if entry.get("headersHelper") or not entry.get("headers")
                     else "no Authorization header in the entry"
                 ),
-                fix=f"`claude mcp remove {shlex.quote(hit[0])} -s user` then "
+                fix="replace the entry with the setup from Settings → Tokens → Connect an agent"
+                if _guided(entry)
+                else f"`claude mcp remove {shlex.quote(hit[0])} -s user` then "
                 f"`{carried.install('claude-code', hit[0], new_token=True)}`, "
                 "or Settings → Claude Code in the dashboard",
             )
         )
-        if plugin:
+        out.extend(
+            _setup_checks(
+                "claude-code",
+                base_url,
+                entry,
+                _bearer_from_headers(entry.get("headers")),
+                out[-1][1] == PASS and post_json is not None,
+                plugin,
+                len(hit),
+            )
+        )
+        if plugin and not _guided(entry):
             out.append(duplicate_registration_check(hit[0], servers[hit[0]]))
     elif plugin:
         # The plugin mounts the server from its own `.mcp.json`
@@ -787,6 +805,8 @@ def claude_code_checks(
             )
         )
     name = "client:claude-code:plugin"
+    if hit and _guided(servers[hit[0]]):
+        return out
     enabled = _claude_enabled(home, project, env)
     if "loom@loom" in recorded and enabled.get("loom@loom") is not False:
         move = _claude_move(home, project, env, "loom@loom", endpoint)
@@ -1030,6 +1050,7 @@ def codex_checks(
         if isinstance(e, dict) and _same_server(str(e.get("url") or ""), base_url)
     ]
     started = [(n, e) for n, e in here if e.get("enabled") is not False]
+    started.sort(key=lambda item: not _guided(item[1]))
     name, entry = next(iter(started), ("", None))
     # A disabled `loom` first: it is the one that replaces the plugin's entry.
     offs = [n for n, e in here if e.get("enabled") is False]
@@ -1054,8 +1075,12 @@ def codex_checks(
                         FAIL,
                         f"~/.codex/config.toml reads the bearer from ${var}, which is not set in "
                         f"this shell — a Codex started here connects without a token. Fix: "
-                        f"`export {var}=…` in the shell profile "
-                        f"(`{carried.install('codex', name)}` prints the line).",
+                        f"`export {var}=…` in the shell profile."
+                        + (
+                            ""
+                            if _guided(entry)
+                            else f" (`{carried.install('codex', name)}` prints the line)."
+                        ),
                     )
                 )
             else:
@@ -1068,11 +1093,27 @@ def codex_checks(
                         post_json,
                         now,
                         absent_note="",
-                        fix=f"re-export {var} with a fresh token "
+                        guided=_guided(entry),
+                        fix=f"set {var} with a token from Settings → Tokens → Connect an agent"
+                        if _guided(entry)
+                        else f"re-export {var} with a fresh token "
                         "(`loom mint-token --save` prints one)",
                     )
                 )
+        out.extend(
+            _setup_checks(
+                "codex",
+                base_url,
+                entry,
+                env.get(var, "").strip() if isinstance(var, str) else "",
+                out[-1][1] == PASS and post_json is not None,
+                plugin,
+                len(started),
+            )
+        )
         out.extend(codex_limits_check(started, carried))
+        if _guided(entry):
+            return out
     elif plugin_url and _same_server(plugin_url, base_url):
         out.append(
             (
@@ -1137,17 +1178,28 @@ def codex_limits_check(
     there is the user's). The fix names the entry, as install's `--name` writes it."""
     out: list[Check] = []
     for name, server in entries:
-        missing = [t for t in LARGE_REPLY_TOOLS if t not in _object(server, "tools")]
+        subset = connection_tools(str(server.get("url") or ""))
+        missing = [
+            t
+            for t in LARGE_REPLY_TOOLS
+            if (subset is None or t in subset) and t not in _object(server, "tools")
+        ]
         if missing:
-            cmd = carried.install("codex", name)
+            if subset is not None:
+                tables = ", ".join(f"[mcp_servers.{name}.tools.{tool}]" for tool in missing)
+                fix = f"Add {tables} with output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT}."
+            else:
+                cmd = carried.install("codex", name)
+                fix = (
+                    f"`{cmd}` again, or add a [mcp_servers.{name}.tools.<tool>] table with "
+                    f"output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT} for each."
+                )
             out.append(
                 (
                     "client:codex:mcp-limits",
                     WARN,
                     f"[mcp_servers.{name}] in ~/.codex/config.toml sets no output_token_limit "
-                    f"for {', '.join(missing)}, so Codex cuts their long replies. Fix: "
-                    f"`{cmd}` again, or add a [mcp_servers.{name}.tools.<tool>] table with "
-                    f"output_token_limit = {CODEX_OUTPUT_TOKEN_LIMIT} for each.",
+                    f"for {', '.join(missing)}, so Codex cuts their long replies. Fix: {fix}",
                 )
             )
     return out
@@ -1197,6 +1249,118 @@ def codex_plugin_mcp_url(home: Path, config: dict[str, Any]) -> str:
     return ""
 
 
+def _guided(entry: dict[str, Any]) -> bool:
+    return connection_tools(str(entry.get("url") or "")) is not None
+
+
+def _setup_checks(
+    client: str,
+    base: str,
+    entry: dict[str, Any],
+    token: str,
+    probe: bool,
+    plugin: bool,
+    entries: int,
+) -> list[Check]:
+    """Check the registration the client uses. Never take the destination from a file."""
+    url = str(entry.get("url") or "")
+    expected = connection_tools(url)
+    if expected is None:
+        return []
+    prefix = f"client:{client}"
+    checks: list[Check] = [
+        (
+            prefix + ":plugin",
+            WARN if plugin else PASS,
+            "A Loom plugin can still run hooks and record conversations. Check its settings."
+            if plugin
+            else "No active Loom plugin detected for this tools-only setup.",
+        )
+    ]
+    if entries > 1:
+        checks.append(
+            (prefix + ":registrations", WARN, "Multiple MCP entries point here. Keep one.")
+        )
+    name = prefix + ":tools"
+    parts = urlsplit(url)
+    if not expected or parts.path != "/mcp" or parts.fragment:
+        checks.append((name, FAIL, "Unexpected connection URL. Check the generated entry."))
+    elif not probe or not token:
+        checks.append((name, WARN, "Could not verify tools with the registered token."))
+    else:
+        checks.append(_check_listing(name, base, parts.query, token, expected))
+    return checks
+
+
+def _check_listing(name: str, base: str, query: str, token: str, expected: frozenset[str]) -> Check:
+    status, body = mcp_post(
+        base.rstrip("/") + "/mcp?" + query,
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        token,
+        10.0,
+    )
+    result = _object(body, "result")
+    tools = result.get("tools")
+    names = [t.get("name") for t in tools if isinstance(t, dict)] if isinstance(tools, list) else []
+    if (
+        status != 200
+        or result.get("nextCursor")
+        or not isinstance(tools, list)
+        or len(tools) != len(expected)
+        or not expected.issubset(n for n in names if isinstance(n, str))
+    ):
+        return (name, FAIL, "Tools differ from setup. Check the server version and MCP entry.")
+    claims = jwt_claims(token)
+    spaces = claims.get("namespaces")
+    save = bool(expected & SAVE)
+    project = bool(expected & CODE)
+    if (
+        not isinstance(spaces, list)
+        or len(spaces) != (2 if project else 1)
+        or not all(isinstance(ns, str) and ns and ns != "*" for ns in spaces)
+    ):
+        return (name, FAIL, "Expected a token limited to the selected namespaces.")
+    flat = claims.get("roles")
+    default = flat[0] if isinstance(flat, list) and len(flat) == 1 else None
+    actual = [_object(claims, "ns_roles").get(ns, default) for ns in spaces]
+    if actual != (["writer" if save else "viewer"] + (["viewer"] if project else [])):
+        return (name, FAIL, "Token roles differ from setup. Check the token in Settings.")
+    access = "read and save" if save else "read only"
+    code = f", code read only in {_claim_name(spaces[1])}" if project else ""
+    return (
+        name,
+        PASS,
+        f"{len(expected)} tools, memory {access} in {_claim_name(spaces[0])}{code}.",
+    )
+
+
+def _grant_problem(name: str, claims: dict[str, Any], body: dict[str, Any]) -> Check | None:
+    """A signed grant is a ceiling. Its owner can lose access before it expires."""
+    if body.get("token_roles_read") is not True or not isinstance(body.get("rows"), list):
+        return (name, WARN, "The server could not confirm current access. Retry the check.")
+    rows = {
+        r["namespace"]: r
+        for r in body["rows"]
+        if isinstance(r, dict) and isinstance(r.get("namespace"), str)
+    }
+    flat = claims.get("roles")
+    default = flat[0] if isinstance(flat, list) and len(flat) == 1 else None
+    for i, space in enumerate(_named_namespaces(claims)):
+        row = rows.get(space, {})
+        signed = _object(claims, "ns_roles").get(space, default)
+        if (
+            row.get("kind") != ("code" if i else "memory")
+            or not signed
+            or _hook_role(row, claims, True) != signed
+        ):
+            return (
+                name,
+                FAIL,
+                f"Access to {_claim_name(space)} differs from setup. Check the current grant.",
+            )
+    return None
+
+
 def registration_token_check(
     name: str,
     token: str,
@@ -1207,6 +1371,7 @@ def registration_token_check(
     *,
     absent_note: str,
     fix: str,
+    guided: bool = False,
 ) -> Check:
     """One line for the token a client's MCP registration carries: absent
     (a note, never a failure — OAuth and header helpers exist), not printable
@@ -1245,6 +1410,9 @@ def registration_token_check(
         return (name, WARN, "skipped: the server was not reachable")
     if status != 200:
         return (name, WARN, f"probe answered HTTP {status}: {_detail(body)}")
+    if guided:
+        if problem := _grant_problem(name, claims, body):
+            return problem
     return (name, PASS, f"the bearer in {source} is accepted ({subject})")
 
 
@@ -1280,7 +1448,6 @@ _HOOK_BOUND_DEFAULT_MS = 3000
 # not a setting: mirrors MAX_BOUND_MS in the plugin's lib/hook-bounds.mjs
 _HOOK_BOUND_MAX_MS = 8000
 _HOOK_TIMERS = ("LOOM_HOOK_TIMEOUT_MS", "LOOM_HOOK_EXIT_MS")
-_HOOK_OVERRIDES = (*_HOOK_TIMERS, "LOOM_SHUNT_READ_CAP")
 
 
 _JS_RADIX_NUMBER = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+")
@@ -1474,24 +1641,21 @@ def _timer_message(
 
 
 def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -> list[Check]:
-    """One WARN per hook override found in the environment or in a settings
-    file's `env` (which Claude Code applies to its hooks), saying what each
-    one does."""
+    """Warn about hook timer overrides in the environment and Claude Code settings.
+    The code hook reports its own effective read thresholds and their sources."""
     sources: list[tuple[Mapping[str, Any], str]] = [(env, "the environment")]
     docs = _claude_settings_docs(home, project, env)
     for label, doc, _ in docs:
         sources.append((_object(doc, "env"), f"{label} env"))
     managed = {f"{label} env" for label, _, is_managed in docs if is_managed}
     found: list[tuple[str, str, str]] = []
-    for name in _HOOK_OVERRIDES:
+    for name in _HOOK_TIMERS:
         for where, source in sources:
             value = (where or {}).get(name)
             raw = str(value or "")
             # An empty string in a settings file overrides the shell's value and the hooks
             # ignore it; an empty variable in the environment is the same as an unset one.
-            if raw or (
-                isinstance(value, str) and source != "the environment" and name in _HOOK_TIMERS
-            ):
+            if raw or (isinstance(value, str) and source != "the environment"):
                 found.append((name, raw, source))
     in_session = bool(env.get("CLAUDECODE") or env.get("CLAUDE_CODE_SESSION_ID"))
     if in_session:
@@ -1503,14 +1667,7 @@ def hook_override_check(home: Path, env: dict[str, str], project: Path | None) -
     winners = _hook_winners(found, labels)
     out: list[Check] = []
     for name, raw, source in found:
-        if name == "LOOM_SHUNT_READ_CAP":
-            why = (
-                f"{name}={_shown(raw)} in {source}: the ranged-read cap is a bench arm "
-                "(it measured no effect), not a product default — remove it unless you are "
-                "measuring it."
-            )
-        else:
-            why = _timer_message((name, raw, source), found, labels, winners, in_session)
+        why = _timer_message((name, raw, source), found, labels, winners, in_session)
         if source in managed:
             why += " It is in the managed settings: ask whoever sets them."
         out.append(("client:hook-override", WARN, why))
@@ -2260,11 +2417,12 @@ def code_hook_checks(
         out.append(line)
         if runner is None and line[1] != FAIL:
             runner = _hook_code_check(state, env)
-    found = runner or _plugin_code_check(home, env, project, carried)
+    found = (*runner, env) if runner else _plugin_code_check(home, env, project, carried)
     if isinstance(found, str) or unstarted:
         out.append((f"{_CODE_HOOK}:checkout", WARN, found if isinstance(found, str) else unstarted))
         return out
-    return out + _code_check_lines(*found, cwd, env)
+    node, script, check_env = found
+    return out + _code_check_lines(node, script, cwd, check_env)
 
 
 def _hook_client_line(state: HookState, shipped: str, carried: Carried = _NOTHING) -> Check | None:
@@ -2324,8 +2482,8 @@ def _hook_code_check(state: HookState, env: dict[str, str]) -> tuple[str, Path] 
 
 def _plugin_code_check(
     home: Path, env: dict[str, str], project: Path | None, carried: Carried = _NOTHING
-) -> tuple[str, Path] | str:
-    """(the Node 18+ on PATH, the check script) of the enabled Claude Code plugin, else of
+) -> tuple[str, Path, dict[str, str]] | str:
+    """(Node 18+ on PATH, script, environment) of the enabled Claude Code plugin, else of
     the Codex plugin copy `_codex_plugin_copy` picks; else why the checkout is skipped,
     naming the update of a plugin on disk that predates the script."""
     claude = _claude_plugin_record(home, project, env)
@@ -2334,7 +2492,22 @@ def _plugin_code_check(
     for root in roots:
         if (root / _CODE_CHECK).is_file():
             node = _node_on_path(env)
-            return (node, root / _CODE_CHECK) if node else _no_code_check(carried)
+            if not node:
+                return _no_code_check(carried)
+            if claude and root == claude[1]:
+                # The project may set hook limits. Never copy its commands or credentials
+                # into doctor. In a running session the hook already has its environment.
+                settings = _claude_settings_env(home, project, env)
+                keys = (
+                    "LOOM_SHUNT_MAX_LINES",
+                    "LOOM_SHUNT_READ_CAP",
+                    "LOOM_SHUNT_REPORT",
+                    "LOOM_CODE_SHUNT",
+                )
+                limits = {key: settings[key] for key in keys if key in settings}
+                live = env.get("CLAUDECODE") or env.get("CLAUDE_CODE_SESSION_ID")
+                env = {**limits, **env} if live else {**env, **limits}
+            return node, root / _CODE_CHECK, env
     if not roots:
         return _no_code_check(carried)
     fix = (

@@ -59,11 +59,15 @@ from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
+    accountable_people_needed,
+    acknowledgements_due,
     channels_proposed,
     channels_waiting,
     corrections_waiting,
+    declarations_due,
     document_drafts_waiting,
     extractors_due,
+    observed_waiting,
     open_reports,
     stale_sections,
     suite_drafts_waiting,
@@ -77,7 +81,9 @@ from server.memory.app import (
     change_requests,
     decision_owners,
     definition_disputes,
+    items_gone,
     link_suggestions,
+    publish_requests,
     stewardship,
 )
 from server.memory.app.clean_up import misleading_memories
@@ -99,22 +105,30 @@ from server.memory.domain.definitions import (
 from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    ACCOUNTABLE_PERSON_NEEDED,
+    ACKNOWLEDGEMENT_DUE,
     ANSWER_REPORT,
     CHANGE_REQUEST,
     CHANNEL_PENDING_NOTICE,
     CHANNEL_PROPOSED,
     DECISION_OWNER_INACTIVE,
+    DECLARATION_DUE,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
     ENTITY_SUGGESTION,
     EVIDENCE_CHANGED,
     EXTRACTOR_AUDIT_DUE,
+    KEPT_PERSON_INACTIVE,
     KINDS,
+    LABEL_ITEM_GONE,
     LABELLED_OUTPUT,
     LEARNING,
     LINK_SUGGESTION,
     MISLEADING_MEMORY,
     NAMES_REPLACED,
+    OBSERVED_WAITING,
+    PUBLICATION_DECLINED,
+    PUBLICATION_REQUESTED,
     RUNS_EXAMINED,
     STALE_SECTION,
     STALE_TERM,
@@ -426,6 +440,8 @@ async def _discussion_decisions(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    ACCOUNTABLE_PERSON_NEEDED: accountable_people_needed,
+    ACKNOWLEDGEMENT_DUE: acknowledgements_due,
     ANSWER_REPORT: answer_reports_waiting,
     CHANGE_REQUEST: change_requests.waiting_for_worklist,
     CHANNEL_PENDING_NOTICE: channels_waiting,
@@ -433,6 +449,7 @@ LISTERS: dict[str, Lister] = {
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
     DECISION_OWNER_INACTIVE: decision_owners.owners_inactive,
+    DECLARATION_DUE: declarations_due,
     "definition_dispute": _definition_disputes,
     DISCUSSION_DECISION: _discussion_decisions,
     DOCUMENT_DRAFT: document_drafts_waiting,
@@ -443,6 +460,7 @@ LISTERS: dict[str, Lister] = {
     LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
     LIVE_OPERATION_DRAFT_KIND: _operation_drafts,
     MISLEADING_MEMORY: misleading_memories,
+    OBSERVED_WAITING: observed_waiting,
     "question": open_questions_for,
     "report": open_reports,
     "review": _reviews,
@@ -453,6 +471,10 @@ LISTERS: dict[str, Lister] = {
     STALE_TERM: stale_terms,
     UPSTREAM_CHANGED: list_upstream_changed,
     NAMES_REPLACED: list_names_replaced,
+    PUBLICATION_REQUESTED: publish_requests.requested_waiting,
+    PUBLICATION_DECLINED: publish_requests.declined_waiting,
+    LABEL_ITEM_GONE: items_gone.gone_waiting,
+    KEPT_PERSON_INACTIVE: items_gone.kept_inactive_waiting,
 }
 
 # The kinds whose lister answers every caller of a namespace under one label scope the
@@ -462,21 +484,26 @@ LISTERS: dict[str, Lister] = {
 # write, `LEARNING` shows an admin more seeders than a caller below, `LINK_SUGGESTION`
 # shows a held row's suggestions only to who sees the held row, `CHANGE_REQUEST` counts
 # the memories the caller may read, `MISLEADING_MEMORY` lists the rows in the caller's
-# read scope, `NAMES_REPLACED` reads its rows in the caller's label scope, and
+# read scope, `NAMES_REPLACED` reads its rows in the caller's label scope,
 # `DECISION_OWNER_INACTIVE` counts and names only the decisions the caller's label
-# condition admits.
+# condition admits, `LABEL_ITEM_GONE` lists a person the rows kept for them, and
+# `KEPT_PERSON_INACTIVE` answers a bot's token nothing.
 ANY_CALLER: frozenset[str] = frozenset(
     {
+        ACCOUNTABLE_PERSON_NEEDED,
+        ACKNOWLEDGEMENT_DUE,
         ANSWER_REPORT,
         CHANNEL_PENDING_NOTICE,
         CHANNEL_PROPOSED,
         CURATOR_DRAFT_KIND,
+        DECLARATION_DUE,
         "definition_dispute",
         DISCUSSION_DECISION,
         DOCUMENT_DRAFT,
         ENTITY_SUGGESTION,
         EXTRACTOR_AUDIT_DUE,
         LIVE_OPERATION_DRAFT_KIND,
+        OBSERVED_WAITING,
         "report",
         "review",
         "skill_draft",

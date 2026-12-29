@@ -20,6 +20,7 @@ if TYPE_CHECKING:
 # `code.repo.remote_branches` carry one too and are hidden for the clone they start.
 CREDENTIAL_INPUT_OPS: frozenset[str] = frozenset(
     {
+        "code.repo.update",
         "knowledge.query_history.add",
         "knowledge.source.add",
         "knowledge.source.push_confirm",
@@ -111,6 +112,14 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A declassify-role holder's review of labelled outputs, on the dashboard: titles
         # it reads go to a person, never into an agent's context.
         "governance.labelled_list",
+        # A person asks for a kept row's publication from its drawer on the dashboard, and
+        # a holder declines one in Labelled outputs: a person decides who is asked, and
+        # each answer is a person's.
+        "memory.publish_request",
+        "memory.publish_decline",
+        # A person deletes a memory that reads for nobody from the command its worklist
+        # entry prints: whose memory goes is a person's decision.
+        "memory.delete_unreadable",
         # A namespace admin lets an erased person's words back into later syncs: a person
         # decides it, with the entry's erasure and date in front of them.
         "erasure.suppressions_remove",
@@ -124,6 +133,12 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person proves their own email alias by signing in with it, from a form their
         # browser posts: a ticket in a chat proves nothing.
         "person.alias_confirm",
+        # A person presents their own connected account to an observed source from their
+        # own sign-in session: a session on their token must not present it.
+        "knowledge.source.presenter_set",
+        # An org admin consolidates registrations of one upstream from its dry run, which
+        # names who loses reach: a person decides it, never a session on their token.
+        "knowledge.source.consolidate",
         # An org admin designates the source whose directory every source declaring org
         # group evidence trusts: a person decides it, never a session on their token.
         "org.set_identity_source",
@@ -253,6 +268,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "admin.users",
         # A platform admin's billing read of every org's meters, from the API or an SDK.
         "usage.month",
+        # An operator's read of the vector scopes past their method's threshold.
+        "knowledge.vector_search_report",
         # History policy: rules are an operator surface; the dry run
         # `policy.check` stays callable so an agent can ask first.
         "policy.set",
@@ -552,6 +569,10 @@ _MCP_ATOMIC_OPS: frozenset[str] = frozenset(
 )
 
 
+# A reader with one known key needs neither a workspace pack nor an operation router.
+RECALL_TOOLSET = "recall"
+MCP_RECALL_OPS = frozenset({"memory.get", "search.query"})
+
 # The "context" toolset: the governed read surface. It lists the typed read tools, each
 # with a fixed set of options (server/transport/mcp_context.py), and `loom_op`, which
 # routes read ops only on a connection whose every part is read-only. Ordered: the listing
@@ -577,6 +598,7 @@ MCP_TOOLSETS: tuple[str, ...] = (
     "assistant",
     "all",
     CONTEXT_TOOLSET,
+    RECALL_TOOLSET,
 )
 # `readonly` is a projection, not a curated roster: it lists the
 # `all` surface minus every write / higher-than-viewer tool, computed in
@@ -584,7 +606,7 @@ MCP_TOOLSETS: tuple[str, ...] = (
 # CURATED_TOOLSETS and NOT a value of the `op_toolsets` catalogue facet — it is
 # a URL-selected view for a read-only registration, not a membership tier.
 # Ops MCP serves through a hand-written synthetic descriptor listed on every
-# toolset but `assistant` instead of the registry-derived one: the transport's
+# toolset but `assistant` and `recall` instead of the registry-derived one: the transport's
 # listing skips their registry entry (the synthetic descriptor carries the tool
 # name, text and schema clients already hold). The curated rosters above name only
 # registry-listed ops; `op_toolsets` counts these on every listing. The assistant
@@ -635,6 +657,9 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "memory.get",
         "memory.list",
         "memory.history",
+        # The decisions a decision restates or revises, its versions, and the decisions that
+        # restate or revise it, as far as the reader reads both ends of each link.
+        "memory.chain",
         "memory.provenance",
         "memory.aggregate",
         "facts.traverse",
@@ -662,7 +687,9 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
 # namespace does not change what it ranks. An assistant call's result is the op's full
 # output, as HTTP returns it; a search leaves out its per-hit score breakdown, and a
 # worklist answer that lists rows carries every other kind as its counts and drops listed
-# rows to fit the tool result bound.
+# rows to fit the tool result bound, where one that lists no rows leaves out each kind's
+# null counts and, over the bound or the reply budget of its call, carries kinds as their
+# counts until it fits.
 ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     "memory.search": {"auto_touch": False, "explain": False},
     # `precedents: false` also keeps an answer from being stored for reuse.
@@ -700,9 +727,12 @@ def namespace_from_connection(op_name: str) -> bool:
 # point at one namespace of the set by `namespace`, and the searches that read the whole
 # set in one call, through their `namespaces` field: `knowledge.search` too, the one search
 # of documents an answer outside corpus mode is offered, as its roster leaves out
-# `search.query` (`server.assistant.domain.context.ROSTER`). Every other op reads the home
-# namespace (`server.assistant.app.tools.Tools.allowed`).
-ASSISTANT_SET_MEMBER_OPS: frozenset[str] = frozenset({"knowledge.get", "insights.query"})
+# `search.query` (`server.assistant.domain.context.ROSTER`). A memory read by key goes to
+# the member a hit named, so a decision is read and cited where it lives. Every other op
+# reads the home namespace (`server.assistant.app.tools.Tools.allowed`).
+ASSISTANT_SET_MEMBER_OPS: frozenset[str] = frozenset(
+    {"knowledge.get", "insights.query", "memory.get", "memory.history", "memory.chain"}
+)
 ASSISTANT_SET_SEARCH_OPS: frozenset[str] = frozenset({"knowledge.search", "search.query"})
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:
@@ -756,6 +786,8 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     # Its calls alone: the page read a cut result's `next` names is sent back as it came,
     # never offered (`server.assistant.app.tools._LIVE_PAGE`).
     "live.query": frozenset({"calls"}),
+    # The walk from one key: its side and how far.
+    "memory.chain": frozenset({"memory_key", "direction", "depth"}),
 }
 
 
@@ -820,6 +852,8 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "memory.list",
         "memory.inspect",
         "memory.history",
+        # Its seed's decision record verifies a memory citation of the seed's version.
+        "memory.chain",
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
@@ -850,6 +884,7 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     # The subject's own and read rows (its counts come with them either way).
     "memory.inspect": ("own.newest", "others.newest"),
     "memory.history": ("rows",),
+    "memory.chain": ("nodes",),
     "memory.aggregate": ("rows",),
     "facts.traverse": ("nodes",),
     "knowledge.search": ("results",),
@@ -899,7 +934,7 @@ CURATED_TOOLSETS: frozenset[str] = frozenset(
 # One MCP entry may list the union of curated rosters — `?toolset=coding+tracker`
 # is the coding listing plus the tracker plane, paid for on purpose by the
 # session that mounts it. Only curated rosters join (`all`,
-# `readonly` and `assistant` are whole surfaces); an unknown part makes the whole value
+# `readonly`, `recall` and `assistant` are whole surfaces). An unknown part makes the whole value
 # unknown, so a typo never widens a listing silently.
 def toolset_parts(toolset: str | None) -> tuple[str, ...]:
     """The lower-cased, de-duplicated parts of a toolset value, in the order
@@ -982,6 +1017,15 @@ def curated_roster(
     return None
 
 
+def analysis_disabled(name: str) -> bool:
+    """A disabled SQL operation is absent from every roster, including the assistant's."""
+    if name != "insights.query":
+        return False
+    from server.settings import settings
+
+    return not settings.analysis_runs()
+
+
 def hidden_from_mcp(name: str, *, code_upload_tools: bool) -> bool:
     """Whether MCP neither lists nor calls the op named ``name``: a hidden op, less the
     compiler-tier upload ops on a deployment that serves them (``code_upload_tools``)."""
@@ -998,7 +1042,7 @@ def listed_under_all(op: Operation, *, code_upload_tools: bool = False) -> bool:
     The `code.*` ops also need the code tools flag; the listing applies it.
     ``code_upload_tools`` is the deployment's switch for the compiler-tier upload
     ops, which the listing passes; the catalogue describes the default, off."""
-    if hidden_from_mcp(op.name, code_upload_tools=code_upload_tools):
+    if analysis_disabled(op.name) or hidden_from_mcp(op.name, code_upload_tools=code_upload_tools):
         return False
     if op.name in SYNTHETIC_TOOL_OPS or op.maturity == "stable":
         return True
@@ -1009,18 +1053,19 @@ def op_toolsets(name: str) -> list[str]:
     """Every toolset whose listing carries the op named ``name`` (the
     catalogue's ``toolsets`` facet): ``all`` when `listed_under_all`,
     ``core`` (with the code tools flag for a code op), ``coding``,
-    ``atomic``, ``tasks``, ``tracker``, ``context``, ``assistant``. A hidden op is on the
-    assistant roster or nowhere; an unknown op is nowhere. Sorted for a stable
-    wire shape."""
+    ``atomic``, ``tasks``, ``tracker``, ``context``, ``recall``, ``assistant``. Hidden ops belong
+    only to the assistant roster, if listed. Sorted for a stable wire shape."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME.get(name)
-    if op is None:
+    if op is None or analysis_disabled(name):
         return []
     if name in _MCP_HIDDEN_OPS:
         return [ASSISTANT_TOOLSET] if name in MCP_ASSISTANT_OPS else []
     if name in SYNTHETIC_TOOL_OPS:
         listed = {"all", *CURATED_TOOLSETS}
+        if name in MCP_RECALL_OPS:
+            listed.add(RECALL_TOOLSET)
         if name in MCP_ASSISTANT_OPS:
             listed.add(ASSISTANT_TOOLSET)
         return sorted(listed)
@@ -1039,6 +1084,8 @@ def op_toolsets(name: str) -> list[str]:
         out.add("tracker")
     if name in _MCP_CONTEXT_OPS:
         out.add(CONTEXT_TOOLSET)
+    if name in MCP_RECALL_OPS:
+        out.add(RECALL_TOOLSET)
     if name in MCP_ASSISTANT_OPS:
         out.add(ASSISTANT_TOOLSET)
     return sorted(out)

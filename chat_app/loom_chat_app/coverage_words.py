@@ -56,6 +56,7 @@ REASON_WORDS: Final[Mapping[str, str]] = {
     "breaker_open": "paused after repeated failures",
     "fanout_limit": "too many namespaces",
     "scope_ceiling": "past the scope limit",
+    "tier_stop": "vector search of the question ended before later namespaces",
     "namespace_bound": "namespaces past its bound left out",
     "not_configured": "not configured",
     "sources_unread": "source states could not be read",
@@ -77,6 +78,7 @@ REASON_WORDS: Final[Mapping[str, str]] = {
     "namespace_unavailable": "namespaces being restored or erased left out",
     "input_unavailable": "a part it reads from did not return",
     "input_empty": "a part it reads from found nothing",
+    "page_short": "page filled only in part",
     "policy": "an access rule denies it",
 }
 

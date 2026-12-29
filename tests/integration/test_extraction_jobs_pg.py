@@ -3,10 +3,11 @@ server/memory/store/pg_extraction_jobs.py), on a database of the test's own (LOO
 a request is stored as a job, claimed by the worker's claim and read back at each state;
 two claims at once never take one job; a replay whose job is taken mid-way stops and its
 group goes on; an error backs off, then fails, and its owner retries it; a hold defers its
-identity's other jobs; a request waiting too long is dropped with a record, its request
-kept, at most 500 a pass, and one past the queue's TTL is deleted; a session's, a user's and
-a namespace's erasure delete their jobs, which the residue counts, a session's waiting only
-for what a run may still send, and a claimed job they fence before its turn never starts;
+identity's other jobs; a session waits for the open jobs its caller queued; a request
+waiting too long is dropped with a record, its request kept, at most 500 a pass, and one
+past the queue's TTL is deleted; a session's, a user's and a namespace's erasure delete
+their jobs, which the residue counts, a session's waiting only for what a run may still
+send, and a claimed job they fence before its turn never starts;
 a failover reconcile counts the jobs a session enqueued after its erasure completed; the
 refusal capture refuses a scope's requests; and the first boot copies the open
 ClickHouse requests, whose two reads, and the refusal capture's twin, run against the
@@ -33,7 +34,8 @@ from server.erasure.app import replay
 from server.erasure.domain.scopes import Unfinished
 from server.erasure.store import refusals as capture
 from server.erasure.store import steps_pg
-from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+from server.knowledge.domain.session_reach import Reach
 from server.llm import customer
 from server.memory.api.models_bulk import MemorySetFromMessagesInput, _Message
 from server.memory.app import drops, extraction_boot, pending_evidence
@@ -44,6 +46,7 @@ from server.memory.workers import extraction_queue as worker
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
+from tests.unit.session_reach_fakes import everyone, kept_since, mine_only
 
 pytestmark = pytest.mark.asyncio
 
@@ -143,7 +146,9 @@ async def test_a_request_is_stored_as_a_job_and_reads_back_at_each_state(dsn: st
     assert await _statuses() == {queue_id: "pending"}
     assert await q.pending_count(org=ORG, namespace=NS, agent="a", user_id="u1") == 1
     assert await q.pending_count(org=ORG, namespace=NS, user_id="u2") == 0
-    (batch,) = await pending_evidence.pending_batches(org=ORG, namespace=NS)
+    (batch,) = await pending_evidence.pending_batches(
+        org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, reach=everyone(NS), held_out=True
+    )
     assert json.loads(batch["payload"])["messages"][0]["content"] == "I moved to Lisbon last week"
 
     (row,) = await _claim()
@@ -170,14 +175,139 @@ async def test_a_request_is_stored_as_a_job_and_reads_back_at_each_state(dsn: st
     assert [u["user_id"] for u in users] == ["u1"]
 
 
+@pytest.mark.parametrize(
+    ("state", "last_error", "waiting"),
+    [
+        ("ready", "", True),
+        ("ready", "held: refused", True),
+        ("running", "", True),
+        ("done", "", False),
+        ("failed", "", False),
+        ("cancelled", "", False),
+    ],
+    ids=["pending", "held", "running", "done", "failed", "cancelled"],
+)
+async def test_a_session_waits_while_a_job_its_caller_queued_is_open(
+    dsn: str, state: str, last_error: str, waiting: bool
+) -> None:
+    """A session's open job (ready, held or running) that its caller queued holds the
+    session's attributed captures; one that ended, another principal's, and one of another
+    agent, user or session does not."""
+    queue_id = await _enqueue()
+    await pg.execute(
+        "UPDATE loom.jobs SET state = $2, last_error = $3 WHERE id = $1",
+        UUID(queue_id),
+        state,
+        last_error,
+    )
+    assert await q.session_waiting(ORG, NS, "a", "u1", "s1", enqueued_by=BOT) is waiting
+    assert await q.session_waiting(ORG, NS, "a", "u1", "s1", enqueued_by="sa:other") is False
+    for other in (("b", "u1", "s1"), ("a", "u2", "s1"), ("a", "u1", "s2")):
+        assert await q.session_waiting(ORG, NS, *other, enqueued_by=BOT) is False
+
+
 async def test_a_name_postgres_cannot_store_reads_no_job(dsn: str) -> None:
     await _enqueue()
     assert await q.list_status(org=ORG, namespace="n\x00", scope=WHOLE_NAMESPACE) == []
     assert await q.list_status(org=ORG, namespace=NS, agent="\ud800", scope=WHOLE_NAMESPACE) == []
     assert await q.pending_count(org=ORG, namespace=NS, user_id="u\x00") == 0
-    assert await pending_evidence.pending_batches(org=ORG, namespace="n\x00") == []
+    waiting = await pending_evidence.pending_batches(
+        org=ORG,
+        namespace="n\x00",
+        scope=WHOLE_NAMESPACE,
+        reach=everyone("n\x00"),
+        held_out=True,
+    )
+    assert waiting == []
     with pytest.raises(ValidationError):
         await _enqueue(session_id="s\x00")
+
+
+async def test_an_ask_s_waiting_read_chooses_jobs_in_the_read_scope_and_the_session_reach(
+    dsn: str,
+) -> None:
+    """The open jobs whose turns an ask may read: every session's where the caller reads
+    every session, and where it reads its own alone the jobs whose request was stamped
+    with an owner of its writer list; a token bounded to a session or a user reads that
+    session's or that user's jobs alone. A job stamped with no owner is its enqueuer's,
+    and the owner a job is stamped with decides before its enqueuer, as the replay
+    stamps a job's turns."""
+    first = await _enqueue()
+    second = await _enqueue(session_id="s2")
+
+    async def read(scope: ReadFilters, reach: Reach) -> set[str]:
+        waiting = await pending_evidence.pending_batches(
+            org=ORG, namespace=NS, scope=scope, reach=reach, held_out=True
+        )
+        return {batch["queue_id"] for batch in waiting}
+
+    assert await read(WHOLE_NAMESPACE, everyone(NS)) == {first, second}
+    assert await read(WHOLE_NAMESPACE, mine_only(NS, BOT)) == {first, second}
+    assert await read(WHOLE_NAMESPACE, mine_only(NS, "sa:other")) == set()
+    own_session = ReadFilters(scope="own_session", user_id="u1", session_id="s2")
+    assert await read(own_session, mine_only(NS, BOT)) == {second}
+    other_user = ReadFilters(scope="own_user", user_id="u2", session_id=None)
+    assert await read(other_user, everyone(NS)) == set()
+    await pg.execute(
+        "UPDATE loom.jobs SET payload = payload - 'session_owner' WHERE id = $1", UUID(first)
+    )
+    await pg.execute(
+        "UPDATE loom.jobs SET payload = jsonb_set(payload, '{session_owner}', "
+        "to_jsonb('sa:other'::text)) WHERE id = $1",
+        UUID(second),
+    )
+    assert await read(WHOLE_NAMESPACE, mine_only(NS, BOT)) == {first}
+    assert await read(WHOLE_NAMESPACE, mine_only(NS, "sa:other")) == {second}
+
+
+async def test_an_ask_s_waiting_read_chooses_no_job_enqueued_before_the_retention_window(
+    dsn: str,
+) -> None:
+    """A job enqueued before the start of its namespace's retention window is none of the
+    open jobs whose turns an ask may read, as a batch queued before it is none under the
+    ClickHouse authority. A window that starts before the job, and a namespace with no
+    window, read it."""
+    old = await _enqueue()
+    new = await _enqueue(session_id="s2")
+    await _age([old], "10 days")
+
+    async def read(days: int) -> set[str]:
+        start = int((datetime.now(UTC) - timedelta(days=days)).timestamp()) if days else 0
+        waiting = await pending_evidence.pending_batches(
+            org=ORG,
+            namespace=NS,
+            scope=WHOLE_NAMESPACE,
+            reach=kept_since(everyone(NS), start),
+            held_out=True,
+        )
+        return {batch["queue_id"] for batch in waiting}
+
+    assert await read(7) == {new}
+    assert await read(30) == {old, new}
+    assert await read(0) == {old, new}
+
+
+async def test_an_ask_s_waiting_read_chooses_no_job_that_declared_external_under_the_hold(
+    dsn: str,
+) -> None:
+    """While an ask holds `external` rows out, a job whose request declared `external` is
+    none of the jobs its waiting read is limited to, as a batch that declared it is none
+    under the ClickHouse authority: twenty such jobs enqueued after a job that declared no
+    class leave that job among the twenty read, with one that declared `imported`. With
+    the hold off the read is of the newest twenty, whatever they declared."""
+    kept = await _enqueue()
+    copied = await _enqueue(session_id="s2", source_class="imported")
+    await _age([kept, copied], "1 hour")
+    held = {await _enqueue(session_id=f"x{n}", source_class="external") for n in range(20)}
+
+    async def read(held_out: bool) -> set[str]:
+        waiting = await pending_evidence.pending_batches(
+            org=ORG, namespace=NS, scope=WHOLE_NAMESPACE, reach=everyone(NS), held_out=held_out
+        )
+        return {batch["queue_id"] for batch in waiting}
+
+    assert await read(True) == {kept, copied}
+    assert await read(False) == held
 
 
 async def test_the_claim_serves_each_org_in_turn(dsn: str) -> None:

@@ -33,7 +33,6 @@ vi.mock("../api", async (importOriginal) => {
       total: rows.entries.length,
       today: 0,
     })),
-    countMemories: vi.fn(async () => rows.entries.length),
     bulkGetMemories: vi.fn(async () => ({ results: {}, missing: [] })),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listGrants: vi.fn(async () => ({ rows: [] })),
@@ -46,10 +45,27 @@ vi.mock("../api/models", async (importOriginal) => {
 vi.mock("../views/Tokens", () => ({
   // The token form itself is the Tokens page's, tested there; here only that it opens in place
   // and what the step does when it is closed.
-  QuickConnect: ({ onMinted, onClose }: { onMinted: (r: unknown) => void; onClose: () => void }) => (
+  QuickConnect: ({
+    onMinted,
+    onMinting,
+    onClose,
+  }: {
+    onMinted: (r: unknown) => void;
+    onMinting: (v: boolean) => void;
+    onClose: () => void;
+  }) => (
     <div>
       Token form
-      <button type="button" onClick={() => onMinted({})}>
+      <button type="button" onClick={() => onMinting(true)}>
+        Begin issuing
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          onMinting(false);
+          onMinted({});
+        }}
+      >
         Make the token
       </button>
       <button type="button" onClick={onClose}>
@@ -156,7 +172,7 @@ describe("GettingStarted on Memories", () => {
     seed([personal]);
     render(<Recent />);
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
-    await userEvent.click(within(panel).getByRole("button", { name: "Create a token" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Choose agent access" }));
     expect(await within(panel).findByText("Token form", undefined, WAIT)).toBeInTheDocument();
     expect(useStore.getState().view).toBe("memories");
   });
@@ -165,7 +181,7 @@ describe("GettingStarted on Memories", () => {
     seed([personal]);
     render(<Recent />);
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
-    await userEvent.click(within(panel).getByRole("button", { name: "Create a token" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Choose agent access" }));
     expect(await within(panel).findByText("Token form", undefined, WAIT)).toBeInTheDocument();
     rows.entries = [memory("claude-code")];
     act(() => useStore.getState().bumpMemoriesVersion());
@@ -182,9 +198,9 @@ describe("GettingStarted on Memories", () => {
     seed([personal]);
     render(<Recent />);
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
-    await userEvent.click(within(panel).getByRole("button", { name: "Create a token" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Choose agent access" }));
     await userEvent.click(await within(panel).findByRole("button", { name: "Close the form" }, WAIT));
-    expect(await within(panel).findByRole("button", { name: "Create a token" }, WAIT)).toHaveFocus();
+    expect(await within(panel).findByRole("button", { name: "Choose agent access" }, WAIT)).toHaveFocus();
   });
 
   it("follows a token made in the step to its first call, every 15 s", async () => {
@@ -193,9 +209,12 @@ describe("GettingStarted on Memories", () => {
       seed([personal]);
       render(<Recent />);
       const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
-      await userEvent.click(within(panel).getByRole("button", { name: "Create a token" }));
+      await userEvent.click(within(panel).getByRole("button", { name: "Choose agent access" }));
       tokens.list = [token()];
+      await userEvent.click(await within(panel).findByRole("button", { name: "Begin issuing" }, WAIT));
+      expect(within(panel).getByRole("button", { name: "Hide" })).toBeDisabled();
       await userEvent.click(await within(panel).findByRole("button", { name: "Make the token" }, WAIT));
+      expect(within(panel).getByRole("button", { name: "Hide" })).toBeEnabled();
       expect(
         await within(panel).findByText(
           "Waiting for the first call from your agent. This updates on its own.",
@@ -220,9 +239,7 @@ describe("GettingStarted on Memories", () => {
     seed([personal]);
     const first = render(<Recent />);
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
-    expect(
-      await within(panel).findByText(/Waiting for your agent's first memory/, undefined, WAIT),
-    ).toBeInTheDocument();
+    expect(await within(panel).findByText(/Ask your agent to look up a finding/, undefined, WAIT)).toBeInTheDocument();
     expect(within(panel).getByText("0 of 2 done")).toBeInTheDocument();
     first.unmount();
     tokens.list = [token({ last_used_at: "2026-09-18T09:05:00" })];
@@ -364,7 +381,7 @@ describe("GettingStarted on Memories", () => {
     seed([personal]);
     render(<Recent />);
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
-    expect(await within(panel).findByRole("button", { name: "Create a token" }, WAIT)).toBeInTheDocument();
+    expect(await within(panel).findByRole("button", { name: "Choose agent access" }, WAIT)).toBeInTheDocument();
     expect(within(panel).queryByText(/Waiting for/)).toBeNull();
   });
 
@@ -380,7 +397,7 @@ describe("GettingStarted on Memories", () => {
     seed([personal]);
     render(<Recent />);
     const panel = await screen.findByRole("region", { name: "Getting started" }, WAIT);
-    await userEvent.click(within(panel).getByRole("button", { name: "Create a token" }));
+    await userEvent.click(within(panel).getByRole("button", { name: "Choose agent access" }));
     expect(await within(panel).findByText("Token form", undefined, WAIT)).toBeInTheDocument();
     const other = { ...personal, namespace: "personal-other" };
     act(() =>
@@ -391,7 +408,7 @@ describe("GettingStarted on Memories", () => {
     );
     await waitFor(() => expect(screen.queryByText("Token form")).toBeNull(), WAIT);
     const next = await screen.findByRole("region", { name: "Getting started" }, WAIT);
-    expect(within(next).getByRole("button", { name: "Create a token" })).toBeInTheDocument();
+    expect(within(next).getByRole("button", { name: "Choose agent access" })).toBeInTheDocument();
   });
 
   it("stays hidden once hidden, for that namespace only", async () => {
@@ -496,7 +513,9 @@ describe("GettingStarted on Memories", () => {
         WAIT,
       ),
     ).toBeInTheDocument();
-    expect(within(panel).queryByRole("button", { name: "Create a token" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "Choose agent access" })).toBeNull();
+    await userEvent.click(await within(panel).findByRole("button", { name: "I verified a lookup" }, WAIT));
+    expect(await within(panel).findByText("Connected.", undefined, WAIT)).toBeInTheDocument();
     await userEvent.click(await within(panel).findByRole("button", { name: "Open Models & keys" }, WAIT));
     expect(useStore.getState().view).toBe("setup");
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("models");

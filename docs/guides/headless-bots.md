@@ -321,7 +321,7 @@ interactive OAuth, so the bearer rides the header:
 ```bash
 cat > loom.mcp.json <<EOF
 {"mcpServers": {"loom": {"type": "http",
-  "url": "https://<loom>/mcp?toolset=coding",
+  "url": "https://<loom>/mcp?toolset=coding&schema_profile=compact",
   "headers": {"Authorization": "Bearer $LOOM_API_KEY"}}}}
 EOF
 claude -p --mcp-config loom.mcp.json --strict-mcp-config \
@@ -440,11 +440,13 @@ answers `UNKNOWN_OP` and changes nothing
 ([what the bot reads on a `context` connection](#what-the-bot-reads-on-a-context-connection)).
 The connection makes no startup recall, so the block asks for `context.pack` first.
 
-**Another listing.** Mount `?toolset=coding` for a bot that writes or mostly navigates code,
-and `?toolset=core+context` for one that writes and also reads documents. `coding+context`
-is larger than `coding`; the [footprint table](../reference/mcp.md#tool-schema-footprint) has
-each listing's size. A bot that writes takes
-[the full block](../features/integrations/agent-instructions.md#the-block) instead.
+**A bot that writes.** Keep the `X-Loom-Code-Scope` header above and use
+`?toolset=coding&schema_profile=standard` with
+[the full block](../features/integrations/agent-instructions.md#the-block).
+This keeps `loom_memory_set`, `loom_context_pack` and `loom_op` in the listing.
+With that header, `?toolset=coding&schema_profile=compact` lists only code tools.
+For a bot that writes and also reads documents, use `?toolset=core+context`.
+The [footprint table](../reference/mcp.md#tool-schema-footprint) gives each listing's size.
 
 #### Check that Loom connected
 
@@ -518,7 +520,7 @@ is `<ci-job-id>`
 ```bash
 export LOOM_API_KEY="$(cat token.txt)"
 codex exec --json \
-  -c 'mcp_servers.loom.url="https://<loom>/mcp?toolset=coding"' \
+  -c 'mcp_servers.loom.url="https://<loom>/mcp?toolset=coding&schema_profile=compact"' \
   -c 'mcp_servers.loom.bearer_token_env_var="LOOM_API_KEY"' \
   "Summarise what we decided about retries; record any decision that is missing."
 ```
@@ -544,7 +546,7 @@ primer, and section 4 covers what the bot writes.
    {
      "mcpServers": {
        "loom": {
-         "url": "https://<loom>/mcp?toolset=coding",
+         "url": "https://<loom>/mcp?toolset=coding&schema_profile=compact",
          "headers": { "Authorization": "Bearer ${LOOM_API_KEY}" }
        }
      }
@@ -789,7 +791,14 @@ bot's writes from them. For a bot:
   for apart: outside its runs, a write is then attributed only to what the bot read for the
   same delegating person and audience. Its cost, which `loom bot create` prints: writes
   are attributed only within the delegating person and audience that read, so declare it
-  only for a bot whose host keeps those contexts apart.
+  only for a bot whose host keeps those contexts apart. In the dashboard, a platform admin
+  sets it under Users → Bots, a bot's details → **Keeps contexts apart**: the confirm says
+  that cost, and that saving the bot again ends its current tokens, before it sends
+  anything. The save resends what the listing holds, and turning the flag off sends
+  `clear_flags`, which drops a flag the save leaves out. The switch is therefore off for a
+  bot that signs in with its own key, which the listing never holds, or that carries a flag
+  or setting the dashboard's release does not know; change such a bot with
+  `loom bot create --replace`.
 - A bot's own write drawn from those reads has no person to keep it for: it is stored
   for the target's readers that every item's list admits, and its answer's `withheld`
   says so and names the admin routes (`isolates_contexts`, `label_person_writes`). Past
@@ -824,6 +833,13 @@ bot's writes from them. For a bot:
   with a role on each label namespace too, and on the working namespace itself. Under a
   delegation the person must also approve every namespace of the default label in the
   consent; the working namespace itself needs no approval.
+- With its own token under an audience, as a scheduled run that answers a group sends, the
+  bot reads that working namespace at its own role there, at most writer, though the
+  audience holds no grant on it. Its rows are served when the audience reads every
+  namespace of its default label, and a labelled row when the audience also reads every
+  namespace of the row's label; otherwise the namespace is counted in the coverage's
+  `withheld.labelled_namespace` and serves nothing
+  ([labels](../architecture/labels.md#a-bots-own-reads-for-an-audience)).
 - While the record cannot be stored, a bot that can write gets 503 `BACKEND_UNAVAILABLE`
   with reason `run_label_unavailable` on each read, a write's dry run (`dry_run=true`)
   included, and nothing the read found. Retry after `Retry-After`; `loom doctor` names the
@@ -1001,6 +1017,54 @@ reads the same copies when two things hold:
   `subject: "sa:<name>"`). The answer's token is delegated within the grants its caller
   holds, and the bot's registered roles are not a grant, so without one the ask is
   refused 403.
+
+### Answering a team in its conversation
+
+A bot that answers a team in the team's own conversation reads for every member at once.
+A namespace admin enrols it on a source read per item and binds it to the team's group
+audience, on their own sign-in (MCP refuses it):
+
+```bash
+# The dry run writes nothing: it prints what each binding admits and the hash.
+loom knowledge source update --namespace support --name drive \
+  --audience-admission triage-bot=group:support-team@example.com@C0123ABCD --dry-run
+# The same flags again, with the printed hash, store the binding:
+loom knowledge source update --namespace support --name drive \
+  --audience-admission triage-bot=group:support-team@example.com@C0123ABCD \
+  --preview-sha256 <preview_sha256 of the dry run>
+```
+
+Each `--audience-admission` is `BOT=GROUP@CONVERSATION`, the conversation's id after the
+last `@`, as a private chat source of the same collection holds it; a conversation its
+source reports public, joinable or a group conversation is refused 422
+`conversation_not_private`, and one no private chat source holds
+`conversation_unverified`. When the bot's host keeps its answers to the team, give
+`BOT=GROUP` with `--host-enforced`, which needs no chat source. The person accountable for
+each binding is you, or the active Loom person `--accountable <email>` names. The flags
+name every binding the source keeps, and replace the stored ones;
+`--no-audience-admission` clears them. `--accountable` and `--host-enforced` apply to
+every binding of the run, so bindings that name different accountable people, or
+host-enforced bindings beside ones in a conversation, are set on the source card. The
+dashboard's source card sets the same under Access → **Answer in team channels**.
+
+The dry run prints, per binding, the team's members as the source's group evidence holds
+them, whether their number lies within `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MIN_MEMBERS` and
+`LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MAX_MEMBERS` (2 and 50 by default), and how many of the
+source's items every member and the accountable person may read, and on how many of the
+items' lists the accountable person is; on an observed source, how many members present
+their own account and whether the accountable person does. Per bot it says what its
+writes cost after an admitted read: each write of its run within
+`LOOM_LABELS_TOKEN_RUN_WINDOW_S` carries a per-item label naming the items read, or is
+kept in the person's own scope, unless a platform admin registered the bot with
+`--isolates-contexts`, which counts only the reads of the write's own context. A binding the source does not hold needs the printed hash: 409
+`preview_required` without one, `preview_changed` when the source or the bindings changed
+since. Once stored, the bot's requests under `group:<team>` read an item only when every
+binding of that bot and team holds and the item's list admits every member, the
+accountable person and the person the bot acts for
+([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
+To see why one item is not served, run Explain access with the bot as `sa:<bot>` and the
+audience `group:<team>`: `loom call knowledge.access.explain --namespace <ns> item=<address>
+principal=sa:<bot> audience=group:<team>`.
 
 ## 6. When the bot is quiet
 

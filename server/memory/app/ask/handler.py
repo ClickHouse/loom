@@ -12,7 +12,7 @@ behave exactly as memory.search.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from server.core import tenant_slots
 from server.core.llm_free import refuse_synthesis
@@ -196,7 +196,10 @@ async def _ask_clients(
         llm_mid = None
 
     # Exact-prompt response cache: wrap the routed clients so every synthesis-path call —
-    # cheap, strong, deep selector, judges — is a point read before it is a provider call.
+    # cheap, strong, deep selector, judges — is a point read before it is a provider call,
+    # except a call whose prompt holds text no memory key names
+    # (`synthesis._holds_unkeyed_text` lists the kinds) and the consistency judge of an ask
+    # that sent such a prompt (`synthesis._uncached_when`).
     # Per request: the wrapper's counters are this ask's and ride the output.
     llm_cached = None
     if llm is not None and _llm_cache_on(input, settings):
@@ -214,8 +217,15 @@ async def _ask_clients(
 
 def _precedents_on(input: MemoryAskInput, settings: Any) -> bool:
     """Whether a stored answer may serve this ask: the per-request switch, else the server
-    flag for the namespace; only an ask that would synthesize. A namespace whose cost cap
-    leaves no model still counts, as only a budget read would show it."""
+    flag for the namespace; only an ask that would synthesize, and none for an audience
+    that narrows the read, however it is named: a stored answer names no audience, and
+    one named by the header or by the token is no field of the shape, so the caller's
+    answer would be served for it and its answer to the caller. A namespace whose cost
+    cap leaves no model still counts, as only a budget read would show it."""
+    from server.auth import reach as auth_reach
+
+    if auth_reach.narrowed():
+        return False
     on = input.precedents
     if on is None:
         on = bool(settings.memory_ask_precedents) and _precedents_namespace_allowed(
@@ -228,8 +238,8 @@ async def _ask_precedent(
     input: MemoryAskInput, llm: Any, settings: Any, *, held_out: bool
 ) -> tuple[str, str, dict[str, LabelScope] | None]:
     """(precedent key, request-shape digest, the label scopes the shape was hashed from);
-    '', '' and None when precedent reuse is off. `held_out` is the probation hold the ask
-    read (`ask_shape_sha256`)."""
+    '', '' and None when precedent reuse is off (`_precedents_on`). `held_out` is the
+    probation hold the ask read (`ask_shape_sha256`)."""
     if not (_precedents_on(input, settings) and llm is not None):
         return "", "", None
     from server.memory.domain.precedents import precedent_key
@@ -270,8 +280,12 @@ async def handle_memory_ask(input: MemoryAskInput) -> MemoryAskOutput:
 
 async def _handle_ask(input: MemoryAskInput) -> MemoryAskOutput:
     from server.memory.app.ask.source_context import prepare_knowledge
+    from server.memory.app.ask_literal_evidence import LAST_LITERAL_STATEMENTS
     from server.memory.domain.ask_routing import is_corpus_task
 
+    # The count is this ask's own: a context that runs several asks one after the other
+    # checks none against the turns an earlier one read.
+    LAST_LITERAL_STATEMENTS.set(0)
     # A time field answers from the version history by its own short path: nothing
     # below serves a request that carries one.
     instants = past_time_search.asked("memory.ask", input)
@@ -756,8 +770,10 @@ _ASK_SHAPE_EXCLUDE = frozenset({"query", "org", "namespace", "run_id", "preceden
 # fields, only a value off its default is hashed, so a release that adds a setting
 # keeps the stored precedents. The precedent settings only decide whether to reuse.
 _ASK_SHAPE_SETTINGS = ("memory_ask_", "memory_search_", "memory_rrf_")
-# The probation hold, which an ask reads once (`_handle_prepared_ask`) and hashes as read.
-_HOLD_SETTING = "memory_ask_exclude_unverified_external"
+# The probation hold, read by `_handle_prepared_ask` and passed on as `held_out`.
+_PROBATION_HOLD: Final = {
+    "memory_ask_exclude_unverified_external": "read once per ask, hashed as read"
+}
 
 
 # Names of the settings that bound how long a call waits or retries, not what it answers.
@@ -775,7 +791,7 @@ def _shape_settings(settings: Any, held_out: bool) -> dict[str, Any]:
         # a call cut short already changes the window the precedent is checked against.
         if name.endswith(_OPERATIONAL_SUFFIXES) or "_ttl" in name:
             continue
-        value = held_out if name == _HOLD_SETTING else getattr(settings, name)
+        value = held_out if name in _PROBATION_HOLD else getattr(settings, name)
         if value != field.get_default(call_default_factory=True):
             shape[name] = value
     return shape
@@ -857,6 +873,10 @@ async def ask_shape_sha256(
     # read, and a stored answer names no turn it read.
     if held_out:
         shape["held_turns"] = True
+    # Always set, so no precedent keyed by a shape without it matches: a build that
+    # stores the answer of an ask that read a raw turn may have written one from a turn
+    # this ask's caller does not read, and a stored answer names no caller's reach.
+    shape["read_no_turn"] = True
     canonical = json.dumps(shape, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

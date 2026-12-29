@@ -108,8 +108,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
     monkeypatch.setattr(namespace_labels, "capability", AsyncMock(return_value="enforced"))
     available = {"available": True, "why": "", "fix": ""}
     monkeypatch.setattr(routes, "_private_notes_check", AsyncMock(return_value=available))
-    # `declassifies` reads the org's label sets through `ch`: not under test either.
+    # `declassifies` reads the org's label sets through `ch`, and `publication_requests` its
+    # open requests: not under test either.
     monkeypatch.setattr(namespace_labels, "declassifies", AsyncMock(return_value=False))
+    monkeypatch.setattr(namespace_labels, "publication_requests", AsyncMock(return_value=0))
     # Both caches start cold, so a fleet read whoami gains later lands in `ch` in every case.
     monkeypatch.setitem(ch_schema_guard._schema_guard, "at", None)
     monkeypatch.setitem(status._cache, "value", None)

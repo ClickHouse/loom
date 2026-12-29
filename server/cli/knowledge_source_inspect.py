@@ -160,6 +160,8 @@ INSPECT_UNPRINTED = (
     "profile",
     "profile_version",
     "unread",
+    "mining",
+    "overlaps",
     *NOTE_KEYS,
 )
 # And for `check`, `users_estimated`, which its summary words as "about", and the
@@ -176,8 +178,9 @@ CHECK_UNPRINTED = (
 SYNC = "sync"
 # The fields whose `false` prints no line either: `retention_unreadable` is false for
 # every source whose retention settings Loom reads, `identity_stream` for every source
-# whose worker reads no users and groups.
-QUIET_WHEN_FALSE = ("retention_unreadable", "identity_stream")
+# whose worker reads no users and groups, `removal_purges` for every source a removal
+# retires restorably, `public_grant` for every source no `public` grant opens.
+QUIET_WHEN_FALSE = ("retention_unreadable", "identity_stream", "removal_purges", "public_grant")
 # A recording source's own fields: every other kind answers them false, so they print only
 # for a recording source, where `no` says its links are off or it does not follow the store.
 RECORDING_ONLY = ("recording_links", "follow_store")
@@ -199,7 +202,8 @@ _UNSHARE_BINDS = {"turns": "sync turns", "rate": "rate budget"}
 _INSPECT_HELP = (
     "Print one source: its settings, who reads its copies, its sync state, its "
     "assignment, its items and documents, its exclusion list, its transcripts' turn "
-    "times, its mined decisions, its link profile and, to an admin of its namespace, "
+    "times, its mined decisions, its link profile, the items it holds in common with "
+    "other registrations of its upstream and, to an admin of its namespace, "
     "its recent retirements, its archive import jobs, its declared upstream rate and its "
     "budget "
     "(knowledge.source.inspect). "
@@ -400,9 +404,18 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     def show(out: dict[str, Any]) -> None:
         recording = out.get("kind") == "recording"
         unprinted = INSPECT_UNPRINTED if recording else (*INSPECT_UNPRINTED, *RECORDING_ONLY)
-        for line in _text(_stuck_worded(out), INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
+        worded = _who_reads_worded(_stuck_worded(out))
+        for line in _text(worded, INSPECT_BLOCKS, INSPECT_SECTIONS, unprinted):
             print(line)
-        for line in _deferred(out) + _retirements(out) + _profile_block(out) + _not_read(out):
+        for line in (
+            _history_fields(out)
+            + _overlaps(out)
+            + _deferred(out)
+            + _retirements(out)
+            + _profile_block(out)
+            + mining_lines(out.get("mining"))
+            + _not_read(out)
+        ):
             print(line)
         for line in waiting(out):
             print(line, file=sys.stderr)
@@ -413,24 +426,55 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.inspect", body, show=show)
 
 
+def _history_fields(out: dict[str, Any]) -> list[str]:
+    """The fields of an issue's history the source's documents show as History turns, as
+    its `kind_options.issue_event_fields` answers them; nothing for a source that takes
+    none or an answer without them."""
+    options = out.get("kind_options")
+    fields = options.get("issue_event_fields") if isinstance(options, dict) else None
+    if not isinstance(fields, list):
+        return []
+    shown = ", ".join(_one_line(str(f)) for f in fields)
+    return [f"History fields: {shown or 'none'}"]
+
+
+def _overlaps(out: dict[str, Any]) -> list[str]:
+    """The items the source and each other registration of its upstream both hold, as its
+    last pass counted them, a line each in the answer's order (the most first): the
+    registration's namespace and name, or `HIDDEN_REGISTRATION` for one in a namespace the
+    caller does not read, then the count; the first `SHOWN_ROWS` and how many more."""
+    rows = [o for o in out.get("overlaps") or () if isinstance(o, dict)]
+    if not rows:
+        return []
+    from server.knowledge.domain.sources import HIDDEN_REGISTRATION
+
+    lines = [f"overlaps: {len(rows)}"]
+    for o in rows[:SHOWN_ROWS]:
+        namespace, name = str(o.get("namespace") or ""), str(o.get("name") or "")
+        who = _one_line(f"{namespace}/{name}") if namespace else HIDDEN_REGISTRATION
+        items = o.get("items")
+        lines.append(f"  {who}\t{items if type(items) is int else 0} items")
+    if len(rows) > SHOWN_ROWS:
+        lines.append(f"  and {len(rows) - SHOWN_ROWS} more")
+    return lines
+
+
 def _waiting_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
     """A Slack source's channels a confirmation takes: the follow item's waiting for their
     notice, the propose item's offers and the read channels waiting for a notice that
-    names mining (counted first), a line each for the first CONFIRM_CHANNELS (one confirm
-    run's ids) and how many more, then the command that confirms those once the notice is
-    posted in each, with the SHA-256 of the notice the answer holds, and how to settle a
-    followed channel and an offered one without reading it, and a mining one without
-    mining it, each when one waits (by the channel's origin, not its state); then each
-    confirmed offer that waits for the app, with the step left. A source with more such
-    channels is confirmed over several runs, each printed by the next inspect."""
+    names mining (counted in the mining block, `mining_lines`), a line each for the first
+    CONFIRM_CHANNELS (one confirm run's ids) and how many more, then the command that
+    confirms those once the notice is posted in each, with the SHA-256 of the notice the
+    answer holds, and how to settle a followed channel and an offered one without reading
+    it, and a mining one without mining it, each when one waits (by the channel's origin,
+    not its state); then each confirmed offer that waits for the app, with the step left.
+    A source with more such channels is confirmed over several runs, each printed by the
+    next inspect."""
     channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
     unmined = [c for c in channels if c.get("status") == MINING_PENDING_NOTICE]
     waiting = [c for c in channels if c.get("follow") in _CONFIRMABLE] + unmined
     awaiting = [c for c in channels if c.get("follow") == "awaiting_member"]
     lines = []
-    if unmined:
-        n = len(unmined)
-        lines.append(f"Waiting for the mining notice: {n} channel{'' if n == 1 else 's'}")
     if waiting:
         shown = waiting[:CONFIRM_CHANNELS]
         lines += [_waiting_line(c) for c in shown]
@@ -478,6 +522,22 @@ def _is_stuck(row: Any) -> bool:
 def _stuck_repositories(out: dict[str, Any]) -> list[dict[str, Any]]:
     """The repositories of a github source's sync block whose listing is stuck at a page."""
     return [r for r in _repositories(out) if _is_stuck(r)]
+
+
+def _who_reads_worded(out: dict[str, Any]) -> dict[str, Any]:
+    """`out` with its `access_rule` led by `who_reads`, the label the source's card and the
+    dashboard's Who reads give its `reader_policy` (`sources.WHO_READS`); `out` itself for
+    a policy with no label."""
+    # Imported here: the domain module would load at every start of `loom`.
+    from server.knowledge.domain.sources import WHO_READS
+
+    rule = out.get("access_rule")
+    if not isinstance(rule, dict):
+        return out
+    label = WHO_READS.get(str(rule.get("reader_policy") or ""))
+    if label is None:
+        return out
+    return {**out, "access_rule": {"who_reads": label, **rule}}
 
 
 def _stuck_worded(out: dict[str, Any]) -> dict[str, Any]:
@@ -542,6 +602,108 @@ def _profile_block(out: dict[str, Any]) -> list[str]:
         if isinstance(profile.get(key), bool):
             lines.append(f"  {key}: {'on' if profile[key] else 'off'}")
     return [*lines, "  full profile: --json"]
+
+
+# The sentence after a source's switch, by the reason it holds (an unknown one says none).
+MINING_REASONS = {
+    "origin_listed": "On by default: {origin} sources pass the decision quality check.",
+    "origin_not_listed": (
+        "Off by default: {origin} sources are not mined until their decision quality check passes."
+    ),
+    "rolling": (
+        "Off by default: this source keeps copies for a limited window, and decisions mined "
+        "from it are removed with them."
+    ),
+    "set_by_admin": "Set by an admin.",
+}
+MINING_DISCOVERING = (
+    "Starting: finding the source's documents. Mining starts once all are found, newest first."
+)
+MINING_PAUSED = "Paused: the daily budget is $0."
+
+
+def mining_lines(view: Any) -> list[str]:
+    """A source's decision mining in the lines its source card prints too
+    (sdk/testdata/mining_view_lines.json): whether it is mined and why, how far its
+    documents are, how many of its channels wait for the notice that names mining, what it
+    mines, its budget and its quiet period. Nothing for an answer without the view: a
+    caller not shown the source's sync block, or an older server."""
+    if not isinstance(view, dict):
+        return []
+    if not_mined := view.get("not_mined"):
+        return [f"Decision mining: not mined. {_one_line(str(not_mined))}"]
+    on = view.get("mine_decisions") is True
+    head = f"Decision mining: {'on' if on else 'off'}."
+    reason = MINING_REASONS.get(str(view.get("default_reason") or ""))
+    origin = _one_line(str(view.get("origin") or "document"))
+    lines = [f"{head} {reason.format(origin=origin)}" if reason else head]
+    pending = _whole(view.get("pending"))
+    if on and view.get("discovering") is True:
+        lines.append(MINING_DISCOVERING)
+    elif on and pending:
+        lines.append(
+            f"{_documents(pending)} {'waits' if pending == 1 else 'wait'} to be mined; a "
+            "thread waits for the quiet period after its last message."
+        )
+    held = view.get("pending_notice")
+    if waiting := _whole(held.get("count") if isinstance(held, dict) else None):
+        lines.append(
+            f"Waiting for the mining notice: {waiting} channel{'' if waiting == 1 else 's'}"
+        )
+    lines.append(_mining_selection(view))
+    budget = view.get("daily_budget_usd")
+    if isinstance(budget, int | float) and budget > 0:
+        default = " (deployment default)" if view.get("daily_budget_default") is not False else ""
+        lines.append(f"Daily budget: {_usd(budget)}{default}")
+        lines.append(f"Spent today (UTC): {_usd(view.get('spent_today_usd'))}")
+    else:
+        lines.append(MINING_PAUSED)
+    if queued := _whole(view.get("queued")):
+        verb = "waits" if queued == 1 else "wait"
+        lines.append(f"Queued: {_documents(queued)} {verb} for the next day's budget")
+    quiet = view.get("quiet_period_s")
+    words = _span(quiet) if type(quiet) is int and quiet > 0 else "none"
+    default = " (deployment default)" if view.get("quiet_period_default") is not False else ""
+    return [*lines, f"Quiet period: {words}{default}"]
+
+
+def _mining_selection(view: dict[str, Any]) -> str:
+    """`Mines: <field>: <name> (<id>), ...; ...` or `Mines everything`, then `; excludes
+    <facet>: <values>` for each facet rule that keeps documents out."""
+    fields = []
+    for held in view.get("select") or ():
+        if isinstance(held, dict) and (values := _mining_values(held.get("values"))):
+            fields.append(f"{_one_line(str(held.get('field') or ''))}: {values}")
+    words = [f"Mines: {'; '.join(fields)}" if fields else "Mines everything"]
+    for held in view.get("exclude") or ():
+        if not isinstance(held, dict):
+            continue
+        if kept := [_one_line(str(v)) for v in held.get("values") or () if v]:
+            words.append(f"excludes {_one_line(str(held.get('facet') or ''))}: {', '.join(kept)}")
+    return "; ".join(words)
+
+
+def _mining_values(values: Any) -> str:
+    """A selection's containers: each by the name the caller is shown with its id, or by
+    its id alone when it has no other name."""
+    words = []
+    for value in values or ():
+        if not isinstance(value, dict):
+            continue
+        held, name = _one_line(str(value.get("id") or "")), _one_line(str(value.get("name") or ""))
+        words.append(f"{name} ({held})" if name and name != held else held)
+    return ", ".join(word for word in words if word)
+
+
+def _whole(value: Any) -> int:
+    """A count of an answer, 0 for one it leaves out or sends as other than a whole number."""
+    return value if type(value) is int and value > 0 else 0
+
+
+def _usd(value: Any) -> str:
+    """`$25` for whole dollars, else `$3.10`; `$0` for what is not a number."""
+    amount = float(value) if isinstance(value, int | float) and not isinstance(value, bool) else 0.0
+    return f"${int(amount)}" if amount == int(amount) else f"${amount:.2f}"
 
 
 def _deferred(out: dict[str, Any]) -> list[str]:

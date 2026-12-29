@@ -24,6 +24,7 @@ from pathlib import Path
 from server.core import label_scope
 from server.core.governance_fields import TABLE_KEYS
 from server.core.vectors.index.classes import CLASS_INDEXES
+from server.knowledge.store.vector_method_watch import STATE_SPECS
 from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX, MEMORY_INDEX
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -118,6 +119,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
         frozenset(index.index_table for index in CLASS_INDEXES.values()),
         "a class's index rows, copied from a batch of one of its base tables",
     ),
+    ("server/core/vectors/index/state.py", "write_report_slots"): (
+        frozenset(spec.state_table for spec in STATE_SPECS),
+        "the threshold watch writes report slots to each vector class's state table",
+    ),
     ("server/identity/app/policy_witness.py", "_write"): (
         frozenset({"loom.agent_events", "loom.memory_exposures"}),
         "a history policy's event and exposure rows",
@@ -137,6 +142,17 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
     ("server/knowledge/store/thread_turns.py", "replace_table"): (
         frozenset({"loom.conversation_threads"}),
         "the twin a thread projection's rebuild fills and exchanges for it",
+    ),
+    ("server/knowledge/store/vector_index.py", "insert_index_rows"): (
+        frozenset(
+            {
+                "loom.chunk_vectors",
+                "loom.chunk_vectors_2",
+                "loom.chunk_vectors_3",
+                "loom.chunk_vectors_4",
+            }
+        ),
+        "a chunk batch's index rows, in the graph table the namespace's index is placed in",
     ),
     ("server/llm/cache.py", "_bg"): (
         frozenset(),
@@ -216,13 +232,16 @@ CONTENT_TABLES = label_scope.LABELLED_TABLES | label_scope.DEPENDENT_TABLES
 # under the name it is assigned to.
 CONTENT_SITES: dict[tuple[str, str], str] = {
     ("server/core/schema/prechecks.py", "FILL_COPY"): (
-        "carry:the copy rows an upgrade writes for the chunk rows a store from before the "
-        "copy holds, selected from those rows with their label columns"
+        "carry:the copy rows an upgrade writes for the chunk rows that lack one, selected "
+        "from those rows with their label columns"
     ),
     ("server/identity/store/skills.py", "insert_rows"): (
         "store:the skill rows of skill.save, skill.fork, skill.decide and skill.delete; the "
         "first three are listed in UNLABELLED, and skill.delete rewrites a row it read with "
         "its columns"
+    ),
+    ("server/knowledge/store/access_sets.py", "RESTAMP_COPY"): (
+        "carry:a move to a new access set copies the chunk index rows with their label columns"
     ),
     ("server/knowledge/store/chunks.py", "insert_chunks"): (
         "store:the chunks of a document write, each with its document row's label set"
@@ -271,7 +290,8 @@ CONTENT_SITES: dict[tuple[str, str], str] = {
         "carry:a record's fields rewritten in place, with the record's label columns"
     ),
     ("server/memory/app/records.py", "_write_in_clickhouse"): "op:memory.record.write",
-    ("server/memory/app/records.py", "write_closed_record"): "op:memory.record.write",
+    # A decision's closed record version, which only decision.record writes.
+    ("server/memory/app/records.py", "write_closed_record"): "op:decision.record",
     ("server/memory/app/working_memory.py", "_insert"): "op:working_memory.set",
     ("server/memory/store/inserts.py", "insert_memory_versions"): (
         "store:the memory rows of every memory write, each with the label its op computed "
@@ -302,7 +322,8 @@ CONTENT_SITES: dict[tuple[str, str], str] = {
         "carry:active records copied with every column, label columns included"
     ),
     ("server/memory/store/refusals.py", "insert_content_rows"): (
-        "store:the raw chunks of a memory write, with the memory row's label set"
+        "store:the raw chunks of a memory write, with the memory row's label set, and of a "
+        "capture's turns, with the label set of the facts it stores apart"
     ),
     ("server/memory/store/session_briefs.py", "insert"): "op:session.brief_save",
     ("server/memory/store/session_briefs.py", "insert_committed"): "op:session.brief_save",

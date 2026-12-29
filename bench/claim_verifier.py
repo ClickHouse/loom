@@ -41,7 +41,10 @@ bench/judge_configs.py names for it, from building the prompts to reading the re
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run --spec SPEC \\
         --items ITEMS --answers ANSWERS --max-spend-usd USD --out DIR
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py gate --spec SPEC \\
-        --items ITEMS --judgments DIR/judgments.jsonl --a ARM --b ARM
+        --items ITEMS --judgments DIR/judgments.jsonl --a ARM --b ARM [--by cohort] \\
+        [--from-run RUN]
+    PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py answers --from-run RUN \\
+        --items ITEMS --out ANSWERS
     PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py suite-body \\
         --judgments DIR/judgments.jsonl --suite NAME --revision N --content-sha256 HEX \\
         (--memory-key KEY | --source-uri URI) --model MODEL --out results.json
@@ -53,7 +56,12 @@ outside the scoring file's held-out half and records each tier's decision and co
 the input of `judge_calibration.py --mode thresholds`; `--held-out` judges only the answers
 of that half, which the trust snapshot reads. Each answer is judged in one of the two.
 `suite-body` writes a release-tier `knowledge.suites.submit_results` body that names the
-judge, for `loom suites submit`.
+judge, for `loom suites submit`. `gate --by cohort` adds each cohort's gate after the
+pooled one; a cohort of fewer than goal_report's `min_units` items is reported, never
+gated, and only the pooled verdict sets the exit code. `answers` writes the answers of a
+`read_surface.py run` folder as `--answers` lines, from its trials and transcripts,
+leaving out the trials of an item whose gold no person wrote or verified; `gate
+--from-run` counts the run's trials that broke before an answer as broken runs.
 """
 
 from __future__ import annotations
@@ -78,10 +86,14 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from bench._gate import (
+    FEW_CLUSTERS,
     GATE_EXIT,
     GATE_REPEATS,
+    GateResult,
     GoldProvenance,
     GoldProvenanceError,
+    JudgeContext,
+    WithheldResult,
     add_gate_arguments,
     gate_from_args,
     judge_context,
@@ -110,11 +122,22 @@ from bench.agent_loop import (
     SpendLedger,
     ToolCall,
     ToolOutcome,
+    _text_of,
     observed_cost_usd,
     run_loop,
 )
+from bench.goal_records import (
+    JUDGE_FAILURE,
+    RUN_FILES,
+    TrialRecord,
+    load_plan,
+    read_jsonl,
+)
+from bench.goal_report import RULES
 from bench.judge_configs import SPEC_JUDGES, config_from
 from bench.judges import achat, is_claude
+from bench.raw_sessions import plural
+from server.core.hashing import sha256_text
 from server.core.llm_provider import provider_for_model
 from server.core.naming import DECLARED_ID
 from server.identity.api.models import NamespaceListAccessibleOutput
@@ -266,8 +289,9 @@ class SecondFamily(_Strict):
 
 class VerifierSpec(_Strict):
     """The judge's configuration, which a run's plan names. Every field but `reach` (where
-    it reads), `prompts_dir` (whose files count by their bytes) and the second family's
-    two declared families (which only the preflight reads) is a fingerprint input."""
+    it reads), `prompts_dir` (whose files count by the texts a run reads) and the second
+    family's two declared families (which only the preflight reads) is a fingerprint
+    input."""
 
     extract_model: str = Field(min_length=1, max_length=128)
     verifier_model: str = Field(min_length=1, max_length=128)  # served by the bench tool loop
@@ -342,15 +366,16 @@ def load_spec(path: Path) -> VerifierSpec:
 
 def judge_config(spec: VerifierSpec, scoring_path: Path) -> tuple[JudgeConfig, Scoring]:
     """The judge's configuration, and the scoring file it read once. The configuration
-    holds its models in tier order; the prompt files' bytes; the rubric's bytes; the
-    budgets and the decisions per tier; the scoring file's bytes and the values read from
-    it, with the defaults it leaves out, its risk level and thresholds among them; the
-    reply schemas; the three tools' digest; the grounding checker's identity; and the code,
-    constants and fixed budgets its bench/judge_configs.py entry names, from building the
-    prompts and sending the requests to reading the replies and running the cascade."""
+    holds its models in tier order; the prompt files' and the rubric's texts as a run
+    reads them (`_prompt_files`); the budgets and the decisions per tier; the scoring
+    file's bytes and the values read from it, with the defaults it leaves out, its risk
+    level and thresholds among them; the reply schemas; the three tools' digest; the
+    grounding checker's identity; and the code, constants and fixed budgets its
+    bench/judge_configs.py entry names, from building the prompts and sending the requests
+    to reading the replies and running the cascade."""
     raw = scoring_path.read_bytes()
     scoring = Scoring.model_validate_json(raw)
-    prompts = ROOT / spec.prompts_dir
+    digests = {name: sha256_text(text) for name, text in _prompt_files(spec).items()}
     code = config_from(SPEC_JUDGES[JUDGE])
     budgets = {
         **spec.budgets.model_dump(),
@@ -361,10 +386,8 @@ def judge_config(spec: VerifierSpec, scoring_path: Path) -> tuple[JudgeConfig, S
     second = (spec.second_family.model,) if spec.second_family else ()
     config = JudgeConfig(
         models=(spec.extract_model, spec.verifier_model, *second),
-        prompt_sha256=text_digest(
-            *(file_digest(prompts / name) for name in PROMPT_FILES), code.prompt_sha256
-        ),
-        rubric_sha256=file_digest(prompts / RUBRIC_FILE),
+        prompt_sha256=text_digest(*(digests[name] for name in PROMPT_FILES), code.prompt_sha256),
+        rubric_sha256=digests[RUBRIC_FILE],
         budgets=tuple(sorted(budgets.items())),
         scoring_sha256=text_digest(
             hashlib.sha256(raw).hexdigest(),
@@ -446,6 +469,16 @@ def gold_evidence(item: Item) -> list[GoldEvidence]:
     return out
 
 
+def gold_refusal(item: Item) -> str:
+    """Why an answer to the item cannot be judged ("" when it can): no person wrote or
+    verified its gold, or that gold has no evidence or nothing to check an answer against."""
+    try:
+        require_people_gold([{"id": item.id, "gold": item.gold}])
+    except GoldProvenanceError as e:
+        return str(e)
+    return ""
+
+
 class AnswerRow(_Strict):
     answer_id: str = Field(pattern=f"^{DECLARED_ID.pattern}$")
     item_id: str = Field(min_length=1, max_length=128)
@@ -485,6 +518,74 @@ def read_answers(path: Path) -> list[AnswerRow]:
         except ValueError as e:
             raise ValueError(f"{path.name}:{n}: {e}") from e
     return out
+
+
+def run_trials(
+    folder: Path, items: Mapping[str, Item]
+) -> tuple[list[TrialRecord], list[TrialRecord], dict[str, str]]:
+    """A read-surface run folder's trials as the claim verifier reads them: those that
+    answered, those that broke before an answer, and by item why none of an item's trials
+    is judged (`gold_refusal`). A trial only the run's label judge could not grade
+    answered. ValueError names the file it cannot read, or a trial whose item `items`
+    lacks."""
+    refusals = {item.id: gold_refusal(item) for item in items.values()}
+    answered, broken, unjudged = [], [], {}
+    for t in read_jsonl(folder / RUN_FILES["trials"], TrialRecord):
+        if t.case_id not in refusals:
+            raise ValueError(f"trial {t.prompt_id}: item {t.case_id} is not in --items")
+        if refusals[t.case_id]:
+            unjudged[t.case_id] = refusals[t.case_id]
+        elif t.broken and t.broken != JUDGE_FAILURE:
+            broken.append(t)
+        else:
+            answered.append(t)
+    return answered, broken, unjudged
+
+
+def run_answers(
+    folder: Path, items: Mapping[str, Item]
+) -> tuple[list[AnswerRow], list[TrialRecord], dict[str, str]]:
+    """The answered trials of `run_trials` as `--answers` rows, with its broken trials and
+    unjudged items. Each row's models are the plan's model, the one every request of the
+    run is sent to. ValueError names the file or the trial it cannot read."""
+    model = load_plan(folder / RUN_FILES["plan"]).model
+    answered, broken, unjudged = run_trials(folder, items)
+    rows = []
+    for t in answered:
+        path = folder / RUN_FILES["transcripts"] / f"{t.prompt_id}.json"
+        answer = _transcript_answer(path)
+        if sha256_text(answer) != t.answer_sha256:
+            raise ValueError(
+                f"{path.name}: its answer does not hash to the answer_sha256 of trial {t.prompt_id}"
+            )
+        try:
+            rows.append(
+                AnswerRow(
+                    answer_id=t.prompt_id,
+                    item_id=t.case_id,
+                    arm=t.arm,
+                    trial=t.trial,
+                    answer=answer,
+                    answer_usd=t.model_cost_usd,
+                    models=(model,),
+                )
+            )
+        except ValidationError as e:
+            raise ValueError(f"trial {t.prompt_id}: {e}") from e
+    return rows, broken, unjudged
+
+
+def _transcript_answer(path: Path) -> str:
+    """The text of a transcript's last assistant turn: the answer its trial's loop ended
+    at."""
+    try:
+        messages = json.loads(path.read_text(encoding="utf-8"))["messages"]
+        turns = [m["content"] for m in messages if m["role"] == "assistant"]
+        return _text_of(turns[-1]) if turns else ""
+    except OSError as e:
+        raise ValueError(f"{path.name}: {e.strerror or e}") from e
+    except (ValueError, LookupError, TypeError, AttributeError) as e:
+        raise ValueError(f"{path.name}: not a transcript of a trial's messages") from e
 
 
 # ---------------------------------------------------------------- extraction
@@ -999,10 +1100,9 @@ class Prompts:
 
 
 def _prompt_files(spec: VerifierSpec) -> dict[str, str]:
-    """Each prompt file and the rubric under the spec's prompts directory, by name.
-    `judge_config` hashes these files by name and bytes, which covers the list without it
-    being one of the constants the judge's entry names; `load_prompts`, whose code the
-    entry names, reads the files only through this helper."""
+    """Each prompt file and the rubric under the spec's prompts directory, by name: the
+    texts `load_prompts` renders and `judge_config` hashes, so the fingerprint covers what
+    a run reads, the list of files included."""
     d = ROOT / spec.prompts_dir
     return {name: (d / name).read_text(encoding="utf-8") for name in (*PROMPT_FILES, RUBRIC_FILE)}
 
@@ -1451,13 +1551,14 @@ def judgment_row(
 
 
 def input_lines(items: Mapping[str, Item], answers: Sequence[AnswerRow]) -> list[str]:
-    """Items whose gold no person wrote or verified, and answers the run cannot judge."""
-    lines = []
-    for item in items.values():
-        try:
-            require_people_gold([{"id": item.id, "gold": item.gold}])
-        except GoldProvenanceError as e:
-            lines.append(f"items: {e}")
+    """Answered items whose gold no person wrote or verified, and answers the run cannot
+    judge. An item no answer names is not judged, so its gold is not read."""
+    named = {a.item_id for a in answers}
+    lines = [
+        f"items: {why}"
+        for item in items.values()
+        if item.id in named and (why := gold_refusal(item))
+    ]
     seen: set[str] = set()
     answered: set[tuple[str, str, int]] = set()
     for a in answers:
@@ -1898,10 +1999,37 @@ def _refuse_judged_twice(path: str, rows_of: Mapping[str, Sequence[Mapping[str, 
         raise ValueError(f"{path}: judged twice: {'; '.join(twice)}")
 
 
+def _refuse_cohorts_apart(
+    path: str, rows: Sequence[Mapping[str, Any]], items: Mapping[str, Item]
+) -> None:
+    """ValueError for `--by`, which reads an item's cohort both from its judgments and from
+    `items`, so the two must agree: a judgment without a cohort refuses, and so does one
+    whose cohort differs from its item's in `items`, as when `--items` is not the file
+    that was judged. With `--from-run`, such an item would otherwise count in two cohorts:
+    its judgments in theirs, its trials that broke before an answer in the one `items`
+    names."""
+    if any(not r.get("cohort") for r in rows):
+        raise ValueError(f"{path}: a judgment has no cohort, which --by reads")
+    apart = sorted(
+        {
+            (str(r["item_id"]), str(r["cohort"]))
+            for r in rows
+            if str(r["cohort"]) != items[str(r["item_id"])].cohort
+        }
+    )
+    if apart:
+        raise ValueError(
+            f"{path}: a judgment's cohort is not its item's in --items: "
+            + "; ".join(f"item {i} judged in {c}, listed in {items[i].cohort}" for i, c in apart)
+        )
+
+
 def gate(args: argparse.Namespace) -> int:
     """`gate`: arm B against arm A over one judgments file of one judge, under its trust
-    snapshot. ERROR answers are broken runs of their arm, never WRONG. Rows of other arms
-    are not compared."""
+    snapshot and the few-cluster rule. ERROR answers, and with `--from-run` the run's
+    trials that broke before an answer, are broken runs of their arm, never WRONG. Rows of
+    other arms are not compared. `--by cohort` adds each cohort's gate after the pooled
+    one, whose verdict alone sets the exit code."""
     try:
         rows = [row for _, row in _jsonl(Path(args.judgments))]
         rows_of = {arm: [r for r in rows if r.get("arm") == arm] for arm in (args.a, args.b)}
@@ -1925,7 +2053,11 @@ def gate(args: argparse.Namespace) -> int:
             raise ValueError(
                 f"{args.judgments} was judged by {judged}; --spec and --scoring describe {fp}"
             )
-        gold = _gold_of(read_items(Path(args.items)), {str(r["item_id"]) for r in compared})
+        items = read_items(Path(args.items))
+        gold = _gold_of(items, {str(r["item_id"]) for r in compared})
+        if args.by:
+            _refuse_cohorts_apart(args.judgments, compared, items)
+        receipts = _run_receipts(args.from_run, items)
         ctx = judge_context(
             args,
             fingerprint=judged,
@@ -1937,23 +2069,102 @@ def gate(args: argparse.Namespace) -> int:
         )
     except (OSError, ValueError) as e:
         return _refused([str(e)])
+    result = _paired(args, rows_of, ctx, receipts)
+    lines = [*result.lines(), *_arm_lines(rows_of, scoring.alpha)]
+    if args.by:
+        lines += _cohort_lines(args, rows_of, ctx, receipts, items)
+    print("\n".join(lines))
+    return GATE_EXIT[result.verdict]
+
+
+def _run_receipts(folder: str | None, items: Mapping[str, Item]) -> list[TrialRecord]:
+    """The trials of the `--from-run` folder that broke before an answer; none without one.
+    A ValueError of `run_trials` is raised again under the folder's name."""
+    if not folder:
+        return []
+    try:
+        return run_trials(Path(folder), items)[1]
+    except ValueError as e:
+        raise ValueError(f"{folder}: {e}") from e
+
+
+def _paired(
+    args: argparse.Namespace,
+    rows_of: Mapping[str, Sequence[Mapping[str, Any]]],
+    judge: JudgeContext,
+    receipts: Sequence[TrialRecord],
+    *,
+    confirm_few_clusters: int = FEW_CLUSTERS,
+) -> GateResult | WithheldResult:
+    """Arm B against arm A over `rows_of`, an answer keyed by its item and trial and
+    clustered by its item, under the few-cluster rule unless `confirm_few_clusters` is 0.
+    ERROR answers and the `receipts`, trials that broke before an answer, are broken runs
+    of their arm."""
     a, b = (rows_of[arm] for arm in (args.a, args.b))
     labels = [{(r["item_id"], r["trial"]): list(r["repeat_labels"]) for r in g} for g in (a, b)]
     broken = [
-        {(r["item_id"], r["trial"]): r["reason"] for r in g if r["label"] == "ERROR"}
-        for g in (a, b)
+        {(t.case_id, t.trial): t.broken for t in receipts if t.arm == arm}
+        | {(r["item_id"], r["trial"]): r["reason"] for r in rows_of[arm] if r["label"] == "ERROR"}
+        for arm in (args.a, args.b)
     ]
-    result = gate_from_args(
+    return gate_from_args(
         args,
         labels[0],
         labels[1],
-        judge=ctx,
-        clusters={(r["item_id"], r["trial"]): str(r["item_id"]) for r in compared},
+        judge=judge,
+        clusters={(r["item_id"], r["trial"]): str(r["item_id"]) for r in (*a, *b)},
         broken_a=broken[0],
         broken_b=broken[1],
+        confirm_few_clusters=confirm_few_clusters,
     )
-    print("\n".join([*result.lines(), *_arm_lines(rows_of, scoring.alpha)]))
-    return GATE_EXIT[result.verdict]
+
+
+def _cohort_lines(
+    args: argparse.Namespace,
+    rows_of: Mapping[str, Sequence[Mapping[str, Any]]],
+    judge: JudgeContext,
+    receipts: Sequence[TrialRecord],
+    items: Mapping[str, Item],
+) -> list[str]:
+    """`--by cohort`: the gate of each cohort the judgments or the compared arms' receipts
+    name, under the pooled gate's judge and the few-cluster rule. A receipt counts in its
+    item's cohort in `items`, the one `gate` holds each judgment to, so an item whose every
+    compared trial broke, which no judgment names, counts in its cohort as in the pooled
+    gate. A cohort of fewer than `RULES.min_units` items is reported, never gated: it
+    prints its gate's lines without a verdict, so the rule, which confirms a verdict, is
+    off. No cohort changes the exit code, which the pooled verdict sets."""
+    receipts_of: dict[str, list[TrialRecord]] = {}
+    for t in receipts:
+        if t.arm in rows_of:
+            receipts_of.setdefault(items[t.case_id].cohort, []).append(t)
+    cohorts = {str(r["cohort"]) for g in rows_of.values() for r in g} | receipts_of.keys()
+    lines = ["by cohort, beside the pooled verdict, which alone sets the exit code:"]
+    for cohort in sorted(cohorts):
+        of = {arm: [r for r in g if str(r["cohort"]) == cohort] for arm, g in rows_of.items()}
+        broke = receipts_of.get(cohort, [])
+        n = len({r["item_id"] for g in of.values() for r in g} | {t.case_id for t in broke})
+        gated = n >= RULES.min_units
+        result = _paired(args, of, judge, broke, confirm_few_clusters=FEW_CLUSTERS if gated else 0)
+        if gated:
+            lines.append(f"cohort {cohort}: {plural(n, 'item')}, gated")
+            lines += [f"  {line}" for line in result.lines()]
+        else:
+            lines.append(
+                f"cohort {cohort}: {plural(n, 'item')}, below {RULES.min_units}: reported, "
+                "not gated"
+            )
+            lines += [f"  {line}" for line in _reported(result)]
+    return lines
+
+
+def _reported(result: GateResult | WithheldResult) -> list[str]:
+    """A reported cohort's gate lines without any verdict: its run health and its
+    intervals, observed and, under a trust snapshot of the judge, judge-calibrated; or why
+    it has none."""
+    lines = result.lines(verdict=False)
+    if isinstance(result, WithheldResult):
+        lines.append(f"no interval: withheld — {result.reason}")
+    return lines
 
 
 def _trial_rule(answers_per_item: Collection[int]) -> str:
@@ -2010,13 +2221,42 @@ def suite_body(args: argparse.Namespace) -> int:
             "judge": judge,
         },
     }
-    Path(args.out).write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
     counts = Counter(o["candidate"] for o in outcomes)
     print(
         f"wrote {args.out}: {len(outcomes)} cases, {counts['pass']} pass, {counts['fail']} fail, "
         f"{counts['unavailable']} unavailable; judge {judge}. Record it with "
         f"`loom suites submit {args.out} --namespace <namespace> --apply`"
     )
+    return 0
+
+
+def answers(args: argparse.Namespace) -> int:
+    """`answers`: a read-surface run folder's answers as an `--answers` file. The trials
+    that broke before an answer and the items whose answers cannot be judged are listed
+    apart. Nothing is written when a file cannot be read, a trial's item is not in
+    `--items`, a transcript does not hold its trial's answer, or a trial's answer is not
+    an `--answers` line."""
+    try:
+        items = read_items(Path(args.items))
+    except (OSError, ValueError) as e:
+        return _refused([str(e)])
+    try:
+        rows, broken, unjudged = run_answers(Path(args.from_run), items)
+    except ValueError as e:
+        return _refused([f"{args.from_run}: {e}"])
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("".join(row.model_dump_json() + "\n" for row in rows), encoding="utf-8")
+    lines = [
+        f"wrote {out}: {len(rows)} answers; broken trials left out: {len(broken)}; "
+        f"items not judged: {len(unjudged)}"
+    ]
+    lines += [f"  arm {t.arm} item {t.case_id} trial {t.trial}: {t.broken}" for t in broken]
+    lines += [f"  {why}" for _, why in sorted(unjudged.items())]
+    print("\n".join(lines))
     return 0
 
 
@@ -2136,8 +2376,31 @@ def _parser() -> argparse.ArgumentParser:
     g.add_argument("--judgments", required=True, help="a run's judgments.jsonl")
     g.add_argument("--a", required=True, help="the base arm")
     g.add_argument("--b", required=True, help="the arm compared against it")
+    g.add_argument(
+        "--by",
+        choices=("cohort",),
+        default="",
+        help="also gate each cohort of the judgments and the --from-run receipts; a cohort "
+        f"of fewer than {RULES.min_units} items prints its interval as reported, and only "
+        "the pooled verdict sets the exit code",
+    )
+    g.add_argument(
+        "--from-run",
+        default="",
+        help="the read_surface.py run folder the answers came from: its trials that broke "
+        "before an answer are broken runs of their arm",
+    )
     add_gate_arguments(g, repeats=False, credit=False, verdict=False)  # it prints the verdict
     _suite_body_parser(sub)
+    a = sub.add_parser("answers", help="write a read_surface.py run's answers as --answers")
+    a.add_argument("--from-run", required=True, help="the read_surface.py run folder")
+    a.add_argument(
+        "--items",
+        required=True,
+        help="the run's items: the trials of an item whose gold no person wrote or verified "
+        "are left out",
+    )
+    a.add_argument("--out", required=True, help="the JSONL file the answers are written to")
     return ap
 
 
@@ -2149,6 +2412,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return asyncio.run(run(args))
     if args.command == "suite-body":
         return suite_body(args)
+    if args.command == "answers":
+        return answers(args)
     return gate(args)
 
 

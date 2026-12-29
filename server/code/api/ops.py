@@ -100,6 +100,8 @@ from server.code.api.models_repos import (
     CodeRepoSetSourceOutput,
     CodeReposInput,
     CodeReposOutput,
+    CodeRepoUpdateInput,
+    CodeRepoUpdateOutput,
 )
 from server.code.api.models_review import (
     CodePrCheckInput,
@@ -209,9 +211,11 @@ from server.code.app.repo_admin import (
     handle_code_repo_set_documents,
     handle_code_repo_set_pr_decisions,
     handle_code_repo_set_source,
+    handle_code_repo_update,
     repo_add_audit_subject,
     repo_remove_all_audit_subject,
     repo_set_access_audit_subject,
+    repo_update_audit_subject,
 )
 from server.code.app.repos import handle_code_repos
 from server.code.app.settings import handle_code_setting_facts
@@ -227,6 +231,7 @@ from server.code.app.symbol import (
     handle_code_verify,
 )
 from server.code.app.symbol_history import handle_code_symbol_history
+from server.core import per_item_scope
 from server.operations.base import Operation, Role
 from server.operations.reply_shape import DEFAULT_SHAPE, OFFSET, ReplyShape
 
@@ -249,13 +254,23 @@ def _beside_lessons(shape: ReplyShape) -> ReplyShape:
 # beside it.
 _DEFAULT_BESIDE_LESSONS = _beside_lessons(DEFAULT_SHAPE)
 
+
+def _counted_with_lessons(
+    handler: result_lessons.Handler, paths_of: result_lessons.PathsOf
+) -> result_lessons.Handler:
+    """`handler` with the lessons of the files `paths_of` names
+    (`result_lessons.WithLessons`), counting from its start what the request's scope leaves
+    out (`per_item_scope.counted`)."""
+    return per_item_scope.counted(result_lessons.WithLessons(handler, paths_of))
+
+
 OPERATIONS: list[Operation] = [
     Operation(
         name="code.search",
         session_content=True,
         input_model=CodeSearchInput,
         output_model=CodeSearchOutput,
-        handler=receipted_code_search,
+        handler=per_item_scope.counted(receipted_code_search),
         idempotent=True,
         required_role=Role.VIEWER,
         # A call may expand its query and pick among its hits with a model, so a cut never
@@ -288,7 +303,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeSymbolInput,
         output_model=CodeSymbolOutput,
-        handler=receipted_code_symbol,
+        handler=per_item_scope.counted(receipted_code_symbol),
         idempotent=True,
         required_role=Role.VIEWER,
     ),
@@ -298,7 +313,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeEditContextInput,
         output_model=CodeSymbolOutput,
-        handler=receipted_code_edit_context,
+        handler=per_item_scope.counted(receipted_code_edit_context),
         idempotent=True,
         required_role=Role.VIEWER,
     ),
@@ -306,7 +321,7 @@ OPERATIONS: list[Operation] = [
         name="code.callers",
         input_model=CodeCallersInput,
         output_model=CodeCallersOutput,
-        handler=result_lessons.WithLessons(handle_code_callers, result_lessons.edge_paths),
+        handler=_counted_with_lessons(handle_code_callers, result_lessons.edge_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         session_content_fields=_WORKING_TREE,
@@ -317,7 +332,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeCallersInput,
         output_model=CodeCallersOutput,
-        handler=result_lessons.WithLessons(handle_code_callees, result_lessons.edge_paths),
+        handler=_counted_with_lessons(handle_code_callees, result_lessons.edge_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         session_content_fields=_WORKING_TREE,
@@ -328,7 +343,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeImpactInput,
         output_model=CodeImpactOutput,
-        handler=result_lessons.WithLessons(handle_code_impact, result_lessons.impact_paths),
+        handler=_counted_with_lessons(handle_code_impact, result_lessons.impact_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         reply_shape=_DEFAULT_BESIDE_LESSONS,
@@ -357,7 +372,7 @@ OPERATIONS: list[Operation] = [
         maturity="experimental",
         input_model=CodeBisectCandidatesInput,
         output_model=CodeBisectCandidatesOutput,
-        handler=handle_code_bisect_candidates,
+        handler=per_item_scope.counted(handle_code_bisect_candidates),
         idempotent=True,
         required_role=Role.VIEWER,
         # A call may rerank its candidates with a model, so a cut never replays it: the
@@ -487,7 +502,7 @@ OPERATIONS: list[Operation] = [
         name="code.grep",
         input_model=CodeGrepInput,
         output_model=CodeGrepOutput,
-        handler=result_lessons.WithLessons(handle_code_grep, result_lessons.grep_paths),
+        handler=_counted_with_lessons(handle_code_grep, result_lessons.grep_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         reply_shape=_DEFAULT_BESIDE_LESSONS,
@@ -498,7 +513,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeReadInput,
         output_model=CodeReadOutput,
-        handler=result_lessons.WithLessons(handle_code_read, result_lessons.read_paths),
+        handler=_counted_with_lessons(handle_code_read, result_lessons.read_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         # the bundle is fitted to the reply budget as it is read (`bundle.budget_for`)
@@ -527,7 +542,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeEnclosingInput,
         output_model=CodeEnclosingOutput,
-        handler=result_lessons.WithLessons(handle_code_enclosing, result_lessons.enclosing_paths),
+        handler=_counted_with_lessons(handle_code_enclosing, result_lessons.enclosing_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         reply_shape=_DEFAULT_BESIDE_LESSONS,
@@ -538,7 +553,7 @@ OPERATIONS: list[Operation] = [
         session_content=True,
         input_model=CodeOutlineInput,
         output_model=CodeOutlineOutput,
-        handler=result_lessons.WithLessons(handle_code_outline, result_lessons.outline_paths),
+        handler=_counted_with_lessons(handle_code_outline, result_lessons.outline_paths),
         idempotent=True,
         required_role=Role.VIEWER,
         reply_shape=_DEFAULT_BESIDE_LESSONS,
@@ -715,6 +730,19 @@ OPERATIONS: list[Operation] = [
         idempotent=False,
         required_role=Role.ADMIN,
         audit=True,
+    ),
+    Operation(
+        name="code.repo.update",
+        input_model=CodeRepoUpdateInput,
+        output_model=CodeRepoUpdateOutput,
+        handler=handle_code_repo_update,
+        # A token rotation reads the remote once; the write is one claimed row read and one
+        # row write, then a forced registry refresh
+        idempotent=True,
+        required_role=Role.ADMIN,
+        audit=True,
+        audit_subject=repo_update_audit_subject,
+        maturity="experimental",
     ),
     Operation(
         name="code.repo.remove",

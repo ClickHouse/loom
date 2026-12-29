@@ -126,7 +126,7 @@ type Asked = { pair: SuggestedPair; decision: "same" | "different" | "revoke" };
 /** A refusal of a decision in the dialog's words, and whether it says the list is stale: a
  *  record of the pair gone or retired, or the decision to revoke gone. */
 function refusal(e: unknown, decision: Asked["decision"]): { line: string; stale: boolean } {
-  if (isOpAbsent(e) || E.rollingOut(e)) return { line: E.ROLLOUT, stale: false };
+  if (E.rollingOut(e)) return { line: E.ROLLOUT, stale: false };
   if (!(e instanceof ApiError)) return { line: errorLine(e), stale: false };
   if (e.detail.reason === "rollout_incomplete") return { line: E.ROLLOUT, stale: false };
   const blocking = Array.isArray(e.detail.blocking_decisions) ? e.detail.blocking_decisions : [];

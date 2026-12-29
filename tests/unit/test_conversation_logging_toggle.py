@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.unit.conversation_fakes import home_of
+
 
 @pytest.mark.asyncio
 async def test_append_is_a_noop_when_logging_disabled(monkeypatch) -> None:
@@ -76,6 +78,9 @@ async def test_append_reports_a_written_turn_and_a_duplicate(monkeypatch) -> Non
 
     monkeypatch.setattr(conversation_repo, "namespace_logging_enabled", enabled)
     monkeypatch.setattr(conversation_repo, "message_exists", exists)
+    monkeypatch.setattr(
+        conversation_repo, "message_home", home_of(conversation_repo.message_exists)
+    )
     monkeypatch.setattr(conversation_repo, "append", fake_append)
     monkeypatch.setattr(conversation_repo, "message_state", state)
     monkeypatch.setattr(conversation_repo, "embedding_state", no_vector)

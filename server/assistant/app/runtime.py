@@ -39,6 +39,8 @@ from server.assistant.api.models import (
     AssistantNotChecked,
     ChartDropped,
     Clarification,
+    DecisionHistory,
+    HistoryVersion,
     ScreenWithheld,
 )
 from server.assistant.api.models_chat import MirroredEvent
@@ -58,7 +60,7 @@ from server.assistant.app import (
 )
 from server.assistant.app import answer_set as answer_set_app
 from server.assistant.app.tools import Receipt, reads_content
-from server.assistant.domain import live_cites, trail
+from server.assistant.domain import decision_history, live_cites, trail
 from server.assistant.domain.answer_set import (
     AnswerSet,
     HomeLeftOut,
@@ -71,7 +73,7 @@ from server.assistant.domain.live_cites import LIVE_OP
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of, unnamed
 from server.assistant.domain.support import NONE, UNCHECKED, is_abstention
-from server.auth import reach, sharing
+from server.auth import agents, reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
 from server.auth.context import principal_of
@@ -107,10 +109,10 @@ from server.live.app import proven as live_proven
 from server.live.domain.proven import cited_statements, read_addresses
 from server.llm.customer import refuse_switched_off
 from server.memory.app import run_reads
+from server.memory.domain.decision_lineage_links import CHAIN_RELATIONS
 from server.observability import inflight, invocation, metrics
 from server.observability.budget import operation_over_share
 from server.observability.consumer import ASSISTANT_CONSUMER
-from server.observability.event_args import RESULT_PREFIX
 from server.observability.run_context import set_ledger_run
 from server.observability.traffic_class import current_traffic_class
 from server.operations.base import Role
@@ -267,6 +269,9 @@ class Answer:
     # Why the outbound screen withheld it: `block` (it found what the org keeps out of a
     # shared audience) or `unavailable` (it could not run); '' when it did not.
     screen_withheld: ScreenWithheld = ""
+    # The change history of each decision it cites two or more versions of, set once its
+    # checks pass (`_decision_history`).
+    decision_history: list[DecisionHistory] = field(default_factory=list)
 
 
 def read_echo(answer: Answer) -> dict[str, Any]:
@@ -536,7 +541,7 @@ async def _afford(org: str, namespace: str) -> None:
         ) from e
     if over:
         raise RateLimitedError(
-            f"the assistant's share of {namespace!r}'s daily model cost cap is spent",
+            f"the assistant's share of the daily model cost cap of {namespace!r} is spent",
             retry_after_s=_CAP_RETRY_S,
             reason="daily_cap",
         )
@@ -544,7 +549,7 @@ async def _afford(org: str, namespace: str) -> None:
 
 def _narrowed(answer_reach: reach.Reach | None) -> TypeGuard[reach.Reach]:
     """Whether the request's audience cuts what the asker reads (`Reach.narrowed`): the
-    answer then reads for that audience, under a token bound to it, and reads no mirror."""
+    answer then reads for that audience, under a token bound to it."""
     return answer_reach is not None and answer_reach.narrowed
 
 
@@ -555,8 +560,7 @@ def _destination(answer_reach: reach.Reach | None) -> reach.Audience:
     alone."""
     if not _narrowed(answer_reach):
         return reach.SELF
-    audience = answer_reach.audience
-    return replace(audience, sent=reach.parse_audience(audience.wire()).sent)
+    return reach.parse_audience(answer_reach.audience.wire())
 
 
 async def answer_token(
@@ -581,7 +585,9 @@ async def answer_token(
     lists as its caller does: as the person the caller's token reads as
     (`reads_as_creator`), or, for a bot's own token, through the labels the bot's row
     declares (`reads_as_bot`). It reads its creator's live accounts (`live_accounts`) only
-    where the caller's token does and the answer reads as that token's person."""
+    where the caller's token does and the answer reads as that token's person. A trusted
+    bot's call for a person (`agents.bot_is_bearer`) keeps the bot as `impersonated_by`,
+    so each tool call reads for that bot and that person as the call did."""
     audience = answer_reach.audience.wire() if _narrowed(answer_reach) else ""
     jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
     claimed = current_traffic_class() or None
@@ -643,6 +649,7 @@ async def answer_token(
         session_protection=protected_for(auth),
         answer_mirrors=mirrored and protected_for(auth),
         traffic_class=claimed,
+        impersonated_by=auth.impersonated_by if agents.bot_is_bearer(auth) else "",
     )
     return token, answer_set
 
@@ -723,8 +730,9 @@ async def _admitted(
     # Its memory scans come from tool calls after model calls: admitted now or refused
     # before any spend, never partway through the answer.
     tenant_slots.admit_vector_scans(org)
-    # A narrowed audience reads no mirror (`reach`), so there is no mirrored answer to fix.
-    mirrored = False if _narrowed(answer_reach) else await _mirror_admission(org, readable)
+    # Under every reach: which mirrored copies an audience reads is the read plan's call
+    # (`source_access.prepare`), made for each tool call under the answer's token.
+    mirrored = await _mirror_admission(org, readable)
     # Whether the answer's token reads the mirrors: minted from this, the token never
     # reads more than the ticket says.
     reads_mirrors = mirrored and protected_for(auth)
@@ -785,7 +793,7 @@ async def _mirror_admission(org: str, namespaces: Sequence[str]) -> bool:
         return False  # mirror reads require authenticated serving
     set_query_tag("assistant.mirror.admission")
     try:
-        sources = await source_access.has_active_mirrored_sources(org, namespaces)
+        sources = await source_access.has_active_per_item_sources(org, namespaces)
     except Exception:  # noqa: BLE001 — unknown admission must never become an ordinary answer
         request_work.mark_mirrored()
         with private_work():
@@ -987,6 +995,9 @@ async def _stream(
                     yield chunk
                 if progress:
                     yield _event("loom.text_done", answer.run_id)
+            # From the citations it sends, once screened: a history names each version by
+            # its citation's number.
+            answer.decision_history = _decision_history(answer)
             checked = _citations_event(answer, held=held is not None)
         # The deadline ends with the checks: one that fired while the turn key's marker
         # was written would fail an answer the marker says completed.
@@ -1135,18 +1146,19 @@ async def _ended(
         # The slot goes back before the answer's end goes out, so the next question never
         # finds it held; a whole answer's response gives it back with its turn key.
         ticket.release()
+    # Kept before anything is sent: a stream cancelled from here on still records its completion.
+    answer.completion = done
+    metrics.record_assistant_cost_status(done.cost_status)
     for chart in answer.charts:
         yield _event("loom.chart", answer.run_id, chart=chart.model_dump())
     yield checked
     recorded = await _record(ticket, answer)
-    done = done.model_copy(
+    answer.completion = done = done.model_copy(
         update={
             "feedback_recorded": recorded,
             "feedback_note_chars": settings.answer_feedback_note_chars if recorded else 0,
         }
     )
-    answer.completion = done
-    metrics.record_assistant_cost_status(done.cost_status)
     log.debug(
         "assistant answer done run=%s status=%s cost=%s",
         answer.run_id,
@@ -1221,13 +1233,65 @@ async def _verify(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> No
                 metrics.record_assistant_chart_dropped(dropped.reason)
 
 
+def _decision_history(answer: Answer) -> list[DecisionHistory]:
+    """The change histories of `answer`'s verified decision citations
+    (`decision_history.history_groups`), over the decision links its own `memory.chain`
+    reads served: a link read in an earlier answer is no evidence for this one."""
+    cited = [
+        decision_history.CitedVersion(
+            number, c.ref, c.namespace, d.version, d.said_at, d.state, d.line
+        )
+        for number, c in enumerate(answer.citations, 1)
+        if c.kind == "memory" and c.verified and (d := c.decision) is not None
+    ]
+    if len(cited) < 2:
+        return []
+    receipts = answer.state.receipts if answer.state else []
+    groups = decision_history.history_groups(cited, _chain_edges(receipts))
+    return [
+        DecisionHistory(
+            versions=[
+                HistoryVersion(
+                    citation=v.number,
+                    memory_key=v.memory_key,
+                    namespace=v.namespace,
+                    version=v.version,
+                    said_at=v.said_at,
+                    state=v.state,
+                    line=decision_history.version_line(position, v.state, v.line),
+                )
+                for position, v in enumerate(group, 1)
+            ]
+        )
+        for group in groups
+    ]
+
+
+def _chain_edges(receipts: Sequence[Receipt]) -> Iterator[tuple[str, str]]:
+    """The `(from_key, to_key)` of each decision link of the answer's `memory.chain` reads
+    (`CHAIN_RELATIONS`), whichever direction the chain was read in: a link reads both its
+    ends from those two keys."""
+    for receipt in receipts:
+        if receipt.op != "memory.chain":
+            continue
+        edges = receipt.result.get("edges")
+        for edge in edges if isinstance(edges, list) else ():
+            if not isinstance(edge, dict):
+                continue
+            if edge.get("relation") in CHAIN_RELATIONS:
+                start, end = edge.get("from_key"), edge.get("to_key")
+                if isinstance(start, str) and isinstance(end, str) and start and end:
+                    yield start, end
+
+
 def _citations_event(answer: Answer, *, held: bool) -> bytes:
     """The answer's `loom.citations`: its citations, support, what its searches covered
     (`searched`, `coverage`), whether it wrapped up and what it did not check, what it did
-    with the caller's history (`history_used`), the charts it left out (`charts_dropped`;
-    its charts go out as events of their own, `_ended`), what it asks in place of
-    answering (`clarification`) and its steps, each `unnamed` for an answer `held` for the
-    outbound screen."""
+    with the caller's history (`history_used`), the change history of each decision it
+    cites two or more versions of (`decision_history`), the charts it left out
+    (`charts_dropped`; its charts go out as events of their own, `_ended`), what it asks
+    in place of answering (`clarification`) and its steps, each `unnamed` for an answer
+    `held` for the outbound screen."""
     steps = {"steps": _steps(answer, held=held)}
     return _event(
         "loom.citations",
@@ -1240,6 +1304,7 @@ def _citations_event(answer: Answer, *, held: bool) -> bytes:
         wrapped_up=answer.wrapped_up,
         not_checked=[n.model_dump() for n in answer.not_checked],
         history_used=answer.history_used.model_dump(),
+        decision_history=[h.model_dump() for h in answer.decision_history],
         charts_dropped=[d.model_dump() for d in answer.charts_dropped],
         clarification=answer.clarification.model_dump() if answer.clarification else None,
         **read_echo(answer),
@@ -1259,11 +1324,12 @@ def _note_trail(work: request_work.RequestWork | None, text: str, answer: Answer
     try:
         abstained = is_abstention(text)
         check_failed = bool(answer.unknown_names) or any(not c.verified for c in answer.citations)
-        columns = trail.trail_args(
-            text, support=answer.support, abstained=abstained, check_failed=check_failed
-        )
         if work is not None:
-            work.answer_facts.update({k.removeprefix(RESULT_PREFIX): v for k, v in columns.items()})
+            work.answer_facts.update(
+                trail.trail_args(
+                    text, support=answer.support, abstained=abstained, check_failed=check_failed
+                )
+            )
         metrics.record_answer_support(
             grade=answer.support, check_failed=check_failed, abstain=abstained
         )

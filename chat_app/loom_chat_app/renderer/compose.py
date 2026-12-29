@@ -6,10 +6,10 @@ plain names, then it is parsed as Markdown (`markdown.parse`). A link it writes 
 link only to a host one of its verified citations names, or the configured docs or
 dashboard host. The body is the header (under delivery to the asker, the question and a
 link to it; when it comes late, the late-reply line) and the answer. The tail is the
-support lines, the numbered sources under one section, the attachments note, the
-caller's trailer, the cost footer and the buttons. `answer_parts` splits them into
-messages (`split.parts`), never leaving out any of the tail; the runner and the preview
-of the `answer` entry both compose through it.
+support lines, the numbered sources under one section, the change histories, the
+attachments note, the caller's trailer, the cost footer and the buttons. `answer_parts`
+splits them into messages (`split.parts`), never leaving out any of the tail; the runner
+and the preview of the `answer` entry both compose through it.
 """
 
 from __future__ import annotations
@@ -82,6 +82,7 @@ def answer_document(
     if lines:
         heading = ir.Context((ir.Text(inventory.text("sources_heading", {})),))
         tail.append(ir.Section(ir.SOURCES_BLOCK, (heading, *lines)))
+    tail += sources.history_blocks(answer, numbered)
     if (note := sources.attachments_note(files)) is not None:
         tail.append(note)
     tail += trailer

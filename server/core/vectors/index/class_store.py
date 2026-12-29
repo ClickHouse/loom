@@ -261,13 +261,9 @@ class Statements:
     def __init__(self, cls: VectorClass) -> None:
         spec = CLASS_INDEXES[cls]
         self.index, self.staging = spec.index_table, spec.staging_table
-        self.partition_ids = {
-            False: _partition_ids(self.index),
-            True: _partition_ids(self.staging),
-        }
+        self.partition_ids = {table: _partition_ids(table) for table in (self.index, self.staging)}
         self.sample_one = {
-            False: f"{_sample(self.index)} LIMIT 1",
-            True: f"{_sample(self.staging)} LIMIT 1",
+            table: f"{_sample(table)} LIMIT 1" for table in (self.index, self.staging)
         }
         self.sample_staging = (
             f"{_sample(self.staging)} ORDER BY cityHash64({_KEY}), {_KEY} LIMIT {{n:UInt32}}"
@@ -312,11 +308,10 @@ class Statements:
         )
         # The namespaces that hold a row of the graph table, each with whether it holds a
         # `method` row.
-        self.indexed_named = (
-            "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace FROM "
-            f"{spec.state_table} FINAL WHERE slot = '{METHOD}') AS named FROM "
-            f"(SELECT org, namespace FROM {self.index} GROUP BY org, namespace) "
-            "ORDER BY org, namespace"
+        self.indexed = (
+            "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace "
+            f"FROM {spec.state_table} FINAL WHERE slot = '{METHOD}') AS method "
+            f"FROM {self.index} GROUP BY org, namespace ORDER BY org, namespace"
         )
 
 
@@ -354,7 +349,9 @@ class ClassIndexStore:
     """The build's `IndexStore` of one class's shared graph index. A class's index rows
     carry no TTL, so a walk's `days` and `grace_s` are 0 (`class_index_build.py`) and its
     statements take neither: a row whose base row expired counts as a dead row. `fill`,
-    `missing` and `counts` accept the two for the protocol alone and ignore them."""
+    `missing` and `counts` accept the two for the protocol alone and ignore them. A
+    statement's `table` is the class's graph table or its staging table, checked before
+    the statement names it."""
 
     def __init__(self, cls: VectorClass, *, ch: _CHClient | None = None) -> None:
         self.cls = cls
@@ -365,6 +362,13 @@ class ClassIndexStore:
     @property
     def client(self) -> _CHClient:
         return self._ch or _default_client()
+
+    def _table(self, table: str) -> str:
+        """`table` when it is the graph table or the staging table; raises ValueError
+        before any statement names another."""
+        if table not in (self.sql.index, self.sql.staging):
+            raise ValueError(f"{table} is no table of the {self.cls} index")
+        return table
 
     # The walk's cursor: '' for the start, else the place of a base table in `bases` and
     # an item key of it.
@@ -432,12 +436,12 @@ class ClassIndexStore:
         dim: int,
         after: str,
         upto: str,
-        staged: bool = False,
+        table: str,
         days: int = 0,
     ) -> int:
-        """The live heads of a range that hold no index row, or no row of the staging
-        table with `staged`."""
-        target = self.sql.staging if staged else self.sql.index
+        """The live heads of a range that hold no row of `table`, the graph table or the
+        staging table."""
+        target = self._table(table)
         n = 0
         for spec, bounds in self._ranges(after, upto):
             sql = missing_sql(spec.table, target, "after" in bounds, "upto" in bounds)
@@ -456,13 +460,13 @@ class ClassIndexStore:
         after: str,
         upto: str,
         rows: int,
-        staged: bool = False,
+        table: str,
         days: int = 0,
     ) -> None:
         """Copy the index rows of at most `rows` of those heads of each base table of the
-        range into the index table, or the staging table with `staged`, inside
-        ClickHouse, at the `background` traffic class's priority."""
-        target = self.sql.staging if staged else self.sql.index
+        range into `table`, the graph table or the staging table, inside ClickHouse, at
+        the `background` traffic class's priority."""
+        target = self._table(table)
         for spec, bounds in self._ranges(after, upto):
             sql = fill_sql(spec.table, target, "after" in bounds, "upto" in bounds)
             params = {"org": org, "ns": namespace, "model": model, "dim": dim, "rows": rows}
@@ -483,10 +487,12 @@ class ClassIndexStore:
         upto: str | None,
         days: int = 0,
         grace_s: int = 0,
+        table: str,
     ) -> dict[str, int]:
-        """The index rows of the range from `after` up to `upto`, or to the end for None:
-        how many (`n`), their distinct (scope, key, version) (`keys`) and the dead rows
-        among them (`dead`)."""
+        """The rows of the graph table `table` of the range from `after` up to `upto`,
+        or to the end for None: how many (`n`), their distinct (scope, key, version)
+        (`keys`) and the dead rows among them (`dead`)."""
+        CLASS_INDEXES[self.cls].checked_table(table)
         total = dict.fromkeys(COUNT_NAMES, 0)
         for spec, bounds in self._ranges(after, upto):
             sql = counts_sql(spec.table, self.sql.index, "after" in bounds, "upto" in bounds)
@@ -500,21 +506,21 @@ class ClassIndexStore:
                 total[name] += int(rows[0][name]) if rows else 0
         return total
 
-    async def partition_ids(
-        self, org: str, namespace: str, *, model: str, staged: bool = False
-    ) -> list[str]:
-        """The ids of the namespace's partitions of `model` in the graph table, or the
-        staging table with `staged`, read under the namespace's own predicate."""
+    async def partition_ids(self, org: str, namespace: str, *, model: str, table: str) -> list[str]:
+        """The ids of the namespace's partitions of `model` in `table`, the graph table or
+        the staging table, read under the namespace's own predicate."""
         rows = await self.client.query_all(
-            self.sql.partition_ids[staged], params={"org": org, "ns": namespace, "model": model}
+            self.sql.partition_ids[self._table(table)],
+            params={"org": org, "ns": namespace, "model": model},
         )
-        table = self.sql.staging if staged else self.sql.index
         return staging.checked_ids(table, (str(row["partition_id"]) for row in rows))
 
-    async def parts(self, org: str, namespace: str, *, model: str) -> dict[str, Any]:
-        """The index's active parts on the replica that answers, as the document index
-        reads its own."""
-        ids = await self.partition_ids(org, namespace, model=model)
+    async def parts(self, org: str, namespace: str, *, model: str, table: str) -> dict[str, Any]:
+        """The index's active parts in the graph table `table` on the replica that
+        answers, as the document index reads its own."""
+        ids = await self.partition_ids(
+            org, namespace, model=model, table=CLASS_INDEXES[self.cls].checked_table(table)
+        )
         names = ("parts", "n", "estimate", "disk_bytes")
         if not ids:
             return {**dict.fromkeys(names, 0), "part_rows": []}
@@ -543,11 +549,9 @@ class ClassIndexStore:
         )
         return int(rows[0]["n"] or 0) if rows else 0
 
-    async def stored_key(
-        self, org: str, namespace: str, *, model: str, staged: bool = False
-    ) -> Key | None:
+    async def stored_key(self, org: str, namespace: str, *, model: str, table: str) -> Key | None:
         row = await self.client.query_one(
-            self.sql.sample_one[staged], {"org": org, "ns": namespace, "model": model}
+            self.sql.sample_one[self._table(table)], {"org": org, "ns": namespace, "model": model}
         )
         return _key(row) if row else None
 
@@ -621,10 +625,12 @@ class ClassIndexStore:
         count: int,
         candidate_list: int,
         seconds: int,
+        table: str,
     ) -> dict[str, float]:
-        """Load the graphs of every partition of the namespace on every replica with a
-        candidate read of the stored vector of the key `of`; each replica that returned
-        candidates, with its clock's time then."""
+        """Load the graphs of every partition of the namespace in the graph table `table`
+        on every replica with a candidate read of the stored vector of the key `of`; each
+        replica that returned candidates, with its clock's time then."""
+        CLASS_INDEXES[self.cls].checked_table(table)
         with statement_timeout(seconds):
             return await warm_replicas.warm_up(
                 self.client,
@@ -633,12 +639,15 @@ class ClassIndexStore:
                 read_settings=graph_read_settings(count, candidate_list, seconds),
             )
 
-    async def indexed(self) -> dict[tuple[str, str], bool]:
-        """Every (org, namespace) that holds a row of the graph table, in order, and
-        whether it holds a `method` row. The class's state is ClickHouse's under either
-        authority."""
-        rows = await self.client.query_all(self.sql.indexed_named)
-        return {(str(r["org"]), str(r["namespace"])): bool(r["named"]) for r in rows}
+    async def indexed(self) -> list[tuple[str, str, str, bool]]:
+        """Each (graph table, org, namespace) where the graph table holds a row of the
+        namespace, in order, and whether the namespace holds a `method` row. The class's
+        state is ClickHouse's under either authority, and the class has one graph
+        table."""
+        rows = await self.client.query_all(self.sql.indexed)
+        return [
+            (self.sql.index, str(r["org"]), str(r["namespace"]), bool(r["method"])) for r in rows
+        ]
 
     async def staging_load_probe(
         self,

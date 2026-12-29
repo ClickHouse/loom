@@ -31,7 +31,11 @@ from pydantic import (
     TypeAdapter,
 )
 
+from server.knowledge.domain import audience_admission
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION, Enrolment
 from server.knowledge.domain.sources import (
+    ACK_DUE_AT,
+    COLLECTION_WIDE_ACK,
     DEFAULT_IDENTITY_KIND,
     DISCOVER_ORG_WIDE,
     GROUP_EVIDENCE,
@@ -40,6 +44,7 @@ from server.knowledge.domain.sources import (
     NAMESPACE_ACCESS,
     ORG_IDENTITY,
     READS_AS,
+    UPSTREAM_RIGHTS,
     GroupEvidence,
     KnowledgeSource,
     WorkerSourceHistory,
@@ -80,13 +85,13 @@ OWNER_WEBHOOK_MIGRATION: Final = 418
 
 
 # The start of every assigned source's addresses.
-_COPY_ADDRESSES = "source-doc:"
+COPY_ADDRESSES = "source-doc:"
 
 
 def assigned_prefix(source_id: str) -> str:
     """The start of every address one assigned source's copies live at: one key range of
     `loom.documents`, so what the source owns is found by its id, never by its name."""
-    return f"{_COPY_ADDRESSES}{source_id}:"
+    return f"{COPY_ADDRESSES}{source_id}:"
 
 
 def is_copy_address(source_uri: str) -> bool:
@@ -94,13 +99,13 @@ def is_copy_address(source_uri: str) -> bool:
     whichever source's. A worker's copy is written there and never moved, so a document
     at any other address is no worker's copy; one a member wrote may be at such an
     address, so the row's actor still decides."""
-    return source_uri.startswith(_COPY_ADDRESSES)
+    return source_uri.startswith(COPY_ADDRESSES)
 
 
 def _copies_sql(params: dict[str, Any]) -> str:
     """`is_copy_address` as a term over the column `source_uri`, its one value set in
     `params` under `wh_prefix`, the name every withheld term binds it to."""
-    params["wh_prefix"] = _COPY_ADDRESSES
+    params["wh_prefix"] = COPY_ADDRESSES
     return "startsWith(source_uri, {wh_prefix:String})"
 
 
@@ -117,19 +122,21 @@ def copy_source_id(source_uri: str) -> str:
     """The source id a copy address names: the 36 characters after the start every
     assigned source's addresses share; '' for any other address and for one too short
     to hold an id."""
-    start = len(_COPY_ADDRESSES)
+    start = len(COPY_ADDRESSES)
     if not is_copy_address(source_uri) or len(source_uri) < start + _SOURCE_ID_LENGTH:
         return ""
     return source_uri[start : start + _SOURCE_ID_LENGTH]
 
 
-def copy_source_sql(params: dict[str, Any], *, start: str = "copy_start") -> str:
-    """`copy_source_id` as an expression over the column `source_uri`, with its one
+def copy_source_sql(
+    params: dict[str, Any], *, start: str = "copy_start", column: str = "source_uri"
+) -> str:
+    """`copy_source_id` as an expression over the address column `column`, with its one
     value set in `params` under the name `start`. An address that is no copy address
-    gives other characters, so a statement that uses it also holds `source_uri` to the
+    gives other characters, so a statement that uses it also holds the column to the
     copy addresses."""
-    params[start] = len(_COPY_ADDRESSES) + 1
-    return f"substring(source_uri, {{{start}:UInt8}}, {_SOURCE_ID_LENGTH})"
+    params[start] = len(COPY_ADDRESSES) + 1
+    return f"substring({column}, {{{start}:UInt8}}, {_SOURCE_ID_LENGTH})"
 
 
 _Pairs = list[tuple[str, str]]
@@ -141,6 +148,7 @@ def withheld_sql(
     params: dict[str, Any],
     *,
     fields: Callable[[_Pairs], Iterable[_Pairs]],
+    name: str = "wh_pairs",
 ) -> str:
     """A WHERE term over the columns `namespace` and `source_uri` that leaves out every
     copy address of the `(namespace, source id)` `pairs` and every copy address of the
@@ -152,9 +160,10 @@ def withheld_sql(
     `fields` cuts the sorted pairs into the lists one parameter each carries. A
     parameter travels as one form field, which ClickHouse bounds, so a caller that
     binds the term for ClickHouse passes `ch_params.chunks`, and the pairs past one
-    field's size take further parameters (`wh_pairs1`, ...). The unread namespaces are
-    among those the statement already binds in one parameter."""
-    held = _held(pairs, unread, params, fields=fields, name="wh_pairs")
+    field's size take further parameters (`wh_pairs1`, ...), or under another `name` for
+    a second set of pairs in one statement. The unread namespaces are among those the
+    statement already binds in one parameter."""
+    held = _held(pairs, unread, params, fields=fields, name=name)
     return f"NOT ({held})" if held else ""
 
 
@@ -518,6 +527,31 @@ def with_reads_as(row: KnowledgeSource, mapping: dict[str, tuple[str, ...]]) -> 
     return replace(_with_option(row, READS_AS, mapping), reads_as=mapping, reads_as_unread=False)
 
 
+def with_audience_admission(
+    row: KnowledgeSource, enrolments: tuple[Enrolment, ...]
+) -> KnowledgeSource:
+    """The assigned row `row` with its audience admission set to `enrolments`, in its field
+    and in its stored options, which hold the key only when a bot is enrolled."""
+    stored = audience_admission.stored(enrolments)
+    return replace(
+        _with_option(row, AUDIENCE_ADMISSION, stored),
+        audience_admission=enrolments,
+        audience_admission_unread=False,
+    )
+
+
+def with_ack_options(row: KnowledgeSource) -> KnowledgeSource:
+    """The assigned row `row` with its acknowledgement, upstream rights declaration and due
+    stamp, as its fields hold them, in its stored options, each key only when set."""
+    for key, value in (
+        (COLLECTION_WIDE_ACK, row.collection_wide_ack),
+        (UPSTREAM_RIGHTS, row.upstream_rights),
+        (ACK_DUE_AT, row.ack_due_at),
+    ):
+        row = _with_option(row, key, value)
+    return row
+
+
 def _with_option(row: KnowledgeSource, key: str, value: Any) -> KnowledgeSource:
     history = row.worker_history
     if history is None:
@@ -528,6 +562,7 @@ def _with_option(row: KnowledgeSource, key: str, value: Any) -> KnowledgeSource:
 
 __all__ = [
     "ASSIGNMENT",
+    "COPY_ADDRESSES",
     "DEFAULT_MAX_DOCUMENTS",
     "MAX_ASSIGNED_DOCUMENTS",
     "MAX_ASSIGNED_ITEMS",
@@ -551,6 +586,8 @@ __all__ = [
     "is_copy_address",
     "outside_copies_sql",
     "stated_bound_s",
+    "with_ack_options",
+    "with_audience_admission",
     "with_options",
     "with_reads_as",
     "withheld_sql",

@@ -65,6 +65,7 @@ from server.knowledge.domain.item_links import (
     next_page,
 )
 from server.knowledge.store import documents
+from server.knowledge.store.source_candidates import coarse_filter
 
 # Every column of each table, in schema order.
 LINK_COLUMNS: Final = (
@@ -688,7 +689,9 @@ async def relabel_record(
     ch: _CHClient | None = None,
 ) -> None:
     """The derivation record of `uri` written again with the label columns given, every
-    other column kept, at a version past its own and `now_ns`; nothing when it has none."""
+    other column kept, at a version past its own and `now_ns`; nothing when it has none.
+    The record is read on every replica's writes: a replica behind the record's newest
+    version would write an older one past every version."""
     params = {
         "org": org,
         "ns": namespace,
@@ -697,7 +700,8 @@ async def relabel_record(
         "reach_removed": list(reach_removed),
         "now_ns": now_ns,
     }
-    await (ch or _default_client()).execute(_RELABEL_RECORD, params)
+    with sequential_reads():
+        await (ch or _default_client()).execute(_RELABEL_RECORD, params)
 
 
 class DerivationRecord(NamedTuple):
@@ -1527,9 +1531,9 @@ class CandidateFilter:
     """The documents a `not_linked` filter reads as candidates: the live documents of
     `namespaces` that pass each search filter a document row answers as its chunks do. A
     filter left out here, or one a row answers more widely, keeps more candidates, never
-    fewer than the search's legs read. A read of mirrors also takes the two terms a
-    mirror's discovery statements take (`source_tags`, `access_keys`); neither admits a
-    copy, which the reader's check decides."""
+    fewer than the search's legs read. A read of mirrors also takes the terms a mirror's
+    discovery statements take (`source_tags`, and `access_keys` with `observed_tags`);
+    none admits a copy, which the reader's check decides."""
 
     namespaces: tuple[str, ...]
     # Where the sources a source filter selected keep their documents, `(namespace,
@@ -1548,6 +1552,9 @@ class CandidateFilter:
     # A read of mirrors: the stored keys that may admit the reader
     # (`ReadPlan.discovery_keys`), a narrowing that admits nobody; None = no such term.
     access_keys: tuple[str, ...] | None = None
+    # Beside `access_keys`: the tags of the observed sources whose copies the term keeps,
+    # whose lists store no key (`ReadPlan.discovery_tags`); no term without the keys.
+    observed_tags: tuple[str, ...] = ()
 
 
 # A document's creation time as its source recorded it, NULL when it records none: the
@@ -1568,8 +1575,7 @@ def _candidate_terms(f: CandidateFilter, params: dict[str, Any]) -> list[str]:
         where.append("hasAny(tags, {w_source_tags:Array(String)})")
         params["w_source_tags"] = list(f.source_tags)
     if f.access_keys is not None:
-        where.append("hasAny(access_keys, {w_acl_keys:Array(String)})")
-        params["w_acl_keys"] = list(f.access_keys)
+        where.append(coarse_filter(params, f.access_keys, f.observed_tags))
     for side, op in (("since", ">="), ("until", "<=")):
         if f.dated is not None and (bound := getattr(f.dated, side)) is not None:
             # A document whose source records no date is dated by its write time, which
@@ -1603,7 +1609,8 @@ async def witness_candidates(
     source_uri)`, with the columns a reader's check reads: one key range of
     `loom.documents` under the request's label scope over `f.namespaces`, less the
     copies `exclude` leaves out (`copy_freshness.Withheld.sql`). Over mirrors, `f` names
-    the sources whose copies the read keeps and the stored keys that may admit the reader."""
+    the sources whose copies the read keeps, the stored keys that may admit the reader and
+    the observed sources whose copies store none."""
     if not f.namespaces:
         return []
     params: dict[str, Any] = {"org": org, "w_ns": after[0], "w_uri": after[1], "n": n}

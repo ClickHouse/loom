@@ -39,6 +39,7 @@ JOURNALLED_ELSEWHERE = {
     "server.code.app.index.maintainers._write_grants": _INNER,
     "server.code.store.index.code_repos._deactivate": _INNER,
     "server.code.store.index.code_repos._decide_inheritance": _INNER,
+    "server.code.store.index.code_repos._change_fields": _INNER,
     "server.core.org_admins._insert_admin": _INNER,
     "server.core.runtime_overrides._store": _INNER,
     "server.identity.store.invites._put": _INNER,
@@ -58,6 +59,7 @@ JOURNALLED_ELSEWHERE = {
         "an offline restore's removal of the worker sources it restored, under `ungoverned`"
     ),
     "server.knowledge.store.sources._retire_where": _ERASURE,
+    "server.knowledge.store.sources.write_erased": _ERASURE,
     "server.knowledge.store.legal_holds.delete_older_versions": (
         "drops versions below a hold's newest, under `store.superseded`"
     ),

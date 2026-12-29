@@ -103,8 +103,10 @@ _resting: TtlCache[tuple[str, str], bool] = TtlCache(
 
 @dataclass(slots=True)
 class _Sweep:
-    """The count of every review org's backlog under way in this process: when it began
-    (monotonic seconds), the last org counted, and the items and the oldest wait so far."""
+    """The count of every review org's backlog under way in this process: when it was
+    started (monotonic seconds: at process start, or when the previous sweep ended or
+    failed, a pass before its first org is counted), the last org counted, and the items
+    and the oldest wait so far."""
 
     began: float = field(default_factory=time.monotonic)
     last: str = ""
@@ -152,7 +154,8 @@ async def backlog_pass() -> tuple[int | None, bool]:
     nothing, as it would read as a smaller backlog: the next pass starts a new sweep that
     reads the org again. The orgs to count are read once more when their read fails, and a
     second failure is a failed leg too (`_read_orgs_twice`). A shut cell gate counts
-    nothing, and one that shuts during the sweep holds it where it is. Returns the items it
+    nothing, and one that shuts during the sweep holds it where it is. The orgs read stop
+    at `declassify.REVIEW_ORGS_MAX`, which is logged when reached. Returns the items it
     published (None when it published none), and whether orgs were left for the next
     pass."""
     set_query_tag("label_upkeep.backlog")
@@ -160,6 +163,13 @@ async def backlog_pass() -> tuple[int | None, bool]:
     if read is None:
         return None, False
     refused, orgs = read
+    if len(orgs) >= declassify.REVIEW_ORGS_MAX:
+        # The read stops at its bound: the gauges leave out the orgs past it.
+        log.warning(
+            "labelled backlog: the orgs read reached their bound of %d; orgs past it are not "
+            "counted",
+            declassify.REVIEW_ORGS_MAX,
+        )
     sweep = _sweep
     if time.monotonic() - sweep.began > _SWEEP_FRESH_SECONDS:
         sweep.restart()

@@ -67,6 +67,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     (
+        "server.memory.store.decision_rederivations",
+        "COLUMNS",
+        "loom.decision_rederivations",
+        frozenset(),
+    ),
+    (
         "server.memory.store.session_briefs",
         "MARK_COLUMNS",
         "loom.session_brief_marks",
@@ -221,6 +227,14 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "_RULE_COLUMNS",
         "loom.namespace_policies",
         frozenset({"version"}),
+    ),
+    # The columns a replacing chunk row takes from the row it replaces; its builder sets
+    # the row's place and its two stamps itself (`set_chunks._chunk_state_row`).
+    (
+        "server.memory.app.set_chunks",
+        "_CHUNK_COLUMNS",
+        "loom.memory_chunks",
+        frozenset({"org", "namespace", "created_at", "tombstoned_at"}),
     ),
 ]
 

@@ -182,7 +182,7 @@ from server.memory.domain.read_receipts import Item, ReceiptedDocument
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.arguments import PerItemInput
-from server.operations.base import LEDGER_WITHHELD, MCP_HIDDEN
+from server.operations.base import LEDGER_HIDDEN, LEDGER_WITHHELD, MCP_HIDDEN
 from server.operations.read_projection import ProjectedRow, project, wire_names
 from server.operations.reply_shape import ReplyChars, ReplyResume
 from server.settings.catalog import DERIVED_FROM_CEILING, FETCH_ITEMS_CEILING, REPLACES_CEILING
@@ -203,6 +203,12 @@ NamedNamespaces = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=256)]],
     Field(max_length=NAMED_NAMESPACES_MAX),
 ]
+
+# Why `citation_prior` is refused with `order: "recent"`; `search.query` extends it to its
+# other order by date.
+CITATION_PRIOR_RECENT: Final = (
+    'citation_prior reorders hits by relevance; it cannot be combined with order: "recent"'
+)
 
 # The worst state of the code a knowledge section describes, as a hit or a cited chunk
 # serves it: the memory hit's names, '' for a section that tracks no code.
@@ -789,10 +795,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # extractor declares; with `sources`, both must hold. A key kind needs a term
     # (`key_kind_needs_query`). At most `search_sources_max` kinds. Empty = every kind.
     kinds: list[SourceKind] = Field(default_factory=list, max_length=SOURCE_FILTER_WIRE_MAX)
-    # Keep only documents with a visible link to the item at `address`, of `relations`
-    # (unset: any), `direction` read from the address's side (default both). A link counts
-    # only when the caller reads the item that asserts it and both its ends. Unset = no
-    # such filter.
+    # Keep only documents with a visible link to the item or board at `address`, of
+    # `relations` (unset: any), `direction` read from the address's side (default both),
+    # whose `attributes` hold the values named (unset: any). A link counts only when the
+    # caller reads the item that asserts it and both its ends. Unset = no such filter.
     linked_to: LinkedTo | None = None
     # Keep only documents with no visible link of `relations`, `direction` read from the
     # document's side. Unset = no such filter.
@@ -854,11 +860,10 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # also run as whole-identifier passes over the documents in hybrid mode, and their
     # hits rank first; off: no such passes. Default off.
     literal: LiteralPass = Field(default="off", json_schema_extra=MCP_HIDDEN)
-    # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode).
-    # 1.0 = equal weight; lower it for queries whose tokens are ubiquitous
-    # in the corpus (paths, boilerplate) where the lexical leg cannot
-    # discriminate.
-    lexical_weight: float = Field(default=1.0, ge=0.0, le=1.0)
+    # Weight of the lexical leg in reciprocal-rank fusion (hybrid mode), a factor on the
+    # leg's fusion weight: 1.0 weighs it as the vector leg under the default settings;
+    # lower it for queries whose tokens are ubiquitous (paths, boilerplate).
+    lexical_weight: float = Field(default=0.5, ge=0.0, le=1.0)
     # Needle reads: also return, per hit, the two-sentence
     # window of the chunk nearest the query as `span`, so a caller after one
     # fact reads a sentence instead of the whole chunk. One extra
@@ -914,7 +919,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # what people and their agents wrote as their own, not what an agent derived or
     # fetched; one that stores no class matches none, though its hits name `imported`.
     # Empty = every class.
-    source_classes: list[str] = Field(default_factory=list, max_length=8)
+    source_classes: list[str] = Field(default_factory=list, max_length=8, examples=[["asserted"]])
     # Only chunks of documents in these formats: an ingested file's `format` (`sql`,
     # `toml`, `markdown`, ...), or '' for every other document, a synced one included
     # whatever `knowledge.inspect` names it (`knowledge.get` returns null for those).
@@ -930,7 +935,7 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # (LOOM_KNOWLEDGE_SEARCH_RERANK_DEFAULT), "none" = off, "builtin:openai[:<model>]",
     # "builtin:cohere[:<model>]", "builtin:local[:<alias>]" or an endpoint name in
     # LOOM_RERANK_ENDPOINTS_JSON (no URL).
-    rerank: RerankName = ""
+    rerank: RerankName = Field(default="", examples=["none"])
     # Rank this request by the exact scan of every namespace, whatever its method:
     # slower, highest recall; coverage names it `requested`. Default false.
     brute_force: bool = False
@@ -991,6 +996,11 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     # text), each hit saying why. A person's token over HTTP only; refused to agents and
     # over MCP.
     include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+    # Raise each served hit by the distinct people and agents who cited its document
+    # within the read receipts' retention, 0 to 1: 0 (the default) reads no credit and
+    # keeps the order exactly. It reorders only the hits served, never which hits. Not
+    # with `order: "recent"` or `known_as_of`.
+    citation_prior: float = Field(default=0.0, ge=0.0, le=1.0, json_schema_extra=MCP_HIDDEN)
     # What to add to each hit once the hits are ranked, which moves none: `links` adds the
     # links of its document you may read under `linked`. Refused with `known_as_of`;
     # unset adds nothing.
@@ -1046,6 +1056,12 @@ class KnowledgeSearchInput(ReplyChars, PerItemInput, AudienceInput):
     def _glossary_namespaces_need_glossary(self) -> KnowledgeSearchInput:
         if self.glossary_namespaces and not self.glossary:
             raise ValueError("glossary_namespaces needs glossary: true")
+        return self
+
+    @model_validator(mode="after")
+    def _citation_prior_ranks_by_relevance(self) -> KnowledgeSearchInput:
+        if self.citation_prior > 0 and self.order == "recent":
+            raise ValueError(CITATION_PRIOR_RECENT)
         return self
 
     @field_validator("source_classes")
@@ -1113,12 +1129,14 @@ class GlossaryResult(BaseModel):
 
 
 class KnowledgeSearchOutput(AudienceEcho):
-    # Hits best first (empty when nothing matched): when `reranked_by` is set, the
-    # reranked head in the reranker's order, then the rest by `score`; else by `score`
-    # (then similarity). With `knowledge_noise_filter` on, noise sections then move
-    # below the hits close to the query. With `order: "recent"`: one hit per document,
-    # newest first by the document's date, then namespace and `source_uri` descending.
-    # With `glossary`, the passages it adds follow, each with its `glossary_name`.
+    # Hits best first: the reranked head in the reranker's order when `reranked_by` is
+    # set, the rest by `score` (then similarity); with `citation_prior`, then reordered
+    # by their documents' citers, no hit crossing a placed one, the literal boundary or
+    # the edge of the passages `machine_authored: demote` served last. Empty when nothing
+    # matched. With `knowledge_noise_filter` on, noise sections move below the hits close
+    # to the query. With `order: "recent"`: one hit per document, newest first by the
+    # document's date, then namespace and `source_uri` descending. With `glossary`, the
+    # passages it adds follow, each with its `glossary_name`.
     results: list[_SearchHit]
     # The reranker that ordered `results`; empty when no reranker ran, it failed, it ran
     # past its time limit, or it kept the fused order.
@@ -1890,9 +1908,8 @@ class KnowledgeSynthesizeInput(PerItemInput, AudienceInput):
     # The documents to read in full (up to 50; this, `datasets` or both); unknown URIs
     # contribute nothing.
     source_uris: list[str] = Field(default_factory=list, max_length=50)
-    # Source datasets to calculate over (up to 4, as knowledge.query takes them, a facets
-    # dataset refused); one plan is proposed for the task, checked against their schemas
-    # and run over every row.
+    # Up to four ingested datasets. The server checks the proposed plan against their
+    # schemas and runs it over every row. Only knowledge.query counts documents or facets.
     datasets: list[QueryDataset] = Field(default_factory=list, max_length=MAX_DATASETS)
     # What to do with the documents and datasets: a question to answer or a summary to write.
     task: str = Field(min_length=1, max_length=4000)
@@ -2397,7 +2414,9 @@ class KnowledgeGetOutput(DocumentAnswer, AudienceEcho):
 
 
 class KnowledgeListInput(ReplyChars, PerItemInput, AudienceInput):
-    """Paginated listing of the documents of one namespace or several, for curation tools."""
+    """Browse stored documents by namespace or collection.
+
+    Use collection.list to find the namespace and knowledge.get to read a row by source_uri."""
 
     org: str
     namespace: str
@@ -2749,8 +2768,9 @@ class KnowledgeMoveInput(BaseModel):
     # Where the documents are.
     namespace: str
     # Where they go: a collection, `@me` (an end user's own collection) or a namespace of
-    # the same org.
-    to_namespace: str = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
+    # the same org. The call's ledger row is filed where the documents were, whose admin
+    # may not read this one, so the row and its digest keep nothing of it.
+    to_namespace: Annotated[str, LEDGER_HIDDEN] = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
     # The documents to move, by source, at most 50 a call; a source named twice moves once.
     source_uris: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1, max_length=50)
 

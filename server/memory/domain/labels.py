@@ -20,7 +20,9 @@ the namespaces the removal rules dropped, or the refusal when no label can be co
 A key has one current version across a target and its shadow: `pair_of` splits a key's
 live versions under both names into the one a request is served and the rest, and a
 revision stores the `union` of the label it replaces and its own, held to the width limit
-where it widens the label (`widened`).
+where it widens the label (`widened`). A person's kept version of a key stands beside that
+shared version: the person is served the newer of the two, every other reader the shared
+one, and no write beside it removes it.
 
 A worker derives only from rows `derivable` keeps, and a derived row with text of its own
 carries their removals (`removals_of`).
@@ -54,6 +56,7 @@ from server.core.label_scope import (
 )
 from server.core.label_scope import is_person_entry as is_person_entry
 from server.core.label_scope import person_of as person_of
+from server.core.per_item_scope import Rows
 from server.core.principals import BOT_CREDENTIALS, PERSON_CREDENTIALS, bot_of
 
 WriterRule = Literal["bot", "person"]
@@ -315,9 +318,9 @@ def item_evidence(
     writer_key: str,
     context: tuple[str, str] | None,
     recorded: bool,
-    token_reads: Iterable[MirrorRead] = (),
-    unrecorded_until: datetime = datetime.min,
-    since: datetime = datetime.min,
+    token_reads: Iterable[MirrorRead],
+    unrecorded_until: datetime,
+    since: datetime,
     truncated: bool = False,
 ) -> ItemEvidence:
     """The item evidence of a write's item entries, of `lost`, the keys that lost item
@@ -379,8 +382,11 @@ Outcome = Literal["auto", "labelled", "kept"]
 Settled = Literal["none", "labelled", "kept", "withheld", "refused"]
 # Why a write was not stored for every reader of its target.
 WithheldReason = Literal["derived_from_mirror", "per_item_label_too_wide"]
-# A way forward such an answer offers: an admin's change of a setting, or a dashboard link.
-Route = Literal["isolates_contexts", "label_person_writes", "publish_in_dashboard"]
+# A way forward such an answer offers: an admin's change of a setting, or a dashboard link
+# (publish the kept row, or ask the people who could publish it).
+Route = Literal[
+    "isolates_contexts", "label_person_writes", "publish_in_dashboard", "request_publication"
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,8 +411,10 @@ class Resolved:
     asked for was not served (`applied`: '' or `no_person`), whether the readers' check
     settled it (`by_readers`), how many readers of the target the items' lists leave out
     (`outside`, None when not counted), where a kept or withheld row is stored (`kept_in`:
-    its target and user), the ways forward its answer offers (`routes`), and whether the
-    answer may name the items (`names_items`: every item's list admits the caller)."""
+    its target and user), the ways forward its answer offers (`routes`), whether the
+    answer may name the items (`names_items`: every item's list admits the caller), and
+    the (memory id, key) of the shared version a kept row left as it was
+    (`shared_unchanged`; None for none)."""
 
     outcome: Settled
     items: tuple[ItemRef, ...] = ()
@@ -418,6 +426,7 @@ class Resolved:
     kept_in: tuple[str, str] | None = None
     routes: tuple[Route, ...] = ()
     names_items: bool = False
+    shared_unchanged: tuple[str, str] | None = None
 
 
 NOT_ATTRIBUTED: Final = Resolved("none")
@@ -826,6 +835,13 @@ def row_label(row: Any) -> RowLabel:
     )
 
 
+def kept_person(entries: Iterable[str]) -> str:
+    """The person of a label's kept entry, lower-cased: '' for a label with none and for a
+    writer identity's, which names no person."""
+    kept = next((e for e in entries if label_scope.is_kept_entry(e)), "")
+    return "" if not kept or label_scope.is_writer_entry(kept) else label_scope.person_of(kept)
+
+
 def joined(*labels: RowLabel) -> RowLabel:
     """The label of a row built from every row of `labels`: each entry and each removal
     any of them carries, sorted."""
@@ -840,43 +856,128 @@ class Pair[R]:
     `served` is the newest version the request's label scope admits, under either name
     (after a rollback both names may hold a live version), or None; `hidden` the versions
     it does not admit; `live` every live version. A write compares against `served`
-    alone, and a hidden version is never compared, inherited, counted or named."""
+    alone, and a hidden version is never compared, inherited, counted or named.
+
+    The key's kept side is its versions whose label holds a kept entry (`on_kept_side`):
+    a person's own version of a shared key. `kept` is the newest of them the request is
+    served, and `shared` the newest other one, so a person is served whichever is newer
+    while every other reader reads the shared one. `kept_side` holds every live kept-side
+    version, served or not: no write and no delete removes one in passing."""
 
     served: R | None
     hidden: tuple[R, ...]
     live: tuple[R, ...]
+    kept: R | None = None
+    shared: R | None = None
+    kept_side: tuple[R, ...] = ()
 
-    def others(self, namespace: str) -> tuple[R, ...]:
+    @property
+    def serves_kept(self) -> bool:
+        """Whether the version the request is served is a kept one."""
+        return self.served is not None and self.served is self.kept
+
+    def others(self, namespace: str, *, kept: bool = False) -> tuple[R, ...]:
         """Every live version under another name than `namespace`, the name a keyed write
         stored its row under or a delete removed its served version from: what goes with
-        that row (a version under the same name is the one the row replaces)."""
-        return tuple(r for r in self.live if column(r, "namespace") != namespace)
+        that row (a version under the same name is the one the row replaces). None for a
+        `kept` write or delete, which leaves the shared version as it was, and never a
+        kept-side version, which stays its person's whatever is written beside it."""
+        if kept:
+            return ()
+        return tuple(
+            r
+            for r in self.live
+            if column(r, "namespace") != namespace and not _among(r, self.kept_side)
+        )
+
+    def kept_version(self, row: R) -> bool:
+        """Whether `row`, one of the pair's own, is on the kept side."""
+        return _among(row, self.kept_side)
+
+    def unserved(self) -> tuple[R, ...]:
+        """The hidden versions a delete served none removes: never a kept-side one."""
+        return tuple(r for r in self.hidden if not _among(r, self.kept_side))
 
     def admitted(self, rows: Sequence[R]) -> tuple[R, ...]:
         """The versions of `rows`, the pair's own, that the request's label scope admits:
         a write judges each it would remove as it judges the version it is served."""
-        return tuple(r for r in rows if not any(r is h for h in self.hidden))
+        return tuple(r for r in rows if not _among(r, self.hidden))
+
+
+def _among[R](row: R, rows: Sequence[R]) -> bool:
+    return any(row is r for r in rows)
+
+
+def on_kept_side(row: Any, scope: LabelScope) -> bool:
+    """Whether `row` is a kept version (`holds_kept`), decided by its label set id: one
+    `scope.kept` holds for its shadow, whoever reads it. A pair reader makes `scope.kept`
+    whole for the heads it splits first (`labels.with_capped_kept`), so this answers as
+    `holds_kept` over the row's own entries does."""
+    label = int(column(row, "label_set_id", 0) or 0)
+    return bool(label) and label in scope.kept.get(str(column(row, "namespace") or ""), ())
 
 
 def pair_of[R](
-    rows: Sequence[R], scope: LabelScope, *, own_actor: str = "", table: str = ""
+    rows: Sequence[R],
+    scope: LabelScope,
+    *,
+    own_actor: str = "",
+    table: str = "",
+    person: str = "",
+    per_item: Rows = Rows.ADMITTED,
 ) -> Pair[R]:
-    """Split a key's live versions by `label_scope.admits`: the served one is the admitted
-    version with the highest `version`. `own_actor` and `table` admit the writer's own
-    versions on a table whose rows carry their writer (`label_scope.OWN_ACTOR_COLUMNS`),
-    for a write that revises or deletes them."""
+    """Split a key's live versions by `label_scope.admits` under `per_item`: the served
+    one is the admitted version with the highest `version`. `own_actor` and `table` admit
+    the writer's own versions on a table whose rows carry their writer
+    (`label_scope.OWN_ACTOR_COLUMNS`), for a write that revises or deletes them. A kept
+    version (`on_kept_side`) is served only under a `per_item` mode other than `none`, and
+    to a request with a `person` only when it is that person's (another person's kept
+    version is no writer's own); admitted or not, it is never among `others`."""
     admitted: list[R] = []
     hidden: list[R] = []
+    kept_side: list[R] = []
     for row in rows:
-        ok = label_scope.admits(row, scope, own_actor=own_actor, table=table)
+        ok = label_scope.admits(row, scope, own_actor=own_actor, table=table, per_item=per_item)
+        if on_kept_side(row, scope):
+            kept_side.append(row)
+            ok = ok and per_item != Rows.NONE and _kept_for(row, person)
         (admitted if ok else hidden).append(row)
-    served = max(admitted, key=lambda r: int(column(r, "version", 0) or 0), default=None)
-    return Pair(served=served, hidden=tuple(hidden), live=tuple(rows))
+    return Pair(
+        served=_newest(admitted),
+        hidden=tuple(hidden),
+        live=tuple(rows),
+        kept=_newest(r for r in admitted if _among(r, kept_side)),
+        shared=_newest(r for r in admitted if not _among(r, kept_side)),
+        kept_side=tuple(kept_side),
+    )
+
+
+def _newest[R](rows: Iterable[R]) -> R | None:
+    """The version of `rows` with the highest `version`; None for none."""
+    return max(rows, key=lambda r: int(column(r, "version", 0) or 0), default=None)
+
+
+def _kept_for(row: Any, person: str) -> bool:
+    """Whether a kept version may be served to a request of `person` ('' for none, which
+    leaves the judgement to the label scope): its kept entry names that person, or a
+    writer identity, which the scope admits to that writer alone."""
+    if not person:
+        return True
+    kept = [e for e in row_label(row)[0] if label_scope.is_kept_entry(e)]
+    return any(label_scope.is_writer_entry(e) or person_of(e) == person.lower() for e in kept)
 
 
 def labelled(label: RowLabel) -> bool:
     """Whether a row of `label` carries a label entry or a removal."""
     return bool(label[0] or label[1])
+
+
+def holds_kept(row: Any) -> bool:
+    """Whether a stored row is a kept version (`label_scope.holds_kept` over its label's
+    entries, which a row carries): it sits beside the key's shared version and never
+    replaces it, nor is replaced by it. A row's label set is of those entries, so a pair
+    reader's `on_kept_side` answers the same."""
+    return label_scope.holds_kept(row_label(row)[0])
 
 
 def union(replaced: RowLabel, new: LabelSet) -> LabelSet:
@@ -988,11 +1089,24 @@ ItemKind = Literal["memory", "working_memory", "document"]
 TITLE_MAX: Final = 200  # not a setting: the answer's bound, which the statements cut titles to
 
 
-def declassified(entries: Sequence[str], removed: Sequence[str], drop: Collection[str]) -> RowLabel:
+def declassified(
+    entries: Sequence[str],
+    removed: Sequence[str],
+    drop: Collection[str],
+    *,
+    drop_items: bool = False,
+) -> RowLabel:
     """A row's label with the namespaces of `drop` (`<namespace>#<incarnation>` entries)
     taken out: each label entry `drop` holds, and each removal whose holder
     (`<namespace>#<incarnation>` of `<namespace>#<incarnation>:<rule>`) it holds. A person
-    entry is never dropped, and an entry of another incarnation stays."""
-    kept = {e for e in entries if is_person_entry(e) or e not in drop}
+    entry is never dropped, and an entry of another incarnation stays. With `drop_items`
+    (a disclosure), the kept entry its items made the row's goes too: the caller stores
+    the label without its item set."""
+    kept = {
+        e
+        for e in entries
+        if (is_person_entry(e) or e not in drop)
+        and not (drop_items and label_scope.is_kept_entry(e))
+    }
     left = {r for r in removed if r.rpartition(":")[0] not in drop}
     return tuple(sorted(kept)), tuple(sorted(left))

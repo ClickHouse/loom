@@ -3,7 +3,7 @@ import { perItemWord } from "./automatic-reads.mjs";
 import { withoutTrailing } from "./end-strip.mjs";
 
 const CURATED = new Set(["core", "coding", "atomic", "tasks", "tracker", "context"]);
-const WHOLE = new Set(["readonly", "assistant", "all"]);
+const WHOLE = new Set(["readonly", "assistant", "all", "recall"]);
 const DEFAULT_ENDPOINT_SUFFIX = "/mcp?toolset=coding&schema_profile=plugin";
 
 const PY_SPACE = /[\p{White_Space}\u001c-\u001f]/u;

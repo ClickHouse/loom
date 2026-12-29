@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -18,7 +18,7 @@ import {
 } from "../../api";
 import { useAbortableEffect } from "../../lib/hooks";
 import { humanizeError } from "../../lib/errorWords";
-import { NO_USER, USER, previewNote } from "../../lib/maintenanceWords";
+import { NO_USER, USER, emptyMergePreview, previewNote } from "../../lib/maintenanceWords";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { mergeAdds } from "../../lib/upstream";
 import { useRestingOn } from "../../lib/useRestingOn";
@@ -26,6 +26,9 @@ import { sharedHealth } from "../../lib/sharedReads";
 import { toast } from "../../components/Toast";
 import { ListState } from "../../components/ui/ListState";
 import { Alert, Loading, Panel, SectionHeading, Unavailable } from "../../components/ui";
+
+import { MemoryKey } from "./ReviewMemoryKey";
+import { queueReadSignal } from "./queueReadSignal";
 
 /** Why a preview is unavailable while the server runs no LLM job. */
 const PREVIEW_NEEDS_LLM = "A preview needs the server's LLM, and LOOM_LLM_PROVIDER=none runs no server-side LLM job.";
@@ -44,17 +47,29 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
 /** A cluster the call that carried it did not get to: it is sent again. */
 const notReached = (r: ConsolidationApplyResult | undefined) => r?.status === "skipped" && r.reason === "not_reached";
 
+const needsComparison = (r: ConsolidationApplyResult | undefined) =>
+  r?.status === "applied" && r.reason === "members_left_live";
+
+function countKeys(keys: readonly string[]) {
+  const counts = new Map<string, number>();
+  for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+  return counts;
+}
+
 /** What one cluster's answer says on its card. */
 export function mergeResultWords(r: ConsolidationApplyResult): string {
   const n = r.retired_keys?.length ?? 0;
   if (r.status === "applied") {
-    const kept = r.reason === "members_left_live" ? " One that changed meanwhile was kept." : "";
-    return `Merged into ${r.canonical_key}; ${n} ${plural(n, "memory", "memories")} deleted.${kept}`;
+    const deleted = n === 0 ? "No memories deleted." : `${n} ${plural(n, "memory", "memories")} deleted.`;
+    if (needsComparison(r)) {
+      return `Summary saved at ${r.canonical_key}. ${deleted} Check the remaining sources against the summary before trying again.`;
+    }
+    return `Merged into ${r.canonical_key}; ${deleted}`;
   }
   if (r.status === "already_applied") return "Already merged.";
   if (r.status === "failed") return `Not merged: ${FAILED_BECAUSE[r.reason] ?? r.reason}.`;
   if (r.status !== "skipped") return `Not merged (${r.status}).`;
-  if (r.reason === "changed") return "A memory of this cluster changed since the preview. Not merged.";
+  if (r.reason === "changed") return "This group changed or needs review. Check the sources and preview again.";
   if (r.reason === "unsafe_merge") return "Not merged: the merged text lost a detail.";
   if (r.reason === "checks_required") return "Not merged: a required regression suite covers one of its keys.";
   if (r.reason === "not_reached") return "Not reached in this call.";
@@ -66,9 +81,18 @@ export function mergeResultWords(r: ConsolidationApplyResult): string {
  * no user, previewed with a model call per cluster and nothing written, then merged
  * cluster by cluster: only the ticked ones are sent, each written as it was previewed.
  */
-export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: () => void }) {
-  const [agents, setAgents] = useState<string[]>([]);
-  const [agentsFailed, setAgentsFailed] = useState(false);
+export function NearDuplicateMerges({
+  scope,
+  onDone,
+  beginLookup,
+}: {
+  scope: Scope;
+  onDone: () => void;
+  beginLookup: () => AbortSignal;
+}) {
+  const [agents, setAgents] = useState<string[] | null>(null);
+  const [agentError, setAgentError] = useState<unknown>(null);
+  const [retry, setRetry] = useState(0);
   const [agent, setAgent] = useState("");
   // The user whose memories are previewed and merged, as typed; empty for those of no user.
   const [user, setUser] = useState("");
@@ -79,8 +103,8 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
   const [results, setResults] = useState<Record<string, ConsolidationApplyResult>>({});
   const [merging, setMerging] = useState(false);
   const [mergeError, setMergeError] = useState<unknown>(null);
-  // The preview in force: an answer to an earlier one, or for another agent or user, is dropped.
-  const run = useRef(0);
+  // A preview and its merge calls belong to one agent, user and namespace.
+  const run = useRef<AbortController | null>(null);
   // Whether the health answer says the server runs no LLM job, when memory.consolidate
   // refuses with LLM_DISABLED: no preview, and no Retry of one. Absent (a server a release
   // behind) or not read yet, the preview stays offered.
@@ -91,7 +115,8 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
   }, []);
 
   const discard = () => {
-    run.current += 1;
+    run.current?.abort();
+    run.current = null;
     setPreview(null);
     setPreviewing(false);
     setPreviewError(null);
@@ -100,21 +125,21 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
     setMergeError(null);
   };
 
+  // Closing this panel must stop the request client's retry after a busy response too.
+  useLayoutEffect(() => () => run.current?.abort(), []);
   useAbortableEffect(
     (signal, live) => {
-      setAgentsFailed(false);
-      setAgent("");
-      setUser("");
-      discard();
-      listMemoryAgents(scope, { signal })
+      setAgents(null);
+      setAgentError(null);
+      listMemoryAgents(scope, { signal: queueReadSignal(signal) })
         .then((a) => live() && setAgents(a.filter((x) => x !== "-")))
-        .catch(() => {
+        .catch((e) => {
           if (!live()) return;
           setAgents([]);
-          setAgentsFailed(true);
+          setAgentError(e);
         });
     },
-    [scope.org, scope.namespace],
+    [scope.org, scope.namespace, retry],
   );
 
   const pick = (next: string) => {
@@ -131,15 +156,17 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
 
   const runPreview = async () => {
     discard();
-    const mine = run.current;
+    const controller = new AbortController();
+    run.current = controller;
+    const { signal } = controller;
     setPreviewing(true);
     try {
-      const answer = await consolidateMemories(scope, agent, user.trim());
-      if (run.current === mine) setPreview(answer);
+      const answer = await consolidateMemories(scope, agent, user.trim(), { signal });
+      if (!signal.aborted) setPreview(answer);
     } catch (e) {
-      if (run.current === mine) setPreviewError(e);
+      if (!signal.aborted) setPreviewError(e);
     } finally {
-      if (run.current === mine) setPreviewing(false);
+      if (!signal.aborted) setPreviewing(false);
     }
   };
 
@@ -167,7 +194,8 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
 
   const merge = async () => {
     const n = chosen.length;
-    const mine = run.current;
+    const signal = run.current?.signal;
+    if (!signal || signal.aborted) return;
     // Held from the click, so no preview and no other agent starts under the confirmation.
     setMerging(true);
     const answered: Record<string, ConsolidationApplyResult> = {};
@@ -181,17 +209,17 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
         confirmLabel: "Merge",
         danger: true,
       });
-      if (!ok || run.current !== mine) return;
+      if (!ok || signal.aborted) return;
       // Only now: a declined confirmation sends nothing, so an earlier failure's reason stays.
       setMergeError(null);
       let pending = chosen;
       while (pending.length > 0) {
         const batch = pending.slice(0, CONSOLIDATE_APPLY_MAX);
-        const answer = await consolidateApply(scope, agent, batch, user.trim());
+        const answer = await consolidateApply(scope, agent, batch, user.trim(), { signal });
         for (const r of answer.clusters ?? []) answered[r.cluster_hash] = r;
         // The preview these clusters came from is gone (another namespace was opened):
         // nothing more of it is sent, and its answers have no card to land on.
-        if (run.current !== mine) return;
+        if (signal.aborted) return;
         setResults((prev) => ({ ...prev, ...answered }));
         const reached = new Set(
           batch.map(hashOf).filter((hash) => answered[hash] !== undefined && !notReached(answered[hash])),
@@ -201,22 +229,27 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
         if (reached.size === 0) break;
         pending = pending.filter((c) => !reached.has(hashOf(c)));
       }
-      const said = chosen.map((c) => answered[hashOf(c)]?.status);
-      const merged = said.filter((s) => s === "applied" || s === "already_applied").length;
+      const replies = chosen.map((c) => answered[hashOf(c)]);
+      const said = replies.map((r) => r?.status);
+      const partial = replies.filter(needsComparison).length;
+      const merged = said.filter((s) => s === "applied" || s === "already_applied").length - partial;
       const skipped = said.filter((s) => s === "skipped").length;
       // A call that reached none of its clusters ends the run: the clusters after it were not sent.
       const unsent = said.filter((s) => s === undefined).length;
       const rest = unsent > 0 ? `, ${unsent} not sent` : "";
-      toast(
-        `Merged ${merged} of ${n} ${plural(n, "cluster", "clusters")}; ${skipped} skipped, ${n - merged - skipped - unsent} failed${rest}.`,
-        merged === n ? "ok" : "info",
-      );
+      const failed = n - merged - partial - skipped - unsent;
+      const counts = `Merged ${merged} of ${n} ${plural(n, "cluster", "clusters")}; ${skipped} skipped, ${failed} failed${rest}.`;
+      const attention = `${partial} ${plural(partial, "summary needs", "summaries need")} review. Some sources stayed in place.`;
+      const message = partial === 0 ? counts : partial === n ? attention : `${counts} ${attention}`;
+      toast(message, merged === n ? "ok" : "info");
     } catch (e) {
       // The request's clusters and the unsent ones stay ticked.
-      if (run.current === mine) setMergeError(e);
+      if (!signal.aborted) setMergeError(e);
     } finally {
-      setMerging(false);
-      if (Object.keys(answered).length > 0) onDone();
+      if (!signal.aborted) {
+        setMerging(false);
+        if (Object.keys(answered).length > 0) onDone();
+      }
     }
   };
 
@@ -228,8 +261,11 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
   const lossy = preview?.clusters_refused_lossy ?? 0;
 
   return (
-    <section aria-busy={busy || undefined}>
+    <section aria-busy={busy || agents === null || undefined}>
       <SectionHeading label="Near-duplicates to merge" level={2} />
+      {agentError !== null && (
+        <ListState kind="error" things="the agents" error={agentError} onRetry={() => setRetry((n) => n + 1)} />
+      )}
       <div className="mt-2 flex flex-wrap items-end gap-2">
         <div className="min-w-[200px]">
           <Select
@@ -238,15 +274,17 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
             value={agent || undefined}
             onSelect={pick}
             placeholder={
-              agentsFailed
-                ? "Couldn't load the agents"
-                : agents.length === 0
-                  ? "No agent has written here"
-                  : "Pick an agent"
+              agents === null
+                ? "Loading agents…"
+                : agentError !== null
+                  ? "Agents unavailable"
+                  : agents.length === 0
+                    ? "No named agents found"
+                    : "Pick an agent"
             }
-            disabled={agents.length === 0 || merging}
+            disabled={!agents?.length || merging}
           >
-            {agents.map((a) => (
+            {agents?.map((a) => (
               <Select.Item key={a} value={a}>
                 {a}
               </Select.Item>
@@ -275,7 +313,11 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
           </Button>
         </Unavailable>
       </div>
-      <p className="mt-2 text-xs text-text-muted">{previewNote(CONSOLIDATE_READ, hours, user.trim())}</p>
+      <p className="mt-2 text-xs text-text-muted">
+        {agents?.length === 0 && agentError === null
+          ? "A merge needs memories from a named agent. Check the namespace and which memories you can read."
+          : previewNote(CONSOLIDATE_READ, hours, user.trim())}
+      </p>
       {llmOff && <p className="mt-1 text-xs text-text-muted">{PREVIEW_NEEDS_LLM}</p>}
 
       {previewing && (
@@ -293,9 +335,7 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
       {preview && (
         <div className="mt-3 space-y-3">
           {preview.clusters_found === 0 && (
-            <p className="text-sm text-text-muted">
-              Read {preview.examined} of {agent}'s memories: no near-duplicates.
-            </p>
+            <p className="text-sm text-text-muted">{emptyMergePreview(preview.examined, agent)}</p>
           )}
           {left > 0 && (
             <p className="text-sm text-text-muted">
@@ -346,6 +386,7 @@ export function NearDuplicateMerges({ scope, onDone }: { scope: Scope; onDone: (
                   // A preview with no hashes has only the list's order to tell clusters apart.
                   key={hash || i}
                   cluster={c}
+                  beginLookup={beginLookup}
                   result={result}
                   selectable={!hashless && (!result || notReached(result))}
                   ticked={ticked.has(hash)}
@@ -371,6 +412,7 @@ function mergeErrorWords(e: unknown): string {
 
 function ClusterCard({
   cluster,
+  beginLookup,
   result,
   selectable,
   ticked,
@@ -379,6 +421,7 @@ function ClusterCard({
   onPreviewAgain,
 }: {
   cluster: ConsolidationCluster;
+  beginLookup: () => AbortSignal;
   result: ConsolidationApplyResult | undefined;
   /** No final answer yet, in a preview that carries hashes. */
   selectable: boolean;
@@ -388,6 +431,14 @@ function ClusterCard({
   onPreviewAgain: () => void;
 }) {
   const members = cluster.members ?? [];
+  const partial = needsComparison(result);
+  const merged = result?.status === "applied" || result?.status === "already_applied";
+  // Retirements name keys, but a key can belong to several sessions.
+  // Only hide their links if all of those copies were retired.
+  const copies = countKeys(members.map((m) => m.memory_key));
+  const retired = countKeys(result?.retired_keys ?? []);
+  const allRetired = (key: string) => (retired.get(key) ?? 0) >= (copies.get(key) ?? 1);
+  const ambiguous = partial && [...retired.keys()].some((key) => copies.has(key) && !allRetired(key));
   return (
     <li>
       <Panel>
@@ -403,11 +454,22 @@ function ClusterCard({
           Merged memory <span className="font-mono text-text">{cluster.canonical_key}</span>
         </p>
         <p className="mt-1 text-sm whitespace-pre-wrap break-words">{cluster.canonical_value}</p>
-        <p className="mt-3 text-xs text-text-muted">Merges {cluster.cluster_size} memories</p>
+        <p className="mt-3 text-xs text-text-muted">
+          {merged ? "Previewed" : "Merges"} {cluster.cluster_size} memories
+        </p>
         <ul className="mt-1 space-y-2">
           {members.map((m) => (
             <li key={m.memory_id}>
-              <span className="font-mono text-xs">{m.memory_key}</span>
+              {merged && (!partial || allRetired(m.memory_key)) ? (
+                <span className="font-mono text-xs">{m.memory_key || m.memory_id}</span>
+              ) : (
+                <MemoryKey
+                  beginLookup={beginLookup}
+                  memoryId={m.memory_id}
+                  memKey={m.memory_key}
+                  includeId={(copies.get(m.memory_key) ?? 0) > 1}
+                />
+              )}
               <p className="text-sm whitespace-pre-wrap break-words">
                 {m.value}
                 {m.value_truncated && "…"}
@@ -425,7 +487,10 @@ function ClusterCard({
         {result && (
           <div className="mt-3 flex flex-wrap items-center gap-2" role="status">
             <p className="text-sm">{mergeResultWords(result)}</p>
-            {result.status === "skipped" && result.reason === "changed" && (
+            {ambiguous && (
+              <p className="text-sm">Some copies share a key. Open each ID to check which copy is still available.</p>
+            )}
+            {(partial || (result.status === "skipped" && result.reason === "changed")) && (
               <Button type="secondary" htmlType="button" disabled={busy} onClick={onPreviewAgain}>
                 Preview again
               </Button>

@@ -115,6 +115,7 @@ const OWN_LABELS: Record<string, string> = {
   ...ONTOLOGY_LABELS,
   ...DOCUMENT_LABELS,
   "governance.declassified": "Declassified",
+  "memory.disclosed": "Disclosed",
 };
 
 /** A plain label for an event type: a row's own label, else "memory.restore" reads "Memory
@@ -267,6 +268,14 @@ function restorable(ts: string, now: number): string {
   return now <= until ? `; restorable until ${utcDate(new Date(until).toISOString())}.` : "; no longer restorable.";
 }
 
+/** Where a move's row says the document went. The row filed where the document was names
+ *  the place, blank for a reader who does not read it; the row filed where it went names no
+ *  other place. */
+function movedTo(row: Row, s: Record<string, unknown>): string {
+  if (!("to_namespace" in s)) return row.namespace || "";
+  return text(s["to_namespace"]) || "another namespace";
+}
+
 function sentence(
   row: Row,
   rows: readonly Row[],
@@ -305,7 +314,7 @@ function sentence(
     case HOLD_WAIT_FINISHED:
       return `An erasure that waited for a legal hold finished on ${at}.`;
     case MOVE:
-      return `Moved to ${text(s["to_namespace"]) || row.namespace || ""} on ${at} by ${who}.`;
+      return `Moved to ${movedTo(row, s)} on ${at} by ${who}.`;
     case RESTORE:
       return `Restored on ${at} by ${who}.`;
     case EXCLUDE:

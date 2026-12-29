@@ -1,0 +1,413 @@
+"""A source's disclosure option (`knowledge.source.update` with `disclosure`): a namespace
+admin's change to a mirrored source, sent alone, refused until every live replica reads
+the option, journalled before the write when it turns disclosure off and after it when it
+allows it again, a refused record of the first refusing the change and one of the second
+leaving it stored; a value the source already holds writes nothing, and a change over
+controls this build cannot read is refused with nothing written. A list or an inspect of
+the source answers the option its controls store, read for the mirrored sources alone, and
+`off` with a note when that read fails or the stored value is one this build does not
+write, as a served source's does when its governance read fails; a list carries the note
+once, whichever of its sources it is about."""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+from collections import Counter
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+
+from server.core.ch import sequential_reads_active
+from server.core.errors import (
+    AuthInsufficientError,
+    GovernanceOutboxUnavailable,
+    OverloadedError,
+    PreconditionFailedError,
+    ValidationError,
+)
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceInspectInput,
+    KnowledgeSourceListInput,
+    KnowledgeSourceUpdateInput,
+)
+from server.knowledge.app import sources as app
+from server.knowledge.app.source_controls import stored_controls as read_stored_controls
+from server.knowledge.domain.source_controls import DISCLOSURE_MIGRATION, Controls, StoredControls
+from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS
+from server.memory.app.decision_lineage import CascadeTally, SourceTally
+from server.observability import degradations
+from server.operations.base import Role
+from tests.unit.test_knowledge_sources import NS, ORG, _add, _Governed, _Store
+from tests.unit.test_knowledge_sources import fake as fake  # the fixture
+from tests.unit.test_knowledge_sources import governed as governed  # the fixture
+
+NAME = "design-decks"
+OTHER = "minutes"  # a namespace source beside it
+FLEET = ("fleet", str(DISCLOSURE_MIGRATION))
+
+
+def _update(**kw: Any) -> KnowledgeSourceUpdateInput:
+    return KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name=NAME, **kw)
+
+
+def _send(**kw: Any) -> None:
+    asyncio.run(app.handle_knowledge_source_update(_update(**kw)))
+
+
+async def _read(handler: Any, body: Any) -> tuple[Any, list[str]]:
+    """A read handler's answer and the notes it left, under a scope of its own."""
+    degradations.begin()
+    return await handler(body), degradations.current()
+
+
+@pytest.fixture
+def steps(fake: _Store, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """A mirrored source added; the fleet gate, its journal records and its controls'
+    writes logged in the order they happen. No decision is mined from it: the reads of the
+    decision counts answer none, so a list or an inspect notes only what a case sets up."""
+    from server.knowledge.app import source_controls
+
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    src = fake.rows[(ORG, NS, NAME)]
+    fake.rows[(ORG, NS, NAME)] = dataclasses.replace(src, access=MIRRORED_ACCESS)
+    log: list[tuple[str, str]] = []
+    held: list[Controls] = []
+
+    async def stored(src: Any) -> StoredControls:
+        return StoredControls(held[-1] if held else Controls(src.source_id), "")
+
+    async def write(src: Any, c: Controls, **_: Any) -> None:
+        held.append(c)
+        log.append(("write", c.disclosure))
+
+    async def record(change: Any) -> list[str]:
+        log.append(("journal", change.effect))
+        return []
+
+    async def fleet_at(ch: Any, migration: int) -> bool:
+        log.append(("fleet", str(migration)))
+        return True
+
+    monkeypatch.setattr(source_controls, "stored_controls", stored)
+    monkeypatch.setattr(source_controls, "write_controls", write)
+    monkeypatch.setattr(app.governance_journal, "record", record)
+    monkeypatch.setattr(app.machines, "fleet_at", fleet_at)
+    monkeypatch.setattr(app.ch, "get_client", lambda: None)
+    counts = app.decision_lineage
+    monkeypatch.setattr(counts, "cascade_by_sources", AsyncMock(return_value={}))
+    monkeypatch.setattr(counts, "cascade_by_source", AsyncMock(return_value=CascadeTally()))
+    monkeypatch.setattr(counts, "source_decisions", AsyncMock(return_value=SourceTally()))
+    return log
+
+
+# Fails when `off` is stored before its restrictive record, or a widening is recorded
+# before the write that makes it.
+def test_off_is_journalled_before_its_write_and_allowing_it_after(
+    steps: list[tuple[str, str]],
+) -> None:
+    _send(disclosure="off")
+    _send(disclosure="declassify_role")
+    assert steps == [
+        FLEET,
+        ("journal", "restrictive"),
+        ("write", "off"),
+        FLEET,
+        ("write", "declassify_role"),
+        ("journal", "widening"),
+    ]
+
+
+# Fails when a refused restrictive record lets `off` be stored, or a refused widening
+# record fails the call after disclosure is allowed again, which a retry would find stored
+# and never record, or leaves the missing record unsaid.
+def test_a_refused_record_refuses_off_and_leaves_allowing_it_stored(
+    steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored = app.governance_journal.record
+
+    async def refused(change: Any) -> list[str]:
+        steps.append(("journal", change.effect))
+        raise GovernanceOutboxUnavailable()
+
+    async def allow() -> list[str]:
+        await app.handle_knowledge_source_update(_update(disclosure="declassify_role"))
+        return degradations.current()
+
+    monkeypatch.setattr(app.governance_journal, "record", refused)
+    monkeypatch.setattr(app.governance_journal, "FAILED", Counter())
+    with pytest.raises(GovernanceOutboxUnavailable):
+        _send(disclosure="off")
+    assert steps == [FLEET, ("journal", "restrictive")]
+    monkeypatch.setattr(app.governance_journal, "record", stored)
+    _send(disclosure="off")
+    monkeypatch.setattr(app.governance_journal, "record", refused)
+    steps.clear()
+    assert asyncio.run(allow()) == ["knowledge.source.update: journal_record_unwritten"]
+    assert steps == [FLEET, ("write", "declassify_role"), ("journal", "widening")]
+    assert app.governance_journal.FAILED["widening_after_write"] == 1
+
+
+# Fails when a value the source already holds writes or journals again.
+def test_the_value_the_source_holds_writes_nothing(steps: list[tuple[str, str]]) -> None:
+    _send(disclosure="declassify_role")
+    assert steps == [FLEET]
+
+
+# Fails when the option is stored while a live replica runs a build that drops it, which
+# would turn disclosure back on with that build's next controls write.
+def test_before_every_replica_reads_it_nothing_is_written(
+    steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def behind(ch: Any, migration: int) -> bool:
+        steps.append(("fleet", str(migration)))
+        return False
+
+    monkeypatch.setattr(app.machines, "fleet_at", behind)
+    with pytest.raises(OverloadedError) as e:
+        _send(disclosure="off")
+    assert (e.value.extra["reason"], e.value.extra["retry_after_s"]) == ("rollout_incomplete", 30)
+    assert steps == [FLEET]
+
+
+# Fails when the option rides along with another change, or is taken on a namespace
+# source, whose items carry no list to disclose past.
+def test_it_is_set_alone_and_on_a_mirrored_source(
+    fake: _Store, steps: list[tuple[str, str]]
+) -> None:
+    with pytest.raises(ValidationError) as e:
+        _send(disclosure="off", include=["pdf"])
+    assert e.value.extra["reason"] == "disclosure_alone"
+    src = fake.rows[(ORG, NS, NAME)]
+    fake.rows[(ORG, NS, NAME)] = dataclasses.replace(src, access="namespace")
+    with pytest.raises(ValidationError) as e:
+        _send(disclosure="off")
+    assert e.value.extra["field"] == "disclosure"
+    assert steps == []
+
+
+# Fails when a writer who is not the namespace's admin changes who may disclose.
+def test_a_writer_is_refused(steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch) -> None:
+    async def in_scope(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        return role != Role.ADMIN
+
+    monkeypatch.setattr(app.authz, "row_in_scope", in_scope)
+    with pytest.raises(AuthInsufficientError):
+        _send(disclosure="off")
+    assert steps == []
+
+
+# Fails when a change of the option over controls this build cannot read (a stored option
+# it does not write, another control that does not decode, a read that fails) answers a
+# 500, writes the row, which would replace a value this build cannot read, or journals a
+# change it did not make.
+@pytest.mark.parametrize(
+    "stored",
+    [{"disclosure": "everyone"}, {"recording_links": 7}, None],
+    ids=["an option this build does not write", "another control", "a read that fails"],
+)
+def test_a_change_over_controls_this_build_cannot_read_is_refused_with_nothing_written(
+    fake: _Store,
+    steps: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+    stored: dict[str, Any] | None,
+) -> None:
+    from server.knowledge.app import source_controls
+    from server.knowledge.store import source_controls as controls_store
+
+    src = fake.rows[(ORG, NS, NAME)]
+    row = controls_store.controls_row(src, Controls(src.source_id), "", actor="ada", version=1)
+
+    async def read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        if stored is None:
+            raise RuntimeError("store down")
+        return {NAME: {**row, **stored}}
+
+    monkeypatch.setattr(controls_store, "read_controls", read_controls)
+    # The controls as the store answers them, not the fixture's.
+    monkeypatch.setattr(source_controls, "stored_controls", read_stored_controls)
+    for option in ("off", "declassify_role"):
+        with pytest.raises(PreconditionFailedError) as refused:
+            _send(disclosure=option)
+        assert refused.value.to_detail()["reason"] == "retention_unreadable"
+    assert steps == [FLEET, FLEET]
+
+
+# Fails when a read of a mirrored source answers the field's default for an option its
+# controls store as `off` (a mirrored source has no governance view to fill the field
+# from), when the read names a source that is not mirrored, or when an inspect, which can
+# follow the update that set the option, reads it from a replica behind that write.
+def test_a_list_and_an_inspect_answer_the_option_a_mirrored_source_stores(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    asyncio.run(app.handle_knowledge_source_add(_add(name=OTHER)))
+    src = fake.rows[(ORG, NS, NAME)]
+    asked: list[tuple[list[str], bool]] = []
+
+    async def read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        asked.append((list(names), sequential_reads_active()))
+        return {NAME: {"source_id": src.source_id, "disclosure": "off"}}
+
+    monkeypatch.setattr(controls_store, "read_controls", read_controls)
+    listed = asyncio.run(
+        app.handle_knowledge_source_list(KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert {e.name: e.disclosure for e in listed.sources} == {
+        NAME: "off",
+        OTHER: "declassify_role",
+    }
+    body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME)
+    assert asyncio.run(app.handle_knowledge_source_inspect(body)).disclosure == "off"
+    # One statement a read, for the mirrored source alone; the inspect's is sequential.
+    assert [read for read in asked if NAME in read[0]] == [([NAME], False), ([NAME], True)]
+    # A row of an earlier source of the name is not this source's option.
+    stale = {NAME: {"source_id": "other", "disclosure": "off"}}
+
+    async def read_stale(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        return stale
+
+    monkeypatch.setattr(controls_store, "read_controls", read_stale)
+    assert asyncio.run(app.handle_knowledge_source_inspect(body)).disclosure == "declassify_role"
+
+
+# Fails when a read of a namespace that holds no mirrored source reads the controls for
+# the option: no source there stores one.
+def test_a_read_with_no_mirrored_source_reads_no_controls_for_the_option(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    read_controls = AsyncMock(return_value={})
+    monkeypatch.setattr(controls_store, "read_controls", read_controls)
+    src = dataclasses.replace(fake.rows[(ORG, NS, NAME)], access=NAMESPACE_ACCESS)
+    entry = SimpleNamespace(disclosure="declassify_role")
+    asyncio.run(app._fill_disclosure(ORG, NS, [src], [entry]))
+    read_controls.assert_not_awaited()
+    assert entry.disclosure == "declassify_role"
+
+
+# Fails when a list or an inspect whose read of the controls fails answers the default,
+# which allows disclosure, for a mirrored source, fails the whole read, or does not say
+# the option was not read.
+def test_a_controls_read_that_fails_answers_off_and_is_noted(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    async def down(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(controls_store, "read_controls", down)
+    unread = "knowledge.source: disclosure_unread (RuntimeError)"
+    listed, noted = asyncio.run(
+        _read(app.handle_knowledge_source_list, KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert [e.disclosure for e in listed.sources] == ["off"]
+    assert noted == [unread]
+    inspected, noted = asyncio.run(
+        _read(
+            app.handle_knowledge_source_inspect,
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME),
+        )
+    )
+    assert inspected.disclosure == "off"
+    assert noted == [unread]
+
+
+# Fails when a list or an inspect of a mirrored source whose controls store a value this
+# build does not write answers that value or the default, which allows disclosure, or
+# answers `off` as the source's choice, with no note; or when a stored `off` is noted.
+def test_a_stored_value_this_build_does_not_write_answers_off_and_is_noted(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    src = fake.rows[(ORG, NS, NAME)]
+    stored = {"disclosure": "everyone"}
+
+    async def read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        return {NAME: {"source_id": src.source_id, **stored}}
+
+    monkeypatch.setattr(controls_store, "read_controls", read_controls)
+    unread = "knowledge.source: disclosure_unread (a stored value this build does not write)"
+    listing = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    inspect = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME)
+    listed, noted = asyncio.run(_read(app.handle_knowledge_source_list, listing))
+    assert [e.disclosure for e in listed.sources] == ["off"]
+    assert noted == [unread]
+    inspected, noted = asyncio.run(_read(app.handle_knowledge_source_inspect, inspect))
+    assert inspected.disclosure == "off"
+    assert noted == [unread]
+    # An `off` the source stores is its choice.
+    stored["disclosure"] = "off"
+    listed, noted = asyncio.run(_read(app.handle_knowledge_source_list, listing))
+    assert [e.disclosure for e in listed.sources] == ["off"]
+    assert noted == []
+    inspected, noted = asyncio.run(_read(app.handle_knowledge_source_inspect, inspect))
+    assert inspected.disclosure == "off"
+    assert noted == []
+
+
+# Fails when a list of two mirrored sources that answer `off`, one by choice and one for a
+# stored value this build does not write, carries no note, one for each source or one that
+# names a source; or when an inspect of each does not say which of the two it is.
+def test_a_list_carries_the_note_once_and_an_inspect_says_which_source_it_is_about(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    asyncio.run(app.handle_knowledge_source_add(_add(name=OTHER)))
+    other = dataclasses.replace(fake.rows[(ORG, NS, OTHER)], access=MIRRORED_ACCESS)
+    fake.rows[(ORG, NS, OTHER)] = other
+    stored = {
+        NAME: {"source_id": fake.rows[(ORG, NS, NAME)].source_id, "disclosure": "off"},
+        OTHER: {"source_id": other.source_id, "disclosure": "everyone"},
+    }
+
+    async def read_controls(org: str, namespace: str, names: Any, **_: Any) -> dict[str, Any]:
+        return {name: stored[name] for name in names}
+
+    monkeypatch.setattr(controls_store, "read_controls", read_controls)
+    unread = "knowledge.source: disclosure_unread (a stored value this build does not write)"
+    listing = KnowledgeSourceListInput(org=ORG, namespace=NS)
+    listed, noted = asyncio.run(_read(app.handle_knowledge_source_list, listing))
+    assert {e.name: e.disclosure for e in listed.sources} == {NAME: "off", OTHER: "off"}
+    assert noted == [unread]
+    for name, notes in ((NAME, []), (OTHER, [unread])):
+        body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=name)
+        inspected, noted = asyncio.run(_read(app.handle_knowledge_source_inspect, body))
+        assert (inspected.disclosure, noted) == ("off", notes)
+    # Two sources that store such a value are noted once.
+    stored[NAME]["disclosure"] = "everyone"
+    listed, noted = asyncio.run(_read(app.handle_knowledge_source_list, listing))
+    assert {e.name: e.disclosure for e in listed.sources} == {NAME: "off", OTHER: "off"}
+    assert noted == [unread]
+
+
+# Fails when a list or an inspect whose governance read fails answers the default, which
+# allows disclosure, for a served source, or does not say its controls were not read.
+def test_a_governance_read_that_fails_answers_off_for_a_served_source(
+    fake: _Store, governed: _Governed
+) -> None:
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    governed.fail_reads = True
+    unread = "knowledge.source: governance_unread (RuntimeError)"
+    listed, noted = asyncio.run(
+        _read(app.handle_knowledge_source_list, KnowledgeSourceListInput(org=ORG, namespace=NS))
+    )
+    assert [(e.name, e.access, e.disclosure) for e in listed.sources] == [
+        (NAME, NAMESPACE_ACCESS, "off")
+    ]
+    assert unread in noted
+    inspected, noted = asyncio.run(
+        _read(
+            app.handle_knowledge_source_inspect,
+            KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME),
+        )
+    )
+    assert (inspected.access, inspected.disclosure) == (NAMESPACE_ACCESS, "off")
+    assert unread in noted

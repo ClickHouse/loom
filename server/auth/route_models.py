@@ -60,6 +60,17 @@ class NamespaceRole(_Answer):
     role: str
 
 
+class DelegationRegistration(_Answer):
+    registered: bool
+    # The deployment can issue consent links: `auth_delegation_enabled` and an address for
+    # the consent page. False also leaves `registered` false, its row unread.
+    deployment_enabled: bool
+    # Empty unless `registered`.
+    redirect_uris: list[str]
+    # The bot's row could not be read; `registered` is then false.
+    unread: bool
+
+
 class WhoamiAnswer(_Answer):
     """`GET /v1/whoami`: what a bearer token verifies as (`server.auth.routes.whoami`).
     Only `authenticated` is always present; a default below is never sent, since a key the
@@ -89,6 +100,7 @@ class WhoamiAnswer(_Answer):
     sender_constrained: bool = False
     write_labels: WriteLabelsState = "pending"
     declassifies: bool = False
+    publication_requests: int = 0
     audience: str | None = None
     private_notes: PrivateNotes | None = None
     flags: BotFlagsAnswer | None = None
@@ -96,6 +108,9 @@ class WhoamiAnswer(_Answer):
     acted_for_active: bool = False
     ceiling_access: list[CeilingAccess] = Field(default_factory=list)
     delegation_id: str = ""
+    # On a delegation token, whether its bot is a client on the person's device that holds
+    # no key (`public`), read from the bot's row.
+    client_kind: Literal["public", "confidential"] = "confidential"
     # ISO 8601 in UTC with milliseconds; null for a token minted before the claim existed.
     consent_expires_at: str | None = None
     renewal_link: str = ""
@@ -104,6 +119,7 @@ class WhoamiAnswer(_Answer):
     saves_to: str = ""
     read_scope: Literal["own_user", "own_session"] = "own_user"
     read_user_pinned: bool = False
+    delegation: DelegationRegistration | None = None
 
 
 class TokenExchangeAnswer(_Answer):
@@ -135,6 +151,7 @@ class OAuthErrorBody(_Answer):
 __all__ = [
     "BotFlagsAnswer",
     "CeilingAccess",
+    "DelegationRegistration",
     "NamespaceRole",
     "OAuthErrorBody",
     "PrivateNotes",

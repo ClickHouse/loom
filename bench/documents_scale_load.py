@@ -3,6 +3,7 @@ the loaded corpus, open loop, with bursts, while another namespace runs at its p
 back-fill writes beside it. Each consumer class sends under its own token, and the
 deployment's rate limits stay in force: the harness never raises them.
 
+Set `LOOM_CH_ANALYSIS_ENABLED=true` on the dedicated test server for the insights calls.
 The mix (`MIX`) is 60% search (half of it filtered by source or date, a fifth literal),
 15% fetch, 10% catalogue, 5% insights, 5% assistant answers and 5% live reads. Arrivals
 take entries in shuffled blocks of 100, each block holding every entry's exact share,
@@ -21,6 +22,15 @@ more than 5% below the schedule in any segment, when it reaches `--spend-cap-usd
 cannot read its spend, and against a server with auth off. Searches rerank as the
 deployment does, so the bars include its reranker.
 
+With `--restart-command` the run restarts a ClickHouse replica under the load: the
+command, `{replica}` replaced by `--restart-replica`, runs once `--restart-at` seconds
+into the main schedule and must exit 0 once the replica answers again. The searches the
+main schedule starts in the `RESTART_WINDOW_S` from then are the `restart` row, their
+p95 held to `RESTART_P95_MS`, with the share whose answer names a namespace `cold`: a
+search a graph could not serve because a replica has not loaded it since it started. A
+command that fails, that runs past `RESTART_WINDOW_S` (it is then stopped), or that the
+run stopped before, withholds the row.
+
 Every row ends with a verdict (`bench._gate.VERDICTS`). An entry's bars are judged on its
 answered calls in the sustained segments, each quantile by its confidence interval, and
 more than 1% of its calls failing other than by a 429 fails it. Sustained segments too
@@ -33,6 +43,17 @@ the other entries with a bar), and the run's verdict is the worst of every row a
 entry. Exit 0 when every row passes, 1 on a failed or unresolved row, 2 when the server,
 a token, an input file or the schedule refuses the setup, 3 for a withheld run.
 
+`--arms` names arms (`ARMS`, `bench/documents_scale_arms.py`) measured after the base
+schedule, each under the mix at the design rate in a window of its own and judged as a row
+of the report (`arms.<name>`), the run's verdict the worst of every row and arm. An arm's
+checks run before the base schedule and write nothing: one that cannot run is withheld,
+and the base schedule runs either way. The arms that read the observed source share one
+setup, run once before the first of them with no mix running
+(`bench/documents_scale_observed.py`). The `per-item` arm (`bench/documents_scale_per_item.py`)
+needs the ClickHouse authority: `--arms` naming it on a Postgres-authority deployment
+refuses the setup. `--dry-run` prints the order, the checks and each arm's wall time and
+calls nothing.
+
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \\
         --tokens tokens.json --limits limits.json --spend-cap-usd 150
 """
@@ -41,42 +62,58 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import bisect
 import json
 import math
 import os
 import random
+import shlex
+import signal
+import statistics
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Sequence
-from contextlib import nullcontext
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextlib import ExitStack, nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Final, Literal, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
 import httpx
 
 from bench import documents_scale as ds
+from bench import documents_scale_admission as dsa
+from bench import documents_scale_arms as arms
 from bench import documents_scale_corpus as cf
+from bench import documents_scale_observed as dso
+from bench import documents_scale_per_item as dpi
 from bench._gate import Verdict, worst
+from bench.notion_upstream import bind_address
 from bench.scale_load import (
     EMBED_DIM,
     EMBED_MODEL,
+    ERROR_SHARE,
     LoopResult,
     _pct,
     _save,
+    answer_of,
     bar_verdict,
     bounded_samples,
     call_outcome,
     ch_client,
     flush_logs,
     harness_env,
+    is_error,
     op_reads,
     open_loop_at,
     rate_shortfall,
     refused_429,
     schedule,
+    unbuilt,
 )
+
+if TYPE_CHECKING:
+    from tests.integration._fake_idp import FakeIdP
 
 ConsumerClass = Literal["bot", "answer_app", "mcp_user", "sync", "peak"]
 CONSUMERS: Final[tuple[ConsumerClass, ...]] = get_args(ConsumerClass)
@@ -99,7 +136,13 @@ LINK_SEEDS: Final = 200  # the documents of `a` a link walk starts from
 LIVE_SOURCE: Final = "bench-live"
 FACET_TEAMS: Final = 50  # values of the facet a count filters on
 BACKFILL_BATCH: Final = 50
-ERROR_SHARE: Final = 0.01  # a row whose non-429 errors pass this share of its calls fails
+# The mix's design rates and in-flight cap: searches a second sustained and in a burst,
+# on the peak namespace, back-filled documents an hour, and requests in flight a stream.
+SEARCH_RATE: Final = 3.0
+BURST_RATE: Final = 10.0
+PEAK_RATE: Final = 3.0
+BACKFILL_DOCS_PER_HOUR: Final = 100_000
+MAX_IN_FLIGHT: Final = 512
 SPEND_POLL_S: Final = 30.0
 REQUEST_TIMEOUT_S: Final = 130.0
 BOUND_REFUSALS: Final = ("token_budget", "context_bound")
@@ -129,6 +172,9 @@ CLASS_NAMESPACES: Final[dict[ConsumerClass, tuple[str, ...]]] = {
 MCP_OPS: Final = {"loom_search": "search.query", "loom_fetch": "knowledge.get"}
 STREAM_OPS: Final = {"peak": "search.query", "backfill": ds.BULK_ADD}
 AUTH_OFF: Final = "auth is off: consumer-class tiers are not exercised"
+# The restart step: the seconds after the restart whose searches the `restart` row judges
+# (their p95 is held to `RESTART_P95_MS`).
+RESTART_WINDOW_S: Final = 600.0
 
 
 class SetupRefused(Exception):
@@ -141,11 +187,70 @@ class SetupRefused(Exception):
 @dataclass
 class LoadRun:
     """What a load run's requests read: the documents run (its server, store, shape and
-    generator), each consumer class's bearer header, and the replayed questions."""
+    generator), each consumer class's bearer header, and the replayed questions; and what
+    its arms read (`documents_scale_arms.ArmRun`): the served identity provider, the plan
+    and mirror an arm's window runs the mix at, what the arms keep, the network, the mix's
+    spend so far, and the corpus the mirror holds."""
 
     docs: ds.Run
     headers: dict[str, dict[str, str]]
     questions: list[dict[str, Any]]
+    idp: FakeIdP | str | None = None
+    plan: Plan | None = None
+    mirrored: tuple[Any, cf.Reader] | str = ""
+    held: dict[str, Any] = field(default_factory=dict)
+    transport: httpx.AsyncBaseTransport | None = None
+    spent_usd: float = 0.0
+    arm_ch: Any = None
+    corpus: cf.CorpusSpec | None = None  # the mirror's, once `mirror_reader` staged it
+
+    @property
+    def org(self) -> str:
+        return ds.ORG
+
+    @property
+    def base_url(self) -> str:
+        return self.docs.base_url
+
+    @property
+    def env(self) -> dict[str, str]:
+        return self.docs.env
+
+    @property
+    def ch(self) -> Any:
+        """The arms' own ClickHouse client: the mix's spend poller reads on `docs.ch`."""
+        if self.arm_ch is None:
+            self.arm_ch = ch_client(self.docs.env)
+        return self.arm_ch
+
+    @property
+    def admin(self) -> dict[str, str]:
+        return self.headers["admin"]
+
+    def _sustained(self) -> float:
+        assert self.plan is not None
+        return next(s.rate for s in self.plan.parts if s.name == SUSTAINED)
+
+    def entry_rate(self, entry: str) -> float:
+        """The mix's arrivals a second of `entry` at the sustained rate."""
+        return MIX_BY_NAME[entry].share * self._sustained()
+
+    async def mix_window[T](
+        self, name: str, seconds: float, extra: Callable[[], Awaitable[T]]
+    ) -> tuple[arms.MixWindow, T]:
+        """`extra` beside the mix at the sustained rate for up to `seconds`, with no burst
+        and no restart, under what is left of the spend cap. The mix stops when `extra`
+        returns, and is judged over the part it ran."""
+        assert self.plan is not None
+        plan = replace(
+            self.plan,
+            parts=(Segment(SUSTAINED, 0.0, seconds, self._sustained()),),
+            spend_cap_usd=max(self.plan.spend_cap_usd - self.spent_usd, 0.0),
+            restart=None,
+        )
+        report, value = await run_mix(self, plan, self.mirrored, extra, ends_with_extra=True)
+        self.spent_usd += float((report.get("spend") or {}).get("usd") or 0.0)
+        return arms.MixWindow(name, report), value
 
 
 Body = Callable[[LoadRun, random.Random], dict[str, Any]]
@@ -407,6 +512,15 @@ MIX: Final[tuple[MixEntry, ...]] = (
     ),
 )
 MIX_BY_NAME: Final = {e.name: e for e in MIX}
+# The arms `--arms` names, measured after the base schedule in the order given.
+ARMS: Final[dict[str, arms.Arm]] = {
+    "observed": dso.OBSERVED_ARM,
+    "recheck": dso.RECHECK_ARM,
+    "admission": dsa.ADMISSION_ARM,
+    "per-item": dpi.ARM,
+}
+# The p95 the restart step's searches are held to: a plain search's bar.
+RESTART_P95_MS: Final = float(MIX_BY_NAME["search.plain"].p95_ms or 0)
 
 
 def slots(entries: Sequence[MixEntry], arrivals: int, rng: random.Random) -> list[int]:
@@ -589,17 +703,6 @@ class Consumers:
         return call_outcome(r), r
 
 
-def _answer(held: Any) -> dict[str, Any]:
-    """The JSON object an answer holds, or {}."""
-    if isinstance(held, dict):
-        return held
-    try:
-        body = held.json()
-    except ValueError:
-        return {}
-    return body if isinstance(body, dict) else {}
-
-
 def _at(answer: dict[str, Any], path: str) -> Any:
     """What an answer holds at the dotted `path`, or None."""
     held: Any = answer
@@ -618,21 +721,8 @@ def token_refused(outcome: str) -> bool:
 def not_built(entry: MixEntry, outcome: str, answer: dict[str, Any]) -> str:
     """Why the build that gave `outcome` and `answer` to the entry's probe has not built
     the entry, or ''."""
-    if outcome.endswith(":UNKNOWN_OP"):
-        return f"the build has no {entry.op}"
-    detail = answer.get("detail")
-    detail = detail if isinstance(detail, dict) else {}
-    refused = {
-        str(part)
-        for e in detail.get("errors") or []
-        if isinstance(e, dict)
-        for part in e.get("loc") or []
-    } & set(entry.needs)
-    if outcome.startswith("422:") and refused:
-        return f"the build refuses {', '.join(sorted(refused))}"
-    ignored = sorted(set(answer.get("ignored_args") or []) & set(entry.needs))
-    if ignored:
-        return f"the build ignores {', '.join(ignored)}"
+    if why := unbuilt(entry.op, outcome, answer, entry.needs):
+        return why
     if outcome != "ok":
         return f"the probe answered {outcome}"
     empty = [f for f in entry.reads if not _at(answer, f)]
@@ -657,7 +747,7 @@ async def probe(run: LoadRun, consumers: Consumers, entries: Sequence[MixEntry])
             continue
         if token_refused(outcome):
             raise SetupRefused(f"the {entry.consumer} token is refused {entry.name}: {outcome}")
-        answer = _answer(held)
+        answer = answer_of(held)
         if entry.home and outcome == "ok":
             landed = answer.get("namespace_defaulted") or "its own namespace"
             if landed != entry.home:
@@ -676,7 +766,9 @@ async def probe(run: LoadRun, consumers: Consumers, entries: Sequence[MixEntry])
 @dataclass(frozen=True)
 class Call:
     """One request sent: its entry (or side stream), class, schedule segment, outcome
-    and time; an answer's run id, and whether it was refused for a token bound."""
+    and time; an answer's run id, whether it was refused for a token bound, when it was
+    due in the main schedule (seconds from its start), and whether a search's answer
+    names a namespace `cold` (`named_cold`, read in the restart step's window alone)."""
 
     entry: str
     consumer: str
@@ -685,12 +777,23 @@ class Call:
     ms: float
     run_id: str = ""
     bound: bool = False
+    due: float = 0.0
+    cold: bool = False
+
+
+def named_cold(held: Any) -> bool:
+    """Whether a search's answer names a namespace in `vector_index_skipped` with reason
+    `cold`: its graph was not read since a replica has not loaded it, and its fallback
+    answered. `search.query` nests the search's answer under `knowledge`."""
+    answer = answer_of(held)
+    skipped = _at(answer, "knowledge.vector_index_skipped") or []
+    return any(isinstance(s, dict) and s.get("reason") == "cold" for s in skipped)
 
 
 def bound_refusal(held: Any) -> bool:
     """Whether a refused answer names a token budget or a context bound as its reason or
     code."""
-    detail = _answer(held).get("detail")
+    detail = answer_of(held).get("detail")
     if not isinstance(detail, dict):
         return False
     said = {str(detail.get(k, "")).lower() for k in ("reason", "code")}
@@ -710,12 +813,39 @@ class Driven:
     spend_unread: str = ""
     started: float = 0.0
     ended: float = 0.0
+    # The restart command's exit status and seconds; None while it has not run, and
+    # with `restart_stopped`, once it ran past `RESTART_WINDOW_S` and was stopped.
+    restart_exit: int | None = None
+    restart_s: float = 0.0
+    restart_stopped: bool = False
+
+
+@dataclass(frozen=True)
+class Restart:
+    """The restart step: `command`, `{replica}` replaced by `replica`, run `at` seconds
+    into the main schedule."""
+
+    command: str
+    replica: str
+    at: float
+
+    def window(self, due: float) -> bool:
+        """Whether a send due `due` seconds into the schedule falls in the
+        `RESTART_WINDOW_S` from the restart."""
+        return self.at <= due < self.at + RESTART_WINDOW_S
+
+
+def hook_shell(command: str, replica: str) -> str:
+    """The shell command a restart hook runs for `replica`: `command` with each
+    `{replica}` replaced by the name, shell-quoted, so the name is one word whatever it
+    holds. The class run's hook takes the same form."""
+    return command.replace("{replica}", shlex.quote(replica))
 
 
 @dataclass(frozen=True)
 class Plan:
     """The run's schedules: the main one's segments and the built entries, the side
-    streams' rates, the spend cap and the in-flight cap."""
+    streams' rates, the spend cap, the in-flight cap and the restart step, if any."""
 
     parts: tuple[Segment, ...]
     entries: tuple[MixEntry, ...]
@@ -723,6 +853,7 @@ class Plan:
     backfill_docs_per_s: float
     spend_cap_usd: float
     max_in_flight: int
+    restart: Restart | None = None
 
 
 def spent_since(ch: Any, start: float) -> float:
@@ -759,11 +890,43 @@ async def poll_spend(
             stop.set()
 
 
-async def drive(run: LoadRun, plan: Plan, consumers: Consumers, rng: random.Random) -> Driven:
+async def restart_replica(restart: Restart, driven: Driven, stop: asyncio.Event) -> None:
+    """Run the restart step's command `restart.at` seconds from now, the main schedule's
+    start, unless the run stops first; record its exit status and how long it ran. A
+    command still running `RESTART_WINDOW_S` later is stopped with every process it
+    started, so the run still ends and writes its report."""
+    try:
+        await asyncio.wait_for(stop.wait(), restart.at)
+        return
+    except TimeoutError:
+        pass
+    t = time.perf_counter()
+    # A process group of its own, which the stop ends whole.
+    proc = await asyncio.create_subprocess_shell(
+        hook_shell(restart.command, restart.replica), start_new_session=True
+    )
+    try:
+        driven.restart_exit = await asyncio.wait_for(proc.wait(), RESTART_WINDOW_S)
+    except TimeoutError:
+        with suppress(ProcessLookupError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        await proc.wait()
+        driven.restart_stopped = True
+    driven.restart_s = time.perf_counter() - t
+
+
+async def drive(
+    run: LoadRun,
+    plan: Plan,
+    consumers: Consumers,
+    rng: random.Random,
+    stop: asyncio.Event | None = None,
+) -> Driven:
     """The main schedule, the peak namespace's searches and the back-fill (on the `sync`
     client), started together, each with at most `plan.max_in_flight` sends in flight,
-    and the spend poller beside them. The schedule's and the peak's bodies are drawn
-    before the start and the back-fill's in threads, so drawing one delays no send."""
+    and the spend poller and the restart step beside them, until the schedule ends or
+    `stop` is set. The schedule's and the peak's bodies are drawn before the start and
+    the back-fill's in threads, so drawing one delays no send."""
     parts = plan.parts
     span = parts[-1].end
     every = schedule([(s.seconds, s.rate) for s in parts])
@@ -777,7 +940,8 @@ async def drive(run: LoadRun, plan: Plan, consumers: Consumers, rng: random.Rand
     peak_times = schedule([(span, plan.peak_rate)])
     peak_bodies = [_search(NS_PEAK, ds.query_text(rng)) for _ in peak_times]
     driven = Driven(started=time.time())
-    stop, done = asyncio.Event(), asyncio.Event()
+    stop = stop if stop is not None else asyncio.Event()
+    done = asyncio.Event()
 
     async def send_main(i: int) -> None:
         due, entry = main[i]
@@ -790,9 +954,16 @@ async def drive(run: LoadRun, plan: Plan, consumers: Consumers, rng: random.Rand
         ms = (time.perf_counter() - t) * 1000
         run_id, bound = "", False
         if entry.op == "assistant.ask" and held is not None:
-            run_id = str(_answer(held).get("run_id") or "") if outcome == "ok" else ""
+            run_id = str(answer_of(held).get("run_id") or "") if outcome == "ok" else ""
             bound = outcome != "ok" and bound_refusal(held)
-        driven.calls.append(Call(entry.name, entry.consumer, segment, outcome, ms, run_id, bound))
+        # An answer is parsed for its skipped namespaces only in the restart's window.
+        restart = plan.restart
+        cold = bool(
+            restart and restart.window(due) and entry.group == "search" and outcome == "ok"
+        ) and named_cold(held)
+        driven.calls.append(
+            Call(entry.name, entry.consumer, segment, outcome, ms, run_id, bound, due, cold)
+        )
 
     async def send_peak(i: int) -> None:
         t = time.perf_counter()
@@ -807,6 +978,9 @@ async def drive(run: LoadRun, plan: Plan, consumers: Consumers, rng: random.Rand
 
     cap = plan.max_in_flight
     poller = asyncio.create_task(poll_spend(run, plan, driven, stop, done))
+    restarting = (
+        asyncio.create_task(restart_replica(plan.restart, driven, stop)) if plan.restart else None
+    )
     try:
         loops = await asyncio.gather(
             open_loop_at([t for t, _e in main], cap, send_main, span_s=span, stop=stop),
@@ -825,6 +999,10 @@ async def drive(run: LoadRun, plan: Plan, consumers: Consumers, rng: random.Rand
     finally:
         done.set()
         await poller
+        if restarting is not None:
+            # A step whose time the schedule did not reach does not run after it.
+            stop.set()
+            await restarting
     driven.ended = time.time()
     driven.loops = dict(zip(("main", "peak", "backfill"), loops, strict=True))
     return driven
@@ -855,17 +1033,13 @@ class EntryReport:
     reason: str
 
 
-def _is_error(outcome: str) -> bool:
-    return outcome != "ok" and not outcome.startswith("429:")
-
-
 def judge_entry(entry: MixEntry, calls: Sequence[Call], withheld: str = "") -> EntryReport:
     """The entry's row. Each bar is judged by `bar_verdict` on the answered calls of the
     sustained segments, and the worst is the row's; more than `ERROR_SHARE` of its calls
     failing other than by a 429 fails it. `withheld` (the entry is not built) withholds
     it."""
     ok = [c.ms for c in calls if c.outcome == "ok" and c.segment == SUSTAINED]
-    errors = sum(_is_error(c.outcome) for c in calls)
+    errors = sum(is_error(c.outcome) for c in calls)
     judged = [bar_verdict(ok, q, bar) for q, bar in entry.bars]
     if calls and errors > ERROR_SHARE * len(calls):
         judged.append(("fail", f"errors {errors / len(calls):.1%}"))
@@ -969,6 +1143,44 @@ def group_row(name: RunRow, reports: Sequence[EntryReport]) -> dict[str, Any]:
     return _row(verdict, "; ".join(named), entries=[r.name for r in rows])
 
 
+def restart_row(restart: Restart, driven: Driven) -> dict[str, Any]:
+    """The restart step's row: the searches the main schedule started in the
+    `RESTART_WINDOW_S` from the restart, their p95 judged against `RESTART_P95_MS` by
+    `bar_verdict`, and the share whose answer names a namespace `cold`. More than
+    `ERROR_SHARE` of them failing other than by a 429 fails it; a command that failed,
+    that ran past the window or that the run stopped before withholds it."""
+    figures: dict[str, Any] = {"replica": restart.replica, "at_s": restart.at}
+    if driven.restart_exit is None and not driven.restart_stopped:
+        return _row("withheld", "the run stopped before the restart", **figures)
+    figures["command_s"] = round(driven.restart_s, 1)
+    if driven.restart_stopped:
+        reason = f"the restart command ran past {RESTART_WINDOW_S:g} s and was stopped"
+        return _row("withheld", reason, **figures)
+    if driven.restart_exit:
+        return _row("withheld", f"the restart command exited {driven.restart_exit}", **figures)
+    searches = [
+        c
+        for c in driven.calls
+        if c.entry in MIX_BY_NAME
+        and MIX_BY_NAME[c.entry].group == "search"
+        and restart.window(c.due)
+    ]
+    ok = [c.ms for c in searches if c.outcome == "ok"]
+    judged = bar_verdict(ok, 0.95, RESTART_P95_MS)
+    verdict, reason = worst([judged[0]]), judged[1]
+    errors = sum(is_error(c.outcome) for c in searches)
+    if searches and errors > ERROR_SHARE * len(searches):
+        verdict, reason = "fail", f"errors {errors / len(searches):.1%}"
+    cold = sum(c.cold for c in searches)
+    figures |= {
+        "calls": len(searches),
+        "ok": len(ok),
+        "p95_ms": _ms(ok, 0.95),
+        "cold_share": round(cold / len(ok), 3) if ok else None,
+    }
+    return _row(verdict, reason, **figures)
+
+
 def answer_tokens(ch: Any, run_ids: Sequence[str]) -> tuple[dict[str, int], int]:
     """Each replayed answer's run's tokens, and the event ledger's refusals for a token
     bound among those runs."""
@@ -1019,6 +1231,8 @@ def judge(
         "answers": answers_row(calls, tokens, logged_refusals, "assistant.ask" not in unbuilt),
         **{name: group_row(name, reports) for name in GROUP_ROWS},
     }
+    if plan.restart:
+        rows["restart"] = restart_row(plan.restart, driven)
     withheld_by = []
     if driven.spend_cap_at is not None:
         withheld_by.append(f"spend cap reached at ${driven.spend_cap_at:.2f}")
@@ -1205,13 +1419,16 @@ def limits_record(applied: Sequence[LimitRow]) -> Any:
     }
 
 
-def mirror_reader(run: LoadRun, mirror_rows: int) -> tuple[Any, cf.Reader] | str:
+def mirror_reader(
+    run: LoadRun, mirror_rows: int, spec: cf.CorpusSpec | None = None
+) -> tuple[Any, cf.Reader] | str:
     """The grouped mirror the permissioned search reads, installed unless an earlier run
     left it, and its reader of a tenth, whose directory row and the mirror's listing are
-    written: or why the mirror cannot be served. The listing is written here, before the
-    probe, since `Listing` refreshes it in a thread of its own that the probe would race:
-    a mirror with no listing, or one older than the server's stale bound, admits no
-    reader."""
+    written: or why the mirror cannot be served. The mirror holds the rows of `spec`, a
+    staged corpus of the server's model, or by default the permissioned leg's generated
+    corpus. The listing is written here, before the probe, since `Listing` refreshes it
+    in a thread of its own that the probe would race: a mirror with no listing, or one
+    older than the server's stale bound, admits no reader."""
     from bench.documents_scale_remedy import (
         install_mirror,
         refresh_listing,
@@ -1220,11 +1437,13 @@ def mirror_reader(run: LoadRun, mirror_rows: int) -> tuple[Any, cf.Reader] | str
         write_principals,
     )
 
-    if refused := served_store(run.docs):
+    if refused := served_store(run.docs.base_url, run.docs.env):
         return refused
-    # The permissioned leg's own generated corpus, so a mirror it left is read as it is.
-    spec = cf.random_corpus(EMBED_MODEL, EMBED_DIM, mirror_rows, ds.Permissioned().queries)
-    cf.stage(run.docs.ch, spec)
+    if spec is None:
+        # The permissioned leg's own generated corpus, so a mirror it left is read as it is.
+        spec = cf.random_corpus(EMBED_MODEL, EMBED_DIM, mirror_rows, ds.Permissioned().queries)
+        cf.stage(run.docs.ch, spec)
+    run.corpus = spec
     mirror = install_mirror(run.docs.ch, MIRROR_KIND, mirror_rows, spec)
     reader = next(r for r in cf.layout(MIRROR_KIND)[1] if r.name == MIRROR_READER)
     write_principals(run.docs.ch, mirror, [reader])
@@ -1241,6 +1460,9 @@ def _print_row(name: str, row: dict[str, Any]) -> None:
 
 def run_load(args: argparse.Namespace) -> int:
     """The `load-mix` leg, from its parsed arguments: the exit status."""
+    requested = check_arms(args)
+    if args.dry_run:
+        return dry_run(args, requested)
     env = harness_env(args.env)
     base_url = args.base_url or env.get("LOOM_BASE_URL", "")
     if not base_url:
@@ -1254,17 +1476,14 @@ def run_load(args: argparse.Namespace) -> int:
     )
     if short := short_schedule(parts, args.search_rate):
         raise SetupRefused(short)
+    restart = restart_step(args)
     shape = ds.SIZES[args.size]
     out = args.out or f"bench/out/documents_scale/load-mix-{shape.name}.json"
     result: dict[str, Any] = {"size": shape.name, "server": ds.free_server(base_url)}
     result["host"] = {"cores": os.cpu_count(), "load_1m": round(os.getloadavg()[0], 1)}
 
     def keep(path: str, value: Any) -> None:
-        section, _, name = path.partition(".")
-        if name:
-            result.setdefault(section, {})[name] = value
-        else:
-            result[section] = value
+        place(result, path, value)
         _save(out, result)
         if isinstance(value, dict) and "verdict" in value and "reason" in value:
             _print_row(path, value)
@@ -1287,26 +1506,277 @@ def run_load(args: argparse.Namespace) -> int:
         ds.Tokens(ops=headers["bot"], admin=headers["admin"]),
     )
     run = LoadRun(docs, headers, questions)
-    plan = Plan(
+    plan = run.plan = Plan(
         parts,
         MIX,
         args.peak_rate,
         args.backfill_docs_per_hour / 3600,
         args.spend_cap_usd,
         args.max_in_flight,
+        restart,
     )
     check_tokens(base_url, headers)
     ds.serves_loaded_store(base_url, headers["bot"])
-    mirrored = mirror_reader(run, args.mirror_rows)
+    mirrored = run.mirrored = mirror_reader(run, args.mirror_rows)
     applied: list[LimitRow] = []
-    try:
-        apply_limits(base_url, headers["admin"], limits, applied)
-        result["limits"] = limits_record(applied)
-        verdict = asyncio.run(_measure(run, plan, mirrored, keep))
-    finally:
-        clear_limits(base_url, headers["admin"], applied)
+    with ExitStack() as stack:
+        # Served for the run's length: the identity provider the deployment signs the
+        # arms' people in through, and what the arms that share a setup serve.
+        run.idp = stack.enter_context(arms.serving_idp(args, wanted=bool(requested)))
+        served = {s.name: stack.enter_context(s.serve(run, args)) for s in shared_of(requested)}
+        try:
+            apply_limits(base_url, headers["admin"], limits, applied)
+            result["limits"] = limits_record(applied)
+            verdict = asyncio.run(_measured(run, plan, mirrored, keep, args, requested, served))
+        finally:
+            clear_limits(base_url, headers["admin"], applied)
     print(f"load-mix --size {shape.name}: {verdict}; wrote {out}")
     return {"pass": 0, "withheld": 3}.get(verdict, 1)
+
+
+def check_arms(args: argparse.Namespace) -> list[str]:
+    """The requested arms in order, once each; an unknown arm, `per-item` on a deployment
+    of the Postgres authority, or a source arm without a readable `--upstream-cert` and
+    `--upstream-key` or with an `--upstream-bind` that is no address (`bind_address`),
+    refuses the setup before any call."""
+    requested = list(dict.fromkeys(args.arms))
+    if unknown := [n for n in requested if n not in ARMS]:
+        raise SetupRefused(f"no such arm: {', '.join(unknown)}; the arms are {', '.join(ARMS)}")
+    if dpi.NAME in requested and (why := dpi.authority_refusal()):
+        raise SetupRefused(why)
+    if sourced := ", ".join(n for n in requested if ARMS[n].shared is dso.OBSERVED):
+        for flag in ("upstream_cert", "upstream_key"):
+            path = getattr(args, flag)
+            if not path or not Path(path).is_file() or not os.access(path, os.R_OK):
+                raise SetupRefused(
+                    f"--{flag.replace('_', '-')} must name a readable file for the arms {sourced}"
+                )
+        try:
+            bind_address(args.upstream_bind)
+        except ValueError as e:
+            raise SetupRefused(f"--upstream-bind for the arms {sourced}: {e}") from None
+    return requested
+
+
+def shared_of(requested: Sequence[str]) -> list[arms.Shared]:
+    """The setups the requested arms share, once each, in the order the arms name them."""
+    out: list[arms.Shared] = []
+    for name in requested:
+        shared = ARMS[name].shared
+        if shared is not None and shared not in out:
+            out.append(shared)
+    return out
+
+
+def dry_run(args: argparse.Namespace, requested: Sequence[str]) -> int:
+    """The run's order, its checks and each requested arm's wall time, calling nothing."""
+    print(
+        f"1. parse checks: arms {', '.join(requested) or 'none'} known; upstream files "
+        "readable; --upstream-bind is host:port; the per-item arm on the ClickHouse authority"
+    )
+    if requested:
+        print(
+            f"2. checks, writing nothing: the identity provider on {args.idp_host}:"
+            f"{args.idp_port}; people sign in through it"
+        )
+        for shared in shared_of(requested):
+            print(f"   {shared.name}: {shared.describe(args)}")
+        for name in requested:
+            print(f"   {name}: its own checks")
+    else:
+        print("2. checks: none (no arm)")
+    print(f"3. the base schedule: {args.sustain_s:g} s")
+    seen: set[str] = set()
+    for k, name in enumerate(requested, 4):
+        arm = ARMS[name]
+        setup = ""
+        if arm.shared is not None and arm.shared.name not in seen:
+            seen.add(arm.shared.name)
+            setup = f", after the {arm.shared.name} setup with no mix running"
+        print(f"{k}. arm {name}: {arms.wall(arm.wall_s(args))} under the mix{setup}")
+    return 0
+
+
+async def preflight_arms(
+    run: LoadRun,
+    args: argparse.Namespace,
+    requested: Sequence[str],
+    served: Mapping[str, str],
+) -> dict[str, str]:
+    """Why each requested arm cannot run, writing nothing: the people's checks, then the
+    checks its setup shares with others (run once), then its own."""
+    if not requested:
+        return {}
+    people = await arms.people_preflight(run)
+    shared_why: dict[str, str | None] = {}
+    out: dict[str, str] = {}
+    for name in requested:
+        arm = ARMS[name]
+        why = people
+        if not why and arm.shared is not None:
+            key = arm.shared.name
+            if key not in shared_why:
+                shared_why[key] = served.get(key) or await arm.shared.preflight(run, args)
+            why = shared_why[key]
+        why = why or await arm.preflight(run, args)
+        if why:
+            out[name] = why
+            print(f"arms.{name}: withheld before the base schedule — {why}", flush=True)
+    return out
+
+
+async def measure_arms(
+    run: LoadRun,
+    args: argparse.Namespace,
+    requested: Sequence[str],
+    withheld: Mapping[str, str],
+    keep: Callable[[str, Any], None],
+) -> dict[str, dict[str, Any]]:
+    """Each requested arm's row, in order, kept at `arms.<name>`: a withheld one's
+    reason, else its measure, after its shared setup has run once. A setup that raises
+    withholds its arms and a measure that raises leaves its arm unresolved, each naming
+    the error, so the run still reports every arm. Then each setup that ran is torn down
+    when the run asks for it (`Shared.teardown_wanted`)."""
+    rows: dict[str, dict[str, Any]] = {}
+    set_up: dict[str, str | None] = {}
+    assert run.plan is not None
+    for name in requested:
+        arm = ARMS[name]
+        why = withheld.get(name)
+        if not why and run.spent_usd >= run.plan.spend_cap_usd:
+            row = arms.ArmResult(unresolved=[f"spend cap reached at ${run.spent_usd:.2f}"]).row()
+        else:
+            if not why and arm.shared is not None:
+                if arm.shared.name not in set_up:
+                    print(f"{arm.shared.name} setup, with no mix running", flush=True)
+                    set_up[arm.shared.name] = await _setup_of(arm.shared, run, args)
+                why = set_up[arm.shared.name]
+            row = arms.withheld_row(why) if why else await _measure_of(arm, run, args)
+        rows[name] = row
+        keep(f"arms.{name}", row)
+    for shared in shared_of(requested):
+        if shared.name in set_up and shared.teardown_wanted(args):
+            try:
+                torn = await shared.teardown(run, args)
+            except Exception as e:  # noqa: BLE001 — a failed teardown must not lose the report
+                torn = {"error": f"{type(e).__name__}: {e}"}
+            keep(f"teardown.{shared.name}", torn)
+    return rows
+
+
+async def _setup_of(shared: arms.Shared, run: LoadRun, args: argparse.Namespace) -> str | None:
+    """`shared`'s setup: why its arms cannot run, an error it raised among the reasons."""
+    try:
+        return await shared.setup(run, args)
+    except Exception as e:  # noqa: BLE001 — one setup must not lose the run's report
+        return f"the {shared.name} setup raised {type(e).__name__}: {e}"
+
+
+async def _measure_of(arm: arms.Arm, run: LoadRun, args: argparse.Namespace) -> dict[str, Any]:
+    """`arm`'s row, or an unresolved one naming the error its measure raised."""
+    try:
+        return await arm.measure(run, args)
+    except Exception as e:  # noqa: BLE001 — one arm must not lose the run's report
+        return arms.ArmResult(unresolved=[f"the arm raised {type(e).__name__}: {e}"]).row()
+
+
+async def _measured(
+    run: LoadRun,
+    plan: Plan,
+    mirrored: tuple[Any, cf.Reader] | str,
+    keep: Callable[[str, Any], None],
+    args: argparse.Namespace,
+    requested: Sequence[str],
+    served: Mapping[str, str],
+) -> Verdict:
+    """The requested arms' checks, the base schedule, then the arms: the run's verdict,
+    the worst of every row and arm."""
+    base: dict[str, Any] = {}
+
+    def kept(path: str, value: Any) -> None:
+        if path == "spend":
+            run.spent_usd = float(value["usd"])
+        if path == "verdict":
+            base.update(value)
+        keep(path, value)
+
+    withheld = await preflight_arms(run, args, requested, served)
+    verdict = await _measure(run, plan, mirrored, kept)
+    rows = await measure_arms(run, args, requested, withheld, keep)
+    if not rows:
+        return verdict
+    verdict = worst([verdict, *(r["verdict"] for r in rows.values())])
+    reasons = list(base.get("reasons") or [])
+    reasons += [f"arms.{n}: {r['reason']}" for n, r in rows.items() if r["verdict"] != "pass"]
+    keep("verdict", {"verdict": verdict, "reasons": reasons})
+    return verdict
+
+
+def place(result: dict[str, Any], path: str, value: Any) -> None:
+    """`value` at `path` of the report: `section.name`, or a section of its own."""
+    section, _, name = path.partition(".")
+    if name:
+        result.setdefault(section, {})[name] = value
+    else:
+        result[section] = value
+
+
+def cut_short(plan: Plan, driven: Driven, seconds: float) -> Plan:
+    """`plan` as far as its first `seconds`, the part a schedule stopped then ran, with
+    `driven`'s loops read as far as that too (`LoopResult.window`), so the sends the stop
+    left unstarted count as no shortfall; `plan` unchanged when it ended before."""
+    if not 0 < seconds < plan.parts[-1].end:
+        return plan
+    driven.loops = {name: loop.window(0.0, seconds) for name, loop in driven.loops.items()}
+    parts = tuple(
+        replace(s, seconds=min(s.seconds, seconds - s.start))
+        for s in plan.parts
+        if s.start < seconds
+    )
+    return replace(plan, parts=parts)
+
+
+def in_flight_median(calls: Sequence[Call], span_s: float) -> int:
+    """The median, over each second of the main schedule's `span_s`, of its calls in
+    flight then: each from its due time for as long as it took."""
+    main = [c for c in calls if c.segment not in ("peak", "backfill")]
+    starts = sorted(c.due for c in main)
+    ends = sorted(c.due + c.ms / 1000 for c in main)
+    counts = [
+        bisect.bisect_right(starts, t) - bisect.bisect_right(ends, t)
+        for t in range(math.ceil(span_s))
+    ]
+    return statistics.median_low(counts) if counts else 0
+
+
+async def run_mix[T](
+    run: LoadRun,
+    plan: Plan,
+    mirrored: tuple[Any, cf.Reader] | str,
+    extra: Callable[[], Awaitable[T]],
+    *,
+    ends_with_extra: bool = False,
+) -> tuple[dict[str, Any], T]:
+    """The mix at `plan`, probed, driven and judged as `run_load` does, with `extra` (a
+    leg's own stream) started beside its schedule: the mix's report and what `extra`
+    returned. The leg sizes `plan`'s schedule to its stream, so the stream runs under
+    the mix from start to end; with `ends_with_extra` the mix stops when `extra` returns
+    and is judged over the part it ran."""
+    report: dict[str, Any] = {}
+    got: list[T] = []
+
+    async def beside() -> None:
+        got.append(await extra())
+
+    await _measure(
+        run,
+        plan,
+        mirrored,
+        lambda path, value: place(report, path, value),
+        beside,
+        ends_with_extra=ends_with_extra,
+    )
+    return report, got[0]
 
 
 async def _measure(
@@ -1314,9 +1784,26 @@ async def _measure(
     plan: Plan,
     mirrored: tuple[Any, cf.Reader] | str,
     keep: Callable[[str, Any], None],
+    extra: Callable[[], Awaitable[None]] | None = None,
+    *,
+    ends_with_extra: bool = False,
 ) -> Verdict:
-    """Probe, drive and judge, with the mirror's listing kept fresh throughout."""
+    """Probe, drive and judge, with the mirror's listing kept fresh throughout and
+    `extra` running beside the schedule; with `ends_with_extra`, the schedule stops when
+    `extra` returns or raises, and is judged up to then (`cut_short`)."""
     from bench.documents_scale_remedy import Listing
+
+    stop = asyncio.Event()
+    ended: list[float] = []
+
+    async def beside() -> None:
+        assert extra is not None
+        try:
+            await extra()
+        finally:
+            if ends_with_extra and not stop.is_set():
+                ended.append(time.time())
+                stop.set()
 
     listing = nullcontext() if isinstance(mirrored, str) else Listing(mirrored[0], [mirrored[1]])
     with listing:
@@ -1327,7 +1814,13 @@ async def _measure(
                 unbuilt["search.permissioned"] = mirrored
             keep("not_built", unbuilt)
             built = tuple(e for e in MIX if e.name not in unbuilt)
-            driven = await drive(run, replace(plan, entries=built), consumers, run.docs.rng)
+            mix = drive(run, replace(plan, entries=built), consumers, run.docs.rng, stop)
+            if extra is None:
+                driven = await mix
+            else:
+                driven, _ = await asyncio.gather(mix, beside())
+    if ended:
+        plan = cut_short(plan, driven, ended[0] - driven.started)
     ch = run.docs.ch
     flush_logs(ch, log="query_log")
     calls_by_op = Counter(
@@ -1342,12 +1835,33 @@ async def _measure(
         },
     )
     keep("spend", {"usd": round(driven.spent_usd, 2), "cap_usd": plan.spend_cap_usd})
+    keep("in_flight_median", in_flight_median(driven.calls, plan.parts[-1].end))
     tokens, logged = answer_tokens(ch, [c.run_id for c in driven.calls if c.run_id])
     return judge(plan, driven, unbuilt, tokens, logged, keep)
 
 
+def restart_step(args: argparse.Namespace) -> Restart | None:
+    """The restart step `--restart-command` asks for, or None. A command with no replica,
+    or a restart whose `RESTART_WINDOW_S` ends past `--sustain-s`, refuses the setup."""
+    if not args.restart_command:
+        return None
+    if not args.restart_replica:
+        raise SetupRefused("--restart-command needs --restart-replica")
+    at = args.restart_at
+    if at < 0 or at + RESTART_WINDOW_S > args.sustain_s:
+        raise SetupRefused(
+            f"the restart at {at:g} s needs {RESTART_WINDOW_S:g} s of --sustain-s "
+            f"{args.sustain_s:g} after it"
+        )
+    return Restart(args.restart_command, args.restart_replica, at)
+
+
 def _offsets(text: str) -> list[float]:
     return [float(x) for x in text.split(",") if x.strip()]
+
+
+def _names(text: str) -> list[str]:
+    return [x.strip() for x in text.split(",") if x.strip()]
 
 
 def parser() -> argparse.ArgumentParser:
@@ -1371,8 +1885,12 @@ def parser() -> argparse.ArgumentParser:
         required=True,
         help="the provider spend at which no further request starts",
     )
-    p.add_argument("--search-rate", type=float, default=3.0, help="searches a second, sustained")
-    p.add_argument("--burst-rate", type=float, default=10.0, help="searches a second in a burst")
+    p.add_argument(
+        "--search-rate", type=float, default=SEARCH_RATE, help="searches a second, sustained"
+    )
+    p.add_argument(
+        "--burst-rate", type=float, default=BURST_RATE, help="searches a second in a burst"
+    )
     p.add_argument(
         "--sustain-s",
         type=float,
@@ -1385,10 +1903,16 @@ def parser() -> argparse.ArgumentParser:
         "--bursts", type=_offsets, default=[600.0, 1200.0], help="each burst's start offset (s)"
     )
     p.add_argument(
-        "--peak-rate", type=float, default=3.0, help="searches a second on the peak namespace"
+        "--peak-rate",
+        type=float,
+        default=PEAK_RATE,
+        help="searches a second on the peak namespace",
     )
     p.add_argument(
-        "--backfill-docs-per-hour", type=float, default=100_000, help="the back-fill's rate"
+        "--backfill-docs-per-hour",
+        type=float,
+        default=BACKFILL_DOCS_PER_HOUR,
+        help="the back-fill's rate",
     )
     p.add_argument("--questions", type=Path, help="JSONL of {question, history?} to replay")
     p.add_argument(
@@ -1400,9 +1924,36 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--max-in-flight",
         type=int,
-        default=512,
+        default=MAX_IN_FLIGHT,
         help="requests in flight in each stream: the main schedule, the peak searches and "
         "the back-fill; a send due while that many run is skipped and counted",
+    )
+    p.add_argument(
+        "--restart-command",
+        help="a shell command that restarts one ClickHouse replica, with {replica} for its "
+        f"name, and exits 0 once the replica answers again, within {RESTART_WINDOW_S:g} s "
+        "or it is stopped; run once at --restart-at",
+    )
+    p.add_argument("--restart-replica", help="the replica --restart-command restarts")
+    p.add_argument(
+        "--restart-at",
+        type=float,
+        default=1500.0,
+        help="the seconds into the main schedule the replica restarts at",
+    )
+    p.add_argument(
+        "--arms",
+        type=_names,
+        default=[],
+        help=f"comma-separated arms measured after the base schedule: {', '.join(ARMS)}",
+    )
+    arms.add_idp_args(p)
+    dso.add_args(p)
+    dpi.add_args(p)
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the order, the checks and each arm's wall time, and call nothing",
     )
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--env", default=".env")

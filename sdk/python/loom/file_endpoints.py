@@ -7,8 +7,8 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
 from typing import TYPE_CHECKING, NamedTuple
 
-from loom.file_links import _OTHER_INTENT, _terms
-from loom.file_selection import _locations, _ordered_anchors, _parts, _spelling
+from loom.file_links import _terms
+from loom.file_selection import _OTHER_INTENT, _locations, _ordered_anchors, _parts, _spelling
 
 if TYPE_CHECKING:
     from tree_sitter import Node, Parser

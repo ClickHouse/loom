@@ -26,7 +26,7 @@ from server.core.errors import ValidationError
 from server.core.hashing import hash_text
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.search.context import SearchContext
-from server.memory.app.search.pg_validation import doc_key
+from server.memory.app.search.pg_validation import doc_key, head_holds_hit
 from server.memory.app.search_tag_filter import tagged_row_hit
 from server.memory.domain import trust
 from server.memory.domain.copy_rules import served_reviewed
@@ -122,16 +122,40 @@ async def enforce_reviewed_only(
         except Exception as e:  # noqa: BLE001 — a failed review read must drop the rows, not serve them
             degradations.partial("memory.search", "review_check_rows_dropped", e)
             log.warning("memory.search: review check unread, %d rows dropped", len(keys))
-    corrected = await _corrected(input.org, hits, keys, heads)
+    passed = await reviewed_indexes(input.org, hits, keys, heads)
     kept = []
-    for i, key in keys.items():
-        if head_passes(heads.get(key)) or i in corrected:
+    for i in keys:
+        if i in passed:
             hits[i]._reviewed = True
+            hits[i]._reviewed_version = int(heads[keys[i]].get("version") or 0)
             kept.append(hits[i])
     work["review_filter_dropped"] = int(work.get("review_filter_dropped", 0)) + (
         len(hits) - len(kept)
     )
     return kept
+
+
+async def reviewed_indexes(
+    org: str,
+    hits: list[_MemorySearchHit],
+    keys: dict[int, IdentityKey],
+    heads: dict[IdentityKey, dict[str, Any]],
+) -> set[int]:
+    """Rows with an independent review or a confirmed correction of this version."""
+    # A review applies to one body. A later guidance read might time out.
+    keys = {
+        i: key
+        for i, key in keys.items()
+        if (head := heads.get(key)) is not None
+        and head_holds_hit(
+            head,
+            hits[i],
+            hits[i]._row_content_sha256 or hits[i]._guidance_content_sha256,
+            require_current=True,
+        )
+    }
+    corrected = await _corrected(org, hits, keys, heads)
+    return corrected | {i for i, key in keys.items() if head_passes(heads.get(key))}
 
 
 async def _corrected(

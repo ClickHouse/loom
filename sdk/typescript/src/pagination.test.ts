@@ -18,6 +18,18 @@ describe("paginate", () => {
     expect(out).toEqual([1, 2, 3, 4]);
     expect(seen).toEqual([undefined, "c2", "c3"]);
   });
+  it("keeps the namespace of each readable collection across pages", async () => {
+    const namespaces: string[] = [];
+    for await (const collection of paginate(async (cursor) =>
+      cursor
+        ? { collections: [{ namespace: "col-guides" }] }
+        : { collections: [{ namespace: "col-books" }], next_cursor: "more" },
+    )) {
+      namespaces.push(collection.namespace);
+    }
+    expect(namespaces).toEqual(["col-books", "col-guides"]);
+  });
+
   it("collects nothing, and fetches nothing, for a limit of 0", async () => {
     let pages = 0;
     const gen = paginate(async () => {

@@ -37,8 +37,10 @@ class AutomaticCaptureSuppressed(Exception):
     It is raised in a session family once an answer to it carried ``mirrored``, which
     Loom sets on the answer of a request that read a mirror: documents served through
     their own access lists, or those a read that serves per-item content checks a stored
-    row's per-item entries against. The family's later automatic reads and saves stop, and
-    a new conversation is a new family (``SessionProtection.create``)."""
+    row's per-item entries against; and on that of a memory read that serves a row
+    another principal kept or labelled from such documents. The family's later automatic
+    reads and saves stop, and a new conversation is a new family
+    (``SessionProtection.create``)."""
 
     def __init__(self) -> None:
         super().__init__("Automatic session capture is suppressed")

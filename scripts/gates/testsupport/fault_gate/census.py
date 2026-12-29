@@ -348,8 +348,31 @@ MECHANISMS: tuple[Mechanism, ...] = (
         code=(),
         tests=(),
         cases={},
+        shard_tables=("metering",),
         workers=("content_metering",),
         reason="it writes only usage counts, which it counts again each hour",
+    ),
+    Mechanism(
+        name="content term statistics refresh",
+        protects="the lexical leg's term statistics on the cell",
+        code=(),
+        tests=(),
+        cases={},
+        shard_tables=("term_changes",),
+        workers=("content_term_stats",),
+        reason=(
+            "it rewrites only counts from the shards' term_df and drops an hour's changes"
+            " after its rows land, so a refresh killed midway reads the hour again"
+        ),
+    ),
+    Mechanism(
+        name="content recall check",
+        protects="a slice's probes, raised where sampled searches miss the recall floor",
+        code=(),
+        tests=(),
+        cases={},
+        workers=("content_recall",),
+        reason="it writes only a slice's probes mark, which its next run computes again",
     ),
     Mechanism(
         name="content retired-version purge",
@@ -362,6 +385,82 @@ MECHANISMS: tuple[Mechanism, ...] = (
             "it deletes only versions past their retention that no hold keeps, so a purge"
             " killed midway leaves rows its next run deletes"
         ),
+    ),
+    # The content writer's lease, whose cases (cases.PLAN) land with the content profile.
+    Mechanism(
+        name="content writer lease",
+        protects=(
+            "one process inserts into a (namespace, writer bucket) at a time, and a take waits"
+            " out the inserts of a holder it did not hear from"
+        ),
+        code=("server/knowledge/app/content_writer.py",),
+        tests=(),
+        cases={},
+        leases=("content-writer",),
+        owner="content-writers",
+    ),
+    # The content shard tables no case covers yet, each with the change whose cases will.
+    *(
+        Mechanism(
+            name=f"content shard tables of {owner}",
+            protects=protects,
+            code=(),
+            tests=(),
+            cases={},
+            shard_tables=tables,
+            owner=owner,
+        )
+        for owner, protects, tables in (
+            (
+                "content-writers",
+                "a document's head, segments, vectors, chunk terms, originals and per-document"
+                " rows land once",
+                (
+                    "heads",
+                    "segments",
+                    "vectors",
+                    "chunk_terms",
+                    "document_blobs",
+                    "writer_epochs",
+                    "sync_entries",
+                    "datasets",
+                    "dataset_rows",
+                    "discussion_turns",
+                    "document_parses",
+                    "document_anchors",
+                    "document_facets",
+                    "document_facet_items",
+                    "document_links",
+                    "document_link_targets",
+                    "document_marks",
+                    "document_mark_events",
+                    "document_open_marks",
+                    "item_derivations",
+                    "knowledge_held_items",
+                    "item_links",
+                    "item_link_ends",
+                    "address_aliases",
+                    "address_alias_owners",
+                    "link_audit_labels",
+                ),
+            ),
+            (
+                "resident-vector-search",
+                "a search's candidates and what it withholds",
+                ("vector_codes", "vector_centres", "access_principal_groups"),
+            ),
+            ("ingest-pipeline-at-scale", "every chunk version gets its vector", ("embed_queue",)),
+            (
+                "legal-holds-on-content-shards",
+                "a held document outlives its erasure until the hold's release",
+                ("held_keys", "hold_waits"),
+            ),
+            (
+                "content-erasure-scopes",
+                "an erased version's rows leave every content table",
+                ("pass_marks", "pass_sets"),
+            ),
+        )
     ),
 )
 

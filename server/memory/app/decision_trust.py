@@ -45,7 +45,7 @@ from pydantic import BaseModel
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core.datetimes import as_aware_utc
-from server.knowledge.app import discussion_reads
+from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
 from server.memory.api.models_trust import (
@@ -87,7 +87,7 @@ from server.memory.domain.lineage import (
     parse_citation,
     pick_cited,
 )
-from server.memory.domain.provenance import copied_of
+from server.memory.domain.provenance import copied_of, copied_with, fenced_class
 from server.memory.domain.quote_turns import (
     flag_quote,
     precision_of,
@@ -113,7 +113,13 @@ from server.memory.domain.review_state import (
     unconfirmed_kind,
 )
 from server.memory.domain.use_guidance import DiscussionFacts, UseGuidance, guidance_for_row
-from server.memory.store import MemoryRow, decision_proposals, decision_reviews, decision_sources
+from server.memory.store import (
+    MemoryRow,
+    decision_proposals,
+    decision_rederivations,
+    decision_reviews,
+    decision_sources,
+)
 from server.memory.store.decision_proposals import Proposal
 from server.memory.store.reads import guidance_heads
 from server.memory.store.records import DecisionRecord, active_decision_records
@@ -151,6 +157,7 @@ TRUST_WIRE: Final = (
             "check_flags",
             "quote",
             "source_gone",
+            "rederiving",
             "confirmation",
             "reviews",
             "lineage_folded",
@@ -194,6 +201,10 @@ class TrustFields:
     source_title: str = ""
     quote_source: DocAddress | None = None
     source_gone: bool = False  # an edge kept with a removal cause: its document is gone
+    # One of its versions is stated again from its remaining sources after a privacy
+    # removal stripped it (`decision_rederive`): every review action waits, and when that
+    # version is the current one it states no text and its quote is a remaining source's.
+    rederiving: bool = False
     confirmation: Confirmation = field(default_factory=Confirmation)
     reviews: list[ReviewEntry] | None = None  # only for a read with include_reviews
     # Only for a read with `with_actions`: the caller's review actions and refusals.
@@ -207,6 +218,10 @@ class TrustFields:
     # reader.
     people: People | None = None
     people_addresses: PeopleAddresses | None = None
+    # The class the active record `people` was read from stores: '' for a record that
+    # stores none, and where no record was read. A row that carries the people names the
+    # copied class the record is read by (`apply_trust`).
+    people_class: str = ""
     # The decision's sources folded past the lineage cap: its live and kept folded edges.
     lineage_folded: int = 0
     # A read of the people fields alone (`_people_only`): only they are set on a model.
@@ -493,7 +508,8 @@ def declared_trust_fields(*models: type[BaseModel]) -> frozenset[str]:
 def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> None:
     """Set each trust field `model` declares from `t`, a row's computed fields or a decision
     row that carries them, and the people fields when `t` read or carries them; nothing
-    when `t` is None."""
+    when `t` is None. A model that takes its people from an active record names the class
+    that record is read by (`_name_people_class`)."""
     if t is None:
         return
     if not isinstance(t, TrustFields) or not t.people_only:
@@ -508,6 +524,38 @@ def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> N
         people, addresses = t, None
     if people is not None and isinstance(model, (DecisionPeopleFields, DecisionTrustOptional)):
         model.set_people(people, addresses)
+        if isinstance(t, TrustFields):
+            _name_people_class(model, t.people_class)
+
+
+def class_with_people(named: str, record_class: str) -> str:
+    """The class a memory row that names `named` names once it carries the people of its
+    decision's active record, which stores `record_class`: the copied class of the two
+    (`provenance.copied_with`), as a decision read names it (`decision.read_class`), and
+    `named` where that is none or the record stores no class, which is read by its row's."""
+    return (copied_with(record_class, named) if record_class else "") or named
+
+
+def _name_people_class(model: BaseModel, record_class: str) -> None:
+    """Name on `model`, a memory row of any type whose people were read from its decision's
+    active record, one that names no one included, the class that record is read by, as
+    a decision read names it (`decision.read_class`): the copied class of `record_class`,
+    the class the record stores, and of the class the row names, where there is one
+    (`class_with_people`). The fence then reads the people as text copied from outside
+    Loom, with the row's text beside them. A record that stores no class is read by its
+    row's, which the model names already, and a model that names no class is left as it
+    is: the fence reads a pack guidance entry's people on any class
+    (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) and a conflict row's beside their
+    basis (`prompt_fence.UNCLASSED_PEOPLE_UNDER`). A model that names the class its row
+    stores, '' for a row that stores none (`DecisionTrustOptional.names_stored_class`),
+    has the record's class joined to the one that row is read by (`fenced_class`)."""
+    named = getattr(model, "source_class", None)
+    if not record_class or not isinstance(named, str):
+        return
+    stored = getattr(type(model), "names_stored_class", False)
+    read_by = class_with_people(fenced_class(named) if stored else named, record_class)
+    if read_by != named:
+        setattr(model, "source_class", read_by)  # noqa: B010 — the field is the model's, not BaseModel's
 
 
 def quote_out(
@@ -743,6 +791,8 @@ async def _document(
     the facts of its cited documents when it may, or with `for_emails` whether it may or
     not (their participants decide only whether the caller took part); None when
     they could not be read, named in `degraded` as `decision_trust: <unread_reason>`. The
+    facts of a namespace the caller may read are those a read of the documents serves
+    (`_masked_facts`), and field classes that cannot be read leave them unread. The
     facts add to an answer the caller gets either way, so a grant that cannot be read
     answers no and is named in `degraded` (`identity: decision_source_unverified`), since
     the answer may then be short."""
@@ -750,10 +800,26 @@ async def _document(
     if not (with_facts and (readable or for_emails)):
         return readable, {}
     try:
-        return readable, await discussion_reads.item_facts(org, ns, sorted(uris))
+        facts = await discussion_reads.item_facts(org, ns, sorted(uris))
+        return readable, await _masked_facts(org, ns, facts) if readable else facts
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", unread_reason, e)
         return readable, None
+
+
+async def _masked_facts(org: str, ns: str, facts: Mapping[str, ItemFacts]) -> dict[str, ItemFacts]:
+    """`facts` with each document's title and topic masked under it, as a search serves
+    them (`field_masking.mask_texts`, surface `search`): the values of a field class the
+    request does not read in `ns` read `masked`. The participants, matched and never
+    served, stay as read."""
+    held = list(facts.items())
+    texts = await field_masking.mask_texts(
+        org, [((ns, f.source_uri), (f.title, f.topic)) for _, f in held], "search"
+    )
+    return {
+        uri: replace(f, title=title, topic=topic)
+        for (uri, f), (title, topic) in zip(held, texts, strict=True)
+    }
 
 
 async def cited_documents(
@@ -840,8 +906,13 @@ async def speaking_documents(
     except Exception as e:  # noqa: BLE001 — trust fields degrade, never fail a read
         degradations.partial("decision_trust", reason, e)
         return unread
+    # A namespace the first read found the caller does not read stays so for this answer:
+    # with `for_emails` its facts were read as stored, for their participants alone.
+    refused = set(asked) - docs.readable
     return CitedDocs(
-        docs.readable | more.readable, docs.facts | more.facts, docs.unread | more.unread
+        docs.readable | (more.readable - refused),
+        docs.facts | more.facts,
+        docs.unread | more.unread,
     )
 
 
@@ -1006,7 +1077,7 @@ async def trust_fields(
     cited = _cited_uris(cites.values()) if actions or "quote" in wanted else {}
     people_wanted = bool(wanted & PEOPLE_WIRE)
     # A page of recorded decisions reads their review records alone.
-    (edges, docs), reviews, records, proposals = await asyncio.gather(
+    (edges, docs), reviews, records, proposals, rederiving = await asyncio.gather(
         _read_round(
             org,
             mined,
@@ -1027,6 +1098,9 @@ async def trust_fields(
         if people_wanted or actions
         else skipped(_Records({}, {}, {})),
         _proposal_round(org, decisions, timeout_s=timeout_s) if actions else skipped({}),
+        rederiving_of(org, mined.values(), timeout_s=timeout_s)
+        if mined and ("rederiving" in wanted or actions)
+        else skipped(frozenset[str]()),
     )
     edges, versions = await _versions_round(
         org, edges, {**records.active, **(active or {})}, _left(deadline)
@@ -1062,11 +1136,14 @@ async def trust_fields(
             out[mid].lineage_folded = folded_count(own_edges(mid, edges.get(_key(mined[mid]), [])))
         elif mid in fallback:
             out[mid] = TrustFields(origin=fallback[mid])
+        if mid in out:
+            out[mid].rederiving = rederiving is not None and mid in rederiving
         held = records.held.get(mid)
         if mid in out and held is not None:
             out[mid].lead = people_lead(held.people)
             if people_wanted:
                 out[mid].people, out[mid].people_addresses = records.people[mid]
+                out[mid].people_class = held.source_class
     # Each mined decision's facts of the document its speaking edge quotes, else of the one
     # it cites, for whether the caller took part; absent where they could not be read.
     row_docs = (
@@ -1082,7 +1159,13 @@ async def trust_fields(
         await _set_revisions(org, out, decisions, proposals, records.held, edges, page)
     if reviews is not None:
         await _apply_reviews(
-            org, out, decisions, reviews, with_reviews=with_reviews, row_docs=row_docs
+            org,
+            out,
+            decisions,
+            reviews,
+            with_reviews=with_reviews,
+            row_docs=row_docs,
+            rederiving=rederiving,
         )
     if actions and reviews is not None and reviews.records is not None:
         await _set_kinds(org, out, decisions, reviews)
@@ -1149,27 +1232,30 @@ async def _people_only(
         out[mid] = t = TrustFields(origin="", people_only=True)
         if mid in records.people:
             t.people, t.people_addresses = records.people[mid]
+            t.people_class = records.held[mid].source_class
     return out
 
 
 class ActiveRecord(NamedTuple):
     """A decision's active record, its writer's: its id, its fields, its people fields as
-    `read_people` serves them, and its stored version."""
+    `read_people` serves them, its stored version, and the class it stores ('' for a
+    record that stores none), by which its people are read as its text is
+    (`decision.read_class`)."""
 
     record_id: str
     record: dict[str, Any]
     people: People
     writer_agent: str
     version: int
+    source_class: str
 
     @classmethod
     def of(cls, rec: DecisionRecord) -> ActiveRecord:
         """The active record `rec` as read."""
         fields = parse_record_json(rec.record_json)
         agent = rec.identity[0]
-        return cls(
-            str(rec.record_id), fields, read_people(fields, writer_agent=agent), agent, rec.version
-        )
+        people = read_people(fields, writer_agent=agent)
+        return cls(str(rec.record_id), fields, people, agent, rec.version, rec.source_class)
 
 
 class _Records(NamedTuple):
@@ -1528,14 +1614,16 @@ async def _apply_reviews(
     *,
     with_reviews: bool,
     row_docs: Mapping[str, CitedFacts] | None,
+    rederiving: Collection[str] | None = (),
 ) -> None:
     """Each served decision's confirmation, folded from its records and its attestation,
     with `with_reviews` the records themselves, and with `row_docs` (a read with actions:
     each mined decision's cited document's facts, absent where they went unread) the
-    review actions the caller may take. An unread or over-cap read leaves the decision
-    unconfirmed and offering nothing, and names itself in `degraded`, never read as a
-    fact; a mined decision whose document's facts went unread, or a read of the caller's
-    roles or spellings that failed, offers nothing too."""
+    review actions the caller may take, every one refused for a decision of `rederiving`
+    (memory ids). An unread or over-cap read leaves the decision unconfirmed and offering
+    nothing, and names itself in `degraded`, never read as a fact; a mined decision whose
+    document's facts went unread or whose pending re-derivation rows did (`rederiving`
+    None), or a read of the caller's roles or spellings that failed, offers nothing too."""
     for r in decisions:
         mid = str(_field(r, "memory_id"))
         t = out.get(mid)
@@ -1562,16 +1650,17 @@ async def _apply_reviews(
                 ReviewEntry.of(rec, writer=writer, texts=found.texts, copied=found.copied)
                 for rec in records
             ]
+        mined = t.origin in MINED_ORIGINS
         if (
             row_docs is not None
             and reviews.roles_read
-            and (mid in row_docs or t.origin not in MINED_ORIGINS)
+            and (not mined or (mid in row_docs and rederiving is not None))
         ):
             _offer(
                 t,
                 reviews,
                 records,
-                facts,
+                replace(facts, rederiving=True) if rederiving and mid in rederiving else facts,
                 row_docs.get(mid),
                 can_write=ns in reviews.writable,
                 is_admin=ns in reviews.administered,
@@ -1661,6 +1750,22 @@ async def review_versions(org: str, row: Row, hashes: Sequence[str]) -> ReviewTe
         if cls := copied_of(version.source_class):
             copied[sha] = cls
     return ReviewTexts(texts, copied)
+
+
+async def rederiving_of(
+    org: str, rows: Iterable[Row], *, timeout_s: float | None = None
+) -> frozenset[str] | None:
+    """The memory ids of the mined decisions among `rows` whose remaining sources are
+    stating a version again after a privacy removal; None when the read failed, and a
+    mined decision then offers no review action, on a trust read (`_apply_reviews`) as on
+    the review queue's page. `timeout_s` bounds the read: past it the read failed."""
+    keys = {_key(r): str(_field(r, "memory_id")) for r in rows if is_mined(r)}
+    try:
+        found = await _bounded(decision_rederivations.pending_of(org, keys), timeout_s)
+    except Exception as e:  # noqa: BLE001 — a failed read degrades the flag, never the read
+        degradations.partial("decision_trust", "rederiving_unread", e)
+        return None
+    return frozenset(keys[k] for k in found)
 
 
 async def _read_round(
@@ -1999,6 +2104,7 @@ __all__ = [
     "cited_doc",
     "cited_documents",
     "cited_facts",
+    "class_with_people",
     "decision_guidance",
     "declared_trust_fields",
     "edge_versions",
@@ -2009,6 +2115,7 @@ __all__ = [
     "own_edge",
     "quote_out",
     "recording_files",
+    "rederiving_of",
     "review_choice",
     "review_offer",
     "review_versions",
