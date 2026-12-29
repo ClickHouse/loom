@@ -415,8 +415,9 @@ async def handle_memory_schema_propose(
             detail={
                 "code": "SCHEMA_ACTIVE",
                 "message": (
-                    f"record schema {input.name!r} is active in {input.namespace}; propose "
-                    "under another name, or ask an admin to register the change"
+                    f"record schema {input.name!r} is active in "
+                    f"{quoted_name(input.namespace)}; propose under another name, or ask an "
+                    "admin to register the change"
                 ),
             },
         )
