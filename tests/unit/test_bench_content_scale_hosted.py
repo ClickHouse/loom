@@ -571,49 +571,54 @@ async def test_the_checks_the_load_left_end_before_a_slice_is_trained_at_its_row
     monkeypatch,
 ) -> None:
     run = _run()
-    other = load.NAMESPACES[1]
+    org, other, neighbour = run.entries[hosted.FIXED].org, load.NAMESPACES[1], load.neighbour(1)
+    fixed = (org, hosted.FIXED)
     ran: list[tuple[Any, ...]] = []
 
-    def bucket(ns: str) -> cw.Bucket:
-        entry: Any = SimpleNamespace(**vars(run.entries[ns]), shard_of_bucket=lambda b: 1)
+    def bucket(owner: str, ns: str) -> cw.Bucket:
+        own = {**vars(run.entries[ns]), "org": owner}
+        entry: Any = SimpleNamespace(**own, shard_of_bucket=lambda b: 1)
         lease: Any = SimpleNamespace(name=ns, nonce=None, lost=False)
         return cw.Bucket(entry, 0, lease)
 
-    buckets = {ns: bucket(ns) for ns in (hosted.FIXED, other)}
+    keys = [fixed, (org, other), (neighbour, hosted.FIXED)]
+    buckets = {key: bucket(*key) for key in keys}
+    run.neighbours = {neighbour: {hosted.FIXED: buckets[neighbour, hosted.FIXED].entry}}
 
     async def clients(run_: Any, ns: str) -> Any:
         return "search", "writer"
 
     async def training(t: Any) -> None:
-        ran.append((t.entry.namespace, settings.content_retrain_growth))
+        ran.append((t.entry.org, t.entry.namespace, settings.content_retrain_growth))
 
     async def settled(client, org_id, ns_id, model, wait_s):
         await asyncio.gather(*(b.training for b in buckets.values() if b.training))
         ran.append(("settled", ns_id, settings.content_retrain_growth))
 
     monkeypatch.setattr(hosted, "_clients", clients)
-    monkeypatch.setattr(cw, "held_bucket", lambda org, namespace, b: buckets.get(namespace))
+    monkeypatch.setattr(cw, "held_bucket", lambda org, ns, b: buckets.get((org, ns)))
     monkeypatch.setattr(vector_training, "lowest_bucket", lambda entry, shard: 0)
     monkeypatch.setattr(vector_training, "run", training)
     monkeypatch.setattr(slices, "settled", settled)
     monkeypatch.setattr(settings, "content_training_check_seconds", 0.2)
     growth = settings.content_retrain_growth
-    # The load's last batches left both slices' checks waiting for their time.
-    for b in buckets.values():
-        b.training_checked = time.monotonic()
+    # The load's last batches left every slice's check waiting for its time, the neighbour
+    # org's the longest.
+    for key, b in buckets.items():
+        b.training_checked = time.monotonic() + (0.2 if key[0] == neighbour else 0)
         cw._check_training(b, "writer")
 
     await hosted.trained_at_rows(run, [hosted.FIXED])
 
-    # Both run at the catalog's growth, then the named slice's own check at its rows: no
-    # other slice is trained at its rows.
-    assert sorted(ran[:2]) == sorted([(hosted.FIXED, growth), (other, growth)])
-    assert ran[2:] == [(hosted.FIXED, hosted.AT_ITS_ROWS), ("settled", 0, hosted.AT_ITS_ROWS)]
+    # All run at the catalog's growth, then the named slice's own check at its rows: no
+    # other slice, in the ladder's org or a neighbour's, is trained at its rows.
+    assert sorted(ran[:3]) == sorted((*key, growth) for key in keys)
+    assert ran[3:] == [(*fixed, hosted.AT_ITS_ROWS), ("settled", 0, hosted.AT_ITS_ROWS)]
     assert settings.content_retrain_growth == growth
 
     # A check that does not end within the wait ends the run before any training.
     stuck = asyncio.ensure_future(asyncio.Event().wait())
-    buckets[other].training = stuck
+    buckets[neighbour, hosted.FIXED].training = stuck
     run.args.training_wait = 0.05
     ran.clear()
     try:

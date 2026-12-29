@@ -711,10 +711,11 @@ async def trained_at_rows(run: Run, namespaces: Sequence[str]) -> None:
     """Train the slices of `namespaces` on the rows they hold, as the rig trains its lists
     at each size, and wait for their training to settle. RuntimeError when a writer let its
     bucket go, or when a check ran past `--training-wait`."""
-    held = [_trainer_bucket(run, ns) for ns in run.entries]
+    orgs = (run.entries, *run.neighbours.values())
+    held = [_trainer_bucket(entry) for entries in orgs for entry in entries.values()]
     pending = {b.training for b in held if b is not None and b.training is not None}
-    # Let the checks the load left run at the catalog's growth first, so only the named
-    # slices train at their rows.
+    # Let the checks the load left, in the neighbour orgs too, run at the catalog's growth
+    # first, so only the named slices train at their rows.
     if pending:
         wait_s = run.args.training_wait
         _, left = await asyncio.wait(pending, timeout=wait_s)
@@ -723,7 +724,7 @@ async def trained_at_rows(run: Run, namespaces: Sequence[str]) -> None:
     with overridden("content_retrain_growth", AT_ITS_ROWS):
         for ns in namespaces:
             _, writer = await _clients(run, ns)
-            b = _trainer_bucket(run, ns)
+            b = _trainer_bucket(run.entries[ns])
             if b is None:
                 raise RuntimeError(f"the writer of {ns} let its bucket go before its training")
             b.training_checked = float("-inf")
@@ -736,10 +737,9 @@ async def trained_at_rows(run: Run, namespaces: Sequence[str]) -> None:
             )
 
 
-def _trainer_bucket(run: Run, ns: str) -> cw.Bucket | None:
-    """The bucket whose writer trains `ns`'s slice, None when this process does not hold
-    it."""
-    entry = run.entries[ns]
+def _trainer_bucket(entry: content_directory.Entry) -> cw.Bucket | None:
+    """The bucket whose writer trains `entry`'s slice, None when this process does not
+    hold it."""
     bucket = vector_training.lowest_bucket(entry, entry.shard_ids()[0])
     return cw.held_bucket(entry.org, entry.namespace, bucket)
 
