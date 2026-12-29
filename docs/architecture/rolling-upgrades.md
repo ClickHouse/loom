@@ -27266,7 +27266,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       again. `tests/unit/test_audit_label.py` checks both readings of the entry; the
       mixed-version gate does not check this rule.
 
-1075. **A `.eml` or `.mbox` upload is threaded into one document a thread**
+1077. **A `.eml` or `.mbox` upload is threaded into one document a thread**
       (`526_mail_upload_gate.sql`, no statement; `mail_ingest.MAIL_UPLOAD_MIGRATION`). N's
       `knowledge.ingest` reads such a file as the server format `mail` and queues its job,
       with `format: mail` and the mailbox it is written for in its options, only once
