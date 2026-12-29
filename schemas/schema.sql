@@ -4925,7 +4925,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_source_cards
     `deletion_lag_action` LowCardinality(String) DEFAULT 'flag',
     `owner_webhook` String DEFAULT '',
     `derived` Bool DEFAULT false,
-    `mail` String DEFAULT ''
+    `mail` String DEFAULT '',
+    `acl_columns` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, card_key, source_id)
