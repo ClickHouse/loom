@@ -6,6 +6,8 @@ import userEvent from "@testing-library/user-event";
  *  behind them: it ends once every read scheduled before it has left and the answers that
  *  were ready are drawn, however late the runner is. */
 async function painted(): Promise<void> {
+  // On the first render the poll loads before it can schedule its own afterPaint.
+  await act(() => vi.dynamicImportSettled());
   await act(async () => {
     await new Promise<void>((resolve) => {
       afterPaint(resolve);
@@ -16,9 +18,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../api";
 import { afterPaint } from "../lib/afterPaint";
 import { DOCS_URL } from "../lib/docsLinks";
-import { readReviewCounts, reviewDecided, useStore, viewHref } from "../lib/state";
+import { readReviewCounts } from "../lib/reviewCounts";
+import { reviewDecided, useStore, viewHref } from "../lib/state";
 import { SourcesList } from "../views/SourcesList";
 import { Sidebar } from "./Sidebar";
+import { SidebarPoll } from "./SidebarPoll";
 import { MobileNav } from "./MobileNav";
 import { invalidateShared, resetReviewWork } from "../lib/sharedReads";
 
@@ -676,6 +680,43 @@ describe("Sidebar admin drawer", () => {
     await painted();
     expect(readReviewWork).toHaveBeenCalledTimes(2);
     expect(screen.getByRole("link", { name: /Review queue/ })).toHaveTextContent("2");
+  });
+
+  it("retries a refused count on the next minute for a decision made while the poll loaded", async () => {
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    try {
+      sessionStorage.clear();
+      seed({ ...viewer, roles: ["WRITER"] }, [row("team-a", "admin")]);
+      const { reviewDecisions, identity, whoami } = useStore.getState();
+      reviewDecided();
+      vi.mocked(readReviewWork)
+        .mockRejectedValueOnce(new Error("refused"))
+        .mockResolvedValueOnce(counted({ proposal: [2, "admin"] }));
+      render(
+        <SidebarPoll
+          initialDecisions={reviewDecisions}
+          identity={identity}
+          pollsBadges
+          roleHere="admin"
+          whoami={whoami}
+          badgeKey="admin-badges:dev/team-a"
+          wholeNamespace
+          memoryHere
+        />,
+      );
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(1);
+      const [minute] = intervals.mock.calls.find(([, ms]) => ms === 60_000) ?? [];
+      act(() => (minute as () => void)());
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(2);
+      expect(useStore.getState().reviewWork["dev/team-a"]).toEqual(counted({ proposal: [2, "admin"] }));
+      act(() => (minute as () => void)());
+      await painted();
+      expect(readReviewWork).toHaveBeenCalledTimes(2);
+    } finally {
+      intervals.mockRestore();
+    }
   });
 
   // A refused read after a decision shows no count, so the next draw reads again.

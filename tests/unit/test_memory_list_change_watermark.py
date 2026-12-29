@@ -189,6 +189,29 @@ async def test_a_namespace_write_below_a_readable_shadow_row_counts_again(
 
 
 @pytest.mark.asyncio
+async def test_two_lists_that_differ_in_the_readable_shadow_version_count_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row the request reads can be stored in the shadow under a version below the
+    namespace's newest and below the newest of the whole shadow, which a row for other
+    readers holds: the watermark and those two versions stay as they are. The counts are
+    remembered under the newest version among the shadow rows the request reads as well,
+    so the next list counts again."""
+    from server.memory.app.query import _handle_memory_list
+
+    store = _Shadow(monkeypatch, own=4300, shadow=4100)
+    store.write(4250, read=False)
+    for _ in range(2):
+        assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 2, "the same versions remember the counts"
+    store.readable = 4200
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 4, "the readable shadow version moved: counted again"
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == "4300"
+    assert _Calls.counts == 4, "the same versions remember the counts"
+
+
+@pytest.mark.asyncio
 async def test_a_namespace_write_below_the_watermark_during_the_page_read_serves_no_version(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -202,6 +225,26 @@ async def test_a_namespace_write_below_the_watermark_during_the_page_read_serves
 
     async def list_by_namespace(identity: Any, **kw: Any) -> list[Any]:
         store.newest["team"] = 4200
+        return []
+
+    monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)
+    assert (await _handle_memory_list(_listed(), None)).namespace_version == ""
+
+
+@pytest.mark.asyncio
+async def test_a_shadow_write_below_the_watermark_during_the_page_read_serves_no_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check after the rows compares the newest version among the shadow rows the
+    request reads as well: a row the request reads, stored in the shadow while the page is
+    read under a version below the namespace's newest, leaves the watermark as it was and
+    the answer with no version rather than one that covers rows it does not."""
+    from server.memory.app.query import _handle_memory_list
+
+    store = _Shadow(monkeypatch, own=4300, shadow=4100)
+
+    async def list_by_namespace(identity: Any, **kw: Any) -> list[Any]:
+        store.write(4200, read=True)
         return []
 
     monkeypatch.setattr(memory_repo, "list_by_namespace", list_by_namespace)

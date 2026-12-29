@@ -65,6 +65,7 @@ import {
   ingestFile,
   ingestStep,
   isMediaJob,
+  MAIL_FIELDS,
   stopFoundPublished,
   tagsFrom,
   titleFromName,
@@ -87,7 +88,20 @@ import {
 import { TranscriptionOptions } from "./addDocument/TranscriptionOptions";
 import { BatchUpload } from "./BatchUpload";
 import { FailedJob } from "./FailedJob";
-import { AllowPartial, IngestProgress, PickedFile, readableFormats, useKnowledgeFormatsRead } from "./FileIngest";
+import {
+  AllowPartial,
+  IngestProgress,
+  MAIL_FORMAT,
+  MAIL_UPLOAD_WORDS,
+  MailTargetPicker,
+  mailAddedLine,
+  mailFields,
+  PickedFile,
+  readableFormats,
+  refuseMail,
+  useKnowledgeFormatsRead,
+  useMailPick,
+} from "./FileIngest";
 
 interface Props {
   open: boolean;
@@ -107,6 +121,9 @@ interface Props {
   foldersLater?: boolean;
   /** Files captured by the Library drop that opened this dialog. */
   initialDrop?: ReturnType<typeof captureFileDrop>;
+  /** Opened from a mail source's Upload: a mail file's threads are for the first mailbox
+   *  of the namespace's mail sources until the person picks another or their own. */
+  forMailbox?: boolean;
   onAdded: () => void;
   /** When set, the dialog opens in Replace mode: the source_uri is
    *  locked to this value (the new file or text is the document's next
@@ -205,6 +222,7 @@ export function AddDocumentDialog({
   tree,
   foldersLater = false,
   initialDrop,
+  forMailbox = false,
   onAdded,
   replaceMode,
   onReviewDraft,
@@ -302,10 +320,17 @@ export function AddDocumentDialog({
   );
   const [stopping, setStopping] = useState(false);
   const { formats, settled: formatsRead } = useKnowledgeFormatsRead(identity, open);
-  const verdict = file ? fileVerdict(file, formats) : null;
+  // Replace writes the file as the document's next revision, and a mail file becomes one document a thread.
+  const readAs = file ? fileVerdict(file, formats) : null;
+  const verdict = readAs && replaceMode ? refuseMail(readAs, MAIL_UPLOAD_WORDS.notReplaced) : readAs;
   // The options go with a file the server transcribes and nothing else: on any other it
   // names them as ignored, which would read as a server that does not take them.
   const optionsShown = mode === "file" && !!verdict && !verdict.refusal && isMediaJob(verdict);
+  // A mail file's threads go to a mailbox of a mail source, or are the uploader's own. Each
+  // takes its subject as its title, and a thread not written leaves the job partial: the
+  // title, the description and the partial box are not asked for one.
+  const mailShown = mode === "file" && !!verdict && !verdict.refusal && verdict.format === MAIL_FORMAT;
+  const mail = useMailPick(identity, open && mailShown, forMailbox);
   const optionsErrors = optionsShown && optionsChecked ? transcriptionRefusals(transcriptionForm) : {};
   const optionsRefused = () => optionsShown && Object.keys(transcriptionRefusals(transcriptionForm)).length > 0;
   // A deployment that reads no document file takes pasted text: an Add opens on Paste text,
@@ -397,6 +422,7 @@ export function AddDocumentDialog({
     setDateError(null);
     dateIgnored.current = false;
     setAllowPartial(false);
+    mail.clear();
     setTranscriptionForm(TRANSCRIPTION_DEFAULTS);
     setOptionsChecked(false);
     setUnapplied("");
@@ -597,9 +623,10 @@ export function AddDocumentDialog({
     setBusy(null);
   };
 
-  // A job a server a release behind queued without the transcription options is cancelled
-  // rather than transcribed without them; the form keeps them for after the upgrade.
-  const cancelUnapplied = async (queued: string, uri: string) => {
+  // A job a server a release behind queued without the transcription options, or without
+  // who a mail file is for (as one text document every reader of the namespace reads), is
+  // cancelled rather than read without them; the form keeps them for after the upgrade.
+  const cancelUnapplied = async (queued: string, uri: string, fields: readonly string[]) => {
     setStep("");
     try {
       const r = await cancelIngestion(identity, queued);
@@ -607,13 +634,13 @@ export function AddDocumentDialog({
       const added = stopFoundPublished(r);
       if (added) onAdded();
       setUnapplied(
-        notAppliedLine([TRANSCRIPTION_FIELD], {
+        notAppliedLine(fields, {
           labels: TRANSCRIPTION_LABELS,
           then: added ? `${uri} was already added without them.` : "The upload was cancelled; nothing was stored.",
         }),
       );
     } catch (e) {
-      const line = notAppliedLine([TRANSCRIPTION_FIELD], {
+      const line = notAppliedLine(fields, {
         labels: TRANSCRIPTION_LABELS,
         then: "Cancelling the upload failed, so it may be added without them:",
       });
@@ -627,6 +654,9 @@ export function AddDocumentDialog({
     if (!file) return;
     const adds = guard.expected_revision === 0;
     const transcription = optionsShown ? transcriptionBody(transcriptionForm) : undefined;
+    const mailSent = mailShown ? mailFields(mail.choice) : {};
+    // The fields a server a release behind may queue the job without, which cancels it.
+    const required = [...(transcription ? [TRANSCRIPTION_FIELD] : []), ...MAIL_FIELDS.filter((f) => mailSent[f])];
     // The job the ingest queued, for the cancel of one queued without its options.
     let queued = "";
     const ctrl = new AbortController();
@@ -642,11 +672,12 @@ export function AddDocumentDialog({
         file,
         {
           source_uri: uri,
-          title: title.trim(),
-          description: description.trim(),
+          title: mailShown ? "" : title.trim(),
+          description: mailShown ? "" : description.trim(),
           tags: tags(),
-          allow_partial: allowPartial,
+          allow_partial: !mailShown && allowPartial,
           transcription,
+          ...mailSent,
           ...sourceFields(),
           ...guard,
         },
@@ -661,15 +692,16 @@ export function AddDocumentDialog({
             setJobId(id);
             dateIgnored.current = ignored.includes(DATE_FIELD);
             // Throws before the first poll when the server did not read the options.
-            if (transcription) requireApplied("knowledge.ingest", { ignored_args: ignored }, [TRANSCRIPTION_FIELD]);
+            requireApplied("knowledge.ingest", { ignored_args: ignored }, required);
           },
         },
       );
       if (await settled(status, uri, adds, guard, ctrl.signal, file.name)) return;
     } catch (e) {
       // Queued without its options: cancelled even when the page has gone meanwhile, or the
-      // recording would be transcribed without them and nobody told.
-      if (e instanceof NotAppliedError) return cancelUnapplied(queued, uri);
+      // recording would be transcribed without them, or the mail stored as one text document,
+      // and nobody told.
+      if (e instanceof NotAppliedError) return cancelUnapplied(queued, uri, e.fields);
       if (followFailed(e, ctrl.signal, uri, adds)) return;
       setFailure(failureOf(e, identity.namespace));
     }
@@ -689,7 +721,9 @@ export function AddDocumentDialog({
   ): Promise<boolean> => {
     if (status.state === "ready" || status.state === "partial") {
       const what = `${adds ? "Added" : "Replaced"} ${uri}: revision ${status.revision}`;
-      if (isMediaJob(status)) finish(`${what}, ${transcribedLine(status)}.`);
+      if (status.format === MAIL_FORMAT)
+        finish(mailAddedLine(uri, status), status.state === "ready" ? undefined : "info");
+      else if (isMediaJob(status)) finish(`${what}, ${transcribedLine(status)}.`);
       else if (status.state === "ready") finish(what);
       else {
         const lost = status.coverage?.lost?.length ? ` (lost: ${status.coverage.lost.join(", ")})` : "";
@@ -880,7 +914,7 @@ export function AddDocumentDialog({
       onOpenChange(false);
     }
   };
-  const readable = readableFormats(formats);
+  const readable = readableFormats(formats, replaceMode ? [MAIL_FORMAT] : []);
   // Pasted text needs no address of its own: the hint says the one it gets, or what makes one.
   const uriHint =
     mode !== "paste" || sourceUri.trim()
@@ -912,6 +946,7 @@ export function AddDocumentDialog({
           formatsRead={formatsRead}
           tags={tagsInput}
           partial={allowPartial}
+          forMailbox={forMailbox}
           onAdded={onAdded}
           onRunning={setBatchRunning}
           onStarted={onBatchStarted}
@@ -1051,6 +1086,15 @@ export function AddDocumentDialog({
                 <p aria-live="polite" className="text-sm text-text-muted empty:mb-0">
                   {reading === null ? "" : `Reading the folder… ${reading} file${reading === 1 ? "" : "s"}`}
                 </p>
+                {mailShown && (
+                  <MailTargetPicker
+                    targets={mail.targets}
+                    role={mail.role}
+                    value={mail.choice}
+                    onChange={mail.pick}
+                    disabled={busy !== null}
+                  />
+                )}
                 {optionsShown && (
                   <TranscriptionOptions
                     value={transcriptionForm}
@@ -1059,7 +1103,9 @@ export function AddDocumentDialog({
                     disabled={busy !== null}
                   />
                 )}
-                <AllowPartial checked={allowPartial} onChange={setAllowPartial} disabled={busy !== null} />
+                {!mailShown && (
+                  <AllowPartial checked={allowPartial} onChange={setAllowPartial} disabled={busy !== null} />
+                )}
               </Tabs.Content>
               <Tabs.Content value="paste" className="pt-4">
                 {readsNoFiles && (
@@ -1099,27 +1145,31 @@ export function AddDocumentDialog({
                 )}
               </div>
             )}
-            <TextField
-              id="add-doc-title"
-              disabled={busy !== null}
-              label={
-                mode === "paste"
-                  ? "Title (shown in the Documents list)"
-                  : "Title (optional — overrides filename in the Documents list)"
-              }
-              value={title}
-              onChange={setTitle}
-              placeholder="Onboarding guide"
-            />
-            <TextAreaField
-              id="add-doc-description"
-              disabled={busy !== null}
-              label="Description (optional — one-line summary; improves retrieval and shows in the Documents list)"
-              value={description}
-              onChange={setDescription}
-              placeholder="What's in this document, in one or two sentences."
-              rows={2}
-            />
+            {!mailShown && (
+              <>
+                <TextField
+                  id="add-doc-title"
+                  disabled={busy !== null}
+                  label={
+                    mode === "paste"
+                      ? "Title (shown in the Documents list)"
+                      : "Title (optional — overrides filename in the Documents list)"
+                  }
+                  value={title}
+                  onChange={setTitle}
+                  placeholder="Onboarding guide"
+                />
+                <TextAreaField
+                  id="add-doc-description"
+                  disabled={busy !== null}
+                  label="Description (optional — one-line summary; improves retrieval and shows in the Documents list)"
+                  value={description}
+                  onChange={setDescription}
+                  placeholder="What's in this document, in one or two sentences."
+                  rows={2}
+                />
+              </>
+            )}
             <TextField
               id="add-doc-tags"
               disabled={busy !== null}

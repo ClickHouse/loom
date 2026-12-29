@@ -14,7 +14,8 @@ import type {
 } from "../../api";
 import { recheckEarlierCount } from "../../lib/earlierCheck";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
-import { readReviewCounts, reviewDecided, useStore } from "../../lib/state";
+import { readReviewCounts } from "../../lib/reviewCounts";
+import { reviewDecided, useStore } from "../../lib/state";
 import { invalidateShared, resetReviewWork, sharedHealth } from "../../lib/sharedReads";
 import { axeViolations } from "../../test/axe";
 import { must } from "../../test/must";

@@ -562,8 +562,12 @@ export function Documents() {
   const [newDocs, setNewDocs] = useState<DocumentWithDrafts[]>([]);
   const [addOpen, setAddOpen] = useState(false);
   const [initialDrop, setInitialDrop] = useState<ReturnType<typeof captureFileDrop> | undefined>();
+  // Opened from a mail source's Upload: a mail file starts on the first mailbox.
+  const [forMailbox, setForMailbox] = useState(false);
   useEffect(() => {
-    if (!addOpen) setInitialDrop(undefined);
+    if (addOpen) return;
+    setInitialDrop(undefined);
+    setForMailbox(false);
   }, [addOpen]);
   // New collection: the picker's dialog, which the empty Library opens too.
   const [creatingCollection, setCreatingCollection] = useState(false);
@@ -2412,6 +2416,7 @@ export function Documents() {
       placeRole={addsTo ?? undefined}
       tree={folderTree}
       initialDrop={initialDrop}
+      forMailbox={forMailbox}
       // Folders wait for a list still being read (or read again after it failed), or one too
       // long to show; a collection not in a whole list takes none.
       foldersLater={!folderTree && (collections.rows === null || collections.truncated)}
@@ -2641,6 +2646,10 @@ export function Documents() {
                   // An exclusion made in a source's details retired a copy this list may
                   // show. The details stay open and keep the focus.
                   onExclusionsChanged={reloadAfterWrite}
+                  onUploadMail={() => {
+                    setForMailbox(true);
+                    setAddOpen(true);
+                  }}
                 />
               </Suspense>
             )}

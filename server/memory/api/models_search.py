@@ -560,9 +560,9 @@ class MemorySearchFields(BaseModel):
     # `asserted`.
     _query_class: str = ""
     # Internal: a composed query (`_query_class` set) whose text the trace row and the
-    # query node may store, its composer having read its records as no copy that may be
-    # rolling (`rolling.may_be_rolling`); any other composed query is stored as not
-    # captured.
+    # query node may store, its composer having read its records as no rolling source's
+    # copy (`rolling.marked`, or the source's window it read); any other composed query is
+    # stored as not captured.
     _query_storable: bool = False
     # Internal: the request's first pass settled `namespace_scope`; a pass that re-enters
     # with this input keeps that scope and reads no deployment default.

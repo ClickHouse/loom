@@ -5614,6 +5614,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "tenant data."
     ),
     "loom.content_seal": "whether a boot sealed the rows stored plain; no tenant data.",
+    "loom.content_restores": (
+        "a content shard's restore runs: each a run id, a shard, an org ('' for a whole "
+        "shard), its last finished step, its backup's name and start, the shard it restored "
+        "into, and when it started and ended; no content."
+    ),
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (
         "when an erasure last removed an org's replay answers, the census's bound; no content."
