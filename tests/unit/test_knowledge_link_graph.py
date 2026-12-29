@@ -328,6 +328,25 @@ async def test_no_neighbor_query_when_every_slot_is_protected(
     search.assert_not_awaited()
 
 
+@pytest.mark.parametrize("original_last", [True, False])
+def test_a_neighbor_preserves_both_ends_of_a_replacement_beyond_the_seeds(
+    original_last: bool,
+) -> None:
+    old, new = _hit(P), _hit(Q)
+    old.replaced_by = ReplacedByOut(readable=True, namespace="pub", source_uri=Q)
+    new.ref = "new-ref"
+    pair = [new, old] if original_last else [old, new]
+    seed, target = ("pub", R), ("pub", "linked.md")
+    edges = {seed: {target: "references"}}
+    hits = [_hit(R), _hit("spare.md"), *pair]
+    kept, added = link_graph._place(4, hits, edges, {target: _hit("linked.md")}, {target: set()})
+    assert kept == [hits[0], *pair]
+    assert [h.source_uri for h in added] == ["linked.md"]
+    original = kept.index(old)
+    link_graph._alerts(kept, edges)
+    assert [a.ref for a in kept[original].link_alerts] == ["new-ref"]
+
+
 def test_an_extra_chunk_can_make_room_without_losing_its_seed() -> None:
     a, b = ("pub", P), ("pub", Q)
     first, second = _hit(P), _hit(P)

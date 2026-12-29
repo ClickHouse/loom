@@ -241,6 +241,17 @@ def _replaceable(hit: _SearchHit) -> bool:
     )
 
 
+def _alert_targets(hit: _SearchHit, edges: Edges) -> dict[Document, str]:
+    """A hit can name a readable replacement even beyond the traversal seed limit."""
+    targets = {
+        target: kind
+        for target, kind in edges.get(stored_at(hit), {}).items()
+        if kind in ("contradicts", "supersedes")
+    }
+    _add_replacement(hit, targets)
+    return targets
+
+
 def _place(
     top_k: int,
     hits: list[_SearchHit],
@@ -256,10 +267,10 @@ def _place(
     protected = {stored_at(hits[0])}
     # Do not lose an existing alert in order to introduce an unrelated neighbor.
     direct = {stored_at(h): h for h in reversed(hits)}
-    for seed, neighbors in edges.items():
-        for target, relation in neighbors.items():
-            if target in direct and relation in ("supersedes", "contradicts"):
-                protected.update((seed, target))
+    for key, hit in direct.items():
+        for target in _alert_targets(hit, edges):
+            if target in direct:
+                protected.update((key, target))
     ranked = link_ranking.rank([stored_at(h) for h in hits], edges, outgoing)
     demote = machine_authored == "demote"
     if demote:
@@ -331,15 +342,12 @@ def _alerts(results: list[_SearchHit], edges: Edges) -> None:
     """Only name hits still on the page after folding replacements."""
     refs = {stored_at(h): h.ref for h in reversed(results)}
     for i, hit in enumerate(results):
-        # Returned hits can name a replacement even beyond the traversal seed limit.
-        neighbors = edges.get(stored_at(hit), {}).copy()
-        _add_replacement(hit, neighbors)
         alerts = [
             LinkAlert(
                 relation="supersedes" if kind == "supersedes" else "contradicts", ref=refs[other]
             )
-            for other, kind in sorted(neighbors.items())
-            if refs.get(other) and kind in ("contradicts", "supersedes")
+            for other, kind in sorted(_alert_targets(hit, edges).items())
+            if refs.get(other)
         ]
         if alerts:
             results[i] = hit.model_copy(update={"link_alerts": alerts})
