@@ -45,7 +45,7 @@ from server.knowledge.domain.embed_drain import Fair
 from server.knowledge.store import content_metering, source_keys
 from server.knowledge.store import embed_queue as store
 from server.knowledge.store.content_vectors import unembedded_metric
-from server.knowledge.store.embed_queue import Cursor, VersionKey
+from server.knowledge.store.embed_queue import Cursor, QueueRow, VersionKey
 from server.llm import customer
 from server.settings import settings
 from server.workers import pass_context
@@ -54,9 +54,9 @@ SERVING = "prefix:4:m"
 NEW = "prefix:2:m"
 CANNOT = "prefix:4:other"
 ACME, GLOBEX, INITECH = ("acme", 7), ("globex", 8), ("initech", 9)
-# A queue row's key: (org_id, queued at in milliseconds, ns_id, doc_key, content_version,
-# chunk, model).
-QueueRow = tuple[int, int, int, bytes, int, int, str]
+# The fake queue's key: (org_id, queued at in milliseconds, ns_id, doc_key, content_version,
+# chunk, model): a store `QueueRow` with its org and namespace added.
+FakeQueueKey = tuple[int, int, int, bytes, int, int, str]
 
 
 # -- the round-robin ----------------------------------------------------------------------
@@ -206,7 +206,7 @@ class _World:
     """One shard's queue, heads and segments, the orgs' keys, and what the writer landed."""
 
     def __init__(self) -> None:
-        self.queue: dict[QueueRow, tuple[str, str]] = {}
+        self.queue: dict[FakeQueueKey, tuple[str, str]] = {}
         self.heads: dict[VersionKey, str] = {}
         self.sealed: dict[VersionKey, list[dict[str, Any]]] = {}
         self.metering: list[dict[str, Any]] = []
@@ -222,7 +222,7 @@ class _World:
         self.key_reads: list[set[tuple[str, str, uuid.UUID, int]]] = []
         self.submitted: list[tuple[str, list[Embedded]]] = []
         # The queue as each writer call found it.
-        self.queued_at_submit: list[set[QueueRow]] = []
+        self.queued_at_submit: list[set[FakeQueueKey]] = []
         self.places: list[str] = []
         self.unplaced: set[str] = set()
         # Versions the writer finds ended when the vectors reach it.
@@ -292,7 +292,7 @@ class _World:
                 self.queue[(entry.org_id, at, *version[1:], chunk, model)] = (org, namespace)
         return version
 
-    def cursor(self, row: QueueRow) -> Cursor:
+    def cursor(self, row: FakeQueueKey) -> Cursor:
         return (row[1], *row[2:])
 
     # store
@@ -366,7 +366,7 @@ class _World:
         _client: Any,
         org_id: int,
         ns_id: int,
-        rows: Sequence[tuple[int, bytes, int, int, str]],
+        rows: Sequence[QueueRow],
     ) -> None:
         for at, doc_key, content_version, chunk, model in rows:
             self.queue.pop((org_id, at, ns_id, doc_key, content_version, chunk, model), None)
@@ -376,7 +376,7 @@ class _World:
         _client: Any,
         org_id: int,
         ns_id: int,
-        rows: Sequence[tuple[int, bytes, int, int, str]],
+        rows: Sequence[QueueRow],
     ) -> None:
         for at, doc_key, content_version, chunk, model in rows:
             key = (org_id, at, ns_id, doc_key, content_version, chunk, model)
@@ -387,12 +387,12 @@ class _World:
         _client: Any,
         org_id: int,
         ns_id: int,
-        rows: Sequence[tuple[int, bytes, int, int, str]],
+        rows: Sequence[QueueRow],
         model: str,
     ) -> int:
         return len({r[:4] for r in rows if (org_id, r[0], ns_id, *r[1:4], model) in self.queue})
 
-    def parked(self) -> list[QueueRow]:
+    def parked(self) -> list[FakeQueueKey]:
         return [r for r in self.queue if r[1] == 0]
 
     async def meter(self, _client: Any, rows: Sequence[dict[str, Any]]) -> None:
