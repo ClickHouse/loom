@@ -886,8 +886,8 @@ def stop_times(
             "stop_s": round(stop, 1),
             "5xx": codes,
             "acknowledged": sum(w.acknowledged() for w in met),
-            "unknown_outcome": sum(w.unknown() for w in met),
-            "refused": sum(not (w.acknowledged() or w.unknown()) for w in met),
+            "unknown_outcome": sum(w.lost and not w.acknowledged() for w in met),
+            "refused": sum(not (w.acknowledged() or w.lost) for w in met),
             "key_reads_judged": sum(start <= at <= healed for at in judged),
             "erasures_taken_after_heal": [
                 e.scope_type for e in asked if e.accepted and e.accepted > healed

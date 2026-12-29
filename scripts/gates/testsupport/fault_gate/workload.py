@@ -378,7 +378,7 @@ class Workload:
     def _record(self, w: Write, a: Answer) -> None:
         w.answered = time.time()
         w.status, w.code, w.committed, w.unknown_outcome = a.status, a.code, a.committed, a.unknown
-        w.retryable, w.given_up = a.retryable, a.given_up
+        w.retryable, w.given_up, w.lost = a.retryable, a.given_up, a.lost
         self.ledger.writes.append(w)
         if w.op in oracle.MEMORY_WRITES:
             self._of_key[w.ident()].append(w)

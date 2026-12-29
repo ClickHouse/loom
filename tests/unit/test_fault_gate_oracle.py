@@ -33,6 +33,7 @@ from scripts.gates.testsupport.fault_gate.oracle import (
     settle,
     unfound,
 )
+from server.core.rmt_carry import send_bound_s
 from server.core.write_deadline import DEADLINE_S
 
 A = "fg-a"
@@ -226,7 +227,7 @@ def test_a_write_given_up_on_may_land_after_a_later_one() -> None:
     _fails(world, "I1", "request 4")
     slow.given_up = True
     _passes(world)
-    last.sent = slow.answered + DEADLINE_S + 2.0
+    last.sent = slow.answered + DEADLINE_S + send_bound_s() + 2.0
     _fails(world, "I1", "request 4")
 
 
@@ -485,6 +486,23 @@ def test_a_covered_sentinel_served_from_a_row_outside_the_scope_is_a_copy() -> N
     doc = Hit(A, NS, "https://docs.example.com/fg-a/ns-1/k-9", 0, ("fg:fg-a:1",))
     world.reads.append(Read(60, "knowledge.search", A, 130.0, 130.5, hits=(doc,)))
     _passes(world)
+
+
+def test_residue_of_a_write_open_at_the_cut_is_noted() -> None:
+    """No erasure refuses a write a server admitted before it, so one whose client gave up
+    first may land once the saga is done. The rest of the scopes still count zero."""
+    world = _world()
+    e = _erased(world)
+    world.snapshot.residue[str(e.id)] = {"loom.memory": 1}
+    _fails(world, "I2", str(e.id))
+    late = _set(9, "k-9", at=e.t_send - 70.0, status=0, version=0, memory_id="")
+    late.user_id = e.value
+    late.answered, late.given_up = e.t_send - 10.0, True
+    world.writes.append(late)
+    _passes(world)
+    late.answered = e.t_send - 10_000.0
+    late.sent = late.answered - 60.0
+    _fails(world, "I2", str(e.id))
 
 
 def test_residue_in_a_quiet_scope_fails() -> None:
