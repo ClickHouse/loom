@@ -1708,9 +1708,11 @@ async def test_one_org_computes_one_curator_status_at_a_time_and_another_org_the
 ) -> None:
     """Any tenant reserve keeps one of the two turns for an org that holds none. Fails
     when two calls of one org compute at once, when another org's call waits behind
-    them, or when a call that waited its turn is not answered."""
+    them, when a call is refused for its turn or its wait for a turn has a bound, or
+    when a call that waited its turn is not answered."""
     monkeypatch.setattr(tenant_pool, "serving", lambda: True)
     monkeypatch.setattr(settings, "tenant_pool_reserve", 0.25)
+    monkeypatch.setattr(settings, "ch_pool_wait_ms", 10)
     computing: list[str] = []
     leave = asyncio.Event()
 
@@ -1733,6 +1735,8 @@ async def test_one_org_computes_one_curator_status_at_a_time_and_another_org_the
     assert computing == ["org-a"]
     calls.append(asyncio.create_task(call("org-b")))
     await settled()
+    assert computing == ["org-a", "org-b"] and not any(task.done() for task in calls)
+    await asyncio.sleep(0.2)  # real time, twenty times `ch_pool_wait_ms`
     assert computing == ["org-a", "org-b"] and not any(task.done() for task in calls)
     leave.set()
     answers = await asyncio.wait_for(asyncio.gather(*calls), timeout=5)

@@ -475,20 +475,25 @@ async def test_a_slot_freed_as_a_wait_for_it_runs_out_is_taken_once(
     """A slot handed to a waiting computation in the loop turn its wait runs out is taken
     once. The computation holds the one slot under its org while it computes and its
     caller is answered from its one read; the pool then counts no slot, and the next
-    taker takes one, not two. That status is a TTL old, so it is not kept: the next call
-    computes its own."""
+    taker takes one, not two. That status is a TTL old, so it is neither kept nor
+    published: the next call computes its own."""
     import asyncio
 
     index_status.reset_repo_status_cache()
     slots = TenantPool(lambda: 1)
     assert slots.take("held")  # the one slot is held
     held: list[dict[str, int]] = []  # what the pool counts as each computation reads
+    published: list[int] = []
 
     async def _status(cfg: Any, *, state: Any = None):
         held.append(dict(slots.held))
         return SimpleNamespace(org=cfg.org, namespace=cfg.namespace, v=len(held))
 
+    async def _publish(cfg: Any, st: Any, began: float) -> None:
+        published.append(st.v)
+
     monkeypatch.setattr(index_status, "_repo_status", _status)
+    monkeypatch.setattr(index_status, "_publish_status_snapshot", _publish)
     monkeypatch.setattr(index_status, "_status_slots", slots)
     cfg = SimpleNamespace(org="acme", namespace="code-x")
     loop = asyncio.get_running_loop()
@@ -499,6 +504,9 @@ async def test_a_slot_freed_as_a_wait_for_it_runs_out_is_taken_once(
         loop.call_soon(slots.give, "held")  # runs first in the next turn, the timer after it
         await _settled()
         assert call.done() and call.result().v == 1 and held == [{"acme": 1}]
+        assert published == []
+        await asyncio.sleep(0)  # a publish would be a task of its own
+        assert published == []
         assert slots.in_use == 0 and slots.held == {}
         assert slots.take("held") and not slots.has_room()  # one slot, not two
         slots.give("held")

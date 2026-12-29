@@ -933,7 +933,8 @@ async def test_a_freed_status_slot_goes_to_the_waiting_org_that_holds_none() -> 
     await _until(lambda: len(computing) == 8)
     waiting = asyncio.create_task(compute("org-a", 6, 0.4))  # the older waiter
     late = asyncio.create_task(compute("org-d", 0, 2.0))
-    await asyncio.sleep(0.01)
+    await _until(lambda: index_status._status_slots.waiters == 2)
+    assert not waiting.done()
     leave["org-c"].set()
     await _until(lambda: len(computing) == 9)
     assert computing[-1] == "org-d"
@@ -978,6 +979,23 @@ async def test_without_a_reserve_eight_statuses_and_two_calls_run_at_once(
     assert curator_status._computing.held == {}
 
 
+async def test_a_curator_status_call_counts_under_its_tenant_key_whatever_org_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a `curator.status` turn counts under the org the call names and not
+    under the tenant key of the request that makes it."""
+    computing, leave = _held_calls(monkeypatch)
+    with _as("org-b"):
+        call = asyncio.create_task(
+            curator_status.handle_curator_status(CuratorStatusInput(org="org-a", namespace="a"))
+        )
+    await _until(lambda: computing == ["org-a"])
+    assert curator_status._computing.held == {"org-b": 1}
+    leave.set()
+    assert await asyncio.wait_for(call, 5) == "org-a"
+    assert curator_status._computing.held == {}
+
+
 @pytest.mark.usefixtures("reserve")
 async def test_a_cancelled_wait_for_a_status_slot_holds_nothing() -> None:
     """Fails when a status cancelled in its wait for a slot stays queued for one, or is
@@ -991,6 +1009,24 @@ async def test_a_cancelled_wait_for_a_status_slot_holds_nothing() -> None:
         with pytest.raises(asyncio.CancelledError):
             await waiting
         assert slots.in_use == 6 and slots.waiters == 0
+    assert slots.in_use == 0 and slots.held == {}
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_a_status_a_ttl_old_takes_a_free_slot_and_is_refused_where_its_org_may_take_none() -> (
+    None
+):
+    """Fails when a status already a TTL old is refused a free slot its org may take, or
+    when it waits for a slot, or takes one, where its org may take none."""
+    slots = index_status._status_slots
+    await _computed(("org-a", "code-0"), 0)
+    assert slots.in_use == 0 and slots.held == {}
+    async with AsyncExitStack() as held:
+        await _statuses(held, "org-a", 6)
+        with pytest.raises(OverloadedError) as refused:
+            await asyncio.wait_for(_computed(("org-a", "code-6"), 0), 2)
+        assert refused.value.message == STATUS_BUSY
+        assert slots.held == {"org-a": 6} and slots.waiters == 0
     assert slots.in_use == 0 and slots.held == {}
 
 
