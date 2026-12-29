@@ -143,7 +143,7 @@ async def test_the_leakage_files_servers_embed_as_the_stub_does(
 
 @pytest.mark.parametrize(
     ("profile", "minutes"),
-    [("postgres", 288), ("clickhouse", 253), ("lite", 58), ("content", 204)],
+    [("postgres", 318), ("clickhouse", 283), ("lite", 58), ("content", 234)],
 )
 def test_the_phase_budgets_fit_the_job_timeout(profile: str, minutes: float) -> None:
     total = schedule.total_budget_min(schedule.timeline(7, profile))
@@ -206,7 +206,7 @@ def test_the_content_timeline_runs_each_registered_case_between_preload_and_quie
     monkeypatch.setattr(cases, "CASES", cases.registry((case,)))
     content = schedule.timeline(7, "content")
     assert [p.name for p in content] == ["setup", "preload", "warm-up-killed", *after]
-    assert schedule.total_budget_min(content) == 192 + 6
+    assert schedule.total_budget_min(content) == 222 + 6
     assert "warm-up-killed" not in [p.name for p in schedule.timeline(7, "postgres")]
 
 
