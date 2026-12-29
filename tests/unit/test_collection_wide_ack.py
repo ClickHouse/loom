@@ -1530,7 +1530,7 @@ def test_the_access_rule_states_whether_the_source_needs_the_acknowledgement(
     its table profile ignores the access columns, false for one whose card says it reads
     them, which the source card offers the declaration of `none` for, and None for a
     source that takes no acknowledgement or whose card the list or inspect could not read,
-    since false would offer that declaration where the card would refuse it."""
+    since false would offer that declaration where it ends nothing."""
     from server.knowledge.store import catalog as catalog_store
     from server.knowledge.store import sources as source_store
 

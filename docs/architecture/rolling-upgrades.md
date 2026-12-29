@@ -27466,24 +27466,23 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `nothing_to_preview`, a hash 422 `nothing_to_acknowledge`), so from the mark such a
       source whose profile reads none of the access columns is withheld from that worker's
       first commit until a person with the admin role renews it on its card; one declared
-      `per_item` beforehand holds the acknowledgement stored with that declaration, by
-      the update of a person with the admin role, sent with the dry run's hash
+      `per_item` beforehand holds the acknowledgement stored with that declaration, by the
+      update of a person with the admin role, sent with the dry run's hash
       (`collection_wide_ack.acknowledge`), or by a person's assignment of a source that
-      person assigned (`collection_wide_ack.register`), and
-      the report stamps nothing (`_unacknowledged`). Builds that cannot be read refuse
-      such a commit, and such an update without a valid hash, with a retryable 503
-      (`fleet_unread`), and nothing is written. N-1 reports
-      `514_collection_wide_ack_gate.sql`, so the mark holds while N-1 and N serve, and N-1
-      withholds a source N stamped too: it takes any worker source holding a due stamp and
-      every shared github source. A mapped-spec source that holds no acknowledgement and
-      no deadline serves on N and reads `ack_due`, and a stamp pass N runs (`stamp_due`)
-      stores now plus `knowledge_collection_wide_ack_grace_days`; a deadline an N-1
-      rewrite clears is stored again by a later pass. N-1 still asks a mapped spec's
-      assignment for `upstream_rights` and stores it, which N reads as nothing; N names
-      one sent in `applied` (`mapped_spec`) and refuses it on an update (422
-      `upstream_rights`). N's dashboard sends no declaration for a mapped spec, which N-1
-      refuses from a person (422 `upstream_rights_missing`), and offers Renew to such a
-      source withheld while it declares `none`, whose dry run N-1 answers 422
+      person assigned (`collection_wide_ack.register`), and the report stamps nothing
+      (`_unacknowledged`). Builds that cannot be read refuse such a commit, and such an
+      update without a valid hash, with a retryable 503 (`fleet_unread`), and nothing is
+      written. N-1 reports `514_collection_wide_ack_gate.sql`, so the mark holds while N-1
+      and N serve, and N-1 withholds a source N stamped too: it takes any worker source
+      holding a due stamp and every shared github source. A mapped-spec source that holds
+      no acknowledgement and no deadline serves on N and reads `ack_due`, and a stamp pass
+      N runs (`stamp_due`) stores now plus `knowledge_collection_wide_ack_grace_days`; a
+      deadline an N-1 rewrite clears is stored again by a later pass. N-1 still asks a
+      mapped spec's assignment for `upstream_rights` and stores it, which N reads as
+      nothing; N names one sent in `applied` (`mapped_spec`) and refuses it on an update
+      (422 `upstream_rights`). N's dashboard sends no declaration for a mapped spec, which
+      N-1 refuses from a person (422 `upstream_rights_missing`), and offers Renew to such
+      a source withheld while it declares `none`, whose dry run N-1 answers 422
       `nothing_to_preview`, as it takes no acknowledgement of it: the person saves or
       renews again. N's source card names the declaration of an undeclared source as its
       dry run and then the same command with the hash, or `none` alone where the rule says
@@ -27493,41 +27492,41 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       and writes nothing: the person runs the steps again until N answers them. A github
       source of public repositories that was due or withheld serves on N, which checks and
       stamps no grant against it, while N-1 still withholds it past its deadline and
-      stamps it at a grant write. N answers a github add's dry run with the acknowledgement
-      once its probe finds a private repository (`sources._as_attested`) and without one
-      otherwise, and N-1 asks it of every shared github add, so a person's add N checked
-      without one that reaches N-1 is refused 422 `acknowledgement_required` and is
-      checked again. N-1 answers an update that sends `private_repositories_attested`
-      beside `collection_wide_ack` with 422 `collection_wide_ack_alone`, and beside
-      `dry_run` with 422 `nothing_to_preview`, and writes nothing; it stores the
-      attestation sent without them and asks no acknowledgement of its own. N's dashboard
-      sends either only after N answered 422 `acknowledgement_required`, so when the
-      follow-up reaches N-1, Edit items shows N-1's refusal and the person saves again,
-      and N's CLI prints the refusal and exits with status 1. N-1's CLI refuses
-      `--dry-run` or `--collection-wide-ack` beside `--private-repositories-attested`
-      before any call (exit 2), and N-1's Edit items shows the 422
-      `acknowledgement_required` N answers its statement. N's update answer always carries
-      `applied`, `[]` when the update stored nothing due, and names there the stamp an
-      attestation from a bot or a service token stored; N-1's answer has none (rule 1074),
-      and an attestation N-1 stores stamps nothing. A rollback leaves the column and every
-      due stamp N stored: N-1 withholds those sources past their deadline, a person ends
-      the stamp of a table or mapped-spec source with a declaration (`none`, or `per_item`
-      with Renew) and that of a github source with Renew, and a github source of public
-      repositories takes the acknowledgement again, one with no deadline getting the grace
-      of N-1's next stamp pass; N reads the column again on the next upgrade.
-      `tests/unit/test_collection_wide_ack.py` checks what needs the acknowledgement, the
-      mark and an unread fleet for both stamps, the mapped-spec grace, that only a
-      person's assignment clears a stamp the card no longer needs, a switch to `mirrored`
-      and back included, and `acknowledgement_needed` on the list, inspect and preview
-      answers, `tests/unit/test_source_worker_ops.py` the commit's report and the stored
-      contract without it, `tests/unit/test_card_columns.py` and
-      `tests/unit/test_catalog_store.py` the column through card writes and the dump,
-      `tests/unit/test_mcp_person_fields.py` and `tests/unit/test_cli_knowledge_source.py`
-      the declaration and the CLI, `tests/unit/test_collection_wide_ack_stamp.py` the
-      stamp pass's read of the config and the card,
-      `tests/unit/test_knowledge_source_github.py` the attestation through the update op,
-      `frontend/src/flows/EditSourceItemsDialog.test.tsx` the dashboard's follow-up,
-      `frontend/src/flows/AssignedSourceEdit.test.tsx` and
+      stamps it at a grant write. N answers a github add's dry run with the
+      acknowledgement once its probe finds a private repository (`sources._as_attested`)
+      and without one otherwise, and N-1 asks it of every shared github add, so a person's
+      add N checked without one that reaches N-1 is refused 422 `acknowledgement_required`
+      and is checked again. N-1 answers an update that sends
+      `private_repositories_attested` beside `collection_wide_ack` with 422
+      `collection_wide_ack_alone`, and beside `dry_run` with 422 `nothing_to_preview`, and
+      writes nothing; it stores the attestation sent without them and asks no
+      acknowledgement of its own. N's dashboard sends either only after N answered 422
+      `acknowledgement_required`, so when the follow-up reaches N-1, Edit items shows
+      N-1's refusal and the person saves again, and N's CLI prints the refusal and exits
+      with status 1. N-1's CLI refuses `--dry-run` or `--collection-wide-ack` beside
+      `--private-repositories-attested` before any call (exit 2), and N-1's Edit items
+      shows the 422 `acknowledgement_required` N answers its statement. N's update answer
+      always carries `applied`, `[]` when the update stored nothing due, and names there
+      the stamp an attestation from a bot or a service token stored; N-1's answer has none
+      (rule 1074), and an attestation N-1 stores stamps nothing. A rollback leaves the
+      column and every due stamp N stored: N-1 withholds those sources past their
+      deadline, a person ends the stamp of a table or mapped-spec source with a
+      declaration (`none`, or `per_item` with Renew) and that of a github source with
+      Renew, and a github source of public repositories takes the acknowledgement again,
+      one with no deadline getting the grace of N-1's next stamp pass; N reads the column
+      again on the next upgrade. `tests/unit/test_collection_wide_ack.py` checks what
+      needs the acknowledgement, the mark and an unread fleet for both stamps, the
+      mapped-spec grace, that only a person's assignment clears a stamp the card no longer
+      needs, a switch to `mirrored` and back included, and `acknowledgement_needed` on the
+      list, inspect and preview answers, `tests/unit/test_source_worker_ops.py` the
+      commit's report and the stored contract without it,
+      `tests/unit/test_card_columns.py` and `tests/unit/test_catalog_store.py` the column
+      through card writes and the dump, `tests/unit/test_mcp_person_fields.py` and
+      `tests/unit/test_cli_knowledge_source.py` the declaration and the CLI,
+      `tests/unit/test_collection_wide_ack_stamp.py` the stamp pass's read of the config
+      and the card, `tests/unit/test_knowledge_source_github.py` the attestation through
+      the update op, `frontend/src/flows/EditSourceItemsDialog.test.tsx` the dashboard's
+      follow-up, `frontend/src/flows/AssignedSourceEdit.test.tsx` and
       `frontend/src/flows/sourceDetail/Acknowledgement.test.tsx` a mapped spec's forms and
       Renew, the card's declaration of `none` for a source whose rule says it needs no
       acknowledgement and Renew's words there, and the undeclared source's update command,
