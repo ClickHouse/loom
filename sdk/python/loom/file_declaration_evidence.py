@@ -53,13 +53,26 @@ def _member_words(name: str) -> str:
     return " ".join(parts) if len(parts) >= 2 and "".join(parts) == name.replace("_", "") else ""
 
 
+def _spellings(text: str, keys: set[bytes]) -> set[tuple[bytes, int, int]]:
+    # The parser normalizes identifiers. Compare the original spelling
+    # at the byte offset used by the syntax tree.
+    if not keys:
+        return set()
+    found = set()
+    for number, content in enumerate(text.encode().split(b"\n"), 1):
+        for word in re.finditer(rb"\b[A-Z_]\w*\b", content):
+            if word[0].isupper() and (name := _digest(word[0].decode("ascii"))) in keys:
+                found.add((name, number, word.start()))
+    return found
+
+
 def _body_site(
     row: _Declaration,
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    keys: set[bytes],
+    spellings: set[tuple[bytes, int, int]],
     targets: set[str],
 ) -> Site:
-    if not keys and not targets:
+    if not spellings and not targets:
         return Site(row, ())
     loads = []
     calls = set()
@@ -70,7 +83,11 @@ def _body_site(
             continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id.isupper():
             symbol = _digest(node.id)
-            if symbol in keys and node.end_col_offset == node.col_offset + len(node.id):
+            if (
+                symbol,
+                node.lineno,
+                node.col_offset,
+            ) in spellings and node.end_col_offset == node.col_offset + len(node.id):
                 loads.append((symbol, node.lineno))
         if isinstance(node, ast.Call) and isinstance(node.func, (ast.Name, ast.Attribute)):
             name = node.func.id if isinstance(node.func, ast.Name) else node.func.attr
@@ -85,7 +102,7 @@ def _definitions(
     tree: ast.Module | ast.ClassDef,
     scope: str,
     rows: Mapping[str, _Declaration],
-    keys: set[bytes],
+    spellings: set[tuple[bytes, int, int]],
     targets: Mapping[str, set[str]],
 ) -> Iterator[tuple[str, Site]]:
     bindings = _bindings(tree, namespace_only=True)
@@ -105,26 +122,24 @@ def _definitions(
         if isinstance(node, ast.ClassDef):
             if isinstance(tree, ast.Module) and row.kind == "class":
                 yield name, Site(row, ())
-                yield from _definitions(path, node, name, rows, keys, targets)
+                yield from _definitions(path, node, name, rows, spellings, targets)
         elif row.kind == "function" or (isinstance(tree, ast.ClassDef) and row.kind == "method"):
-            yield name, _body_site(row, node, keys, targets.get(name, set()))
+            yield name, _body_site(row, node, spellings, targets.get(name, set()))
 
 
 def _section_start(row: _Declaration, first: int) -> int:
     return max(row.start, min(first, row.end - file_passages.SECTION_LINES + 1))
 
 
-def _check_reads(text: str, keys: set[bytes], sites: dict[str, Site]) -> None:
+def _check_reads(
+    spellings: set[tuple[bytes, int, int]], keys: set[bytes], sites: dict[str, Site]
+) -> None:
     # A link records a section, not the token that made it. Require the
     # checked name to be the only spelling there, including dotted names,
     # imports and unindexed scopes. Count the displayed lines too.
     if not keys:
         return
-    counts: Counter[tuple[bytes, int]] = Counter()
-    for number, content in enumerate(text.split("\n"), 1):
-        for word in re.findall(r"\b[A-Z_]\w*\b", content, re.ASCII):
-            if word.isupper() and (name := _digest(word)) in keys:
-                counts[name, number] += 1
+    counts = Counter((name, line) for name, line, _ in spellings)
     size = file_passages.SECTION_LINES
     ambiguous: set[bytes] = set()
     for site in sites.values():
@@ -202,8 +217,9 @@ def sites(
         for path in sorted(paths):
             module = path[:-3].replace("/", ".") if "/" in path else "/" + path
             tree = source_tree(path, sources, trees)
-            sites_by_name = dict(_definitions(path, tree, module, rows, keys[path], targets))
-            _check_reads(sources[path], reads[path], sites_by_name)
+            spellings = _spellings(sources[path], keys[path])
+            sites_by_name = dict(_definitions(path, tree, module, rows, spellings, targets))
+            _check_reads(spellings, reads[path], sites_by_name)
             verified.update(sites_by_name)
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return {}

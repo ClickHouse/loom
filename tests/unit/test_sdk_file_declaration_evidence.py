@@ -122,6 +122,23 @@ def test_a_neighboring_member_cannot_lend_its_link_to_a_bare_name(previous: str,
     assert not local.declaration_evidence(_KEY, expected_commit=_REV)
 
 
+@pytest.mark.parametrize("same_line", [True, False])
+def test_a_normalized_identifier_does_not_borrow_another_occurrences_spelling(
+    same_line: bool,
+) -> None:
+    # The Roman numeral and the three letters have the same UTF-8 byte count.
+    literal = "obj.SAVE_III"
+    normalized = "log(SAVE_\N{ROMAN NUMERAL THREE})"
+    previous = "" if same_line else f"def before(obj):\n    return {literal}\n"
+    value = f"{literal} or {normalized}" if same_line else normalized
+    reader = (
+        previous + f"def flush(obj):\n    item = {value}\n" + "    pass\n" * 5 + "    return item\n"
+    )
+    writer = _DECLARATION.replace("CHANGES", "III").replace("changes", "iii")
+    local = _local({_BATCH: writer, _DRIVER: reader}, ())
+    assert not local.declaration_evidence(_KEY.replace("changes", "iii"), expected_commit=_REV)
+
+
 def test_a_shifted_section_cannot_include_a_second_load_in_a_closure() -> None:
     reader = (
         "\n" * 5
