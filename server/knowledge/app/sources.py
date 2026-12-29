@@ -256,6 +256,7 @@ from server.knowledge.domain.assigned_source import (
     assigned_bound_s,
     assigned_prefix,
     decode_assigned_source,
+    runs_mapped_spec,
 )
 from server.knowledge.domain.contract_choice import CardContract
 from server.knowledge.domain.discussion import TurnMap
@@ -1004,6 +1005,30 @@ def _attestation(options: dict[str, Any], probe: KnowledgeSourceProbe) -> dict[s
     }
 
 
+def _judged_add(
+    out: KnowledgeSourceAddOutput, src: KnowledgeSource, probe: KnowledgeSourceProbe
+) -> KnowledgeSource:
+    """The source an add's dry run of `src` judges: as the add stores it
+    (`_as_attested`), its `access_rule` in `out` stated for it, so the rule matches the
+    offers and the hash."""
+    judged = _as_attested(src, probe)
+    if judged is not src:
+        out.access_rule = _access_rule(judged, items_shown=True)
+    return judged
+
+
+def _as_attested(src: KnowledgeSource, probe: KnowledgeSourceProbe) -> KnowledgeSource:
+    """`src`, a source an add's dry run answers, as its add stores it: a github source whose
+    probe found private repositories with the attestation that add must carry, so the
+    dry run answers the acknowledgement such an add needs (`exposure.needs_ack`) whether or
+    not the person has given the statement yet. Any other source as it is."""
+    if src.kind != "github" or github.attested(src.kind_options) or not _private(probe):
+        return src
+    key = github.PRIVATE_REPOSITORIES_ATTESTED.key
+    given = {**src.kind_options, key: github.parse_attested(True)}
+    return dataclasses.replace(src, kind_options=_attestation(given, probe))
+
+
 def _options_probed(
     input: KnowledgeSourceAddInput, kind: str, options: dict[str, Any], probe: KnowledgeSourceProbe
 ) -> dict[str, Any]:
@@ -1474,7 +1499,7 @@ def _access_rule(
     *,
     items_shown: bool,
     assignment: AssignedSourceConfig | None = None,
-    mail: bool = False,
+    by_card: bool | None = False,
 ) -> KnowledgeSourceAccessRule:
     """Who reads `src`'s copies, as list, inspect and add answer it. `later_matches`
     follows from the items, so only a caller shown them (`items_shown`) gets it. An
@@ -1485,8 +1510,11 @@ def _access_rule(
     whether its own is above the deployment's cap, which applies instead. A source that
     takes a recheck age (`domain.takes_recheck`) answers it, and any other None. A
     collection-wide source answers its acknowledgement state (`collection_wide_ack.state`),
-    a source assigned to a worker's counting the `mail` its card names, the deadline it is
-    withheld from while due, and a source assigned to a worker's declaration."""
+    a source assigned to a worker's counting what its card says (`by_card`: it names mail or
+    ignored access columns; None when the card could not be read), whether it needs the
+    acknowledgement as it stands (counted the same way; not stated for such a source whose
+    card could not be read), the deadline it is withheld from while due, and the
+    declaration of a source assigned to a worker that runs no mapped spec."""
     rule = domain.access_rule(
         src,
         auth_on=settings.auth_actually_required(),
@@ -1511,10 +1539,20 @@ def _access_rule(
         # The bound read is the cap exactly when the source's own is above it.
         capped = (assignment.permission_lag_bound_s or 0) > bound
     state = None
+    needed = None
     declared: dict[str, Any] = {}
     if rule.reader_policy == domain.POLICY_COLLECTION_WIDE:
-        state = collection_wide_ack.state(src, mail=mail)
-        if domain.is_assigned(src) and src.upstream_rights.get("value") in exposure.RIGHTS:
+        state = collection_wide_ack.state(src, by_card=bool(by_card))
+        # An unread card would answer False where its mail or access columns say True,
+        # and the source card would then offer a declaration of `none` that ends nothing.
+        if state and (by_card is not None or not domain.is_assigned(src)):
+            needed = collection_wide_ack.needs(src, by_card=bool(by_card))
+        # A mapped spec's source needs the acknowledgement whatever it declared once.
+        if (
+            domain.is_assigned(src)
+            and src.upstream_rights.get("value") in exposure.RIGHTS
+            and not runs_mapped_spec(src)
+        ):
             declared = src.upstream_rights
     return KnowledgeSourceAccessRule(
         reader_policy=rule.reader_policy,
@@ -1531,6 +1569,7 @@ def _access_rule(
         acknowledgement_due_at=(
             exposure.due_at(src.ack_due_at) if state and state != "ok" else None
         ),
+        acknowledgement_needed=needed,
         upstream_rights=declared.get("value"),
         upstream_rights_at=parse_iso_aware(declared.get("at")),
     )
@@ -2421,7 +2460,7 @@ async def handle_knowledge_source_list(
                     s,
                     items_shown=details or bool(assigned),
                     assignment=assignment,
-                    mail=s.name in cards.mailed,
+                    by_card=cards.says_needs_ack(s.name),
                 ),
                 mine_decisions=mining.mines(
                     s, mining_raw.get(s.name, ""), windowed=windows[s.name] is not None
@@ -3193,7 +3232,7 @@ async def handle_knowledge_source_inspect(
                 src,
                 items_shown=details or bool(assigned),
                 assignment=assignment,
-                mail=src.name in cards.mailed,
+                by_card=cards.says_needs_ack(src.name),
             ),
             mine_decisions=mining.mines(
                 src, mining_raw.get(src.name, ""), windowed=windows[src.name] is not None
@@ -4076,7 +4115,12 @@ async def _add_shared(
         # A source whose options keep its copies for their members takes no Who reads
         # pick, and neither does a recording source, whose audience is its pick.
         return await _dry_run_answer(
-            out, src, input.credential, found, governance, not (members or kind == "recording")
+            out,
+            _judged_add(out, src, probe),
+            input.credential,
+            found,
+            governance,
+            not (members or kind == "recording"),
         )
     src = await _acknowledged_add(src, input, out)
     controls = _with_mining(src, controls, await _added_mining_json(input, src, choice, not_mined))
@@ -5316,14 +5360,18 @@ async def _update(
 ) -> KnowledgeSourceUpdateOutput:
     if (acknowledged := await _set_acknowledgement(src, input)) is not None:
         return acknowledged
+    # An attestation of a github source's private repositories, which can make the source
+    # need the acknowledgement, previews it and sends its hash in its own call.
+    attesting = _attestation_call(src, input)
     # A dry run previews a `reads_as` mapping, a group evidence change, an audience
-    # admission, a profile (`_set_profile`) or the acknowledgement: no other change runs as
-    # one.
+    # admission, a profile (`_set_profile`), the acknowledgement or an attestation: no
+    # other change runs as one.
     if (
         input.reads_as is None
         and input.group_evidence is None
         and input.audience_admission is None
         and (input.dry_run or input.preview_sha256)
+        and not (attesting and input.dry_run)
     ):
         raise BadConfigError(
             "dry_run previews a reads_as mapping, a group_evidence change, an "
@@ -5396,7 +5444,6 @@ async def _update(
         or input.config is not None
     )
     # An attestation given probes every repository the source then holds.
-    attesting = src.kind == "github" and github.PRIVATE_REPOSITORIES_ATTESTED.key in sent
     if not switches or _names_items(input):
         if src.kind not in domain.ITEM_FIELDS:
             raise ValidationError(f"a {src.kind} source has no items", code="BAD_KIND")
@@ -5405,6 +5452,8 @@ async def _update(
         await _attested_update(src, sent, options, plan) if src.kind == "github" else ({}, None)
     )
     options |= completed
+    if input.dry_run:  # an attestation's: every other dry run was answered or refused
+        return await _attestation_dry_run(src, plan, options, covered)
     links = await _recording_links_asked(src, input)
     if (
         plan is None
@@ -5416,7 +5465,7 @@ async def _update(
         and config is None
     ):
         return KnowledgeSourceUpdateOutput(name=src.name, **_registration_answer(src, links.value))
-    updated, change = await _commit_update(
+    updated, change, registered = await _commit_update(
         src,
         input,
         plan,
@@ -5441,11 +5490,120 @@ async def _update(
         **_registration_answer(updated, links.value),
         boards_added=boards_added,
         boards_removed=boards_removed,
+        applied=registered.applied,
     )
 
 
 # The fields an acknowledgement or its dry run is sent with.
 _ACK_CALL = ("collection_wide_ack", "upstream_rights", "dry_run", "audience")
+# The fields an attestation of a github source's private repositories is sent with when it
+# runs as a dry run or sends the acknowledgement's hash: its items and options, so the hash
+# covers what the confirm stores.
+_ATTEST_CALL = (
+    "kind_options",
+    "add_items",
+    "add_links",
+    "remove_items",
+    "remove_links",
+    "include",
+    "collection_wide_ack",
+    "dry_run",
+    "audience",
+)
+
+
+def _attesting(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> bool:
+    """Whether `input` stores a person's attestation of the github source `src`'s private
+    repositories, after which every reader of its collection reads them: one that read
+    public repositories alone then needs the acknowledgement, which the update takes in
+    its own call (`_acknowledged_update`)."""
+    return src.kind == "github" and (
+        github.PRIVATE_REPOSITORIES_ATTESTED.key in sent_options(input.kind_options)
+    )
+
+
+def _attestation_call(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> bool:
+    """Whether `input` attests the source `src`'s private repositories (`_attesting`),
+    refused first unless sent as a call of its own (`_require_attestation_call`)."""
+    attesting = _attesting(src, input)
+    if attesting:
+        _require_attestation_call(input)
+    return attesting
+
+
+def _require_attestation_call(input: KnowledgeSourceUpdateInput) -> None:
+    """422 collection_wide_ack_alone when an attestation's dry run, or its confirm sending
+    `collection_wide_ack`, changes anything but the source's items and kind options
+    (`_ATTEST_CALL`), or its dry run sends the hash it answers, before any read."""
+    if input.dry_run and input.collection_wide_ack is not None:
+        # The code `changed_alone` answers for the same reason, as the card's Renew does.
+        raise ValidationError(
+            "dry_run answers the ack_hash: send it without collection_wide_ack",
+            reason="collection_wide_ack_alone",
+            fields=["dry_run"],
+        )
+    if input.dry_run or input.collection_wide_ack is not None:
+        domain.changed_alone(input, _ATTEST_CALL, reason="collection_wide_ack_alone")
+
+
+def _newly_needs(held: KnowledgeSource, row: KnowledgeSource) -> bool:
+    """Whether `row`, an update of the native source `held`, needs the acknowledgement
+    `held` did not (`collection_wide_ack.needs`)."""
+    return collection_wide_ack.needs(row) and not collection_wide_ack.needs(held)
+
+
+async def _update_ack_answer(held: KnowledgeSource, row: KnowledgeSource) -> dict[str, Any]:
+    """An attestation's dry run answer of the acknowledgement `row`, the source as the
+    update would leave `held`, takes: what it exposes, its readers and the hash its
+    confirm sends as `collection_wide_ack`, as an add's dry run answers them
+    (`collection_wide_ack.preview`), when the update makes it need one (`_newly_needs`);
+    {} otherwise."""
+    if not _newly_needs(held, row):
+        return {}
+    return (await collection_wide_ack.preview(row, adding=True)).answer()
+
+
+async def _attestation_dry_run(
+    src: KnowledgeSource,
+    plan: _UpdatePlan | None,
+    options: dict[str, Any],
+    covered: KnowledgeSourceProbe | None,
+) -> KnowledgeSourceUpdateOutput:
+    """An attestation's dry run: the probe of the repositories it covers (`covered`) and,
+    when it makes the source need the acknowledgement, what the source as the update
+    leaves it exposes, its readers and the ack_hash (`_update_ack_answer`). Writes
+    nothing."""
+    assert covered is not None  # an attestation probes what it covers (`_attested_update`)
+    change = _updated(src, plan.added, plan.removed, plan.include) if plan is not None else None
+    row = dataclasses.replace(change.source if change else src, kind_options=options)
+    return KnowledgeSourceUpdateOutput(
+        name=src.name,
+        probe=covered,
+        **await _update_ack_answer(src, row),
+        **_registration_answer(src, False),
+    )
+
+
+async def _acknowledged_update(
+    held: KnowledgeSource, row: KnowledgeSource, sent: str | None
+) -> collection_wide_ack.Registered:
+    """`row`, an update of `held`, with the acknowledgement rule applied where the update
+    makes the source need the acknowledgement `held` did not (`_newly_needs`): an
+    attestation of a github source's private repositories, which every reader of its
+    collection then reads. As a registration takes it (`collection_wide_ack.register`), a
+    person's call over HTTP stores it with the dry run's hash `sent` and is refused
+    without it, and any other call stores the source withheld at once, which `applied`
+    names; no grace period applies. 422 nothing_to_acknowledge for a hash sent with an
+    update that makes no such change: the source card's Renew takes it alone."""
+    if not _newly_needs(held, row):
+        if sent is not None:
+            raise BadConfigError(
+                f"source {held.name!r}: this update leaves the acknowledgement it takes as it "
+                "is; renew it alone, with collection_wide_ack and no other change",
+                reason="nothing_to_acknowledge",
+            )
+        return collection_wide_ack.Registered(row, [])
+    return await collection_wide_ack.register(row, sent=sent, needs=True)
 
 
 async def _set_acknowledgement(
@@ -5457,7 +5615,10 @@ async def _set_acknowledgement(
     `collection_wide_ack` with its hash, or `upstream_rights` alone, stores it, a
     declaration that leaves the source needing an acknowledgement it lacks refused 422
     acknowledgement_required (`collection_wide_ack.acknowledge`). None when the call sends
-    neither."""
+    neither, and for an attestation of a github source's private repositories, which takes
+    its own acknowledgement (`_acknowledged_update`)."""
+    if _attesting(src, input) and input.upstream_rights is None:
+        return None
     acking = input.collection_wide_ack is not None or input.upstream_rights is not None
     if not acking and not (
         input.dry_run and domain.changed_fields(input) <= {"dry_run", "audience"}
@@ -6396,17 +6557,20 @@ async def _commit_update(
     completed: Mapping[str, Any] | None = None,
     *,
     mining_at: str,
-) -> tuple[KnowledgeSource, _Change]:
+) -> tuple[KnowledgeSource, _Change, collection_wide_ack.Registered]:
     """Write an update under the namespace's sources lease, to the source as it is now:
     its items as `plan` changes them, a recording source's `config` when given, and its
     switches, the `sent` kind options among them, each one the handler `completed` after
     its probe as completed (an attestation with the hash of what it covers), and a sent
     mining switch with `mining_at` (`_mining_enabled_at`), a tracker source's lifecycle
-    options refused on items that read no team, and an acknowledged source whose added
-    items name a new root stamped due (`collection_wide_ack.regrown`). A source the
-    written options leave without a window keeps no `mining_enabled_at`, and one left
-    mined under a window too short is refused (`_require_mining_window`). Returns the
-    source as written and the items added and removed."""
+    options refused on items that read no team, an acknowledged source whose added
+    items name a new root stamped due (`collection_wide_ack.regrown`), and one the update
+    makes need the acknowledgement acknowledged with the call's hash, refused, or stamped
+    due (`_acknowledged_update`). A source the written options leave without a window
+    keeps no `mining_enabled_at`, and one left mined under a window too short is refused
+    (`_require_mining_window`). An acknowledged source's readers are counted again after
+    the lease (`collection_wide_ack.recheck`). Returns the source as written, the items
+    added and removed, and what the acknowledgement rule decided."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -6450,6 +6614,9 @@ async def _commit_update(
             updated = dataclasses.replace(updated, config=config)
         # An item added to an acknowledged source widens what every reader reads.
         updated = await collection_wide_ack.regrown(fresh, updated)
+        # An attestation of private repositories shows them to every reader too.
+        registered = await _acknowledged_update(fresh, updated, input.collection_wide_ack)
+        updated = registered.src
         if updated.mining_enabled_at:
             window = rolling.window_of(updated.kind, updated.kind_options)
             if window is None:
@@ -6495,7 +6662,10 @@ async def _commit_update(
             # listed again; the catalogue leg (a mirrored source's sync turn) retags the
             # documents of a changed repository or author choice.
             await store.insert_source(updated)
-    return updated, change
+    if registered.acknowledged:
+        # After the lease: a grant that landed since the readers were counted stamps it.
+        await collection_wide_ack.recheck(updated)
+    return updated, change, registered
 
 
 def _switches(src: KnowledgeSource) -> tuple[Any, ...]:
@@ -8988,6 +9158,10 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         **({"kind_options": options} if options else {}),
         **terms,
         **_attestation_audit(input.kind_options, response),
+        # A dry run stored nothing: an attestation's, Renew's (alone or with
+        # `upstream_rights`), a profile's or a group evidence change's reaches this row; a
+        # reads_as mapping's and an audience admission's take their own rows above.
+        **({"dry_run": True} if input.dry_run else {}),
         **{k: v for k in ("boards_added", "boards_removed") if (v := response.get(k))},
         **paused,
         **attested,

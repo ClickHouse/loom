@@ -355,7 +355,7 @@ export interface QueueFacts {
 
 /** The kinds the Decisions tab lists only under their own filter: a decision that waits for
  *  nothing else is not in its default view. */
-export const FILTERED_KINDS = ["owner_inactive"] as const satisfies readonly ReviewKind[];
+export const FILTERED_KINDS = ["owner_inactive", "owner_unadmitted"] as const satisfies readonly ReviewKind[];
 export type FilteredKind = (typeof FILTERED_KINDS)[number];
 
 /** Whether `kind` is one the Decisions tab lists only under its own filter. */

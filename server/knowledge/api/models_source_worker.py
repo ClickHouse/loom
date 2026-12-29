@@ -862,6 +862,14 @@ class KnowledgeSourceWorkerTableContract(BaseModel):
         description="With per_document access: the seconds after a row's access list was "
         "read upstream that it is sent with it.",
     )
+    acl_columns: str | None = Field(
+        None,
+        max_length=32,
+        description="What the profile does with the access columns the table holds: `use` "
+        "reads them, `ignore` reads none, so a source read by every reader of the namespace "
+        "needs a person's acknowledgement, as any value but `use` or `''` does; `''` or None "
+        "reports nothing.",
+    )
     kit: KnowledgeSourceWorkerTableKit | None = Field(
         None, description="What the turn's contract checks found; none before they ran."
     )
@@ -1059,9 +1067,10 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
     )
     table_contract: KnowledgeSourceWorkerTableContract | None = Field(
         None,
-        description="With `done`, from a table or push reader: the contract it reads under "
-        "and what its contract checks found, shown on the source while it is assigned on "
-        "this profile; None keeps what the last turn sent.",
+        description="From a table or push reader: the contract it reads under and what its "
+        "contract checks found, stored with `done` and shown on the source while it is "
+        "assigned on this profile; None keeps what the last turn sent. Its `acl_columns` "
+        "is read from any commit.",
     )
     held: bool = Field(
         False,

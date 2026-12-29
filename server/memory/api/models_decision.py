@@ -472,6 +472,11 @@ class DecisionReviewOutput(AudienceEcho):
     reopened: bool = False
     # True when a namespace admin's withdraw undid another person's mark.
     as_admin: bool = False
+    # On a per-item decision, what let you review it: `writer` (you write its collection)
+    # or `participant` (you took part in the item it governs from); the list of that item
+    # admits you either way. '' for a confirm you make as a person who took part in the
+    # item a later version quotes, and on any other decision.
+    review_rule: Literal["", "writer", "participant"] = ""
     # After confirm, correct and accept: the decision's people fields as its record now
     # stores them, each with its basis, and which of them name no person (`unlinked`); null
     # otherwise. Wherever the prompt fence runs on this answer, a person a source gave
@@ -494,7 +499,12 @@ class ReturnedOut(BaseModel):
 
 # What a reviewer settles on a decision (decision.review_queue's `kind`).
 ReviewKind = Literal[
-    "proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive"
+    "proposed_revision",
+    "returned",
+    "unconfirmed",
+    "people_lead",
+    "owner_inactive",
+    "owner_unadmitted",
 ]
 
 
@@ -510,10 +520,13 @@ class DecisionReviewQueueInput(ReplyResume, PerItemInput, AudienceInput):
     # stated again when its source stopped being read by the whole collection, at any
     # date, its kept text moved to a decision only its document's readers see), unconfirmed
     # (a mined decision no person confirmed), people_lead (an owner or decision maker no
-    # person confirmed) or owner_inactive (an open decision whose owner's account was
-    # deactivated or removed, at any date, listed to a writer of the namespace: below it
-    # 403 writer_required). Unset lists the first four; a decision that waits only for a
-    # new owner is listed only under its own kind.
+    # person confirmed), owner_inactive (an open decision whose owner's account was
+    # deactivated or removed, at any date: to a writer of the namespace every one, and to
+    # anyone else the per-item decisions they review, the list answering 403
+    # writer_required below writer only on a namespace with no live mirror read through its
+    # items) or owner_unadmitted (a per-item decision whose owner the list of its item no
+    # longer admits, at any date, listed to those who review it). Unset lists the first
+    # four; a decision that waits only for a new owner is listed only under its own kind.
     kind: ReviewKind | None = None
     # Only decisions mined from this source's documents (its name); '' lists every source.
     source: str = Field(default="", max_length=200)
@@ -636,8 +649,9 @@ class QueueRow(DecisionTrustOut):
     # What the decision waits for, the first of `kinds`; '' with marked_wrong.
     kind: str = ""
     # Every kind the decision waits for, whatever `kind` listed it, in the order
-    # proposed_revision, returned, unconfirmed, people_lead, owner_inactive (named to a
-    # writer of the namespace alone); [] with marked_wrong.
+    # proposed_revision, returned, unconfirmed, people_lead, owner_inactive and
+    # owner_unadmitted (those two named only to a person who reviews the decision); [] with
+    # marked_wrong.
     kinds: list[str] = Field(default_factory=list)
     # The pending revision a later statement proposed, while `kinds` holds
     # proposed_revision. A decision whose sensitivity is high names the changed fields with
@@ -646,21 +660,46 @@ class QueueRow(DecisionTrustOut):
     proposed_revision: ProposedRevisionOut | None = None
     # While `kinds` holds returned: who had confirmed the version stated again.
     returned: ReturnedOut | None = None
+    # `per_item` for a decision mined from a per-item source: only the people the list of
+    # the item it governs from admits are served it, and `namespace` names the collection.
+    # Its quotes, check flags and item's title, link and address come from that item alone,
+    # and a proposed revision stated in another item names its origin, said times and
+    # changed fields alone. Left out for a decision every reader of the namespace reads.
+    access: Literal["", "per_item"] = ""
+
+    def _left_out(self) -> list[str]:
+        return [*super()._left_out(), *(() if self.access else ("access",))]
 
 
 class DecisionReviewQueueOutput(AudienceEcho):
     # Newest said first; with marked_wrong, newest mark first.
     rows: list[QueueRow]
-    # About how many decisions the filters select, all pages: an upper bound, since a
-    # page drops the rows it finds confirmed or changed since the count was read.
+    # About how many decisions the filters select: of the namespace's own all pages, an
+    # upper bound, and of its per-item decisions those the mirror rows this page read
+    # admit, a floor. A page drops the rows it finds confirmed or changed since the count
+    # was read, and reads at most 1,000 of the mirror's rows from its position, so the
+    # per-item part can change from page to page. A page with no row past the first
+    # answers the first page's counts.
     total: int
     # Of `total`, those participant_mine keeps: mined from items you took part in (matched
     # by your verified emails and verified aliases, or by your person keys), owned or
     # decided by you, or confirmed by you; 0 with marked_wrong.
     participant_items: int
-    # When a window is set and the first page holds nothing: about how many decisions the
-    # same filters select outside the window (window_days 0 lists them); 0 otherwise.
+    # When a window is set on a view of a kind it bounds (every kind but owner_inactive and
+    # owner_unadmitted, which list every date) and the first page holds nothing and names
+    # no next_cursor: about how many decisions the same filters select outside the window
+    # (window_days 0 lists them); 0 otherwise.
     older_total: int = 0
+    # To an admin of the namespace, on a first page naming no kind, memory_key or
+    # source_uri: how many of its per-item decisions no person their item's list admits
+    # may review, at any date and whatever the other filters. At most 1,000 are read. No
+    # view lists them and no content of theirs is served; they wait until a member of the
+    # item with writer access, or an admin who can read the item, reviews them. 0 for
+    # anyone else.
+    no_reviewer_count: int = 0
+    # True when `no_reviewer_count` is above 0 and more per-item decisions follow the
+    # 1,000 read: the count is then a floor.
+    no_reviewer_capped: bool = False
     # Pass as `cursor` for the next page; '' on the last.
     next_cursor: str = ""
     # Reads that failed and what they left out, as "<plane>: <effect>" notes.

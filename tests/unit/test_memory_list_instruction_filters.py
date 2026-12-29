@@ -73,6 +73,9 @@ def _ref(state: str, sha8: str = "aaaaaaaa", declined: str = "") -> MemoryRef:
 def reads(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """The list's reads, stubbed: two rows on the page, `IN_FILE` with a present ref."""
     Q.reset_list_counts_cache()
+    # The key of a list's remembered counts ends in the UTC day: the lists of a case fall
+    # on one day.
+    monkeypatch.setattr(Q, "naive_utc_now", lambda: datetime(2031, 5, 1, 12))
     seen: dict[str, list[Any]] = {"version": [], "list": [], "count": [], "states": [], "refs": []}
 
     async def namespace_version(org: str, ns: str, **kw: Any) -> int:
@@ -134,8 +137,9 @@ async def test_the_state_filter_reads_its_ref_states_in_clickhouse(
 async def test_no_memory_in_the_state_is_an_empty_page_without_a_memory_read(
     reads: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The empty page carries the namespace version, so the dashboard's next poll is
-    answered `unchanged` without a refs read."""
+    """The empty page carries the namespace version. The dashboard's next poll probes the
+    refs again, since a sync puts a memory in the state and writes no version of the
+    namespace, and answers the empty page with no memory read."""
 
     async def none(org: str, ns: str, states: Any, **kw: Any) -> bool:
         reads["states"].append(tuple(states))
@@ -149,8 +153,9 @@ async def test_no_memory_in_the_state_is_an_empty_page_without_a_memory_read(
     polled = await Q._handle_memory_list(
         _list(instruction_state="declined", known_version=out.namespace_version), None
     )
-    assert polled.unchanged is True
-    assert reads["states"] == [("declined",)], "the poll read no ref"
+    assert (polled.unchanged, polled.entries, polled.namespace_version) == (False, [], "4200")
+    assert reads["states"] == [("declined",)] * 2, "the poll probed the refs again"
+    assert reads["list"] == reads["count"] == [], "and read no memory"
 
 
 async def test_an_org_that_never_synced_lists_no_memory_in_a_state_and_reads_no_ref(

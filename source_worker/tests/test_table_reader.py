@@ -285,22 +285,26 @@ async def test_a_session_that_is_not_readonly_2_is_refused(password: Path, reado
 async def test_a_turn_reports_its_contract_and_ends_on_the_check_that_fails(
     password: Path,
 ) -> None:
-    """Fails when a turn's last commit leaves out the contract its profile declares or
-    what the turn's checks found, when a turn reads past a failed check, or when a
-    failure does not end the turn with the check's code and name the check."""
+    """Fails when a turn's commit leaves out the contract its profile declares, what it
+    does with the table's access columns or what the turn's checks found, when a turn
+    reads past a failed check, or when a failure does not end the turn with the check's
+    code and name the check."""
     table, loom = Table(_rows(2)), _Held()
     report = await _turn(loom, table, profile(password), http=True)
     assert (report.error, report.counts["uploaded"]) == ("", 2)
-    *earlier, last = loom.sent("commit")
-    assert last["table_contract"] == {
+    contract = {
         "contract": 1,
         "kind": "table",
         "access": "namespace",
         "deletion_mode": "snapshot",
         "permission_lag_s": None,
+        "acl_columns": "use",
         "kit": {"passed": True, "check": "", "detail": ""},
     }
-    assert all("table_contract" not in commit for commit in earlier)
+    *earlier, last = loom.sent("commit")
+    assert earlier
+    assert last["table_contract"] == contract
+    assert all(commit["table_contract"] == contract for commit in earlier)
 
     written = "GRANT INSERT ON feed.documents TO reader"
     for change, code, check, detail in (

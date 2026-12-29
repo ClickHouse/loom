@@ -133,7 +133,8 @@ def test_a_refusal_at_start_names_the_profile_file(tmp_path: Path, password: Pat
 
 async def test_access_columns_a_namespace_table_ignores_are_never_read(password: Path) -> None:
     """Fails when a namespace profile that maps access columns under `acl_columns:
-    ignore` reads one of them, or a put of its source carries a list."""
+    ignore` reads one of them, a put of its source carries a list, or a commit of the
+    turn does not say the profile ignores them."""
     rows = _rows(2, acl_emails=["pat@example.com"], acl_checked_at=START_MS)
     table, loom = Table(rows), _Held()
     report = await _turn(loom, table, profile(password, *ACCESS_COLUMNS, acl_columns="ignore"))
@@ -141,6 +142,25 @@ async def test_access_columns_a_namespace_table_ignores_are_never_read(password:
     for _, statement, _ in table.sent:
         assert "acl_" not in statement
     assert all("access" not in put for put in loom.sent("put"))
+    commits = loom.sent("commit")
+    assert commits
+    assert all(commit["table_contract"]["acl_columns"] == "ignore" for commit in commits)
+    # The report precedes every upload, so a server can withhold the source first.
+    ops = [name for name, _ in loom.ops if name in ("commit", "put", "put_batch")]
+    assert ops[0] == "commit" and len(ops) > 1
+    first = commits[0]
+    assert first["done"] is False and first["observations"] == []
+
+
+async def test_a_profile_that_ignores_no_access_column_sends_no_commit_before_its_uploads(
+    password: Path,
+) -> None:
+    """Fails when a turn whose profile ignores none of the table's access columns, which
+    needs no early report, spends a commit before its first upload."""
+    loom = _Held()
+    await _turn(loom, Table(_rows(2)), profile(password))
+    ops = [name for name, _ in loom.ops if name in ("commit", "put", "put_batch")]
+    assert ops and ops[0] != "commit"
 
 
 async def test_a_profile_serves_only_an_assignment_of_its_access_mode(

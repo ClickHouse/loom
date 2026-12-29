@@ -33,7 +33,8 @@ recording, the open check flags, and what the decision waits for; an empty field
 `returned` (a kept version was re-derived from the collection's other sources when its
 source stopped being read by the whole collection, and its kept text moved),
 `unconfirmed` (no person confirmed a mined decision), `people lead` (no person confirmed
-its owner or decision maker) and `owner left`. The second line, indented, holds the
+its owner or decision maker), `owner left` and `owner can't read it` (a private
+decision's owner its item's list no longer admits). The second line, indented, holds the
 outcome, or for a sensitive decision the `show` command that reads it. A returned
 decision adds a line saying whose kept version was re-derived. A decision whose people
 wait adds a line with its decision maker, owner and due date and how each is known; a
@@ -41,19 +42,24 @@ proposed revision adds its id, its source and when it was said, then one line pe
 it changes, `field: current -> proposed` (for a sensitive decision, the changed fields'
 names only), and for one proposed before the decision changed again what to do.
 `--kind K` lists one of proposed_revision, returned (at every date), unconfirmed,
-people_lead or owner_inactive (the open decisions whose owner left, at every date); the
-list holds the first four without it, and after its rows one line per person who left
-owning open decisions of the namespace, with the command that lists them, and to an
-admin of the namespace one line counting its orphaned decisions, which no one can read,
-with the `purge-orphaned` command. `--origin` keeps the decisions mined from one kind of
-source: meeting, chat, email, issue or document; without it, and without `--source` or
-`--source-uri`, the list also holds recorded decisions. `--mine` keeps the decisions
-from items you took part in, those whose owner or decision maker is linked to you, and
-those you confirmed; `--window-days D` (default 30) bounds when each decision was said
-and `--all-dates` lists every date; `--source-uri` keeps one item, `--key` one decision.
-`--marked-wrong` lists the decisions whose mark stands instead, newest mark first, at
-every date. The content_sha256 a review names is printed by `show` and in `--json` only.
-When more rows wait, the last line is the command for the next page.
+people_lead, owner_inactive (the open decisions whose owner left, at every date) or
+owner_unadmitted (the private decisions whose owner can no longer read them, at every
+date); the list holds the first four without it, and after its rows one line per person
+who left owning open decisions of the namespace, with the command that lists them, one
+line counting the private decisions whose owner can no longer read them, with the
+command that lists them, and to an admin of the namespace one line counting its orphaned
+decisions, which no one can read, with the `purge-orphaned` command, and one counting its
+private decisions that no person their item's list admits may review, which the list
+leaves out. `--origin` keeps the decisions mined from one kind of source: meeting, chat,
+email, issue or document; without it, and without `--source` or `--source-uri`, the list
+also holds recorded decisions. `--mine` keeps the decisions from items you took part in,
+those whose owner or decision maker is linked to you, and those you confirmed;
+`--window-days D` (default 30) bounds when each decision was said and `--all-dates` lists
+every date; `--source-uri` keeps one item, `--key` one decision. `--marked-wrong` lists
+the decisions whose mark stands instead, newest mark first, at every date. The
+content_sha256 a review names is printed by `show` and in `--json` only. When more rows
+wait, the last line is the command for the next page; an empty page says above it that
+this part of the list holds none.
 
 `show` reads the decision with memory.get_by_id and prints it, its origin, what it waits
 for, the quote with its speaker, offset and UTC time, its decision maker, owner and due
@@ -151,7 +157,14 @@ HASHED = ("confirm", "correct", "reject", "accept")
 REVISED = ("accept", "decline")
 # decision.review_queue's origins and kinds.
 ORIGINS = ("meeting", "chat", "email", "issue", "document")
-KINDS = ("proposed_revision", "returned", "unconfirmed", "people_lead", "owner_inactive")
+KINDS = (
+    "proposed_revision",
+    "returned",
+    "unconfirmed",
+    "people_lead",
+    "owner_inactive",
+    "owner_unadmitted",
+)
 # The people fields `correct` takes, by flag, and those `--clear` names.
 PEOPLE_FIELDS = ("owner", "due", "decision_maker")
 CLEARABLE = ("owner", "due", "decision-maker")
@@ -159,7 +172,37 @@ CLEARABLE = ("owner", "due", "decision-maker")
 # list prints after its rows.
 WORKLIST = "namespace.worklist"
 OWNER_INACTIVE = "decision_owner_inactive"
-OWNERS_UNREAD = "who left owning open decisions, or the orphaned decisions, could not be read"
+OWNER_UNADMITTED = "decision_owner_unadmitted"
+OWNERS_UNREAD = (
+    "who left owning open decisions, the orphaned decisions, or the decisions whose owner "
+    "lost access could not be read"
+)
+# The line of the `decision_owner_unadmitted` entry, by its `open_count`: one, or more.
+UNADMITTED_LINES = (
+    "1 private decision has an owner who can no longer read it; {command}",
+    "{n} private decisions have an owner who can no longer read them; {command}",
+)
+# The line of a `capped` entry, whose count is a floor: one, or more.
+UNADMITTED_CAPPED = (
+    "at least 1 private decision has an owner who can no longer read it; {command}",
+    "at least {n} private decisions have an owner who can no longer read them; {command}",
+)
+# An admin's line for the answer's `no_reviewer_count`, which the default view leaves out:
+# one, or more.
+NO_REVIEWER_LINES = (
+    "1 private decision has no reviewer its item admits; it waits until a member of the"
+    " item with writer access, or an admin who can read the item, reviews it",
+    "{n} private decisions have no reviewer their items admit; they wait until a member of"
+    " the item with writer access, or an admin who can read the item, reviews them",
+)
+# The line of a `no_reviewer_capped` count, which is a floor: one, or more.
+NO_REVIEWER_CAPPED = (
+    "at least 1 private decision has no reviewer its item admits; it waits until a member"
+    " of the item with writer access, or an admin who can read the item, reviews it",
+    "at least {n} private decisions have no reviewer their items admit; they wait until a"
+    " member of the item with writer access, or an admin who can read the item, reviews"
+    " them",
+)
 _YES = ("y", "yes")
 NOTHING_SENT = "Nothing was sent."
 WITHDRAWN = "Confirmation withdrawn. The decision's text stays as it is."
@@ -193,6 +236,7 @@ KIND_WORDS: Mapping[str, str] = {
     "unconfirmed": "unconfirmed",
     "people_lead": "people lead",
     "owner_inactive": "owner left",
+    "owner_unadmitted": "owner can't read it",
 }
 # How a people field is known, by its basis, as the dashboard labels it.
 BASIS_WORDS: Mapping[str, str] = {
@@ -266,8 +310,12 @@ EMPTY_KIND: Mapping[str, str] = {
     "returned": "No returned decision waits for review.",
     "people_lead": "No owner or decision maker waits for confirmation.",
     "owner_inactive": "No open decision's owner has left.",
+    "owner_unadmitted": "No private decision's owner has lost access to it.",
 }
 NONE_MARKED = "No decision is marked wrong."
+# What `list` prints for an empty page with a next one: the rows it read hold none to
+# list, and more may follow.
+EMPTY_PART = "None in this part of the list; the next page reads on."
 # A sensitive decision's second line: the list leaves its text out, and `show` reads it.
 SENSITIVE_OUTCOME = "(sensitive: {command} reads it)"
 ACTIONS_UNREAD = (
@@ -540,10 +588,10 @@ def default_view(args: argparse.Namespace) -> bool:
 
 
 async def owners_left(agent: Agent) -> list[Mapping[str, Any]] | LoomError:
-    """The namespace's worklist entries of the people who left owning open decisions and,
-    to an admin, of its orphaned decisions, read for those kinds alone; the error when the
-    read failed."""
-    kinds = (OWNER_INACTIVE, ORPHANED)
+    """The namespace's worklist entries of the people who left owning open decisions, of
+    the private decisions whose owner can no longer read them and, to an admin, of its
+    orphaned decisions, read for those kinds alone; the error when the read failed."""
+    kinds = (OWNER_INACTIVE, OWNER_UNADMITTED, ORPHANED)
     try:
         answer = await agent.call(WORKLIST, {"kinds": list(kinds)})
     except LoomError as e:
@@ -561,9 +609,10 @@ def render_list(
     owners: Sequence[Mapping[str, Any]] = (),
 ) -> list[str]:
     """The lines `list` prints for a decision.review_queue answer: a block per row, then
-    a line per person in `owners` who left owning open decisions and one for the
-    collection's orphaned decisions, then the next page's command; for an empty page, why
-    it is empty and where the rest wait."""
+    a line per person in `owners` who left owning open decisions, one for the private
+    decisions whose owner can no longer read them, one for the collection's orphaned
+    decisions and, to an admin, one counting the private decisions no one may review, then
+    the next page's command; for an empty page, why it is empty and where the rest wait."""
     rows = [r for r in answer.get("rows") or () if isinstance(r, Mapping)]
     out: list[str] = []
     for row in rows:
@@ -574,7 +623,11 @@ def render_list(
     if not rows:
         out.append(_empty_line(answer, args, namespace=namespace, others=others))
     out.extend(owner_left_lines(owners, args, namespace))
+    out.extend(unadmitted_lines(owners, args, namespace))
     out.extend(footer_lines(owners, namespace, session_words(args)))
+    if (unreviewed := int(answer.get("no_reviewer_count") or 0)) > 0:
+        lines = NO_REVIEWER_CAPPED if answer.get("no_reviewer_capped") else NO_REVIEWER_LINES
+        out.append(lines[unreviewed > 1].format(n=unreviewed))
     if any(str(n).startswith(_ACTIONS_UNREAD_NOTES) for n in answer.get("degraded") or ()):
         out.append(ACTIONS_UNREAD)
     if cursor := answer.get("next_cursor"):
@@ -601,6 +654,27 @@ def owner_left_lines(
     return out
 
 
+def unadmitted_lines(
+    entries: Sequence[Mapping[str, Any]], args: argparse.Namespace, namespace: str
+) -> list[str]:
+    """`<n> private decisions have an owner who can no longer read them; <command>` for
+    the `decision_owner_unadmitted` entry, the command listing them; `at least <n> ...` for
+    an entry whose read stopped at its bound (`state` `capped`)."""
+    found = [e for e in entries if e.get("kind") == OWNER_UNADMITTED]
+    if not found:
+        return []
+    words = ["loom", "review", "list", *option("--namespace", namespace), "--kind"]
+    command = printed_command([*words, "owner_unadmitted"], session_words(args))
+    return [_unadmitted_line(e, command) for e in found]
+
+
+def _unadmitted_line(entry: Mapping[str, Any], command: str) -> str:
+    """One `decision_owner_unadmitted` entry's line, by its count and state."""
+    n = int(entry.get("open_count") or 0)
+    lines = UNADMITTED_CAPPED if entry.get("state") == "capped" else UNADMITTED_LINES
+    return lines[n != 1].format(n=n, command=command)
+
+
 def _outcome_text(row: Mapping[str, Any], args: argparse.Namespace, namespace: str) -> str:
     """A row's second line: its outcome, or for a sensitive decision the `show` command
     that reads it, since the list leaves the text out."""
@@ -624,7 +698,8 @@ def waiting_lines(row: Mapping[str, Any]) -> list[str]:
     returned = row.get("returned")
     if "returned" in _kinds(row) and isinstance(returned, Mapping):
         out.append(returned_line(returned))
-    if {"people_lead", "owner_inactive"} & set(_kinds(row)) and (people := people_lines(row)):
+    owners = {"people_lead", "owner_inactive", "owner_unadmitted"}
+    if owners & set(_kinds(row)) and (people := people_lines(row)):
         out.append("; ".join(people))
     revision = row.get("proposed_revision")
     if isinstance(revision, Mapping):
@@ -816,6 +891,8 @@ def _date(raw: object) -> str:
 def _empty_line(
     answer: Mapping[str, Any], args: argparse.Namespace, *, namespace: str, others: int | None
 ) -> str:
+    if answer.get("next_cursor"):
+        return EMPTY_PART
     if args.marked_wrong:
         return NONE_MARKED
     origin = args.origin or ""
