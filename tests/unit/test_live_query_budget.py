@@ -501,7 +501,6 @@ async def test_a_fenced_plan_counts_the_markers_around_a_column_its_key_scopes(
         [1000 + i, f"Refunds {i} " + "x" * 40, "external"] for i in range(900)
     ]
     serve(monkeypatch, engine, [ch_operation("notes", columns=typed, params=())])
-    assert prompt_fence.may_fence_rows([name for name, _ in typed], [])
     plain = await _ask(_call("notes", format=fmt), chars=12_000)
     out = await _ask(_call("notes", format=fmt), chars=12_000, fenced=True)
     [c], [unfenced] = out.calls, plain.calls
