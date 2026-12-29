@@ -120,6 +120,30 @@ describe("who can see a collection, in words", () => {
     expect(above).toEqual({ who: "Only you", how: "Not shared with anyone", onlyYou: true });
   });
 
+  it("names who reads it, beside a note, while the org's public grants are off", () => {
+    const OFF = "Its grant readable outside the org serves nothing while public grants are off";
+    const off = words(
+      [
+        { namespace: "col-a", rows: [grant("ada"), grant("public"), grant("bob")] },
+        { namespace: "col-top", rows: [] },
+      ],
+      { publicOff: true },
+    );
+    // The public is no person counted here.
+    expect(off).toEqual({ who: "You and bob", how: `2 people granted here · ${OFF}`, onlyYou: false });
+    const alone = words([{ namespace: "col-a", rows: [grant("ada"), grant("public")] }], { publicOff: true });
+    expect(alone).toEqual({ who: "Only you", how: `Not shared with anyone · ${OFF}`, onlyYou: true });
+    // A grant on a parent opens nothing here, so it says nothing of the switch.
+    const above = words(
+      [
+        { namespace: "col-a", rows: [grant("ada")] },
+        { namespace: "col-top", rows: [grant("public")] },
+      ],
+      { publicOff: true },
+    );
+    expect(above).toEqual({ who: "Only you", how: "Not shared with anyone", onlyYou: true });
+  });
+
   it("says which parents the access comes from, and a parent the person cannot read", () => {
     const w = words(
       [

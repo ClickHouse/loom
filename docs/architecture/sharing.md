@@ -242,18 +242,22 @@ it is off, and `repo_audience.granted_namespaces` drops `public` from the grants
 asked for. So no caller's principals, audience read, label lapse rule or ceiling reads a
 stored public grant while it is off, and turning it on serves every one again. The counts
 of who reads a place that `sharing.reach_map` takes from the stored grants drop the
-public's grant there too (`readers.people_holding` and `readers.holding`, which the
-publication requests and the outcome checks read, and `collection_readers.opened_publicly`,
-which a source's acknowledgement reads). Each process keeps the switch as a grant-cache org
+public's grant there too: `readers.people_holding` and `readers.holding`, which the
+publication requests and the outcome checks read, `collection_readers.widened_in`, whose
+`public` a collection-wide source's acknowledgement and a consolidation's reach read, and
+`collection_readers.opened_publicly`, which a source's card reads. Each process keeps the switch as a grant-cache org
 value of its own kind (`PUBLIC_GRANTS`), dropped where it changes and within
 `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere, as a grant change is, and under the Postgres
 authority a change bumps the org's policy as a grant does, since a write's labels read the
 public's grants. The read is a decision read of the stored row; one that fails counts as
-off, is not kept, and marks the request as answered unverified.
+off, is not kept, and is noted as a failed read of the access check running
+(`request_work.note_unreadable`, which `fail_closed` reads), as a grant that cannot be read
+is, so a refusal it causes is the server's rather than a verified one.
 
 The switch stays a ClickHouse table under the Postgres authority, as the repositories'
 audience grants do. `grant_map` reads it only once the public principal holds a live grant
-in the org, so an org with none, the common case, makes no ClickHouse read on the gate
+in the org, and `granted_namespaces` only once a repository's stored row names `public`,
+so an org with neither, the common case, makes no ClickHouse read of it on the gate
 path; an org with one reads it once per cache period, and while ClickHouse cannot answer
 its public grants open nothing, which is the narrower answer. A Postgres head would make
 the gate independent of ClickHouse for those orgs too, at the cost of a second store, a
@@ -282,8 +286,8 @@ grant lists no field class (one would unmask its fields to anyone), and the call
 admin of the collection and an org admin (`authz.org_wide_admin`). The op's gate admits an
 org admin on every shared collection, so the handler asks the gate again for the admin
 role without the access administration flag, before it reads the classification: an org
-admin with no admin grant there is answered as for a missing collection. Past those checks,
-and past the org-admin check, it refuses with 403 `public_grants_off` while the org's
+admin with no admin grant there is answered as for a missing collection. Past every one of
+those checks it refuses with 403 `public_grants_off` while the org's
 public grants are off, read from the stored row (`public_grants.require_on`; a read that
 fails refuses with 503), so a caller the checks before it refuse is not told the switch.
 Then, until every live replica runs the audience migration, it

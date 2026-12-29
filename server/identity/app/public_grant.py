@@ -96,8 +96,6 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
             "granting a collection to public needs its admin who is also an org admin",
             reason="public_grant_admin",
         )
-    # Asked of an admin who may open the collection, so it tells no one else the switch.
-    await public_grants.require_on(org)
     if input.role != "viewer":
         raise ValidationError("public holds viewer only", reason="public_grant_role")
     if input.field_classes:
@@ -106,6 +104,9 @@ async def handle_public_grant(input: GrantsCreateInput) -> GrantsCreateOutput:
             "public reads no field class unmasked: send the grant without field_classes",
             reason="public_grant_field_classes",
         )
+    # Asked of an admin who may open the collection, so it tells no one else the switch,
+    # and past the checks of the request alone, which cost no read.
+    await public_grants.require_on(org)
     # Refused until every replica reads public grants: one opens only its own collection,
     # never the children an older build would serve under it.
     await machines.require_fleet(get_client(), reach.AUDIENCE_MIGRATION)

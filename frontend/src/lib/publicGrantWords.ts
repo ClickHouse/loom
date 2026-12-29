@@ -25,6 +25,10 @@ export const PUBLIC_TYPED = `To make it readable outside the org, use ${PUBLIC_G
 export const PUBLIC_OFF_TYPED = "Public grants are off for this org. An org admin turns them on in Guardrails.";
 /** Under a stored public grant in a members list while the org's switch is off. */
 export const PUBLIC_OFF_ROW = "Serves nothing while the org's public grants are off.";
+/** In a collection's sharing header while its public grant is stored and the switch is off. */
+export const PUBLIC_OFF_HEADER = "Its grant readable outside the org serves nothing while public grants are off";
+/** What typing `public` answers when the dashboard could not read the org's switch. */
+export const PUBLIC_SWITCH_UNREAD = "Whether public grants are on for this org could not be read. Try again.";
 /** Why an org admin on a scoped or delegated token cannot turn the switch on: turning it on
  *  takes the org-wide view a public grant takes (`authz.org_wide_admin`). */
 export const PUBLIC_SWITCH_ON_REASON =

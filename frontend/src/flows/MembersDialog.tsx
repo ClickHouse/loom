@@ -40,7 +40,13 @@ import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from ".
 import { PublicGrant, usePublicGrantsOn } from "./PublicGrant";
 import { unknownToServer } from "../lib/notApplied";
 import { placeTitles, rowsWords } from "../lib/withheldPlaces";
-import { PUBLIC_OFF_ROW, PUBLIC_OFF_TYPED, PUBLIC_SUBJECT, PUBLIC_TYPED } from "../lib/publicGrantWords";
+import {
+  PUBLIC_OFF_ROW,
+  PUBLIC_OFF_TYPED,
+  PUBLIC_SUBJECT,
+  PUBLIC_SWITCH_UNREAD,
+  PUBLIC_TYPED,
+} from "../lib/publicGrantWords";
 import { PUBLIC_COLLECTION_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
 import { hasOrgAdminClaim } from "../lib/role";
 
@@ -493,7 +499,7 @@ export function MembersDialog({
   // Whether the org's public grants are on, read by whoever may read the switch (an org or
   // platform admin): a public grant is offered only while they are.
   const readsPublicSwitch = open && isCollection && hasOrgAdminClaim(whoami);
-  const publicOn = usePublicGrantsOn(org, readsPublicSwitch);
+  const publicSwitch = usePublicGrantsOn(org, readsPublicSwitch);
   // Named by its label (a repository's "owner/name @ branch", a collection's title), else
   // by its address.
   const name = label ?? namespace;
@@ -515,7 +521,15 @@ export function MembersDialog({
     // org's public grants are on; while the switch is read, the control may yet show. Anyone
     // who cannot read the switch is told who may grant one.
     if (isCollection && subj.toLowerCase() === PUBLIC_SUBJECT) {
-      setErr(publicOn === false ? PUBLIC_OFF_TYPED : readsPublicSwitch ? PUBLIC_TYPED : PUBLIC_COLLECTION_REASON);
+      setErr(
+        publicSwitch === "off"
+          ? PUBLIC_OFF_TYPED
+          : publicSwitch === "unread"
+            ? PUBLIC_SWITCH_UNREAD
+            : readsPublicSwitch
+              ? PUBLIC_TYPED
+              : PUBLIC_COLLECTION_REASON,
+      );
       return;
     }
     setBusy("__add__");
@@ -937,7 +951,7 @@ export function MembersDialog({
                   <RoleIcon role={r.role} word={roleWord(r.role)} />
                   <div className="min-w-0 flex-1">
                     <SubjectName r={r} me={me} org={org} />
-                    {r.subject === PUBLIC_SUBJECT && publicOn === false && (
+                    {r.subject === PUBLIC_SUBJECT && publicSwitch === "off" && (
                       <div className="text-xs text-text-muted">{PUBLIC_OFF_ROW}</div>
                     )}
                     <div className="text-xs text-text-muted">
@@ -1046,7 +1060,7 @@ export function MembersDialog({
       </div>
 
       {isCollection &&
-        publicOn === true &&
+        publicSwitch === "on" &&
         rows !== null &&
         !rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active") && (
           <PublicGrant

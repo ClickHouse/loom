@@ -169,6 +169,25 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     expect(api.createGrant).not.toHaveBeenCalled();
   });
 
+  it("says the switch was not read, never that it is off, for public typed while its read failed", async () => {
+    vi.mocked(guardrails.getOrgPublicGrants).mockRejectedValue(new Error("unavailable"));
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    render(dialog());
+    await waitFor(() => expect(guardrails.getOrgPublicGrants).toHaveBeenCalled());
+    await vi
+      .mocked(guardrails.getOrgPublicGrants)
+      .mock.results.at(-1)
+      ?.value.catch(() => {});
+    await user.click(await screen.findByRole("button", { name: "Add member" }));
+    await user.type(screen.getByRole("textbox", { name: /to share with/ }), "public{Enter}");
+    expect(
+      await screen.findByText("Whether public grants are on for this org could not be read. Try again."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Public grants are off/)).toBeNull();
+    expect(api.createGrant).not.toHaveBeenCalled();
+  });
+
   it("tells a collection admin who reads no switch who may grant readable outside the org", async () => {
     signIn("admin");
     const user = userEvent.setup();
@@ -405,11 +424,19 @@ describe("A grant to the public in the members list", () => {
     const row = (await screen.findByText("Public: readable outside the org")).closest("li");
     expect(await within(row as HTMLElement).findByText(OFF_ROW)).toBeInTheDocument();
     unmount();
-    switchReads(true);
-    render(dialog());
-    await screen.findByText("Public: readable outside the org");
-    await vi.mocked(guardrails.getOrgPublicGrants).mock.results.at(-1)?.value;
-    expect(screen.queryByText(OFF_ROW)).toBeNull();
+    // An answer of on, or a read that failed, which says nothing of the server's switch.
+    for (const answer of ["on", "unread"] as const) {
+      if (answer === "on") switchReads(true);
+      else vi.mocked(guardrails.getOrgPublicGrants).mockRejectedValue(new Error("unavailable"));
+      const { unmount: close } = render(dialog());
+      await screen.findByText("Public: readable outside the org");
+      await vi
+        .mocked(guardrails.getOrgPublicGrants)
+        .mock.results.at(-1)
+        ?.value.catch(() => {});
+      expect(screen.queryByText(OFF_ROW)).toBeNull();
+      close();
+    }
   });
 
   it("offers no field classes on the public grant, which reads none unmasked", async () => {

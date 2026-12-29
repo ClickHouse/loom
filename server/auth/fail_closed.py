@@ -16,7 +16,9 @@ from typing import Any
 from server.core import request_work
 from server.core.background import bounded_gather
 
-_unreadable: ContextVar[bool] = ContextVar("authz_unreadable", default=False)
+# Kept in `request_work`, so a read below the auth layer notes a failure too
+# (`request_work.note_unreadable`, which `public_grants.serves` calls).
+_unreadable = request_work.unreadable_read
 
 
 class _Heard:

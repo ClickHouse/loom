@@ -11,9 +11,9 @@ on serves the stored grants again; nothing is deleted.
 Each process keeps an org's switch as a grant-cache value of its own (`PUBLIC_GRANTS`),
 dropped at once in the process that changes it and within `acl_watermark_poll_seconds`
 everywhere else, as a grant change is. A switch that cannot be read counts as off, and is
-read again by the next call: the read is never kept. A request answered so is marked as
-answered unverified (`request_work`), as a check that hid a row on a failed read is, and
-the failure is logged once until a read succeeds.
+read again by the next call: the read is never kept. The failure is noted as a failed
+read of the access check running (`request_work.note_unreadable`), as a grant that cannot
+be read is, so a refusal it causes is the server's, and logged once until a read succeeds.
 """
 
 from __future__ import annotations
@@ -51,14 +51,14 @@ async def _enabled(org: str) -> bool:
 
 async def serves(org: str) -> bool:
     """Whether the public principal's grants on `org` open anything. False while the
-    org's switch is off, and when it cannot be read."""
+    org's switch is off, and when it cannot be read, which is noted as a failed read of
+    the check running (`request_work.note_unreadable`): a refusal it causes is the
+    server's, not a verified one."""
     global _unread_logged
     try:
         return await grant_cache.org_value(grant_cache.PUBLIC_GRANTS, org, _enabled)
     except Exception as e:  # noqa: BLE001 — an unread switch is off: public grants open nothing
-        bag = request_work.current()
-        if bag is not None:
-            bag.answered_unverified = True
+        request_work.note_unreadable()
         if not _unread_logged:
             _unread_logged = True
             log.warning(

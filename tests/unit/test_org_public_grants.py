@@ -13,10 +13,11 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, sharing
+from server.auth import authz, fail_closed, sharing
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.code.app import repo_audience
+from server.code.domain.audience import Stored
 from server.core import ch, grant_cache, public_grants, request_work
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
 from server.core.principals import PUBLIC
@@ -102,6 +103,13 @@ def _public_holds(monkeypatch: pytest.MonkeyPatch, ranks: dict[str, int]) -> Non
     monkeypatch.setattr(grant_cache, "_read", read)
 
 
+@fail_closed.marks_unverified
+async def _public_reads(org: str, namespace: str) -> None:
+    """A check that admits only through the public's grant on `namespace`."""
+    if (await grant_cache.grant_map(org, PUBLIC)).rank(namespace) is None:
+        raise PermissionError(f"public reads nothing in {namespace}")
+
+
 def _tree(monkeypatch: pytest.MonkeyPatch, parent: dict[str, str]) -> None:
     async def load_tree(org: str) -> sharing.Tree:
         return sharing.Tree(parent=dict(parent))
@@ -183,17 +191,22 @@ async def test_a_switch_that_cannot_be_read_counts_as_off_and_is_read_again(
     switches: _Switches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a switch that cannot be read serves the public's grants, is kept as off
-    once it can be read again, or lets a grant to `public` be made."""
+    once it can be read again, or lets a grant to `public` be made, or when a check it
+    refuses reads as a verified refusal, or the request is marked though no check refused."""
     await _set(True)
     grant_cache.clear()
     _public_holds(monkeypatch, {"col-docs": 1})
     switches.down = True
     with request_work.bind(request_work.RequestWork()):
-        assert await public_grants.serves(ORG) is False
-        assert (await grant_cache.grant_map(ORG, PUBLIC)).ranks == {}
-        # answered without the public's grants because a read failed, not as asked
+        held, noted = await fail_closed.noting_failures(grant_cache.grant_map(ORG, PUBLIC))
+        assert (held.ranks, noted) == ({}, True)
+        # a check refused on it is unverified, as on a grant that cannot be read
+        with pytest.raises(PermissionError) as refused:
+            await _public_reads(ORG, "col-docs")
+        assert getattr(refused.value, "unverified", False) is True
+        # the check decides: a read that refused nothing leaves the request answered whole
         bag = request_work.current()
-        assert bag is not None and bag.answered_unverified
+        assert bag is not None and not bag.answered_unverified
     with pytest.raises(BackendUnavailableError) as e:
         await public_grants.require_on(ORG)
     assert e.value.to_detail()["retryable"] is True
@@ -218,8 +231,9 @@ async def test_who_reads_a_place_counts_its_public_grant_only_while_on(
 ) -> None:
     """Fails when a stored public grant counts every person as a reader or holder of the
     collection, or as opening it past its reader count, while the org's public grants are
-    off: a publication request would name holders who hold nothing, and a source's card
-    would say the collection is open to the public."""
+    off: a publication request would name holders who hold nothing, a source's card would
+    say the collection is open to the public, and a grant that adds readers past a
+    collection-wide source's acknowledgement would skip its renewal."""
 
     async def lineage_grants(org: str, names: list[str], **_: Any) -> list[tuple[str, str, int]]:
         return [("col-docs", "public", 1), ("col-docs", "human:ana", 1)]
@@ -229,10 +243,14 @@ async def test_who_reads_a_place_counts_its_public_grant_only_while_on(
     assert await readers.people_reading(ORG, "col-docs") == {"human:ana"}
     assert await readers.holding(ORG, "col-docs", "viewer", people) == {"human:ana"}
     assert await collection_readers.opened_publicly(ORG, "col-docs") is False
+    assert (await collection_readers.readers(ORG, "col-docs")).public is False
+    widened = (await collection_readers.widened_in(ORG, ["col-docs"], ["human:bo"]))["col-docs"]
+    assert (widened.after.public, widened.added) == (False, {"human:bo"})
     await _set(True)
     assert await readers.people_reading(ORG, "col-docs") is None
     assert await readers.holding(ORG, "col-docs", "viewer", people) == set(people)
     assert await collection_readers.opened_publicly(ORG, "col-docs") is True
+    assert (await collection_readers.readers(ORG, "col-docs")).public is True
 
 
 async def test_a_change_under_postgres_moves_the_switch_s_generation_and_the_policy(
@@ -310,7 +328,13 @@ async def test_a_repository_granted_to_public_serves_no_one_while_off(
         asked.append(wanted)
         return frozenset({"repo-" + g.split(":")[-1] for g in wanted})
 
+    stored = {"repo-public": Stored((PUBLIC,), "op", 1, "")}
+
+    async def stored_rows(org: str) -> dict[str, Stored]:
+        return stored
+
     monkeypatch.setattr(repo_audience, "_granted", granted)
+    monkeypatch.setattr(repo_audience, "stored_rows", stored_rows)
     assert await repo_audience.granted_namespaces(ORG, [PUBLIC]) == frozenset()
     assert await repo_audience.granted_namespaces(ORG, ["group:eng", PUBLIC]) == {"repo-eng"}
     assert await repo_audience.public_namespaces(ORG) == {"repo-public"}
@@ -326,6 +350,25 @@ async def test_a_repository_granted_to_public_serves_no_one_while_off(
         frozenset({PUBLIC}),
         frozenset({"group:eng", PUBLIC}),
     ]
+
+
+async def test_an_org_whose_repositories_grant_no_public_never_reads_the_switch(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when every audience read, which asks for `public`, waits on the switch though
+    no repository of the org names `public`: a failed read would mark requests that
+    withheld nothing."""
+
+    async def stored_rows(org: str) -> dict[str, Stored]:
+        return {"repo-eng": Stored(("group:eng",), "op", 1, "")}
+
+    async def granted(org: str, wanted: frozenset[str]) -> frozenset[str]:
+        return frozenset({"repo-eng"}) if "group:eng" in wanted else frozenset()
+
+    monkeypatch.setattr(repo_audience, "stored_rows", stored_rows)
+    monkeypatch.setattr(repo_audience, "_granted", granted)
+    assert await repo_audience.granted_namespaces(ORG, ["group:eng", PUBLIC]) == {"repo-eng"}
+    assert switches.reads == []
 
 
 @pytest.mark.sharing_loads

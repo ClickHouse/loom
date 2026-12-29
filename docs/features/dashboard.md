@@ -793,8 +793,12 @@ shows only while the org's public grants are on, to an org admin or a platform a
 can read that switch; it is enabled for a collection admin who is also an org admin and
 for a platform admin, and runs a dry run before its confirm. `public` typed into the field
 points to it while the switch is on, says that public grants are off and that an org admin
-turns them on in **Guardrails** while it is off, and tells anyone who cannot read the
-switch who may grant one ([public grants](namespaces-and-sharing.md#public-grants)). A login
+turns them on in **Guardrails** while it is off, says the switch could not be read when its
+read failed, and tells anyone who cannot read the switch who may grant one
+([public grants](namespaces-and-sharing.md#public-grants)). To a reader of the switch, while
+it is off, a stored public grant reads "Serves nothing while the org's public grants are
+off." in the members list, and the collection's sharing header names who reads it with a
+note that its grant readable outside the org serves nothing. A login
 handle that owns no active namespace and holds no live grant is refused. An email is
 granted at once only when it is verified for an account; any other email gets an
 [invitation](namespaces-and-sharing.md#membership-and-grants). The add shows its link to
@@ -1201,7 +1205,9 @@ unavailable, with their reason: Add group on a restricted repository unless the 
 an org admin with a direct admin grant there, and Grant readable outside the org… unless
 the caller is also an org admin, or a platform admin, and always on a restricted
 repository. While the org's public grants are off the server refuses Grant readable outside
-the org… with `public_grants_off`, which the card shows beside the control. The repository's
+the org… with `public_grants_off`; to an org admin or a platform admin, who can read the
+switch, the card then offers the control unavailable with that reason and notes a stored
+`public` as serving nothing. The repository's
 Access tab shows a reader its access controls with their reasons. A restricted namespace's
 own gate (a token of its org that names it, and a direct grant) is checked by its
 settings, its budget cap, a repository's Access tab and Refresh now; its other controls

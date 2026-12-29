@@ -7,7 +7,8 @@
  * admin grant on the trunk adds a group, and none is public. Adding `public` is a dry run on
  * the list stored now, which counts what opens and names each place whose rows stay withheld
  * from readers outside the org, then its confirm with the dry run's hash, offered by
- * `publicGrantAllowed`. A save or a confirm that another change had moved the list under
+ * `publicGrantAllowed`, and to a caller who reads the org's public grants switch, only while it
+ * is not off, which also notes a stored `public` as serving nothing. A save or a confirm that another change had moved the list under
  * names what it put back or took away. A list the deployment's repository configuration sets
  * is read-only.
  * A server a release behind refuses the call, and the card says it was not applied. After
@@ -27,6 +28,7 @@ import {
 import { toast } from "../components/Toast";
 import { Alert, Unavailable } from "../components/ui";
 import { DryRunConfirm } from "../flows/namespaceSettings/DryRunConfirm";
+import { usePublicGrantsOn } from "../flows/PublicGrant";
 import { humanizeError } from "../lib/errorWords";
 import { andList, fmtCount, fmtInt } from "../lib/format";
 import { subjectLabel } from "../lib/subjectLabel";
@@ -36,11 +38,14 @@ import {
   PUBLIC_CHANGED_LINE,
   PUBLIC_DRY_RUN_TITLE,
   PUBLIC_GRANT_ACTION,
+  PUBLIC_OFF_ROW,
+  PUBLIC_OFF_TYPED,
   PUBLIC_RESTRICTED_REASON,
   PUBLIC_SUBJECT,
   PUBLIC_TYPED,
 } from "../lib/publicGrantWords";
 import { orgWideAdmin, PUBLIC_REPO_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
+import { hasOrgAdminClaim } from "../lib/role";
 import { useStore } from "../lib/state";
 import { MORE_WITHHELD_LINE, placeTitles, staysWithheldLine } from "../lib/withheldPlaces";
 
@@ -159,11 +164,16 @@ export function RepoAudienceGrants({
   const maintainer = admin && !config;
   // On a restricted repository a group is added only by an org admin with a grant of their own.
   const addReason = restricted && !(orgWideAdmin(whoami) && directAdmin) ? RESTRICTED_GROUP_REASON : null;
+  // Read by an org or platform admin, the role the read takes; the server refuses a public
+  // grant while the switch is off whoever asks.
+  const publicOff = usePublicGrantsOn(trunk.org, hasOrgAdminClaim(whoami)) === "off";
   const publicReason = restricted
     ? PUBLIC_RESTRICTED_REASON
-    : publicGrantAllowed(whoami, admin)
-      ? null
-      : PUBLIC_REPO_REASON;
+    : !publicGrantAllowed(whoami, admin)
+      ? PUBLIC_REPO_REASON
+      : publicOff
+        ? PUBLIC_OFF_TYPED
+        : null;
   // An open confirm holds the list it previewed: nothing else changes it meanwhile.
   const locked = busy || saving || preview !== null;
 
@@ -265,7 +275,7 @@ export function RepoAudienceGrants({
   const group = adding.trim();
   const add = () => {
     if (!group || addReason) return;
-    if (group.toLowerCase() === PUBLIC_SUBJECT) setError(PUBLIC_TYPED);
+    if (group.toLowerCase() === PUBLIC_SUBJECT) setError(publicOff ? PUBLIC_OFF_TYPED : PUBLIC_TYPED);
     else void save([...grants, group]);
   };
   return (
@@ -279,6 +289,9 @@ export function RepoAudienceGrants({
             <li key={entry} className="flex flex-wrap items-center gap-2">
               <EntryName entry={entry} />
               <Badge size="sm" state="neutral" text={config ? "Configuration" : "Set here"} />
+              {entry === PUBLIC_SUBJECT && publicOff && (
+                <span className="text-xs text-text-muted">{PUBLIC_OFF_ROW}</span>
+              )}
               {maintainer && (
                 <Button
                   type="empty"

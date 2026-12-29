@@ -109,11 +109,17 @@ async def granted_namespaces(org: str, grants: Collection[str]) -> frozenset[str
     (`group:<id>`, `public`): trunks and branches that keep their own readers, never a
     branch that reads its trunk's. The caller adds each one's inheriting branches.
     `public` counts only while the org's public grants are on (`public_grants.serves`):
-    a stored grant to it opens nothing while they are off."""
+    a stored grant to it opens nothing while they are off. The switch is read only when a
+    stored row names `public`, so an org whose repositories grant none never waits on it."""
     wanted = frozenset(grants)
-    if PUBLIC in wanted and not await public_grants.serves(org):
+    if PUBLIC in wanted and await _names_public(org) and not await public_grants.serves(org):
         wanted -= {PUBLIC}
     return await _granted(org, wanted) if wanted else frozenset()
+
+
+async def _names_public(org: str) -> bool:
+    """Whether any stored row of `org` names `public`, whatever the switch says."""
+    return any(PUBLIC in row.grants for row in (await stored_rows(org)).values())
 
 
 async def public_namespaces(org: str) -> frozenset[str]:

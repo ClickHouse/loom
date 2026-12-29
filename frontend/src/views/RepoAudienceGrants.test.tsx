@@ -4,7 +4,8 @@
 // run on the list stored now and its confirm, offered by publicGrantAllowed; a restricted
 // repository takes groups only from an org admin with a grant of their own and is never
 // public; a configured list is read-only; a server a release behind stores nothing; a refusal
-// reads the repositories again.
+// reads the repositories again; while the org's public grants are off, an org admin sees the
+// stored public noted and Public disabled.
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -13,15 +14,16 @@ import {
   listCollections,
   setCodeRepoAudienceGrants,
 } from "../api";
+import * as guardrails from "../api/guardrails";
 import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { invalidateShared } from "../lib/sharedReads";
-import { PUBLIC_TYPED } from "../lib/publicGrantWords";
+import { PUBLIC_OFF_ROW, PUBLIC_OFF_TYPED, PUBLIC_TYPED } from "../lib/publicGrantWords";
 import { PUBLIC_REPO_REASON } from "../lib/publicGrantGate";
 import { useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { ROLE_NAMESPACE, renderAsRoles, roleState, type TestRole } from "../test/renderAsRoles";
-import { render, screen, waitFor, within } from "../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import {
   appliedLine,
   CONFIG_NOTE,
@@ -39,6 +41,7 @@ vi.mock("../api", async (importOriginal) => ({
   setCodeRepoAudienceGrants: vi.fn(),
   listCollections: vi.fn(),
 }));
+vi.mock("../api/guardrails", () => ({ getOrgPublicGrants: vi.fn() }));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
   toast: vi.fn(),
@@ -120,9 +123,22 @@ function signIn(role: TestRole | "org_admin_maintainer" | "admin_claim_maintaine
 
 const publicButton = () => screen.getByRole("button", { name: "Grant readable outside the org…" });
 
+/** The org's public grants as `org.public_grants` answers them. */
+function switchReads(enabled: boolean) {
+  vi.mocked(guardrails.getOrgPublicGrants).mockResolvedValue({
+    enabled,
+    reason: "",
+    updated_by: "",
+    updated_at: null,
+    collections: 0,
+    repositories: 1,
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   signIn("viewer");
+  switchReads(true);
 });
 
 describe("RepoAudienceGrants: the list every reader sees", () => {
@@ -609,6 +625,51 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
     await user.click(publicButton());
     expect(await screen.findByRole("alert")).toHaveTextContent("a restricted repository is never served to public");
     expect(screen.queryByRole("region", { name: "Make this readable outside the org?" })).toBeNull();
+  });
+});
+
+describe("RepoAudienceGrants: while the org's public grants are off", () => {
+  it("notes the stored public as serving nothing and offers Public disabled to an org admin", async () => {
+    switchReads(false);
+    for (const role of ["org_admin", "platform_admin"] as const) {
+      signIn(role);
+      const { unmount } = render(view()());
+      const entry = screen.getByText("Public: readable outside the org").closest("li") as HTMLElement;
+      expect(await within(entry).findByText(PUBLIC_OFF_ROW)).toBeInTheDocument();
+      unmount();
+      render(view({ audience_grants: ["group:eng"] })());
+      await waitFor(() => expect(publicButton()).toHaveAttribute("aria-disabled", "true"));
+      expect(publicButton()).toHaveAccessibleDescription(PUBLIC_OFF_TYPED);
+      cleanup();
+    }
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it("says public grants are off for public typed as a group, and sends nothing", async () => {
+    switchReads(false);
+    signIn("org_admin_maintainer");
+    const user = userEvent.setup();
+    render(view({ audience_grants: ["group:eng"] })());
+    await waitFor(() => expect(publicButton()).toHaveAttribute("aria-disabled", "true"));
+    await user.type(screen.getByRole("textbox", { name: "Group" }), "public{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent(PUBLIC_OFF_TYPED);
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it("reads no switch for a caller who is not an org admin, nor notes one that could not be read", async () => {
+    signIn("viewer");
+    render(view()());
+    expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
+    cleanup();
+    vi.mocked(guardrails.getOrgPublicGrants).mockRejectedValue(new Error("unavailable"));
+    signIn("org_admin");
+    render(view()());
+    await waitFor(() => expect(guardrails.getOrgPublicGrants).toHaveBeenCalled());
+    await vi
+      .mocked(guardrails.getOrgPublicGrants)
+      .mock.results.at(-1)
+      ?.value.catch(() => {});
+    expect(screen.queryByText(PUBLIC_OFF_ROW)).toBeNull();
   });
 });
 

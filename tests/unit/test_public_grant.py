@@ -465,19 +465,27 @@ async def test_a_grant_the_caller_may_not_make_is_refused_before_its_dry_run(
         ({"collection_admin": False}, AuthInsufficientError, 403, None),
         ({"restricted": True}, ValidationError, 422, "public_grant_restricted"),
         ({"org_admin": False}, AuthInsufficientError, 403, "public_grant_admin"),
+        ({"role": "writer"}, ValidationError, 422, "public_grant_role"),
+        ({"field_classes": ["contact"]}, ValidationError, 422, "public_grant_field_classes"),
     ],
 )
 async def test_the_switch_is_asked_only_of_an_admin_who_may_open_the_collection(
     world: World, change: dict[str, Any], error: type[LoomServerError], status: int, reason: str
 ) -> None:
-    """Fails when a caller who is not the collection's admin, a restricted collection or
-    an admin who is not an org admin is answered `public_grants_off` while the org's public
-    grants are off: that would tell a caller answered as for a missing collection the
-    org's switch, and hide the refusal that stands whatever the switch says."""
+    """Fails when a caller who is not the collection's admin, a restricted collection, an
+    admin who is not an org admin, or a grant of more than viewer or with a field class is
+    answered `public_grants_off` while the org's public grants are off: that would tell a
+    caller answered as for a missing collection the org's switch, and hide the refusal
+    that stands whatever the switch says."""
     world.public_on = False
+    fields = {
+        "role": change.pop("role", "viewer"),
+        "field_classes": change.pop("field_classes", None),
+    }
     for name, value in change.items():
         setattr(world, name, value)
-    for asked in (_ask(dry_run=True), _ask(preview_sha256="a" * 64)):
+    for step in ({"dry_run": True}, {"preview_sha256": "a" * 64}):
+        asked = GrantsCreateInput(org=ORG, namespace=COL, subject="public", **fields, **step)
         with pytest.raises(error) as e:
             await grants.handle_grants_create(asked)
         assert (e.value.status_code, _reason(e)) == (status, reason)
