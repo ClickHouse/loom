@@ -69,6 +69,34 @@ class FileSelection:
         preview commit. The pair guides inspection and may reach outside
         the preview. It leaves the original shortlist and replies intact.
         """
+        from loom.file_linked_preview import suggest
+
+        preview = self._catalog_preview(query, sources, expected_commit)
+        return suggest(query.strip(), sources, preview) if preview else None
+
+    def candidate_lines(
+        self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
+    ) -> tuple[tuple[str, tuple[int, ...]], ...]:
+        """Compare local implementation candidates on an open preview.
+
+        Supply the same authorized text used for the source catalog. Each
+        candidate has up to three one-based line numbers. The set can
+        include new files. Inspect them before making a selection.
+        """
+        from loom.file_candidate_lines import suggest
+
+        if not isinstance(texts, Mapping):
+            return ()
+        preview = self._catalog_preview(query, sources, expected_commit)
+        if not preview or not self.preview:
+            return ()
+        openings = {row["path"]: dict(row) for row in self.preview["results"]}
+        return suggest(query.strip(), sources, preview, texts, openings)
+
+    def _catalog_preview(
+        self, query: str, sources: SourceCatalog, expected_commit: str
+    ) -> dict[str, str]:
+        from loom.file_preview_lines import _display_files
         from loom.file_sources import SourceCatalog, _digest
 
         if (
@@ -85,25 +113,22 @@ class FileSelection:
             or self._namespace != sources.catalog.namespace
             or sources.catalog.commit != expected_commit
         ):
-            return None
+            return {}
         query = query.strip()
         if not 1 <= len(query) <= 256 or not query.isprintable():
-            return None
+            return {}
         if self._request != (sources.catalog.org, _digest(query)):
-            return None
-        files = _checked_files(self._namespace, self.preview)
+            return {}
+        files = _display_files(
+            self._namespace, self.preview, expected_commit, org=sources.catalog.org
+        )
         if (
             not files
-            or self.preview["as_of"]["commit"] != expected_commit
-            or any(
-                row.get("org", sources.catalog.org) != sources.catalog.org
-                for row in self.preview["results"]
-            )
+            or any(not p.endswith(sources.catalog.extension) for p in files)
+            or not files.keys() <= {m.path for m in sources.catalog._modules}
         ):
-            return None
-        from loom.file_linked_preview import suggest
-
-        return suggest(query, sources, files)
+            return {}
+        return files
 
     def preview_lines(
         self,
@@ -729,6 +754,7 @@ def _requested_count(query: str) -> tuple[str, str] | None:
     return requested
 
 
+_ONE_LOCATION = re.compile(r"\b(?:single|same|one|1) (?:[\w-]+ ){0,2}(?:files?|paths?)\b", re.I)
 _OTHER_INTENT = re.compile(
     r"\b(?:tests?|testing|fixtures?|examples?|docs?|documentation|guides?|tutorials?|manuals?)\b",
     re.I,
