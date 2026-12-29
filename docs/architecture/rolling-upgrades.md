@@ -26309,6 +26309,26 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_search_use_guidance.py` and `tests/unit/test_pin_keeps_source.py`
       check N's side; the mixed-version gate does not check this rule.
 
+1051. **N-1 reads no proven query of a statement with no parameter** (no migration; no
+      stored value or wire field changes). Both builds keep a statement with no parameter
+      as a proven query with an empty `params` and an empty `example`, and under the
+      ClickHouse authority a read serves the record without the empty object. N reads that
+      record as a proven query; N-1 takes it for a row that is none. N-1's refusal leaves
+      it out of the proven queries it offers, though the record takes one of the keys the
+      refusal reads, so an offer can hold fewer than the source has to give. N-1's
+      `live_promotion` pass over the source proposes no draft for its shape: while the
+      shape is among the 20 with the most runs of the shapes past the thresholds that hold
+      a record a spec may copy and have no draft and no operation, it takes another
+      shape's place at each pass. A code-only release leaves the workers with N-1's leader
+      until it stops (rule 6); N's pass proposes the shape by the rule of any other. N-1's
+      `learnings.list` serves a draft N proposed for such a shape with no hash to approve
+      it by, and N-1's `learnings.review` refuses its promotion with a 422 and withdraws
+      the pending spec an earlier approval of that draft set, with the reason `NO_RECORD`.
+      After a rollback such a draft stays pending until N serves again or an admin rejects
+      it. No stored row changes, so a rollback needs no step.
+      `tests/unit/test_live_proven_keep.py` and `tests/unit/test_live_proven_record.py`
+      check N's side, and the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
