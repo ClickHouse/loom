@@ -1684,8 +1684,8 @@ async def enqueued_candidates(
 
 
 async def delete_quiet(kind: str, keep_s: float, keys: Sequence[Candidate]) -> list[Swept]:
-    """Delete the candidates still of `kind`, enqueued more than `keep_s` ago and quiet, in
-    one statement; returns those it deleted."""
+    """Delete the candidates still of `kind`, enqueued more than `keep_s` ago and quiet, of
+    an org no move has fenced since the read, in one statement; returns those it deleted."""
     if not keys:
         return []
     args = (kind, pg.insert_bound_s(), float(keep_s), [k.org for k in keys], [k.id for k in keys])

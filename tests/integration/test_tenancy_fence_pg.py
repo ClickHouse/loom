@@ -285,10 +285,11 @@ async def test_a_sweep_deletes_the_other_orgs_rows_and_leaves_a_fenced_orgs(
             await sweeper.close()
 
 
+# A head of org $1 that expired $4 ago.
 _EXPIRED_HEAD = (
     "INSERT INTO loom.context_offloads (org, namespace, blob_key, agent, sha256, "
     "content_bytes, created_at, expires_at, write_id, location) VALUES ($1, 'ns', $2, 'a', "
-    "'s', 1, now() - interval '2 hours', now() - interval '1 hour', gen_random_uuid(), $3)"
+    "'s', 1, now() - interval '2 hours', now() - $4::interval, gen_random_uuid(), $3)"
 )
 
 
@@ -296,8 +297,10 @@ _EXPIRED_HEAD = (
 async def test_an_offload_sweep_leaves_out_an_org_fenced_between_its_read_and_its_delete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The offloads sweep reads expired heads, deletes their objects, then the heads: an
-    org a move fenced while the objects went keeps its heads, and the other orgs' go."""
+    """The offloads sweep reads expired heads, deletes their objects, then the heads: an org
+    a move fenced while the objects went keeps its heads, and the other orgs' go."""
+    from datetime import timedelta
+
     from server.core import object_store
     from server.memory.store import pg_context_offloads
 
@@ -309,27 +312,32 @@ async def test_an_offload_sweep_leaves_out_an_org_fenced_between_its_read_and_it
         monkeypatch.setattr(pg, "fetch", sweeper.fetch)
         monkeypatch.setattr(pg, "fetchval", sweeper.fetchval)
         deleted: list[list[str]] = []
-        fenced_as = ["held"]
+        fenced_as = "held"
 
         async def delete_locations(locations: list[str]) -> None:
             deleted.append(sorted(locations))
-            await admin.execute(_STATE, "x", fenced_as[0])
+            await admin.execute(_STATE, "x", fenced_as)
 
         monkeypatch.setattr(object_store, "delete_locations", delete_locations)
         try:
-            await admin.execute(_EXPIRED_HEAD, "x", "kx", "ch:#offload/x")
+            # x's head expired last, so each sweep reads it after y's.
+            await admin.execute(_EXPIRED_HEAD, "x", "kx", "ch:#offload/x", timedelta(minutes=1))
+            x_expiry = await admin.fetchval("SELECT expires_at FROM loom.context_offloads")
             for state in ("moving", "sealed", "moved", "incoming"):
                 await admin.execute(_STATE, "x", "held")
-                await admin.execute(_EXPIRED_HEAD, "y", f"ky-{state}", f"ch:#offload/{state}")
-                fenced_as[0] = state
+                await admin.execute(
+                    _EXPIRED_HEAD, "y", f"ky-{state}", f"ch:#offload/{state}", timedelta(hours=1)
+                )
+                fenced_as = state
                 gone, last = await pg_context_offloads.sweep_expired(10)
-                assert (gone, last is not None) == (1, True), state
+                # The cursor is the latest expiry read: x's head, which the delete kept.
+                assert gone == 1 and last == x_expiry, state
                 assert deleted.pop() == [f"ch:#offload/{state}", "ch:#offload/x"], state
                 left = await admin.fetch("SELECT org, blob_key FROM loom.context_offloads")
                 assert [tuple(r) for r in left] == [("x", "kx")], state
             # Held again, its expired head goes with the next sweep.
             await admin.execute(_STATE, "x", "held")
-            fenced_as[0] = "held"
+            fenced_as = "held"
             assert (await pg_context_offloads.sweep_expired(10))[0] == 1
             assert await admin.fetch("SELECT org FROM loom.context_offloads") == []
         finally:
@@ -347,14 +355,12 @@ _QUIET_JOB = (
 async def test_an_upload_jobs_delete_leaves_out_an_org_fenced_since_its_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The upload jobs' sweep reads its candidates, then deletes those still quiet: an org
-    a move fenced between the two keeps its job, and the other orgs' go."""
+    """The upload jobs' sweep reads its candidates, then deletes those still quiet: an org a
+    move fenced between the two keeps its job, and the other orgs' go."""
     from server.core import election_fence, jobs
 
     async with _cell() as (dsn, admin):
-        # A move fences every org table, a job's cascading children too.
-        for table in ("jobs", "job_headers", "job_memories", "job_part_hashes", "job_users"):
-            await admin.execute(cell_triggers.create_statement(table, cell_triggers.FENCE_TRIGGER))
+        await admin.execute(cell_triggers.create_statement("jobs", cell_triggers.FENCE_TRIGGER))
         sweeper = await _session(dsn)
         monkeypatch.setattr(pg, "fetch", sweeper.fetch)
         try:
