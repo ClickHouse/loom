@@ -14,8 +14,8 @@ under lists naming x. A list without `include_per_item` counts in `applied` the 
 the caller is admitted to: one for x, none for r. x's `knowledge.get` of `A` with `links`
 lists the `decided_in` link `A` runs to its decision, shown under `eng` with `access:
 per_item`; r's of a later copy of `A`'s channel whose list names r alone, which states the
-decision too and runs its own link to it, lists no link, node, degree or name of it until
-`A`'s list names r. Reading a per-item decision by id, and by key for callers outside the
+decision too and runs its own link to it, lists no link, node, degree that counts it or
+name of it until `A`'s list names r. Reading a per-item decision by id, and by key for callers outside the
 lists, is in tests/integration/test_leakage_per_item_decisions.py.
 
 Skips without LOOM_CH_HOST, and under the Postgres authority.
@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 
+from server.knowledge.domain.addresses import canonical, decision_address
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration import _versions as v
 from tests.integration._item_decisions import (  # noqa: F401 — fixture reuse
@@ -194,10 +195,8 @@ async def test_a_decided_in_link_to_a_per_item_decision_reaches_only_a_reader_it
     link to the decision `A`'s list admits x to, its node shown under `eng` with `access:
     per_item` and naming no mirror; or when r's of a copy of `A`'s channel whose list names
     r alone, which states the decision too and runs its own stored link to it, lists that
-    link, the decision's node, a degree that counts it or any address or key of it, though
-    the same read lists the link once `A`'s list names r."""
-    from server.knowledge.domain.addresses import canonical, decision_address
-
+    link, the decision's node, a degree that counts it or any address or key of it; or
+    when the same read does not list the link once `A`'s list names r."""
     key = next(k for k, r in (await items.decisions()).items() if r["scope"] == CA)
     stored = f"{RESTATED}#{items.a.source}"
     await items.restated(stored, "r", CA)
