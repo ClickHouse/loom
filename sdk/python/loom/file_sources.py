@@ -2647,7 +2647,7 @@ class SourceCatalog:
         second = file_passage_terms.terms(right, _digest)
         observed = file_passage_terms.terms(context, _digest)
         recipient_action = None
-        if match := _RECIPIENT.fullmatch(right):
+        if match := _RECIPIENT.fullmatch(" ".join(right.replace("-", " ").split())):
             actor = file_passage_terms.terms(match[1], _digest)
             if actor and actor <= observed:
                 recipient_action = file_passage_terms.terms(match[2], _digest)

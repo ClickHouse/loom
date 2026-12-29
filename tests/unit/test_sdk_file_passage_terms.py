@@ -629,3 +629,10 @@ def test_reported_recipient_can_have_a_modifier_and_repeat_the_input() -> None:
     assert not _audio(
         query=query.replace("monitor attached", "monitor attached for recorded samples")
     )
+
+
+@pytest.mark.parametrize(
+    "phrase", ["monitor  receive", "output-monitor receive", "output   monitor   receive"]
+)
+def test_spacing_cannot_turn_ambiguous_delivery_into_an_answer(phrase: str) -> None:
+    assert not _audio(query=_DELIVERY.replace("monitor receive", phrase))
