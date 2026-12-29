@@ -122,6 +122,10 @@ COMPUTED_TARGETS = {
     ),
     ("server/knowledge/store/blobs.py", "copy_held"): "document blobs",
     ("server/knowledge/store/chunks.py", "_record_supersessions"): "chunk supersessions",
+    ("server/knowledge/store/chunks.py", "carry_retirements"): (
+        "chunk supersessions, outside namespace retention: an embedding rebuild writes each "
+        "retirement again under its label in its own (org, namespace)"
+    ),
     ("server/knowledge/store/datasets.py", "copy_snapshot"): "dataset rows",
     ("server/knowledge/store/decision_mining.py", "ask_compare"): (
         "the decision mining queue, outside namespace retention: another link scope's ask "

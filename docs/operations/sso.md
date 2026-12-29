@@ -1303,6 +1303,14 @@ no token either. The service accounts and MCP tokens it ends show as revoked in 
 list, by `admin:<you>`, and their names are free again, as after a SCIM deactivation. The
 accounts, their grants and their data stay; this is not erasure.
 
+A subject that more than 1,000 pairs of handle and address name in the org answers 409
+`PRECONDITION_FAILED` with `reason: "too_many_spellings"`. The answer's `subjects` lists
+what Loom has then revoked: the subject as written, an email under its lower case too, each
+stored handle that is the subject in another case and, unless more than 1,000 pairs with a
+verified email name the subject, each spelling of the accounts that hold it as their handle
+or verified email. No other handle or address the directory pairs with it is revoked: revoke
+each of those by its exact spelling.
+
 `issued_before` (RFC 3339, with its offset) limits the revocation to what was
 issued before that instant, for good: a platform deprovisioning someone sends the
 current time, so that if the person is invited back later, their next sign-in, a
@@ -1452,6 +1460,14 @@ is one whose `event_timestamp` is later than its `iat`. Loom remembers each even
 handled for that day, by its issuer and `jti`, so a replay changes nothing.
 `loom.auth.security_events` counts events by `outcome`; a rising `unverifiable` count
 usually means the provider's keys URL or audience changed.
+
+An email that more than 1,000 pairs of handle and address name in a listed org answers 503
+with `Retry-After: 3600`, once Loom has revoked in each listed org the email as written,
+under its lower case, each stored handle that is the email in another case and, unless more
+than 1,000 pairs with a verified email name it there, the accounts that hold it as their
+handle or verified email. The event is not remembered, so each delivery repeats that
+revocation. To end the rest, send `/v1/admin/revoke_subject` with `issued_before` at the
+event's time for each other handle or address the directory pairs with the email.
 
 With several cells, each cell revokes only for the orgs it holds: register the receiver of
 every cell with the provider, with the same setting on each.

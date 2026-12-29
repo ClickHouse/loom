@@ -14,6 +14,7 @@ from pydantic import Field
 
 from server.auth import (
     agents,
+    aliases,
     bot_flags,
     client_metadata,
     machines,
@@ -24,6 +25,7 @@ from server.auth import (
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.ch import set_query_tag
+from server.core.errors import PreconditionFailedError
 from server.core.input_bounds import ClosedModel
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
@@ -608,10 +610,18 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
     revocation already there is never weakened: a cutoff is recorded beside the
     subject's own revocation and only ever moves later. The spellings `org`'s
     directory pairs with the subject, its email verified or not, are revoked with
-    it: a person's email and the login handle of each account naming it. `org` is
-    also where the audit rows land; an end user's subject, `<org>/user:<id>`, must
-    name it. `sessions` and `tokens` count the sign-in sessions and the tokens made
-    by those subjects that the revocation ends, so a repeat answers the same.
+    it: a person's email and the login handle of each account naming it. A subject
+    that more than 1,000 pairs of handle and address name there is revoked as
+    written, an email under its lower case too, under each stored handle that is
+    the subject in another case and, unless more than 1,000 pairs with a verified
+    email name it, under each spelling of the accounts that hold it as their
+    handle or verified email, and under no other spelling: the request answers 409
+    `PRECONDITION_FAILED` with the `subjects` it revoked, to be followed by one
+    request for each other handle and address the directory pairs with the
+    subject. `org` is also where the audit rows land; an end user's subject,
+    `<org>/user:<id>`, must name it. `sessions` and `tokens` count the sign-in
+    sessions and the tokens made by those subjects that the revocation ends, so a
+    repeat answers the same.
 
     A subject is revoked with auth off, or for a caller every org admits
     (`every_org_admits`); any other caller answers 403 `AUTH_INSUFFICIENT`, the same for
@@ -647,9 +657,19 @@ async def revoke_subject(input: RevokeSubjectInput, info: Admin) -> dict[str, An
         )
         done = [(subject, revoked)]
     else:
-        done = await subject_revocation.revoke_in_org(
-            org, subject, by=_by(info), reason=input.reason, at=at
-        )
+        try:
+            done = await subject_revocation.revoke_in_org(
+                org, subject, by=_by(info), reason=input.reason, at=at
+            )
+        except aliases.TooManySpellings as e:
+            raise PreconditionFailedError(
+                f"more than {aliases.WHOLE_TIE_ROWS:,} pairs of handle and address name this "
+                "subject, more than a revocation reads: it is revoked under the spellings in "
+                "`subjects` and under no other handle or address the directory pairs with "
+                "it; revoke each of those by its exact spelling",
+                reason="too_many_spellings",
+                subjects=list(e.revoked),
+            ) from e
     return {
         "subjects": [s for s, _ in done],
         "org": org,

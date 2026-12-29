@@ -820,7 +820,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("HeadTable.__init__", "UPDATE", "{table}"): 1,
     },
     "server/knowledge/store/chunks.py": {
-        ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
+        ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1,
+        ("carry_retirements", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1,
     },
     # An `ivf` scope's deletes. Of the coded copy (`COPY_TABLE`, loom.chunk_ivf): the rows
     # its rewrite moved, the rows of the former cluster a split copied, the copies of a

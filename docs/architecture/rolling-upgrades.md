@@ -21610,7 +21610,7 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      441: the runner refuses every migration while a model change is pending
      (`boot.migrations_fence`), and N neither acknowledges a model change nor runs its
      steps until
-     `instances.fleet_at_cached` says every live replica runs migration 441
+     `instances.fleet_at_cached` says every live replica runs migration 520, and so 441
      (`provider_coordinator.coordinate_once`), so N-1's coordinator, whose barrier waits
      for every participant, runs none once an N process enrolled, which it does before
      it migrates (`provider_barrier.enroll_before_migrations`). A change N-1 began after
@@ -26830,6 +26830,94 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       result on both. **Rollback**: N-1 trims the rows again; nothing is stored.
       `tests/unit/test_mcp_lean_results.py` checks N's side; the mixed-version gate does
       not check this rule.
+
+1066. **A document version's retirement is stored under the model label of its chunk
+      rows, and an embedding rebuild carries it to its target's label**
+      (`520_chunk_retirements_under_chunk_labels.sql`, a data step that inserts rows into
+      `loom.chunk_supersessions`; no column, key or wire field changes). A read finds a
+      version retired by a row of `loom.chunk_supersessions` under the model label of the
+      chunk rows it reads, and a rebuild publishes the chunk rows of every label under
+      its target's label. N's rebuild writes every retirement again under that label when
+      it takes its snapshot and again before its first rename (`carry_retirements`,
+      `server/knowledge/store/chunks.py`), and the migration writes, under each label the
+      chunk rows hold, every retirement whose row is under a label no chunk row of any
+      org holds. A rebuild that N-1 both snapshots and publishes carries none, so the
+      upgrade keeps N-1 from beginning one past the migration: the runner refuses every
+      migration while a model change is pending (`boot.migrations_fence`), and N neither
+      acknowledges a model change nor runs its steps until `instances.fleet_at_cached`
+      says every live replica runs the migration
+      (`live_chunks.RETIREMENTS_CARRIED_MIGRATION`,
+      `provider_coordinator.coordinate_once`), so N-1's coordinator, whose barrier waits
+      for every participant, begins none while an N process is enrolled, which it is
+      before it migrates (`provider_barrier.enroll_before_migrations`). A change saved
+      during the rollout waits for its end. An acknowledgement N recorded stands when an
+      N-1 process starts after it, so that process can run the steps N leaves: no version
+      is retired from the drain to the publication, and what it publishes reads the
+      retirements N's snapshot step wrote once N ran that step. A rebuild carries none
+      where N-1 completes its snapshot step and publishes it: one with no N process
+      enrolled, after the command line applied the migration and before the first N
+      process started or after a rollback of every replica, and one an N-1 process takes
+      over before N completed the snapshot step and then publishes, having started after
+      N acknowledged or within the 30 s `instances.fleet_at_cached` keeps its read. Where
+      that process stops before the publication, N goes on from the checkpoint once its
+      fleet read passes and carries at the publication. The [upgrade
+      notes](../operations/upgrades.md#retired-versions-across-an-embedding-rebuild) say
+      to save no model change until every replica runs N, to start no N-1 replica while
+      one is pending, to stop, before the rebuild publishes, one that did start and, for
+      a rebuild N-1 does publish, to set `knowledge_retired_version_purge_seconds` to 0
+      before the change is saved and to run the migration's statement again after it
+      commits. The statement writes only from rows the table holds: a retirement whose
+      row the retired-version purge deleted is not written again, so the purge is held
+      first. For a change N-1 took over and published the setting is refused until the
+      commit, so it is set right after it, and a row the purge deleted first stays
+      missing. The table replaces on its key, so a second run adds the rows that are
+      missing and leaves one row a version and label. **Rollback**: the carried rows stay
+      and N-1 reads each as any retirement row; a rollback needs no step unless N-1 then
+      begins a rebuild, which takes the two steps above.
+      `tests/unit/test_rebuild_carries_retirements.py` and
+      `tests/unit/test_provider_rebuild_backend.py` check N's side and
+      `tests/unit/test_provider_coordinator.py` that N takes no part in a model change
+      while N-1 serves; the mixed-version gate does not check this rule.
+
+1067. **A change keyed by exact spelling reads every spelling of its subject on N only**
+      (no migration, no stored form; the statement of `aliases.spellings`): N reads every
+      pair of handle and address the directory ties to a subject, each once and at most
+      1,000, and records a subject revocation (`/v1/admin/revoke_subject`, a
+      session-revoked security event) under each spelling, in one order: the subject, an
+      email's lower case, the tied spellings sorted. A user erasure and the other callers
+      of `aliases.spellings` take their spellings from the same list. A subject that more
+      than 1,000 pairs name raises `aliases.TooManySpellings` on N: a subject revocation
+      records the subject as written, an email under its lower case too, each stored
+      handle that is the subject in another case and, unless more than 1,000 pairs with a
+      verified email name it, each stored spelling of the accounts that hold it as their
+      handle or verified email, and then fails (409 `PRECONDITION_FAILED` with
+      `reason: "too_many_spellings"` on the route; a security event revokes in each of its
+      orgs, answers 503 and is delivered again). `audit.reads` answers that 409 to a
+      `person` filter, `erasure.request` and `erasure.export` to such a user id with
+      nothing recorded, a review of a decision to the store of such a person's earlier
+      confirmation, and `grants.revoke` to an address that no verified account holds and
+      that never held a grant of its own in the namespace. A `grants.revoke` that takes
+      the address's own row reaches the tokens made under that row and the address as
+      written alone, a check of whether a user erasure names the person answers that it
+      does, the first boot's task copy under the Postgres authority leaves out the tasks
+      under such a user id alone, and no other caller acts on a part of the spellings.
+      N-1, as each build before it, reads eight of the accounts that name the subject, in
+      no order, and its change reaches the spellings of those eight. Both builds store a
+      revocation as one row a spelling, and the token check of either build reads it by
+      the exact subject, so the rows of one build hold on the other. A revocation a build
+      before N recorded for a subject that more than eight accounts name, during the
+      upgrade or earlier, holds under the spellings that build read: send
+      `/v1/admin/revoke_subject` again once every replica runs N, which records the
+      remaining spellings and keeps the rows already there. A session-revoked event such a
+      build handled is not delivered again: send `/v1/admin/revoke_subject` for its email
+      with `issued_before` at the event's time. A user erasure such a build ran for a user
+      id that more than eight accounts name selected among the spellings it read: request
+      it again once N serves alone. A rollback restores N-1's read, and the rows N wrote
+      stay in force. `tests/unit/test_auth_aliases.py`,
+      `tests/unit/test_admin_revoke_subject.py`, `tests/unit/test_erasure_holds.py`,
+      `tests/unit/test_erasure_export_pages.py`, `tests/unit/test_decision_review.py` and
+      `tests/unit/test_tasks_boot.py` check N's side; the mixed-version gate does not
+      check this rule.
 
 ## What checks them
 
