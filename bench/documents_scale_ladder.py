@@ -1818,7 +1818,7 @@ def with_chunks(rung: Rung, chunks: str) -> Rung:
     )
 
 
-def server_settings(stores: Stores) -> dict[str, Any]:
+def server_settings(stores: Stores, *, require_vectors_in_copy: bool = False) -> dict[str, Any]:
     """The server's build, authority and embedder, refused unless they are the run's."""
     health = httpx.get(f"{stores.base_url}/v1/health", timeout=30).json()
     settings = {
@@ -1837,14 +1837,15 @@ def server_settings(stores: Stores) -> dict[str, Any]:
             f"{stores.base_url} runs the {settings['storage_authority']} authority, not "
             f"{stores.authority}: give each authority its own --env"
         )
+    if require_vectors_in_copy:
+        check_vectors_in_copy(stores, health)
     return settings
 
 
-def check_vectors_in_copy(stores: Stores) -> None:
-    """Refuse stores whose migration ledger does not record `VECTORS_IN_COPY_MIGRATION`
-    (`vector_copy.VECTORS_IN_COPY_RECORDED`): the load stores each chunk as a server that
-    applied it does (`stored_chunk_columns`), and the servers of a run on `--env` stores,
-    every hosted rung's, are of whatever build their deployment runs."""
+def check_vectors_in_copy(stores: Stores, health: dict[str, Any]) -> None:
+    """Refuse unless the stores' ledger records `VECTORS_IN_COPY_MIGRATION` and the
+    server's build carries it: the load stores each chunk with its vector in its copy
+    row alone (`stored_chunk_columns`)."""
     from server.knowledge.domain.vector_copy import (
         VECTORS_IN_COPY_MIGRATION,
         VECTORS_IN_COPY_RECORDED,
@@ -1857,6 +1858,23 @@ def check_vectors_in_copy(stores: Stores) -> None:
             f"{VECTORS_IN_COPY_MIGRATION} (chunk_vectors_in_copy.sql), and the load stores "
             "each chunk as a server that applied it does, its vector in its copy row alone: "
             "run the rung against a server whose build applied it"
+        )
+
+    schema = health.get("schema")
+    ledger_only = schema.get("ledger_only") if isinstance(schema, dict) else None
+    if (
+        not isinstance(schema, dict)
+        or "error" in schema
+        or not isinstance(ledger_only, list)
+        or any(
+            not isinstance(filename, str) or filename.endswith("_chunk_vectors_in_copy.sql")
+            for filename in ledger_only
+        )
+    ):
+        raise SystemExit(
+            f"the server of {stores.base_url} (build_commit {health.get('build_commit')}) "
+            f"does not report carrying migration {VECTORS_IN_COPY_MIGRATION} "
+            "(chunk_vectors_in_copy.sql): run the rung against a compatible server"
         )
 
 
@@ -1977,8 +1995,7 @@ def main(argv: list[str] | None = None) -> int:
         remote = {a: remote_stores(env_for(envs, a), a) for a in authorities}
         for stores in remote.values():
             # every server is the run's before any spend
-            server_settings(stores)
-            check_vectors_in_copy(stores)
+            server_settings(stores, require_vectors_in_copy=True)
             if rung.hosted and not service_size(stores.ch)["cpus"]:
                 raise SystemExit(
                     f"the ClickHouse of {stores.base_url} publishes no CGroupMaxCPU, so its "

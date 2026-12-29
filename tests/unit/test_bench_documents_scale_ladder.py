@@ -1096,9 +1096,8 @@ def test_a_hosted_rung_runs_one_server_an_authority_and_no_disk_guard(
     checked: list[str] = []
     service = {"replicas": 3, "cpus": 16.0, "memory_gb": 64.0}
     monkeypatch.setattr(ladder, "remote_stores", remote)
-    monkeypatch.setattr(ladder, "server_settings", lambda stores: {})
+    monkeypatch.setattr(ladder, "server_settings", lambda stores, **kw: {})
     monkeypatch.setattr(ladder, "service_size", lambda ch: service)
-    monkeypatch.setattr(ladder, "check_vectors_in_copy", lambda stores: None)
     monkeypatch.setattr(ladder, "check_stop_wait", lambda stores: checked.append(stores.base_url))
     monkeypatch.setattr(ladder, "run_on", run_on)
     monkeypatch.setattr(ladder, "conclude", lambda *a: 0)
@@ -1133,7 +1132,20 @@ def test_stores_whose_database_has_not_applied_the_vectors_in_copy_migration_are
         "remote_stores",
         lambda path, authority: ladder.Stores(ch, "", f"http://{path}", authority, "loom_bench"),
     )
-    monkeypatch.setattr(ladder, "server_settings", lambda stores: {})
+    monkeypatch.setattr(
+        ladder.httpx,
+        "get",
+        lambda url, **kw: httpx.Response(
+            200,
+            json={
+                "build_commit": "test-build",
+                "storage_authority": "clickhouse",
+                "embedding_model": ladder.EMBED_MODEL,
+                "embedding_dim_configured": ladder.EMBED_DIM,
+                "schema": {"ledger_only": []},
+            },
+        ),
+    )
     monkeypatch.setattr(ladder, "service_size", lambda ch: {"cpus": 16.0})
     monkeypatch.setattr(ladder, "check_stop_wait", lambda stores: None)
     monkeypatch.setattr(ladder, "run_on", lambda stores, *_: ran.append(stores.authority))
@@ -1153,6 +1165,64 @@ def test_stores_whose_database_has_not_applied_the_vectors_in_copy_migration_are
     ledger["loom_bench._migrations"] = [(1,)]
     assert ladder.main(argv) == 0
     assert ran == ["clickhouse"]
+
+
+@pytest.mark.parametrize(
+    ("schema", "compatible"),
+    [
+        pytest.param({"ledger_only": []}, True, id="current-build"),
+        pytest.param({"ledger_only": ["999_unrelated.sql"]}, True, id="unrelated-migration"),
+        pytest.param({"ledger_only": ["441_chunk_vectors_in_copy.sql"]}, False, id="older-build"),
+        pytest.param(None, False, id="missing-schema"),
+        pytest.param([], False, id="invalid-schema"),
+        pytest.param({}, False, id="missing-ledger-only"),
+        pytest.param({"ledger_only": None}, False, id="unknown-ledger"),
+        pytest.param({"ledger_only": "not-a-list"}, False, id="invalid-ledger"),
+        pytest.param({"ledger_only": [1]}, False, id="invalid-filename"),
+        pytest.param({"ledger_only": [], "error": "unavailable"}, False, id="schema-error"),
+    ],
+)
+def test_the_server_build_must_carry_the_vectors_in_copy_migration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, schema: Any, compatible: bool
+) -> None:
+    ch = _CH({"loom_bench._migrations": [(1,)]})
+    ran: list[str] = []
+    monkeypatch.setattr(
+        ladder,
+        "remote_stores",
+        lambda path, authority: ladder.Stores(ch, "", "http://server", authority, "loom_bench"),
+    )
+    health: dict[str, Any] = {
+        "build_commit": "test-build",
+        "storage_authority": "clickhouse",
+        "embedding_model": ladder.EMBED_MODEL,
+        "embedding_dim_configured": ladder.EMBED_DIM,
+    }
+    if schema is not None:
+        health["schema"] = schema
+    asked: list[str] = []
+
+    def get(url: str, **kwargs: Any) -> httpx.Response:
+        assert url == "http://server/v1/health"
+        asked.append(url)
+        return httpx.Response(200, json=health)
+
+    monkeypatch.setattr(ladder.httpx, "get", get)
+    monkeypatch.setattr(ladder, "service_size", lambda ch: {"cpus": 16.0})
+    monkeypatch.setattr(ladder, "check_stop_wait", lambda stores: None)
+    monkeypatch.setattr(ladder, "run_on", lambda stores, *_: ran.append(stores.authority))
+    monkeypatch.setattr(ladder, "conclude", lambda *a: 0)
+    argv = ["--rung", "H1", "--spend-approved", "--authority", "clickhouse", "--env", "ch.env"]
+    argv += ["--out", str(tmp_path / "out.json")]
+
+    if compatible:
+        assert ladder.main(argv) == 0
+        assert ran == ["clickhouse"]
+    else:
+        with pytest.raises(SystemExit, match="test-build.*migration 441"):
+            ladder.main(argv)
+        assert ran == []
+    assert asked == ["http://server/v1/health"]
 
 
 def _workers_status(monkeypatch: pytest.MonkeyPatch, enabled: dict[str, bool]) -> list[Any]:
