@@ -855,6 +855,32 @@ async def test_a_copy_its_sources_window_no_longer_binds_is_drafted_from(world: 
     assert world.window_reads == [["threads"], ["threads"]]
 
 
+async def test_a_stamped_worker_fed_copy_is_rolling_by_its_mark(world: _World) -> None:
+    """Fails when a copy at a worker-fed source's addresses that carries the rolling stamp
+    is judged by its source's window: the stamp stays with the row whatever the source's
+    terms become, so the row reads `marked` with no registry or window read, even with a
+    window that binds nothing, its question ends `rolling_source` remembered with the
+    material, and a second pass over the same material is `unchanged`."""
+    world.documents[WORKER_COPY] = {
+        "source_kind": "mcp",
+        "source_name": "threads",
+        "source_terms": "rolling",
+    }
+    read = await curator_drafts.hit_documents.rolling_rows(ORG, [(NS, WORKER_COPY)])
+    assert read == {(NS, WORKER_COPY): "marked"}
+    gap = _gap()
+    first = world.walk((gap, [_hit(uri=WORKER_COPY)]))
+    work = await world.step(first)
+    assert _codes(first) == ["rolling_source"] and first.shown != {}
+    assert world.prompts == [] and work.llm_calls == 0 and world.queue == {}
+    world.remember(first)
+    second = world.walk((gap, [_hit(uri=WORKER_COPY)]))
+    await world.step(second)
+    assert _codes(second) == ["unchanged"] and world.prompts == []
+    assert world.document_reads == [[(NS, WORKER_COPY)]] * 2
+    assert world.source_reads == [] and world.window_reads == []
+
+
 async def test_copies_of_rolling_sources_take_no_call_and_pass_no_gate(world: _World) -> None:
     """Fails when a question drafted from no rolling copy loses its call to one that is:
     in a namespace of mostly Drive documents, one read of every material's row ends

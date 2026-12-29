@@ -413,19 +413,20 @@ names none); only erasing the namespace does.
 `knowledge.restore` and the hold answers read the removal cause `rolling_expired`, a
 copy removed at the end of its window.
 
-Each of these checks judges a copy at the moment text from it would be kept, so what was
-kept from a worker-fed copy while its source's terms bound none stays once they bind: the
-rolling leg removes the copies and their older versions, stamps the decisions mined from
-them for the cascade (below), and reads no store that keeps such text. An ask over such a
-copy may keep its answer in the LLM response cache, to the cache's 7-day TTL, and as a
-precedent, to its 30-day TTL. The restatement search of a decision mined from one keeps
-the decision's text, where those stores and query capture are on, in its search trace row,
-to the log's 180-day TTL, and in a query node with no TTL, which a provider rebuild embeds
-again and only erasing the namespace removes. A curator draft from one keeps its answer in
-`loom.learnings_queue` with no TTL: a review keeps the text, and only an erasure removes
-it, or, for an accepted draft, a redaction of the fact it became. Loom keeps drafting from
-such a copy while no window binds it, as from any document, and keeps nothing more of it
-once one does.
+The ask, the curator and the restatement check each judge a copy at the moment text from
+it would be kept, so what was kept from a worker-fed copy while its source's terms bound
+none stays once they bind: the rolling leg removes the copies and their older versions,
+stamps the decisions mined from them for the cascade (below), and reads no store that
+keeps such text. An ask over such a copy may keep its answer in the LLM response cache, to
+the cache's 7-day TTL, and as a precedent, to its 30-day TTL. The restatement search of a
+decision mined from one keeps the decision's text, where those stores and query capture
+are on, in its search trace row, to the log's 180-day TTL, and in a query node with no
+TTL, which a provider rebuild embeds again and only erasing the namespace removes. A
+curator draft from one keeps its answer with no TTL, in `loom.learnings_queue`, or in the
+Postgres table `loom.learning_candidates` under the Postgres memory authority: a review
+keeps the text, and only an erasure removes it, or, for an accepted draft, a redaction of
+the fact it became. Loom keeps drafting from such a copy while no window binds it, as from
+any document, and keeps nothing more of it once one does.
 
 **A rolling source's decisions.** The decision mining worker mines a rolling copy only
 while the decisions mined from it come due more than 7 hours later, judged right before

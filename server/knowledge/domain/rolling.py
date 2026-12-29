@@ -25,9 +25,9 @@ The governance pass removes every copy, retired copy and older version that reac
 expire age without being derived again (`server/knowledge/app/rolling_sweep.py`); every
 store outside its reach that could hold text derived from a copy is named in
 `DERIVED_STORES`, with why it needs no step: its class says what this build writes and
-its reason why. Where an earlier build wrote text of such a copy there, or text derived
-from a worker-fed copy while its source's terms bound none stays once they bind, the
-reason also says what those rows keep and what removes them.
+its reason why. Such text can still be there, written by an earlier build or derived from
+a worker-fed copy while its source's terms bound none, which stays once they bind: a store
+with a TTL keeps it to that TTL, and the reasons of the two with none say what removes it.
 """
 
 from __future__ import annotations
@@ -153,8 +153,10 @@ DERIVED_STORES: Final[Mapping[str, tuple[str, str]]] = {
         "draft written from a worker-fed copy while its source's terms bound none keeps the "
         "copy's text once they bind, and an earlier build, which judges a copy by its stamp "
         "and kind alone, may have drafted during a roll from an unstamped worker-fed copy "
-        "under its source's window. Neither has a TTL: a review keeps the text, and only an "
-        "erasure removes it, or for an accepted draft a redaction of the fact it became",
+        "under its source's window. Under the Postgres memory authority a draft is kept in "
+        "Postgres loom.learning_candidates instead. Neither store has a TTL: a review keeps "
+        "the text, and only an erasure removes it, or for an accepted draft a redaction of "
+        "the fact it became",
     ),
     "loom.session_summaries": (NO_COPY_TEXT, "a session's digest of its own handoff rows"),
     "loom.entity_summaries": (NO_COPY_TEXT, "no code path derives a new summary; re-embed only"),
