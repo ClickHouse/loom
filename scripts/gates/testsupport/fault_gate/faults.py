@@ -50,7 +50,13 @@ class Runner:
         self.d = d
         self.wl = wl
         self.rng = random.Random(seed)
-        self.report: dict[str, Any] = {"faults": {}, "oracles": [], "overruns": [], "setup": {}}
+        self.report: dict[str, Any] = {
+            "faults": {},
+            "oracles": [],
+            "overruns": [],
+            "setup": {},
+            "unproven": [],
+        }
         self.marks: list[tuple[str, str, float]] = []
         self.deleted: set[str] = set()
         self.background: list[asyncio.Task[Any]] = []
@@ -128,7 +134,7 @@ class Runner:
     def exit_code(self) -> int:
         """The finished run's exit code: 1 for a violation, a phase past its budget or a fault
         that proved nothing."""
-        self.report["unproven"] = unproven(stop_times_of(self), len(self.wl.judged))
+        self.report["unproven"] += unproven(stop_times_of(self), len(self.wl.judged))
         violations = any(o["violations"] for o in self.report["oracles"])
         return int(bool(violations or self.report["overruns"] or self.report["unproven"]))
 
@@ -304,9 +310,11 @@ class Runner:
     async def wait_dropped(self) -> None:
         for _ in range(600):  # a minute at most
             if self._drops() != self.drops:
-                return await self.ch_pass()
+                break
             await asyncio.sleep(0.1)
-        raise GateError("F2.drop: no guarded insert's response was dropped in a minute")
+        else:
+            self.report["unproven"].append("F2.drop: no guarded insert met it in a minute")
+        await self.ch_pass()
 
     def _drops(self) -> int:
         return sum(p.drops for p in self._ch_proxies())
@@ -905,8 +913,8 @@ def stop_times_of(runner: Runner) -> dict[str, Any]:
 def unproven(met: Mapping[str, Mapping[str, Any]], judged: int) -> list[str]:
     """What a run without a violation still did not test: a fault (`stop_times`) every write
     of which was refused or that met none, and a run that judged no read of a key for its
-    version (`judged`). F2.drop is left out: `wait_dropped` fails unless it met an insert, and
-    it heals at that insert, so few writes fall in it. Reads are counted over the run, since a
+    version (`judged`). F2.drop is left out: `wait_dropped` reports one no insert met, and it
+    heals at that insert, so few writes fall in it. Reads are counted over the run, since a
     fault can refuse every read."""
     out = [
         f"{fault}: no write was acknowledged or left unknown while it held"

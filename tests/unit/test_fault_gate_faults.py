@@ -16,7 +16,6 @@ import pytest
 
 from scripts.gates.testsupport.fault_gate.deployment import (
     ClickHouseDeployment,
-    GateError,
     ReplicatedDeployment,
     behind,
 )
@@ -149,11 +148,11 @@ def test_a_run_fails_on_a_fault_no_write_met_and_on_no_judged_read() -> None:
     assert code(served, oracles=[{"violations": ["I1"]}]) == 1
 
 
-async def test_a_drop_that_met_no_insert_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_drop_that_met_no_insert_is_unproven(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_sleep(_: float) -> None:
         return None
 
-    healed: list[bool] = []
+    healed: list[int] = []
     proxy = SimpleNamespace(drops=3)
 
     class _Runner(Runner):
@@ -161,16 +160,18 @@ async def test_a_drop_that_met_no_insert_fails(monkeypatch: pytest.MonkeyPatch) 
             return [proxy]
 
         async def ch_pass(self) -> None:
-            healed.append(True)
+            healed.append(proxy.drops)
 
     monkeypatch.setattr(asyncio, "sleep", no_sleep)
     runner = _Runner(cast(Any, None), cast(Any, None), 1)
     runner.drops = 3
-    with pytest.raises(GateError, match="F2.drop"):
-        await runner.wait_dropped()
+    await runner.wait_dropped()
+    missed = runner.report["unproven"][:]
     proxy.drops = 4
     await runner.wait_dropped()
-    assert healed == [True]
+    # The run goes on either way, so the proxies pass again.
+    assert healed == [3, 4] and len(missed) == 1
+    assert runner.report["unproven"] == missed
 
 
 def test_the_report_names_an_erasure_request_the_server_failed(tmp_path: Path) -> None:

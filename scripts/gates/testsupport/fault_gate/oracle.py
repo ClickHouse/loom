@@ -219,6 +219,12 @@ class Erasure:
     asked: float | None = None
     accepted: float | None = None
 
+    def accepted_by(self) -> float:
+        """The last moment its saga can have been registered: `accepted` is a whole second,
+        rounded down."""
+        assert self.accepted is not None
+        return self.accepted + 1.0
+
     def namespaces(self) -> tuple[str, ...]:
         if self.scope_type == "namespace":
             return (self.value,)
@@ -392,7 +398,8 @@ def _shielded(w: Write, erasures: Sequence[Erasure], deleted: set[str]) -> bool:
 def open_after(ws: Sequence[Write], after: Write) -> list[Write]:
     """The writes of one key whose outcome or version is not known (an unknown outcome, or a
     pending write) that were still open when `after` was sent, so may hold the key after
-    it."""
+    it. A memory key's version then says which landed last; a document answers none, so any
+    of these may be the one it holds."""
     return [
         u
         for u in ws
@@ -791,18 +798,9 @@ def invariant_2(
                 )
     for row in snapshot.unreadable:
         report.add("I2", row, "a sealed row in a table read as text")
-    # A write its client gave up on before the request may land once the saga is done, as no
-    # erasure refuses a write admitted before it. A covered write's rows are found above.
-    open_at_cut = {
-        str(e.id)
-        for e in erasures
-        if any(w.given_up and e.holds(w) and w.sent < e.t_send < w.open_until() for w in writes)
-    }
     for scope, tables in snapshot.residue.items():
         for table, count in tables.items():
-            if count and scope.split()[-1] in open_at_cut:
-                report.notes.append(f"{scope}: {count} rows in {table}, a write open at its cut")
-            elif count:
+            if count:
                 report.add("I2", scope, f"{count} rows left in {table}")
 
 

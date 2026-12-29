@@ -53,6 +53,8 @@ TAKEN_S = 1800.0
 # How long after its answer was lost an erasure request may still get its row: a live server
 # waits 5 s for a saga's session (LOOM_PG_ACQUIRE_WAIT_MS), then writes it.
 LOST_S = 10.0
+# The client's errors for a request that never left it.
+_NEVER_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 # Documents in one of the preload's knowledge.bulk_add calls.
 DOCS_PER_CALL = 25
 # The chunks the server cuts one of those documents into.
@@ -89,7 +91,7 @@ class Answer:
     unknown: bool = False
     # The client's exception when no answer came (status 0).
     error: str = ""
-    # No connection was made, so no server has the request.
+    # The request never left the client, so no server has it.
     unsent: bool = False
     # The server says the same request can succeed later, whatever the status.
     retryable: bool = False
@@ -192,7 +194,7 @@ class Client:
                 "CONNECTION",
                 unknown=True,
                 error=f"{type(e).__name__}: {e}",
-                unsent=isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)),
+                unsent=isinstance(e, _NEVER_SENT),
             )
         try:
             data = r.json()
@@ -707,8 +709,7 @@ class Workload:
         if e.accepted is None:
             return {"acknowledged": 0, "not_acknowledged": 0, "open": 0}
         stop = e.t_stop if e.t_stop is not None else float("inf")
-        # `accepted` is a whole second, rounded down.
-        since = e.accepted + 1.0
+        since = e.accepted_by()
         met = [w for w in self.ledger.writes if w.answered >= since and w.sent < stop]
         held = [w for w in met if e.holds(w)]
         acknowledged = sum(w.acknowledged() for w in held)
@@ -822,8 +823,7 @@ class Workload:
         """The saga can be an earlier send's, whose answer was lost: a write answered after its
         delete and before the last send is not the saga's to remove."""
         if e.accepted is not None:
-            # `accepted` is a whole second, rounded down.
-            e.t_send = max((t for t in sent if t < e.accepted + 1.0), default=sent[0])
+            e.t_send = max((t for t in sent if t < e.accepted_by()), default=sent[0])
 
     async def _speaker_body(self, org: str, e: Erasure) -> dict[str, Any]:
         namespace = schedule.NAMESPACES[0]

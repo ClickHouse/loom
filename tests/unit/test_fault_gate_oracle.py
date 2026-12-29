@@ -488,23 +488,6 @@ def test_a_covered_sentinel_served_from_a_row_outside_the_scope_is_a_copy() -> N
     _passes(world)
 
 
-def test_residue_of_a_write_open_at_the_cut_is_noted() -> None:
-    """No erasure refuses a write a server admitted before it, so one whose client gave up
-    first may land once the saga is done. The rest of the scopes still count zero."""
-    world = _world()
-    e = _erased(world)
-    world.snapshot.residue[str(e.id)] = {"loom.memory": 1}
-    _fails(world, "I2", str(e.id))
-    late = _set(9, "k-9", at=e.t_send - 70.0, status=0, version=0, memory_id="")
-    late.user_id = e.value
-    late.answered, late.given_up = e.t_send - 10.0, True
-    world.writes.append(late)
-    _passes(world)
-    late.answered = e.t_send - 10_000.0
-    late.sent = late.answered - 60.0
-    _fails(world, "I2", str(e.id))
-
-
 def test_residue_in_a_quiet_scope_fails() -> None:
     world = _world()
     _erased(world)

@@ -66,7 +66,7 @@ def test_the_first_request_gets_a_token_on_a_host_booted_minutes_ago(
     assert len(writers | {tokens.get("fg-a"), token}) == 4
 
 
-@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ReadError])
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.PoolTimeout, httpx.ReadError])
 async def test_an_answer_that_never_came_names_the_client_exception(
     error: type[httpx.TransportError],
 ) -> None:
@@ -77,7 +77,7 @@ async def test_an_answer_that_never_came_names_the_client_exception(
     client.http = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
     answer = await client.call("http://cell", "memory.set", {}, org="fg-a")
     await client.close()
-    assert answer.unknown and answer.unsent == (error is httpx.ConnectError)
+    assert answer.unknown and answer.unsent == (error is not httpx.ReadError)
     assert str(answer) == f"0 CONNECTION ({error.__name__}: refused)"
     assert str(Answer(503, None, "BACKEND_UNAVAILABLE")) == "503 BACKEND_UNAVAILABLE"
 

@@ -1763,10 +1763,10 @@ find, and every written text carries a sentinel naming its org and its write.
 
 The preload writes each org's memories, documents and turns, and a write of each kind in
 every scope erased while a fault holds; one the server refuses for its content, or for load
-for two minutes, fails the run. Then the writers and the readers send a request a second each over
-the four orgs, which the four CPUs of the runner answer while the workers run: past what
-they answer, the servers refuse most writes and the checks below have fewer acknowledged
-ones to judge. Before each kill of a store the gate sends twelve bulk writes over six
+for two minutes, fails the run. Then the writers and the readers send a request a second
+each over the four orgs, which the four CPUs of the runner answer while the workers run:
+past what they answer, the servers refuse most writes and the checks below have fewer
+acknowledged ones to judge. Before each kill of a store the gate sends twelve bulk writes over six
 seconds, so the kill cuts some, or on ClickHouse-only, where no server writes to replica 2,
 leaves parts it has yet to copy. Half of the reads of a key ask for one of its org's latest
 acknowledged writes, since a key drawn at random has seldom been written; the report counts,
@@ -1801,13 +1801,16 @@ The gate passes on zero violations of these checks:
 - **No lost acknowledged write.** A write answered 2xx, or 503 `PUBLICATION_PENDING` with
   `committed: true`, reads back after the writers stop, unless a later acknowledged write, a
   covering erasure or the org's deletion removed it. A write of unknown outcome is wholly
-  present or wholly absent. During a fault a read of a key returns the version acknowledged
-  before it began or a later one, or reports the shortfall in its `coverage` or `degraded`.
-  After the writers stop a keyed `memory.search` finds each of a sample of the keys, and of
-  the writes answered within 60 s of a fault, within 60 s of the first search answered;
-  searches refused for 120 s on end fail the check too. A write answered `pending` has
-  120 s more: a fault can lose the step that stores its search document
-  ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
+  present or wholly absent, and one its client gave up on may land after a later one for as
+  long as a server may still start it (600 s) and its insert's bound; the last of a
+  document's revisions is not told apart from such a one. During a fault a read of a key
+  returns the version acknowledged before it began or a later one, or reports the shortfall
+  in its `coverage` or `degraded`. After the writers stop a keyed `memory.search` finds each
+  of a sample of the keys, and of the writes answered within 60 s of a fault, within 60 s of
+  the first search answered; searches refused for 120 s on end fail the check too. A write
+  answered `pending` has 120 s more: a fault can lose the step that stores its search
+  document ([a verdict reached after the
+  answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)),
   and the embedding worker takes its row (by its orphan scan, or by filling a revision's
   stub once its hold ends) once it is 90 s old, the grace the gate's servers run with, on a
   pass at most 30 s later.
@@ -1855,7 +1858,8 @@ and the copies of an erased write found outside the erasure's scope.
 
 A run that tested too little fails too (`unproven` in the report): a fault during which no
 write was acknowledged or left with an unknown outcome, or a run in which no read of a key
-owed an acknowledged version. F2's dropped answer is judged by its drop instead. A fault can
+owed an acknowledged version. F2's dropped answer is judged by whether an insert
+met it instead. A fault can
 refuse every read, so the reads judged during each fault are reported, not gated.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
