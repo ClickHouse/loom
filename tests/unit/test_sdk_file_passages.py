@@ -361,6 +361,7 @@ _SECOND = "How is the available balance updated?"
     "report",
     [
         "Credit balances show zero change after the refund",
+        "Balance updates show 0 loss after conversion",
         "Our receipts show 19 credits for a single payment",
         "The monthly statements show two refunds for one order",
     ],
@@ -425,6 +426,11 @@ def test_a_reported_count_still_needs_evidence_for_both_actions() -> None:
     [
         "Apart from payments show two refund matches",
         "Ignoring payments show two alternatives",
+        "After this show two locations for the refund",
+        "Afterwards show two locations for each action",
+        "Elsewhere please show four entries with payments",
+        "Recent balances show two options for the refund",
+        "Recent balances show zero items for the refund",
         "Skipping payments show two alternatives",
         "Omitting payments show two candidates",
         "Avoiding payments show two functions",

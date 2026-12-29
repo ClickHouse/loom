@@ -287,18 +287,40 @@ def actors(question: str) -> list[str]:
 # In a report, "show" can connect a plural subject to a measured value.
 # Only mask the verb during the request check. Rank the original observation.
 _MEASUREMENT = re.compile(
-    r"(?:(?:our|my|these|the) )?(?:[a-z][\w-]* )?[a-z][\w-]+s (?P<verb>show) "
-    r"(?:\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten) [a-z][\w-]*"
+    r"(?:(?P<article>our|my|these|the) (?:[a-z][\w-]* )?|[a-z][\w-]* )"
+    r"[a-z][\w-]+s (?P<verb>show) "
+    r"(?P<value>\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten) (?P<unit>[a-z][\w-]*)"
     r" (?:after|before|despite|during|for|on|per|with)(?: [a-z][\w-]*){1,4}",
     re.I,
 )
 _INSTRUCTION = re.compile(
     r"^(?:\w+ing|besides|beyond|except|in|at|on|by|for|to|from|about|with|as|under|"
-    r"when|if|only|just|first|then)\b|"
+    r"after|before|when|if|only|just|first|then)\b|"
     rf"\b(?:{_NOT_A_SYMPTOM}|please|kindly|always|could|may|should|would|must|"
-    r"hide|nothing|apart|outside|within|from|lines?|symbols?|methods?|matches|modules?|functions?|alternatives?|candidates?)\b",
+    r"hide|nothing|apart|outside|within|from|lines?|symbols?|methods?|matches|modules?|"
+    r"locations?|functions?|alternatives?|candidates?)\b",
     re.I,
 )
+
+
+def _request_context(query: str, context: str) -> str:
+    m = _MEASUREMENT.fullmatch(context)
+    if (
+        not m
+        or _INSTRUCTION.search(context)
+        or _LIMITED_REPORT.search(query)
+        or _SEARCH_SCOPE.search(query)
+    ):
+        return context
+    # Without a determiner a leading phrase can modify an imperative.
+    # A zero value with a singular unit cannot ask for a count of results.
+    if not m["article"] and (
+        m["value"].lower() not in ("0", "zero")
+        or m["unit"].lower().endswith("s")
+        and not m["unit"].lower().endswith("ss")
+    ):
+        return context
+    return context[: m.start("verb")] + context[m.end("verb") :]
 
 
 def actions(query: str) -> tuple[str, str, str] | None:
@@ -329,15 +351,7 @@ def actions(query: str) -> tuple[str, str, str] | None:
     right = query[second.start(1) : -1].strip()
     if not _observed(context):
         return None
-    if (
-        (measured := _MEASUREMENT.fullmatch(context))
-        and not _INSTRUCTION.search(context)
-        and not _LIMITED_REPORT.search(query)
-        and not _SEARCH_SCOPE.search(query)
-    ):
-        context_check = context[: measured.start("verb")] + context[measured.end("verb") :]
-    else:
-        context_check = context
+    context_check = _request_context(query, context)
     if _DIFFERENT_REQUEST.search(context_check) or _DIFFERENT_REQUEST.search(
         query[first.start(1) :]
     ):
