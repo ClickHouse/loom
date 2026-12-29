@@ -3,7 +3,8 @@ a stack of its own (`tests/integration/_replica_shapes.py`):
 
 - with one replica of two stopped, a revocation, a legal hold and a `memory.delete` are
   each acknowledged, in force at the next read, and journalled within 60 seconds
-  (`two_replica_shape_pg`, whose Postgres authority holds the outbox and the journal);
+  (`two_replica_shape_pg`, whose Postgres authority holds the outbox and the journal, and
+  whose server runs no background worker: `_drainer` drains beside it);
 - a removal sent right after a replica was killed, its Keeper session still open, is
   acknowledged within the quorum wait plus 10 seconds: its first quorum insert fails with
   a quorum code and the retry asks the active replica alone (`two_replica_shape`);
@@ -18,10 +19,16 @@ The removal rule holds with no journal store, as on the ClickHouse authority sta
 from __future__ import annotations
 
 import asyncio
+import os
+import subprocess
+import sys
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -29,10 +36,13 @@ import pytest
 
 from server.auth.jwt import mint_token
 from server.core.ch import QUORUM_RETRY_CODES, QUORUM_TIMEOUT_MS
+from tests.integration import _journal as journal
 from tests.integration._eventually import wait_until
+from tests.integration._redact import redact
 from tests.integration._replica_shapes import ReplicaStack
 from tests.integration._required_receipts import token
 from tests.integration._resources import unique_org
+from tests.integration._spawn import ROOT
 
 pytestmark = [
     pytest.mark.replicated_ch,
@@ -47,6 +57,8 @@ DOCUMENT = "kb://matter/plan.md"
 _KINDS = {"memory.delete", "legal_holds", "revoked_tokens"}
 _REQUEST_S = 60.0
 _JOURNALLED_S = 60.0
+_PREPARE_S = 300.0  # past the drainer's own wait for the audit key
+_DRAINER = (sys.executable, "-m", "tests.integration._journal_drainer")
 # The removal's quorum wait, and the time left for its retry and its reply.
 _ACKNOWLEDGED_S = QUORUM_TIMEOUT_MS / 1000 + 10
 _LIVE = (
@@ -173,12 +185,46 @@ def _journal_kinds(dsn: str, since: datetime, org: str) -> dict[str, bool]:
     return asyncio.run(read())
 
 
+@contextmanager
+def _drainer(shape: ReplicaStack, log: Path) -> Iterator[None]:
+    """A journal drainer process on `shape` for the block, which starts once the journal
+    holds its genesis; its log is printed at the end."""
+    env = {
+        **os.environ,
+        **shape.env,
+        "PYTHONPATH": os.pathsep.join([str(ROOT), str(ROOT / "sdk/python")]),
+    }
+    with ExitStack() as cleanup, log.open("w") as out:
+        cleanup.callback(lambda: print(f"=== drainer log (tail) ===\n{_tail(log)}"))
+        prepare = [*_DRAINER, "--prepare"]
+        subprocess.run(
+            prepare, env=env, cwd=ROOT, stdout=out, stderr=out, timeout=_PREPARE_S, check=True
+        )
+        proc = subprocess.Popen(
+            [*_DRAINER, "--seconds", "3600"], env=env, cwd=ROOT, stdout=out, stderr=out
+        )
+        cleanup.callback(proc.wait)
+        cleanup.callback(proc.kill)
+        wait_until(
+            lambda: journal.started(shape.env), max_wait=60, interval=1, description="the genesis"
+        )
+        yield
+
+
+def _tail(log: Path) -> str:
+    return redact(log.read_text(errors="replace")[-4000:])
+
+
 def test_with_a_replica_stopped_removals_are_acknowledged_in_force_and_journalled(
-    two_replica_shape_pg: ReplicaStack,
+    two_replica_shape_pg: ReplicaStack, tmp_path: Path
 ) -> None:
     """Fails when a removal or a governance change waits on the stopped replica, is not in
     force at the next read, or leaves a record the drainer does not journal within 60 s."""
-    shape = two_replica_shape_pg
+    with _drainer(two_replica_shape_pg, tmp_path / "drainer.log"):
+        _removals_with_a_replica_stopped(two_replica_shape_pg)
+
+
+def _removals_with_a_replica_stopped(shape: ReplicaStack) -> None:
     scope = _Scope.made(shape.url, "journal-replicas")
     scope.remember()
     scope.ok(

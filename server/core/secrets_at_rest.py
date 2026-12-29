@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import functools
 import hashlib
 import hmac
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
@@ -119,12 +121,31 @@ def sealing_state() -> RootState:
     return _sealing()[0]
 
 
+_import_root: ContextVar[str] = ContextVar("import_root", default="")
+
+
+@contextlib.contextmanager
+def import_sealed_values(previous: str) -> Iterator[None]:
+    """Only the offline import task can read the source deployment's sealed values.
+
+    Writes use the destination root throughout. No server setting changes, and the
+    verification pass runs outside the scope, including on a retry.
+    """
+    if not previous or settings.sealing_secret_previous:
+        raise ValueError("an import needs one source root and no rotation in progress")
+    token = _import_root.set(previous)
+    try:
+        yield
+    finally:
+        _import_root.reset(token)
+
+
 def _roots() -> list[tuple[Root, str]]:
     """Every root this process opens a stored value with, in the order a value's root is
     told."""
     found: tuple[tuple[Root, str], ...] = (
         ("sealing", sealing_root()),
-        ("sealing_previous", str(settings.sealing_secret_previous)),
+        ("sealing_previous", _import_root.get() or str(settings.sealing_secret_previous)),
     )
     return [(name, secret) for name, secret in found if secret]
 

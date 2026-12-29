@@ -201,6 +201,8 @@ pub struct SearchHit {
     #[serde(default)]
     pub score_components: std::collections::HashMap<String, f64>,
     pub resolved_from: Option<String>,
+    /// The key of the replaced memory this hit was found through; None on any other row.
+    pub matched_via_superseded: Option<String>,
     /// Where a decision came from: meeting, chat, email, issue, document or
     /// recorded; empty on any other row.
     #[serde(default)]

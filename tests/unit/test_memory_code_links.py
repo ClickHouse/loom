@@ -24,8 +24,10 @@ from server.code.app import anchor_follow, anchor_reads, anchor_since
 from server.code.domain import anchor_rows
 from server.code.domain.anchor import NO_BASELINE, Definition, Link, Shape
 from server.code.domain.declaration import edit_pattern, fingerprint_version
+from server.core import leases
 from server.core.ch_params import FIELD_BYTES
 from server.core.errors import IdentityIncompleteError
+from server.core.leases import LeaseBusy
 from server.erasure.store import steps_memory
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, read_filters_bound, row_in_read_scope
@@ -43,6 +45,7 @@ from server.memory.app.code_link_recheck import MEMORY_LINKS
 from server.memory.domain import code_change
 from server.observability import degradations
 from server.settings import settings
+from tests.unit.claims_fake import FakeLockTable
 from tests.unit.principals import acting_as, principal
 from tests.unit.test_event_refs_store import _Recording as _Statements
 
@@ -5643,6 +5646,78 @@ async def test_a_linking_failure_still_rechecks_every_repository(monkeypatch) ->
     assert len(rechecked) == 1 and "TimeoutError" in rechecked[0].errors[0]
     # the failed linking leg is the supervisor's partial failure, not a clean pass
     assert ctx.count == 1 and ctx.first() == ("link", "TimeoutError", "backfill page timed out")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("write_timeout_s", "ttl_s"), [(60.0, 180), (120.0, 360)])
+async def test_an_erasure_takes_the_queue_lease_of_a_killed_process_once_its_ttl_ended(
+    monkeypatch, write_timeout_s: float, ttl_s: int
+) -> None:
+    table = FakeLockTable(clock=lambda: 0.0)
+    monkeypatch.setattr(leases, "_client", lambda ch: table)
+    monkeypatch.setattr(settings, "ch_timeout_write_s", write_timeout_s)
+    async with code_links.queue_lease() as killed:
+        held = dict(table.keys["code_links/queue"])
+    table.keys["code_links/queue"] = held  # as a killed holder leaves it: never released
+    table.advance(ttl_s - 1)
+    with pytest.raises(LeaseBusy):
+        async with code_links.queue_lease(wait_s=0):
+            pass
+    table.advance(2)
+    async with code_links.queue_lease(wait_s=0) as erasure:
+        assert table.holder("code_links/queue") == erasure.holder != killed.holder
+
+
+@pytest.mark.asyncio
+async def test_a_linking_pass_writes_no_cursor_once_it_lost_the_queue_lease(monkeypatch) -> None:
+    from server.code.app.index.entry_lock import EntryLockLost
+    from server.code.store.index import base
+
+    inserted: list[Any] = []
+
+    class Store:
+        async def insert(self, table: str, rows: list[dict[str, Any]]) -> None:
+            inserted.append(rows)
+
+    async def version(*_: Any) -> int:
+        return 1
+
+    table = FakeLockTable()
+    monkeypatch.setattr(leases, "_client", lambda ch: table)
+    monkeypatch.setattr(base, "_default_client", Store)
+    monkeypatch.setattr(base, "next_version", version)
+    async with code_links.queue_lease() as lease:
+        await code_links.code.set_link_cursor("backfill", "{}", namespace="n")
+        lease.lost = True  # as a holder paused past half its TTL finds it
+        with pytest.raises(EntryLockLost):
+            await code_links.code.set_link_cursor("backfill", "{}", namespace="n")
+    assert len(inserted) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["user", "namespace"])
+async def test_an_erasure_sends_no_statement_once_it_lost_the_queue_lease(
+    monkeypatch, scope: str
+) -> None:
+    from server.code.app.index import entry_lock
+    from server.core import ch
+    from server.erasure.app import saga_steps
+
+    monkeypatch.setattr(leases, "_client", lambda _ch: FakeLockTable())
+
+    async def delete(*_: Any) -> int:
+        lease = entry_lock._current.get()
+        assert lease is not None
+        lease.lost = True
+        await ch.get_client().execute("DELETE FROM loom.memory_code_links WHERE org = 'o'")
+        return 1
+
+    monkeypatch.setattr(saga_steps.memory_steps, f"delete_code_links_by_{scope}", delete)
+    step = saga_steps._step_delete_code_links_by_user
+    if scope == "namespace":
+        step = saga_steps._step_delete_code_links_by_ns
+    with pytest.raises(entry_lock.EntryLockLost):
+        await step("o", "u")
 
 
 @pytest.mark.asyncio

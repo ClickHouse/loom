@@ -56,6 +56,11 @@ class Site(NamedTuple):
         )
 
 
+def reported(report: str) -> bool:
+    """The report gives an accepted spelling and the rejected one."""
+    return _REPORT.search(report) is not None
+
+
 def select(
     actions: tuple[str, str, str], sites: tuple[Site, ...], ranked: list[Match]
 ) -> tuple[str, ...] | None:

@@ -246,7 +246,7 @@ burst raised with the rate cut records both.
 | `loom.namespaces` | `writer_proposals` | `per_value` ('' widening, required restrictive; another value unclassified) | namespace | `namespace.register` | 411 |
 | `loom.org_admins` | the row | `presence` (set widens) | org | `org.admin.add` | 279 |
 | `loom.org_admins` | `revoked_at` | `presence` (set restricts) | org | `org.admin.add` | 279 |
-| `loom.org_public_grants` | `enabled` | `flag_off_restrictive` | org | `org.set_public_grants` | 521 |
+| `loom.org_public_grants` | `enabled` | `flag_off_restrictive` | org | `org.set_public_grants` | 523 |
 | `loom.org_retention` | `retention_days` | `limit` (lower restricts; 0 is no limit) | org | `org.set_retention` | 279 |
 | `loom.principal_groups` | `deleted` | `flag_on_restrictive` | org | `/scim/v2/Groups` | 279 |
 | `loom.principal_groups` | `members` | `set_diff` (an added item widens) | org | `/scim/v2/Groups` | 279 |

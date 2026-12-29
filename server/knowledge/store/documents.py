@@ -2666,10 +2666,12 @@ async def admitted_at(
 ) -> set[tuple[str, str]]:
     """The `(namespace, source_uri)` addresses among `addresses` whose newest document,
     live or deleted, the request's label condition admits: keyed reads of the key columns
-    alone (`_rows_at`). No address, no read."""
-    rows = await _rows_at(
-        ch or _default_client(), "namespace, source_uri", org, addresses, live=False
-    )
+    alone (`_rows_at`). A decision statement, since callers decide access from it. No
+    address, no read."""
+    with decision_reads():
+        rows = await _rows_at(
+            ch or _default_client(), "namespace, source_uri", org, addresses, live=False
+        )
     return {(str(r["namespace"]), str(r["source_uri"])) for r in rows}
 
 

@@ -247,7 +247,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `conflict_allowlist` | `ReplacingMergeTree(allowed_at)` | `(org, namespace, memory_key_a, memory_key_b)` |  |  |  |
 | `connected_accounts` | `ReplacingMergeTree(version)` | `(org, subject, kind)` |  |  |  |
 | `consolidation_runs` | `MergeTree` | `(org, namespace, ran_at, run_id)` | `toYYYYMM(ran_at)` | `ran_at + toIntervalDay(180)` |  |
-| `content_batch_logs` | `MergeTree` | `(org_id, ns_id, writer_bucket, head_version, kind)` | `toDate(written_at)` | `toDateTime(written_at) + toIntervalDay(8)` |  |
+| `content_batch_logs` | `MergeTree` | `(org_id, ns_id, writer_bucket, head_version, kind)` | `toDate(written_at)` | `toDateTime(written_at) + toIntervalDay(9)` |  |
 | `content_screen_terms` | `ReplacingMergeTree(version)` | `(org, term_id)` |  |  |  |
 | `content_term_stats` | `ReplacingMergeTree(refreshed, is_deleted)` | `(org_id, term, ns_id, shard)` |  |  |  |
 | `context_blobs` | `ReplacingMergeTree(version)` | `(org, namespace, blob_key)` | `toYYYYMM(expires_at)` | `expires_at + toIntervalDay(1)` |  |

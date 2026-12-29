@@ -6,6 +6,7 @@ import ast
 import re
 from typing import TYPE_CHECKING
 
+from loom.file_intent import paired_locations
 from loom.file_lookups import _assigned, _body
 from loom.file_validators import _name
 
@@ -44,6 +45,12 @@ def request(pair: LocationPair) -> tuple[str, str] | None:
     elif " its " in pair.first.partition(" and ")[0]:
         return None
     return add[2], add[1]
+
+
+def requested(query: str) -> bool:
+    """Both questions can fit the form while the report contradicts an operand."""
+    pair = paired_locations(query)
+    return pair is not None and bool(_MEASURE.fullmatch(pair.first) and _ADD.fullmatch(pair.second))
 
 
 def _returned(helper: ast.FunctionDef) -> str:

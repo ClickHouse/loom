@@ -11,6 +11,7 @@ import pytest
 
 from server.core import bm25
 from server.knowledge.app import bm25 as bm25_app
+from server.knowledge.domain.session_refs import phrase_pattern
 from server.knowledge.store import session_lexical as S
 from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 from tests.unit.session_reach_fakes import everyone
@@ -108,6 +109,23 @@ async def test_a_phrase_matches_its_words_in_order_at_word_bounds() -> None:
     )
     rows = await S.rank_conversations(f, None, window=10, order="recent", ch=ch)
     assert [r["msg_id"] for r in rows] == ["in"]
+
+
+async def test_a_phrase_with_an_invisible_character_matches_as_typed() -> None:
+    ch = _SqlClient(
+        "VALUES ('o','n','a','c','hidden','user','click\u200bhouse','u',true),"
+        "('o','n','a','c','plain','user','clickhouse','u',true)"
+    )
+    phrase = "click\u200bhouse"
+    f = S.TurnFilter(
+        org="o",
+        namespaces=["n"],
+        reach=everyone("n"),
+        phrase_tokens=bm25.run_tokens(phrase, min_len=1, literal=True),
+        phrase_re=phrase_pattern(phrase),
+    )
+    rows = await S.rank_conversations(f, None, window=10, order="recent", ch=ch)
+    assert [r["msg_id"] for r in rows] == ["hidden"]
 
 
 async def test_turn_numbers_count_deleted_turns_and_serve_live_ones() -> None:
