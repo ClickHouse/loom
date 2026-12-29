@@ -1704,7 +1704,8 @@ async def _hold_release_second_judgement(client: _SettingsRecorder) -> None:
     second time, as the release leg reads it right before their removal: the statement of
     the first read again, at sequential consistency. With no row the evaluator of
     `credential_revoked` answers remove both times with no statement, and the removal is
-    handed the record with the row the second read answered."""
+    handed the record with a one-entry mapping keyed by the group's name and cause, no row
+    as both reads answer."""
     handed: list[tuple[list[str], dict[tuple[str, str], Any]]] = []
 
     async def removal(

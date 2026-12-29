@@ -557,7 +557,12 @@ ONE, TWO = "doc://made-up/one", "doc://made-up/two"
 THREE, FOUR = "doc://made-up/three", "doc://made-up/four"
 
 
-def _ordered(leg: Leg, monkeypatch: pytest.MonkeyPatch, *answers: str) -> list[tuple[Any, ...]]:
+def _ordered(
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    *answers: str,
+    scopes: list[tuple[bool, bool]] | None = None,
+) -> list[tuple[Any, ...]]:
     """The reads and acts of a page in the order the leg makes them. Each name the `leg`
     fixture bound for a registry read, a facts read, a write of records, a bulk delete and
     a privacy removal is stood in for again by a wrapper of the `Leg` method that notes an
@@ -565,7 +570,8 @@ def _ordered(leg: Leg, monkeypatch: pytest.MonkeyPatch, *answers: str) -> list[t
     evaluator of `optout` is a stand-in that notes the addresses it is asked about and
     answers each record its call's entry of `answers`, taken in turn and round again
     (`remove` when none is given; `fail` raises). Every other cause keeps its registered
-    evaluator."""
+    evaluator. A case that hands `scopes` finds there, for each call of the stand-in,
+    whether it ran inside `ch.sequential_reads()` and inside `ch.decision_reads()`."""
     events: list[tuple[Any, ...]] = []
     turn = itertools.cycle(answers or ("remove",))
     registered = hold_release.evaluator_for
@@ -599,6 +605,8 @@ def _ordered(leg: Leg, monkeypatch: pytest.MonkeyPatch, *answers: str) -> list[t
 
     async def judge(src: Any, recs: Sequence[Removal]) -> dict[str, Any]:
         events.append(("judge", sorted(r.source_uri for r in recs)))
+        if scopes is not None:
+            scopes.append((ch.sequential_reads_active(), ch.decision_reads_var.get()))
         if (answer := next(turn)) == "fail":
             raise RuntimeError("down")
         return {r.removal_id: answer for r in recs}
@@ -623,8 +631,10 @@ def test_a_privacy_removal_follows_a_second_judgement_of_its_group_made_after_th
     """After the page's cancel and its bulk delete, the leg reads the row of `plans` again,
     asks the group's evaluator again about the two records it answered remove, and only
     then removes them: the facts read, the write of the record with no head and the
-    privacy removal, which is handed the row the second read answered."""
-    events = _ordered(leg, monkeypatch)
+    privacy removal, which is handed the row the second read answered. Both calls of the
+    evaluator run outside `sequential_reads()` and inside `decision_reads()`."""
+    scopes: list[tuple[bool, bool]] = []
+    events = _ordered(leg, monkeypatch, scopes=scopes)
     leg.sources["plans"] = KnowledgeSource(ORG, NS, "plans", "slack", "s-1", active=False)
     again = replace(leg.sources["plans"], source_id="s-2")  # what the second read answers
     noted_delete = hold_release.writes.handle_knowledge_bulk_delete
@@ -654,7 +664,7 @@ def test_a_privacy_removal_follows_a_second_judgement_of_its_group_made_after_th
         ("removed", [FOUR]),
         ("privacy", [TWO], again),
     ]
-    assert events.count(("judge", both)) == 2
+    assert events.count(("judge", both)) == 2 and scopes == [(False, True), (False, True)]
     assert [leg.state(u) for u in (ONE, TWO, THREE, FOUR)] == [
         "removed",
         "removed",
@@ -743,6 +753,36 @@ def test_a_second_read_of_a_source_row_that_fails_removes_nothing_of_its_group_a
     assert (r.released, r.cancelled) == (1, 1) and read.count("plans") == 2
 
 
+def test_a_second_read_that_fails_leaves_the_groups_removed_before_it_and_removes_none_after_it(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a page of three groups the second read of the middle group's row raises: the
+    first group's record stays `removed`, the records of the middle and the last group stay
+    `deferred`, the last group's row is not read again, and the pass notes the namespace."""
+    noted = _noting(monkeypatch)
+    _removing(monkeypatch)
+    # The page starts at the first key, so its groups are judged in the order of their hashes.
+    monkeypatch.setattr(hold_release.secrets, "token_hex", lambda n: "0" * 2 * n)
+    groups = sorted([("plans", ONE), ("drive", TWO), ("notes", THREE)], key=lambda g: _hash(g[1]))
+    for name, uri in groups:
+        leg.add(record(uri, "optout", source=name))
+        leg.head(uri, name)
+    (_, first), (middle, second), (last, third) = groups
+    read: list[str] = []
+
+    async def row(org: str, ns: str, name: str) -> Any:
+        read.append(name)
+        if name == middle and read.count(middle) == 2:
+            raise ConnectionError("down")
+        return await leg.latest_source(org, ns, name)
+
+    monkeypatch.setattr(hold_release.sources_store, "latest_source", row)
+    r = _run_pass(leg)
+    assert [leg.state(u) for u in (first, second, third)] == ["removed", "deferred", "deferred"]
+    assert [c["uris"] for c in leg.privacy] == [[first]] and r.released == 1
+    assert noted == ["release leg namespace"] and read.count(last) == 1
+
+
 def test_a_second_judgement_whose_evaluator_fails_keeps_its_records(
     leg: Leg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -789,6 +829,47 @@ def test_each_group_of_a_page_is_judged_again_right_before_its_own_removal(
     removed = [[("facts", [uri]), ("privacy", [uri], None)] for _, uri in groups]
     assert events == [*judged[0], *judged[1], *judged[0], *removed[0], *judged[1], *removed[1]]
     assert leg.facts_reads == [[uri] for _, uri in groups]
+    assert more is True and result.released == 2 and result.kept == 0
+
+
+def test_a_record_whose_address_an_earlier_group_of_its_page_removed_is_marked_removed_by_the_record_alone(
+    leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two groups of a page hold a record at one address. The first is judged again and
+    removed for privacy; the second, judged again after that removal, reads its head
+    deleted and its record is written `removed` with no second privacy removal."""
+    events = _ordered(leg, monkeypatch)
+    judge = hold_release.evaluator_for(None, "optout")  # the noting stand-in, for both causes
+    monkeypatch.setattr(hold_release, "evaluator_for", lambda src, cause: judge)
+    noted_removal = document_removals.privacy_remove
+
+    async def removal(org: str, ns: str, uris: Sequence[str], **kw: Any) -> Any:
+        # As the removal does: it closes the record of its cause alone and deletes the head.
+        others = {r.removal_id: r for r in leg.records[(org, ns)] if r.cause != kw["cause"]}
+        removed = await noted_removal(org, ns, uris, **kw)
+        leg.records[(org, ns)] = [others.get(r.removal_id, r) for r in leg.records[(org, ns)]]
+        leg.head(ONE, "plans", superseded_at=DEFERRED_AT)
+        return removed
+
+    monkeypatch.setattr(document_removals, "privacy_remove", removal)
+    leg.add(
+        record(ONE, "optout", source="plans", removal_id="r-1"),
+        record(ONE, "retention", source="plans", removal_id="r-2"),
+    )
+    leg.head(ONE, "plans")
+    more, result = run_ns(leg)
+    again = [("row", NS, "plans"), ("judge", [ONE]), ("facts", [ONE])]
+    assert events == [
+        ("row", NS, "plans"),
+        ("judge", [ONE]),
+        ("judge", [ONE]),
+        *again,
+        ("privacy", [ONE], None),
+        *again,
+        ("removed", [ONE]),
+    ]
+    assert [(c["uris"], c["cause"]) for c in leg.privacy] == [([ONE], "optout")]
+    assert [r.state for r in leg.records[(ORG, NS)]] == ["removed", "removed"]
     assert more is True and result.released == 2 and result.kept == 0
 
 
