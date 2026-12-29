@@ -45,6 +45,7 @@ from server.core.errors import BackendUnavailableError
 from server.core.hashing import sha256_text
 from server.core.ttl_cache import MISS, TtlCache
 from server.knowledge.app import conformance
+from server.knowledge.domain import access_list
 from server.knowledge.domain import exposure as exposure_rules
 from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.email_thread import SenderRules
@@ -164,6 +165,24 @@ def check_access(entries: Mapping[str, Mapping[str, Any]], mailbox: str, access:
     return "" if _matches(access, reported) else MISMATCH
 
 
+async def list_for(
+    src: KnowledgeSource, home: str, entries: Mapping[str, Mapping[str, Any]], mailbox: str
+) -> AccessList | None:
+    """The list a thread of `mailbox` uploaded to `src` is stored with: that of the newest
+    live thread of the mailbox the source holds at `home` (one read), when its addresses
+    hash to the mailbox's latest complete report. None with no such report, no thread of
+    the mailbox stored, or a newest thread whose list hashes otherwise: a member change
+    the worker has not sent again yet."""
+    reported = _report(entries, mailbox)
+    if not reported:
+        return None
+    raw = await store.mailbox_access(src.org, home, src.source_id, mailbox)
+    if raw is None:
+        return None
+    access = access_list.from_json(raw)
+    return access if _matches(access, reported) else None
+
+
 async def exposure(src: KnowledgeSource, mailboxes: Sequence[str], *, adding: bool) -> Exposure:
     """What the mail source `src` naming `mailboxes` exposes read collection-wide, as its
     acknowledgement shows and hashes it (`exposure.mailbox_exposure`): each mailbox, with
@@ -256,6 +275,7 @@ __all__ = [
     "exposure",
     "fleet_unread",
     "inside_domains",
+    "list_for",
     "mail_terms_open",
     "mail_terms_state",
     "members_declared",

@@ -85,6 +85,7 @@ from server.knowledge.domain.live_chunks import (
     live_chunk_keys_sql,
     live_chunk_sql,
 )
+from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_KEY
 from server.knowledge.domain.mcp_worker_source import decode_worker_source
 from server.knowledge.domain.recording_copies import SUMMARY_FORMAT
 from server.knowledge.domain.restore import RestoreRefused
@@ -3892,19 +3893,20 @@ async def sync_copies(
     return [(str(r["source_uri"]), str(r["doc_id"])) for r in rows]
 
 
-# The metadata keys that place a copy in an email thread, as `_STORED_COLUMNS` and
-# `_LATER_PART` bind them.
+# The metadata keys that place a copy in an email thread, and the one that marks a copy
+# a mail upload wrote, as `_STORED_COLUMNS` and `_LATER_PART` bind them.
 _THREAD_KEYS = {
     "item_type_key": ITEM_TYPE_KEY,
     "part_key": email_thread.PART_KEY,
     "parts_key": email_thread.PARTS_KEY,
+    "upload_key": MAIL_UPLOAD_KEY,
 }
 # The partition a copy was put with, as its metadata names it; '' for none.
 _PARTITION = "JSONExtractString(metadata, 'source_partition')"
 # What a turn reads of a copy: its address, the host's document id, revision and
 # partition its metadata names, its document hash, and its item type with the part of a
 # thread it holds and, on a thread's first part, how many parts there are
-# (`_THREAD_KEYS`).
+# (`_THREAD_KEYS`), and whether a mail upload wrote it (`MAIL_UPLOAD_KEY`).
 _STORED_COLUMNS = (
     "source_uri, "
     "JSONExtractString(metadata, 'source_document_id') AS document_id, "
@@ -3914,7 +3916,8 @@ _STORED_COLUMNS = (
     "JSONExtractString(access_json, 'checked_at') AS access_checked_at, "
     "JSONExtractString(metadata, {item_type_key:String}) AS item_type, "
     "JSONExtractUInt(metadata, {part_key:String}) AS part, "
-    "JSONExtractUInt(metadata, {parts_key:String}) AS parts"
+    "JSONExtractUInt(metadata, {parts_key:String}) AS parts, "
+    "JSONExtractString(metadata, {upload_key:String}) != '' AS uploaded"
 )
 
 
@@ -3930,6 +3933,7 @@ def _stored_copy(row: dict[str, Any]) -> dict[str, Any]:
         "item_type": str(row.get("item_type") or ""),
         "part": int(row.get("part") or 0),
         "parts": int(row.get("parts") or 0),
+        "uploaded": bool(row.get("uploaded")),
     }
 
 
@@ -4131,6 +4135,33 @@ async def assigned_held(
     return [str(r["source_uri"]) for r in rows]
 
 
+async def mailbox_access(
+    org: str, namespace: str, source_id: str, mailbox: str, *, ch: _CHClient | None = None
+) -> str | None:
+    """The `access_json` of the newest live email thread copy the assigned source
+    `source_id` owns at `namespace` (`assigned_copies`) read from `mailbox`; None when it
+    holds none. One row: the list is compared in Python, never hashed here. A decision
+    read: its answer decides whether an upload is written."""
+    with decision_reads():
+        row = await (ch or _default_client()).query_one(
+            f"SELECT access_json {_ASSIGNED_COPIES} "
+            "AND JSONExtractString(metadata, {item_type_key:String}) = {thread:String} "
+            "AND JSONExtractString(metadata, {mailbox_key:String}) = {mailbox:String} "
+            "ORDER BY ingested_at DESC, version DESC LIMIT 1",
+            params={
+                "org": org,
+                "ns": namespace,
+                "prefix": assigned_prefix(source_id),
+                "actor": SYNC_WORKER_ACTOR,
+                "item_type_key": ITEM_TYPE_KEY,
+                "thread": email_thread.FORMAT,
+                "mailbox_key": email_thread.MAILBOX_KEY,
+                "mailbox": mailbox,
+            },
+        )
+    return None if row is None else str(row.get("access_json") or "")
+
+
 async def count_mailbox_threads(
     org: str, namespace: str, source_id: str, *, ch: _CHClient | None = None
 ) -> dict[str, int]:
@@ -4154,6 +4185,70 @@ async def count_mailbox_threads(
         },
     )
     return {str(r["mailbox"]): int(r["n"]) for r in rows}
+
+
+# A copy's list as `access_list.to_json` stores one with no time it was read: the keys are
+# sorted, so `checked_at` is always followed by another key.
+_LIST_ENTRIES = 'replaceRegexpOne(access_json, \'"checked_at":"[^"]*",\', \'\')'
+
+
+async def uploaded_threads(
+    org: str,
+    namespace: str,
+    source_id: str,
+    mailbox_sha256: str,
+    entries_json: str,
+    due_ms: int,
+    limit: int,
+    *,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live copies of the assigned source `source_id` at `namespace`
+    (`assigned_copies`) that a mail upload wrote for the mailbox whose hash is
+    `mailbox_sha256` (`MAIL_UPLOAD_KEY`): each one's address, when its list was read, and
+    whether it is to be renewed (`stale`): its list, less that time, is not `entries_json`,
+    or was read before `due_ms` (epoch milliseconds, a list with no time read at 0); with
+    the title, tags and metadata its renewal writes again only for a stale one (empty for
+    the others). At most `limit`, those off the entries first, then the oldest, then in
+    address order, so each page renews the copies the one before left. One statement: no
+    row says no such copy is left, and a row not stale says every stale one was read, the
+    first such the oldest. A decision read, after the turn's own writes of the mailbox's
+    threads: its answer decides which copies take the mailbox's list."""
+    with sequential_reads(), decision_reads():
+        # Aliased apart from the columns, which the filter reads.
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT source_uri, {_LIST_ENTRIES} != {{entries:String}} AS moved, "
+            f"{_LIST_CHECKED_MS} AS checked_ms, "
+            "JSONExtractString(access_json, 'checked_at') AS list_checked_at, "
+            "moved OR checked_ms < {due_ms:Int64} AS stale, "
+            "if(stale, title, '') AS stale_title, "
+            "if(stale, tags, emptyArrayString()) AS stale_tags, "
+            f"if(stale, metadata, '') AS stale_metadata {_ASSIGNED_COPIES} "
+            "AND JSONExtractString(metadata, {upload_key:String}) = {mailbox:String} "
+            "ORDER BY moved DESC, stale DESC, checked_ms, source_uri LIMIT {limit:UInt32}",
+            params={
+                "org": org,
+                "ns": namespace,
+                "prefix": assigned_prefix(source_id),
+                "actor": SYNC_WORKER_ACTOR,
+                "upload_key": MAIL_UPLOAD_KEY,
+                "mailbox": mailbox_sha256,
+                "entries": entries_json,
+                "due_ms": due_ms,
+                "limit": limit,
+            },
+        )
+    return [
+        {
+            "source_uri": str(r["source_uri"]),
+            "checked_at": str(r["list_checked_at"] or ""),
+            "title": str(r["stale_title"]),
+            "tags": [str(t) for t in r["stale_tags"]],
+            "metadata": json_object(str(r["stale_metadata"] or "")),
+            "stale": bool(r["stale"]),
+        }
+        for r in rows
+    ]
 
 
 async def count_assigned_copies(
@@ -4381,6 +4476,7 @@ __all__ = [
     "latest_source",
     "lent_by",
     "list_sources",
+    "mailbox_access",
     "member_entry",
     "page_addresses",
     "pending_delete_sources",
@@ -4403,6 +4499,7 @@ __all__ = [
     "sync_copies",
     "trust_made",
     "upload_addresses",
+    "uploaded_threads",
     "worker_history_owners",
     "write_backfill_state",
     "write_erased",

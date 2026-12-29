@@ -4566,9 +4566,11 @@ both tables (`server/memory/app/webhook_boot.py`).
   `source_class_for`). A request may only
   downgrade to `derived`, `external` or `imported`. A `memory.pin` that restates the
   live value and names no class and no other trace keeps the class the row stores:
-  Reinforce restates a belief; it is not evidence of a new origin. One write path sets
-  an actor that is not the caller's: a worker subject's upload inside a proved turn on an
-  assigned source ([who a copy names](document-sources.md#a-worker-subjects-turn)).
+  Reinforce restates a belief; it is not evidence of a new origin. Two write paths set
+  an actor that is not the caller's, the sync worker's on a source's copy: a worker
+  subject's upload inside a proved turn on an assigned source, and a job that holds the
+  source's turn lease, which writes a worker original's transcript or a namespace
+  admin's mail upload for a mailbox ([who a copy names](document-sources.md#a-worker-subjects-turn)).
 - A worker with no auth context writes as its pipeline actor (`pipeline_actor` in
   `server/memory/domain/provenance.py`). `worker:<name>` is a kind no token maps to:
   `principals.actor_for` yields only `human:` or `process:`. `profile.structured` and the

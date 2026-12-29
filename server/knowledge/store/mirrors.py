@@ -7,7 +7,7 @@ erasure still writes (`forget_frozen`). The listings stay in ClickHouse in both 
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 
 from server.core import ch_params, pg
 from server.core.ch import decision_reads
@@ -158,6 +158,31 @@ async def record_listing(
     await (ch or _default_client()).insert(LISTINGS, [row])
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
+async def stale_listings(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> int:
+    """Each listing row of `namespaces` written again with its start at the epoch, which
+    `listing_current` judges stale, so the source's mirrored reads admit nobody until its
+    next complete listing: a restore brought the namespaces' copies back from a backup. The
+    rows written."""
+    if not namespaces:
+        return 0
+    client = ch or _default_client()
+    within, bound = ch_params.one_of("namespace", sorted(namespaces), "namespaces")
+    rows = await client.query_all(
+        "/* knowledge:listings_of */ SELECT namespace, source_id, name, crawl_generation "
+        f"FROM {LISTINGS} FINAL WHERE org = {{org:String}} AND {within}",
+        params={"org": org, **bound},
+    )
+    stale = [{**r, "org": org, "started_at": _EPOCH} for r in rows]
+    if stale:
+        await client.insert(LISTINGS, stale)
+    return len(stale)
+
+
 __all__ = [
     "LISTINGS",
     "TABLE",
@@ -167,4 +192,5 @@ __all__ = [
     "mirrors_of",
     "owners_of",
     "record_listing",
+    "stale_listings",
 ]

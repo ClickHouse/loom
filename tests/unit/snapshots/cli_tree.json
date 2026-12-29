@@ -82645,6 +82645,291 @@
       }
      ]
     },
+    "content": {
+     "prog": "loom content",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "content_cmd"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "content_cmd",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": "COMMAND",
+       "subcommands": {
+        "restore": {
+         "prog": "loom content restore",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "dry_run": true,
+          "apply_gated": true,
+          "func": "server.cli.content:_cmd_restore"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "shard",
+            "org",
+            "backup",
+            "warehouse",
+            "database",
+            "writer",
+            "search",
+            "cloud_service",
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "mutually_exclusive": [
+          {
+           "required": false,
+           "dests": [
+            "dry_run",
+            "dry_run"
+           ]
+          }
+         ],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--shard"
+           ],
+           "dest": "shard",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "builtins:int",
+           "required": true,
+           "help": "the shard to restore",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--org"
+           ],
+           "dest": "org",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "restore only this org's namespaces of the shard, in place (a shard whose warehouse ClickHouse Cloud backs up restores whole)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--backup"
+           ],
+           "dest": "backup",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the backup to restore: on ClickHouse Cloud the id of the service backup the new service was restored from (required there), otherwise a backup's directory name, the newest complete one by default",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--warehouse"
+           ],
+           "dest": "warehouse",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "whole shard: the warehouse whose writer service takes the restored database; on ClickHouse Cloud the new service the backup was restored into (required there), otherwise the lost shard's own warehouse by default",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--database"
+           ],
+           "dest": "database",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "whole shard: the restored database's name, <database>_r<shard> by default; on ClickHouse Cloud the restored service keeps the lost shard's, and no other is taken",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--writer"
+           ],
+           "dest": "writer",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "register --warehouse first, with this writer service endpoint, when it is not registered",
+           "metavar": "HOST:PORT"
+          },
+          {
+           "option_strings": [
+            "--search"
+           ],
+           "dest": "search",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the search service endpoint of the warehouse --writer registers (default: the writer's)",
+           "metavar": "HOST:PORT"
+          },
+          {
+           "option_strings": [
+            "--cloud-service"
+           ],
+           "dest": "cloud_service",
+           "action": "_StoreAction",
+           "default": "",
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "the ClickHouse Cloud service id of the warehouse --writer registers, whose backups then hold it",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--apply"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreFalseAction",
+           "default": true,
+           "const": false,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "set the namespaces restoring, restore the backup, replay the batch logs and point each namespace at its restored rows (default: dry run)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--dry-run"
+           ],
+           "dest": "dry_run",
+           "action": "_StoreTrueAction",
+           "default": true,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "report what --apply would write, write nothing (the default)",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "restore": "loom content restore"
+       },
+       "choices_help": [
+        {
+         "dest": "restore",
+         "help": "Restore content shard --shard from its backup and the batch logs written since: whole into a new shard, or with --org that org's namespaces in place while the shard's other orgs keep serving. Each namespace is left out of reads and named in coverage until it is back. A run started again goes on from its last finished step. On a shard a whole shard's restore replaced, a run removes only what its database still holds. Dry run by default: prints the namespaces and the backup, or what the replaced shard's database still holds.",
+         "metavar": "restore"
+        }
+       ]
+      }
+     ]
+    },
     "restore-drill": {
      "prog": "loom restore-drill",
      "usage": null,
@@ -91620,6 +91905,7 @@
     "restore-cleanup": "loom restore-cleanup",
     "governance-journal": "loom governance-journal",
     "backup": "loom backup",
+    "content": "loom content",
     "restore-drill": "loom restore-drill",
     "upgrade": "loom upgrade",
     "authority": "loom authority",
@@ -92153,6 +92439,11 @@
      "dest": "backup",
      "help": "Take native ClickHouse backups of Loom's table groups to backup_destination, record each one in loom.backup_points, and restore them into a fresh database.",
      "metavar": "backup"
+    },
+    {
+     "dest": "content",
+     "help": "Operate the content shards of a deployment under the Postgres authority.",
+     "metavar": "content"
     },
     {
      "dest": "restore-drill",

@@ -53,10 +53,22 @@ _EXTENSIONS = {
     "parquet": "parquet",
 }
 
-# Formats the server converts itself, never sent to an extractor service.
-SERVER_FORMATS = ("transcript",)
-_SERVER_EXTENSIONS = {"vtt": "transcript", "transcript.json": "transcript"}
-_SERVER_MEDIA_TYPES = {"text/vtt": "transcript"}
+# Formats the server converts itself, never sent to an extractor service: a transcript,
+# and mail (`.eml`, `.mbox`), which the server threads into one document a thread.
+TRANSCRIPT_FORMAT = "transcript"
+MAIL_FORMAT = "mail"
+SERVER_FORMATS = (TRANSCRIPT_FORMAT, MAIL_FORMAT)
+_SERVER_EXTENSIONS = {
+    "vtt": TRANSCRIPT_FORMAT,
+    "transcript.json": TRANSCRIPT_FORMAT,
+    "eml": MAIL_FORMAT,
+    "mbox": MAIL_FORMAT,
+}
+_SERVER_MEDIA_TYPES = {
+    "text/vtt": TRANSCRIPT_FORMAT,
+    "message/rfc822": MAIL_FORMAT,
+    "application/mbox": MAIL_FORMAT,
+}
 # A transcript in Loom's JSON form: a name whose last extension alone says only `json`.
 TRANSCRIPT_JSON_SUFFIX = ".transcript.json"
 

@@ -1928,7 +1928,7 @@ held back for a reason the dashboard does not know, and the CLI prints the code.
 
 From this release a grant to `public` serves only while its org's public grants are on
 ([public grants](../features/namespaces-and-sharing.md#public-grants)), and every org
-starts off: migration 526 adds `loom.org_public_grants`, and an org with no row is off.
+starts off: migration 527 adds `loom.org_public_grants`, and an org with no row is off.
 After the upgrade, each grant to `public`, on a collection or in a repository's audience
 grants, stays stored but opens nothing on this build until an org admin turns the switch
 on. Meanwhile a new one sent through an op is refused 403 `public_grants_off`, and one a
