@@ -34,8 +34,10 @@ from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunk_terms import TERM_MAX_BYTES
 from server.knowledge.domain.content_postings import Chunk, ScopeStats, TermStats
 from server.knowledge.domain.hidden_text import HELD, ChunkMark, HiddenSpan
+from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_postings as store
 from server.knowledge.store import shard_writes
+from server.knowledge.store.content_vectors import unembedded_metric
 from server.workers import leader, pass_context
 from tests.unit import clickhouse_local
 
@@ -453,6 +455,17 @@ class Recount:
         self.deadlines: list[Any] = []
         # The read bound each of the pass's other reads runs under, by its name.
         self.bounds: list[tuple[str, float]] = []
+        # ns_id -> its live documents as the count reads them and what `metering` sums of
+        # them; none: the sum is right
+        self.documents: dict[int, tuple[int, int]] = {}
+        # The namespaces marked for the count of their chunks without a vector, each one's
+        # read of them as (found, counted, queued), and the models each namespace's
+        # directory row names (one, `m1`, by default).
+        self.unembedded_marked: list[store.Mark] = []
+        self.unembedded: dict[int, tuple[int, int, int]] = {}
+        self.models: dict[int, tuple[str, ...]] = {}
+        # The counts' reads and correction rows, apart from the term counts'.
+        self.counts: list[tuple[Any, ...]] = []
         self.now = 0.0
         self.stale = False
         monkeypatch.setattr(
@@ -469,8 +482,13 @@ class Recount:
             "touched",
             "insert_term_counts",
             "clear_mark",
+            "unembedded_state",
         ):
             monkeypatch.setattr(store, name, getattr(self, name))
+        monkeypatch.setattr(store, "documents", self.count_documents)
+        monkeypatch.setattr(store, "unembedded", self.count_unembedded)
+        monkeypatch.setattr(metering_store, "insert", self.insert_count)
+        monkeypatch.setattr(content_recount.content_directory, "resolve", self.resolve)
         monkeypatch.setattr(content_recount.content_placement, "rows", self.rows)
         monkeypatch.setattr(content_recount.content_directory, "writer_client", self.client)
         monkeypatch.setattr(content_recount.org_registry, "work_refused", self.refused)
@@ -500,10 +518,24 @@ class Recount:
         return []
 
     async def rows(self, c: int, org_id: int, ns_ids: list[int]) -> dict[int, Any]:
-        return {n: SimpleNamespace(state=self.state[n], generation=3) for n in ns_ids}
+        return {
+            n: SimpleNamespace(
+                org_id=org_id,
+                ns_id=n,
+                org="acme",
+                namespace=f"docs-{n}",
+                state=self.state.get(n, "active"),
+                generation=3,
+            )
+            for n in ns_ids
+        }
 
-    async def marks(self, c: int) -> list[store.Mark]:
-        return self.marked[c]
+    async def resolve(self, org: str, names: list[str]) -> Any:
+        models = {n: self.models.get(int(n.removeprefix("docs-")), ("m1",)) for n in names}
+        return SimpleNamespace(placed={n: SimpleNamespace(models=m) for n, m in models.items()})
+
+    async def marks(self, c: int, pass_name: str = store.RECOUNT) -> list[store.Mark]:
+        return self.marked[c] if pass_name == store.RECOUNT else list(self.unembedded_marked)
 
     def bound(self, read: str) -> None:
         self.bounds.append((read, ch.class_timeout_s("read")))
@@ -561,9 +593,40 @@ class Recount:
         ch._check_attempt()
         self.sent.append(("insert", rows[0].ns_id, sorted((r.term, r.chunks) for r in rows)))
 
-    async def clear_mark(self, c: int, mark: store.Mark) -> None:
+    async def clear_mark(self, c: int, mark: store.Mark, pass_name: str = store.RECOUNT) -> None:
         ch._check_attempt()
-        self.sent.append(("clear", mark.ns_id))
+        if pass_name == store.RECOUNT:
+            self.sent.append(("clear", mark.ns_id))
+            return
+        self.unembedded_marked.remove(mark)
+        self.counts.append(("cleared", mark.ns_id))
+
+    async def count_documents(self, c: int, org_id: int, ns_id: int) -> store.Count:
+        self.bound("documents")
+        self.counts.append(("documents", ns_id))
+        found, counted = self.documents.get(ns_id, (0, 0))
+        return store.Count(found, counted)
+
+    async def unembedded_state(
+        self, c: int, org_id: int, ns_id: int, model: str, metric: str
+    ) -> tuple[int, bool]:
+        self.counts.append(("state", ns_id, model))
+        _, counted, queued = self.unembedded[ns_id]
+        return counted, bool(queued)
+
+    async def count_unembedded(
+        self, c: int, org_id: int, ns_id: int, model: str, metric: str
+    ) -> store.Unembedded:
+        self.counts.append(("unembedded", ns_id, model))
+        if ns_id in self.failing:
+            raise RuntimeError("MEMORY_LIMIT_EXCEEDED")
+        found, counted, queued = self.unembedded[ns_id]
+        return store.Unembedded(found, counted, queued, round((1_000 + self.now) * 1000))
+
+    async def insert_count(self, c: int, rows: list[dict[str, Any]], token: str) -> None:
+        ch._check_attempt()
+        for row in rows:
+            self.counts.append(("count", row["ns_id"], row["metric"], row["value"]))
 
 
 async def _pass(
@@ -653,6 +716,158 @@ async def test_corrections_are_inserted_before_the_mark_is_cleared(
     result, _ = await _pass()
     assert fake.sent[-2:] == [("insert", 2, [(0, -1), (7, -1)]), ("clear", 2)]
     assert (result.corrections, result.recounted) == (2, 1)
+
+
+async def test_the_documents_count_rides_one_step_and_lands_before_the_clear(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A marked namespace's live documents are read with the first step of its walk alone,
+    and that step's check, which holds nothing, brings their `metering` sum to the count
+    before the mark is cleared."""
+    fake = Recount(monkeypatch, _mark())
+    fake.postings[2] = 200
+    fake.documents[2] = (5, 3)
+    at_clear: list[list[tuple[Any, ...]]] = []
+    clear = fake.clear_mark
+
+    async def clear_mark(c: int, mark: store.Mark) -> None:
+        at_clear.append(list(fake.counts))
+        await clear(c, mark)
+
+    monkeypatch.setattr(store, "clear_mark", clear_mark)
+    result, _ = await _pass()
+    assert len(_sent(fake, "read")) == 2
+    assert at_clear == [[("documents", 2), ("count", 2, "documents", 2)]]
+    assert (result.counted, result.held_counts, result.recounted) == (1, 0, 1)
+
+
+async def test_a_held_step_holds_its_documents_count_and_the_mark_stays(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A head written during the step that carried the count holds the count with the step:
+    the count may have read a batch's `metering` delta and not its head. The mark stays, and
+    the walk through the held step reads the count again and decides it."""
+    fake = Recount(monkeypatch, _mark())
+    fake.reads[2, 0] = [{(8, 2): (1, 1)}, {}]
+    fake.written[2] = [{(8, 2)}, set()]
+    fake.documents[2] = (4, 3)
+    result, ctx = await _pass()
+    assert fake.counts == [("documents", 2)] and result.held_counts == 1
+    assert _sent(fake, "clear") == []
+    fake.documents[2] = (4, 4)
+    result, _ = await _pass(ctx.cursor)
+    assert fake.counts[1:] == [("documents", 2)]
+    assert (result.counted, result.recounted) == (0, 1)
+    assert _sent(fake, "clear") == [(2,)]
+
+
+async def test_a_namespace_that_leaves_active_gets_no_documents_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = Recount(monkeypatch, _mark())
+    fake.documents[2] = (1, 0)
+    rows = fake.rows
+
+    async def leaving(c: int, org_id: int, ns_ids: list[int]) -> dict[int, Any]:
+        found = await rows(c, org_id, ns_ids)
+        if _sent(fake, "read"):  # the check before the write
+            found[2].state = "dropping"
+        return found
+
+    monkeypatch.setattr(content_recount.content_placement, "rows", leaving)
+    result, _ = await _pass()
+    assert fake.counts == [("documents", 2)] and _sent(fake, "clear") == []
+    assert (result.counted, result.recounted) == (0, 0)
+
+
+async def test_the_pass_corrects_a_marked_count_of_chunks_without_a_vector(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each namespace marked for the count of its chunks without a vector is read under its
+    serving model. One with fewer such live chunks than it counts (a chunk outside its org's
+    cap whose version ended) is corrected after the settle wait and its mark cleared; one
+    with chunks queued, which a drain batch may be landing, and one whose head was written
+    meanwhile are held, as is one changing model, unread; one whose count is right, or 0,
+    has its mark cleared with no correction."""
+    fake = Recount(monkeypatch)
+    fake.unembedded_marked = [_mark(n) for n in (3, 4, 5, 6, 8, 9)]
+    fake.unembedded = {3: (0, 0, 0), 4: (1, 3, 0), 5: (1, 3, 2), 8: (0, 2, 0), 9: (2, 2, 0)}
+    fake.models[6] = ("m1", "m2")
+    fake.written[8] = [{(1, 1)}]
+    result, ctx = await _pass()
+    m1 = unembedded_metric("m1")
+    assert fake.counts == [
+        ("state", 3, "m1"),
+        ("cleared", 3),
+        ("state", 4, "m1"),
+        ("unembedded", 4, "m1"),
+        ("state", 5, "m1"),
+        ("state", 8, "m1"),
+        ("unembedded", 8, "m1"),
+        ("state", 9, "m1"),
+        ("unembedded", 9, "m1"),
+        ("cleared", 9),
+        ("count", 4, m1, -2),
+        ("cleared", 4),
+    ]
+    assert (result.counted, result.held_counts) == (1, 2)
+    assert [m.ns_id for m in fake.unembedded_marked] == [5, 6, 8]
+    assert fake.since == [995_000, 995_000] and fake.now == 5.0 and not ctx.idle
+
+
+async def test_a_pass_with_no_mark_is_idle_and_one_that_clears_a_mark_is_not(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = Recount(monkeypatch)
+    _, ctx = await _pass()
+    assert ctx.idle and fake.counts == []
+    fake.unembedded_marked = [_mark(4)]
+    fake.unembedded = {4: (3, 3, 0)}
+    _, ctx = await _pass()
+    assert not ctx.idle and fake.now == 0.0 and fake.unembedded_marked == []
+
+
+async def test_one_namespaces_failed_count_leaves_the_others_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = Recount(monkeypatch)
+    fake.unembedded_marked = [_mark(4), _mark(5)]
+    fake.unembedded = {4: (1, 3, 0), 5: (1, 3, 0)}
+    fake.failing = {4}
+    result, ctx = await _pass()
+    assert ("count", 5, unembedded_metric("m1"), -2) in fake.counts and result.counted == 1
+    assert [m.ns_id for m in fake.unembedded_marked] == [4]
+    assert [what for what, _, _ in ctx.failures] == ["content namespace 4"]
+
+
+async def test_the_counts_follow_the_walks_checks_within_the_time_they_leave(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The count of chunks without a vector is read once the walks' checks, and the marks
+    they clear, are in, and a namespace's read starts only while the pass has time left
+    for its settle wait: the second marked one keeps its mark for a later pass."""
+    fake = Recount(monkeypatch, _mark(2))
+    fake.unembedded_marked = [_mark(2), _mark(3)]
+    fake.unembedded = {2: (1, 2, 0), 3: (1, 2, 0)}
+    state, count = fake.unembedded_state, fake.count_unembedded
+
+    async def after_the_clear(*args: Any) -> tuple[int, bool]:
+        assert _sent(fake, "clear") == [(2,)]
+        return await state(*args)
+
+    async def a_second(*args: Any) -> Any:
+        found = await count(*args)
+        fake.now += 1.0
+        return found
+
+    monkeypatch.setattr(store, "unembedded_state", after_the_clear)
+    monkeypatch.setattr(store, "unembedded", a_second)
+    # The walk's read and settle wait take 6 s of the 11.5, and the first count's read 1 s,
+    # which leaves less than the settle wait.
+    result, _ = await _pass(time_left=11.5)
+    assert [c for c in fake.counts if c[0] == "unembedded"] == [("unembedded", 2, "m1")]
+    assert [m.ns_id for m in fake.unembedded_marked] == [3]
+    assert result.counted == 1
 
 
 @pytest.mark.parametrize("ranges", [1, 10])
@@ -1293,18 +1508,19 @@ async def test_the_plan_the_shard_clock_and_the_check_get_the_pass_time(
 ) -> None:
     """The plan gets what a step's reads get, half of what the pass has left after the
     settle wait, and each read of a step's check half of what the pass has left, but neither
-    less than the read class's 30 s; the shard's clock is read within its step's bound. A
-    pass with less than twice the read class's 30 s left after the settle wait sends
-    nothing. Outside a supervised pass all keep the read class's 30 s."""
+    less than the read class's 30 s; the shard's clock and the documents count are read
+    within their step's bound. A pass with less than twice the read class's 30 s left after
+    the settle wait sends nothing. Outside a supervised pass all keep the read class's 30 s."""
     fake = Recount(monkeypatch, _mark())
     monkeypatch.setattr(content_recount.ch.settings, "ch_timeout_read_s", 30.0)
     fake.reads[2, 0] = [{(7, 0): (-1, -1)}]
     fake.written[2] = [{(7, 0)}]
-    reads = ["plan", "now_ms", "written_since", "touched"]
+    reads = ["plan", "now_ms", "documents", "written_since", "touched"]
     # The pass starts at 0 with 3,000 s left: the plan and the step get 2,995 / 2 = 1,497.5 s.
     # The read takes 1 s and the settle wait 5 s, so the check runs at 6 and gets 2,994 / 2.
     await _pass(time_left=3000.0)
-    assert fake.bounds == list(zip(reads, [1497.5, 1497.5, 1497.0, 1497.0], strict=True))
+    bounds = [1497.5, 1497.5, 1497.5, 1497.0, 1497.0]
+    assert fake.bounds == list(zip(reads, bounds, strict=True))
     # The next pass starts at 6 with 45 s left: 40 s after the settle wait is under twice
     # the read class's 30 s, so it sends nothing and the next pass starts at the namespace.
     fake.bounds.clear()
@@ -1313,7 +1529,7 @@ async def test_the_plan_the_shard_clock_and_the_check_get_the_pass_time(
     # With 65.5 s left, the plan and the step get 60.5 / 2 = 30.25 s; the check runs with
     # 59.5 s left, and its half, 29.75 s, is raised to 30 s.
     await _pass(time_left=65.5)
-    assert fake.bounds == list(zip(reads, [30.25, 30.25, 30.0, 30.0], strict=True))
+    assert fake.bounds == list(zip(reads, [30.25, 30.25, 30.25, 30.0, 30.0], strict=True))
     fake.bounds.clear()
     await _pass()
     assert fake.bounds == [(read, 30.0) for read in reads]

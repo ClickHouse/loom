@@ -1693,7 +1693,6 @@ async def _eligible_sources(
     """The rows whose copies the plan may read, each crawl's generation, and the bound of
     each source assigned to a worker subject, all by (namespace, source id)."""
     from server.knowledge.app import crawl_authority, mirror_readiness
-    from server.knowledge.store import sources as source_store
 
     eligible = []
     crawl_generations: dict[tuple[str, str], str] = {}
@@ -1726,25 +1725,22 @@ async def _eligible_sources(
         if mode == "crawl":
             if plan._scope_frozen and key not in plan._crawl_pins:
                 continue
+            if plan._auth is None or current_auth() is not plan._auth:
+                continue
             try:
-                source = await source_store.latest_source(plan.org, row["namespace"], row["name"])
-                if (
-                    source is None
-                    or source.source_id != row["source_id"]
-                    or plan._auth is None
-                    or current_auth() is not plan._auth
-                ):
-                    continue
-                pinned = plan._crawl_pins.get(key)
-                if pinned is not None and (
-                    crawl_authority.scope(source) != crawl_authority.scope(pinned)
-                    or source.approval_enc != pinned.approval_enc
-                    or source.registrant_subject != pinned.registrant_subject
-                    or source.secret_enc != pinned.secret_enc
-                ):
-                    continue
                 await check_authorized(plan._auth, Role.VIEWER, plan.org, row["namespace"])
-                await crawl_authority.validate_indexed(source)
+                source = await indexed_crawl(plan.org, row)
+                pinned = plan._crawl_pins.get(key)
+                if source is None or (
+                    pinned is not None
+                    and (
+                        crawl_authority.scope(source) != crawl_authority.scope(pinned)
+                        or source.approval_enc != pinned.approval_enc
+                        or source.registrant_subject != pinned.registrant_subject
+                        or source.secret_enc != pinned.secret_enc
+                    )
+                ):
+                    continue
                 crawl_generations[key] = source.crawl_generation
                 eligible.append(row)
                 if not plan._scope_frozen:
@@ -1755,6 +1751,24 @@ async def _eligible_sources(
         if mode == "connected" and await _connected_eligible(plan, row):
             eligible.append(row)
     return eligible, crawl_generations, bounds
+
+
+async def indexed_crawl(org: str, row: Mapping[str, Any]) -> KnowledgeSource | None:
+    """The registration of the crawl-credential source `row` names (a row of
+    `store.active_sources`), while it is still the one registered under its name and its
+    approval lets a read serve its indexed copies (`crawl_authority.validate_indexed`);
+    None when another registration replaced it. No caller's own authorization is judged:
+    a read plan checks its caller's, and a judgement of other people's reads
+    (`item_check.readers_by_item`) checks none. Raises what a read raises, and when the
+    approval does not hold."""
+    from server.knowledge.app import crawl_authority
+    from server.knowledge.store import sources as source_store
+
+    source = await source_store.latest_source(org, row["namespace"], row["name"])
+    if source is None or source.source_id != row["source_id"]:
+        return None
+    await crawl_authority.validate_indexed(source)
+    return source
 
 
 async def _connected_eligible(plan: ReadPlan, row: dict[str, Any]) -> bool:

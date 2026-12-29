@@ -17,8 +17,17 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence, Set
-from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Iterator,
+    Sequence,
+    Set,
+)
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager, nullcontext
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
@@ -167,6 +176,23 @@ def step_tag(step: str) -> str:
 
 def query_step_tag(step: str) -> AbstractContextManager[None]:
     return query_tag(step_tag(step))
+
+
+# The step a content statement's tag names the namespaces it reads by: `ns=<id>,<id>`.
+NAMESPACES_STEP = "ns="
+
+
+def namespaces_tag(ns_ids: Iterable[int]) -> AbstractContextManager[None]:
+    """Name the content namespaces `ns_ids` a block's statements read, a step after the
+    current tag (`NAMESPACES_STEP`), so the content metering worker meters a statement's
+    CPU to them (docs/architecture/content-shards.md#metering). An empty list, or one that
+    does not fit beside the whole current tag, names none: the worker then splits the
+    statement over every namespace of its org on the shard."""
+    named = sorted(set(ns_ids))
+    step = NAMESPACES_STEP + ",".join(str(n) for n in named)
+    if not named or len(current_query_tag()) + 1 + len(step) > _QUERY_TAG_MAX:
+        return nullcontext()
+    return query_step_tag(step)
 
 
 # The ClickHouse `quota_key` of the current read: `<org>:<subject>` for a verified

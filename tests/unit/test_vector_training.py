@@ -519,14 +519,14 @@ async def test_a_servers_processes_take_the_training_lock_one_at_a_time(
     # Another process holds it: the training waits.
     other = os.open(path, os.O_RDWR | os.O_CREAT)
     file_lock.lock_exclusive(other)
-    waiting = asyncio.create_task(vt._training_lock())
+    waiting = asyncio.create_task(vt.training_lock())
     await asyncio.sleep(0.05)
     assert not waiting.done()
     os.close(other)
     held = await asyncio.wait_for(waiting, 1)
     assert _locked(path)
     # A wait cancelled while another holds it leaves nothing held.
-    second = asyncio.create_task(vt._training_lock())
+    second = asyncio.create_task(vt.training_lock())
     await asyncio.sleep(0.05)
     second.cancel()
     await asyncio.gather(second, return_exceptions=True)
@@ -547,7 +547,7 @@ async def test_a_cancelled_trainings_k_means_holds_the_lock_until_its_thread_end
         raise vt.Stopped()
 
     monkeypatch.setattr(vector_lists, "train", train)
-    lock = await vt._training_lock()
+    lock = await vt.training_lock()
     task = asyncio.create_task(vt._k_means(_trainer(), lock, np.zeros((1, 2), np.int8), 1, 1))
     await asyncio.to_thread(started.wait, 5)
     task.cancel()

@@ -4105,8 +4105,11 @@ The To decide tabs, in order:
   If the list fails, choose **Retry**. The dashboard shows duplicate lists and repairs to
   admins. An admin with access to only part of the namespace can still review duplicate documents.
   At the limit, **Review the 50 largest groups** previews the loaded groups. Otherwise choose **Review all duplicate memories**. Each selected
-  group lists the memory to keep and the copies to delete. Keep the canonical memory or the newest
-  by first write time. Uncheck any group to leave it alone. This needs no model.
+  group lists the memory to keep and the copies to delete. Choose **Keep the original in each group**
+  to keep the memory the copies point to. **Keep newest in each group** uses the time each
+  memory was first saved. Uncheck any group to leave it alone. This needs no model.
+  If two keys look the same, compare the writers and memory IDs. Open a copy and choose
+  **Open original** to follow it by ID. If the ID no longer matches, refresh the list.
   **Preview merges** skips memories in open conflicts and values kept with
   **Allow both**. It asks the model for the text of each group and writes nothing.
   Under `LOOM_LLM_PROVIDER=none` it is
@@ -4199,20 +4202,21 @@ The To decide tabs, in order:
   for such a caller alone. **Waiting for review** lists the runs whose rows wait, each
   opening the dry run of that run's rows, or of its Declared complete writes with **Mark
   reviewed**. Under it, **Rows** and **Removal lapsed** list a label namespace's rows,
-  each with its cited items and how many it cites that the caller cannot read, and
-  **Declared complete** and **External content** list a target's writes, with a target
-  admin's count of the rows it cannot read; a write's **Declassify** drops the namespaces
-  of its label whose declassify role the caller holds, and **Mark reviewed** marks its
-  run's writes reviewed, those made in no run included. A row written in a run links
-  **Reads of this run** to the Audit log's [Reads tab](#the-admin-drawer) filtered by that
-  run, for a caller that tab is shown to. A row whose label names a namespace the caller
-  does not read shows how many in place of its title.
-  **Declassify** opens the dry run (`governance.declassify`): its count, the titles the
-  caller reads, the rest grouped, and the namespaces dropped; the confirm sends the dry
-  run's hash, and a selection that changed since is refused, read again and shown with
-  "The selection changed; review the new count before confirming." A run with more rows
-  than one call takes (`declassify_rows_max`) is declassified in parts: the dialog takes a
-  written-from and written-before time and dry-runs the run's rows written in that range.
+  each with its cited items and how many it cites that the caller cannot read (none of
+  the documents a write drawn from per-item reads cited, which its audit row does not
+  keep), and **Declared complete** and **External content** list a target's writes, with
+  a target admin's count of the rows it cannot read; a write's **Declassify** drops the
+  namespaces of its label whose declassify role the caller holds, and **Mark reviewed**
+  marks its run's writes reviewed, those made in no run included. A row written in a run
+  links **Reads of this run** to the Audit log's [Reads tab](#the-admin-drawer) filtered
+  by that run, for a caller that tab is shown to. A row whose label names a namespace the
+  caller does not read shows how many in place of its title. **Declassify** opens the dry
+  run (`governance.declassify`): its count, the titles the caller reads, the rest
+  grouped, and the namespaces dropped; the confirm sends the dry run's hash, and a
+  selection that changed since is refused, read again and shown with "The selection
+  changed; review the new count before confirming." A run with more rows than one call
+  takes (`declassify_rows_max`) is declassified in parts: the dialog takes a written-from
+  and written-before time and dry-runs the run's rows written in that range.
 - **Other**: what waits in the worklist kinds that have no tab of their own (memories a
   person contradicted, misleading memories, evidence that changed, stale document
   sections, team vocabulary terms and verifications, overdue stewardship reviews, suite
