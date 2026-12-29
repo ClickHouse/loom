@@ -539,22 +539,22 @@ of such a version `imported`.
 
 A `memory.pin` that restates the live value keeps each of the row's `source_trace`,
 `source_class` and `source_resource_id` its request does not change: a pin of the same
-text says nothing about where the text came from. A trace or a resource id sent back as
-the row holds it is kept, not named, so a caller that reads a row and pins it with both
-keeps what one that sends neither keeps. The trace kept may be one only the server
-writes, and the class kept is the stored one, so a row that stores none keeps none and
-reads `imported`. Another trace, another resource id and a class the request names are
-the caller's, decided as on any write. A request that names another trace and no class
-stores the class that trace gives any write, not the stored one, so no version holds a
-trace beside the class of another version. The pin keeps the row's grade and evidence,
-such as a `cited` row's references, when it names no other trace and no other resource
-id; a pin that names one sets them as any write does. The pin restates the live value
-when it sends the value as it was written or as a read serves it: a read can serve an
-object without its null members and empty objects, and a whole float as an integer. For
-the rest of the write a value sent as a read serves it is a changed value: a
-`read_only` lock refuses it, the reinforcement count restarts, and the tags and
-`evidence_class` are the request's. A pin of another value and a `memory.set` store
-what their request says.
+text says nothing about where the text came from. A trace a request may carry, or a
+resource id, sent back as the row holds it is kept, not named, so a caller that reads a
+row and pins it with both keeps what one that sends neither keeps. The trace kept may
+be one only the server writes, and the class kept is the stored one, so a row that
+stores none keeps none and reads `imported`. Another trace, another resource id and a
+class the request names are the caller's, decided as on any write. A request that names
+another trace and no class stores the class that trace gives any write, not the stored
+one, so no version holds a trace beside the class of another version. The pin keeps the
+row's grade and evidence, such as a `cited` row's references, when it names no other
+trace and no other resource id; a pin that names one sets them as any write does. The
+pin restates the live value when it sends the value as it was written or as a read
+serves it: a read can serve an object without its null members and empty objects, and a
+whole float as an integer. For the rest of the write a value sent as a read serves it
+is a changed value: a `read_only` lock refuses it, the reinforcement count restarts,
+and the tags and `evidence_class` are the request's. A pin of another value and a
+`memory.set` store what their request says.
 
 `actor` names who wrote the value a version holds. A write of a value stores its caller:
 `memory.set`, `memory.pin`, `memory.bulk_set`, `memory.amend`, and a caller's
