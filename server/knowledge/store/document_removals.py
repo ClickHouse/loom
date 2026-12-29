@@ -619,12 +619,16 @@ async def rewrite(
     state: str,
     hold_ids: Sequence[int] | None,
     pass_id: str | None,
+    removed_versions: Mapping[Key, int] | None = None,
     ch: _CHClient | None = None,
 ) -> set[Key]:
     """A new version of each record in `state`, every other column carried; `hold_ids`
-    and `pass_id` replaced unless None. Only a record whose stored row is still in the
-    state it was read in is written: one another writer moved since (a removal over a
-    candidate being cancelled) or with no stored row is left. Answers the keys written."""
+    and `pass_id` replaced unless None. `removed_versions` is record key to the version
+    of the head read at its address, which the new version of that record holds
+    (`removed_version`); a record it does not name carries the one it stored. Only a
+    record whose stored row is still in the state it was read in is written: one another
+    writer moved since (a removal over a candidate being cancelled) or with no stored row
+    is left. Answers the keys written."""
     read = {(r.address_sha256, r.removal_id): r.state for r in records}
     heads = await stored(org, namespace, list(read), ch=ch)
     changes: dict[str, Any] = {"state": state}
@@ -632,8 +636,15 @@ async def rewrite(
         changes["hold_ids"] = [int(h) for h in hold_ids]
     if pass_id is not None:
         changes["pass_id"] = pass_id
+    held = removed_versions or {}
     kept = {key: row for key, row in heads.items() if row["state"] == read.get(key)}
-    await insert([rewritten(row, **changes) for row in kept.values()], ch=ch)
+    await insert(
+        [
+            rewritten(row, **changes, **({"removed_version": held[key]} if key in held else {}))
+            for key, row in kept.items()
+        ],
+        ch=ch,
+    )
     return set(kept)
 
 

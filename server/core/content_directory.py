@@ -40,7 +40,7 @@ import logging
 import math
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -139,6 +139,10 @@ class Entry:
 
     def shard_ids(self) -> tuple[int, ...]:
         return tuple(dict.fromkeys(r.shard for r in self.shards))
+
+    def buckets_on(self, shard: int) -> list[int]:
+        """The writer buckets whose documents `shard` holds."""
+        return [b for r in self.shards if r.shard == shard for b in range(r.first, r.last + 1)]
 
     def lease_names(self) -> list[str]:
         return writer_leases(self.org_id, self.ns_id, self.writer_buckets)
@@ -978,6 +982,15 @@ async def org_entries(org: str, namespaces: Sequence[str] | None = None) -> list
         names,
     )
     return [_entry(org, int(r["org_id"]), r) for r in rows]
+
+
+async def placed_orgs(orgs: Collection[str]) -> set[str]:
+    """Those of `orgs` with a content namespace."""
+    rows = await pg.fetch(
+        "SELECT DISTINCT org FROM loom.content_namespaces WHERE org = ANY($1::text[])",
+        sorted(orgs),
+    )
+    return {str(r["org"]) for r in rows}
 
 
 async def any_placed() -> bool:
