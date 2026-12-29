@@ -4972,6 +4972,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "source card mail fields": lambda c: catalog.read_mail("acme", "docs", [("notes", "s1")], ch=c),  # type: ignore[arg-type]
+    # The stamp pass's read of what a worker source's card says it needs.
+    "source card acknowledgement fields": lambda c: catalog.read_ack_fields(
+        "acme",
+        "docs",
+        [("notes", "s1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # The list a mail source's upload is stored with: its mailbox's newest thread's.
     "newest thread list of a mailbox": lambda c: source_store.mailbox_access(
         "acme",
@@ -5072,6 +5079,7 @@ _STOOD_IN: dict[str, pytest.MarkDecorator | tuple[pytest.MarkDecorator, ...]] = 
     "withheld sources": pytest.mark.ack_due,
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,
+    "source card acknowledgement fields": pytest.mark.source_controls,
     "disclosure rights": pytest.mark.source_controls,
     "worker-fed source's card terms": pytest.mark.source_controls,
     "worker-fed sources' cards": pytest.mark.source_controls,

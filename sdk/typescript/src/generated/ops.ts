@@ -14780,6 +14780,7 @@ export interface KnowledgeSourceAccessRule {
   reader_count?: number | null;
   acknowledgement?: "ok" | "ack_due" | "declaration_due" | "withheld" | null;
   acknowledgement_due_at?: string | null;
+  acknowledgement_needed?: boolean | null;
   upstream_rights?: "per_item" | "none" | null;
   upstream_rights_at?: string | null;
   upstream_rights_by?: string | null;
@@ -17894,6 +17895,8 @@ export interface KnowledgeSourceWorkerTableContract {
   deletion_mode: "column" | "snapshot" | "listing";
   /** With per_document access: the seconds after a row's access list was read upstream that it is sent with it. */
   permission_lag_s?: number | null;
+  /** What the profile does with the access columns the table holds: `use` reads them, `ignore` reads none, so a source read by every reader of the namespace needs a… */
+  acl_columns?: string | null;
   /** What the turn's contract checks found; none before they ran. */
   kit?: KnowledgeSourceWorkerTableKit | null;
 }
@@ -17988,7 +17991,7 @@ export interface KnowledgeSourceWorkerCommitInput {
   link_pattern_check?: KnowledgeSourceWorkerLinkPatternCheck | null;
   /** With `done`, on a turn whose claim named `qualify.revision`: the contract the revision declares, sent in place of `contract`, which such a turn does not store. */
   revision_contract?: DeclaredContract | null;
-  /** With `done`, from a table or push reader: the contract it reads under and what its contract checks found, shown on the source while it is assigned on this… */
+  /** From a table or push reader: the contract it reads under and what its contract checks found, stored with `done` and shown on the source while it is assigned on… */
   table_contract?: KnowledgeSourceWorkerTableContract | null;
   /** With `done`: the turn kept its cursor on a page where a document failed with `upstream_unavailable` or `timeout`, spending one of the claim's… */
   held?: boolean;

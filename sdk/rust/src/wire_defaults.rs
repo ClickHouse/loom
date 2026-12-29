@@ -12802,6 +12802,9 @@ fn default_knowledge_source_access_rule_acknowledgement(
 fn default_knowledge_source_access_rule_acknowledgement_due_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_access_rule_acknowledgement_needed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_access_rule_upstream_rights(
 ) -> Option<KnowledgeSourceAccessRuleUpstreamRights> {
     serde_json::from_str("null").expect("schema default")

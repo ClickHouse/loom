@@ -76645,6 +76645,8 @@ pub struct KnowledgeSourceAccessRule {
     pub acknowledgement: Option<KnowledgeSourceAccessRuleAcknowledgement>,
     #[serde(default = "default_knowledge_source_access_rule_acknowledgement_due_at")]
     pub acknowledgement_due_at: Option<String>,
+    #[serde(default = "default_knowledge_source_access_rule_acknowledgement_needed")]
+    pub acknowledgement_needed: Option<bool>,
     #[serde(default = "default_knowledge_source_access_rule_upstream_rights")]
     pub upstream_rights: Option<KnowledgeSourceAccessRuleUpstreamRights>,
     #[serde(default = "default_knowledge_source_access_rule_upstream_rights_at")]
@@ -90155,6 +90157,12 @@ pub struct KnowledgeSourceWorkerTableContract {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub acl_columns: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub kit: Option<Option<KnowledgeSourceWorkerTableKit>>,
 }
 impl KnowledgeSourceWorkerTableContract {
@@ -90169,6 +90177,7 @@ impl KnowledgeSourceWorkerTableContract {
             access,
             deletion_mode,
             permission_lag_s: None,
+            acl_columns: None,
             kit: None,
         }
     }
@@ -90182,6 +90191,14 @@ impl KnowledgeSourceWorkerTableContract {
     }
     pub fn permission_lag_s_null(mut self) -> Self {
         self.permission_lag_s = Some(None);
+        self
+    }
+    pub fn acl_columns(mut self, acl_columns: impl Into<String>) -> Self {
+        self.acl_columns = Some(Some(acl_columns.into()));
+        self
+    }
+    pub fn acl_columns_null(mut self) -> Self {
+        self.acl_columns = Some(None);
         self
     }
     pub fn kit(mut self, kit: KnowledgeSourceWorkerTableKit) -> Self {
