@@ -1024,9 +1024,11 @@ resolved: one, more, or the whole org. The class sets the search's deadline, its
 `OP_SHAPE_BUDGETS_P99_MS`, and C. The search embeds its query once for each serving model,
 and beside the embeds plans each shard's statement from this process's caches: each slice's
 plan (`vector_codes.slice_stats`, refreshed by the bitmaps' counts each candidate statement
-returns), a statement a shard for what the cache misses, and the lexical leg's plan of the
-whole scope ([the lexical leg](#the-lexical-leg)), for the caller's readable share of the
-scope's code rows as the bitmaps count them.
+returns, and read again `knowledge_bm25_corpus_ttl_s` after its last read, so a raised probe
+count or a new generation reaches a caller however often it searches), a statement a shard
+for what the cache misses, and the lexical leg's plan of the whole scope ([the lexical
+leg](#the-lexical-leg)), for the caller's readable share of the scope's code rows as the
+bitmaps count them.
 
 Each shard planned gets one candidate statement, whatever its slice count, all sent at once
 to the warehouse's search service (`content_search.candidate_sql`). It computes the caller's
@@ -1090,9 +1092,9 @@ shard is sent its vector leg alone. The searches of a process that miss the same
 statistics, or the same slices' plans for the same caller, share one read while it runs. The
 cut-off stops only a search's wait for that read: the read runs on and fills its cache, so
 the next search of the scope finds the term statistics, and the caller's next search the
-plans. A read older than the search's budget outlived the search that started it and may
-have stalled, so a search then sends its own, which the later ones share, while the old one
-runs on. A shared read counts on no search's scan slots ([search cost per
+plans. A read older than `content_shared_read_budgets` of the search's budgets outlived the
+searches that started it and may have stalled, so a search then sends its own, which the
+later ones share, while the old one runs on. A shared read counts on no search's scan slots ([search cost per
 tenant](failure-and-recovery.md#search-cost-per-tenant)), so one search's refusal fails no
 other. A query with no term long enough to index reads no term statistics, as its lexical
 leg has nothing to read. An answer the deadline cut, a shard or the term statistics that

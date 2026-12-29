@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import functools
-import math
 import time
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -76,8 +75,7 @@ _SCOPES: TtlCache[tuple[int, tuple[Slice, ...]], _Scope] = TtlCache(
     maxweight=_UNITS_KEPT,
 )
 # The rollup reads running, by (the cache's generation, org_id, the scope's slices, the
-# terms read). A read started before a clear fills nothing, so later misses start another,
-# as does a miss once the read is older than its `max_age_s`.
+# terms read). A read started before a clear fills nothing, so later misses start another.
 _READS: SingleFlight[tuple[int, int, tuple[Slice, ...], frozenset[int]], _Scope] = SingleFlight()
 
 
@@ -113,13 +111,12 @@ def _read(
 
 
 async def scope_stats(
-    org_id: int, scope: Sequence[Slice], terms: Sequence[int], *, max_age_s: float = math.inf
+    org_id: int, scope: Sequence[Slice], terms: Sequence[int], *, max_age_s: float
 ) -> ScopeStats:
     """The statistics of the slices `scope` of org `org_id` for `terms`: the process's entry
     while it is younger than `knowledge_bm25_corpus_ttl_s` and holds every term, and
     otherwise one read of the rollup, shared with the other misses of the same scope and
-    terms while it runs and started less than `max_age_s` ago. It counts on no caller's scan
-    slots, as every caller that joins it takes its answer."""
+    terms while it runs and started less than `max_age_s` ago."""
     key = (org_id, tuple(sorted(set(scope))))
     terms = list(dict.fromkeys(t for t in terms if t != CORPUS_TERM))
     kept = _SCOPES.get(key)

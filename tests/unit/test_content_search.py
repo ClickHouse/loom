@@ -30,7 +30,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from server.core import bm25, ch, ch_request_cost, content_directory, pg, scan_slots
+from server.core import bm25, ch, ch_request_cost, content_directory, pg, scan_slots, ttl_cache
 from server.core.content_directory import Entry, Resolution, ShardRange
 from server.core.content_placement import Placed
 from server.core.errors import AuthInsufficientError, BackendUnavailableError
@@ -58,6 +58,7 @@ from server.observability.budget_shape import budget_shape_var
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.unit import clickhouse_local
+from tests.unit.clock_fake import ManualClock
 from tests.unit.test_vector_leg import (
     _QUERY_LOG,
     ANA,
@@ -933,7 +934,8 @@ class _Search:
     ...) after `delays[(kind, shard)]` or `delays[kind]`, each kind or (kind, shard) of
     `held` only once `release` is set, and each of `fail` failing; recording each candidate
     statement's shard and parameters, each other statement as (kind, shard) when sent
-    (`asked`) and when answered (`done`), and each recall sample offered. A follow-up
+    (`asked`) and when answered (`done`), and each recall sample offered. A candidate
+    statement returns the bitmaps' counts `counted` holds for its namespaces, and a follow-up
     answers with `follow_placed` for the `placement` rows it names."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, entries: Sequence[Entry]) -> None:
@@ -944,6 +946,7 @@ class _Search:
         self.release = asyncio.Event()
         self.placed: dict[int, Placed] = {}
         self.follow_placed: dict[int, Placed] = {}
+        self.counted: dict[int, tuple[int, int]] = {}
         self.sent: list[tuple[int, dict[str, Any]]] = []
         self.asked: list[tuple[str, int]] = []
         self.done: list[tuple[str, int]] = []
@@ -1002,7 +1005,8 @@ class _Search:
             on = [e for e in self.entries if e.shard_ids() == (shard,)]
             vector = [Candidate(shard, e.ns_id, "m", _doc(shard), 1, 0, 5) for e in on]
             lexical = [Hit(e.ns_id, shard, 1, 0, 1, 0, 0, 2.0) for e in on if self.lexical]
-            return ShardAnswer(shard, vector, lexical, self._placement(), {})
+            counted = {e.ns_id: self.counted[e.ns_id] for e in on if e.ns_id in self.counted}
+            return ShardAnswer(shard, vector, lexical, self._placement(), counted)
 
         async def rescore(client: Any, org_id: int, part: Any, q: Any, **kw: Any) -> list[Rescored]:
             await act("rescore", _shard_of(client))
@@ -1323,7 +1327,7 @@ async def test_searches_that_miss_the_same_plan_or_term_statistics_share_one_rea
     assert len(reads) == 1 and len(fakes.sent) == 10
 
 
-async def test_a_shared_plan_or_term_statistics_read_counts_on_no_searchs_scan_slots(
+async def test_a_shared_plan_or_term_statistics_read_counts_on_no_search_scan_slots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Two searches on different scan slot accounts share each plan read and the rollup
@@ -1357,12 +1361,13 @@ async def test_a_shared_plan_or_term_statistics_read_counts_on_no_searchs_scan_s
 
 
 @pytest.mark.parametrize("stuck", ["plan", "stats"])
-async def test_a_search_sends_its_own_read_once_the_shared_one_is_older_than_the_budget(
+async def test_a_search_sends_its_own_read_once_the_shared_one_is_older_than_a_few_budgets(
     monkeypatch: pytest.MonkeyPatch, stuck: str
 ) -> None:
-    """Shard 2's plan read, or the rollup read, stalls. The next search joins it while it is
-    younger than the class's budget and loses that part too; once it is older, a search
-    sends a read of its own, which answers, and the search after that reads what it kept."""
+    """Shard 2's plan read, or the rollup read, stalls. A later search joins it while it is
+    younger than `content_shared_read_budgets` of the class's budgets and loses that part
+    too; once it is that old, a search sends a read of its own, which answers, and the
+    search after that reads what it kept."""
     scope_stats = content_bm25.scope_stats
     fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("more", NS + 1, 2)])
     monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
@@ -1385,14 +1390,40 @@ async def test_a_search_sends_its_own_read_once_the_shared_one_is_older_than_the
     monkeypatch.setattr(content_term_stats, "scope_rows", scope_rows)
     if stuck == "plan":
         fakes.held.add(("plan", 2))
-    for _ in range(2):
+    shared_age = 0.3 * settings.content_shared_read_budgets
+    for age in (0.0, 0.3, shared_age - 0.01):
+        now[0] = age
         answer = await fakes.search()
         assert _reasons(answer) == [("deadline", "partial")] and sent() == 1
-    now[0] = 0.3
+    now[0] = shared_age
     fakes.held.clear()
     for _ in range(2):
         answer = await fakes.search()
         assert (answer.answered, answer.coverage) == (2, []) and sent() == 2
+
+
+async def test_the_counts_a_search_keeps_in_a_slices_plan_leave_its_expiry_as_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each candidate statement's counts refresh the slice's kept plan, but the plan still
+    expires a TTL after its read: a caller that searches more often than the TTL reads it
+    again then, so a raised probe count or a new generation reaches it."""
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1)])
+    clock = ManualClock(t=100.0)
+    for module in (app, vector_leg, ttl_cache):
+        monkeypatch.setattr(module, "time", clock)
+    monkeypatch.setattr(app.settings, "knowledge_bm25_corpus_ttl_s", 60.0)
+    fakes.counted[NS] = (400, 1000)
+
+    def readable() -> list[int]:
+        keys = app._slice_stats.keys_where(lambda key: True)
+        return [kept[1].readable for k in keys if (kept := app._slice_stats.get(k))]
+
+    for at, reads in ((100, 1), (125, 1), (150, 1), (175, 2)):
+        clock.t = at
+        answer = await fakes.search()
+        assert answer.coverage == [] and fakes.asked.count(("plan", 1)) == reads
+        assert readable() == [400]
 
 
 @pytest.mark.parametrize("failed", [True, False])

@@ -6,6 +6,7 @@ modules' statements from rows, and the shard's page statement on clickhouse-loca
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
@@ -804,6 +805,13 @@ async def test_a_failing_shard_is_noted_and_the_pass_goes_on(world: Any) -> None
 # -- the pod cache ------------------------------------------------------------------------
 
 
+async def _scope_stats(
+    org_id: int, scope: Sequence[tuple[int, int]], terms: list[int]
+) -> ScopeStats:
+    """The scope's statistics, joining a running read of any age."""
+    return await content_bm25.scope_stats(org_id, scope, terms, max_age_s=math.inf)
+
+
 def _postings(stats: TermStats) -> int:
     """A term's postings over every level: the last crossing's running count."""
     _, before, n = stats.crossings[-1]
@@ -825,33 +833,33 @@ async def test_a_scope_reads_the_rollup_once_and_serves_its_entry_for_its_ttl(
     await content_term_stats.refresh()
     scope = [(1, 1), (2, 1)]
 
-    first = await content_bm25.scope_stats(5, scope, [A])
+    first = await _scope_stats(5, scope, [A])
     assert cell.reads == 1
     assert (first.chunks, first.terms[A].chunks) == (4, 3)
-    assert await content_bm25.scope_stats(5, list(reversed(scope)), [A]) == first
+    assert await _scope_stats(5, list(reversed(scope)), [A]) == first
     assert cell.reads == 1
     # A term the entry lacks reads the rollup; at the same stamp the entry keeps alpha.
-    both = await content_bm25.scope_stats(5, scope, [A, B])
+    both = await _scope_stats(5, scope, [A, B])
     assert cell.reads == 2 and both.terms[B].chunks == 1
     clock.advance(30)
-    assert (await content_bm25.scope_stats(5, scope, [B])).terms[B].chunks == 1
+    assert (await _scope_stats(5, scope, [B])).terms[B].chunks == 1
     assert cell.reads == 2
 
     # A refresh moves namespace 2's stamp: the entry still serves within its TTL, the most
     # an entry trails the rollup.
     shard.count(2, 5, 2, {(A, 5): 4})
     await content_term_stats.refresh()
-    assert (await content_bm25.scope_stats(5, scope, [A])).terms[A].chunks == 3
+    assert (await _scope_stats(5, scope, [A])).terms[A].chunks == 3
     assert cell.reads == 2
     # Past it, the read finds another stamp and replaces the entry: beta, read at the old
     # stamp, is read again.
     clock.advance(31)
-    assert (await content_bm25.scope_stats(5, scope, [A])).terms[A].chunks == 7
+    assert (await _scope_stats(5, scope, [A])).terms[A].chunks == 7
     assert cell.reads == 3
-    await content_bm25.scope_stats(5, scope, [B])
+    await _scope_stats(5, scope, [B])
     assert cell.reads == 4
     # A narrower scope is an entry of its own.
-    assert (await content_bm25.scope_stats(5, [(1, 1)], [A])).terms[A].chunks == 2
+    assert (await _scope_stats(5, [(1, 1)], [A])).terms[A].chunks == 2
     assert cell.reads == 5
 
 
@@ -868,7 +876,7 @@ async def test_an_entrys_stamp_holds_every_slice_and_its_weight_counts_them(
     await content_term_stats.refresh()
     # Slice (2, 1) has no row yet: the stamp holds it at 0.
     scope = [(1, 1), (2, 1)]
-    await content_bm25.scope_stats(5, scope, [A])
+    await _scope_stats(5, scope, [A])
     entry = content_bm25._SCOPES.get((5, tuple(scope)))
     assert entry is not None
     assert {(ns, ms) for ns, _, ms in entry.stamp if ns == 2} == {(2, 0)}
@@ -878,7 +886,7 @@ async def test_an_entrys_stamp_holds_every_slice_and_its_weight_counts_them(
     shard.count(2, 5, 2, {(A, 4): 1})
     await content_term_stats.refresh()
     clock.advance(61)
-    assert (await content_bm25.scope_stats(5, scope, [A])).terms[A].chunks == 3
+    assert (await _scope_stats(5, scope, [A])).terms[A].chunks == 3
     assert cell.reads == 2
 
 
@@ -898,12 +906,12 @@ async def test_a_slice_that_counts_no_chunk_still_moves_its_stamp(
     corpus = cell.rows[5, CORPUS_TERM, 1, 1]
     assert (corpus["chunks"], corpus["postings"], corpus["is_deleted"]) == (0, 0, 0)
     scope = [(1, 1)]
-    assert _postings((await content_bm25.scope_stats(5, scope, [B])).terms[B]) == 1
+    assert _postings((await _scope_stats(5, scope, [B])).terms[B]) == 1
     # Beta grows. A read for another word within the TTL finds the stamp moved and
     # replaces the entry, so beta is read again rather than kept from the old stamp.
     shard.count(2, 5, 1, {(B, 9): 100}, counted=False)
     await content_term_stats.refresh()
     clock.advance(50)
-    await content_bm25.scope_stats(5, scope, [C])
-    assert _postings((await content_bm25.scope_stats(5, scope, [B])).terms[B]) == 101
+    await _scope_stats(5, scope, [C])
+    assert _postings((await _scope_stats(5, scope, [B])).terms[B]) == 101
     assert cell.reads == 3

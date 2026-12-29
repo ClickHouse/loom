@@ -4583,6 +4583,14 @@ settings:
   # stage's share of the deadline is measured. [live]
   # content_stage_floor_share: 0.5
 
+  # Budgets of its scope class for which a content search joins a plan or term
+  # statistics read another search started: an older read may have stalled, so the
+  # search sends its own, and the old one runs on to its end
+  # (docs/architecture/content-shards.md#a-content-search). A search whose plan is late
+  # ends at about half its budget, so at 1 a caller searching back to back over a
+  # stalled read would send a read every second search. An estimate. [live]
+  # content_shared_read_budgets: 4.0
+
   # Share of content searches a process samples for the recall check, chosen by request
   # id (docs/architecture/content-shards.md#the-recall-check). The default samples about
   # 10 searches a shard a day at the design's search rate, about 2x10^5 shard statements

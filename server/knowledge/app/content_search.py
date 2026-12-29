@@ -30,8 +30,9 @@ when the term statistics were not read; the coverage says so without naming the 
 early page, which a caller asks for, says so too. Searches that miss the same plan share one
 read of it, as those that miss the same term statistics do (`content_bm25`): a search that
 stops waiting at its cut-off leaves the read running, and it fills the cache. A read older
-than the class's budget may have stalled, so a later search sends its own. A shared read
-counts on no search's scan slots, so one search's refusal fails no other.
+than `content_shared_read_budgets` of the class's budgets may have stalled, so a later search
+sends its own. A shared read counts on no search's scan slots, so one search's refusal fails
+no other.
 """
 
 from __future__ import annotations
@@ -359,10 +360,14 @@ def _timed(shape: str, stage: Stage, started: float, *, sent: bool) -> None:
 # -- each shard's plan --------------------------------------------------------------------
 
 # Each slice's plan for one caller, by (shard, org_id, ns_id, model, the caller's principals'
-# digest, the sources shown): its generation and raised probes, and the bitmaps' counts,
-# which each candidate statement reads again and refreshes.
+# digest, the sources shown), with the monotonic time its read started: its generation and
+# raised probes, and the bitmaps' counts, which each candidate statement reads again and
+# refreshes. A refresh keeps the read's expiry, so the generation and raised probes are read
+# again every TTL however often the caller searches.
 # not a setting: a guard on process memory; a slice dropped from it is only read again
-_slice_stats: TtlCache[tuple[int, int, int, str, bytes, frozenset[UUID]], SliceStats] = TtlCache(
+_slice_stats: TtlCache[
+    tuple[int, int, int, str, bytes, frozenset[UUID]], tuple[float, SliceStats]
+] = TtlCache(
     lambda: settings.knowledge_bm25_corpus_ttl_s,
     name="knowledge.content_slice_stats",
     maxsize=50_000,
@@ -370,8 +375,7 @@ _slice_stats: TtlCache[tuple[int, int, int, str, bytes, frozenset[UUID]], SliceS
 type _PlanRead = tuple[int, int, int, bytes, frozenset[UUID], frozenset[tuple[int, str]]]
 # The plan reads running, by (the cache's generation, shard, org_id, the caller's
 # principals' digest, the sources shown, each slice missing and its model). A read started
-# before a clear fills nothing, so later misses start another, as does a miss once the read
-# is older than its search's budget.
+# before a clear fills nothing, so later misses start another.
 _plan_reads: SingleFlight[_PlanRead, dict[int, SliceStats]] = SingleFlight()
 
 
@@ -410,14 +414,13 @@ async def _slice_plans(
     """The plan of each slice of `models` (ns_id to its serving model) on `s` for the
     caller: kept entries, and one statement for the slices missing, shared with the other
     searches that miss the same slices for the same caller while it runs and is younger than
-    `max_age_s`. It counts on no search's scan slots, as every search that joins it takes
-    its answer."""
+    `max_age_s`."""
     caller = _caller(scope)
     found: dict[int, SliceStats] = {}
     for ns, model in models.items():
         kept = _slice_stats.get((s.shard, org_id, ns, model, caller, shown))
         if kept is not None:
-            found[ns] = kept
+            found[ns] = kept[1]
     missing = {ns: m for ns, m in models.items() if ns not in found}
     if missing:
         key = (_slice_stats.generation, s.shard, org_id, caller, shown, frozenset(missing.items()))
@@ -434,24 +437,29 @@ async def _read_plans(
     """The plans of the slices of `models` on `shard` for the caller, in one statement,
     kept for the caller's next search."""
     generation, caller = _slice_stats.generation, _caller(scope)
+    started = time.monotonic()
     client = await content_directory.search_client(shard)
     read = await vector_codes.slice_stats(client, org_id, models, scope, shown=shown)
     for ns, stats in read.items():
         key = (shard, org_id, ns, stats.model, caller, shown)
-        _slice_stats.put(key, stats, generation=generation)
+        _slice_stats.put(key, (started, stats), started=started, generation=generation)
     return read
 
 
 def _refresh(
     s: _Shard, org_id: int, answer: ShardAnswer, scope: AccessScope, shown: frozenset[UUID]
 ) -> None:
-    """Keep the bitmaps' counts the candidate statement read for each slice's next plan."""
+    """Keep the bitmaps' counts the candidate statement read in each slice's kept plan,
+    until the read of that plan expires."""
     caller = _caller(scope)
     for ns, (readable, rows) in answer.counted.items():
-        old = s.stats.get(ns)
-        if old is not None:
-            fresh = dataclasses.replace(old, readable=readable, rows=rows)
-            _slice_stats.put((s.shard, org_id, ns, old.model, caller, shown), fresh)
+        if (old := s.stats.get(ns)) is None:
+            continue
+        key = (s.shard, org_id, ns, old.model, caller, shown)
+        if (kept := _slice_stats.get(key)) is not None:
+            read_at, plan = kept
+            fresh = dataclasses.replace(plan, readable=readable, rows=rows)
+            _slice_stats.put(key, (read_at, fresh), started=read_at)
 
 
 def _readable_share(shards: Collection[_Shard]) -> float | None:
@@ -663,6 +671,7 @@ async def _candidates(
     note_budget_shape(shape)
     budget = budget_s(shape)
     deadline = started + budget
+    shared_age = settings.content_shared_read_budgets * budget
     found = _Round(left_out=set(left_out))
     if not entries:
         return _Scope([], access, {}, _NO_LEXICAL, shape, deadline), found
@@ -675,15 +684,13 @@ async def _candidates(
         served = {e.ns_id: e.models[0] for e in s.entries if e.models}
         if not served:
             return {}
-        return await _slice_plans(s, org_id, served, access, shown, max_age_s=budget)
+        return await _slice_plans(s, org_id, served, access, shown, max_age_s=shared_age)
 
     # The plans are read beside the embeds, so each slice's model is planned: a slice whose
-    # model has no vector by the cut-off is then left out of its shard's statement. A shared
-    # read older than a whole budget outlived the search that started it and may have
-    # stalled: a later search sends its own rather than wait on it.
+    # model has no vector by the cut-off is then left out of its shard's statement.
     (embedded, embed_late), stats, (plans, plan_late, plan_failed) = await asyncio.gather(
         _query_vectors(query, models, ready),
-        _term_stats(org_id, entries, terms, ready, found, max_age_s=budget),
+        _term_stats(org_id, entries, terms, ready, found, max_age_s=shared_age),
         _gather({shard: slice_plans(s) for shard, s in shards.items()}, ready),
     )
     vectors.update(embedded)

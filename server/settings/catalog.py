@@ -4125,6 +4125,13 @@ class KnowledgeSettings(BaseModel):
     # while a later stage is not timed yet, so it is above 0. An estimate until each stage's
     # share of the deadline is measured.
     content_stage_floor_share: Annotated[float, LIVE] = Field(default=0.5, gt=0, le=1)
+    # Budgets of its scope class for which a content search joins a plan or term statistics
+    # read another search started: an older read may have stalled, so the search sends its
+    # own, and the old one runs on to its end
+    # (docs/architecture/content-shards.md#a-content-search). A search whose plan is late
+    # ends at about half its budget, so at 1 a caller searching back to back over a stalled
+    # read would send a read every second search. An estimate.
+    content_shared_read_budgets: Annotated[float, LIVE] = Field(default=4.0, ge=1, le=100)
     # Share of content searches a process samples for the recall check, chosen by request id
     # (docs/architecture/content-shards.md#the-recall-check). The default samples about 10
     # searches a shard a day at the design's search rate, about 2x10^5 shard statements a

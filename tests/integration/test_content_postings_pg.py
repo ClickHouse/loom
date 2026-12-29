@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
@@ -568,7 +569,9 @@ async def test_statistics_leave_out_what_a_reader_of_the_namespace_may_not_see(
         return stats.chunks, stats.length, {t: s.chunks for t, s in stats.terms.items()}
 
     async def of(ns: documents.Ns) -> postings.ScopeStats:
-        return await content_bm25.scope_stats(ns.org_id, [(ns.ns_id, shard)], terms)
+        return await content_bm25.scope_stats(
+            ns.org_id, [(ns.ns_id, shard)], terms, max_age_s=math.inf
+        )
 
     base = await of(alone)
     assert base.chunks == 3 and base.length == 3 + 4 + 2
@@ -648,7 +651,7 @@ class _Leg:
 
     async def stats(self) -> postings.ScopeStats:
         return await content_bm25.scope_stats(
-            self.ns.org_id, [(self.ns.ns_id, self.shard)], [_TERM]
+            self.ns.org_id, [(self.ns.ns_id, self.shard)], [_TERM], max_age_s=math.inf
         )
 
     async def statement(

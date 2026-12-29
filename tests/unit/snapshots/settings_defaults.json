@@ -597,6 +597,7 @@
  "content_rescore_margin": 4.0,
  "content_rescore_round": 200,
  "content_retrain_growth": 2.0,
+ "content_shared_read_budgets": 4.0,
  "content_stage_floor_share": 0.5,
  "content_training_check_seconds": 600.0,
  "content_training_sample_rows": 1048576,

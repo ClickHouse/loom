@@ -154,7 +154,9 @@ async def test_a_word_only_documents_written_since_the_refresh_hold_is_found(
     await refresh_term_stats([shard])
     await documents.write(c, ns, "b", ["alpha newword"])
     terms = content_bm25.query_terms("newword")
-    scope = await content_bm25.scope_stats(ns.org_id, [(ns.ns_id, shard)], terms)
+    scope = await content_bm25.scope_stats(
+        ns.org_id, [(ns.ns_id, shard)], terms, max_age_s=math.inf
+    )
     assert scope.terms == {}
     plan = content_bm25.lexical_plan(scope, terms, 1.0)
     assert [r.limit is not None for r in plan.reads] == [True]
@@ -189,10 +191,11 @@ async def test_a_whole_org_plan_reads_the_rollup_once_and_no_shards_term_df(
 
     tag = f"it-scope-{uuid.uuid4().hex[:12]}"
     with ch.query_tag(tag):
-        scope = await content_bm25.scope_stats(org_id, scope_slices, terms)
+        scope = await content_bm25.scope_stats(org_id, scope_slices, terms, max_age_s=math.inf)
         plan = content_bm25.lexical_plan(scope, terms, 1.0)
         # A second search of the scope is served from the process's entry.
-        assert await content_bm25.scope_stats(org_id, scope_slices, terms) == scope
+        again = await content_bm25.scope_stats(org_id, scope_slices, terms, max_age_s=math.inf)
+        assert again == scope
     # The scope's three documents: 1 + 2 + 3 chunks of 3, 4 and 2 words.
     assert (scope.chunks, scope.length) == (6, 3 + (3 + 4) + (3 + 4 + 2))
     assert {t: s.chunks for t, s in scope.terms.items()} == {
