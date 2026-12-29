@@ -822,10 +822,10 @@ async def _watch(ch: Any) -> None:
             if stamp is not None and (stamp != seen or not _read_ok):
                 if await _read_columns(ch):
                     seen = stamp
+        await _refresh_skew(ch)
         if _pinned:
             await _settle(ch)
         await _publish(ch)
-        await _refresh_skew(ch)  # last: a slow reading would age the acknowledgement
 
 
 def _start_watcher(ch: Any) -> None:

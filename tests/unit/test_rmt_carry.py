@@ -891,7 +891,8 @@ async def test_sends_that_find_the_clock_due_wait_for_one_reading(
     """A reading that fails is not repeated by each send that waited for it."""
     server = _SampledClock(monkeypatch)
     await server.read_after(0.0, stall=0.0)
-    for server.fail in (False, True):
+    for fail in (False, True):
+        server.fail = fail
         server.process.advance(61.0)
         before = server.asked
         await asyncio.gather(*(rmt_carry.measure_server_clock(server) for _ in range(5)))
