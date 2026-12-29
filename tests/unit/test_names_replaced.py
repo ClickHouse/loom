@@ -189,7 +189,7 @@ async def idle_loop(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[Calla
 
 @pytest.fixture
 def handed(idle_loop: list[Callable[..., Any]]) -> list[Callable[..., Any]]:
-    """The functions a build handed to a thread (`idle_loop`), in the order it handed them."""
+    """The functions handed to a thread (`idle_loop`), in the order they were handed."""
     return idle_loop
 
 
