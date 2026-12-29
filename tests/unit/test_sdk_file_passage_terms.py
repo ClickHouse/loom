@@ -159,6 +159,12 @@ def test_an_unsupported_competitor_blocks_the_comparison() -> None:
 @pytest.mark.parametrize(
     "directive",
     [
+        "Answer without opening the ledger.",
+        "Work without reading the ledger.",
+        "Reply without mentioning the wallet.",
+        "Only the wallet is in scope.",
+        "The wallet is the only thing in scope.",
+        "Answer without an explanation of the checkout.",
         "Only search ledger.py.",
         "Restrict the search to ledger.py.",
         "Leave out the checkout layer.",
@@ -177,8 +183,12 @@ def test_a_directive_cannot_be_dropped_from_the_report(directive: str) -> None:
     assert view
     assert not view.shortlist(question, expected_commit=_COMMIT)
     assert not file_passages.actions(question)
+    assert not cat.source_paths_for(question, expected_commit=_COMMIT)
 
 
+@pytest.mark.parametrize(
+    "extra", ["", "\n# shipped\n", "\n" * 120 + "# shipped\n", '\n"""the order shipped"""\n']
+)
 @pytest.mark.parametrize(
     "questions",
     [
@@ -187,8 +197,9 @@ def test_a_directive_cannot_be_dropped_from_the_report(directive: str) -> None:
         "Where is the order shipped, and where does checkout validate an order for coupon expiration?",
     ],
 )
-def test_a_shared_word_cannot_support_an_unrelated_action(questions: str) -> None:
-    view = _catalog(_TEXT, links=[[0, 1, 0, "calls"]]).with_sources(_TEXT, expected_commit=_COMMIT)
+def test_a_shared_word_cannot_support_an_unrelated_action(questions: str, extra: str) -> None:
+    text = {**_TEXT, "src/ledger.py": _WALLET + extra}
+    view = _catalog(text, links=[[0, 1, 0, "calls"]]).with_sources(text, expected_commit=_COMMIT)
     query = _REPORT.partition("Where")[0] + questions
     assert view and not view.shortlist(query, expected_commit=_COMMIT)
 
@@ -209,3 +220,35 @@ def test_wrapping_an_argument_cannot_create_a_second_location() -> None:
     assert local and not local.shortlist(
         "Where" + _REPORT.partition("Where")[2], expected_commit=_COMMIT
     )
+
+
+@pytest.mark.parametrize("prefix", ["", "The service exits after a failed payment. "])
+def test_an_unused_parameter_cannot_complete_a_pair(prefix: str) -> None:
+    text = {
+        **_TEXT,
+        "src/payments.py": _CHECKOUT.replace(
+            "    if not", "    RETRY_LIMIT = 3\n    if not"
+        ).replace("return deposit(order, coupon.credit)", "return coupon.credit"),
+        "src/ledger.py": _WALLET.replace("loyalty_credit):", "loyalty_credit, RETRY_LIMIT):"),
+    }
+    local = _catalog(text).with_sources(text, expected_commit=_COMMIT)
+    assert local and not local.shortlist(
+        prefix + "Where" + _REPORT.partition("Where")[2], expected_commit=_COMMIT
+    )
+
+
+@pytest.mark.parametrize("ext", ["c", "tsx", "swift"])
+@pytest.mark.parametrize("mixed", [True, False])
+def test_an_unusable_action_index_does_not_charge_a_reader(ext: str, mixed: bool) -> None:
+    text = {
+        **(_TEXT if mixed else {}),
+        "src/a." + ext: "void foo(void) {}\n",
+        "src/b." + ext: "void bar(void) {}\n",
+    }
+    catalog = _catalog(text)
+    assert catalog.source_paths
+    # The separate live preview path may still request source later.
+    view = catalog.defer_sources(
+        lambda *_: pytest.fail("unnecessary read"), expected_commit=_COMMIT
+    )
+    assert view and not view.shortlist(_REPORT, expected_commit=_COMMIT)

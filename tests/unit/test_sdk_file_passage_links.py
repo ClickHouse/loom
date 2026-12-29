@@ -126,6 +126,9 @@ def test_same_name_needs_one_indexed_target_in_the_caller() -> None:
         ("java", 'void route() { String value = """\nprepare()\n"""; }'),
         ("ts", "function route() { const text = `prepare()`; /* prepare() */ }"),
         ("js", "function route() { const text = /prepare()/g; }"),
+        ("js", 'const msg = 3/4 + "cost: \\\nprepare()";'),
+        ("ts", 'const msg = 3/4 + "cost: \\\r\nprepare()";'),
+        ("js", 'const msg = `${format("}", `prepare()`)}`;'),
         ("ts", "const message = `value is ${render(`prepare()`)}`"),
         ("js", "const fraction = size / count /*\nprepare()\n*/"),
         ("rs", 'fn route() { let note = r##" "\nprepare()\n"##; /* /* ok */ prepare() */ }'),
@@ -372,3 +375,48 @@ def test_a_wrapped_import_ends_before_the_first_read() -> None:
         "b.ts": 'import {\n RETRY_LIMIT\n} from "./a"\nlet delay = RETRY_LIMIT',
     }
     assert _links(_catalog(text, ("save", "read")), text)
+
+
+@pytest.mark.parametrize(
+    ("ext", "writer", "reader"),
+    [
+        ("py", "def route():\n    RETRY_LIMIT = 3", "def pause(RETRY_LIMIT): pass"),
+        ("py", "RETRY_LIMIT = 3", "def pause(\n    RETRY_LIMIT,\n): pass"),
+        ("py", "def route():\n    RETRY_LIMIT = 3", "wait = RETRY_LIMIT"),
+        ("py", "RETRY_LIMIT = 3", "val = lambda RETRY_LIMIT: 0"),
+        ("ts", "function route(order, RETRY_LIMIT = 3) {}", "let delay = RETRY_LIMIT;"),
+        ("ts", "const RETRY_LIMIT = 3;", 'export { RETRY_LIMIT } from "./a";'),
+        ("js", "const RETRY_LIMIT = 3;", 'export {\n RETRY_LIMIT as delay\n} from "./a";'),
+        ("js", "const RETRY_LIMIT = 3;", "const choose = (RETRY_LIMIT) => 0;"),
+        ("js", "const RETRY_LIMIT = 3;", "function pause(RETRY_LIMIT) {}"),
+    ],
+)
+def test_local_bindings_and_exports_do_not_connect_modules(
+    ext: str, writer: str, reader: str
+) -> None:
+    text = {"a." + ext: writer, "b." + ext: reader}
+    assert not _links(_catalog(text, ("route", "pause")), text)
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        '`a ${format("}", `prepare()`)}`',
+        '`a ${a ? `b ${b}` : "{"}`',
+        "`a ${/* } */ call()}`",
+    ],
+)
+def test_the_first_call_after_a_script_template_is_visible(template: str) -> None:
+    sources = {
+        "a.ts": "const note = " + template + ";\nprepare();",
+        "b.ts": "function prepare() {}",
+    }
+    assert _links(_catalog(sources, ("route", "prepare")), sources)
+
+
+def test_an_imported_lookup_key_links_to_the_module_definition() -> None:
+    sources = {
+        "a.py": "EVENT_NAME = 'ready'\n",
+        "b.py": "from a import EVENT_NAME\nif callbacks[EVENT_NAME]: run()",
+    }
+    assert _links(_catalog(sources, ("route", "prepare")), sources)

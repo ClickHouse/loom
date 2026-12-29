@@ -967,11 +967,14 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             and bool(_locations(query, paths[:2]))
         )
         or (all(p.endswith(".py") for p in paths) and can_pair(catalog, query, _terms))
-        or (len(paths) >= 2 and bool(_report_question(query) or file_passages.actions(query)))
+        or (len(paths) >= 2 and bool(_report_question(query)))
+        or (file_passages.actions(query) is not None and file_passage_links.covers(paths))
     )
 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if file_passages.restricted_report(query):
+        return False
     # A live pair can use source even when a single-file hint cannot.
     if len(paths) >= 2 and _stage_terms(query, allow_report=True) and _locations(query, paths[:2]):
         return True
@@ -2527,7 +2530,12 @@ class SourceCatalog:
         # A repeated subject may be the only reason both questions score.
         docs = [d for d in self._passage_docs if d.path in selected]
         for distinct in (first - second, second - first):
-            if not any(not distinct.isdisjoint(d.positions) for d in docs):
+            if not any(
+                d.layout.code[i]
+                for d in docs
+                for word in distinct
+                for i in d.positions.get(word, ())
+            ):
                 return ()
         return _locations(left + " and " + right, selected)
 

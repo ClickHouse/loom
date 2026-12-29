@@ -28,7 +28,7 @@ _MAX_LINKS = 8_192
 _MAX_PAIR = 96
 _MAX_OCCURRENCES = 24
 _WORD = re.compile(r"[a-zA-Z_$][a-zA-Z0-9_$]{2,62}")
-_TOKEN = re.compile(r'''//|/\*|"""|(?<!\w)b?r\#{0,255}"|[{}]|["'`/;\n]|[\w$]+''')
+_TOKEN = re.compile(r'''//|/\*|"""|(?<!\w)b?r\#{0,255}"|[{}()]|["'`/;\n]|[\w$]+''')
 _BLOCK = re.compile(r"/\*|\*/")
 _LIFETIME = re.compile(r"'[A-Za-z_]\w*\b(?!')")
 _ESCAPED = re.compile(r"""\\[\s\S]|["'`]""")
@@ -54,6 +54,12 @@ class Link:
 
 
 Links = Mapping[_Pair, tuple[Link, ...]]
+
+
+def covers(paths: tuple[str, ...]) -> bool:
+    """Every competing implementation must have a lexical scanner."""
+    eligible = [p for p in paths if _eligible(p)]
+    return len(eligible) >= 2 and all(p.endswith(_SUPPORTED) for p in eligible)
 
 
 def _language(path: str) -> str:
@@ -134,7 +140,45 @@ def _python(text: str, regions: _Regions) -> Iterator[tuple[int, str, str, str]]
             yield line, tok.string, tok.line[max(0, col - 16) : col], tail
 
 
+_TEMPLATE = re.compile(r"""\\[\s\S]|\$\{|[`{}"'/]""")
+
+
+def _template(text: str, pos: int) -> int:
+    """Skip nested script templates, including quoted braces in expressions."""
+    # A zero depth reads literal text. Positive depths count expression braces.
+    stack = [0]
+    while mark := _TEMPLATE.search(text, pos):
+        pos = mark.end()
+        token = mark[0]
+        if not stack[-1]:
+            if token == "`":
+                stack.pop()
+                if not stack:
+                    return pos
+            elif token == "${":
+                stack[-1] = 1
+        elif token == "`":
+            if len(stack) >= 16:
+                return len(text)
+            stack.append(0)
+        elif token == "{":
+            stack[-1] += 1
+        elif token == "}":
+            stack[-1] -= 1
+        elif token in ("'", '"'):
+            pos = _end(text, pos, token, "script")
+        elif token == "/":
+            if text[pos : pos + 1] not in ("/", "*"):
+                return len(text)  # Division and regular expressions need a full parser.
+            pos = _end(text, pos + 1, text[pos - 1 : pos + 1], "script")
+        elif token.startswith(("\\", "$")):
+            return len(text)
+    return len(text)
+
+
 def _end(text: str, pos: int, mark: str, suffix: str) -> int:
+    if mark == "`" and suffix == "script":
+        return _template(text, pos)
     if mark == "//":
         stop = text.find("\n", pos)
         return stop if stop >= 0 else len(text)
@@ -154,10 +198,6 @@ def _end(text: str, pos: int, mark: str, suffix: str) -> int:
         return stop + len(close) if stop >= 0 else len(text)
     for m in _ESCAPED.finditer(text, pos):
         if m[0] == mark[0] and text.startswith(mark, m.start()):
-            # A nested template delimiter need not end the outer literal.
-            if mark == "`" and text.find("${", pos, m.start()) >= 0:
-                if text.count("{", pos, m.start()) != text.count("}", pos, m.start()):
-                    return len(text)
             return m.start() + len(mark)
     return len(text)
 
@@ -171,9 +211,14 @@ def _words(path: str, text: str, regions: _Regions) -> Iterator[tuple[int, str, 
     importing = False
     module_path = False
     named_import = False
+    depth = 0
     while match := _TOKEN.search(text, pos):
         token = match[0]
         pos = match.end()
+        if token in ("{", "("):
+            depth += 1
+        elif token in ("}", ")"):
+            depth -= 1
         if token in ("\n", ";"):
             # A script import can span several lines before its module specifier.
             if token == ";" or not module_path:
@@ -192,7 +237,11 @@ def _words(path: str, text: str, regions: _Regions) -> Iterator[tuple[int, str, 
             # A script slash can begin a regular expression.
             if suffix == "script":
                 stop = _end(text, pos, "//", suffix)
-                if text.find("/*", pos, stop) >= 0 or text.find("`", pos, stop) >= 0:
+                if (
+                    "/*" in text[pos:stop]
+                    or "`" in text[pos:stop]
+                    or text[pos:stop].rstrip("\r").endswith("\\")
+                ):
                     regions.mask[match.start() :] = bytes(len(text) - match.start())
                     return
                 regions.mask[match.start() : stop] = bytes(stop - match.start())
@@ -210,7 +259,11 @@ def _words(path: str, text: str, regions: _Regions) -> Iterator[tuple[int, str, 
             line += text.count("\n", old, pos)
         elif not importing and _WORD.fullmatch(token):
             i = match.start()
-            yield line, token, text[max(0, i - 16) : i], text[pos : pos + 64]
+            prefix = text[max(0, i - 16) : i]
+            tail = text[pos : pos + 64]
+            if depth and token.isupper() and _WRITE.match(tail) and not _MEMBER.search(prefix):
+                continue
+            yield line, token, prefix, tail
 
 
 def _target(
@@ -246,6 +299,30 @@ def _target(
     ):
         return None
     return d, "named"
+
+
+_READ_VALUE = re.compile(r"(?:\breturn|(?<![=!<>])=)[ \t]+\Z")
+_CONST = re.compile(r"\bconst[ \t]+\Z")
+
+
+def _state(path: str, name: str, prefix: str, tail: str) -> bool:
+    if _MEMBER.search(prefix):
+        return name.isupper() or bool(_COMPOUND.search(name))
+    # Unqualified names in an argument list, import or re-export are
+    # often bindings. Only use a direct assignment or return as a read.
+    if not name.isupper():
+        return False
+    if not _WRITE.match(tail):
+        if (
+            _language(path) == "py"
+            and re.search(r"\w\[[ \t]*\Z", prefix)
+            and tail.lstrip().startswith("]")
+        ):
+            return True
+        return bool(_READ_VALUE.search(prefix)) and _language(path) in ("py", "script")
+    if _language(path) == "py":
+        return not prefix
+    return _language(path) == "script" and bool(_CONST.search(prefix))
 
 
 def _states(
@@ -296,8 +373,10 @@ def build(
     masks: dict[str, bytearray],
 ) -> Links:
     """Build only from the exact source strings accepted by the passage index."""
-    paths = {m.path for m in catalog._modules if m.path.endswith(_SUPPORTED) and _eligible(m.path)}
-    if len(paths) < 2 or not paths.issubset(verified):
+    if not covers(tuple(m.path for m in catalog._modules)):
+        return MappingProxyType({})
+    paths = {m.path for m in catalog._modules if _eligible(m.path)}
+    if not paths.issubset(verified):
         return MappingProxyType({})
     direct, outgoing = _calls(catalog, paths)
     symbols: dict[str, tuple[bytes, frozenset[bytes]]] = {}
@@ -347,7 +426,7 @@ def build(
                 elif (
                     name not in catalog._owners
                     and not name.startswith("__")
-                    and (name.isupper() or _MEMBER.search(prefix) and _COMPOUND.search(name))
+                    and _state(path, name, prefix, tail)
                 ):
                     sites = writes if _WRITE.match(tail) else reads
                     sites[name][path].add(_span(line, line))

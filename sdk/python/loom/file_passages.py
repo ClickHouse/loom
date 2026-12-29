@@ -92,34 +92,55 @@ _DIFFERENT_REQUEST = re.compile(
 _DIRECTIVE = re.compile(
     r"(?:^|[,.?!;] |\b(?:and|also|then) )(?:(?:could|can|will|would) you )?"
     r"(?:(?:just|only|first|then|also|now) )*"
-    r"(?:limit|restrict|confine|narrow|stick|stay|leave out|rule out|disregard|"
-    r"open|show|list|explain|search|read|inspect|check|give|include|print|return|"
-    r"look|use|tell|focus|provide|name|summarize|describe|compare|point|consider)\b",
+    r"(?:answer|reply|work|respond|limit|restrict|confine|narrow|stick|stay|leave out|"
+    r"rule out|disregard|open|show|list|explain|search|read|inspect|check|give|include|print|"
+    r"return|look|use|tell|focus|provide|name|summarize|describe|compare|point|consider)\b",
     re.I,
 )
+
+
+def _directive(context: str) -> bool:
+    return bool(
+        _DIRECTIVE.search(context)
+        or re.search(
+            r"(?:^|[.?!;] )(?:please )?only\b|"
+            r"\b(?:scope|leave out|restrict (?:the )?search|please omit)\b",
+            context,
+            re.I,
+        )
+        or re.search(r"\b\w+\.(?:py|java|go|rs|[cm]?[jt]sx?)\b", context, re.I)
+    )
+
+
+def restricted_report(query: str) -> bool:
+    """The live pair lookup must also respect an explicit limit on the report."""
+    asks = list(_ASK.finditer(query))
+    return len(asks) == 2 and _directive(query[: asks[0].start(1)])
 
 
 def _observed(context: str) -> bool:
     if not context:
         return True
-    if (
-        len(context.split()) < 4
-        or _DIRECTIVE.search(context)
-        or re.search(r"\b\w+\.(?:py|java|go|rs|[cm]?[jt]sx?)\b", context, re.I)
-        or re.search(
-            r"\b(?:leave out|restrict (?:the )?search|only (?:search|inspect))\b", context, re.I
-        )
-    ):
+    if len(context.split()) < 4 or _directive(context):
         return False
-    # "Without calling the writer" describes the failure. "Without
-    # the writer" can exclude the second file.
+    # Keep first-person symptom descriptions. An arbitrary gerund may
+    # instead narrow the search ("without opening the second file").
     text = re.sub(r"\bused to (?:omit|skip|ignore)\b", "", context, flags=re.I)
-    text = re.sub(r"(?<=\w) without (?=(?:[a-z]+ing|an?)\b)", " ", text, flags=re.I)
+    if re.search(r"\b(?:we|i|my|our)\b", text, re.I):
+        text = re.sub(
+            r"(?<=\w) without (?=(?:[a-z]+ing (?:it|them)|calling (?:my|our)\b|an? [a-z]+\b))",
+            " ",
+            text,
+            flags=re.I,
+        )
     text = re.sub(r"\b\w+[.]\w+ instead of \w+\b", "", text, flags=re.I)
     text = re.sub(r"\b(?:has|have|had|with|and) no (?=[a-z]+\b)", " ", text, flags=re.I)
     if re.match(r"(?:we|i)\b", text, re.I):
         text = re.sub(
-            r"\band never (?!use|show|include|read|check|search|want|need)", " ", text, flags=re.I
+            r"\band never (?!use|show|include|read|check|search|want|need|open|mention)",
+            " ",
+            text,
+            flags=re.I,
         )
     return not _SCOPE.search(text)
 
