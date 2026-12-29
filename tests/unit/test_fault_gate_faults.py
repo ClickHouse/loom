@@ -641,17 +641,32 @@ async def test_the_leakage_file_runs_in_the_seeds_order_with_no_case_left_out_un
     class _Deployment(profile):  # type: ignore[misc, valid-type]
         def __init__(self) -> None:  # no container, no process
             self.logs = tmp_path
+            self.extras = []
 
         def leakage_env(self) -> dict[str, str]:
             return {}
 
     ran: list[tuple[list[str], float]] = []
+    ends: list[int | None] = [1, None]
+    stopped: list[str] = []
 
-    def run(argv: list[str], *, timeout: float, **_: Any) -> Any:
-        ran.append((argv, timeout))
-        return SimpleNamespace(returncode=1)
+    class _Proc:
+        def __init__(self, name: str, argv: list[str], *_: Any) -> None:
+            self.name, self.argv, self.popen = name, argv, self
 
-    monkeypatch.setattr(faults.subprocess, "run", run)
+        def start(self) -> None: ...
+
+        def stop(self) -> None:
+            stopped.append(self.name)
+
+        def wait(self, timeout: float) -> int:
+            ran.append((self.argv, timeout))
+            end = ends.pop(0)
+            if end is None:
+                raise subprocess.TimeoutExpired(self.argv, timeout)
+            return end
+
+    monkeypatch.setattr(faults, "Proc", _Proc)
     runner = Runner(_Deployment(), cast(Workload, None), 31)
     await runner.leakage()
     ((argv, timeout),) = ran
@@ -661,11 +676,8 @@ async def test_the_leakage_file_runs_in_the_seeds_order_with_no_case_left_out_un
     alone = profile is PostgresDeployment
     assert left_out == (list(schedule.LEAKAGE_CLICKHOUSE_ALONE) if alone else [])
     assert [v.invariant for v in runner.violations] == ["I3"]
-
-    def hangs(argv: list[str], *, timeout: float, **_: Any) -> Any:
-        raise subprocess.TimeoutExpired(argv, timeout)
-
-    # Killed, it is a violation too, and the phases after it still run.
-    monkeypatch.setattr(faults.subprocess, "run", hangs)
+    # Killed at the limit with its process group, it is a violation too, and the phases after
+    # it still run.
     await runner.leakage()
     assert "killed after" in runner.violations[-1].detail
+    assert stopped == ["leakage", "leakage"]

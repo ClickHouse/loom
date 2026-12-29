@@ -2334,7 +2334,9 @@ async def test_an_observed_copy_reaches_no_reader_its_presenter_set_leaves_out(
             )
 
         found, read = await found_by(person(named)), await read_by(person(named), copy.public_uri)
-        assert all(r.status_code == 200 for r in (*found, read)), [r.text[:300] for r in found]
+        assert all(r.status_code == 200 for r in (*found, read)), [
+            r.text[:300] for r in (*found, read)
+        ]
         assert all(nonce in r.text or copy.public_uri in r.text for r in found), found
         assert nonce in read.text, read.text[:300]
 
