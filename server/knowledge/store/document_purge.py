@@ -373,6 +373,11 @@ _FLOORED: Final = (
     ("loom.dataset_rows", "vers", VER),
     ("loom.datasets", "revs", REV),
 )
+# The tables a chunk version leaves by its (source, version) pair: the chunk rows, the
+# coded copies of their vectors and the retirement rows (`chunks.delete_versions`,
+# then step 3). A pass reads the pairs below each floor from all three, so it names a
+# version while any of them holds a row of it.
+_VERSIONED: Final = ("loom.chunks", "loom.chunk_ivf", "loom.chunk_supersessions")
 # Extractor audit samples of a purged address: a sample below the floor names a match in
 # text the purge removes. Its owner is (owner_namespace, owner_uri), the namespace its
 # source's. A whole address's floor is one past the highest revision step 0 saw (FULL
@@ -805,9 +810,11 @@ async def _purge_slice(
             {
                 (str(r["source_uri"]), int(r["doc_version"]))
                 for r in await ch.query_all(
-                    f"SELECT DISTINCT source_uri, doc_version FROM loom.chunks WHERE {_SCOPE}"
-                    f" AND {VER} UNION DISTINCT SELECT DISTINCT source_uri, doc_version"
-                    f" FROM loom.chunk_supersessions WHERE {_SCOPE} AND {VER}",
+                    " UNION DISTINCT ".join(
+                        f"SELECT DISTINCT source_uri, doc_version FROM {table}"
+                        f" WHERE {_SCOPE} AND {VER}"
+                        for table in _VERSIONED
+                    ),
                     plan.bind(org, namespace, "vers"),
                 )
             }

@@ -657,6 +657,8 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
             "loom.content_shards",
         }
     ),
+    "the permission feeds of the source's mirrored sources: a source registered again on the "
+    "target lists its permissions before its mirror serves": frozenset({"loom.permission_feeds"}),
 }
 
 

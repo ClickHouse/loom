@@ -1147,7 +1147,7 @@ _STAMPS = [int(AT.replace(tzinfo=UTC).timestamp()) * 10**9 + i * 60 * 10**9 for 
 class _Histories:
     """The namespaces `list_history` read, in order; the namespace each decision's
     versions were read in with the item they are named by; the namespace each page's
-    sensitive reads were audited under with the item they name; the keys `by_key` was
+    sensitive reads were audited under with the item they name; the keys `admitted_item` was
     asked for."""
 
     read: list[str] = field(default_factory=list)
@@ -1159,10 +1159,14 @@ class _Histories:
 def _histories(
     monkeypatch: pytest.MonkeyPatch,
     held: dict[str, list[int]],
-    found: tuple[str, str] | None = (MIRROR, ITEM),
+    item: str = ITEM,
+    *,
+    hidden: bool = False,
+    mirror: str = MIRROR,
 ) -> _Histories:
     """memory.history over the versions `held` names in each namespace, newest first,
-    each version's text the store that holds it; `by_key` answers `found`."""
+    each version's text the store that holds it. The guard may hide the collection's
+    revisions. Admission to the mirror copy answers `item`."""
     import server.memory.store as memory_repo
     from server.core import pg
     from server.memory.app import curation, decision_history
@@ -1213,16 +1217,23 @@ def _histories(
         return decision_history.NO_HISTORY
 
     async def guard(org: str, namespace: str, memory_key: str, *_: Any) -> HistoryGuard:
-        return HistoryGuard(memory_key, frozenset(), {}, frozenset())
+        withheld = {("a", "-", "-", memory_key)} if hidden and namespace == COLLECTION else set()
+        return HistoryGuard(memory_key, frozenset(withheld), {}, frozenset())
 
     async def audit(
         input: Any, rows: Any, guard: Any, decided: Any, namespace: str, governed_by: str = ""
     ) -> None:
         seen.audited.append((namespace, governed_by))
 
-    async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
+    async def ready() -> bool:
+        return True
+
+    async def one(org: str, collection: str) -> str:
+        return mirror
+
+    async def admitted_item(org: str, collection: str, mirror: str, memory_key: str) -> str:
         seen.asked.append(memory_key)
-        return found
+        return item
 
     async def unfenced(*_: Any, **__: Any) -> bool:
         return False
@@ -1233,7 +1244,10 @@ def _histories(
     monkeypatch.setattr(decision_history, "versions", versions)
     monkeypatch.setattr(curation, "history_guard", guard)
     monkeypatch.setattr(curation, "_audit_high_history", audit)
-    monkeypatch.setattr(decision_mirror, "by_key", by_key)
+    per_item_scope.bind(DASHBOARD)
+    monkeypatch.setattr(decision_mirror.decision_gates, "per_item_ready", ready)
+    monkeypatch.setattr(decision_mirror.mirrors, "single_live_mirror", one)
+    monkeypatch.setattr(decision_mirror, "admitted_item", admitted_item)
     return seen
 
 
@@ -1261,13 +1275,40 @@ async def test_a_per_item_history_of_a_key_the_collection_holds_never_reads_the_
     assert [r.value for r in out.rows] == ([] if period else ["collection"] * 2)
 
 
+@pytest.mark.parametrize("mirror", ["", MIRROR])
+async def test_a_hidden_history_and_a_missing_one_withhold_the_same_store_parts(
+    monkeypatch: pytest.MonkeyPatch, mirror: str
+) -> None:
+    """Fails when database counts distinguish a decision moved into the collection
+    whose revisions the history guard hides from a key nobody holds, or the hidden
+    key admits the caller to its copy in the mirror."""
+    from server.core import request_work
+    from server.memory.app import curation
+
+    for revisions in ([], _STAMPS):
+        seen = _histories(
+            monkeypatch,
+            {COLLECTION: revisions, MIRROR: _STAMPS},
+            item="",
+            hidden=True,
+            mirror=mirror,
+        )
+        with request_work.bind(request_work.RequestWork()):
+            out = await curation.handle_memory_history(_history_input())
+            assert out.rows == [] and out.access == ""
+            assert request_work.store_parts_withheld() == bool(mirror)
+            assert not request_work.mirror_marked()
+        assert MIRROR not in seen.read
+        assert seen.asked == ([KEY] if mirror and not revisions else [])
+
+
 async def test_a_per_item_history_pages_in_the_mirror_under_the_call_as_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when memory.history of a per-item key the collection holds none of does not
     read the mirror, issues a cursor the collection's read refuses on the next page, audits
     under the mirror or without the item it governs from, names the decision's sources by
-    any but that item, or reads the mirror for a decision `by_key` refuses; or reads the
+    any but that item, or reads the mirror for a decision `admitted_item` refuses; or reads the
     collection again, or asks the mirror, for the key of a decision of the whole
     collection."""
     from server.memory.app import curation
@@ -1281,7 +1322,7 @@ async def test_a_per_item_history_pages_in_the_mirror_under_the_call_as_sent(
     second = await curation.handle_memory_history(_history_input(limit=1, cursor=first.next_cursor))
     assert second.access == "per_item" and [r.version for r in second.rows] == [_STAMPS[1]]
     assert MIRROR not in first.model_dump_json() + second.model_dump_json()
-    seen = _histories(monkeypatch, {MIRROR: _STAMPS}, found=None)
+    seen = _histories(monkeypatch, {MIRROR: _STAMPS}, item="")
     refused = await curation.handle_memory_history(_history_input(limit=1))
     assert (refused.access, refused.rows, seen.read) == ("", [], [COLLECTION, COLLECTION])
     assert seen.asked == [KEY]

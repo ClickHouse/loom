@@ -233,6 +233,8 @@ class RequestWork:
     # How many times a leg marked this bag, or for an HTTP request's owner bag any call
     # of the request (`mark_mirrored`).
     mirror_marks: int = 0
+    # The answer leaves out what its statements cost (`withhold_store_parts`).
+    store_parts_withheld: bool = False
     # The marks as they were when the call's first lookup by a row's org-wide id began
     # (`note_lookup_by_id`): this bag's mark and count, then its HTTP request's.
     # `drop_row_namespace` returns to them; None when the call ran no such lookup.
@@ -747,10 +749,12 @@ def drop_row_namespace() -> None:
     what it was before its lookup by the id (`note_lookup_by_id`), and its HTTP request's
     too unless another call of the request marked it since. A call that ran no lookup by
     id (an in-process caller that names the namespace, a check after the fetch) keeps its
-    marks."""
+    marks. What the lookup cost would tell an id some namespace holds from one none does,
+    so the answer leaves it out (`withhold_store_parts`)."""
     bag = _current.get()
     if bag is None:
         return
+    withhold_store_parts()
     bag.row_namespace = None
     found, bag.marks_at_lookup = bag.marks_at_lookup, None
     if found is None:
@@ -1186,6 +1190,24 @@ def mark_mirrored() -> bool:
         owner.mirror_marked = True
         owner.mirror_marks += 1
     return True
+
+
+def withhold_store_parts() -> None:
+    """Leave the statements counted and the bytes read out of the answer's
+    `Server-Timing`: the request asked for rows that may be a per-item copy or decision
+    its caller is not admitted to. The bytes read tell a row a skip index finds and the
+    check then refuses from no row, however the check itself is counted, so every answer
+    of such a request leaves them out, whether or not anything was refused."""
+    for bag in (_current.get(), _http_owner.get()):
+        if bag is not None:
+            bag.store_parts_withheld = True
+
+
+def store_parts_withheld() -> bool:
+    """Whether the bound bag or its HTTP request's holds its store parts back."""
+    return any(
+        b is not None and b.store_parts_withheld for b in (_current.get(), _http_owner.get())
+    )
 
 
 def mirror_marked() -> bool:

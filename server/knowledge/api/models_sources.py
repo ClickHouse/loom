@@ -6420,7 +6420,8 @@ class KnowledgeSourceWorkerAssignOutput(AudienceEcho):
     # Whether this call made the source.
     created: bool = False
     # Whether this call wrote the source's registry row, its card or its mining switch,
-    # false when the assignment was already as sent; a contract change shows in `contract`.
+    # false when the assignment was already as sent and it cleared nothing the source held;
+    # a contract change shows in `contract`.
     changed: bool = False
     mailboxes: list[KnowledgeSourceMailbox] | None = Field(
         None,
@@ -6489,7 +6490,7 @@ class KnowledgeSourceWorkerAssignPreviewOutput(AudienceEcho):
     # Whether the assignment would make the source.
     created: bool
     # Whether the assignment would write a row; false when the stored assignment is
-    # already as sent.
+    # already as sent and the caller's assignment clears nothing it holds.
     changed: bool
     # Who will read the copies, as knowledge.source.list and knowledge.source.inspect
     # then answer it for the source.

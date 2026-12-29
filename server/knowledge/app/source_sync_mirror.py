@@ -38,6 +38,7 @@ from typing import Any, Literal
 from server.clients import gdrive
 from server.clients._checked_access import Credential
 from server.code.app.index.pass_budget import PassBudget
+from server.core import pg
 from server.core.ch import sequential_reads
 from server.core.pg_lease import PublicationPending
 from server.knowledge.app import (
@@ -53,9 +54,11 @@ from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.document_effects import WriteContext
 from server.knowledge.domain import access_list, parts
+from server.knowledge.domain.permission_feeds import DriveReads, declares_feed
 from server.knowledge.domain.sources import (
     KnowledgeSource,
     home,
+    include_in,
     json_object,
     mirror_uri,
     mirror_uri_suffix,
@@ -113,10 +116,20 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
     result.full = bool(detail.get("full")) or sync.full_due(detail)
     sync.start_waits(result, detail)
     started = datetime.now(UTC)
-    opened = await sync.open_listing(src, result, run, fields=gdrive.LISTED_WITH_PERMISSIONS)
+    feed = await _feed_of(src, known, started, run)
+    opened = await sync.open_listing(
+        src,
+        result,
+        run,
+        fields=gdrive.LISTED_WITH_PERMISSIONS,
+        lister=None if feed is None else functools.partial(_feed_lister, src, feed, detail, run),
+    )
     # A refused token ends the turn before it knows its mirror: the clock is the namespace
     # row's.
     await sync.rolling_revocation(src, asked, result)
+    if feed is not None:
+        for text in feed.notes:
+            note(result, text)
     if opened is None:
         return result
     current = functools.partial(sync.require_current, src)
@@ -125,14 +138,55 @@ async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> s
         detail = await own_state(src, "", asked)
         result.full = bool(detail.get("full")) or sync.full_due(detail)
         sync.start_waits(result, detail)
+        feed = None
     result.mirror = mirror
     src = dataclasses.replace(src, mirror=mirror)
     await sync.rolling_turn(src, detail, result)
     async with charged_to_mirror(src.org, mirror, sync.WORKER, source_id=src.source_id):
         async with sync.purging(src, result):
-            await _in_mirror(src, opened, detail, started, run, result)
+            await _in_mirror(src, opened, detail, started, run, result, feed=feed)
         await mirror_access_sets.upkeep(src.org, mirror, src.source_id)
     return result
+
+
+async def _feed_of(
+    src: KnowledgeSource, mirror: str, started: datetime, run: sync.Pass
+) -> sync.ListingFeed | None:
+    """The permission feed a turn into `mirror` that started at `started` lists with, from
+    the pass's content gate (`content_sync.turn_feed`), which reads through the turn's own
+    helpers: asked only under the Postgres authority, for a source whose kind keeps its
+    evidence in a feed; None for any other, with no statement."""
+    gate = run.content_gate
+    if gate is None or not mirror or not pg.enabled():
+        return None
+    if not declares_feed(src.kind, src.credential_mode):
+        return None
+    reads = DriveReads(sync.source_uri_of, drive_access, store.copies_of_files, PERMISSIONS_PACE_S)
+    return await gate.turn_feed(src, mirror, reads, started)
+
+
+async def _feed_lister(
+    src: KnowledgeSource,
+    feed: sync.ListingFeed,
+    detail: Mapping[str, Any],
+    run: sync.Pass,
+    token: Credential,
+) -> gdrive_items.Listing:
+    """A feed source's listing: its feed drained, for at most half of what is left of the
+    pass, and a cursor taken before the first page (`ListingFeed.before_listing`), then the
+    listing a mirror turn reads."""
+    # Half of what is left, as the lists' reads take half of theirs: a feed whose backlog
+    # is longer than a pass still leaves its listing, and the other sources, their time.
+    now = time.monotonic()
+    drain_budget = PassBudget(now, now + max(0.0, run.budget.stop_after - now) / 2)
+    await feed.before_listing(token, detail, drain_budget.exhausted)
+    return await gdrive_items.list_items(
+        token,
+        src.items,
+        include_in(src.config),
+        fields=gdrive.LISTED_WITH_PERMISSIONS,
+        out_of_time=run.budget.exhausted,
+    )
 
 
 @contextlib.asynccontextmanager
@@ -209,6 +263,8 @@ async def _in_mirror(
     started: datetime,
     run: sync.Pass,
     result: sync.TurnResult,
+    *,
+    feed: sync.ListingFeed | None = None,
 ) -> None:
     token, listing, files = opened
     revisions = {str(f["id"]): str(f.get("modifiedTime") or "") for f in files}
@@ -256,7 +312,9 @@ async def _in_mirror(
         by_id = {str(f["id"]): uri for uri, f in listed.items()}
         await sync.retire_absent(src, by_id, gone, run, result)
     if lists_good:
-        await write_listing(src, cycle, result, owed=owed, vouched=vouched)
+        await write_listing(src, cycle, result, owed=owed, vouched=vouched, feed=feed)
+    if feed is not None:
+        feed.keep(result.kind_state)  # after `write_listing`, which may keep the old cycle
 
 
 async def write_listing(
@@ -266,12 +324,14 @@ async def write_listing(
     *,
     owed: str,
     vouched: datetime | None,
+    feed: sync.ListingFeed | None = None,
 ) -> None:
     """Write the listing row with `vouched`, the start the turn's list reads vouch for,
     unless a publication was owed when the copies were read (`owed`, from
-    `documents.publications_owed`) or is now: a copy whose head was owed was not among
-    those read and kept its list, so the row and the cycle stay as they were. A source
-    that reads each copy's list once, when it writes the copy, has no cycle."""
+    `documents.publications_owed`) or is now: a copy whose head was owed was not among those
+    read and kept its list, so the row and the cycle stay as they were. A source that reads
+    each copy's list once, when it writes the copy, has no cycle. A feed source's row then
+    dates its feed's evidence (`ListingFeed.listed`)."""
     # Parked at the end outranks owed at the read (that head was not among the copies).
     suffix = mirror_uri_suffix(src.source_id)
     held_back = await documents.publications_owed(src.org, src.mirror, suffix) or owed
@@ -286,6 +346,8 @@ async def write_listing(
     await sync.require_current(src)  # an erasure since the last write lands no row
     async with sync.publication_guard(src):
         await mirror_store.record_listing(src.org, src.mirror, src.source_id, src.name, vouched)
+    if feed is not None:
+        await feed.listed(vouched)
 
 
 @dataclasses.dataclass(frozen=True)
