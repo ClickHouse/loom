@@ -4100,8 +4100,9 @@ class KnowledgeSettings(BaseModel):
     # the candidate statement's wall time is measured by thread count.
     content_candidate_threads: Annotated[int, LIVE] = Field(default=32, ge=1, le=256)
     # Candidates past the page a content search's head check reads in the same round, which
-    # replace in order the page's candidates it refuses
-    # (docs/architecture/content-shards.md#a-content-search).
+    # replace in order the page's candidates it refuses; also the glossary-only candidates
+    # past the page's quarter that completion and fusion keep, to replace those the page
+    # drops (docs/architecture/content-shards.md#a-content-search).
     content_page_margin: Annotated[int, LIVE] = Field(default=20, ge=0, le=1000)
     # Candidates of the fused list a refill round's head check reads, once the margin's
     # passing candidates run out.
@@ -4129,6 +4130,16 @@ class KnowledgeSettings(BaseModel):
     # search started may be for a search to join it; an older one may have stalled, so the
     # search sends its own (docs/architecture/content-shards.md#a-content-search).
     content_shared_read_budgets: Annotated[float, LIVE] = Field(default=4.0, ge=1, le=100)
+    # Whether a content search runs the glossary leg when its request sends no `glossary`
+    # (docs/architecture/content-shards.md#the-glossary-leg): on, each one scores a matched
+    # governed definition's other names as its term's words in its lexical leg; off, only a
+    # request that sends `glossary: true` does. On: on a measured corpus the leg raised alias
+    # recall@10 from 0.15 to 0.39 and kept canonical recall@10 (0.79 to 0.82).
+    content_search_glossary: Annotated[bool, LIVE] = True
+    # The most of a matched definition's other names a content search's lexical leg looks
+    # for, the first in the definition's order: each reads its words' postings ranges on
+    # every shard in scope.
+    content_glossary_names_max: Annotated[int, LIVE] = Field(default=8, ge=1, le=64)
     # Share of content searches a process samples for the recall check, chosen by request id
     # (docs/architecture/content-shards.md#the-recall-check). The default samples about 10
     # searches a shard a day at the design's search rate, about 2x10^5 shard statements a
