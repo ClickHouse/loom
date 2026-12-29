@@ -1740,7 +1740,7 @@ def test_copies_of_tables_no_migration_sets_the_block_number_columns_on_are_not_
 
 
 @pytest.mark.parametrize(
-    ("columns", "exchanged"),
+    ("columns", "dropped"),
     [(pg_code_repos.MIRRORED, True), (pg_code_repos.NAMES, False)],
     ids=["a-mirror", "from-before-the-first-boot"],
 )
@@ -1748,7 +1748,7 @@ def test_a_registry_kept_without_its_token_restores_under_its_backup_definition(
     offline: _World,
     monkeypatch: pytest.MonkeyPatch,
     columns: tuple[str, ...],
-    exchanged: bool,
+    dropped: bool,
 ) -> None:
     """Fails when a backup taken under the Postgres authority does not restore: its first
     boot rebuilt loom.code_repos without the fetch token, the restore's migrate creates the
@@ -1766,18 +1766,18 @@ def test_a_registry_kept_without_its_token_restores_under_its_backup_definition(
     assert backup.restore_groups([(bg.group_of("loom.code_repos"), path)], apply=True) == 0
     sent = _shown(ch.sent)
     copy = "loom._restore_<id>_code_repos"
-    exchange = f"EXCHANGE TABLES loom.code_repos AND {copy}"
-    assert (exchange in sent) is exchanged
+    drop = "ALTER TABLE loom.code_repos DROP COLUMN github_token_enc"
+    assert (drop in sent) is dropped
     (last,) = [i for i, s in enumerate(sent) if s.startswith("RESTORE") and copy not in s]
     assert sent.index(f"DROP TABLE IF EXISTS {copy} SYNC") < last
-    assert not exchanged or sent.index(exchange) < last
+    assert not dropped or sent.index(drop) < last
 
 
 def test_a_registry_without_its_token_is_not_taken_without_the_postgres_authority(
     offline: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a ClickHouse-only restore takes the mirror of a Postgres head it does not
-    have: RESTORE refuses the table and names the difference."""
+    have: it leaves the table as migrated, which RESTORE then refuses."""
 
     async def existing(ch: Any) -> dict[str, str]:
         return {**ENGINES, "loom.code_repos": "ReplacingMergeTree"}
@@ -1787,7 +1787,7 @@ def test_a_registry_without_its_token_is_not_taken_without_the_postgres_authorit
     group = bg.group_of("loom.code_repos")
     assert backup.restore_groups([(group, _path(group, 5))], apply=True) == 0
     assert pg_code_repos.COLUMNS_SQL not in offline.ch.reads
-    assert not [s for s in _shown(offline.ch.sent) if s.startswith("EXCHANGE TABLES")]
+    assert not [s for s in _shown(offline.ch.sent) if "DROP COLUMN" in s]
 
 
 def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
@@ -1821,10 +1821,15 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
             + f" FROM Disk('backups', '{path}/') SETTINGS id = "
             f"'loom-restore-{group}-<id>-structure', structure_only = 1 ASYNC, {coded}",
             "would exchange each table a migration sets the block-number columns on for its "
-            "copy where the copy lacks them, and under the Postgres authority loom.code_repos "
-            "where its copy lacks the fetch token (EXCHANGE TABLES <table> AND <copy>), give each "
+            "copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give each "
             "other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL <ttl>), then "
             "send DROP TABLE IF EXISTS <copy> SYNC for each copy",
+            *(
+                "would send, where the copy of loom.code_repos lacks the fetch token: ALTER "
+                "TABLE loom.code_repos DROP COLUMN github_token_enc"
+                for _ in [0]
+                if "loom.code_repos" in tables
+            ),
             f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
             f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC, {coded}",
         ]

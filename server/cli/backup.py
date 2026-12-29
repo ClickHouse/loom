@@ -897,6 +897,7 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
     this build's migrations create through `head`, which the migrated target holds; the
     statement that stops a view depends on the database engine the migrate creates, so
     both forms are named."""
+    from server.core import pg_code_repos
     from server.core.paths import MIGRATIONS_DIR
     from server.core.schema import view_cutover
     from server.core.schema.journal import live_tables, through_target
@@ -940,12 +941,15 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
             )
             print(
                 "would exchange each table a migration sets the block-number columns on for "
-                "its copy where the copy lacks them, and under the Postgres authority "
-                "loom.code_repos where its copy lacks the fetch token "
-                "(EXCHANGE TABLES <table> AND <copy>), give "
+                "its copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give "
                 "each other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL "
                 "<ttl>), then send DROP TABLE IF EXISTS <copy> SYNC for each copy"
             )
+            if pg_code_repos.TABLE in copies:
+                print(
+                    f"would send, where the copy of {pg_code_repos.TABLE} lacks the fetch token: "
+                    f"ALTER TABLE {pg_code_repos.TABLE} DROP COLUMN {pg_code_repos.TOKEN}"
+                )
         restore_id = f"loom-restore-{group}-<id>"
         print(f"would send: {restore_statement(tables, dest, restore_id=restore_id)}, {codecs}")
         if group == "governance":
@@ -1258,10 +1262,10 @@ async def _take_backup_definitions(
     none did. Their definitions alone are restored into copies. A table the source kept
     without the block-number columns, which the restore's migrate created with them, is
     exchanged for its copy, and the restored deployment rewrites its parts on a restamp as
-    the source did (`retention_state.restamp_patches`). So is the repository registry of a
-    source under the Postgres authority, whose first boot rebuilt it without the fetch
-    token (`pg_code_repos.rebuild_mirror`). Every other table takes its copy's TTL. The
-    copies are dropped."""
+    the source did (`retention_state.restamp_patches`). The repository registry of a source
+    under the Postgres authority, whose first boot rebuilt it without the fetch token
+    (`pg_code_repos.rebuild_mirror`), loses that column here too, so `RESTORE` still
+    compares the rest. Every other table takes its copy's TTL. The copies are dropped."""
     from server.core import pg_code_repos
     from server.core.schema.block_columns import LACKING_SQL
     from server.storage import retention_overrides
@@ -1281,7 +1285,8 @@ async def _take_backup_definitions(
             lacking = {f"loom.{r['name']}" for r in await ch.query_all(LACKING_SQL, params=params)}
         if registry := copies.get(pg_code_repos.TABLE):
             if pg_code_repos.TOKEN not in await pg_code_repos.clickhouse_columns(ch, registry):
-                lacking.add(registry)
+                drop = f"ALTER TABLE {pg_code_repos.TABLE} DROP COLUMN {pg_code_repos.TOKEN}"
+                await ch.execute(drop, settings={"alter_sync": 2})
         for table, copy in copies.items():
             if copy in lacking:
                 await ch.execute(f"EXCHANGE TABLES {table} AND {copy}")

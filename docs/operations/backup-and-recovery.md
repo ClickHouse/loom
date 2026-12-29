@@ -373,7 +373,9 @@ With `--apply` it:
    migrate created it empty with them: it is exchanged for its copy, and the restored
    deployment rewrites its parts on a retention restamp, as the source did. Under the
    Postgres authority the first boot rebuilt `loom.code_repos` without the fetch token,
-   which Postgres alone holds: that table is exchanged for its copy too. `RESTORE` then
+   which Postgres alone holds: where the copy lacks that column the restore drops it from the
+   table. A restore under the ClickHouse authority leaves it, so `RESTORE` refuses such a
+   backup, which needs the Postgres that holds the registry. `RESTORE` then
    refuses any other difference between a table's definition in the backup and the
    one the migration gave it, such as a vector index of another width. The retention
    ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
