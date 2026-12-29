@@ -2086,6 +2086,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "and group labels; no memory."
     ),
     "loom.org_model_calls": "whether an org's data may go to a model, and who said so; no memory.",
+    "loom.org_public_grants": (
+        "whether an org's grants to public serve, and who said so; no memory."
+    ),
     "loom.org_retention": "an org's default retention in days, and who set it; no memory.",
     "loom.content_screen_terms": (
         "an org's outbound screen terms and detector actions, authored by its admins; policy "

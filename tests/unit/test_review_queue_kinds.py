@@ -309,13 +309,14 @@ def test_mine_holds_the_decisions_the_caller_owns_or_decided() -> None:
 
 def test_each_kind_holds_only_the_keys_of_its_window() -> None:
     """Fails when an arm of `x` carries keys of every date into the joins, when an owner
-    who left is windowed, or when the decision rows are read by a key that is no prefix of
+    who left or a version stated again is windowed, or when the decision rows are read by a key that is no prefix of
     the table's sort key."""
     f = store.QueueFilters(origins=("meeting",), since=NOW, kinds=REVIEW_KINDS)
     sql = store.queue_keys_sql(f, _NAMES, after=False, params={})
     x = sql[sql.index("x AS (") : sql.index("xe AS (")]
-    revision, lead, owner = x.split("UNION ALL")
+    revision, returned, lead, owner = x.split("UNION ALL")
     assert "said_at >= {since:DateTime64(3, 'UTC')}" in revision
+    assert "{since:" not in returned
     assert "ifNull(valid_at, created_at), 3, 'UTC') >= {since:DateTime64(3, 'UTC')}" in lead
     assert "{since:" not in owner
     xk = sql[sql.index("xk AS (") : sql.index("u AS (")]
@@ -354,4 +355,4 @@ def test_a_key_filter_fills_the_arms_and_leaves_no_marker() -> None:
     sql = store.queue_keys_sql(f, _NAMES, after=False, params={})
     assert "/*" not in sql
     x = sql[sql.index("x AS (") : sql.index("xe AS (")]
-    assert x.count("memory_key = {memory_key:String}") == 3
+    assert x.count("memory_key = {memory_key:String}") == 4

@@ -146,8 +146,11 @@ before drawing a conclusion.
 
 With `--json`, `results` follows question order. `searched` indicates use of
 live search. For `compare`, each array in `lines` gives one-based line
-numbers for the corresponding path in `files`. The command prints neither
-the question nor source text. Exit 4 means the catalog was unavailable or
+numbers for the corresponding path in `files`. When two questions follow
+a reported observation, `compare` can also include a `symbols` array for
+each path. An empty array means there was no useful match of that kind.
+The command omits the question and source lines.
+Exit 4 means the catalog was unavailable or
 at least one question stayed open. A batch with suggestions can still
 miss relevant files.
 
@@ -329,6 +332,23 @@ with passages in the same catalog. Supply the text mapping used to build
 the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
+
+When the preview stays open, `choice.preview_evidence(question,
+sources=index, texts=texts, expected_commit=head)` can compare two or
+three files already in the preview. Use a short observation followed by
+two separate questions, each ending with a question mark. For example,
+“A parcel amount turned negative. Where is the value checked? Which
+operation returns zero?”
+
+The result preserves the order of the implementation hits. Each entry
+contains a `path`, up to three function or method `names` and up to three
+one-based `lines`. The names and lines are independent hints for that file.
+Check the definition and its callers before drawing a conclusion. The
+method verifies the file contents and the opening shown in the preview.
+Names require a matching declaration and line range in the source.
+Python uses its standard parser. Go, Java, JavaScript, Rust and TypeScript
+use the optional parser grammars in the `scip` extra.
+An empty result leaves the original preview available.
 
 For a Python decorator, the comparison can show a default option and
 a condition that tests the same option. Name the decorator with `@` and

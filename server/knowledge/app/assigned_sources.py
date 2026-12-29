@@ -15,17 +15,20 @@ its `permission_lag_bound_s` (`_kept`), and one that leaves `discover_org_wide` 
 `discover_org_wide`. A call that sends another access switches the source (`_Plan.switch`): its
 copies at the previous home are retired, and its next turn, a full one once they are
 gone, sends every document to the new home. A switch to `mirrored` narrows who reads the
-copies and applies at once; one to `namespace` widens it, so the call confirms it with
-the `preview_sha256` its preview answered (`_hash_of`). A new mail source is read per
-thread by its mailbox's delegates or members when `access` is left out, so it needs the
-namespace's mirror as any mirrored source does; one sent `access: namespace` widens that,
-so it is confirmed the same way (`_wide_mail_hash`), and so is a held source every reader
-of the namespace reads that the call makes a mail source (`_made_mail`). The subject's
-kind decides the place (`_require_place`). An agent's subject syncs only the agent's own
-namespace, and not while the agent has lent it to another agent (`grants.share_agent`
-refuses the other way round). Any other subject, a service account that runs a worker
-for a team, syncs only a namespace no workload trust made for an agent and that takes a
-shared source: its readers are the audience, as for a source added to the namespace.
+copies and applies at once, then splits the decisions people stood behind so that the
+versions only the source's documents support move to decisions only each document's
+readers see (`_narrow_decisions`). One to `namespace` widens it, so the call confirms it
+with the `preview_sha256` its preview answered (`_hash_of`). A new mail source is read
+per thread by its mailbox's delegates or members when `access` is left out, so it needs
+the namespace's mirror as any mirrored source does; one sent `access: namespace` widens
+that, so it is confirmed the same way (`_wide_mail_hash`), and so is a held source every
+reader of the namespace reads that the call makes a mail source (`_made_mail`). The
+subject's kind decides the place (`_require_place`). An agent's subject syncs only the
+agent's own namespace, and not while the agent has lent it to another agent
+(`grants.share_agent` refuses the other way round). Any other subject, a service account
+that runs a worker for a team, syncs only a namespace no workload trust made for an
+agent and that takes a shared source: its readers are the audience, as for a source
+added to the namespace.
 Add and change are one op, since a host applies its wanted state repeatedly: a call
 that changes nothing writes nothing. Binding a source to a profile digest is a person's
 act, so over MCP only a call that keeps the digest the source is bound to is served
@@ -67,6 +70,7 @@ import contextlib
 import dataclasses
 import json
 import logging
+import time
 import uuid
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
@@ -94,8 +98,10 @@ from server.identity.app import collection_readers, direct_roles
 from server.identity.domain import widening
 from server.knowledge.api.models_contract import TermsInput
 from server.knowledge.api.models_sources import (
+    AFFECTED_DECISIONS_MAX,
     LOSING_REACH_MAX,
     AccessSwitch,
+    AffectedDecision,
     DecisionSwitchPreview,
     KnowledgeSourceMailbox,
     KnowledgeSourceUpdateOutput,
@@ -117,6 +123,7 @@ from server.knowledge.app import (
     mail_guard,
     mirrors,
     source_controls,
+    source_narrowing,
     source_push_turns,
     source_windows,
 )
@@ -159,7 +166,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import sources as store
 from server.knowledge.store.catalog import CardRow
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
-from server.memory.app import decision_moves
+from server.memory.app import decision_moves, decision_narrowing
 from server.memory.domain.decision_scope import DECISION_SCOPE_MIGRATION
 from server.observability import degradations
 from server.observability.invocation import call_transport
@@ -911,8 +918,9 @@ async def handle_knowledge_source_worker_assign(
                 state_value="",
                 detail={},
             )
+        queued_at = ""
         if plan.switch is not None:
-            await _switch_from(plan.switch.held, plan.row)
+            queued_at = await _switch_from(plan.switch, plan.row)
         elif plan.held is not None:
             # A declaration or an acknowledgement that ends the withhold asks for the full
             # turn that sends what the turns kept out meanwhile; a switch asked for one.
@@ -944,6 +952,8 @@ async def handle_knowledge_source_worker_assign(
         await collection_wide_ack.recheck(plan.row)
     if not plan.created and plan.row.access == NAMESPACE_ACCESS:
         await _move_decisions(plan.row)
+    elif plan.switch is not None and plan.switch.way == "narrow":
+        await _narrow_decisions(plan.row, queued_at)
     contract = (
         contract_view.view(
             plan.row,
@@ -1303,18 +1313,26 @@ async def _require_bound_over_mcp(request: _Request) -> KnowledgeSource:
     )
 
 
-async def _switch_from(held: KnowledgeSource, row: KnowledgeSource) -> None:
-    """Before the row that switches `held` to `row`'s access is written, under the sources
-    lease: queue the retirement of the copies at the previous home, filed with the held
-    row so it names that home, and ask for a full turn, which starts once the entry is
-    cleared and sends every document to the new home. Written first, so a row write
-    that fails leaves copies retired and sent again to the home they had, never copies a
-    narrowing left in the namespace with no entry that withholds them. A narrowing also
-    cancels the pending retention change of a source that takes retention no more."""
-    await source_ops._queue_retirement(held, reason=ACCESS_CHANGED)
-    await source_ops.request_full_turn(row)
+async def _switch_from(switch: _Switch, row: KnowledgeSource) -> str:
+    """Before the row that switches the held source to `row`'s access is written, under
+    the sources lease: queue the retirement of the copies at the previous home, filed with
+    the held row so it names that home, and ask for a full turn, which starts once the
+    entry is cleared and sends every document to the new home. Written first, so a row
+    write that fails leaves copies retired and sent again to the home they had, never
+    copies a narrowing left in the namespace with no entry that withholds them. A
+    narrowing's request marks, in the same state write, the split of its kept decisions
+    owed (`source_narrowing.SPLIT_OWED`), so the copy age scan splits what the runs leave
+    whichever build retires the copies; a narrowing also cancels the pending retention
+    change of a source that takes retention no more. The time the entry was queued, which
+    names the switch's change (`source_narrowing`)."""
+    held = switch.held
+    queued_at = source_ops._now_iso()
+    await source_ops._queue_retirement(held, reason=ACCESS_CHANGED, queued_at=queued_at)
+    owed = {source_narrowing.SPLIT_OWED: queued_at} if switch.way == "narrow" else None
+    await source_ops.request_full_turn(row, changes=owed)
     if domain.retention_governed(held) and not domain.retention_governed(row):
         await source_controls.cancel_pending_retention(held)
+    return queued_at
 
 
 async def _move_decisions(row: KnowledgeSource) -> None:
@@ -1323,7 +1341,7 @@ async def _move_decisions(row: KnowledgeSource) -> None:
     when a person stood behind them, move into the namespace with their ids and keys
     (`decision_moves.widen`), so a widening moves them and a later assignment moves what
     an earlier one left. The widening starts its retires and moves within a budget
-    (`decision_moves.WIDEN_BUDGET_S`) and leaves the rest `later`, as it does a decision
+    (`decision_moves.SWITCH_BUDGET_S`) and leaves the rest `later`, as it does a decision
     whose documents may still be on their way to the namespace (`_copies_in_transit`).
     One left, for that or any other reason, the mirror unread included, is logged and
     named `decisions_left` in `degraded`: the assignment stands, and the next one tries
@@ -1365,6 +1383,57 @@ async def _copies_in_transit(row: KnowledgeSource) -> bool:
         if await source_ops._retirement_pending(row):
             return True
     return schedule.full_listing_owed(schedule.turn_state(await source_ops.sync_detail(row)))
+
+
+async def _narrow_decisions(row: KnowledgeSource, queued_at: str) -> None:
+    """After a narrowing to `row` is stored, under the switch queued at `queued_at`: its
+    unreviewed decisions retire, and each decision a person stood behind is split, the
+    versions only its documents support moving to decisions of the namespace's mirror
+    (`source_narrowing.split_decisions`), starting none after
+    `decision_moves.SWITCH_BUDGET_S`, as a widening does. One that could not, or had no
+    time to, is named `decisions_left` in `degraded`, and so is every one while not every
+    live server reads a scoped decision key (`waiting`): the switch stands, and the
+    retirement of the copies the switch left runs the split again before it retires them,
+    and the copy age scan after, while the switch's mark says it is owed (`_switch_from`).
+    The note names each decision left that waits for a person rather than a rerun
+    (`_for_a_person`), which stays readable to the whole namespace once the copies retire.
+    The other sources' documents the run took off a decision and left unasked to be mined
+    again (`Narrowed.unasked`) are counted as `documents_unasked`: their edges left with
+    the decision, so no later run finds them. A split another run holds is left to it
+    (`running`). The notes are the run's one report: the split marks the request as one
+    that reads a mirror, whose log lines are dropped."""
+    deadline = time.monotonic() + decision_moves.SWITCH_BUDGET_S
+    try:
+        out = await source_narrowing.split_decisions(
+            row, queued_at, lambda: time.monotonic() >= deadline
+        )
+    except Exception as e:  # noqa: BLE001 — the switch is stored; the retirement splits them
+        degradations.partial("knowledge.source.worker_assign", "decisions_left", e)
+        return
+    if out.waiting:
+        degradations.partial("knowledge.source.worker_assign", "decisions_left")
+    elif out.left:
+        degradations.partial(
+            "knowledge.source.worker_assign", "decisions_left", _for_a_person(out.left)
+        )
+    if out.unasked:
+        n = out.unasked
+        degradations.partial(
+            "knowledge.source.worker_assign",
+            "documents_unasked",
+            f"{n} {'document' if n == 1 else 'documents'}",
+        )
+
+
+def _for_a_person(left: Mapping[str, str]) -> str:
+    """The decisions of `left` (key: why it was left) that wait for a person, not a rerun
+    (`decision_narrowing.FINAL_REASONS`), by reason: `edited: <key>, <key>; refused:
+    <key>`; '' for none."""
+    by_reason: dict[str, list[str]] = {}
+    for key, why in sorted(left.items()):
+        if why in decision_narrowing.FINAL_REASONS:
+            by_reason.setdefault(why, []).append(key)
+    return "; ".join(f"{why}: {', '.join(keys)}" for why, keys in sorted(by_reason.items()))
 
 
 async def handle_knowledge_source_worker_assign_preview(
@@ -1450,12 +1519,13 @@ async def _switch_preview(
     """What a preview answers of the switch `plan` makes, as of this read: which way, the
     copies the source holds where they live now and, of a mirrored source's, those whose
     list is past its bound, the decisions mined from them that move or retire
-    (`decision_moves.dry_run`), and who reads them (`_switch_readers`, the namespace's
-    `readers` the preview reads once). {} for no switch. The counts are not in the hash:
-    mining changes them while the preview is open. A mail source every reader of the
-    namespace reads that the call makes answers its readers and the hash alone, a hash
-    over the call's mail fields `mail`: who reads the copies a held one holds does not
-    change."""
+    (`decision_moves.dry_run`, of a narrowing `decision_narrowing.preview`) and the kept
+    decisions a narrowing splits that have a version that moves or is stated again, and
+    who reads them (`_switch_readers`, the namespace's `readers` the preview reads once).
+    {} for no switch. The counts and the list are not in the hash: mining changes them
+    while the preview is open. A mail source every reader of the namespace reads that the
+    call makes answers its readers and the hash alone, a hash over the call's mail fields
+    `mail`: who reads the copies a held one holds does not change."""
     if plan.wide_mail:
         row = plan.row
         grants = await direct_roles.namespace_grants(row.org, row.namespace)
@@ -1472,13 +1542,14 @@ async def _switch_preview(
     with sequential_reads(), private_work() if mirrored else contextlib.nullcontext():
         home = await mirrors.assigned_home(held)
         copies = await store.count_assigned_copies(held.org, home, held.source_id) if home else 0
-        kept = (
-            await decision_moves.dry_run(
+        kept = decision_moves.MoveCounts()
+        affected: list[decision_narrowing.Affected] = []
+        if home and switch.way == "narrow":
+            kept, affected = await decision_narrowing.preview(held.org, home, held.name)
+        elif home:
+            kept = await decision_moves.dry_run(
                 held.org, home, held.name, source_id=held.source_id if mirrored else ""
             )
-            if home
-            else decision_moves.MoveCounts()
-        )
         stale = 0
         if home and mirrored:
             cutoff = utc_now() - timedelta(
@@ -1491,7 +1562,21 @@ async def _switch_preview(
         "switch": switch.way,
         "copies": copies,
         "access_stale": stale,
-        "decisions": DecisionSwitchPreview(move=kept.move, retire=kept.retire),
+        "decisions": DecisionSwitchPreview(
+            move=kept.move,
+            retire=kept.retire,
+            affected=[
+                AffectedDecision(
+                    memory_key=a.memory_key,
+                    scenario=a.scenario,
+                    moving=list(a.moving),
+                    staying=list(a.staying),
+                    rederive=list(a.rederive),
+                )
+                for a in affected[:AFFECTED_DECISIONS_MAX]
+            ],
+            affected_total=len(affected),
+        ),
         **(await _switch_readers(switch, plan.row, readers)),
     }
 
