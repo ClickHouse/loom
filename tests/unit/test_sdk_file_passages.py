@@ -119,15 +119,19 @@ def test_a_report_needs_body_evidence_for_both_actions(question: str, supported:
 
 
 @pytest.mark.parametrize("note", ['print("checks the signature")', "# checks the signature"])
-def test_a_message_cannot_supply_the_missing_action(note: str) -> None:
+@pytest.mark.parametrize(
+    "report",
+    [
+        "I submit a refund and then receive only the original amount.",
+        "A refund credits only the original amount.",
+    ],
+)
+def test_a_message_cannot_supply_the_missing_action(note: str, report: str) -> None:
     texts = {
         **_SOURCES,
         "src/payments.py": _IMPLEMENTATION.replace("    return", f"    {note}\n    return"),
     }
-    query = (
-        "I submit a refund and then receive only the original amount. "
-        "Who checks the signature and updates the available balance?"
-    )
+    query = report + " Who checks the signature and updates the available balance?"
     local = _catalog(texts).with_sources(texts, expected_commit=_COMMIT)
     assert local and not local.shortlist(query, expected_commit=_COMMIT)
 
@@ -273,3 +277,53 @@ def test_a_negative_direction_before_the_question_excludes_the_file(no: str) -> 
     assert not catalog.source_paths_for(query, expected_commit=_COMMIT)
     source = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
     assert source and not source.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    ("stem", "function"),
+    [("balance", "update_balance"), ("refund", "adjust_refund"), ("update", "update_balance")],
+)
+def test_a_subject_or_object_cannot_hide_an_unsupported_action(stem: str, function: str) -> None:
+    sources = {
+        "src/worker.py": _OTHER,
+        f"src/{stem}.py": _IMPLEMENTATION.replace("adjust(", function + "("),
+    }
+    query = (
+        "I submit a refund and then receive only the original amount. "
+        "Who checks the signature and updates the available balance?"
+    )
+    catalog = _catalog(sources)
+    eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert eager and deferred
+    for index in (catalog, eager, deferred):
+        assert not index.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("declaration", ["available_balance", "original_amount"])
+def test_one_declaration_cannot_answer_the_other_action(declaration: str) -> None:
+    sources = {**_SOURCES, "src/payments.py": _IMPLEMENTATION.replace("adjust(", declaration + "(")}
+    query = "A refund credits only the original amount. Who checks the signature and updates the available balance?"
+    catalog = _catalog(sources)
+    eager = catalog.with_sources(sources, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: sources, expected_commit=_COMMIT)
+    assert eager and deferred
+    for index in (catalog, eager, deferred):
+        assert not index.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "what",
+    [
+        "the signature on the refund",
+        "the recipient's signature",
+        "their signature",
+        "the refund's signature",
+        "the signature from the original order",
+    ],
+)
+def test_a_modifier_cannot_supply_the_direct_object(what: str) -> None:
+    question = f"Who checks {what} and updates the available balance?"
+    report = "I submit a refund and then receive only the original amount."
+    eager = _catalog(_SOURCES).with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert eager and not eager.shortlist(report + " " + question, expected_commit=_COMMIT)

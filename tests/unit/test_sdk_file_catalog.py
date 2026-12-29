@@ -1323,3 +1323,14 @@ def test_an_infinitive_can_ask_about_a_single_operation(verb: str, pattern: str)
     action = "open channels" if verb == "channel" else verb
     query = pattern.format(action)
     assert _catalog(module).shortlist(query, expected_commit=_HEAD) == ("lib/transit.py",)
+
+
+def test_a_filename_and_declaration_for_one_object_only_count_once() -> None:
+    module = _file("pkg/parcel.py", _symbol("pack_parcel"))
+    catalog = _catalog(module, _file("pkg/queue.py", _symbol("submit")))
+    query = (
+        "My outgoing parcel has no tracking number. What checks the address and packs the parcel?"
+    )
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+    supported = _file("pkg/parcel.py", _symbol("pack_parcel"), _symbol("check_address"))
+    assert _catalog(supported).shortlist(query, expected_commit=_HEAD) == ("pkg/parcel.py",)

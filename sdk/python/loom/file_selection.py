@@ -531,13 +531,6 @@ def _competing_declaration(
     action = requests[0]
     if command := _LOCATE.match(action) or _COMMAND.match(action):
         action = action[command.end() :]
-    # A filename can coincide with one of two verbs in a behavior report.
-    if actions := coordinated_actions(action):
-        for step, other in (actions, actions[::-1]):
-            if _root(step.partition(" ")[0]) == _root(stem) and names.isdisjoint(
-                _parts(other) - _parts(step) - _CONNECTIVES
-            ):
-                return True
     words = set(re.findall("[a-z]{4,}", action.lower())) - _COMMON_WORDS
     details = {_root(w) for w in words if not (len(stem) >= 4 and w.startswith(stem))}
     details.discard(_root(stem))
@@ -949,20 +942,30 @@ def _contract_only(query: str, row: Mapping[str, Any], *, named: bool) -> bool:
     )
 
 
+def _missing_action(query: str, stem: str, names: set[str] | frozenset[str]) -> bool:
+    if not (actions := coordinated_actions(query, report=True)):
+        return False
+    evidence = names | _parts(stem)
+    left, right = (_parts(step) - _CONNECTIVES for step in actions)
+    return evidence.isdisjoint(left - right) or evidence.isdisjoint(right - left)
+
+
 def _preview_conflict(
     query: str, rows: list[Any], files: dict[str, str], path: str, *, prose: bool = False
 ) -> bool:
     stem = PurePosixPath(path).stem.strip("_").lower()
+    names = _parts(files[path].rsplit(".", 1)[-1])
+    first = next(row for row in rows if row["path"] == path)
+    if first["symbol"].count("::") > 1 and (declaration := _function_names(first, competing=True)):
+        names.update(_parts(declaration[0]))
+    if _missing_action(query, stem, names):
+        return True
     # A prose match can come from the owner alone. Check it as a
     # filename only if the report actually names that file.
     if prose:
         parts = sentences(query)
         if len(parts) != 2 or not _mentions_stem(parts[0].text, stem):
             return False
-    names = _parts(files[path].rsplit(".", 1)[-1])
-    first = next(row for row in rows if row["path"] == path)
-    if first["symbol"].count("::") > 1 and (declaration := _function_names(first, competing=True)):
-        names.update(_parts(declaration[0]))
     rivals = (
         _spelling(pair[1], all_words=True)
         for row in rows

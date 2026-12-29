@@ -83,21 +83,37 @@ _REPORT_START = re.compile(
 )
 
 
-_PREDICATE = re.compile(rf"([a-z]+s) +(?:{_DETERMINER}) +([a-z0-9][a-z0-9 -]*)", re.I)
+_PREDICATE = re.compile(
+    rf"([a-z]+s) +(?:{_DETERMINER}|their|your|her|his) +([a-z0-9][a-z0-9' -]*)", re.I
+)
+_QUALIFIER = re.compile(
+    r" +(?:on|from|by|of|in|at|for|to|into|with|without|during|after|before|when|if|as|while) +",
+    re.I,
+)
 
 
-def coordinated_actions(question: str) -> tuple[str, str] | None:
-    """Require a verb and its own object on both sides of a shared subject."""
-    subject, _, rest = question.partition(" ")
+def coordinated_actions(query: str, *, report: bool = False) -> tuple[str, str] | None:
+    """Keep the verb and object of each predicate with a shared subject."""
+    if " and " not in query.lower() or not (parts := sentences(query)):
+        return None
+    if report and len(parts) < 2:
+        return None
+    subject, _, rest = parts[-1].action.partition(" ")
     if subject.lower() not in ("who", "what"):
         return None
-    parts = re.split(r",? +and +", rest.lstrip().removesuffix("?"), flags=re.I)
-    if len(parts) != 2:
+    predicates = re.split(r",? +and +", rest.lstrip(), flags=re.I)
+    if len(predicates) != 2:
         return None
-    left, right = map(_PREDICATE.fullmatch, parts)
-    if not left or not right:
-        return None
-    return f"{left[1]} {left[2]}", f"{right[1]} {right[2]}"
+    actions = []
+    for predicate in predicates:
+        match = _PREDICATE.fullmatch(predicate)
+        if not match:
+            return None
+        # Neither the owner nor a trailing qualifier identifies the object.
+        obj = _QUALIFIER.split(match[2], maxsplit=1)[0]
+        obj = re.split(r"'s +", obj, flags=re.I)[-1]
+        actions.append(f"{match[1]} {obj}")
+    return actions[0], actions[1]
 
 
 def simple_report(text: str) -> bool:
