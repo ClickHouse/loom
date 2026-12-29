@@ -1,10 +1,12 @@
-"""server/auth/sign_in_client.py: only the dashboard's three sign-in mints write the
-`cl` claim, only the authorization page binds claims under it without a token, and only
-claims carrying it read as a dashboard session."""
+"""server/auth/sign_in_client.py: only the session mint writes the `cl` claim, and only for
+the dashboard's client (password sign-in and self sign-up start that session), only the
+authorization page binds claims under it without a token, and only claims carrying it read
+as a dashboard session."""
 
 from __future__ import annotations
 
 import ast
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,6 +16,7 @@ from server.auth import delegation, sign_in_client
 from server.auth.jwt import mint_token, verify_token
 from server.auth.sign_in_client import is_dashboard_session
 from server.operations.base import Role
+from server.settings import settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -41,13 +44,43 @@ def _calls_that_name_the_client(callee: str) -> set[tuple[str, str, str]]:
     return found
 
 
-def test_only_the_three_dashboard_sign_ins_write_the_claim() -> None:
-    dashboard = "sign_in_client.DASHBOARD"
+def test_only_the_dashboards_sign_ins_write_the_claim() -> None:
     assert _calls_that_name_the_client("mint_token") == {
-        ("server/auth/oauth.py", "_dashboard_signed_in", dashboard),
-        ("server/auth/login.py", "login", dashboard),
-        ("server/auth/self_signup.py", "_claim_checked", dashboard),
+        # Every sign-in session's access token: the dashboard's client alone carries it.
+        (
+            "server/auth/oauth.py",
+            "session_access_token",
+            "sign_in_client.DASHBOARD if dashboard else None",
+        ),
     }
+
+
+@pytest.mark.parametrize(
+    ("client_id", "first_party", "mark"),
+    [
+        (sign_in_client.CLIENT_ID, True, "dashboard"),
+        ("loom-cli", True, ""),
+        ("some-mcp-client", False, ""),
+    ],
+)
+def test_a_session_carries_the_mark_only_for_the_dashboards_client(
+    client_id: str, first_party: bool, mark: str
+) -> None:
+    from server.auth import oauth
+
+    token = oauth.session_access_token(
+        "ana@example.com",
+        "acme",
+        ["notes"],
+        ["writer"],
+        family="f1",
+        issued_at=int(time.time()),
+        client_id=client_id,
+    )
+    auth = verify_token(token)
+    assert (auth.session_id, auth.first_party) == ("f1", first_party)
+    assert (auth.sign_in_client, auth.credential_kind) == (mark, "person")
+    assert auth.expires_at == auth.issued_at + settings.oauth_access_token_ttl_seconds
 
 
 # Fails when claims built without a token carry the mark anywhere but on the authorization

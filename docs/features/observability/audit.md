@@ -614,10 +614,14 @@ caller who reads that row, by `audit.list`, `erasure.export`, the audit tail of
 `namespace.snapshot` and the audit chain of `memory.lineage` alike, and never with its
 label
 ([audit rows of labelled rows](../../architecture/labels.md#audit-rows-of-labelled-rows)).
+So is the `memory.sensitive_read` row of a read of a per-item decision, filed under its
+collection: it is listed only to a caller the current list of the item the decision
+governs from admits, on its own read under no audience, as the decision is read
+([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)).
 
 A row the caller is not served takes no place on a page, and the page answers none of its
 content, time or request id. A page reads on past such rows until it holds `limit` rows or
-the rows end, so a page is short only at the end or at the bound below, and a run of such
+the rows end, so a page is short only at the end or at the bounds below, and a run of such
 rows at the end gives no page of its own.
 `next_cursor` is sealed under the server's signing root and bound to the caller, the org,
 `since` and every filter: a client reads no time or request id in it, and a cursor sent
@@ -625,14 +629,16 @@ with another `since` or other filters, by another caller, edited, or issued by a
 build answers 422 `CURSOR_INVALID`, after which the client starts the listing again
 without a cursor. The cursor's length is the same whatever row it stands at and whatever
 filters it is bound to. A page reads at most 50,000 rows past its `limit`, more only to
-finish the write it ends inside, and starts no read after its first once 2 seconds have
-passed. It then answers the rows it holds, possibly none, with a `next_cursor` to read on,
-so a short page with a cursor says that rows were left out after the previous page.
+finish the write it ends inside. Once it has read 10,000 rows past its `limit`, it starts
+no further read after 2 seconds have passed; before that it reads on whatever the time.
+At either bound it answers the rows it holds, possibly none, with a `next_cursor` to read
+on, so a short page with a cursor says only that at least 10,000 rows were left out after
+the previous page.
 A page's reads and the label filter run as private work: no `Server-Timing` part counts
 them, so the ClickHouse statements, rows and bytes it shows are the same whether rows were
-left out or not, and `system.query_log` attributes them to the op alone (`audit.list`), with
-no request id. What remains is the page's time: `app` and `handler` grow with the rows a
-page reads past, and so does a page's wait when it is cut by the time bound.
+left out or not, and `system.query_log` attributes them to the op alone (`audit.list`),
+with no request id in their `log_comment` or `query_id`. What remains is the page's time:
+`app` and `handler` grow with the rows a page reads past.
 
 A `namespace.restore` row that names where its snapshot was taken (`source_org`,
 `source_namespace`) and a `procedure.fork` row, which names the namespace of the original
@@ -641,8 +647,8 @@ other. A namespace of another org than the row's is blank for every caller, and 
 field that names that org (`source_org`, `from_org`)
 ([snapshots](../memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore),
 [procedures](../memory/procedures-and-learnings.md#limits)). The row of a sign-in, an
-account link, a password link or a token mint (`auth.sso_signin`, `auth.sso_linked`,
-`auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
+account link, a password link or a token mint (`auth.sso_signin`, `auth.password_signin`,
+`auth.sso_linked`, `auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
 `token.minted`) lists in `namespaces` the namespaces the account or the token holds. A
 caller is answered the ones its read of the org shows, which are the namespaces whose rows
 an `audit.list` that names no namespace answers it, and the namespace the row is filed
@@ -664,7 +670,7 @@ audit tail of `namespace.snapshot` answer these rows the same way.
 | `term_kind`  | only the history of terms of this kind                               |
 | `term_name`  | with `term_kind`, only those of the term with this exact name        |
 | `limit`      | 1–500, default 50                                                    |
-| `cursor`     | `next_cursor` of the last page; other `since` or filters: 422        |
+| `cursor`     | `next_cursor` of the previous page; other `since` or filters: 422    |
 | `fields`     | project the output rows to these fields                              |
 
 `term_kind` and `term_name` read

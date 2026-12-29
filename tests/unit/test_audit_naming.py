@@ -78,6 +78,7 @@ MINT = "token.minted"
 HELD_EVENTS = [
     "auth.sso_linked",
     "auth.sso_signin",
+    "auth.password_signin",
     "auth.password_link_made",
     "auth.password_set",
     "auth.platform_admin_minted",

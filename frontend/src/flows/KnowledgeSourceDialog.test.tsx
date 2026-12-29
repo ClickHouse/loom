@@ -153,6 +153,25 @@ const codeRepo = (name: string, over: Partial<CodeRepoSummary> = {}) =>
     ...over,
   }) as CodeRepoSummary;
 
+/** Every type a Drive source reads, as All file types writes them, and the keys they send. */
+const ALL_PATTERNS =
+  "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html, *.mp3, *.mp4";
+const ALL_KINDS = [
+  "docs",
+  "slides",
+  "pdf",
+  "pptx",
+  "docx",
+  "sheets",
+  "xlsx",
+  "md",
+  "txt",
+  "csv",
+  "html",
+  "audio",
+  "video",
+];
+
 /** A Drive source's projection past its quota: 30 hours a 28-day window, an hour a day. */
 const TRANSCRIPTION: KnowledgeSourceTranscription = {
   audio_hours_per_window: 30,
@@ -465,6 +484,163 @@ describe("AddSourceDialog", () => {
     expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx, *.csv");
     expect(chip).toBeDisabled();
     expect(document.activeElement).toBe(field);
+  });
+
+  // Fails when All file types leaves out a type the server reads or sends one out of its
+  // order, stops reflecting the field, or hides what Check says about transcribing the
+  // audio and video it names: no transcriber on this deployment is a flag, not a refusal.
+  it("All file types names every type, sends them all, and Check flags a deployment with no transcriber", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, f, dryRun) => ({
+      ...addResult(dryRun),
+      transcription: dryRun && /\*\.mp3/.test(f.fileTypes) ? { ...TRANSCRIPTION, route: "none" as const } : null,
+    }));
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const all = screen.getByRole("checkbox", { name: "All file types" });
+    const chips = within(screen.getByRole("group", { name: "Add a file type" }));
+    expect(all).toHaveAccessibleDescription(
+      "Every type Loom reads from Drive, audio and video included. Any other file, such as an image or an archive, is skipped.",
+    );
+    // The four defaults are some of the types.
+    expect(all).toBePartiallyChecked();
+
+    fireEvent.click(all);
+    expect(field).toHaveValue(ALL_PATTERNS);
+    expect(all).toBeChecked();
+    for (const chip of chips.getAllByRole("button")) expect(chip).toBeDisabled();
+    // What transcribing them takes is the field's own line, said once, not the checkbox's.
+    expect(field).toHaveAccessibleDescription(
+      expect.stringContaining(
+        "Every audio and video file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.",
+      ),
+    );
+    expect(document.body.textContent?.match(/transcribed/g)).toHaveLength(1);
+
+    // The check sends each type by name, in the server's order, and says that nothing would
+    // be transcribed here; Add stays on.
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    const sent = vi.mocked(addKnowledgeSource).mock.calls[0]?.[1] as SourceForm;
+    expect(sourceAddBody("o", "code-x", sent, true)).toMatchObject({
+      config: { folder_ids: [FOLDER], include: ALL_KINDS },
+    });
+    const warning = screen.getByText(/^No transcriber serves audio or video on this deployment/);
+    expect(warning.closest("[data-testid='click-alert']")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Add source" })).toBeEnabled();
+
+    // Unticked, the field holds what it held at the tick: here the defaults.
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(all).toBePartiallyChecked();
+
+    // The checkbox follows what the field names, however it was typed.
+    fireEvent.change(field, { target: { value: "" } });
+    expect(all).not.toBeChecked();
+    expect(all).not.toBePartiallyChecked();
+    fireEvent.change(field, { target: { value: "WAV mov html csv txt md xlsx gsheet docx pptx pdf gslides gdoc" } });
+    expect(all).toBeChecked();
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a server whose replicas do not all read the newer types yet refuses the add
+  // and the dialog drops the form or hides why.
+  it("an add of All file types refused until every server is upgraded says so and keeps the form", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _f, dryRun) => {
+      if (dryRun) return addResult(dryRun);
+      throw new ApiError({
+        status: 503,
+        code: "OVERLOADED",
+        message: "not every Loom server runs this version yet; try again in a minute",
+        detail: { reason: "rollout_incomplete", retry_after_s: 30 },
+      });
+    });
+    const onAdded = renderAdd();
+    await fill();
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    fireEvent.click(screen.getByRole("button", { name: "Check" }));
+    await screen.findByText(/lists 12 documents/);
+    fireEvent.click(screen.getByRole("button", { name: "Add source" }));
+    expect(
+      await screen.findByText("Loom is finishing an upgrade on its servers; try again in a minute."),
+    ).toBeVisible();
+    expect(onAdded).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue(ALL_PATTERNS);
+  });
+
+  // Fails when unticking drops the types the admin named before the tick, or puts back an
+  // earlier field after the field stopped naming every type.
+  it("unticked, All file types puts back the admin's own types while the tick holds", async () => {
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const all = screen.getByRole("checkbox", { name: "All file types" });
+    const chips = within(screen.getByRole("group", { name: "Add a file type" }));
+    fireEvent.change(field, { target: { value: "*.pdf, *.wav" } });
+    fireEvent.click(all);
+    expect(field).toHaveValue(ALL_PATTERNS);
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.pdf, *.wav");
+
+    // Once the field stops naming every type, the earlier field is gone: a later untick
+    // gives the defaults.
+    fireEvent.click(all);
+    fireEvent.change(field, { target: { value: ALL_PATTERNS.replace(", *.html", "") } });
+    expect(all).toBePartiallyChecked();
+    fireEvent.click(chips.getByRole("button", { name: "Add *.html" }));
+    expect(all).toBeChecked();
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+  });
+
+  // Fails when the text saved at the tick lives in a part of the form that a switch between
+  // Enter IDs and Paste links mounts again, so the untick gives the defaults.
+  it("unticked after a switch to Paste links, All file types still puts back the earlier types", async () => {
+    renderAdd();
+    await fill();
+    fireEvent.change(screen.getByRole("textbox", { name: "File types to pull" }), {
+      target: { value: "*.pdf, *.wav" },
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    fireEvent.click(screen.getByRole("radio", { name: "Paste links" }));
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue(ALL_PATTERNS);
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue("*.pdf, *.wav");
+  });
+
+  // Fails when a pattern Loom can't read unticks the box, or when the defaults put back
+  // while it is ticked leave the earlier text for a later untick.
+  it("All file types stays ticked beside a refused pattern, and the defaults put back drop the earlier text", async () => {
+    renderAdd();
+    await fill();
+    const field = screen.getByRole("textbox", { name: "File types to pull" });
+    const all = screen.getByRole("checkbox", { name: "All file types" });
+    fireEvent.change(field, { target: { value: `${ALL_PATTERNS}, *.zip` } });
+    expect(all).toBeChecked();
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(expect.stringContaining("Loom can't read .zip files from Drive."));
+    expect(screen.getByRole("button", { name: "Check" })).toBeDisabled();
+
+    fireEvent.change(field, { target: { value: "*.pdf" } });
+    fireEvent.click(all);
+    fireEvent.click(screen.getByRole("button", { name: "Use the default file types" }));
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+    expect(all).toBePartiallyChecked();
+    // Every type named again by hand is no tick: unticking gives the defaults, not *.pdf.
+    fireEvent.change(field, { target: { value: ALL_PATTERNS } });
+    expect(all).toBeChecked();
+    fireEvent.click(all);
+    expect(field).toHaveValue("*.gdoc, *.gslides, *.pdf, *.pptx");
+  });
+
+  it("shows All file types beside pasted Drive links too", () => {
+    renderAdd();
+    fireEvent.click(screen.getByRole("radio", { name: "Paste links" }));
+    expect(screen.getByRole("textbox", { name: "Content links (one per line)" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveValue(ALL_PATTERNS);
   });
 
   it("shows a refused check, keeps Add off, and the key appears nowhere", async () => {
@@ -1589,6 +1765,40 @@ describe("CheckSourceDialog", () => {
     const warning = screen.getByText(/^No transcriber serves audio or video on this deployment/);
     expect(warning.closest("[data-testid='click-alert']")).not.toBeNull();
     expect(screen.queryByText(/of audio to transcribe/)).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a check at a daily quota of 0, under which nothing is transcribed,
+  // shows that line as plain text rather than as the warning the File types line promises.
+  it("shows a daily quota of 0 as a warning on a source's check", async () => {
+    vi.mocked(checkKnowledgeSource).mockResolvedValue({
+      name: "design-docs",
+      reachable: true,
+      documents: 40,
+      more: false,
+      sample: ["Storage design"],
+      summary: "",
+      checked_at: "2026-11-01T00:00:00Z",
+      // A source that transcribes each file once fits any quota, so no other line warns.
+      transcription: {
+        ...TRANSCRIPTION,
+        audio_hours_per_window: null,
+        window_days: null,
+        daily_quota_hours: 0,
+        fits: true,
+        backfill_days_at_quota: null,
+      },
+    });
+    render(<CheckSourceDialog open onOpenChange={() => {}} {...NS} name="design-docs" />);
+    expect(await screen.findByText(/Reachable: it lists 40 documents/)).toBeInTheDocument();
+    const quota = screen.getByText(/^Each audio or video file is transcribed once/);
+    expect(quota.closest("[data-testid='click-alert']")).toBeNull();
+    const warning = screen.getByText(
+      "First sync: about 30.0 h of audio, and this namespace transcribes nothing until " +
+        "knowledge_stt_daily_audio_seconds is raised.",
+    );
+    expect(warning.closest("[data-testid='click-alert']")).not.toBeNull();
+    expect(screen.getAllByTestId("click-alert")).toHaveLength(1);
     expect(await axeViolations(document.body)).toEqual([]);
   });
 

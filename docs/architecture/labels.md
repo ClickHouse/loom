@@ -809,9 +809,9 @@ of the person's kept sets alone. A write stored in the shadow alone moves it for
 of that write and for no one else, so a `known_version` poll lists the write for a caller
 who may read it and answers `unchanged` to one who may not. The statement takes no `FINAL`:
 it serves no row, and each version is tested on its own label columns. The list's remembered
-counts key on the watermark, on the namespace's newest version, which a newer shadow row the
-request reads keeps out of the watermark, and on the newest version of the whole shadow,
-since a revision that adds an entry the caller does not hold takes the row out of its list.
+counts key on the two versions the watermark is the later of, since it names the later one
+alone, and on the newest version of the whole shadow, since a revision that adds an entry
+the caller does not hold takes the row out of its list.
 
 The watermark names a newest version, so a `known_version` poll can be answered `unchanged`
 after a change that leaves that version where it was; a list sent without `known_version` is
@@ -822,7 +822,11 @@ from its writer's clock before it is stored (`rows.next_version`), so one can be
 under a version below one the watermark already names, and leaves the watermark as it was. A
 grant change, a removal entry that lapses, a change to an item's list, and a hard delete by
 an erasure or the retention window write no version: each can change what a caller lists and
-leave its watermark where it was.
+leave its watermark where it was. A `total` or `today` the list remembers can be served
+after a write stored under a version below the newest its key holds for it (the namespace's
+for a row of the namespace, the newest the request reads of the shadow for a shadow row it
+reads, the whole shadow's for any other shadow row), or after such a hard delete, for the
+rest of its UTC day at most.
 
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
 version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)
@@ -2114,6 +2118,15 @@ out), but it reads the label columns of the memory rows it exports, so its row c
 entry of each `high` row there that carries a removal. A subject whose rows carry no label
 stores no `row_labels`.
 
+A per-item decision is stored in its collection's mirror with no label, and only a reader
+the current list of the item it governs from admits reads it
+([per-item decisions](decision-lineage.md#per-item-decisions)), while the
+`memory.sensitive_read` row of its read (`memory.get` by key, `memory.get_by_id` with or
+without a time field, `memory.history`) is filed under the collection. So that row's
+`row_labels` carries, beside the decision's own label, the entry of that item
+(`audit_label.item_entry`): the collection's shadow, no label set, and under `items` the
+item's mirror and its address there.
+
 Every other audit row of a request or a worker pass, the transport's row of an audited op
 among them, takes the entries of the rows the request noted that its subject names. The
 memory and document builders, `memory.set`, `memory.pin` and a version delete note each
@@ -2155,15 +2168,32 @@ own audit row of the key or address is listed as it would be with no such versio
 namespace snapshot's audit tail, `erasure.export` and the audit chain of `memory.lineage`
 serve such a row only when the caller's label scope of each entry's target admits the
 entry, as it would admit the row (`label_scope.admits`), and serve no subject with
-`row_labels` in it. An entry that cannot be read serves the row to nobody, and a scope that
-cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
-served no row whose entry names a shadow. A row left out takes no place: a page of
-`audit.list`, `memory.auto_retirements` or an `erasure.export` audit section and a
-snapshot's audit tail read on past the rows they leave out until they hold their size, so
-neither their count nor their end counts those rows, the cursor of the next page is
-sealed, so it holds no time or request id of a row left out, and the reads run as private
-work, so no `Server-Timing` part counts them; only the page's time grows with the rows it
-reads past ([reading the trail](../features/observability/audit.md#reading-the-trail)).
+`row_labels` in it. An entry that names `items` is judged by them alone: the row is served
+only when the current list of each item admits the caller, checked as a label's per-item
+entries are (`label_scope.item_check`), once for the items of each read of a page, and
+only to a request whose per-item scope serves the rows its check admits (a namespace
+snapshot only with `include_per_item: true`; a compliance report, whose route binds no
+per-item scope, never) and that is its caller's own read under no audience, the one read
+a per-item decision is served to (`source_access.serves_copies`, installed as
+`audit_label.install_copies_check`): a bot's read under a group audience, which the item
+check admits when every person its bindings name is on the list, is served no such row.
+No role reaches past the item's list: an admin of the collection the list leaves out is
+served neither the decision nor the row. The check marks nothing and runs as private
+work, so a refusal adds nothing to the answer's `Server-Timing`, and the answer is marked
+as one that read a mirror only when a row it answers names an item
+(`audit_label.mark_answered`): a row the check admits that the page reads past and does
+not answer marks nothing. A check that cannot verify its answer, or fails, admits none. A
+build that does not read `items` judges the entry by its columns, which no label scope
+admits, and so serves the row to nobody. An entry that cannot be read serves the row to
+nobody, and a scope that cannot be loaded fails the call. A request with no caller reads
+the plain filter, so it is served no row whose entry names a shadow. A row left out takes
+no place: a page of `audit.list`, `memory.auto_retirements` or an `erasure.export` audit
+section and a snapshot's audit tail read on past the rows they leave out until they hold
+their size, so neither their count nor their end counts those rows, the cursor of the
+next page is sealed, so it holds no time or request id of a row left out, and the reads
+run as private work, so no `Server-Timing` part counts them; only the page's time grows
+with the rows it reads past
+([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
 ### The request ledger of labelled rows
 

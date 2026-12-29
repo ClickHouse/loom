@@ -560,7 +560,11 @@ def test_a_pass_under_the_postgres_authority_lands_the_originals_after_its_copy(
     if not postgres:
         from server.cli import absorb_revocations
 
-        monkeypatch.setattr(absorb_revocations, "carry_ch", lambda *args: 2)
+        monkeypatch.setattr(
+            absorb_revocations,
+            "carry_ch",
+            lambda *args, new_org: 2 if not new_org else pytest.fail("unexpected rename"),
+        )
         a.commit()
         assert lines[-1] == "  ✓ revoked_tokens: 2 revocation(s) of the orgs and their bots"
 

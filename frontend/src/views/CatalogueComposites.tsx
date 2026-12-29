@@ -19,7 +19,9 @@ const CompositeFromFileDialog = lazy(() =>
   import("../flows/CompositeFromFileDialog").then((m) => ({ default: m.CompositeFromFileDialog })),
 );
 
-export const COMPOSITES_EMPTY = "No composite read in this namespace yet. Add one from a file, or call";
+/** What an admin's empty section says, before the op that adds one. */
+export const compositesEmpty = (noun: PlaceNoun) =>
+  `No composite read in this ${noun} yet. Add one from a file, or call`;
 
 export const SERVING_UNCHANGED = "The serving version is unchanged.";
 export const NOTHING_SERVES = "Nothing serves under this name.";
@@ -159,7 +161,7 @@ export function CatalogueComposites({
       {!entries.length ? (
         !refused && (
           <p className="text-sm text-text-muted">
-            {COMPOSITES_EMPTY} <code>knowledge.composite.set</code>.
+            {compositesEmpty(noun)} <code>knowledge.composite.set</code>.
           </p>
         )
       ) : (

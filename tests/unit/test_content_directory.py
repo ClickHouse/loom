@@ -400,6 +400,19 @@ SHARDS = (
 )
 
 
+async def test_a_pass_walks_every_shard_but_one_a_restore_replaced(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = {1: "active", 2: content_directory.REPLACED, 3: "closed"}
+    shards = {n: Shard(n, "pooled", "", "w1", f"db{n}", s, 1 << 30) for n, s in states.items()}
+
+    async def registry() -> content_directory._Registry:
+        return content_directory._Registry(0, 0.0, shards, {})
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    assert await content_directory.serving_shards() == [1, 3]
+
+
 async def test_place_takes_the_orgs_dedicated_shard_first() -> None:
     conn = _Conn(SHARDS)
     assert (await content_directory._pick(conn, "acme", None)).shard == 3
@@ -847,6 +860,10 @@ CALLER_ROLES = {
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
     ("server/knowledge/app/content_erasure.py", "_mark_dropping"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
+    ("server/knowledge/app/content_restore.py", "_bring_back"): "writer",
+    ("server/knowledge/app/content_restore.py", "_restore_database"): "writer",
+    ("server/knowledge/app/content_restore.py", "restore_org"): "writer",
+    ("server/knowledge/app/content_restore.py", "restore_shard"): "writer",
     ("server/knowledge/app/content_sync.py", "_embedding_backlog"): "writer",
     ("server/knowledge/app/content_term_stats.py", "_turn"): "writer",
     ("server/knowledge/app/content_writer.py", "_heads"): "writer",
@@ -882,6 +899,8 @@ RAW_CLIENTS = {
     ("server/core/content_directory.py", "_refuse_held"),
     ("server/core/content_directory.py", "writer_client"),
     ("server/core/content_directory.py", "search_client"),
+    # A warehouse's writer service, before a restore names a shard on it.
+    ("server/core/content_directory.py", "warehouse_client"),
     ("server/core/schema/content_migrate.py", "apply_at"),
     ("server/core/schema/content_migrate.py", "apply_shard"),
     ("server/knowledge/app/content_search.py", "_fresh_client"),
@@ -939,12 +958,13 @@ def test_a_shard_client_is_made_from_an_endpoint_only_where_its_role_was_resolve
     assert set(_server_calls(_RAW)) == RAW_CLIENTS
 
 
-def test_no_server_module_applies_the_shard_schema_yet() -> None:
-    """Nothing in the server imports the shard schema's runner, so no boot makes a content
-    database; the switch to content shards adds its caller."""
+def test_only_a_restore_applies_the_shard_schema() -> None:
+    """Of the server, only a shard's restore imports the shard schema's runner, for the
+    database it restored from a backup an older build may have taken; no boot makes a
+    content database, and the switch to content shards adds its caller."""
     importers = {
         str(path.relative_to(ROOT))
         for path in (ROOT / "server").rglob("*.py")
         if re.search(r"\bimport content_migrate\b|schema\.content_migrate\b", path.read_text())
     }
-    assert importers == set()
+    assert importers == {"server/knowledge/app/content_restore.py"}

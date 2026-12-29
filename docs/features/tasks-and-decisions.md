@@ -2345,7 +2345,9 @@ names a reranker in a form the ledger does not hold is unresolved, and its leaf 
 touched a labelled row, or, in an org that may hold one, of a keyed call refused before its key's store answered whether
 it would (a check of its arguments, a rate tier, the bot's cost, the admission, the history policy, a resend while the
 first send runs, a store that does not answer), withholds its arguments and says so (`args_withheld`;
-[the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)), and a leaf whose
+[the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)), as does the row
+of a call whose arguments, the answer fields the row copies or its error message hold a per-item decision's key
+([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)), and a leaf whose
 `args_equal` resolves cannot tell whether such a call, among those that meet its `success` condition, is one it asks
 about, unless the row keeps every argument the leaf compares: a withheld row keeps closed labels such as `hook_event`,
 and is judged by them. Its verdict is unknown only when those calls could change it: a `formerly` leaf that matched a

@@ -7,13 +7,15 @@ the quotes and marks the earlier edges; a judge records the version judged; a dr
 own edges only and leaves a PR's edge after another hand's delete; a PR's address reads
 live; a privacy delete's first phase stamps and tombstones with no audit row,
 its second purges by the record's deadline and leaves an unconfirmed key; a tombstoned
-head that holds a procedure loses its run ledger inside the cascade's journal path; the
+head that holds a procedure loses its run ledger inside the cascade's journal path; a
+pass over a mirror purges a pinned decision the rolling leg stamped and hands none on; the
 public counts (the kill switch: tests/unit/test_decision_cascade_backfill.py)."""
 
 from __future__ import annotations
 
 import contextlib
 import itertools
+import json
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
@@ -26,19 +28,23 @@ import pytest
 import server.memory.store as memory_repo
 from server.core import governance_journal
 from server.core.vectors.index.domain import PURGE_DUE_BY
+from server.knowledge.app import document_state
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.domain.removals import Removal
 from server.memory.api.models_crud import MemoryRestoreOutput
 from server.memory.app import decision_cascade as dc
 from server.memory.app import decision_cascade_acts as acts
+from server.memory.app import decision_governing, decision_purge
 from server.memory.app.decision_purge import DerivedPurge
 from server.memory.domain.decision_schema import window_tag
 from server.memory.domain.lineage import CASCADE_ACTOR, EXTRACTOR_AGENT, LineageEdge, Verdict
 from server.memory.domain.provenance import pipeline_actor_var
 from server.memory.domain.search_types import SHARED_AGENT
 from server.memory.domain.upstream import Edge
-from server.memory.store import rows
+from server.memory.store import DecisionRecord, decision_sources, rows
 from server.memory.store.decision_purge import Held
+from server.memory.store.decision_sources import Candidate
+from server.observability import audit
 from server.workers.status import PUBLIC_COUNTS
 from tests.unit.ch_fake import RecordingCH
 
@@ -992,6 +998,79 @@ async def test_a_terms_delete_purges_every_row_derived_from_it_first(terms: _Ter
     assert terms.fake.named("set_edge_state") == []
     assert [s["reason"] for s in batch.subjects] == [f"source_removed:{TERMS}"]
     assert batch.counts == Counter(deleted=1)
+
+
+MIRROR = "acl-0123456789abcdef01234567"  # a namespace's mirror (`naming.is_mirror_name`)
+
+
+@pytest.mark.asyncio
+async def test_a_pinned_decision_in_a_mirror_the_rolling_leg_stamped_is_purged_not_handed_on(
+    terms: _Terms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pass over a mirror (`cascade_namespace`) of a per-item decision a person pinned,
+    mined from a copy a rolling window now bounds: the rolling leg stamped its edge
+    `rolling_expired`, state and keeper unchanged, and the copy is live again, derived
+    since. Fails when the cascade keeps the pinned decision (R8), retires it, or leaves it
+    to `decision_governing.reassign`, which would hand it to an item, or keep it with no
+    reader, with its text: under a provider's terms it is deleted (R9) and purged, and its
+    governing item, live, is not handed on."""
+    terms.edges = []  # nothing was derived from it
+    copy = "https://example.com/plan#id-drive"
+    key = (MIRROR, EXTRACTOR_AGENT, "-", "-", KEY)
+    head = _frozen_head(namespace=MIRROR)  # pinned
+    edge = _edge(copy, key=key, doc_namespace=MIRROR, cause=TERMS, kept_by="pinned")
+    terms.fake.stored = {key: [edge]}
+    audited: list[tuple[str, list[dict[str, Any]]]] = []
+    restamped: list[str] = []
+
+    async def candidates(org: str, ns: str, dns: Any, limit: int, **kw: Any) -> list[Any]:
+        assert (ns, list(dns)) == (MIRROR, [MIRROR])
+        return [Candidate(memory_key=KEY, memory_id=M2, edges=(), fresh=False)]
+
+    async def rows_by_identity(idents: Any, **kw: Any) -> dict[Any, Any]:
+        return {i: head for i in idents if i == ("acme", *key)}
+
+    async def head_facts(org: str, ns: str, uris: Any, **kw: Any) -> dict[str, HeadFacts]:
+        live = HeadFacts(2, False, None, "-", "d1", 2, {}, ("source:drive",))
+        return {u: live for u in uris if (ns, u) == (MIRROR, copy)}
+
+    async def content_authors(org: str, ns: str, pairs: Any) -> dict[str, str]:
+        return {k: "worker:knowledge-source-sync" for k, _sha in pairs}
+
+    async def mutations_behind() -> bool:
+        return False
+
+    async def emit_many(kind: str, *, namespace: str, subjects: Any, **kw: Any) -> None:
+        audited.append((namespace, list(subjects)))
+
+    async def active_records(org: str, ns: str, keys: Any) -> list[Any]:
+        scoped = {"scope": "item:plan", "origin_item": copy}
+        return [
+            DecisionRecord(KEY, json.dumps(scoped), T0, False, "r1", (EXTRACTOR_AGENT, "-", "-"))
+        ]
+
+    async def restamp(org: str, mirror: str, r: Any, *args: Any) -> int:
+        restamped.append(r.memory_key)
+        return 1
+
+    monkeypatch.setattr(decision_sources, "candidates", candidates)
+    monkeypatch.setattr(dc, "memory_rows_by_identity_keys", rows_by_identity)
+    monkeypatch.setattr(document_state, "head_facts", head_facts)
+    monkeypatch.setattr(decision_sources, "content_authors", content_authors)
+    monkeypatch.setattr(decision_purge, "mutations_behind", mutations_behind)
+    monkeypatch.setattr(audit, "emit_many", emit_many)
+    monkeypatch.setattr(decision_governing, "active_decision_records", active_records)
+    monkeypatch.setattr(decision_governing, "_restamp", restamp)
+    counts: Counter[str] = Counter()
+    res = await dc.cascade_namespace("acme", MIRROR, [MIRROR], counts)
+    assert terms.fake.named("tombstone")[0]["trace"] == f"decision_cascade:privacy:{TERMS}"
+    assert [keys for keys, _ in terms.fake.named("purge_decisions")] == [[key]]
+    assert terms.fake.named("set_edge_state") == []  # the stamp is the mark: none to add
+    cascade, governing = audited
+    assert cascade[0] == MIRROR and [s["action"] for s in cascade[1]] == ["deleted"]
+    assert cascade[1][0]["reason"] == f"source_removed:{TERMS}"
+    assert governing == (MIRROR, []) and restamped == []
+    assert counts["deleted"] == 1 and res.left == 0
 
 
 @pytest.mark.asyncio

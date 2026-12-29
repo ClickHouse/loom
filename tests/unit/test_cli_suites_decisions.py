@@ -951,6 +951,23 @@ def test_a_report_with_no_origin_below_the_gate_says_so() -> None:
     assert "by source" not in lines
 
 
+def test_a_report_that_counts_per_item_items_the_caller_is_admitted_to_says_so() -> None:
+    """Fails when a report's figures that count per-item items and decisions the caller's
+    access list admits print as the stored report, which leaves them out."""
+    lines = cli_suites_decisions.render_report("team", {**_report(), "per_item_counted": 3})
+    assert lines[-2] == (
+        "these figures also count 3 per-item items and decisions your access admits; the "
+        "stored report leaves them out"
+    )
+    one = cli_suites_decisions.render_report("team", {**_report(), "per_item_counted": 1})
+    assert one[-2] == (
+        "these figures also count 1 per-item item or decision your access admits; the stored "
+        "report leaves them out"
+    )
+    stored = cli_suites_decisions.render_report("team", {**_report(), "per_item_counted": 0})
+    assert not any("per-item" in line for line in stored)
+
+
 # --- every action -------------------------------------------------------------------------
 
 
