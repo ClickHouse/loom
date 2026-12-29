@@ -4313,31 +4313,25 @@ export function addFileType(text: string, value: string): string {
   return typed ? `${typed}, ${type.pattern}` : type.pattern;
 }
 
-/** The types Loom reads as documents, in FILE_TYPES order: every type but audio and video,
- *  which are transcribed, so a folder pulls them only once the field names them. */
-export const READABLE_FILE_TYPES: readonly string[] = FILE_TYPES.map((t) => t.value).filter(
-  (k) => !(MEDIA_KINDS as readonly string[]).includes(k),
-);
+/** Every type a Drive source's `include` takes, in the server's order. */
+export const ALL_FILE_TYPES: readonly string[] = FILE_TYPES.map((t) => t.value);
 
-/** The All readable file types checkbox as the File types field stands: checked when the
- *  field names every readable type, mixed when it names some. */
-export function allReadableChecked(text: string): boolean | "indeterminate" {
-  const named = parseFileTypes(text).include.filter((k) => READABLE_FILE_TYPES.includes(k)).length;
-  if (named === READABLE_FILE_TYPES.length) return true;
+/** The All file types checkbox as the File types field stands: checked when the field
+ *  names every type, mixed when it names some. */
+export function allFileTypesChecked(text: string): boolean | "indeterminate" {
+  const named = parseFileTypes(text).include.length;
+  if (named === ALL_FILE_TYPES.length) return true;
   return named > 0 ? "indeterminate" : false;
 }
 
-/** The File types field once All readable file types is pressed. Ticked, it holds each
- *  readable type's pattern by name, never one that stands for all, so a type a later
- *  server reads is pulled only once an admin names it. Unticked, it holds `before`, the
- *  field as it stood at the tick, when that passes the field's checks, and the default
- *  types otherwise, so it never ends empty. Audio and video stay in the field either way,
- *  as their own patterns. */
-export function pressAllReadable(text: string, before = ""): string {
-  const media = parseFileTypes(text).include.filter((k) => !READABLE_FILE_TYPES.includes(k));
-  if (allReadableChecked(text) !== true) return fileTypePatterns([...READABLE_FILE_TYPES, ...media]);
-  if (!fileTypesProblem(before)) return media.reduce(addFileType, before);
-  return fileTypePatterns([...DEFAULT_INCLUDE, ...media]);
+/** The File types field once All file types is pressed. Ticked, it holds every type's
+ *  pattern by name, audio and video included, never one that stands for all, so a type a
+ *  later server reads is pulled only once an admin names it. Unticked, it holds `before`,
+ *  the field as it stood at the tick, when that passes the field's checks, and the default
+ *  types otherwise, so it never ends empty. */
+export function pressAllFileTypes(text: string, before = ""): string {
+  if (allFileTypesChecked(text) !== true) return fileTypePatterns(ALL_FILE_TYPES);
+  return fileTypesProblem(before) ? DEFAULT_FILE_TYPES : before;
 }
 
 /** What a tracker source reads: its projects' documents, or teams or the whole workspace. */

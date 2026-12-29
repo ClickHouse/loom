@@ -30,7 +30,7 @@ import {
   copiesExpired,
   commentsChoice,
   addFileType,
-  allReadableChecked,
+  allFileTypesChecked,
   DEFAULT_FILE_TYPES,
   containerLabel,
   containerLine,
@@ -66,6 +66,7 @@ import {
   termsAttested,
   termsLine,
   ROLLING_DEFAULT_LINE,
+  ALL_FILE_TYPES,
   FILE_TYPES,
   FILE_TYPES_SUPPORTED,
   fileTypePatterns,
@@ -73,8 +74,7 @@ import {
   NO_FILE_TYPE,
   mediaKindsNotice,
   parseFileTypes,
-  pressAllReadable,
-  READABLE_FILE_TYPES,
+  pressAllFileTypes,
   kindLabel,
   laggingLine,
   databaseIds,
@@ -1337,11 +1337,11 @@ describe("the file types field", () => {
     expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
   });
 
-  // Fails when All readable file types names a type out of the server's order, adds audio
-  // or video, which transcribe every file of their kind, or leaves the field empty, which
-  // the server refuses.
-  it("All readable file types names every readable type in the server's order, and puts the defaults back", () => {
-    expect(READABLE_FILE_TYPES).toEqual([
+  // Fails when All file types leaves out a type the server reads, names one out of the
+  // server's order, or stands for every type with one token, which a later server would
+  // widen without an admin acting.
+  it("All file types names every type the server reads, audio and video included, in its order", () => {
+    expect(ALL_FILE_TYPES).toEqual([
       "docs",
       "slides",
       "pdf",
@@ -1353,39 +1353,33 @@ describe("the file types field", () => {
       "txt",
       "csv",
       "html",
+      "audio",
+      "video",
     ]);
-    const all = "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html";
-    expect(allReadableChecked(DEFAULT_FILE_TYPES)).toBe("indeterminate");
-    expect(pressAllReadable(DEFAULT_FILE_TYPES)).toBe(all);
-    expect(parseFileTypes(all).include).toEqual([...READABLE_FILE_TYPES]);
-    expect(allReadableChecked(all)).toBe(true);
-    // Typed in another order, the field still names them all.
-    expect(allReadableChecked("html csv txt md xlsx gsheet docx pptx pdf gslides gdoc")).toBe(true);
-    expect(pressAllReadable(all)).toBe(DEFAULT_FILE_TYPES);
-    expect(fileTypesProblem(pressAllReadable(all))).toBe("");
-    // A field that names no readable type is unchecked and takes them all.
-    for (const typed of ["", " ,, ", "*.zip", "*.mp3"]) expect(allReadableChecked(typed)).toBe(false);
-    expect(pressAllReadable("*.zip")).toBe(all);
-    // Audio and video stay in the field, as *.mp3 and *.mp4, ticked and unticked.
-    expect(allReadableChecked(`${all}, *.wav`)).toBe(true);
-    expect(pressAllReadable("*.wav, *.pdf")).toBe(`${all}, *.mp3`);
-    expect(pressAllReadable(`*.mov, ${all}`)).toBe(`${DEFAULT_FILE_TYPES}, *.mp4`);
+    const all = "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html, *.mp3, *.mp4";
+    expect(allFileTypesChecked(DEFAULT_FILE_TYPES)).toBe("indeterminate");
+    expect(pressAllFileTypes(DEFAULT_FILE_TYPES)).toBe(all);
+    expect(parseFileTypes(all).include).toEqual([...ALL_FILE_TYPES]);
+    expect(fileTypesProblem(all)).toBe("");
+    expect(allFileTypesChecked(all)).toBe(true);
+    // Typed in another order, or by other extensions, the field still names them all.
+    expect(allFileTypesChecked("mov wav html csv txt md xlsx gsheet docx pptx pdf gslides gdoc")).toBe(true);
+    // A field that names no type is unchecked and takes them all.
+    for (const typed of ["", " ,, ", "*.zip"]) expect(allFileTypesChecked(typed)).toBe(false);
+    expect(pressAllFileTypes("*.zip")).toBe(all);
+    expect(allFileTypesChecked("*.mp3")).toBe("indeterminate");
   });
 
-  // Fails when unticking All readable file types drops the types the admin named before
-  // the tick, or puts back a field the form refuses.
-  it("unticked, All readable file types puts back the field as it stood at the tick", () => {
-    const all = pressAllReadable("*.pdf");
-    expect(pressAllReadable(all, "*.pdf")).toBe("*.pdf");
-    expect(pressAllReadable(all, "PDF; .md")).toBe("PDF; .md");
-    // Audio or video named since the tick stay.
-    expect(pressAllReadable(`${all}, *.wav`, "*.pdf")).toBe("*.pdf, *.mp3");
-    expect(pressAllReadable(`${all}, *.wav`, "*.mov")).toBe("*.mov, *.mp3");
-    // An empty or refused earlier field gives the defaults, so the field never ends empty.
+  // Fails when unticking All file types drops the types the admin named before the tick,
+  // or puts back a field the form refuses, which would leave it empty or invalid.
+  it("unticked, All file types puts back the field as it stood at the tick, else the defaults", () => {
+    const all = pressAllFileTypes("*.pdf");
+    expect(pressAllFileTypes(all, "*.pdf")).toBe("*.pdf");
+    expect(pressAllFileTypes(all, "PDF; .wav")).toBe("PDF; .wav");
     for (const before of ["", " ,, ", "*.pdf, *.zip", "report.pdf"])
-      expect(pressAllReadable(all, before)).toBe(DEFAULT_FILE_TYPES);
+      expect(pressAllFileTypes(all, before)).toBe(DEFAULT_FILE_TYPES);
     // A tick ignores the earlier field.
-    expect(pressAllReadable("*.pdf", "*.gdoc")).toBe(all);
+    expect(pressAllFileTypes("*.pdf", "*.gdoc")).toBe(all);
   });
 
   it("words a Drive filter's kinds as the field's patterns", () => {

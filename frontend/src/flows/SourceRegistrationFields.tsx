@@ -25,7 +25,7 @@ import {
   AUDIENCE_FIXED_TEXT,
   AUDIENCE_GROUPS_HELP,
   allDocumentsOnly,
-  allReadableChecked,
+  allFileTypesChecked,
   ASSIGN_WORDS,
   credentialLabel,
   DEFAULT_FILE_TYPES,
@@ -51,7 +51,7 @@ import {
   notionWorkspace,
   parseFileTypes,
   PER_ITEM_MINING_LINE,
-  pressAllReadable,
+  pressAllFileTypes,
   PRIVACY_WORDS,
   RECORDING_LINKS_HELP,
   RECORDING_LINKS_LABEL,
@@ -94,23 +94,23 @@ const FILE_TYPES_HELP =
   "Separate them with commas, semicolons or spaces. Each names a type as Drive lists it: Google Docs, Slides and Sheets files are *.gdoc, *.gslides and *.gsheet.";
 const FILE_TYPES_EXAMPLE = "*.pdf, *.gdoc";
 const USE_DEFAULT_FILE_TYPES = "Use the default file types";
-/** The checkbox that names every type Loom reads as a document, and what it says under it:
- *  the server lists Drive by these types alone, so a .doc file is never pulled either. */
-const ALL_READABLE_LABEL = "All readable file types";
-const ALL_READABLE_HELP =
-  "Files of any other type, such as images, archives and .doc files, are never pulled; audio and video only when named.";
+/** The checkbox that names every type Loom reads, and what it says under it: a deployment
+ *  without a transcriber is flagged by Check's transcription lines, not refused here. */
+const ALL_FILE_TYPES_LABEL = "All file types";
+const ALL_FILE_TYPES_HELP =
+  "Every type Loom reads, with audio and video transcribed where this deployment has a transcriber. Images, archives and other files with no reader are skipped; Check shows the transcription estimate before you add.";
 
 /** A Drive source's file types: patterns typed in one field, a checkbox that names every
- *  readable type or puts back what the field held, each type Loom reads as a chip that adds
- *  its pattern, and the action that puts the default types back. */
+ *  type or puts back what the field held, each type Loom reads as a chip that adds its
+ *  pattern, and the action that puts the default types back. */
 function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
   const field = useRef<HTMLInputElement>(null);
   const problem = fileTypesProblem(form.fileTypes);
   const named = parseFileTypes(form.fileTypes).include;
   const media = mediaKindsNotice(named);
-  const all = allReadableChecked(form.fileTypes);
-  // The field as it stood when All readable file types was ticked, which unticking puts
-  // back; "" once the field stops naming every readable type, as the tick no longer holds.
+  const all = allFileTypesChecked(form.fileTypes);
+  // The field as it stood when All file types was ticked, which unticking puts back; ""
+  // once the field stops naming every type, as the tick no longer holds.
   const beforeAll = useRef("");
   useEffect(() => {
     if (all !== true) beforeAll.current = "";
@@ -146,16 +146,16 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
       <div className="mt-1.5">
         <Checkbox
           id="ksrc-file-types-all"
-          label={ALL_READABLE_LABEL}
+          label={ALL_FILE_TYPES_LABEL}
           checked={all}
           onCheckedChange={() => {
             if (all !== true) beforeAll.current = form.fileTypes;
-            set("fileTypes", pressAllReadable(form.fileTypes, beforeAll.current));
+            set("fileTypes", pressAllFileTypes(form.fileTypes, beforeAll.current));
           }}
           aria-describedby="ksrc-file-types-all-help"
         />
         <p id="ksrc-file-types-all-help" className="mt-1 text-xs text-text-muted">
-          {ALL_READABLE_HELP}
+          {ALL_FILE_TYPES_HELP}
         </p>
       </div>
       {/* A type the field names already is off: adding it again would change nothing. A chip

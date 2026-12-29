@@ -899,11 +899,13 @@ type, each type has an extractor, and audio and video go to the deployment's tra
 The field names any other extension it holds
 ("Loom can't read .zip files from Drive"), refuses a file name, a path or a wildcard
 (`report.pdf`, `**/*.pdf`, `*`) and an empty field, and lists the patterns it takes;
-Check and Add stay off until it names only these. **All readable file types** writes
-the pattern of each type but audio and video by name, in the server's order, so a type a
-later server reads is pulled only once an admin names it; unticked, it puts back what the
-field held before it was ticked, or the four default patterns. Under the field, a chip
-per type adds
+Check and Add stay off until it names only these. **All file types** writes the pattern
+of each type in the table by name, audio and video included, in the server's order, so a
+type a later server reads is pulled only once an admin names it; unticked, it puts back
+what the field held before it was ticked, or the four default patterns. On a deployment
+without a transcriber, Check's transcription lines say that nothing is transcribed, and
+while a server does not yet read every type, the add is refused until it does. Under the
+field, a chip per type adds
 its pattern and hands the focus to the field, and **Use the default file types** puts
 the four default patterns back. Once the field names an audio or video pattern, a line
 under it says that every file of that kind is pulled, whatever its extension, and

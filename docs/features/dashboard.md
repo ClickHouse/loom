@@ -453,8 +453,8 @@ collection to add to, saying who will see it before Create. See
 For the kind **Google Drive**, **File types to pull** takes the types to read as file
 patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx`
 by default; Google Docs, Slides and Sheets files are `*.gdoc`, `*.gslides` and
-`*.gsheet`. **All readable file types** names every type but audio and video; unticked,
-it puts back what the field held before it was ticked, or the default patterns, and it
+`*.gsheet`. **All file types** names every type, audio and video included; unticked, it
+puts back what the field held before it was ticked, or the default patterns, and it
 shows as partly ticked while the field names only some of them. A chip under the field
 per type Loom reads adds its pattern, **Use the
 default file types** puts the default patterns back, an audio or video pattern adds a
