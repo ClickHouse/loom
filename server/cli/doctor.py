@@ -1204,6 +1204,60 @@ def _doctor_sources_capped_check() -> tuple[str, str, str]:
     )
 
 
+_ACK_DUE_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+_ACK_DUE_PAGES = 20  # not a setting: the pages of deadlines one doctor line reads at most
+
+
+def _doctor_collection_wide_ack_check() -> tuple[str, str, str]:
+    """The `collection_wide_ack` doctor line: of the sources read by every reader of
+    their namespace that hold the deadline of an acknowledgement or a declaration they
+    lack, in the orgs the registry lets work run for, how many are past it, so withheld,
+    and how many are due within `knowledge_collection_wide_ack_alert_days` of it, the days
+    the server applies, its stored override first, read on this line's own connection:
+    the count the retirement pass's metric makes (`collection_wide_ack.count_due`). Up to
+    `_ACK_DUE_PAGES` pages of them, the count marked as at least that past them. A WARN
+    while any is withheld or due soon, or while the registry cannot be read, never a FAIL:
+    a withheld source serves nothing, the narrower answer."""
+    from server.core import org_registry
+    from server.core.errors import BackendUnavailableError
+    from server.knowledge.app import collection_wide_ack
+    from server.settings import ACK_ALERT_DAYS_SETTING as ALERT_DAYS
+
+    async def read(client: Any, snapshot: Any) -> tuple[int, collection_wide_ack.DueCount]:
+        refused = await org_registry.work_refused()
+        if refused is None:
+            raise BackendUnavailableError("the org registry is not read", operation="org_registry")
+        days = int(setting_in_force(snapshot, ALERT_DAYS))
+        counted = await collection_wide_ack.count_due(
+            refused, alert_days=days, pages=_ACK_DUE_PAGES, ch=client
+        )
+        return days, counted
+
+    try:
+        days, counted = _doctor_overrides_read(
+            "loom doctor counts sources due an acknowledgement", _ACK_DUE_READ_S, read
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return _not_checked("collection_wide_ack", e, _ACK_DUE_READ_S)
+    if not (counted.withheld or counted.due_soon):
+        return (
+            "collection_wide_ack",
+            PASS,
+            "no source is withheld or due soon for an acknowledgement",
+        )
+    plus = "+" if counted.more else ""
+    return (
+        "collection_wide_ack",
+        WARN,
+        f"{counted.withheld}{plus} source(s) read by every reader of their namespace are "
+        "withheld past the deadline of an acknowledgement or an upstream_rights declaration, "
+        f"and {counted.due_soon}{plus} are due within {days} days ({ALERT_DAYS}). Fix: a "
+        "person admin of each namespace acknowledges or declares each source over HTTP; "
+        "`loom worklist --namespace <ns> --kind acknowledgement_due` and `--kind "
+        "declaration_due` list them.",
+    )
+
+
 _SETTINGS_NOTICES_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
@@ -1386,6 +1440,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "repo_audience_config",
                     "session_search",
                     "sources_capped",
+                    "collection_wide_ack",
                     "settings_notices",
                     "mirror_readiness",
                     "governance_journal",
@@ -1413,6 +1468,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_repo_audience_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),
+        _doctor_collection_wide_ack_check(),
         _doctor_settings_notices_check(),
         _doctor_mirror_readiness_check(),
         _doctor_governance_journal_check(),

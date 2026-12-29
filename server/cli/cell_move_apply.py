@@ -1,7 +1,10 @@
 """`loom cell move apply`: the flip of an org's move from the cell that holds it (C1) to
 this cell (C2), after `precopy` has copied it (docs/architecture/cells.md, "Moving an
 org"). C1 keeps its copy; `remove` deletes it later. The store's fence `precopy` put on
-both cells' tables is put again where a table lacks it.
+both cells' tables is put again where a table lacks it. While C1's directory row names the
+org as a configured org of its current or next configuration, the drain, the seal and the
+flip refuse: a later C1 drops it with `loom cell update` first. The drain also refuses
+while C1 trusts an end-user issuer for the org that this cell does not.
 
 1. **Drain.** C1's row `held -> draining`, then a wait for every transaction that may have
    read `held`; a baseline pass copies again every Postgres unit either cell holds and every
@@ -1024,6 +1027,13 @@ async def to_the_flip(run: Run, seq_before: int) -> None:
         raise Refused(reason)
     if reason := await _switch_waits(cells.target_pg, math.inf):
         raise Refused(reason)
+    # `plan` checked both; either may have changed while a precopy kept the move open. The
+    # issuers come from this command's `--source-env` and settings, fixed for the run, so
+    # only C1's configuration is checked again before the seal.
+    if reason := cell_move.issuer_refusal(cells.source, org):
+        raise Refused(reason)
+    if reason := await cell_move.configured_step(run.directory, str(cells.source.cell), org):
+        raise Refused(reason)
     last = await drain(run)
     predicted = last + LEDGER_CLOCK_MARGIN_S
     if predicted > run.limits.max_window:
@@ -1046,6 +1056,12 @@ async def to_the_flip(run: Run, seq_before: int) -> None:
         raise Blocked("; ".join(blockers))
     await final_check(run)
     await recheck(run, "before the seal")
+    try:
+        reason = await cell_move.configured_step(run.directory, str(cells.source.cell), org)
+    except Refused as e:
+        reason = str(e)
+    if reason:
+        raise Lifted(f"before the seal: {reason}")
     await seal(run)
     await last_pass(run)
     await recheck(run, "before the flip")

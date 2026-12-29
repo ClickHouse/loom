@@ -1255,11 +1255,13 @@ class ClickHouseSettings(BaseModel):
     ch_telemetry_database: Annotated[str, Field(pattern=_DATABASE_NAME)] = "loom_telemetry"
     # The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse
     # Cloud): a stopped Loom process's queries, and the replicas that must each hold a
-    # document vector index's graphs before a search reads them. A server without it
-    # answers for itself; '' reads only the connected server. A ClickHouse of more than
-    # one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name
-    # the server does not know the gate checks only the server each read reaches, and a
-    # cluster with a replica that does not answer leaves every graph cold.
+    # document vector index's graphs before a search reads them. A content search kills a
+    # hedge's losing statement on every replica of its content warehouse's cluster of this
+    # name. A server without it answers for itself; '' reads only the connected server. A
+    # ClickHouse of more than one replica sets it to the cluster that holds
+    # `loom.chunk_vectors`: under a name the server does not know the gate checks only the
+    # server each read reaches, and a cluster with a replica that does not answer leaves
+    # every graph cold.
     ch_cluster: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.-]*$")] = "default"
     # Connect over HTTPS. Unset infers TLS from the port (8443 on, anything else off).
     ch_secure: bool | None = None
@@ -4093,6 +4095,51 @@ class KnowledgeSettings(BaseModel):
     # unrescored candidate is given: rescoring stops once that estimate is less than the
     # 10th rescored score. A calibration of the codes' error against int8.
     content_rescore_margin: Annotated[float, LIVE] = Field(default=4.0, ge=0)
+    # Threads a content search's candidate statement runs on, half a 62-vCPU search
+    # replica's (docs/architecture/content-shards.md#a-content-search). An estimate until
+    # the candidate statement's wall time is measured by thread count.
+    content_candidate_threads: Annotated[int, LIVE] = Field(default=32, ge=1, le=256)
+    # Candidates past the page a content search's head check reads in the same round, which
+    # replace in order the page's candidates it refuses; also the glossary-only candidates
+    # past the page's quarter that completion and fusion keep, to replace those the page
+    # drops (docs/architecture/content-shards.md#a-content-search).
+    content_page_margin: Annotated[int, LIVE] = Field(default=20, ge=0, le=1000)
+    # Candidates of the fused list a refill round's head check reads, once the margin's
+    # passing candidates run out.
+    content_refill_heads: Annotated[int, LIVE] = Field(default=40, ge=1, le=1000)
+    # Most refill rounds a content search runs; a page still short after them is served
+    # short and says so in its coverage.
+    content_refill_rounds: Annotated[int, LIVE] = Field(default=3, ge=0, le=10)
+    # Answers of one shard and statement kind a process must have timed before it hedges
+    # that kind on that shard, and times of one stage of a content search's class before an
+    # earlier stage sets aside its p99: below it the process has no percentile to go by
+    # (docs/architecture/content-shards.md#hedging).
+    content_hedge_min_samples: Annotated[int, LIVE] = Field(default=20, ge=1, le=10_000)
+    # The recent answers of one shard and statement kind a process keeps for their
+    # percentiles, and the recent times of one stage of a content search's class: a hedge
+    # waits out the answers' p95, and a stage's cut-off sets aside each later stage's p99.
+    content_hedge_window: Annotated[int, LIVE] = Field(default=200, ge=1, le=100_000)
+    # The least share of the time left that a content search's stage keeps once it starts,
+    # whatever the later stages' p99s set aside: those come only from stages that ran,
+    # so without it a slow spell would leave a stage no time and its times would never fall
+    # (docs/architecture/content-shards.md#a-content-search). A stage keeps this share alone
+    # while a later stage is not timed yet, so it is above 0. An estimate until each stage's
+    # share of the deadline is measured.
+    content_stage_floor_share: Annotated[float, LIVE] = Field(default=0.5, gt=0, le=1)
+    # How many of its class's budgets old a plan or term statistics read another content
+    # search started may be for a search to join it; an older one may have stalled, so the
+    # search sends its own (docs/architecture/content-shards.md#a-content-search).
+    content_shared_read_budgets: Annotated[float, LIVE] = Field(default=4.0, ge=1, le=100)
+    # Whether a content search runs the glossary leg when its request sends no `glossary`
+    # (docs/architecture/content-shards.md#the-glossary-leg): on, each one scores a matched
+    # governed definition's other names as its term's words in its lexical leg; off, only a
+    # request that sends `glossary: true` does. On: on a measured corpus the leg raised alias
+    # recall@10 from 0.15 to 0.39 and kept canonical recall@10 (0.79 to 0.82).
+    content_search_glossary: Annotated[bool, LIVE] = True
+    # The most of a matched definition's other names a content search's lexical leg looks
+    # for, the first in the definition's order: each reads its words' postings ranges on
+    # every shard in scope.
+    content_glossary_names_max: Annotated[int, LIVE] = Field(default=8, ge=1, le=64)
     # Share of content searches a process samples for the recall check, chosen by request id
     # (docs/architecture/content-shards.md#the-recall-check). The default samples about 10
     # searches a shard a day at the design's search rate, about 2x10^5 shard statements a
@@ -4277,9 +4324,41 @@ class KnowledgeSettings(BaseModel):
     # candidates on content shards: the leg reads none of its postings, and its IDF stays
     # in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg).
     knowledge_content_lexical_df_share_cap: Annotated[float, LIVE] = Field(default=0.1, gt=0, le=1)
-    # Chunk versions the lexical leg on a content shard keeps, its best by BM25
-    # (docs/architecture/content-shards.md#the-lexical-leg).
-    knowledge_content_lexical_candidates: Annotated[int, LIVE] = Field(default=200, ge=1, le=10_000)
+    # C for a search of one content namespace: the lexical candidates each shard's
+    # candidate statement returns, its best by BM25 over the postings it read, and those
+    # the search completes from `chunk_terms`
+    # (docs/architecture/content-shards.md#a-content-search). An estimate until its
+    # lexical recall is measured on labelled retrieval sets.
+    knowledge_content_lexical_completion_one_namespace: Annotated[int, LIVE] = Field(
+        default=800, ge=1, le=10_000
+    )
+    # C for a search that spans more than one content namespace
+    # (docs/architecture/content-shards.md#a-content-search). An estimate until its
+    # lexical recall is measured across five namespaces.
+    knowledge_content_lexical_completion_more_namespaces: Annotated[int, LIVE] = Field(
+        default=1600, ge=1, le=10_000
+    )
+    # How many of each leg's best a content search fuses by reciprocal rank, whatever the
+    # number of rescoring rounds (docs/architecture/content-shards.md#a-content-search).
+    knowledge_content_fusion_depth: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
+    # Heads one `knowledge.list` statement reads on a content shard, in key order from its
+    # cursor, before it answers: a page whose heads the caller cannot read answers short,
+    # with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_list_scan_heads: Annotated[int, LIVE] = Field(default=5000, ge=1, le=100_000)
+    # Documents grep's narrowing statement finds on one content shard before the pages read
+    # their text; a grep that reads past them narrows again from the last
+    # (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_grep_candidates: Annotated[int, LIVE] = Field(default=1000, ge=1, le=100_000)
+    # Documents one page of a content grep sizes on each shard, or candidates of its
+    # narrowing, before it reads the text of those that fit the page
+    # (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_grep_page_documents: Annotated[int, LIVE] = Field(default=64, ge=1, le=1000)
+    # Characters of text one page of a content grep holds, all shards together: a page keeps
+    # its documents in key order while their text, sized before any is read, fits, and at
+    # least its first (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_grep_page_chars: Annotated[int, LIVE] = Field(
+        default=16 * 1024 * 1024, ge=1024, le=1024 * 1024 * 1024
+    )
     # The share of a search scope a caller can read below which the lexical leg reads more
     # postings a term: this share over the caller's times as many, at most
     # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
@@ -4505,6 +4584,11 @@ class KnowledgeSettings(BaseModel):
     # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
     # is separate: it stays on for each provider whose connect_*_client_id is set.
     knowledge_source_self_service_enabled: Annotated[bool, LIVE] = True
+    # Days a source due an acknowledgement or a declaration serves after the retirement pass
+    # stamps its deadline; past it the source is withheld. A change applies to later stamps.
+    knowledge_collection_wide_ack_grace_days: Annotated[int, LIVE] = Field(default=14, ge=0, le=90)
+    # Days before a source's acknowledgement deadline that LoomCollectionWideAckDue fires.
+    knowledge_collection_wide_ack_alert_days: Annotated[int, LIVE] = Field(default=3, ge=1, le=30)
     # Require protected automatic session capture and persist deployment privacy state.
     # Off does not lift protection while the deployment latch remains set. Mirrored
     # sources serve while it is on and mirror readiness is green (`loom doctor`).
@@ -12162,6 +12246,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.corrections.close": {"plan": 800},
     "knowledge.corrections.get": {"plan": 800},
     "knowledge.corrections.open": {"plan": 800},
+    # "content": a document of a content namespace read from its shard: one keyed statement
+    # for its head check and its served version's segments, and one Postgres statement for
+    # its source key (docs/architecture/content-shards.md#get-list-and-grep). The warm p99
+    # target with its segments cached, not measured.
     # "discussion": a meeting or chat document read without `include_turns`. Once its row
     # is read, it reads its turn map's header (one row of under 1 KB) with the row read's
     # sequential consistency, so on a replicated store a second Keeper round trip (about
@@ -12226,6 +12314,7 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # paged read, and a read of an item no link can name, walk nothing and are priced as
     # the links read they are. Not measured.
     "knowledge.get": {
+        "content": 80,
         "discussion": 50,
         "turns": 60,
         "persons": 700,
@@ -12247,6 +12336,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # memory.restore's 80 ms each plus the edge, head and writer-record reads. Not
     # measured.
     "knowledge.restore": {"decisions": 3000},
+    # A search of content namespaces on content shards, by the class of its scope: one
+    # namespace ("content_one"), more ("content_some") or the whole org ("content_org"),
+    # each at its warm p99 target with the org's codes warm. The budget is the search's
+    # deadline: a search still waiting on a shard then answers marked incomplete
+    # (docs/architecture/content-shards.md#a-content-search). Targets, not measured.
+    "knowledge.search": {"content_one": 600, "content_some": 700, "content_org": 900},
     # "unresolved": a list with each source's unresolved-reference report: one admin
     # check, the namespace's holder namespaces (cached a minute) and a reach check per
     # holder beside a keyed read of the check worker's cursor, then one aggregate over the

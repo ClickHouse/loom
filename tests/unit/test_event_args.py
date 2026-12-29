@@ -9,6 +9,7 @@ import json
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
+import pytest
 from pydantic import AfterValidator, BaseModel
 
 from server.core import request_work as rw
@@ -1328,3 +1329,19 @@ def test_an_input_model_hands_a_field_under_such_a_name_the_value_the_call_sent(
         ] + [n for n, v in decorators.model_validators.items() if v.info.mode != "after"]
         found += [f"{op.name}: {name}" for name in early if names]
     assert found == []
+
+
+@pytest.mark.parametrize("op", ["profile.render", "working_memory.render"])
+def test_a_render_row_copies_format_as_one_of_its_two_words(op: str) -> None:
+    """Fails when the row of a render holds another entry under `format` than `xml` or
+    `markdown`, or none for a call that sent one of them; or when the digest of the
+    call's arguments leaves the argument out."""
+    model = _input(op)
+    sent = {"org": "org-a", "namespace": "a", "agent": "ci", "reply_chars": 400}
+    plain = project_args(sent, model)
+    assert plain["_sha256"] and "format" not in plain
+    for word in ("xml", "markdown"):
+        assert project_args({**sent, "format": word}, model)["format"] == word
+    out = project_args({**sent, "format": _ADDRESS}, model)
+    assert _entries(out) == _entries(plain)
+    assert out["_sha256"] != plain["_sha256"]

@@ -466,7 +466,10 @@ async def _capacity_class_check(ch: Any) -> OpsHealthCheck:
             name="capacity_class",
             status="fail",
             detail=_probe_error("capacity class", e),
-            repair="check SELECT on system.parts and loom.namespaces",
+            repair=(
+                "check SELECT on system.parts and loom.namespaces, and under the Postgres "
+                "authority that Postgres answers"
+            ),
         )
     warn = capacity_class.warns(j)
     return OpsHealthCheck(

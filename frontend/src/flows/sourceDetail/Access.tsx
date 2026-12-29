@@ -232,6 +232,7 @@ export function Access({
           name={detail.name}
           rule={detail.access_rule}
           admin={caller.admin}
+          worker={detail.credential_mode === "worker"}
           onRenewed={onRenewed}
         />
         {/* Answered to a namespace admin alone: a person target, or one that could not be

@@ -281,11 +281,15 @@ async def tracker_section_rows(
 async def tracker_on_loom_store(org: str, ns: str) -> bool:
     """Whether the tracker bound to code namespace `ns` is a binding on Loom's store, which
     answers each caller from its own reach, so nothing built for every reader of `ns`
-    holds its rows. Reads no tracker row."""
+    holds its rows. True as well while this process holds no read of the tracker links or
+    of the repository registry, since which tracker `ns` is bound to is then not known.
+    Reads no tracker row."""
+    from server.code.domain.index.repos import registry_unread
     from server.tracker.app.binding import refresh_overrides, tracker_namespace_for
     from server.tracker.app.source import tracker_source
 
-    await refresh_overrides()
+    if not await refresh_overrides() or registry_unread():
+        return True
     tracker_ns = tracker_namespace_for(org, ns)
     return bool(tracker_ns) and await tracker_source(org, tracker_ns).reads_loom()
 

@@ -1516,7 +1516,7 @@ async def _write(
             options = {**fresh.kind_options, **change.options}
             updated = dataclasses.replace(updated, kind_options=options)
         # A channel added to an acknowledged source widens what every reader reads.
-        updated = collection_wide_ack.regrown(fresh, updated)
+        updated = await collection_wide_ack.regrown(fresh, updated)
         columns = ("items", "config", "mine_decisions", "repo", "kind_options")
         if any(getattr(updated, c) != getattr(fresh, c) for c in columns):
             # A slack source's credential never moves column: every other one is carried.

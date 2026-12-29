@@ -6,6 +6,7 @@ modules' statements from rows, and the shard's page statement on clickhouse-loca
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
@@ -25,8 +26,9 @@ from server.knowledge.domain.content_postings import (
     TermRead,
     TermStats,
 )
-from server.knowledge.store import content_postings as postings_store
+from server.knowledge.store import content_search as search_store
 from server.knowledge.store import content_term_stats as store
+from server.knowledge.store import vector_codes
 from server.settings import settings
 from server.workers import pass_context, supervisor
 from server.workers.registry import worker_spec
@@ -247,25 +249,25 @@ def test_the_leg_reads_each_term_to_a_level_a_key_or_a_limit_and_only_readable_g
         TermRead(9, None, None),
         TermRead(11, None, None, 400),
     ]
-    readable = postings_store.readable_groups({1: [0, 4], 2: [1]})
-    sql, params = postings_store.leg_sql(
-        5, [1, 2], reads, {7: 1.5, 8: 0.5, 9: 2.0, 10: 0.1, 11: 3.0}, 200.0, readable, 200
-    )
-    assert "ns_id IN {ns_ids:Array(UInt64)}" in sql
+    # The candidate statement's lexical arm, under its bitmaps `_r0` and `_r1`.
+    params: dict[str, Any] = {"org_id": 5}
+    idfs = {7: 1.5, 8: 0.5, 9: 2.0, 10: 0.1, 11: 3.0}
+    sql = search_store.lexical_sql(params, [1, 2], reads, idfs, 200.0, 200)
+    assert "ns_id IN {x_ns:Array(UInt64)}" in sql
     assert (
-        "(term = {t0:UInt64} AND (level < {l0:UInt16} OR (level = {l0:UInt16} "
-        "AND doc_key8 < {k0:UInt64})))"
+        "(term = {xt0:UInt64} AND (level < {xl0:UInt16} OR (level = {xl0:UInt16} "
+        "AND doc_key8 < {xk0:UInt64})))"
     ) in sql
-    assert "(term = {t1:UInt64} AND level <= {l1:UInt16})" in sql
-    assert "(term = {t2:UInt64})" in sql
+    assert "(term = {xt1:UInt64} AND level <= {xl1:UInt16})" in sql
+    assert "(term = {xt2:UInt64})" in sql
     # A limited read is a branch of its own, the term's best postings on the shard.
-    assert "term = {t3:UInt64} ORDER BY level, doc_key8 LIMIT {n3:UInt32}" in sql
-    assert sql.count(" UNION ALL ") == 1 and sql.count(readable[0]) == 2
-    assert (params["l0"], params["k0"], params["l1"], params["n3"]) == (3, 1 << 63, 1015, 400)
-    assert "k1" not in params and "l2" not in params and "l3" not in params
-    assert params["ns_ids"] == [1, 2] and params["terms"] == [7, 8, 9, 10, 11]
-    assert (params["rn0"], params["rg0"], params["rn1"], params["rg1"]) == (1, [0, 4], 2, [1])
-    assert "(0)" in postings_store.leg_sql(5, [1], [], {}, 0.0, readable, 10)[0]
+    assert "term = {xt3:UInt64} ORDER BY level, doc_key8 LIMIT {xc3:UInt32}" in sql
+    readable = vector_codes.readable_term([1, 2])
+    assert sql.count(" UNION ALL ") == 1 and sql.count(readable) == 2
+    assert (params["xl0"], params["xk0"], params["xl1"], params["xc3"]) == (3, 1 << 63, 1015, 400)
+    assert "xk1" not in params and "xl2" not in params and "xl3" not in params
+    assert params["x_ns"] == [1, 2] and params["x_terms"] == [7, 8, 9, 10, 11]
+    assert "AND (0)" in search_store.lexical_sql({"org_id": 5}, [1], [], {}, 0.0, 10)
 
 
 def test_the_plan_reads_its_settings_when_it_runs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -294,10 +296,6 @@ def test_the_plan_reads_its_settings_when_it_runs(monkeypatch: pytest.MonkeyPatc
     assert key(1.0) / full == pytest.approx(0.5, rel=1e-6)
     monkeypatch.setattr(s, "knowledge_content_lexical_df_share_cap", 0.01)
     assert content_bm25.lexical_plan(scope, [t], 1.0).reads == ()
-    monkeypatch.setattr(s, "knowledge_content_lexical_candidates", 50)
-    plan = content_bm25.lexical_plan(scope, [t], 1.0)
-    _, params = content_bm25.leg_statement(9, [1], plan, postings_store.readable_groups({1: [0]}))
-    assert params["keep"] == 50
 
 
 def test_a_scopes_slices_are_each_namespace_on_each_of_its_shards() -> None:
@@ -807,6 +805,13 @@ async def test_a_failing_shard_is_noted_and_the_pass_goes_on(world: Any) -> None
 # -- the pod cache ------------------------------------------------------------------------
 
 
+async def _scope_stats(
+    org_id: int, scope: Sequence[tuple[int, int]], terms: list[int]
+) -> ScopeStats:
+    """The scope's statistics, joining a running read of any age."""
+    return await content_bm25.scope_stats(org_id, scope, terms, max_age_s=math.inf)
+
+
 def _postings(stats: TermStats) -> int:
     """A term's postings over every level: the last crossing's running count."""
     _, before, n = stats.crossings[-1]
@@ -828,33 +833,33 @@ async def test_a_scope_reads_the_rollup_once_and_serves_its_entry_for_its_ttl(
     await content_term_stats.refresh()
     scope = [(1, 1), (2, 1)]
 
-    first = await content_bm25.scope_stats(5, scope, [A])
+    first = await _scope_stats(5, scope, [A])
     assert cell.reads == 1
     assert (first.chunks, first.terms[A].chunks) == (4, 3)
-    assert await content_bm25.scope_stats(5, list(reversed(scope)), [A]) == first
+    assert await _scope_stats(5, list(reversed(scope)), [A]) == first
     assert cell.reads == 1
     # A term the entry lacks reads the rollup; at the same stamp the entry keeps alpha.
-    both = await content_bm25.scope_stats(5, scope, [A, B])
+    both = await _scope_stats(5, scope, [A, B])
     assert cell.reads == 2 and both.terms[B].chunks == 1
     clock.advance(30)
-    assert (await content_bm25.scope_stats(5, scope, [B])).terms[B].chunks == 1
+    assert (await _scope_stats(5, scope, [B])).terms[B].chunks == 1
     assert cell.reads == 2
 
     # A refresh moves namespace 2's stamp: the entry still serves within its TTL, the most
     # an entry trails the rollup.
     shard.count(2, 5, 2, {(A, 5): 4})
     await content_term_stats.refresh()
-    assert (await content_bm25.scope_stats(5, scope, [A])).terms[A].chunks == 3
+    assert (await _scope_stats(5, scope, [A])).terms[A].chunks == 3
     assert cell.reads == 2
     # Past it, the read finds another stamp and replaces the entry: beta, read at the old
     # stamp, is read again.
     clock.advance(31)
-    assert (await content_bm25.scope_stats(5, scope, [A])).terms[A].chunks == 7
+    assert (await _scope_stats(5, scope, [A])).terms[A].chunks == 7
     assert cell.reads == 3
-    await content_bm25.scope_stats(5, scope, [B])
+    await _scope_stats(5, scope, [B])
     assert cell.reads == 4
     # A narrower scope is an entry of its own.
-    assert (await content_bm25.scope_stats(5, [(1, 1)], [A])).terms[A].chunks == 2
+    assert (await _scope_stats(5, [(1, 1)], [A])).terms[A].chunks == 2
     assert cell.reads == 5
 
 
@@ -871,7 +876,7 @@ async def test_an_entrys_stamp_holds_every_slice_and_its_weight_counts_them(
     await content_term_stats.refresh()
     # Slice (2, 1) has no row yet: the stamp holds it at 0.
     scope = [(1, 1), (2, 1)]
-    await content_bm25.scope_stats(5, scope, [A])
+    await _scope_stats(5, scope, [A])
     entry = content_bm25._SCOPES.get((5, tuple(scope)))
     assert entry is not None
     assert {(ns, ms) for ns, _, ms in entry.stamp if ns == 2} == {(2, 0)}
@@ -881,7 +886,7 @@ async def test_an_entrys_stamp_holds_every_slice_and_its_weight_counts_them(
     shard.count(2, 5, 2, {(A, 4): 1})
     await content_term_stats.refresh()
     clock.advance(61)
-    assert (await content_bm25.scope_stats(5, scope, [A])).terms[A].chunks == 3
+    assert (await _scope_stats(5, scope, [A])).terms[A].chunks == 3
     assert cell.reads == 2
 
 
@@ -901,12 +906,12 @@ async def test_a_slice_that_counts_no_chunk_still_moves_its_stamp(
     corpus = cell.rows[5, CORPUS_TERM, 1, 1]
     assert (corpus["chunks"], corpus["postings"], corpus["is_deleted"]) == (0, 0, 0)
     scope = [(1, 1)]
-    assert _postings((await content_bm25.scope_stats(5, scope, [B])).terms[B]) == 1
+    assert _postings((await _scope_stats(5, scope, [B])).terms[B]) == 1
     # Beta grows. A read for another word within the TTL finds the stamp moved and
     # replaces the entry, so beta is read again rather than kept from the old stamp.
     shard.count(2, 5, 1, {(B, 9): 100}, counted=False)
     await content_term_stats.refresh()
     clock.advance(50)
-    await content_bm25.scope_stats(5, scope, [C])
-    assert _postings((await content_bm25.scope_stats(5, scope, [B])).terms[B]) == 101
+    await _scope_stats(5, scope, [C])
+    assert _postings((await _scope_stats(5, scope, [B])).terms[B]) == 101
     assert cell.reads == 3

@@ -47,7 +47,6 @@ import {
   type RevisionAdvice,
   type RevisionMemory,
   type MemoryById,
-  getMemoryById,
   listAuditLog,
   parseAuditSubject,
   type AuditEntry,
@@ -76,6 +75,7 @@ import {
 } from "./CuratorDraftReview";
 import { DuplicatesPanel } from "./Duplicates";
 import { queueReadSignal } from "./queueReadSignal";
+import { MemoryKey, useMemoryLookup } from "./ReviewMemoryKey";
 import { ProposalsPanel } from "./Proposals";
 import { restateNoteOf, restateOf, useRestates } from "./restates";
 import {
@@ -261,6 +261,8 @@ type QueueTab =
   | "entity_suggestions"
   | "labelled"
   | "other";
+const WRITER_MERGES = "Writers can merge similar memories. This tab shows duplicate lists and repairs to admins.";
+
 const TAB_HELP: Partial<Record<QueueTab, string>> = {
   auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
   conflicts:
@@ -740,9 +742,15 @@ export function ReviewQueue() {
     callReason("audit.list", queueRole, whoami, identity.namespace);
   const curatorReason = callReason("curator.status", queueRole, whoami, identity.namespace);
   // Panels that cannot be read say what they need when the address asks for them.
-  const duplicatesReason =
+  const copiesReason =
     callReason("memory.dedup_list", queueRole, whoami, identity.namespace) ??
     callReason("knowledge.dedup_list", queueRole, whoami, identity.namespace);
+  // Narrowed admins can still list documents. Merges read across sessions.
+  const duplicateView = !wholeNamespace ? "documents" : copiesReason ? "merges" : "all";
+  const duplicatesReason = wholeNamespace
+    ? (callReason("memory.consolidate", queueRole, whoami, identity.namespace) ??
+      callReason("memory.consolidate_apply", queueRole, whoami, identity.namespace))
+    : copiesReason;
   const proposalsReason = callReason("memory.proposals", queueRole, whoami, identity.namespace);
   // A role below admin sees what the audits need, and nothing is read.
   const linkAuditsReason = callReason("knowledge.links.audit", queueRole, whoami, identity.namespace);
@@ -782,7 +790,11 @@ export function ReviewQueue() {
         : typeof labelledCount === "number"
           ? { n: labelledCount + requestsCount, capped: false, settleRole: "" }
           : "unknown";
-  const workOf = (kinds: readonly string[]) => (kinds.includes(LABELLED_KIND) ? labelledWork : tabWork(work, kinds));
+  const workOf = (kinds: readonly string[]): ReturnType<typeof tabWork> => {
+    // The namespace's cached count can outlive admin access. It never counts potential merges.
+    if (kinds.includes("duplicate") && roleKnown && copiesReason) return "hidden";
+    return kinds.includes(LABELLED_KIND) ? labelledWork : tabWork(work, kinds);
+  };
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
   // rewrites the address in place, which draws nothing: the count draws the page again.
   const term = useUrlParam("term");
@@ -989,12 +1001,22 @@ export function ReviewQueue() {
   const decidesOwn =
     decides?.own !== undefined && callReason(decides.own, queueRole, whoami, identity.namespace) === null;
   const decider =
-    decides && wholeNamespace ? whoDecides(work, decides.kinds, role, identity.namespace, decidesOwn) : null;
+    view === "duplicates" && duplicateView === "merges"
+      ? duplicatesReason
+        ? null
+        : WRITER_MERGES
+      : decides && wholeNamespace
+        ? whoDecides(work, decides.kinds, role, identity.namespace, decidesOwn)
+        : null;
   // The line under the tabs describes the open panel.
   const deciderId = useId();
   const describedBy = decider ? deciderId : undefined;
   const narrowAccess = view && !wholeNamespace ? narrowTasks[view] : null;
-  const help = narrowAccess || (view && TAB_HELP[view]);
+  const help =
+    narrowAccess ||
+    (view === "curator" && curatorReason
+      ? "Use Find a queue by task to see what you can review with your access."
+      : view && TAB_HELP[view]);
   const panelIntro = (
     <>
       {help && <p className="mt-0 mb-3 max-w-2xl text-sm text-text-muted">{help}</p>}
@@ -1036,7 +1058,10 @@ export function ReviewQueue() {
       ? {
           curator: taskAccess("curator.status"),
           auto: autoReason,
-          duplicates: taskAccess("memory.dedup_list") ?? taskAccess("knowledge.dedup_list"),
+          duplicates:
+            taskAccess("memory.consolidate") ??
+            taskAccess("memory.consolidate_apply") ??
+            (copiesReason ? WRITER_MERGES : null),
           proposals: proposalTask(),
           skills: taskAccess("skill.save"),
           reports: reportTask(),
@@ -1257,7 +1282,7 @@ export function ReviewQueue() {
             {duplicatesReason ? (
               <p className="m-0 text-sm text-text-muted">{duplicatesReason}</p>
             ) : (
-              <DuplicatesPanel key={scopeKey} wholeNamespace={wholeNamespace} onDecided={reviewDecided} />
+              <DuplicatesPanel key={`${scopeKey}/${duplicateView}`} view={duplicateView} onDecided={reviewDecided} />
             )}
           </Tabs.Content>
           <Tabs.Content value="definitions" aria-describedby={describedBy}>
@@ -1578,18 +1603,6 @@ function comparisonLabel(row: Comparison, other?: Comparison): string {
     r.sensitivity === "high" || r.value == null ? "" : truncate(formatValue(r.value), 54);
   const text = preview(row);
   return text && text !== preview(other) ? `${row.memory_key} “${text}”` : `${row.memory_key} (ID ${row.memory_id})`;
-}
-
-// Only the last memory chosen on this visit can open the inspector.
-function useMemoryLookup(active = true) {
-  const { org, namespace } = useIdentity();
-  const lookup = useRef<AbortController | null>(null);
-  useEffect(() => () => lookup.current?.abort(), [org, namespace, active]);
-  return () => {
-    lookup.current?.abort();
-    lookup.current = new AbortController();
-    return lookup.current.signal;
-  };
 }
 
 function RelatedMemories({
@@ -4698,88 +4711,6 @@ function PeerSide({
       // A high peer's value is read by key in Memories, as side A's is.
       sensitive={peer.sensitivity === "high"}
     />
-  );
-}
-
-/** A key can belong to several writers. Resolve the exact identity on demand. */
-function MemoryKey({
-  focusKey,
-  memoryId,
-  memKey,
-  beginLookup,
-  kind,
-  primary,
-}: {
-  focusKey?: string;
-  primary?: boolean;
-  kind?: "retired" | "replacement";
-  memoryId: string;
-  memKey?: string;
-  beginLookup: () => AbortSignal;
-}) {
-  const { org, namespace } = useIdentity();
-  const inspect = useStore((s) => s.inspect);
-  const mounted = useMounted();
-  const [opening, setOpening] = useState(false);
-  const label = memKey === undefined ? `Related memory ${memoryId.slice(0, 12)}…` : memKey.trim() ? memKey : memoryId;
-  const open = async () => {
-    const signal = beginLookup();
-    setOpening(true);
-    try {
-      const row = await getMemoryById(org, memoryId, {
-        omit_high_value: true,
-        signal: queueReadSignal(signal),
-      });
-      if (!mounted.current || signal.aborted) return;
-      if (
-        !row.found ||
-        row.namespace !== namespace ||
-        row.memory_id !== memoryId ||
-        typeof row.memory_key !== "string" ||
-        (memKey !== undefined && row.memory_key !== memKey) ||
-        typeof row.agent !== "string"
-      ) {
-        toast(
-          memKey
-            ? `Couldn't match this ID to one memory. In Memories, look up ${memKey} in this namespace and check the ID.`
-            : `Couldn't match this ID to one memory. In Memories, check for ${memoryId} in this namespace.`,
-          "error",
-        );
-        return;
-      }
-      inspect(row.memory_key, {
-        memoryId,
-        agent: row.agent,
-        userId: row.user_id,
-        sessionId: row.session_id,
-        namespace,
-        exact: true,
-      });
-    } catch (e) {
-      if (mounted.current && !signal.aborted) toastError("Couldn't open the memory", e, { read: true });
-    } finally {
-      if (mounted.current) setOpening(false);
-    }
-  };
-  return (
-    <Link
-      component="button"
-      type="button"
-      size="sm"
-      weight="mono"
-      data-focus-key={focusKey}
-      data-row-open={primary ? "" : undefined}
-      aria-label={
-        kind ? `Open ${kind} memory ${label}` : memKey !== undefined ? `Open memory ${label}` : `Open ${label}`
-      }
-      aria-disabled={opening || undefined}
-      className="max-w-full break-all text-left underline"
-      onClick={() => {
-        if (!opening) void open();
-      }}
-    >
-      {label}
-    </Link>
   );
 }
 
