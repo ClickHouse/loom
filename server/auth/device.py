@@ -231,7 +231,7 @@ async def device_sign_in(request: Request) -> Response:
     if identity is None:
         return await _code_form(typed, "Invalid email or password.", 401)
     try:
-        await oauth.admit_password_session(identity[1], identity[0], address)
+        await oauth.admit_password_session(identity, address=address)
     except oauth.OAuthError as e:  # 429 past a limit or busy, 503 the limits unread
         said = e.description or "Sign-in is unavailable right now. Try again in a minute."
         return await _code_form(typed, said, e.status_code, e.headers)

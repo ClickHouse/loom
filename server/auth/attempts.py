@@ -103,7 +103,7 @@ class Attempts:
         limit `allow` counts before another limit spends its room. A process too
         busy to check refuses."""
         known = (self.kind, _digest(key))
-        if _known_over.get(known, 0.0) > _clock():
+        if _seen_over(known):
             return True
         try:
             async with slot():
@@ -142,14 +142,14 @@ async def allow_all(gates: list[tuple[Attempts, str]]) -> bool:
     """`Attempts.allow` under every (limit, key) at once, all of one window: the attempt is
     recorded under each gate or, refused at the first count, under none."""
     try:
-        return await admit_all(gates)
+        return await allow_all_or_busy(gates)
     except Busy:
         return False
 
 
-async def admit_all(gates: list[tuple[Attempts, str]]) -> bool:
-    """`allow_all`, raising Busy when no check slot frees, for a caller that answers a busy
-    process apart from a spent limit."""
+async def allow_all_or_busy(gates: list[tuple[Attempts, str]]) -> bool:
+    """`allow_all` in a check slot of its own, but raising Busy when none frees instead of
+    refusing, for a caller that answers a busy process apart from a spent limit."""
     async with slot():
         return await _admit(gates, released=False) is not None
 
@@ -157,7 +157,7 @@ async def admit_all(gates: list[tuple[Attempts, str]]) -> bool:
 def known_over(gate: Attempts, key: str) -> bool:
     """Whether this process saw `key` over `gate`'s limit in the last `_KNOWN_OVER_S`: after
     an admission was refused, whether that gate refused it."""
-    return _known_over.get((gate.kind, _digest(key)), 0.0) > _clock()
+    return _seen_over((gate.kind, _digest(key)))
 
 
 async def admit(gates: list[tuple[Attempts, str]]) -> Admission | None:
@@ -219,8 +219,7 @@ def _clock() -> float:
 
 async def _admit(gates: list[tuple[Attempts, str]], *, released: bool) -> Admission | None:
     """`released`: the gates count failures (attempts less their releases)."""
-    now = _clock()
-    if any(_known_over.get((g.kind, _digest(key)), 0.0) > now for g, key in gates):
+    if any(_seen_over((g.kind, _digest(key))) for g, key in gates):
         return None
     tallies, at = await _tallies(gates, released=released)
     if _over(gates, _net(gates, tallies, released=released), with_this_one=False):
@@ -256,6 +255,12 @@ def _over(gates: list[tuple[Attempts, str]], counts: list[int], *, with_this_one
 
 def _remember_over(key: tuple[str, str]) -> None:
     _known_over.put(key, _clock() + _KNOWN_OVER_S)
+
+
+def _seen_over(key: tuple[str, str]) -> bool:
+    """Whether this process saw the (kind, key digest) over its limit in the last
+    `_KNOWN_OVER_S`, so it is refused without a query."""
+    return _known_over.get(key, 0.0) > _clock()
 
 
 async def _counts(gates: list[tuple[Attempts, str]], *, released: bool) -> list[int]:
