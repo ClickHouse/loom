@@ -84,7 +84,13 @@ def _literal_argument(node: Any, position: int) -> str:
     for arg in args.named_children:
         if arg.is_extra:  # Comments take no argument slot.
             continue
-        if arg.type in {"list_splat", "dictionary_splat", "spread_element", "keyword_argument"}:
+        if arg.type in {
+            "list_splat",
+            "dictionary_splat",
+            "spread_element",
+            "keyword_argument",
+            "parameter_pack_expansion",
+        }:
             break
         if position == 0:
             return _literal(arg)

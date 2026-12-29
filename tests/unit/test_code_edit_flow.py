@@ -159,6 +159,18 @@ def test_ast_boundaries_keep_literals_and_ignore_comments_strings_and_nested_own
         ("a.js", 'function run() { Reflect.get(...args, "fallback"); }', "reflection", ""),
         ("a.js", 'function run() { import(/* chunk */ "jobs"); }', "dynamic_import", "jobs"),
         ("A.java", 'void run() { Foo.class.getMethod(/* name */ "send"); }', "reflection", "send"),
+        (
+            "a.cpp",
+            'template<typename... Args> auto run(Args... args) { return py::getattr(/* params */ args..., "fallback"); }',
+            "reflection",
+            "",
+        ),
+        (
+            "a.cpp",
+            'auto run() { return py::getattr(obj, /* property */ "send"); }',
+            "reflection",
+            "send",
+        ),
     ],
 )
 def test_boundary_keys_require_the_right_argument_or_subscript(
