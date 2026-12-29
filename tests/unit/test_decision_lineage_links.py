@@ -191,12 +191,14 @@ def _row(**over: Any) -> SimpleNamespace:
 
 
 class _Lineage:
-    """The decisions' head rows, the edges, versions and stored links every set is read
-    from, the lease, and what the lineage door was sent."""
+    """The decisions' head rows and the keys whose head was read (`head_reads`), the
+    edges, versions and stored links every set is read from, the lease, and what the
+    lineage door was sent."""
 
     def __init__(self, mp: pytest.MonkeyPatch) -> None:
         # (namespace, key) -> the extractor's newest row of the decision
         self.heads: dict[tuple[str, str], SimpleNamespace] = {("team", KEY): _row()}
+        self.head_reads: list[str] = []
         self.edges = [_edge("docs/standup.md", record_ids=("v1",))]
         self.held = [KindRecord(KEY, ("loom", "-", "-"), "v1", "{}", _at(1), valid_at=_at(1))]
         self.scope: list[tuple[str, str, str]] = []  # (relation, owner, other end)
@@ -230,6 +232,7 @@ class _Lineage:
             return world.gates_open
 
         async def head(idents: list[Any], **kw: Any) -> dict[Any, Any]:
+            world.head_reads.extend(i[-1] for i in idents)
             return {i: r for i in idents if (r := world.heads.get((i[1], i[-1]))) is not None}
 
         async def key_edges(org: str, key: Any, memory_id: str | None) -> list[LineageEdge]:
@@ -486,8 +489,9 @@ async def test_a_holder_whose_lease_the_caller_holds_drops_its_link_under_it(
 ) -> None:
     """Fails when a purge sends the set of a decision holding a link to the purged one by
     taking that decision's lease while its caller holds it (another decision of the same
-    move), which would wait for the caller itself and leave the link; or takes the lease
-    of a holder the caller does not hold no more."""
+    move), which would wait for the caller itself and leave the link, or reads that
+    decision's head more than once; or no longer takes the lease of a holder the caller
+    does not hold."""
     gone = "decision:" + "c" * 32
     holder = decision_address("team", KEY)
     lineage.holders = [("team", holder)]
@@ -496,6 +500,7 @@ async def test_a_holder_whose_lease_the_caller_holds_drops_its_link_under_it(
         "acme", "team", [gone], {gone: "m-gone"}, leased={"m-gone", M_ROW}
     )
     assert erased == [gone] and lineage.leases == []
+    assert lineage.head_reads.count(KEY) == 1
     relinked = lineage.sent[-1]
     assert relinked[0].owner_uri == holder and relinked[3]
     assert [link.relation for link in relinked[1]] == ["decided_in"]

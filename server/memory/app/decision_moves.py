@@ -22,23 +22,24 @@ own insert, its search documents and chunks through their writers, its proposals
 the rows no other writer owns, each counted against the source's, and, last, its edges
 (`server/memory/store/decision_moves.py`). The lineage link set is then sent under the
 decision's new owner, with the scope links it held, a link to another decision of the
-same move naming that one's new address; and the decision purge removes every row of the
-key in the source namespace; its deletes run only while the source's head stands at the
-newest version the copy read, checked inside the fence that holds the key's writes back
-(`decision_purge.purge_keys`'s `held_at`), so a pin or an outcome, which take no review
-lease, written since the copy leaves the key `busy`. A confirmed move leaves a hash-only
-`decision.version` audit row (action `moved`). `MOVE_TABLES` says what becomes of each
-table the purge deletes from.
+same move naming that one's new address, or its old one again once that one's copy is
+removed; and the decision purge removes every row of the key in the source namespace;
+its deletes run only while the source's head stands at the newest version the copy read,
+checked inside the fence that holds the key's writes back (`decision_purge.purge_keys`'s
+`held_at`), so a pin or an outcome, which take no review lease, written since the copy
+leaves the key `busy`. A confirmed move leaves a hash-only `decision.version` audit row
+(action `moved`). `MOVE_TABLES` says what becomes of each table the purge deletes from.
 
 A move that stops after its copy began and before the source's deletes ran removes what it
 copied under the same leases (`_remove_held_strays`), and a widening removes, under the
 review leases, a copy such a removal left of a decision that stays in the mirror before
 that decision retires. Each removal is purged again while it is not confirmed, and one
-left unconfirmed is found again by its rows or its edges. A repeat copies only what the
-target lacks or the source wrote since, so a move stopped between its copies and its
-purge completes with no duplicate; a widening also purges a move whose source rows are
-already gone. A widening starts new retires and moves for `WIDEN_BUDGET_S` and leaves
-the rest to the next assignment.
+left unconfirmed is found again by its rows or its edges. A repeat runs every copy
+again, each landing on what the target holds (the versions and records copy only what it
+lacks or the source wrote since), so a move stopped between its copies and its purge
+completes with no duplicate; a widening also purges a move whose source rows are already
+gone. A widening starts new retires and moves for `WIDEN_BUDGET_S` and leaves the rest
+to the next assignment.
 """
 
 from __future__ import annotations
@@ -268,9 +269,10 @@ class Moved:
     none of it, else why it stopped: `busy` (a lease, a pending send, a write since the
     copy, or a removed copy's history still being deleted at the target), `refused`,
     `gone` (no row at the source and no copy at the target), `stays` (a widening's move
-    found the decision no longer served or no longer the source's alone under its lease),
-    `purging` (a purge, of the source or of a copy left at the target, not yet
-    confirmed), `failed`, or `later` (past the call's budget)."""
+    found the decision, under its lease, no longer served, no longer the source's alone
+    or no longer one a person stands behind), `purging` (a purge, of the source or of a
+    copy left at the target, not yet confirmed), `failed`, or `later` (past the call's
+    budget)."""
 
     memory_key: str
     left: str = ""
@@ -279,9 +281,10 @@ class Moved:
 @dataclass(slots=True)
 class Widened:
     """What a widening did with a source's decisions: the keys retired, moved, and left
-    with the reason (`Moved.left`'s). A decision that is no longer the source's alone or
-    no longer served (`stays`), or that has no row anywhere (`gone`), leaves nothing to
-    move and is in none."""
+    with the reason (`Moved.left`'s). A decision found no longer the source's alone, no
+    longer served or, at its move, no longer one a person stands behind (`stays`) is left
+    in the mirror, where the cascade judges it as the source's copies there retire; one
+    with no row anywhere (`gone`) leaves nothing to move. Neither is in any list."""
 
     retired: list[str] = field(default_factory=list)
     moved: list[str] = field(default_factory=list)
@@ -714,8 +717,9 @@ async def _write_target(
     documents, its proposals, the keyed rows and, last, its edges, with the scope links
     it holds at the source. Refused when the target's head `there` is another decision,
     or, where the target holds no head yet, when its blacklist refuses this one; `busy`
-    where the target holds no head yet but a history of the key, a removed copy's whose
-    delete still runs, which the version copy would take for versions it holds."""
+    where the target holds no head yet but a history of the key, a history left by a
+    removed copy whose delete still runs, which the version copy would take for versions
+    it holds."""
     memory_key = head.memory_key
     if there is not None and str(there.memory_id) != str(head.memory_id):
         return _Copied("refused")
@@ -754,21 +758,57 @@ async def _write_target(
 
 
 async def _link(
-    org: str, to_store: str, memory_key: str, memory_id: str, links: list[ScopeLink]
+    org: str,
+    to_store: str,
+    memory_key: str,
+    memory_id: str,
+    links: list[ScopeLink],
+    drop: Collection[str] = (),
 ) -> bool:
     """The decision's lineage link set sent under its new owner, with the scope links it
-    held, under its review lease, which the caller holds; whether it was sent. The purge
-    erases the old owner's links, the one place the scope links are kept, so a key whose
-    set was not sent is not purged."""
+    held (`links`) and without those to `drop`, under its review lease, which the caller
+    holds; whether it was sent. The purge erases the old owner's links, the one place the
+    scope links are kept, so a key whose set was not sent is not purged."""
     try:
         if not await decision_lineage_links.ready():
             return False
         held = decision_lineage_links.Held(org, to_store, memory_key, memory_id)
-        await held.send(add=links)
+        await held.send(add=links, drop=drop)
     except Exception as e:  # noqa: BLE001 — one decision's links must not stop the others
         log.warning("decision %s/%s: lineage links not sent: %s", to_store, memory_key, e)
         return False
     return True
+
+
+async def _link_back(
+    org: str,
+    sent: Mapping[str, tuple[str, list[ScopeLink]]],
+    removed: Collection[str],
+    *,
+    from_store: str,
+    to_store: str,
+) -> None:
+    """Send again the set of each decision of `sent` (key -> its memory id and the scope
+    links its set at the target was sent with) that links to where a decision of
+    `removed` would land, the link naming that decision's source address again: its copy
+    is about to be removed, which drops every link to its address at the target, and it
+    stays at the source. Under the review leases the caller holds, before the removal; a
+    set not sent is logged (`_link`)."""
+    back = {decision_address(to_store, k): decision_address(from_store, k) for k in removed}
+    sends = []
+    for memory_key, (memory_id, links) in sent.items():
+        if named := [s for s in links if s.to_address in back]:
+            sends.append(
+                _link(
+                    org,
+                    to_store,
+                    memory_key,
+                    memory_id,
+                    [ScopeLink(s.relation, back[s.to_address]) for s in named],
+                    drop={s.to_address for s in named},
+                )
+            )
+    await bounded_gather(MOVES_AT_ONCE, sends)
 
 
 async def _purge(
@@ -871,9 +911,11 @@ async def _move_held(
     """Steps one to five of the moves of `heads` (key -> its source head), under their
     review leases, which the caller holds: each read again there, and with `source_name`
     judged again as a widening judges it (`_judge`), its target written (`_write_target`),
-    its link set sent, then the source purged at the version copied (`_purge`). Key -> ''
-    for a move done, else why it stopped; and the keys whose copy began and whose
-    source's deletes never ran, whose copy the caller removes."""
+    its link set sent, then the source purged at the version copied (`_purge`), and a
+    link to a decision of the move whose copy the caller removes named at the source
+    again (`_link_back`). Key -> '' for a move done, else why it stopped; and the keys
+    whose copy began and whose source's deletes never ran, whose copy the caller
+    removes."""
     leased = {str(h.memory_id) for h in heads.values()}
     now = await _heads(org, from_store, heads)
     out = {
@@ -883,10 +925,11 @@ async def _move_held(
     }
     todo = {k: now[k] for k in heads if k not in out}
     if source_name is not None:
-        # Placement or a person's delete since the widening's read keeps it in the source.
+        # Placement, a person's delete or a review withdrawn since the widening's read
+        # keeps it in the source: it moves only while the rule a widening judges by holds.
         judged = await _judge(org, from_store, source_name, todo)
-        out |= {k: "stays" for k in todo if k not in judged}
-        todo = {k: row for k, row in todo.items() if k in judged}
+        out |= {k: "stays" for k in todo if k not in judged or not judged[k].frozen}
+        todo = {k: row for k, row in todo.items() if k not in out}
     there = await _heads(org, to_store, todo)
     got = await bounded_gather(
         MOVES_AT_ONCE,
@@ -909,22 +952,17 @@ async def _move_held(
     # A decision's address names the namespace that stores it, and the purge erases its
     # source address: a link to another decision of this move names where that one lands.
     landing = {decision_address(from_store, k): decision_address(to_store, k) for k in copied}
-    sent = await bounded_gather(
-        MOVES_AT_ONCE,
-        (
-            _link(
-                org,
-                to_store,
-                k,
-                str(todo[k].memory_id),
-                [
-                    ScopeLink(s.relation, landing.get(s.to_address, s.to_address))
-                    for s in copies[k].links
-                ],
-            )
-            for k in copied
-        ),
-    )
+    links = {
+        k: (
+            str(todo[k].memory_id),
+            [
+                ScopeLink(s.relation, landing.get(s.to_address, s.to_address))
+                for s in copies[k].links
+            ],
+        )
+        for k in copied
+    }
+    sent = await bounded_gather(MOVES_AT_ONCE, (_link(org, to_store, k, *links[k]) for k in copied))
     linked = [k for k, ok in zip(copied, sent, strict=True) if ok]
     out |= {k: "busy" for k in copied if k not in linked}
     undo += [k for k in copied if k not in linked]
@@ -933,6 +971,16 @@ async def _move_held(
         org, from_store, linked, until=until, held=versions, leased=leased
     )
     out |= {k: "" if k in confirmed else "busy" if k in stale else "purging" for k in linked}
+    # The removal of a copy drops every link to its address here: a decision that lands
+    # names that one where it stays.
+    if removed := [k for k in copied if k not in linked or k in stale]:
+        await _link_back(
+            org,
+            {k: links[k] for k in linked if k not in stale},
+            removed,
+            from_store=from_store,
+            to_store=to_store,
+        )
     await _audit_moved(
         org, to_store, from_store, {k: str(todo[k].memory_id) for k in sorted(confirmed)}
     )
@@ -1034,7 +1082,8 @@ async def move(
     stores of one collection, with its memory id, key, every memory version and every
     record, the record keys of `set_keys` set (`WIDENED` for a widening). The target is
     written whole first, then the source purged, under the decision's review lease; a
-    repeat runs the steps left."""
+    repeat writes the target again, landing on what it holds, and one whose source row
+    is gone only finishes the source's purge."""
     until = time.monotonic() + PURGE_WAIT_S
     done = await _move_keys(
         org, [memory_key], from_store=from_store, to_store=to_store, set_keys=set_keys, until=until

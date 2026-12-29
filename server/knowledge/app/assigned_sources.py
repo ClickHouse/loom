@@ -1118,13 +1118,14 @@ async def _move_decisions(row: KnowledgeSource) -> None:
     (`decision_moves.widen`), so a widening moves them and a later assignment moves what
     an earlier one left. The widening starts its retires and moves within a budget
     (`decision_moves.WIDEN_BUDGET_S`) and leaves the rest `later`. One left, for that or
-    any other reason, is logged and named `decisions_left` in `degraded`: the assignment
-    stands, and the next one tries it again."""
-    mirror = await mirrors.live_mirror(row.org, row.namespace)
-    # The moves read and write the mirror's rows: only on a request marked as one that does.
-    if not mirror or not request_work.mark_mirrored():
-        return
+    any other reason, the mirror unread included, is logged and named `decisions_left` in
+    `degraded`: the assignment stands, and the next one tries it again."""
     try:
+        mirror = await mirrors.live_mirror(row.org, row.namespace)
+        # The moves read and write the mirror's rows: only on a request marked as one
+        # that does.
+        if not mirror or not request_work.mark_mirrored():
+            return
         with private_work():
             out = await decision_moves.widen(
                 row.org, mirror=mirror, collection=row.namespace, source_name=row.name

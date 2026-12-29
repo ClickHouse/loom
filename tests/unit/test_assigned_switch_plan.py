@@ -252,6 +252,29 @@ def test_an_assignment_after_a_widening_moves_the_decisions_it_left(
     assert len(world.widened) == 2
 
 
+def test_a_widening_whose_mirror_cannot_be_read_for_its_moves_still_answers(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a mirror read that fails once a widening is stored escapes as an error
+    for a switch that was made, or is not noted `decisions_left` for the next assignment
+    to move them."""
+    held = _mirrored(registry, world)
+    preview = _preview(access="namespace")
+    read, written = mirrors.live_mirror, len(registry.written)
+
+    async def unread(org: str, namespace: str) -> str:
+        if len(registry.written) > written:  # once the switch is stored
+            raise RuntimeError("the store did not answer")
+        return await read(org, namespace)
+
+    monkeypatch.setattr(mirrors, "live_mirror", unread)
+    out = _assign(access="namespace", preview_sha256=preview.preview_sha256)
+    assert (out.switch, out.changed) == ("widen", True)
+    assert registry.queue[held.source_id].home == MIRROR
+    assert world.widened == []
+    assert world.noted == [("knowledge.source.worker_assign", "decisions_left")]
+
+
 def test_a_reassignment_keeps_the_reads_as_mapping_and_a_widening_drops_it(
     registry: _Registry, world: _World
 ) -> None:

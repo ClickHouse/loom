@@ -194,19 +194,45 @@ class Held:
         without: Collection[str] = (),
         erase: bool = False,
     ) -> list[LineageLink]:
-        """Send the decision's whole set as the stores hold it now (`link_set`), with
-        `erase` every row of a lineage link it leaves out deleted; the links sent. A key
-        whose row is gone sends `[]` with `erase`. A row other than the one whose lease is
-        held raises OverloadedError: the decision changed since the lease was taken."""
+        """Send the decision's whole set as the stores hold it now (`_send_whole`); the
+        links sent. A row other than the one whose lease is held raises OverloadedError:
+        the decision changed since the lease was taken."""
         row = await _head(self.org, self.namespace, self.memory_key)
         if row is not None and str(row.memory_id) != self.memory_id:
             raise OverloadedError("the decision changed since its lease was taken", retry_after_s=1)
-        if row is None:
-            await _send(self.org, self.namespace, self.memory_key, [], None, erase=True)
-            return []
-        links = await link_set(self.org, row, add=add, drop=drop, without=without)
-        await _send(self.org, self.namespace, self.memory_key, links, row, erase=erase)
-        return links
+        return await _send_whole(
+            self.org,
+            self.namespace,
+            self.memory_key,
+            row,
+            add=add,
+            drop=drop,
+            without=without,
+            erase=erase,
+        )
+
+
+async def _send_whole(
+    org: str,
+    namespace: str,
+    memory_key: str,
+    row: MemoryRow | None,
+    *,
+    add: Iterable[ScopeLink] = (),
+    drop: Collection[str] = (),
+    without: Collection[str] = (),
+    erase: bool = False,
+) -> list[LineageLink]:
+    """Send the whole set of the decision `row` heads, read under its review lease, which
+    the caller holds (`link_set`), with `erase` every row of a lineage link it leaves out
+    deleted; the links sent. A key whose row is gone (`row` None) sends `[]` with
+    `erase`."""
+    if row is None:
+        await _send(org, namespace, memory_key, [], None, erase=True)
+        return []
+    links = await link_set(org, row, add=add, drop=drop, without=without)
+    await _send(org, namespace, memory_key, links, row, erase=erase)
+    return links
 
 
 @contextlib.asynccontextmanager
@@ -375,12 +401,11 @@ async def _drop_link(
 ) -> bool:
     """`assert_set` of the decision `memory_key` of `namespace` without its link to
     `address`, with `erase`; under the decision's review lease when the caller holds it
-    (`leased`, memory ids), which is not taken again."""
+    (`leased`, memory ids), which is not taken again, for the row read here."""
     if leased:
         row = await _head(org, namespace, memory_key)
         if row is not None and str(row.memory_id) in leased:
-            held = Held(org, namespace, memory_key, str(row.memory_id))
-            await held.send(drop={address}, erase=True)
+            await _send_whole(org, namespace, memory_key, row, drop={address}, erase=True)
             return True
     return await assert_set(org, namespace, memory_key, drop={address}, erase=True)
 

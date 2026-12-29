@@ -22,7 +22,7 @@ from server.core.errors import OverloadedError
 from server.knowledge.domain.addresses import decision_address
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.memory.app import decision, decision_lineage, decision_moves, decision_purge, records
-from server.memory.domain.decision_lineage_links import ScopeLink
+from server.memory.domain.decision_lineage_links import ScopeLink, merged
 from server.memory.domain.lineage import EXTRACTOR_AGENT, SUPPORTING_STATES, LineageEdge
 from server.memory.store import decision_moves as move_store
 from server.memory.store.redaction import Version
@@ -34,6 +34,7 @@ SOURCE = "notes"
 ID = "11111111-1111-4111-8111-111111111111"
 OTHER_ID = "44444444-4444-4444-8444-444444444444"
 KEY = "decision:0123456789abcdef~0123456789abcdef"
+OTHER_KEY = "decision:fedcba9876543210~0123456789abcdef"
 LINK = ScopeLink("restates", "decision:docs/decision:fedcba9876543210")
 FOREVER = float("inf")
 
@@ -93,10 +94,12 @@ class _World:
     head (`head`, re-read under the lease as `head_later` when set), the target's
     (`there`), the versions and memory ids each side holds, whether the target holds the
     copy's edges, the copies that write short (`short`), the purge calls before a key is
-    confirmed, at the source and at the target (`undo_confirmed_after`), the head versions
-    a purge finds moved (on its first call, `moved_first`, or a later one, `moved_later`),
-    whether the link set is sent and each key's set (`sets`), the target's blacklist
-    refuses the decision, and, under Postgres, the versions only the journal holds."""
+    confirmed, at the source and at the target (`undo_confirmed_after`), the keys whose
+    head a purge finds moved on its first call (`moved_first`) and whether it finds every
+    head moved on a later one (`moved_later`), the keys whose link set is not sent
+    (`unsent`) and the scope links each key's sets hold at the target (`sets`), whether
+    the target's blacklist refuses the decision, and, under Postgres, the versions only
+    the journal holds."""
 
     log: list[tuple[Any, ...]] = field(default_factory=list)
     target_edges: bool = False
@@ -108,12 +111,12 @@ class _World:
     purges: int = 0
     undo_confirmed_after: int = 0  # the same, of a copy's removal at the target
     undos: int = 0
-    moved_first: bool = False
+    moved_first: set[str] = field(default_factory=set)
     moved_later: bool = False
     copy_fails: BaseException | None = None
     short: list[str] = field(default_factory=list)
     edges_short: bool = False
-    links_sent: bool = True
+    unsent: set[str] = field(default_factory=set)
     sets: dict[str, list[ScopeLink]] = field(default_factory=dict)
     blacklisted: bool = False
     pg: bool = False
@@ -231,10 +234,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         memory_id: str | None
 
         async def send(self, **kw: Any) -> list[Any]:
-            w.log.append(("links", self.namespace, list(kw.get("add", ()))))
-            w.sets[self.memory_key] = list(kw.get("add", ()))
-            if not w.links_sent:
+            add = list(kw.get("add", ()))
+            w.log.append(("links", self.namespace, add))
+            if self.memory_key in w.unsent:
                 raise OverloadedError("the decision changed since its lease was taken")
+            held = w.sets.get(self.memory_key, [])
+            w.sets[self.memory_key] = merged(held, add, kw.get("drop", ()))
             return []
 
     async def purge_keys(org: str, keys: list[Any], **kw: Any) -> list[Any]:
@@ -249,7 +254,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             return list(keys)
         w.purges += 1
         w.log.append(("purge", namespaces, kw["cause"], kw.get("held_at")))
-        if (w.moved_first and w.purges == 1) or (w.moved_later and w.purges > 1):
+        if w.purges == 1 and (moved := [k[4] for k in keys if k[4] in w.moved_first]):
+            raise decision_purge.HeadsMoved(moved)
+        if w.moved_later and w.purges > 1:
             raise decision_purge.HeadsMoved([k[4] for k in keys])
         return list(keys) if w.purges > w.confirmed_after else []
 
@@ -470,11 +477,11 @@ def test_a_link_set_not_sent_leaves_the_source_unpurged(world: _World) -> None:
     would erase the only copy of its scope links, or is reported other than `busy`, or
     its copy is left in the target; and when a repeat once the set goes through does not
     move it."""
-    world.links_sent = False
+    world.unsent = {KEY}
     assert _move() == decision_moves.Moved(KEY, "busy")
     assert "purge" not in _names(world)
     assert world.log[-2:] == [("undo", [KEY]), ("released", ID)]
-    world.links_sent = True
+    world.unsent = set()
     world.log.clear()
     assert _move() == decision_moves.Moved(KEY, "")
     assert _names(world)[-4:] == ["links", "purge", "audit", "released"]
@@ -484,7 +491,7 @@ def test_a_write_since_the_copy_keeps_the_source_and_removes_the_copy(world: _Wo
     """Fails when a source whose head moved after the copy read it (a pin or an outcome,
     which take no review lease) is purged, which would lose that write, when the move is
     reported other than `busy`, or when its stale copy stays in the target."""
-    world.moved_first = True
+    world.moved_first = {KEY}
     assert _move() == decision_moves.Moved(KEY, "busy")
     assert world.purges == 1
     assert "audit" not in _names(world)
@@ -504,7 +511,7 @@ def test_a_removal_not_confirmed_at_first_is_asked_again(world: _World) -> None:
     """Fails when the removal of a copy a stopped move left is asked once: its first call
     seldom confirms, as the history's delete is never awaited, so the copy's edges would
     stay live and its link set sent, for a key the target holds no row of."""
-    world.links_sent, world.undo_confirmed_after = False, 1
+    world.unsent, world.undo_confirmed_after = {KEY}, 1
     assert _move() == decision_moves.Moved(KEY, "busy")
     assert world.log[-3:] == [("undo", [KEY]), ("undo", [KEY]), ("released", ID)]
     assert not world.target_edges
@@ -532,35 +539,59 @@ def test_a_move_past_its_budget_takes_no_lease(
     assert world.log == []
 
 
-def test_a_link_between_two_decisions_of_one_move_names_where_they_land(
-    world: _World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when a moved decision's link to another decision of the same move keeps that
-    decision's address in the source, which its purge erases, so the link would be lost;
-    or when a link to a decision that does not move is rewritten."""
-    other = "decision:fedcba9876543210~0123456789abcdef"
+def _move_two(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """`KEY` and `OTHER_KEY` moved together, each linking to the other in the source and
+    to `LINK`, a decision that does not move."""
 
     async def scope_links(org: str, namespace: str, memory_key: str) -> list[ScopeLink]:
-        to = other if memory_key == KEY else KEY
+        to = OTHER_KEY if memory_key == KEY else KEY
         return [ScopeLink("restates", decision_address(MIRROR, to)), LINK]
 
     monkeypatch.setattr(decision_moves.decision_lineage_links, "scope_links", scope_links)
-    world.there = _row(namespace=COLLECTION)
-    got = asyncio.run(
+    return asyncio.run(
         decision_moves._move_keys(
             ORG,
-            [KEY, other],
+            [KEY, OTHER_KEY],
             from_store=MIRROR,
             to_store=COLLECTION,
             set_keys=decision_moves.WIDENED,
             until=FOREVER,
         )
     )
-    assert got == {KEY: "", other: ""}
+
+
+def test_a_link_between_two_decisions_of_one_move_names_where_they_land(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a moved decision's link to another decision of the same move keeps that
+    decision's address in the source, which its purge erases, so the link would be lost;
+    or when a link to a decision that does not move is rewritten."""
+    world.there = _row(namespace=COLLECTION)
+    assert _move_two(monkeypatch) == {KEY: "", OTHER_KEY: ""}
     assert world.sets == {
-        KEY: [ScopeLink("restates", decision_address(COLLECTION, other)), LINK],
-        other: [ScopeLink("restates", decision_address(COLLECTION, KEY)), LINK],
+        KEY: sorted([ScopeLink("restates", decision_address(COLLECTION, OTHER_KEY)), LINK]),
+        OTHER_KEY: sorted([ScopeLink("restates", decision_address(COLLECTION, KEY)), LINK]),
     }
+
+
+@pytest.mark.parametrize("stopped", ["links not sent", "written since the copy"])
+def test_a_link_to_a_decision_of_the_move_whose_copy_is_removed_names_it_where_it_stays(
+    world: _World, monkeypatch: pytest.MonkeyPatch, stopped: str
+) -> None:
+    """Fails when a moved decision keeps its link to where another decision of the same
+    move would land once that one stops after its copy: the removal of that copy drops
+    every link to its address in the collection, and the purge erased the moved
+    decision's links in the source, so the link would be lost while the other decision
+    stays in the source; or when the link is named there again only after the removal."""
+    world.there = _row(namespace=COLLECTION)
+    if stopped == "links not sent":
+        world.unsent = {OTHER_KEY}
+    else:
+        world.moved_first = {OTHER_KEY}
+    assert _move_two(monkeypatch) == {KEY: "", OTHER_KEY: "busy"}
+    stays = ScopeLink("restates", decision_address(MIRROR, OTHER_KEY))
+    assert world.sets[KEY] == sorted([stays, LINK])
+    assert world.log.index(("links", COLLECTION, [stays])) < world.log.index(("undo", [OTHER_KEY]))
 
 
 def test_a_decision_rewritten_before_its_lease_is_busy(world: _World) -> None:
@@ -950,23 +981,27 @@ def test_a_copy_whose_rows_went_before_its_edges_is_found_by_them(
     assert got.retired == ["earlier", "mined"]
 
 
-@pytest.mark.parametrize("since", ["placed", "deleted"])
+@pytest.mark.parametrize("since", ["placed", "deleted", "unpinned"])
 def test_a_decision_that_changed_between_the_read_and_the_lease_stays(
     lineage: _Lineage, monkeypatch: pytest.MonkeyPatch, since: str
 ) -> None:
     """Fails when a widening moves a decision it does not judge again under the review
     lease it moves it under: one another source's item gained an edge on since the
-    widening read it would move with that source's quotes, and one a person deleted would
-    move too; or when such a decision is named as left for a later assignment to move."""
-    edited = _decision(lineage, "edited", author="user:alice")
+    widening read it would move with that source's quotes, one a person deleted would
+    move too, and one whose pin was taken off, which nobody stands behind any more, would
+    move rather than retire; or when such a decision is named as left for a later
+    assignment to move."""
+    pinned = _decision(lineage, "pinned", author=SYNC_WORKER_ACTOR, pinned=True)
     m = decision_moves
 
     @contextlib.asynccontextmanager
     async def lease(org: str, memory_id: str, **_: Any) -> AsyncIterator[None]:
         if since == "placed":
-            lineage.edges["edited"].append(_edge(edited, "other.md", source_name="other"))
+            lineage.edges["pinned"].append(_edge(pinned, "other.md", source_name="other"))
+        elif since == "deleted":
+            lineage.rows["pinned"] = _row("pinned", memory_id=pinned.memory_id, tombstoned_at="x")
         else:
-            lineage.rows["edited"] = _row("edited", memory_id=edited.memory_id, tombstoned_at="x")
+            lineage.rows["pinned"] = _row("pinned", memory_id=pinned.memory_id)
         yield
 
     async def opened() -> bool:

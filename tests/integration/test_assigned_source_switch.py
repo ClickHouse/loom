@@ -3,7 +3,8 @@ access, against a real ClickHouse and a running server: a narrowing withholds th
 namespace's copies once the call returns and starts the next turn, a full one of the
 mirrored source, only once their retirement cleared, and no retired copy is restored to
 the namespace's readers, nor are they served once the source is removed before they
-retire; a widening is written only with the
+retire; a narrowing's preview counts the decisions mined from the namespace's copies
+that move and retire; a widening is written only with the
 `preview_sha256` of a preview that showed the namespace's grants as they are, which a
 decision mined from a copy after the preview leaves as it was; a second
 switch waits for the first one's copies; and a namespace administrator is shown the
@@ -300,17 +301,81 @@ def test_a_removal_for_good_of_a_narrowed_source_purges_its_namespace_copies(
     )
 
 
-def _mined_from_the_copy(org: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A decision the extractor mines, in this process, from the copy of page-1 in the
-    home's mirror, which no person reviews."""
-    from server.knowledge.app import mirrors
+def _mining(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This process mines with the fake model, chosen on purpose, past the lineage gates."""
     from server.settings import Settings, settings
-    from tests.integration import _lineage as lineage
     from tests.integration import _versions
 
     monkeypatch.setattr(settings, "llm_provider", "fake")
     monkeypatch.setattr(Settings, "llm_provider_inferred", lambda self: False)
     _versions.open_gates(monkeypatch)
+
+
+def _decided_in_the_home(org: str, uri: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two decisions the extractor mines, in this process, from the home's copy at `uri`:
+    `crates`, which no person reviews, and `tide`, which a person pins."""
+    from tests.integration import _lineage as lineage
+
+    _mining(monkeypatch)
+    tags = {"_tags": ["source:notes"]}
+
+    async def mined() -> None:
+        for section, said in (
+            ("crates", "The slate crates leave the quay at noon."),
+            ("tide", "The quay closes on the ebb tide."),
+        ):
+            citation = f"knowledge:{HOME}/{uri}#{section}"
+            key = await lineage.record_as_extractor(org, HOME, citation, section, said)
+            await lineage.record_mined(org, HOME, key, HOME, uri, section, said, tags)
+            if section == "tide":
+                await lineage.pin(org, HOME, key)
+        await lineage.projected(org, HOME)
+
+    _in_process.run(mined)
+
+
+@pytest.mark.usefixtures("mirrored_sources")
+def test_a_narrowing_preview_counts_the_decisions_that_move_and_retire(
+    control_plane_url: str,
+    mint_test_token: Any,
+    ch_client: Any,
+    worker_source_org: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a narrowing's preview does not count, from their lineage in the
+    namespace, the pinned decision mined from the namespace's copy as moving and the
+    unreviewed one as retiring, or answers a `preview_sha256`, which only a widening is
+    confirmed with."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    org, worker = _assigned(
+        control_plane_url, mint_test_token, ch_client, worker_source_org, "switch-decisions"
+    )
+    claimed = _claimed(control_plane_url, worker, org)
+    turn = {"org": org, "namespace": HOME, "name": "notes", "claim": claimed["claim"]}
+    put = _put(control_plane_url, worker, turn, _upload("page-1", "The quay log of the tide."))
+    assert put["status"] == "stored", put
+    _ended(control_plane_url, worker, turn, listed=2, uploaded=1)
+    _decided_in_the_home(org, put["source_uri"], monkeypatch)
+    host = _host(mint_test_token, org)
+    narrow = _body(org, access="mirrored")
+
+    def counted() -> dict[str, Any] | None:
+        shown = _post(control_plane_url, host, "knowledge.source.worker_assign_preview", narrow)
+        assert shown.status_code == 200, shown.text[:300]
+        answer = dict(shown.json())
+        return answer if answer["decisions"] == {"move": 1, "retire": 1} else None
+
+    preview = wait_until(counted, description="the preview to count the mined decisions")
+    assert (preview["switch"], preview["preview_sha256"]) == ("narrow", "")
+
+
+def _mined_from_the_copy(org: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decision the extractor mines, in this process, from the copy of page-1 in the
+    home's mirror, which no person reviews."""
+    from server.knowledge.app import mirrors
+    from tests.integration import _lineage as lineage
+
+    _mining(monkeypatch)
     said, uri = "The ferry bell rings twice.", "pages/page-1"
 
     async def mined() -> None:
