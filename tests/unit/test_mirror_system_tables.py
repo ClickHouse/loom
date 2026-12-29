@@ -147,9 +147,8 @@ SITES = {
     "server/core/schema/prechecks.py::_refuse_while_held": "the migration runner's client",
     "server/core/schema/preflight.py::_readable": "the migration runner's client",
     "server/core/schema/preflight.py::replicas_sql": "a system table on every replica",
-    "server/core/schema/quorum_parts.py::statement": "the migration runner's client",
-    "server/core/schema/quorum_parts.py::take_from": (
-        "a restore, which publishes the mirrors it writes; the ALTER writes no row"
+    "server/core/schema/quorum_parts.py::statement": (
+        "the migration runner's client, or a restore's, which publishes the mirrors it writes"
     ),
     "server/core/schema/staging_tables.py::staging_engine_ddl": (
         "a restore's, a deployment move's, an absorb's or a cell move's client"

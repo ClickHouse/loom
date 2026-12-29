@@ -37,7 +37,6 @@ from typing import Any
 
 from server.core.ch_names import database
 from server.core.errors import caller_text
-from server.core.table_settings import own_setting
 
 # Every table that takes an insert with `insert_quorum_parallel = 0`.
 TABLES = (
@@ -54,7 +53,8 @@ TABLES = (
     "storage_authority",
 )
 _SETTING = "remove_empty_parts"
-_RESET = f"RESET SETTING {_SETTING}"
+# The setting as a table that keeps its empty parts has it.
+_KEEPING = [(_SETTING, "0")]
 _NAMED = re.compile(r"(\w+) = ('(?:[^'\\]|\\.)*'|[^\s,]+)")
 
 # The replicated tables among the named ones that are to keep their empty parts.
@@ -83,8 +83,7 @@ async def take_from(ch: Any, copies: Mapping[str, str]) -> None:
     held = {f"loom.{r['name']}": _settings(str(r["engine_full"])) for r in rows}
     for table, copy in copies.items():
         if changes := _changes(held.get(table, []), held.get(copy, [])):
-            sent = f"ALTER TABLE {table} {', '.join(f'({c})' for c in changes)}"
-            await ch.execute(sent, settings={"alter_sync": 2})
+            await ch.execute(statement(table, changes), settings={"alter_sync": 2})
 
 
 def _settings(engine_full: str) -> list[tuple[str, str]]:
@@ -94,10 +93,12 @@ def _settings(engine_full: str) -> list[tuple[str, str]]:
 
 def _changes(own: list[tuple[str, str]], kept: list[tuple[str, str]]) -> list[str]:
     """What an `ALTER` of a table with the settings `own` sends for this setting to stand as
-    in `kept`: its value, and after it each setting of `own` that `kept` has there."""
+    in `kept`: its value, and after it each setting of `own` that `kept` has there. An `ALTER`
+    changes a setting in its place and adds a new one last, so one already there is reset
+    first to move."""
     names = [name for name, _ in kept]
     if _SETTING not in names:
-        return [_RESET] if _SETTING in dict(own) else []
+        return [f"RESET SETTING {_SETTING}"] if _SETTING in dict(own) else []
     tail = [s for s in kept[names.index(_SETTING) :] if s[0] == _SETTING or s in own]
     if own[-len(tail) :] == tail:
         return []
@@ -105,12 +106,9 @@ def _changes(own: list[tuple[str, str]], kept: list[tuple[str, str]]) -> list[st
     return [*reset, *(f"MODIFY SETTING {name} = {value}" for name, value in tail)]
 
 
-def statement(table: str, *, reset: bool = False) -> str:
-    """The `ALTER` that keeps the empty parts of `table`, a name of `TABLES`. ClickHouse
-    changes a setting in its place and adds a new one last, so `reset` moves one already
-    there to the end."""
-    modify = f"MODIFY SETTING {_SETTING} = 0"
-    return f"ALTER TABLE loom.{table} " + (f"({_RESET}), ({modify})" if reset else modify)
+def statement(table: str, changes: list[str]) -> str:
+    """The one `ALTER` that makes `changes` to the settings of `table` (`loom.<name>`)."""
+    return f"ALTER TABLE {table} {', '.join(f'({c})' for c in changes)}"
 
 
 def pending(ch: Any) -> list[str]:
@@ -118,9 +116,9 @@ def pending(ch: Any) -> list[str]:
     has another setting after this one."""
     rows = ch.query(KEEPING_SQL, parameters={"db": database(), "tables": list(TABLES)}).result_rows
     return [
-        statement(str(name), reset=own_setting(str(full), _SETTING) is not None)
+        statement(f"loom.{name}", changes)
         for name, full in rows
-        if not str(full).endswith(f"{_SETTING} = 0")
+        if (changes := _changes(_settings(str(full)), _KEEPING))
     ]
 
 

@@ -1,7 +1,8 @@
 """The migration runner's step that turns `remove_empty_parts` off on the replicated tables
 that take sequential quorum inserts (`server.core.schema.quorum_parts`): which tables it
 names, the statements it sends, the runs that reach it, and that a backup taken with or
-without the setting restores. What the setting changes on two replicas is tests/integration/test_quorum_parts_replicas.py."""
+without the setting restores. What the setting changes on two replicas is
+tests/integration/test_quorum_parts_replicas.py."""
 
 from __future__ import annotations
 
@@ -117,7 +118,7 @@ def test_only_a_table_that_removes_empty_parts_gets_the_statement() -> None:
     moved = "(RESET SETTING remove_empty_parts), (MODIFY SETTING remove_empty_parts = 0)"
     assert ch.commands == [
         (f"ALTER TABLE loom.label_sets {moved}", {"alter_sync": 3}),
-        ("ALTER TABLE loom.namespaces MODIFY SETTING remove_empty_parts = 0", {"alter_sync": 3}),
+        ("ALTER TABLE loom.namespaces (MODIFY SETTING remove_empty_parts = 0)", {"alter_sync": 3}),
         (f"ALTER TABLE loom.run_reads {moved}", {"alter_sync": 3}),
     ]
 
@@ -126,7 +127,8 @@ def test_only_a_table_that_removes_empty_parts_gets_the_statement() -> None:
 def test_the_statement_leaves_the_setting_last_and_a_rerun_sends_nothing() -> None:
     """On a table a later file gave another setting: `RESTORE` compares their order."""
     later = "ALTER TABLE loom.audit_keys MODIFY SETTING min_bytes_for_wide_part = 0"
-    before = [ddl("audit_keys"), step.statement("audit_keys"), later]
+    first = f"ALTER TABLE loom.audit_keys MODIFY SETTING {KEPT}"
+    before = [ddl("audit_keys"), first, later]
     read = "SELECT engine_full FROM system.tables WHERE name = 'audit_keys'"
     (row,) = run(before, read)
     (sent,) = step.pending(_CH({"audit_keys": row["engine_full"]}))
@@ -240,7 +242,7 @@ def test_a_dry_run_prints_the_statement_and_sends_nothing(
     ch = _CH({"namespaces": ENGINE_BARE})
     assert step.apply(ch, lambda stmt: {}, dry=True) == 0
     assert ch.commands == []
-    assert step.statement("namespaces") in capsys.readouterr().out
+    assert f"ALTER TABLE loom.namespaces (MODIFY SETTING {KEPT})" in capsys.readouterr().out
 
 
 def test_a_refused_statement_fails_the_run_and_names_the_setting(
