@@ -10,7 +10,8 @@ process runs the decision mining worker (DECISION_MINING_MIGRATION), before whic
 process mines in its sync pass and none of them is kept. A chat source's channels waiting
 for the notice that names mining are taken from its answer's channels, read from the same
 sync state. A source whose documents are never mined is served why, its other fields left
-at their zero values.
+at their zero values; a rolling source says so (`rolling`), since its decisions are
+removed with its window.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app.mining_budget import utc_day
 from server.knowledge.app.source_notices import notice_sha256
-from server.knowledge.domain import mining, mining_defaults
+from server.knowledge.domain import mining, mining_defaults, rolling
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.slack import MINING_PENDING_NOTICE
 from server.knowledge.domain.source_controls import MiningOptions, mining_options
@@ -124,6 +125,7 @@ async def views(
             quiet_period_s=options.quiet_s(settings.knowledge_mining_quiet_period_seconds),
             quiet_period_default=options.quiet_period_s is None,
             pending_notice=waiting.get(src.name),
+            rolling=rolling.rolling_of(src) is not None,
         )
     return out
 

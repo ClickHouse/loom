@@ -3306,7 +3306,8 @@ class KnowledgeSourceMiningView(BaseModel):
     # What its documents are mined as (meeting, chat, email, issue or document); '' when unknown.
     origin: str = ""
     # Why the switch holds: origin_listed (on by default for its origin), origin_not_listed
-    # (off by default), set_by_admin, or '' for a source added before the reason was kept.
+    # (off by default), rolling (off by default: its decisions are removed with its
+    # window), set_by_admin, or '' for a source added before the reason was kept.
     default_reason: str = ""
     # The containers mined, by field; [] mines every one.
     select: list[KnowledgeSourceMiningSelected] = Field(default_factory=list)
@@ -3338,6 +3339,13 @@ class KnowledgeSourceMiningView(BaseModel):
         default="",
         exclude_if=lambda value: not value,
         description="Why the source's documents are never mined; left out when they may be.",
+    )
+    rolling: bool = Field(
+        default=False,
+        exclude_if=lambda value: not value,
+        description="Whether the source keeps its copies for a limited window, with which "
+        "its mined decisions, confirmed or not, are removed unless an org admin attests the "
+        "terms; left out when it does not.",
     )
 
 
@@ -4026,10 +4034,11 @@ class KnowledgeSourceAddInput(PerItemInput, AudienceInput):
     mine_decisions: bool | None = Field(
         None,
         description="Shared credential only: whether decisions are mined from the source's "
-        "documents; null takes the origin's default (reported in `applied`), and a rolling "
-        "gdrive source, mined only when sent true with a rolling_days window of at least 4 "
-        "days, has its decisions, confirmed or not, and the rows derived from them purged "
-        "with that window.",
+        "documents; null takes the origin's default (reported in `applied`). A rolling "
+        "gdrive source defaults off whatever its origin, reported in `applied` with reason "
+        "rolling and no setting, and, mined only when sent true with a rolling_days window "
+        "of at least 4 days, has its decisions, confirmed or not, and the rows derived from "
+        "them purged with that window.",
     )
     mining: KnowledgeSourceMiningOptions | None = Field(
         None,
@@ -4249,9 +4258,10 @@ class KnowledgeSourceAddOutput(AudienceEcho):
         default_factory=list,
         description="What the add stored that the call did not ask for: the default it "
         "took, a `mine_decisions` entry with the switch stored (`served`) and the setting "
-        "that chose it; and an acknowledgement left due, `collection_wide_ack` with reason "
-        "acknowledgement_due, when the source was added by a bot, a service token or over "
-        "MCP, or before every live process keeps acknowledgements.",
+        "that chose it, or for a rolling source reason `rolling` with no setting; and an "
+        "acknowledgement left due, `collection_wide_ack` with reason acknowledgement_due, "
+        "when the source was added by a bot, a service token or over MCP, or before every "
+        "live process keeps acknowledgements.",
     )
     mining_origin: str = Field(
         default="",

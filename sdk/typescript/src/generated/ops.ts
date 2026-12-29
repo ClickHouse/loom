@@ -14613,7 +14613,7 @@ export interface KnowledgeSourceAddInput {
   crawl_options?: KnowledgeSourceCrawlOptions | null;
   /** The source's read-only credential (gdrive: a service account's JSON key, with the folders shared to the account read-only, or as Editor for `access: mirrored`,  */
   credential?: string;
-  /** Shared credential only: whether decisions are mined from the source's documents; null takes the origin's default (reported in `applied`), and a rolling gdrive s */
+  /** Shared credential only: whether decisions are mined from the source's documents; null takes the origin's default (reported in `applied`). A rolling gdrive sourc */
   mine_decisions?: boolean | null;
   /** Shared credential only: the source's decision mining options, its daily budget, quiet period, the containers mined and the facet rules that exclude documents, s */
   mining?: KnowledgeSourceMiningOptions | null;
@@ -15720,6 +15720,8 @@ export interface KnowledgeSourceMiningView {
   pending_notice?: KnowledgeSourceMiningNotice | null;
   /** Why the source's documents are never mined; left out when they may be. */
   not_mined?: string;
+  /** Whether the source keeps its copies for a limited window, with which its mined decisions, confirmed or not, are removed unless an org admin attests the terms; l */
+  rolling?: boolean;
 }
 
 export interface KnowledgeSourceMiningSelected {

@@ -24624,9 +24624,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      (`knowledge_mine_decisions_default_origins`; no migration). N stores the switch an
      add or the assignment that makes a worker source sends, and with none the default
      for the source's origin, off unless the setting lists it, and names the default in
-     the answer's `applied` and `mining_origin`. N-1 registers an added source that
-     sends no switch as mining (rule 110) and names `mine_decisions` in `ignored_args`
-     on `knowledge.source.worker_assign`, storing no switch, so that source reads off.
+     the answer's `applied` and `mining_origin`. A rolling source defaults off whatever
+     its origin, with reason `rolling` and no setting in `applied`; a build that does not
+     know that reason reads it as none (`mining_defaults.stored_reason`), so its card and
+     `inspect` show the switch alone. N-1 registers an added source that sends no switch
+     as mining (rule 110) and names `mine_decisions` in `ignored_args` on
+     `knowledge.source.worker_assign`, storing no switch, so that source reads off.
      While both serve, a source added through N-1 with no switch mines whatever its
      origin: an operator who wants such a source off reads `mine_decisions` from
      `knowledge.source.list` after the rollout and turns it off. N stores the reason the

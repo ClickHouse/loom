@@ -632,27 +632,112 @@ def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_cha
     assert capsys.readouterr().err == ""
 
 
-def test_turning_mining_on_for_a_rolling_source_says_its_decisions_go_with_the_window(
+ROLLING_UPDATE = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks", "--mining"]
+ROLLING_WARNING = (
+    "Decisions from this source are deleted when its window ends, confirmed or not, unless "
+    "an org admin attests the terms."
+)
+
+
+def _inspected_as(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], answer: Any
+) -> list[tuple[str, str]]:
+    """`knowledge.source.inspect` answers `answer` (a status and body, or the body's
+    `mining`), every other op `{"name": "decks"}`; each call's op is returned with what the
+    command printed on stderr before it."""
+    seen: list[tuple[str, str]] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, Any]:
+        seen.append((op, capsys.readouterr().err))
+        if op != "knowledge.source.inspect":
+            return 200, {"name": "decks"}
+        return answer if isinstance(answer, tuple) else (200, {"name": "decks", "mining": answer})
+
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
+    monkeypatch.setattr(cli, "post_op", post_op)
+    return seen
+
+
+def _at_terminal(monkeypatch: pytest.MonkeyPatch, answer: str | None) -> list[str]:
+    """A terminal whose person answers `answer` to each question; None: no terminal. The
+    questions asked are returned."""
+    asked: list[str] = []
+
+    def ask(prompt: str) -> str:
+        asked.append(prompt)
+        if answer is None:
+            raise EOFError
+        return answer
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: answer is not None)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: answer is not None)
+    monkeypatch.setattr("builtins.input", ask)
+    return asked
+
+
+def test_turning_a_rolling_source_on_warns_before_it_sends_and_asks_at_a_terminal(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Fails when an update that turned mining on for a rolling source does not say that
-    its decisions, confirmed ones too, are purged with the window, or says so for a
-    source under no window or for mining turned off."""
-    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
-    rolling = {"name": "decks", "kind_options": {"rolling_days": 14}}
-    answer_every_call(monkeypatch, 200, rolling)
-    assert run_source([*update, "--mining"]) == 0
-    assert capsys.readouterr().err.strip() == (
-        "Mining is on for a rolling source: its decisions, confirmed or not, and what is "
-        "derived from them are purged with its window."
-    )
-    assert run_source([*update, "--no-mining"]) == 0
-    assert capsys.readouterr().err == ""
-    # An attested source keeping no window, and a source of another kind.
-    for answer in ({"name": "decks", "kind_options": {"rolling_days": None}}, {"name": "decks"}):
-        answer_every_call(monkeypatch, 200, answer)
-        assert run_source([*update, "--mining"]) == 0
-        assert capsys.readouterr().err == ""
+    """Fails when `update --mining` on a rolling source not mined yet sends before it
+    printed the warning, sends after an answer other than yes at a terminal, or asks off a
+    terminal, where the flag is the admin's choice."""
+    seen = _inspected_as(monkeypatch, capsys, {"mine_decisions": False, "rolling": True})
+    asked = _at_terminal(monkeypatch, "n")
+    assert run_source(ROLLING_UPDATE) == 1
+    assert [op for op, _ in seen] == ["knowledge.source.inspect"]
+    assert asked == ["Turn on decision mining? [y/N] "]
+    assert capsys.readouterr().err.splitlines() == [ROLLING_WARNING, "Nothing was changed."]
+    for answer, argv in [("y", ROLLING_UPDATE), (None, [*ROLLING_UPDATE, "--mining-budget", "5"])]:
+        seen.clear()
+        asked = _at_terminal(monkeypatch, answer)
+        assert run_source(argv) == 0
+        assert [op for op, _ in seen] == ["knowledge.source.inspect", "knowledge.source.update"]
+        assert seen[1][1].splitlines() == [ROLLING_WARNING]
+        assert asked == ([] if answer is None else ["Turn on decision mining? [y/N] "])
+
+
+@pytest.mark.parametrize(
+    "mining",
+    [{"mine_decisions": True, "rolling": True}, {"mine_decisions": False}, None],
+    ids=["already-on", "not-rolling", "older-server"],
+)
+def test_turning_on_a_source_that_mines_or_is_not_rolling_prints_and_asks_nothing(
+    mining: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    seen = _inspected_as(monkeypatch, capsys, mining)
+    asked = _at_terminal(monkeypatch, "n")
+    assert run_source(ROLLING_UPDATE) == 0
+    assert seen == [("knowledge.source.inspect", ""), ("knowledge.source.update", "")]
+    assert asked == [] and capsys.readouterr().err == ""
+
+
+def test_turning_mining_on_sends_nothing_when_the_source_cannot_be_read_and_off_reads_none(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    missing = (404, {"detail": {"code": "NOT_FOUND", "message": "no source 'decks'"}})
+    seen = _inspected_as(monkeypatch, capsys, missing)
+    assert run_source(ROLLING_UPDATE) == 1
+    assert [op for op, _ in seen] == ["knowledge.source.inspect"]
+    seen.clear()
+    assert run_source([*ROLLING_UPDATE[:-1], "--no-mining"]) == 0
+    assert [op for op, _ in seen] == ["knowledge.source.update"]
+
+
+def test_add_of_a_rolling_source_prints_that_its_default_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = tmp_path / "key.json"
+    key.write_text("k", encoding="utf-8")
+    add = ["add", "--namespace", "docs", "--org", "acme", "--name", "decks", "--kind", "gdrive"]
+    add += ["--item", "folder:1AbC", "--credential-file", str(key)]
+    applied = {"field": "mine_decisions", "requested": None, "served": False, "reason": "rolling"}
+    answer = {"name": "decks", "kind": "gdrive", "applied": [applied], "mining_origin": "document"}
+    answer_every_call(monkeypatch, 200, answer)
+    assert run_source(add) == 0
+    err = capsys.readouterr().err
+    assert "Decision mining: off (default for a rolling source; loom knowledge source" in err
+    assert "--name decks --mining turns it on)" in err
 
 
 def test_remove_without_confirm_sends_nothing(

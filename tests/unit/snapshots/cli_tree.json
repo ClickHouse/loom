@@ -59719,7 +59719,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Mine decisions from this source's documents. Left out: the default for the source's origin.",
+               "help": "Mine decisions from this source's documents. Left out: the default for the source's origin, off for a rolling source.",
                "metavar": null
               },
               {
@@ -60450,7 +60450,7 @@
                "nargs": 0,
                "type": null,
                "required": false,
-               "help": "Mine decisions from this source's documents.",
+               "help": "Mine decisions from this source's documents. A rolling source's warning is printed first, and a terminal asks.",
                "metavar": null
               },
               {

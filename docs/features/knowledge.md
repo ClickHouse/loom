@@ -435,12 +435,13 @@ operation.
   `loom call knowledge.source.add`. Not served over MCP, as the add is not
   ([a shared page store's paths](#a-shared-page-stores-paths)).
 - Mining a rolling Drive source (`mine_decisions: true` on `knowledge.source.add` and
-  `.update`, answered as `mine_decisions` by `knowledge.source.list`): in the
-  dashboard, the **Mine decisions from these documents** switch of Add a source and of the
-  source's Decision mining block, whose line says that the decisions, confirmed or not,
-  and what is derived from them are purged with the window;
-  `loom knowledge source update --mining`; `loom call knowledge.source.update`; over MCP,
-  through `loom_op` ([rolling Drive sources](#rolling-drive-sources)).
+  `.update`, answered as `mine_decisions` and `mining.rolling` by `knowledge.source.list`
+  and `.inspect`): in the dashboard, the **Mine decisions from these documents** switch of
+  Add a source and of the source's Decision mining block, whose line says that the
+  decisions, confirmed or not, and what is derived from them are purged with the window,
+  and which asks before it turns mining on; `loom knowledge source update --mining`, which
+  warns before it sends and asks at a terminal; `loom call knowledge.source.update`; over
+  MCP, through `loom_op` ([rolling Drive sources](#rolling-drive-sources)).
 - A `notion` source's unshare bound (`kind_options.unshare_bound_s` on
   `knowledge.source.add` and `.update`): in the dashboard, its Edit items' **Unshare bound**
   in hours and minutes; `loom knowledge source add` or `update` with
@@ -5870,8 +5871,9 @@ worker subject takes it from the shape its first assignment declares (`email` fo
 makes the source is stored as sent: one other than its origin's default as set by an
 admin, and one equal to it as the default, which is what the add that confirms a Slack
 notice sends. A source whose documents are never mined (a mirrored one) takes no default,
-stores off and refuses `true` (`BAD_CONFIG`). A rolling Drive source takes no default
-either: it stores off unless the add sends `true`. The setting is live (`loom settings
+stores off and refuses `true` (`BAD_CONFIG`). A rolling Drive source defaults off
+whatever its origin, with reason `rolling`: its decisions are removed with its window, so
+turning it on is an admin's act. The setting is live (`loom settings
 set knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no
 stored source.
 
@@ -5884,7 +5886,8 @@ rollout ends.
 An add or a first assignment that took the default names it in `applied`
 (`{"field": "mine_decisions", "requested": null, "served": false, "setting":
 "knowledge_mine_decisions_default_origins", "reason": "default"}`, with `requested` the
-switch sent when it equals the default) and answers the source's `mining_origin`.
+switch sent when it equals the default, or for a rolling source `"reason": "rolling"` with
+no setting) and answers the source's `mining_origin`.
 `loom knowledge source add` prints the switch it stored and the update that turns it the
 other way:
 
@@ -6018,8 +6021,8 @@ loom call collection.settings_set org=acme namespace=col-meetings mine_uploads=t
 `knowledge.source.list` and `knowledge.source.inspect` answer `mining` for each source
 whose sync block the caller is shown, and null to every other caller: its switch, its
 `origin`, why the switch holds (`default_reason`: `origin_listed`, `origin_not_listed`,
-`set_by_admin`, or empty for a source added before the reason was kept), the containers
-it mines (`select`, each value with the name the source's items show for it), its
+`rolling`, `set_by_admin`, or empty for a source added before the reason was kept),
+whether it is rolling (`rolling`, left out when it is not), the containers it mines (`select`, each value with the name the source's items show for it), its
 exclusions, its daily budget and whether that is the deployment's, its quiet period and,
 while its switch is on, what it spent in the current UTC day, the documents queued for
 the next day's budget and pending, and whether its stored documents are still being
@@ -6406,9 +6409,9 @@ again, and `sync.max_derived_age_s` is the age of the oldest copy within its win
 shared source in its namespace shows the three; a connected, crawl or mirrored source
 shows none. A rolling source is mined for decisions only once an admin turns mining on
 for it with an explicit `mine_decisions: true` on add or update, with a window of at
-least 4 days; an add that sends none stores it off, whatever origin default the
-deployment lists, and the entry's `mine_decisions` reads false until an admin turns it
-on. Its decisions, confirmed, pinned or restored ones included, and the rows derived from
+least 4 days; an add that sends none stores it off with reason `rolling`, whatever origin
+default the deployment lists, and the entry's `mine_decisions` reads false until an admin
+turns it on. Its decisions, confirmed, pinned or restored ones included, and the rows derived from
 them are then purged with the window: each decision before its copy is a day short of the
 window's end, and one mined before mining was turned on early in the window. A decision
 mined from a copy carries in a tag, `window-expires:<UTC time>`, the earliest end of the
@@ -6420,12 +6423,18 @@ after it records the copy's revision. A `memory.ask` over a Drive passage is nev
 answered from the response cache and stores no precedent, and the curator drafts no
 answer from a Drive copy. A connected or crawl Drive source takes the defaults, 28 days
 with re-derivation on, and no `kind_options`. From the command line mining is
-`loom knowledge source update --mining`, which prints that the decisions are purged with
-the window, with `list` saying so per source, and the window is
+`loom knowledge source update --mining`, which first reads the source
+(`knowledge.source.inspect`'s `mining.rolling` and `mining.mine_decisions`) and, for a
+source rolling before the update and not mined yet, an update that also attests the terms
+included, prints "Decisions from this source are deleted when its window ends, confirmed
+or not, unless an org admin attests the terms." before it sends; at a terminal it then
+asks "Turn on decision mining? [y/N]" and sends nothing on any answer but yes, and off a
+terminal it sends. `list` says so per source, and the window is
 `loom knowledge source update --rolling-days N` and
 `--kind-option rolling_rederive=false`; the dashboard's Edit items has **Rolling window
 (days)** and **Re-derive copies within the window** for a shared Drive source, its mining
-switch on a rolling source says that the decisions are purged with the window, and a
+switch on a rolling source says that the decisions are purged with the window and asks
+the same before it turns mining on, and a
 source's details show the window, the re-derived count and the copy age. During a
 rolling upgrade a call that sends either option answers 503 `OVERLOADED` until every Loom
 process runs the build that keeps the window, and the clock and the removal start then

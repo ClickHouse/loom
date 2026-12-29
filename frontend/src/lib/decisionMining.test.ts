@@ -61,6 +61,10 @@ describe("the default an add took", () => {
     expect(miningAppliedLine({ applied: applied(false), mining_origin: "issue" })).toBe(
       "Decision mining: off by default for issue sources until their decision quality check passes",
     );
+    const rolling = [{ field: "mine_decisions", requested: null, served: false, reason: "rolling" }];
+    expect(miningAppliedLine({ applied: rolling, mining_origin: "document" })).toBe(
+      "Decision mining: off by default for a source that keeps copies for a limited window",
+    );
     expect(miningAppliedLine({ applied: [] })).toBe("");
     expect(miningAppliedLine({})).toBe("");
   });
