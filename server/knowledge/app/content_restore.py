@@ -56,7 +56,7 @@ import dataclasses
 import heapq
 import logging
 from collections import defaultdict
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -914,8 +914,9 @@ async def _register(run: Run, lost: Shard, warehouse: str, database: str) -> Run
 async def _restore_database(
     run: Run, lost: Shard, warehouse: str, database: str, report: Report
 ) -> Run:
-    """Step 2 of a whole shard: its rows on the new shard, migrated, less the namespaces
-    no directory row places on the lost one, and the rest fenced as on the lost shard."""
+    """Step 2 of a whole shard: its rows on the new shard, migrated, the org lists' sets of
+    their orgs dropped, less the namespaces no directory row places on the lost one, and the
+    rest fenced as on the lost shard."""
     old = await content_directory.get_warehouse(lost.warehouse)
     admin = await content_directory.warehouse_client(warehouse)
     if not run.target:
@@ -938,35 +939,40 @@ async def _restore_database(
     await content_migrate.apply_shard(run.target)
     c = await content_directory.writer_client(run.target)
     entries = await _on(lost.shard)
-    report.dropped = await _keep_placed(c, lost.shard, entries)
+    kept = {(e.org_id, e.ns_id): e for e in entries}
+    placed = await content_placement.every(c)
+    for p in placed:
+        if (p.org_id, p.ns_id) in kept:
+            content_placement.check_target(kept[(p.org_id, p.ns_id)], p)
+    # Before any row of the copy changes, the org lists' sets of the orgs it restores and of
+    # this cell's other orgs with a row here go, which waits out every writer and search of
+    # the cell. A run started again on a copy it does not restore again (a Cloud service's)
+    # reads no org of a row an earlier attempt turned `dropped`, so this comes first.
+    here = {
+        p.org_id: p.org for p in placed if p.cell == settings.cell_number and p.state != "dropped"
+    }
+    await org_lists.after_shard_restore({e.org_id: e.org for e in entries} | here)
+    report.dropped = await _keep_placed(c, lost.shard, placed, kept)
     # The backup's `placement` rows say `active`: until the namespace serves again, the
     # passes that read them leave it alone.
     await _fence(c, [e for e in entries if e.state == "restoring"])
     return await store.finish(run, "restored")
 
 
-async def _keep_placed(c: ch.ContentShardClient, lost: int, entries: Sequence[Entry]) -> int:
-    """Delete from the restored shard behind `c` the rows of each namespace its `placement`
-    holds that is not one of `entries`, whose rows come back. Its `placement` row stays,
-    `dropped` with its names cleared: an id of this cell no directory row names any more (an
-    erasure's old id, a deleted org's) also loses its batch logs, term statistics, org
-    lists' records on shard `lost` and leases; an id a directory row places on another
-    shard keeps them, and so does another cell's namespace, which that cell's directory
-    still places on the lost shard. Each of `entries` is checked against its row
-    (`content_placement.check_target`). Before any row changes, the org lists' sets of
-    `entries`' orgs and of this cell's other orgs with a row here go
-    (`org_lists.after_shard_restore`). The namespaces dropped."""
-    kept = {(e.org_id, e.ns_id): e for e in entries}
-    placed = await content_placement.every(c)
-    for p in placed:
-        if (p.org_id, p.ns_id) in kept:
-            content_placement.check_target(kept[(p.org_id, p.ns_id)], p)
-    # Before any row turns `dropped`, its names cleared: a run started again on a copy it
-    # does not restore again (a Cloud service's) reads no org of such a row.
-    here = {
-        p.org_id: p.org for p in placed if p.cell == settings.cell_number and p.state != "dropped"
-    }
-    await org_lists.after_shard_restore({e.org_id: e.org for e in entries} | here)
+async def _keep_placed(
+    c: ch.ContentShardClient,
+    lost: int,
+    placed: Sequence[content_placement.Placed],
+    kept: Collection[tuple[int, int]],
+) -> int:
+    """Delete from the restored shard behind `c` the rows of each namespace of `placed`, its
+    `placement` rows, that is not one of `kept` (org id, ns id), whose rows come back. Its
+    `placement` row stays, `dropped` with its names cleared: an id of this cell no directory
+    row names any more (an erasure's old id, a deleted org's) also loses its batch logs,
+    term statistics, org lists' records on shard `lost` and leases; an id a directory row
+    places on another shard keeps them, and so does another cell's namespace, which that
+    cell's directory still places on the lost shard. Returns how many namespaces it
+    dropped."""
     # A `dropped` row's rows may be in the backup still: it copies the tables one at a time.
     gone = [p for p in placed if (p.org_id, p.ns_id) not in kept]
     if not gone:

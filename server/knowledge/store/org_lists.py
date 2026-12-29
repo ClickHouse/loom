@@ -545,8 +545,8 @@ async def drop_model(org: str, org_id: int, model: str) -> None:
 
 async def drop_orgs(orgs: Mapping[int, str], levels: Sequence[int] = ()) -> None:
     """Delete the sets of `orgs` (org id to name) under every model in one statement, only
-    their rows at `levels` where it names some: after a restore of their rows on a content
-    shard, whose sums may count members the restored rows lack."""
+    their rows at `levels` when given: after a restore of their rows on a content shard,
+    whose sums may count members the restored rows lack."""
     if not orgs:
         return
     params: dict[str, Any] = {}

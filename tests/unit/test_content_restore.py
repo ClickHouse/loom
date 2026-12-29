@@ -544,6 +544,9 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     async def nothing(*_a: Any, **_kw: Any) -> Any:
         return 0
 
+    async def no_rows(_c: Any) -> list[content_placement.Placed]:
+        return []
+
     async def on(_shard: int, _org: str = "") -> list[Entry]:
         return [_entry(state="restoring"), _entry(state="dropping")]
 
@@ -556,6 +559,8 @@ async def test_a_cloud_restore_drops_only_the_other_shards_it_brought(
     monkeypatch.setattr(restore.content_migrate, "apply_shard", nothing)
     monkeypatch.setattr(content_directory, "writer_client", nothing)
     monkeypatch.setattr(restore, "_on", on)
+    monkeypatch.setattr(content_placement, "every", no_rows)
+    monkeypatch.setattr(org_lists, "after_shard_restore", nothing)
     monkeypatch.setattr(restore, "_keep_placed", nothing)
     monkeypatch.setattr(restore, "_fence", fence)
     monkeypatch.setattr(store, "finish", finish)
@@ -791,10 +796,30 @@ async def test_the_restored_copy_keeps_only_the_namespaces_the_run_restores(
         named.append(ns_ids)
         return {2}
 
+    async def nothing(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def writer_client(shard: int) -> str:
+        assert shard == 9
+        return "old.shard_5"
+
+    async def on(_shard: int, _org: str = "") -> list[Entry]:
+        return [entry]
+
+    async def finish(run: store.Run, step: str) -> store.Run:
+        return run
+
     monkeypatch.setattr(pg, "connection", connection)
     monkeypatch.setattr(content_directory, "named_ns_ids", named_ns_ids)
     monkeypatch.setattr(org_lists, "after_shard_restore", after_shard_restore)
-    assert await restore._keep_placed("old.shard_5", 5, [entry]) == 5  # type: ignore[arg-type]
+    monkeypatch.setattr(restore.content_migrate, "apply_shard", nothing)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(restore, "_on", on)
+    monkeypatch.setattr(restore, "_fence", nothing)
+    monkeypatch.setattr(store, "finish", finish)
+    report = restore.Report("r", 5)
+    await restore._restore_database(_run(target=9), LOST, "new", "shard_5", report)
+    assert report.dropped == 5
     # The org lists' sets of this cell's orgs with rows in the backup go; another cell's
     # org's set is that cell's.
     assert sets == [{7: "acme", 8: "beta"}]

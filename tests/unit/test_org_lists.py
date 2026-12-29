@@ -1505,6 +1505,7 @@ async def test_a_shard_restore_drops_the_sets_of_the_orgs_it_names_that_hold_one
     monkeypatch.setattr(store, "drop_orgs", dropped)
     await app.after_shard_restore({ORG + 1: "q"})
     assert waits == [] and await store.holders([ORG, ORG + 2], client=cell) == {ORG, ORG + 2}
+    app._STATES.put(ORG, before)
     await app.after_shard_restore({ORG: "o", ORG + 1: "q"})
     assert waits == [0.0] and steps == [[GENERATION, COMPLETE], ()]
     assert await store.holders([ORG, ORG + 2], client=cell) == {ORG + 2}
