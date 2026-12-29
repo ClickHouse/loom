@@ -28,12 +28,16 @@ which the arm shares with the observed and recheck arms:
   naming the readers' verified addresses, written through the source's membership row
   builder, and written again right before the window, so it is fresh for the window;
 - the bot `BOT`, registered with a new key, reading on the token its key's assertion is
-  exchanged for;
+  exchanged for, and holding `viewer` on the collection: a collection opens to its grants
+  alone, and the bot's `namespace_roles` only cap its token;
 - its enrolment, by the collection admin's session over HTTP: `knowledge.source.update`
   with `audience_admission` binding the bot to the group, host-enforced, the first reader
   accountable, sent as a dry run and then with the dry run's `preview_sha256`. A dry run
   that does not count every member and the accountable person presenting with a fresh
-  listing, or a confirm whose answer does not hold the binding, withholds the arm.
+  listing, or a confirm whose answer does not hold the binding, withholds the arm;
+- one search of the bot's under the audience after the group evidence is written again:
+  a refusal is a gap in the setup and withholds the arm rather than failing it in the
+  window. An answer with no hit is left to the window, which judges it.
 
 The bot writes nothing in the window. The enrolment is an option of the source, so the
 observed setup's teardown, which removes the source, removes it too; the bot and the
@@ -183,10 +187,15 @@ def presenting_refusal(counts: Mapping[str, Any]) -> str | None:
     members, accountable = counts["members_presenting"], counts["accountable_presenting"]
     if members == MEMBERS and accountable is True:
         return None
-    return (
+    why = (
         f"the enrolment's dry run counts members_presenting {members} of {MEMBERS} and "
         f"accountable_presenting {accountable}"
     )
+    # A group whose evidence does not resolve counts no member presenting, which the
+    # warnings name (`group_unresolved`), so the reason points at the group.
+    if warnings := counts["warnings"]:
+        why += f", warning {', '.join(warnings)}"
+    return why
 
 
 def _refused(r: httpx.Response) -> str:
@@ -250,8 +259,8 @@ class Bot:
 
 
 async def register_bot(run: ArmRun) -> Bot:
-    """The bot, reading the collection, registered with a new key on every run: a replace
-    ends the tokens of the key an earlier run held."""
+    """The bot, its token capped at `viewer` on the collection, registered with a new key
+    on every run: a replace ends the tokens of the key an earlier run held."""
     body = {
         "org": run.org,
         "name": BOT,
@@ -299,6 +308,18 @@ async def bot_session(run: ArmRun, key_pem: str, subject: str) -> Session:
         said = body.get("error_description") or body.get("error") or r.text[:300]
         raise PeopleRefused(f"the bot's token exchange answered {r.status_code}: {said}")
     return Session(token, now + float(body.get("expires_in") or 0), subject)
+
+
+async def grant_viewer(run: ArmRun, subjects: Sequence[str]) -> str | None:
+    """`viewer` on the collection for each of `subjects`, sent by the admin token: a
+    collection opens to its grants alone. Why one was refused, else None."""
+    async with client(run, run.admin) as http:
+        for subject in subjects:
+            grant = {"org": run.org, "namespace": dso.OBS_NS, "subject": subject, "role": "viewer"}
+            r = await grants_call(http, "grants.create", grant)
+            if not r.is_success:
+                return f"grants.create of viewer for {subject} answered {dso.refusal(r)}"
+    return None
 
 
 async def write_group(org: str, members: Sequence[str]) -> None:
@@ -370,7 +391,8 @@ async def readers_listed(run: ArmRun, held: dso.Held) -> str | None:
     readers = {held.people.subject(held.workload.email(p)): p for p in held.readers}
 
     async def rows() -> dict[str, PresenterRow]:
-        return {r.person: r for r in await store.source_rows(run.org, held.source_id)}
+        found = await store.people_rows(run.org, held.source_id, readers.keys())
+        return {r.person: r for r in found}
 
     found = await rows()
     for person, p in readers.items():
@@ -394,19 +416,16 @@ async def _set_up(
 ) -> tuple[Bot, dict[str, Any]] | str:
     """The arm's setup (module docstring): the bot and the dry run's counts of its
     binding, or why the arm cannot run. The group evidence is written last again, right
-    before the window."""
+    before the bot's first search."""
     assert held.people is not None
     emails = [held.workload.email(p) for p in held.readers]
     if why := await readers_listed(run, held):
         return why
     await write_group(run.org, [held.people.subject(e) for e in emails])
-    grant = {"org": run.org, "namespace": dso.OBS_NS, "subject": AUDIENCE, "role": "viewer"}
-    async with client(run, run.admin) as http:
-        r = await grants_call(http, "grants.create", grant)
-    if not r.is_success:
-        return f"grants.create of viewer for {AUDIENCE} answered {dso.refusal(r)}"
-    await write_evidence(run, held, emails)
     bot = await register_bot(run)
+    if why := await grant_viewer(run, (AUDIENCE, bot.subject)):
+        return why
+    await write_evidence(run, held, emails)
     await bot.headers()
     counts = await enrol(run, held, accountable)
     if isinstance(counts, str):
@@ -478,11 +497,14 @@ async def measure_admission(run: ArmRun, args: argparse.Namespace) -> Row:
     rng = random.Random(f"{w.seed}:{NAME}")
     queries = [dso.item_query(w.seed, rng.choice(shared)) for _ in range(dso.PAIRS)]
 
-    async def as_bot(i: int) -> httpx.Response:
-        headers = {**await bot.headers(), **dso.request_headers(held, NAME, "bot")}
+    async def as_bot(i: int, step: str = "bot") -> httpx.Response:
+        headers = {**await bot.headers(), **dso.request_headers(held, NAME, step)}
         async with client(run, headers) as http:
             body = dso.obs_search(run, queries[i], audience=AUDIENCE)
             return await http.post("/v1/search.query", json=body)
+
+    if not (probe := await as_bot(0, "probe")).is_success:
+        return withheld_row(f"the bot's search under {AUDIENCE} answered {dso.refusal(probe)}")
 
     async def as_person(i: int) -> httpx.Response:
         headers = await held.headers(readers[0], NAME, "person")

@@ -2191,14 +2191,19 @@ Before its window the arm writes, in the bench org:
   trails the bench host's still reads it as fresh, and written again right before the
   window;
 - the bot `obs-admission-bot`, registered by the `admin` token with a new key on every
-  run, which replaces the key of the run before;
+  run, which replaces the key of the run before, and its `viewer` grant on `col-obs`,
+  which the `admin` token sends: a collection opens to its grants alone, and the bot's
+  namespace roles only cap its token;
 - the bot's enrolment on the source, sent by the collection admin as a dry run and then
   as the confirm. A dry run that counts fewer than the 50 members, or not the
   accountable person, presenting with a fresh listing withholds the arm before the
-  confirm.
+  confirm, naming the dry run's warnings.
+
+Then the bot sends one search under the audience: a refusal withholds the arm before the
+window, so a gap in the setup does not spend the window.
 
 `--observed-teardown` removes the source and the enrolment with it. The bot, the group
-and its grant stay in the bench org, and the next run writes them again.
+and their grants stay in the bench org, and the next run writes them again.
 
 #### Per-item labelled rows
 

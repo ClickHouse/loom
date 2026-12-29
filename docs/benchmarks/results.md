@@ -3024,12 +3024,14 @@ evidence holds one membership row naming their verified addresses, written again
 before the window, so it is fresh for the whole window. The org holds the group with
 their accounts and a `viewer` grant on `col-obs`: a request names a group audience only
 when the org holds that group with a member, and a group audience reads only the shared
-collections its grants name. A bench bot registered with a key is enrolled on the source
-and bound to the group, host-enforced, with the first reader accountable, by the
+collections its grants name. A bench bot registered with a key holds its own `viewer`
+grant on `col-obs`, since a collection opens to its grants alone, and is enrolled on the
+source and bound to the group, host-enforced, with the first reader accountable, by the
 collection admin's `knowledge.source.update` with `audience_admission`: a dry run, whose
 counts the report keeps, then the confirm with its `preview_sha256`. A dry run that
 counts a member or the accountable person not presenting with a fresh listing withholds
-the arm before the confirm, as does a confirm whose answer stores no binding.
+the arm before the confirm, naming its warnings, as does a confirm whose answer stores
+no binding, or a refused search of the bot's under the audience before the window.
 
 **The arm** sends 500 pairs of `search.query` calls over `col-obs`, one call a second:
 the bot's under the audience `group:obs-readers`, on the token its key's assertion is
@@ -3052,8 +3054,8 @@ deployment's `knowledge_audience_admission_min_members` and
 under an audience answers it with nothing, which reads as admission not applied, so run
 the arm once every server runs a release that serves them; the report names each build
 the deployment's live servers run. The bot writes nothing. The enrolment is an option of the
-source, so `--observed-teardown` removes it with the source; the bot and the group stay
-in the bench org.
+source, so `--observed-teardown` removes it with the source; the bot, the group and
+their grants stay in the bench org.
 
 | Run           | Group | Pairs | Bot p95 | Person p95 | Admission adds |
 | ------------- | ----: | ----: | ------: | ---------: | -------------: |

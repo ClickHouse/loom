@@ -228,7 +228,10 @@ class _World:
     stored: list[dict[str, Any]] | None = None  # what a confirm answers stored; None: as sent
     expires_in: int = 3_600
     # What the dry run counts presenting with a fresh listing: the members, the accountable.
-    presenting: tuple[int, bool] = (50, True)
+    presenting: tuple[int | None, bool] = (50, True)
+    warnings: list[str] = field(default_factory=list)  # what the dry run warns of
+    refused: set[str] = field(default_factory=set)  # grant subjects and paths answered 403
+    asked: list[list[str]] = field(default_factory=list)  # the persons of each presenter read
     # The rows a reader presenting again reads with no listing before the pass lists them.
     unlisted_reads: int = 1
     stopped: set[int] = field(default_factory=set, init=False)  # the second reader, at first
@@ -271,9 +274,10 @@ class _World:
                 stored, complete_pass="pass-1", last_complete_listing_at=listed
             )
 
-        async def source_rows(org: str, source_id: str, **kw: Any) -> list[Any]:
+        async def people_rows(org: str, source_id: str, persons: Any, **kw: Any) -> list[Any]:
             self.order.append("presenters")
-            return [row(org, source_id, p) for p in self.readers]
+            self.asked.append(sorted(persons))
+            return [row(org, source_id, p) for p in self.readers if f"sub-{p}" in persons]
 
         @contextlib.asynccontextmanager
         async def held_claim(org: str, group_id: str) -> AsyncIterator[None]:
@@ -312,7 +316,7 @@ class _World:
             return []
 
         m = self.monkeypatch
-        m.setattr(presenters, "source_rows", source_rows)
+        m.setattr(presenters, "people_rows", people_rows)
         m.setattr(pg, "enabled", lambda: False)
         m.setattr(scim_groups, "_stored_version", stored_version)
         m.setattr(grant_claims, "group_change", held_claim)
@@ -341,6 +345,8 @@ class _World:
     def answer(self, request: httpx.Request, body: dict[str, Any]) -> httpx.Response:
         path = request.url.path
         self.order.append(path)
+        if path in self.refused or body.get("subject") in self.refused:
+            return httpx.Response(403, json={"detail": {"code": "FORBIDDEN", "message": "no"}})
         if path == "/v1/knowledge.source.presenter_set" and body["present"]:
             p = int(request.headers["authorization"].removeprefix("Bearer tok-"))
             self.stopped.discard(p)
@@ -375,6 +381,7 @@ class _World:
                     "accountable_presenting": self.presenting[1],
                     "items": 9,
                     "items_admitted": 7,
+                    "warnings": self.warnings,
                 }
                 admission = {"bindings": [preview], "preview_sha256": "sha-1"}
                 return httpx.Response(200, json={"audience_admission": admission})
@@ -417,22 +424,23 @@ async def test_the_arm_binds_the_bot_to_the_readers_and_measures_each_pair(
     assert present.headers["authorization"] == f"Bearer tok-{world.readers[1]}"
     reads = [i for i, x in enumerate(world.order) if x == "presenters"]
     assert len(reads) == 3
+    assert world.asked == [sorted(f"sub-{p}" for p in world.readers)] * 3
     assert reads[0] < world.order.index(present.path) < reads[2]
     assert reads[2] < world.order.index(f"claim:{dsa.GROUP_ID}")
 
-    # The group holds the readers' accounts, above a deleted group's version, and reads
-    # the collection by its grant.
+    # The group holds the readers' accounts, above a deleted group's version, and the
+    # group and the bot each read the collection by a grant the admin token sends.
     [(group, event)] = world.groups
     assert group["group_id"] == dsa.GROUP_ID and event == "scim.group_created"
     assert group["version"] == world.deleted_version + 1
     assert group["members"] == sorted(f"sub-{p}" for p in world.readers)
-    [grant] = world.sent("/v1/grants.create")
-    assert grant.body == {
-        "org": ds.ORG,
-        "namespace": dso.OBS_NS,
-        "subject": dsa.AUDIENCE,
-        "role": "viewer",
-    }
+    grants = world.sent("/v1/grants.create")
+    assert [g.body for g in grants] == [
+        {"org": ds.ORG, "namespace": dso.OBS_NS, "subject": subject, "role": "viewer"}
+        for subject in (dsa.AUDIENCE, f"sa:{dsa.BOT}")
+    ]
+    assert {g.headers["authorization"] for g in grants} == {"Bearer admin"}
+    assert world.order.index("/v1/admin/bots.create") < world.order.index("/v1/grants.create")
 
     # The evidence names exactly the readers' addresses, through the source's row
     # builder, and is written again after the confirm and before the first search.
@@ -475,9 +483,13 @@ async def test_the_arm_binds_the_bot_to_the_readers_and_measures_each_pair(
     }
     assert world.exchanges == 1
 
-    # Each pair: the bot under the audience, the accountable person on their own session,
-    # the same query, an item every reader lists.
-    searches = world.sent("/v1/search.query")
+    # One search of the bot's before the window, then each pair: the bot under the
+    # audience, the accountable person on their own session, the same query, an item
+    # every reader lists.
+    probe, *searches = world.sent("/v1/search.query")
+    assert probe.headers["authorization"] == "Bearer tok-bot"
+    assert probe.headers["x-request-id"] == f"obs-{dsa.NAME}-probe-1"
+    assert probe.body["audience"] == dsa.AUDIENCE
     bot = [s for s in searches if s.headers["authorization"] == "Bearer tok-bot"]
     person = [s for s in searches if s not in bot]
     assert len(bot) == len(person) == dso.PAIRS
@@ -512,23 +524,53 @@ async def test_a_confirm_that_stores_no_binding_withholds_the_arm_before_the_win
     assert world.order.count("evidence") == 1
 
 
-@pytest.mark.parametrize("presenting", [(49, True), (50, False)])
+@pytest.mark.parametrize(
+    ("presenting", "warnings", "said"),
+    [
+        ((49, True), ["members_not_presenting"], "49 of 50 and accountable_presenting True, warning members_not_presenting"),
+        ((50, False), [], "50 of 50 and accountable_presenting False"),
+        # Group evidence that does not resolve: the reason names the group, not presenters.
+        ((None, True), ["group_unresolved", "items_uncounted"], "None of 50 and accountable_presenting True, warning group_unresolved, items_uncounted"),
+    ],
+)  # fmt: skip
 async def test_a_dry_run_counting_a_reader_not_presenting_withholds_before_the_confirm(
-    monkeypatch: pytest.MonkeyPatch, presenting: tuple[int, bool]
+    monkeypatch: pytest.MonkeyPatch,
+    presenting: tuple[int | None, bool],
+    warnings: list[str],
+    said: str,
 ) -> None:
-    world = _World(monkeypatch, presenting=presenting)
+    world = _World(monkeypatch, presenting=presenting, warnings=warnings)
     run = world.run()
     row = await dsa.measure_admission(run, None)  # type: ignore[arg-type]
-    members, accountable = presenting
     assert row["verdict"] == "withheld"
-    assert row["reason"] == (
-        f"the enrolment's dry run counts members_presenting {members} of 50 and "
-        f"accountable_presenting {accountable}"
-    )
+    assert row["reason"] == f"the enrolment's dry run counts members_presenting {said}"
     [dry] = world.sent(f"/v1/{dsa.UPDATE}")
     assert dry.body["dry_run"] is True
     assert run.windows == [] and not world.sent("/v1/search.query")
     assert world.order.count("evidence") == 1
+
+
+async def test_a_refused_bot_grant_withholds_the_arm_before_the_enrolment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch, refused={f"sa:{dsa.BOT}"})
+    run = world.run()
+    row = await dsa.measure_admission(run, None)  # type: ignore[arg-type]
+    assert row["verdict"] == "withheld"
+    assert row["reason"] == f"grants.create of viewer for sa:{dsa.BOT} answered 403:FORBIDDEN: no"
+    assert not world.sent(f"/v1/{dsa.UPDATE}") and world.evidence == [] and run.windows == []
+
+
+async def test_a_refused_bot_search_before_the_window_withholds_the_arm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = _World(monkeypatch, refused={"/v1/search.query"})
+    run = world.run()
+    row = await dsa.measure_admission(run, None)  # type: ignore[arg-type]
+    assert row["verdict"] == "withheld"
+    assert row["reason"] == f"the bot's search under {dsa.AUDIENCE} answered 403:FORBIDDEN: no"
+    assert len(world.sent("/v1/search.query")) == 1 and run.windows == []
+    assert len(world.sent(f"/v1/{dsa.UPDATE}")) == 2 and world.order.count("evidence") == 2
 
 
 async def test_a_reader_presenting_again_and_never_listed_withholds_before_the_group(
