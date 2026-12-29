@@ -206,23 +206,28 @@ def test_clickhouse_only_loses_the_replica_no_server_reaches() -> None:
 def test_the_leakage_cases_left_out_under_postgres_are_those_that_skip_there() -> None:
     """A name the file no longer has would leave out nothing, and the skip would fail the
     phase; one that no longer skips would be run by the `clickhouse` profile alone."""
-    path = paths.REPO_ROOT / "tests/integration/test_cross_principal_leakage.py"
-    tree = ast.parse(path.read_text())
-    defs = (ast.FunctionDef, ast.AsyncFunctionDef)
-    names = {
-        f.name: {n.id for n in ast.walk(f) if isinstance(n, ast.Name)}
-        for f in tree.body
-        if isinstance(f, defs)
-    }
+
+    def used_by_function(file: str) -> dict[str, set[str]]:
+        tree = ast.parse((paths.REPO_ROOT / "tests/integration" / file).read_text())
+        return {
+            f.name: {n.id for n in ast.walk(f) if isinstance(n, ast.Name)}
+            for f in tree.body
+            if isinstance(f, ast.FunctionDef | ast.AsyncFunctionDef)
+        }
+
+    names = used_by_function("test_cross_principal_leakage.py")
     skipping = {"_skip_under_postgres"}
     while more := {f for f, used in names.items() if used & skipping} - skipping:
         skipping |= more
     in_the_file = {f for f in skipping if f.startswith("test_")}
-    # Its skip is in the helper it enters (tests/integration/test_label_lapse.py).
+    # Its skip is in the world it enters by `lapse.lapsed_world`, whichever is built.
     helped = (
         "test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_read_its_source"
     )
-    assert helped in names
+    assert "lapse" in names[helped]
+    lapse = used_by_function("test_label_lapse.py")
+    worlds = {n for n in lapse["lapsed_world"] if n.endswith("_world")}
+    assert worlds and all("_skip_under_postgres" in lapse[w] for w in worlds)
     assert in_the_file | {helped} == set(schedule.LEAKAGE_CLICKHOUSE_ALONE)
 
 
