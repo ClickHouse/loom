@@ -632,6 +632,29 @@ def test_turning_mining_on_prints_the_notice_and_the_command_for_the_waiting_cha
     assert capsys.readouterr().err == ""
 
 
+def test_turning_mining_on_for_a_rolling_source_says_its_decisions_go_with_the_window(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an update that turned mining on for a rolling source does not say that
+    its decisions, confirmed ones too, are purged with the window, or says so for a
+    source under no window or for mining turned off."""
+    update = ["update", "--namespace", "docs", "--org", "acme", "--name", "decks"]
+    rolling = {"name": "decks", "kind_options": {"rolling_days": 14}}
+    answer_every_call(monkeypatch, 200, rolling)
+    assert run_source([*update, "--mining"]) == 0
+    assert capsys.readouterr().err.strip() == (
+        "Mining is on for a rolling source: its decisions, confirmed or not, and what is "
+        "derived from them are purged with its window."
+    )
+    assert run_source([*update, "--no-mining"]) == 0
+    assert capsys.readouterr().err == ""
+    # An attested source keeping no window, and a source of another kind.
+    for answer in ({"name": "decks", "kind_options": {"rolling_days": None}}, {"name": "decks"}):
+        answer_every_call(monkeypatch, 200, answer)
+        assert run_source([*update, "--mining"]) == 0
+        assert capsys.readouterr().err == ""
+
+
 def test_remove_without_confirm_sends_nothing(
     calls: list[Any], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2384,6 +2407,12 @@ def test_list_says_how_long_a_rolling_source_keeps_its_copies(
         assert _list_lines(monkeypatch, capsys, {**decks, "sync": young}) == [
             f"decks: 28-day window: 12 copies re-derived; oldest copy {words}"
         ]
+    # One that mines, which an admin turned on: its decisions go with the window.
+    mined = {**short, "mine_decisions": True}
+    assert _list_lines(monkeypatch, capsys, mined) == [
+        "decks: 14-day window: 0 copies re-derived",
+        "decks: mining on: decisions purged with the 14-day window",
+    ]
     # Below the gate, and from an older server: no line.
     for quiet in ({**decks, "sync": {"rolling_since": ""}}, {**decks, "sync": {}}):
         assert _list_lines(monkeypatch, capsys, quiet) == [""]

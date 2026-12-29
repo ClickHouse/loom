@@ -101,7 +101,7 @@ class Op(StrEnum):
 
     WRITE = "write"  # a new content version, live; the one it replaces superseded
     METADATA = "metadata"  # a new head row for the same content version
-    DELETE = "delete"  # `deleted`, which a restore takes back
+    DELETE = "delete"  # `deleted`, which a restore undoes
     RESTORE = "restore"  # `live` again, with its postings and term counts
     TAKE_BACK = "take_back"  # a writer's take-back of its own version, `taken_back`
     ERASE = "erase"  # an erasure step's `erased` head, deletion evidence

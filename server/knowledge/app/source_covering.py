@@ -191,6 +191,25 @@ async def tenant_registrations(org: str, tenant: str) -> list[KnowledgeSource]:
     return [s for s in found if s.tenant_key == tenant and central(s)]
 
 
+def duplicable(src: KnowledgeSource) -> bool:
+    """Whether `src` is a registration another of its tenant duplicates: a central one
+    (`central`) whose tenant is known, of a kind other than a chat's, whose sources of one
+    team each read the channels they name (`_CHANNEL_KINDS`)."""
+    return bool(src.tenant_key) and src.kind not in _CHANNEL_KINDS and central(src)
+
+
+async def duplicates(org: str) -> dict[str, list[KnowledgeSource]]:
+    """The org's tenants that more than one active registration holds (`duplicable`),
+    each with its registrations by namespace and name: one statement over the org's
+    sources of the kinds that report a tenant that hold their own credential."""
+    kinds = sorted(TENANT_KINDS - _CHANNEL_KINDS)
+    held: dict[str, list[KnowledgeSource]] = {}
+    for src in await source_store.shared_sources_of(org, kinds):
+        if duplicable(src):
+            held.setdefault(src.tenant_key, []).append(src)
+    return {tenant: regs for tenant, regs in held.items() if len(regs) > 1}
+
+
 async def warning_for(org: str, tenant: str) -> KnowledgeSourceWarning | None:
     """The `already_registered` warning of an add of `tenant`, None when no active
     registration holds it or its kind reads channels (`_CHANNEL_KINDS`): each registration

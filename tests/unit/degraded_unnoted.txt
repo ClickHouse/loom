@@ -22,6 +22,7 @@ server/code/app/answers_cache.py::cited_namespace::1                            
 server/code/app/answers_cache.py::reuse_allowed::1                                     cache_fallback
 server/code/app/ask.py::handle_code_ask::2                                             telemetry
 server/code/app/ask.py::handle_code_ask::3                                             telemetry
+server/code/app/backport.py::read_ledger_backports::1                                  cache_fallback  # the pass's read of a branch's titled backports: unread, each fix reads the branch alone, and a failure of that read is noted
 server/code/app/bisect.py::_time_window::1                                             logged_only_nonanswer
 server/code/app/branch_diff.py::_definitions_outside_head::timeout::1                  fail_closed  # a source blob read past the divergence budget counts as an unfinished publish: heads_stable is false
 server/code/app/closing.py::record::1                                                  write
@@ -532,6 +533,9 @@ server/knowledge/app/vector_ivf_maintenance.py::run_once::1                     
 server/knowledge/app/vector_method_move.py::run_once::1                                logged_only_nonanswer  # the index worker's move check: one namespace's failure is noted on the pass and counted, and its move stays as it is
 server/knowledge/app/vector_reuse.py::_lookup::1                                       cache_fallback  # stored vectors a write reuses: a lookup that cannot answer embeds every input it did not find, and loom.embed.reuse counts them `lookup_failed`
 server/knowledge/app/vector_search_option.py::_read::1                                 noted_by_caller  # a fact that decides whether `hnsw` may be set: unreadable refuses it, and the status answers the sentence that names the unread fact as `refusal`
+server/knowledge/app/vector_training.py::_active::1                                    logged_only_nonanswer  # a writer bucket's training check: a directory row it cannot read starts no training, its mark is cleared, and a later check reads the row again
+server/knowledge/app/vector_training.py::_marked::2                                    logged_only_nonanswer  # the clear of a failed training's mark: logged, and the training's own error is raised; a mark left live reads as stopped once the lease changes hands
+server/knowledge/app/vector_training.py::run::1                                        logged_only_nonanswer  # a writer bucket's training check, run apart from any request: logged, and the next check tries again
 server/knowledge/app/writer_listener.py::Listener.stop::1                              logged_only_nonanswer  # the writer listener's stop at shutdown: logged, and the shutdown goes on
 server/knowledge/app/writer_listener.py::_hand_over::1                                 answer  # a handover whose stop failed answers 500, which the operation reads as no token and waits the row out (writer_client.ask_hand_over)
 server/knowledge/app/writer_listener.py::_held::1                                      answer  # a forward the writer failed answers 500, which the sender raises as OutcomeUnknown (writer_client.error)

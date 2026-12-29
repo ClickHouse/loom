@@ -524,6 +524,12 @@ _INSTEAD: dict[str, str] = {
         "in the dashboard's Settings → Connected accounts, Present to, after reading the notice",
         "the CLI's `loom call` with this operation from the person's own `loom login`",
     ),
+    # An org admin consolidates registrations of one upstream from the dry run's list of
+    # who loses reach.
+    "knowledge.source.consolidate": person_decision(
+        "in the dashboard's Health → Sources → Duplicates, Consolidate…",
+        "the CLI's `loom call` with this operation, dry_run=true then the confirm",
+    ),
     # The org's identity source is trusted by every source declaring org group evidence.
     "org.set_identity_source": person_decision(
         "in the dashboard's Settings → Identity, Org identity source",

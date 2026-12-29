@@ -254,6 +254,13 @@ ISSUE_EVENTS_MIGRATION = 479
 # source's entry `not_rolling` and skips a removal's, and it shows a running clock as a
 # chat source's deletion date.
 TERMS_ATTESTATION_MIGRATION = 510
+# The migration whose build first mines a rolling source and keeps none of its decisions
+# under the provider's terms: the decision cascade keeps no confirmed, pinned or restored
+# decision for `rolling_expired`, and the governance pass stamps each decision mined from
+# a rolling copy before the copy's window ends. Mining is turned on for a rolling source
+# only once every live process runs it, since an older build's cascade keeps a confirmed
+# decision past the window.
+ROLLING_MINING_MIGRATION = 515
 # A follow item's patterns: a channel name's characters, `*` and `?`, and no class.
 MAX_FOLLOW_GLOBS = 20  # not a setting: the add and update ops' wire contract
 MAX_GLOB_CHARS = 100  # not a setting: the add and update ops' wire contract
@@ -395,6 +402,8 @@ DOCUMENT_MAPS = frozenset(
         "worker_copies",
         "rolling_purge_below",
         "rolling_expired",
+        "rolling_mined",
+        "rolling_terms_spent",
         "summaries_judged",  # a recording source's (`recording_summaries.JUDGED_KEY`)
         "slack_bot_threads_left_out",  # a chat source's (`source_sync_slack.BOT_THREADS_SEEN`)
     }
@@ -510,6 +519,10 @@ class KnowledgeSource:
     # when off, so a row without the key reads on. An assigned source's switch is its
     # controls' `mining_json`, never this field.
     mine_decisions: bool = True
+    # When an admin turned mining on for the source while it was rolling (ISO UTC), the
+    # one act that mines a rolling source; '' none, and once mining is turned off. Stored
+    # under MINING_ENABLED_AT in a native row's options only when set.
+    mining_enabled_at: str = ""
     # The repository id its documents are tagged `repo:<id>` with, so their names written
     # as code anchor there; '' none. Stored only when set.
     repo: str = ""
@@ -2219,6 +2232,18 @@ def paused_option(options: Mapping[str, Any]) -> bool:
     return options.get(PAUSED) is True
 
 
+# The key of a native source's stored options that records when an admin turned mining on
+# for it while it was rolling (`KnowledgeSource.mining_enabled_at`); written only when set,
+# and only once every live process runs ROLLING_MINING_MIGRATION.
+MINING_ENABLED_AT = "mining_enabled_at"
+
+
+def mining_enabled_option(options: Mapping[str, Any]) -> str:
+    """A native row's stored `MINING_ENABLED_AT`: an ISO time, else ''."""
+    value = options.get(MINING_ENABLED_AT)
+    return value if isinstance(value, str) else ""
+
+
 def takes_recheck(src: KnowledgeSource) -> bool:
     """Whether `src` takes a recheck age: a source the sync writes into its namespace's
     mirror, whose copies are read per item (`mirror_synced`), through a shared or
@@ -2906,6 +2931,7 @@ __all__ = [
     "MAX_TEAMS",
     "MAX_WALK_FOLDERS",
     "MAX_WORKSPACES",
+    "MINING_ENABLED_AT",
     "MIRRORED_ACCESS",
     "MIRROR_ACCESS",
     "NAMESPACE_ACCESS",
@@ -2939,6 +2965,7 @@ __all__ = [
     "REPOSITORY_STATUSES",
     "REVOKED_CLOCK_KEYS",
     "REVOKED_PURGE_MIGRATION",
+    "ROLLING_MINING_MIGRATION",
     "ROW_KINDS",
     "SAMPLE_ITEMS",
     "SLACK_BACKFILL_MIGRATION",
@@ -3019,6 +3046,7 @@ __all__ = [
     "media_kind_of",
     "meeting_id_of",
     "max_items",
+    "mining_enabled_option",
     "mirror_capable",
     "mirror_synced",
     "mirror_uri",

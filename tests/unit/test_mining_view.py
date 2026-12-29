@@ -7,12 +7,12 @@ not mined."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from typing import Any
 
 import pytest
 
-from server.cli.knowledge_source_inspect import mining_lines
 from server.knowledge.api.models_sources import KnowledgeSourceMiningNotice
 from server.knowledge.app import decision_mining, mining_view
 from server.knowledge.domain import mining
@@ -20,7 +20,6 @@ from server.knowledge.domain.sources import KnowledgeSource
 from server.knowledge.store.decision_mining import Counts
 from server.observability import degradations
 from server.settings import settings
-from tests.unit.test_mining_view_lines import VECTORS
 from tests.unit.test_source_uri_prefix import _assigned
 
 ORG, NS = "acme", "eng"
@@ -158,14 +157,16 @@ def test_a_source_that_cannot_mine_is_served_why_and_nothing_is_read_for_it(
     assert "not_mined" not in _views([(_chat(), "")], {})["eng-chat"].model_dump(mode="json")
 
 
-def test_a_rolling_source_is_served_its_vector_s_view(reads: dict[str, list[Any]]) -> None:
-    """Fails when the sentence a rolling source is not mined for reads otherwise on the card
-    and in `inspect` than the shared case says, its field name included."""
-    rolling = _chat(name="decks", kind="gdrive", source_id="id-decks")
-    [vector] = [r for r in VECTORS if r["case"] == "never mined, a rolling source"]
-    view = _views([(rolling, "")], {})["decks"]
-    assert view.model_dump(mode="json") == vector["view"]
-    assert mining_lines(view.model_dump(mode="json")) == vector["lines"]
+def test_a_rolling_source_is_shown_on_only_once_an_admin_turned_mining_on(
+    reads: dict[str, list[Any]],
+) -> None:
+    """Fails when a rolling source is served as never mined, or as on from its stored
+    switch alone, before an admin turned mining on for it."""
+    rolling = _chat(name="decks", kind="gdrive", source_id="id-decks", mine_decisions=True)
+    stored = _views([(rolling, "")], {})["decks"]
+    assert (stored.not_mined, stored.mine_decisions, stored.origin) == ("", False, "document")
+    turned_on = dataclasses.replace(rolling, mining_enabled_at="2026-12-01T00:00:00+00:00")
+    assert _views([(turned_on, "")], {})["decks"].mine_decisions is True
 
 
 def test_a_mail_source_is_mined_as_email(reads: dict[str, list[Any]]) -> None:

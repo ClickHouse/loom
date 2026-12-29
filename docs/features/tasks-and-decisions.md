@@ -699,10 +699,15 @@ the other row reads), read from the decisions' records in one statement per name
 stored, `decision_maker` included; a read of the records that fails leaves them all out and names
 `decision_trust: people_unread` in `degraded`, and a read that serves a decision without `origin`, since it could not
 work it out ([where a decision came from](#where-a-decision-came-from)), serves it without them too. A `fields`
-whitelist that names none of them reads no record for them, `search.query`'s included, and one that names only them
-reads no lineage. One that keeps `owner` or `decision_maker` keeps its basis beside it, which the prompt fence reads to
-tell a name a source gave from one a writer gave. A decision the
-extractor recorded names no decision maker unless a quote of its conversation says who decided
+whitelist that names none of them reads no record for them, and one that names only them reads no lineage; a search
+reads them for every decision hit, and `search.query`'s `fields` leave them out of the answer alone. One that keeps
+`owner` or `decision_maker` keeps its basis beside it, which the prompt fence reads to tell a name a source gave from
+one a writer gave. A row whose read reads them names in `source_class` the copied class their record is read by
+(`imported` or `external`), as a decision row does, where a copy wrote that record under a row written in Loom, so the
+fence reads a name the record's writer sent as copied text. It names that class also where the record names no one or
+`search.query`'s `fields` leave them out of the answer, and a row whose read reads none of them names its own class
+([provenance](provenance.md#copied-text-reaching-a-model)). A decision the extractor recorded names no decision maker
+unless a quote of its conversation says who decided
 ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
@@ -1449,7 +1454,7 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   reason the document gives in another section than the choice (a problem statement, a measurement, a list of missing
   cases) is read with it. The default keeps a dense design document's reply, about as many tokens as the window, inside
   the read's output cap (`decision_extract` in `LOOM_LLM_MAX_TOKENS_OVERRIDES`); a reply cut at the cap loses its
-  window, and the dropped line says to lower `--window-chars` (the sync reads the setting) or raise the cap. A document
+  window, and the dropped line says to lower `--window-chars` (the decision mining worker reads the setting) or raise the cap. A document
   chunked under another embedding model has no chunks: the command says to run `loom rechunk` first, or to ingest an
   uploaded file's original again, since `loom rechunk` skips it, and writes nothing.
   A `--source-uri` with no live document exits 1 and writes nothing. The prompt lists the category and scenario of up to
@@ -1640,7 +1645,7 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   be read, or a text served with passages hidden from the run, leaves the quotes without turns. The run reads the extractor's rows of a document
   through those edges, pairing an edge with a row only when the edge names the row's `memory_id`. A failed edge write,
   or one that found the stored edge changed since the run read it, is reported apart from the refusals and leaves the
-  row written: it does not change the exit code, and the sync does not mine the document again for it. A row in the namespace the rows go to that cites the document with no edge of
+  row written: it does not change the exit code, and the decision mining worker does not mine the document again for it. A row in the namespace the rows go to that cites the document with no edge of
   its own (one an older build mined, or one whose edge write failed) gets the edge the `decision_cascade` worker would
   write before the run reads its rows, so the run revises or retires it as its own; a dry run, which writes no edge,
   stops with an error where that edge would be written. Such a row in another namespace a run may write them to gets

@@ -3,10 +3,10 @@
  * from a server that did not apply it (`ignored_args`) leaves the choice as it was and
  * says why. A setting the server could not read shows no choice, and the line that says so
  * describes the choices; either pick is sent. A choice saved here shows until a later read
- * of the details reads the setting, and a stored choice is reported so that the details
- * are read again.
+ * of the details reads the setting, and a stored choice is reported, so that the details
+ * hold it too, whether or not the setting is still on the page.
  */
-import { cleanup, render, screen, waitFor } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { updateKnowledgeSource } from "../../api/knowledgeSources";
@@ -26,10 +26,17 @@ const update = vi.mocked(updateKnowledgeSource);
 const onSaved = vi.fn();
 const UNREAD_LINE = /Loom couldn't read this source's disclosure setting/;
 
-/** The setting as read `read` of the details answered it. */
-function setting(answer: { value: "declassify_role" | "off"; unread: boolean }, read = 1) {
+/** The setting as read `readNumber` of the details answered it. */
+function setting(answer: { value: "declassify_role" | "off"; unread: boolean }, readNumber = 1) {
   return (
-    <DisclosureSetting org="acme" namespace="eng" name="team-drive" {...answer} readNumber={read} onSaved={onSaved} />
+    <DisclosureSetting
+      org="acme"
+      namespace="eng"
+      name="team-drive"
+      {...answer}
+      readNumber={readNumber}
+      onSaved={onSaved}
+    />
   );
 }
 
@@ -49,7 +56,8 @@ afterEach(cleanup);
 
 describe("DisclosureSetting", () => {
   // Fails when a pick sends more than the one field, the saved choice is not shown, or the
-  // save is not reported: a read of the details in flight would then answer over it.
+  // save is not reported with its choice: a read of the details in flight would then
+  // answer over it.
   it("saves the choice alone", async () => {
     update.mockResolvedValue({ name: "team-drive", disclosure: "off" } as never);
     renderSetting();
@@ -59,6 +67,21 @@ describe("DisclosureSetting", () => {
     await waitFor(() => expect(screen.getByRole("radio", { name: /Nobody/ })).toBeChecked());
     expect(toast).toHaveBeenCalledWith("Disclosure from team-drive turned off", "ok");
     expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved).toHaveBeenCalledWith("off");
+  });
+
+  // Fails when a save that answers after the setting left the page is not reported: the
+  // details would hold the choice stored before it.
+  it("reports a choice the server stored after the setting left the page", async () => {
+    let stored: (out: never) => void = () => {};
+    update.mockImplementationOnce(() => new Promise((resolve) => void (stored = resolve)));
+    const { unmount } = render(setting({ value: "declassify_role", unread: false }));
+    await userEvent.click(radio(/Nobody/));
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    unmount();
+    await act(async () => stored({ name: "team-drive", disclosure: "off" } as never));
+    expect(onSaved).toHaveBeenCalledWith("off");
+    expect(toast).not.toHaveBeenCalled();
   });
 
   // Fails when a server a release behind, which ignored the field, reads as a saved change.

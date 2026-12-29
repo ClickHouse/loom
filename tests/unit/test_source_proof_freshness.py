@@ -154,6 +154,7 @@ async def test_permission_snapshot_does_not_retain_document_or_candidate_diction
         "canonical_owner",
         "groups",
         "reader_emails",
+        "presented",
     }
     item.document.clear()
     item.candidate.clear()

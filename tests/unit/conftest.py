@@ -162,6 +162,21 @@ def _no_search_scope_state() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_tenant_key_or_spent_limit() -> Iterator[None]:
+    """A request that streams its answer sets the tenant key for the rest of its task, which
+    in a synchronous test is the process's own context, and every call a test sends through
+    a transport draws on the process's rate-limit buckets. Each test starts with the key of
+    work outside a request and full buckets."""
+    from server.core import ratelimit, tenant_pool
+
+    tenant_pool.set_key(tenant_pool.OUTSIDE)
+    ratelimit._limiter.reset()
+    yield
+    tenant_pool.set_key(tenant_pool.OUTSIDE)
+    ratelimit._limiter.reset()
+
+
+@pytest.fixture(autouse=True)
 def _no_live_broker_state() -> Iterator[None]:
     """The live broker keeps a breaker per registration, each org's and registration's
     legs in flight, a result cache and a bound on the result bytes it holds, both of

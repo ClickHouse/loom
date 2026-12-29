@@ -33,8 +33,11 @@ and drops it otherwise. Step 4 inserts a `vector_codes` row for each `vectors` r
 batch and for each stored vector of a version it narrows, widens or restores, whose list is
 assigned against the slice's centres read just before it is sent, and a bitmap row for
 each principal and source its groups name (`content_vectors`); the close of a batch that
-did not land codes such a version again under its head's group. A change of a namespace's
-bucket count (`change_buckets`) stops every writer of the namespace first.
+did not land codes such a version again under its head's group. The writer of a
+namespace's lowest bucket on a shard trains the slice's IVF centres under its lease, in a
+check a batch starts, at most one every `content_training_check_seconds`, which a release
+or a lost lease stops (`vector_training`). A change of a namespace's bucket count
+(`change_buckets`) stops every writer of the namespace first.
 """
 
 from __future__ import annotations
@@ -58,11 +61,19 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple, NoReturn
 
-from server.core import ch, content_directory, content_placement, leases, pg, rmt_carry
+from server.core import (
+    background,
+    ch,
+    content_directory,
+    content_placement,
+    leases,
+    pg,
+    rmt_carry,
+)
 from server.core.ch_errors import is_throw_if_refusal, retry_may_pass
 from server.core.content_directory import WRITER_LEASE
 from server.core.errors import LoomServerError
-from server.knowledge.app import content_vectors, model_switch, writer_client
+from server.knowledge.app import content_vectors, model_switch, vector_training, writer_client
 from server.knowledge.app.writer_client import NamespaceMoved, OutcomeUnknown, WriterStarting
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_postings, content_seal, segments, vector_lists
@@ -189,6 +200,12 @@ class Bucket:
     vectors: list[tuple[Embedded, asyncio.Future[bool]]] = field(default_factory=list)
     # Its slice's centres, which its batches assign their code rows' lists against.
     lists: content_vectors.SliceLists = field(default_factory=content_vectors.SliceLists)
+    # Its slice's training check, waiting for its time or running with the training it
+    # starts, when it is its namespace's lowest bucket on the shard; when the last check
+    # started (monotonic); and whether a batch landed while one ran, which another follows.
+    training: asyncio.Task[None] | None = None
+    training_checked: float = float("-inf")
+    training_again: bool = False
     flusher: asyncio.Task[None] | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -255,6 +272,9 @@ def held_bucket(org: str, namespace: str, bucket: int) -> Bucket | None:
 def _forget(b: Bucket) -> None:
     if _writers.buckets.get(b.key) is b:
         del _writers.buckets[b.key]
+    if b.training is not None:
+        # A training check, waiting for its time or running, stops with the lease.
+        b.training.cancel()
 
 
 # -- leases ---------------------------------------------------------------------------------
@@ -268,25 +288,34 @@ def _start_renewer() -> None:
 
 async def renew_once() -> None:
     """One tick: renew every writer lease this process holds in one statement, drop the
-    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`."""
+    ones it lost, and release the ones idle past `content_writer_idle_release_seconds`. A
+    lease taken while the statement runs is not in it, and the next tick judges it."""
     w = _writers
-    held_leases = [b.lease for b in w.buckets.values()] + list(w.operations.values())
+    buckets = list(w.buckets.values())
+    operations = list(w.operations.values())
+    held_leases = [b.lease for b in buckets] + operations
     renewed = await leases.renew_writer_rows([h for h in held_leases if not h.lost])
-    for b in list(w.buckets.values()):
-        if b.name not in renewed:
+    for b in buckets:
+        # A bucket released while the statement ran is no longer this process's.
+        if b.name not in renewed and w.buckets.get(b.key) is b:
             b.lease.lost = True
             _forget(b)
             log.warning("content writer lease %s was taken over", b.name)
-    for lease in w.operations.values():
+    for lease in operations:
         if lease.name not in renewed:
             lease.lost = True
     idle = time.monotonic() - settings.content_writer_idle_release_seconds
     for b in list(w.buckets.values()):
-        if b.used_at < idle and not b.queue and not b.vectors and not b.stopping:
+        if b.used_at < idle and not b.queue and not b.vectors and not b.stopping and _idle(b):
             # Apart from the renewals, which a release that waits for a send must not hold.
             task = asyncio.create_task(_release_quietly(b), name=f"content-writer-idle:{b.name}")
             w.releasing.add(task)
             task.add_done_callback(w.releasing.discard)
+
+
+def _idle(b: Bucket) -> bool:
+    """No training runs under `b`'s lease."""
+    return b.training is None or b.training.done()
 
 
 async def _release_quietly(b: Bucket) -> None:
@@ -374,17 +403,18 @@ async def _take_row(lease: leases.RowLease, found: leases.WriterRow | None) -> b
 
 
 async def _let_go(lease: leases.RowLease, found: leases.WriterRow | None) -> None:
-    """Let go of the row a take of `lease` may hold over `found`. Nothing ran under a row
-    that was missing or released: it is released by the lease's nonce, so its next take
-    needs no wait. A row taken from a holder that stopped unheard expires instead, keeping
-    that wait."""
+    """Let go of the row a take of `lease` may hold over `found`, or holds while an
+    operation's take is cancelled inside its wait. Nothing ran under a row that was missing
+    or released: it is released by the lease's nonce, so its next take needs no wait. A row
+    taken from a holder that stopped unheard, or handed over, expires instead, keeping that
+    wait."""
     if found is not None and not found.released:
         return
     try:
         await leases.release_writer_row(lease)
     except Exception as e:  # noqa: BLE001 — an unreleased row expires on its own
         log.warning(
-            "content writer %s: release after a failed take failed: %s: %s",
+            "content writer %s: release of an unfinished take failed: %s: %s",
             lease.name,
             type(e).__name__,
             e,
@@ -441,6 +471,10 @@ async def release(b: Bucket, *, to: tuple[str, uuid.UUID, str] | None = None) ->
     None) or handed to `to`. One that raises first stops renewing the row all the same, so
     it expires and its next take waits the TTL plus the send bound (`take_wait_s`)."""
     b.stopping = True
+    if b.training is not None and not b.training.done():
+        # Stopped before the closing record: its unanswered inserts end with the batches'.
+        b.training.cancel()
+        await asyncio.gather(b.training, return_exceptions=True)
     async with b.lock:
         try:
             await _sends_over(b)
@@ -493,8 +527,10 @@ async def take_for_operation(org: str, namespace: str, bucket: int) -> leases.Ro
     stopped (a move, a restore, a bucket-count change, a namespace erasure): handed over by
     each live holder the row names, asked once each, or taken once the row expired or was
     released. Either way the operation then waits what is left of the wait the row's take
-    owes (`hand_over`, `take_wait_s`). WriterStarting when it got neither within twice the
-    TTL plus the send bound. The operation hands it back with `hand_back`."""
+    owes (`hand_over`, `take_wait_s`). Cancelled inside that wait, it stops renewing the
+    lease and lets the row go as a failed take does (`_let_go`). WriterStarting when it got
+    neither within twice the TTL plus the send bound. The operation hands it back with
+    `hand_back`."""
     w = _writers
     entry = await content_directory.read_for_write(org, namespace)
     name = lease_name(entry.org_id, entry.ns_id, bucket)
@@ -517,9 +553,18 @@ async def take_for_operation(org: str, namespace: str, bucket: int) -> leases.Ro
                 lease.token, wait_s = handed
                 lease.renewal_landed(time.monotonic())
         if wait_s is not None:
-            w.operations[(org, namespace, bucket)] = lease
+            key = (org, namespace, bucket)
+            w.operations[key] = lease
             _start_renewer()
-            await asyncio.sleep(wait_s)
+            try:
+                await asyncio.sleep(wait_s)
+            except BaseException:
+                # Cancelled inside the wait, before the operation ran anything: the lease is
+                # no longer renewed, and its row is let go as a failed take's is.
+                if w.operations.get(key) is lease:
+                    del w.operations[key]
+                await _let_go(lease, found)
+                raise
             return lease
         await asyncio.sleep(1)
     raise WriterStarting(_ttl())
@@ -971,6 +1016,7 @@ async def _batch(
     if plan is not None:
         await _commit(b, plan.shard, plan.built, plan.version, erasure=plan.erasure)
         _observe_vectors(b, plan.kept)
+        _check_training(b, plan.shard)
     out: list[Refusal | None] = [None] * len(entries)
     for i, r in zip(order, results, strict=True):
         out[i] = r
@@ -1034,6 +1080,47 @@ async def _plan(
     await _code(b, shard, built, again, vector_lists.group_of(written, heads))
     erasure = bool(todo) and all(e.op is Op.ERASE for e in todo)
     return results, landed, _Plan(shard, built, version, erasure, kept)
+
+
+def _check_training(b: Bucket, shard: ch.ContentShardClient) -> None:
+    """Start a training check of `b`'s slice (`_training_check`) when `b` is its namespace's
+    lowest bucket on the shard; a check that waits for its time reads this batch's rows,
+    and one that runs is followed by another."""
+    shard_id = b.entry.shard_of_bucket(b.bucket)
+    if b.bucket != vector_training.lowest_bucket(b.entry, shard_id):
+        return
+    if not _idle(b):
+        b.training_again = True
+        return
+    # A task of the process's own: a training belongs to no request.
+    b.training = background.detached_task(
+        _training_check(b, shard, shard_id), name=f"content-writer-training:{b.name}"
+    )
+
+
+async def _training_check(b: Bucket, shard: ch.ContentShardClient, shard_id: int) -> None:
+    """`b`'s training check (`vector_training.run`), once `content_training_check_seconds`
+    have passed since the last one started, and once more after a check during which a
+    batch landed. A batch inside that window leaves its check for the window's end, so the
+    rows that landed then are looked at though no batch follows."""
+    while True:
+        interval = float(settings.content_training_check_seconds)
+        wait = b.training_checked + interval - time.monotonic()
+        if wait > 0:
+            await asyncio.sleep(wait)
+        b.training_again = False
+        b.training_checked = time.monotonic()
+        trainer = vector_training.Trainer(
+            b.entry,
+            shard_id,
+            shard,
+            b.lease.nonce,
+            lambda: _sending(b),
+            lambda: b.lease.held and not b.stopping,
+        )
+        await vector_training.run(trainer)
+        if not b.training_again:
+            return
 
 
 def _vector_row(b: Bucket, v: Embedded) -> dict[str, Any]:
