@@ -451,14 +451,17 @@ async def _prepare(
     being restored or erased, or whose version's batch is still landing, waits."""
     picked = [q for q in picked if org_registry.takes_work(q.org, refused)]
     entries = await _entries(picked)
-    # A model a cached row does not name may be one a switch just started: the rows of
-    # those orgs are read again before any chunk is deleted as no longer embedded.
+    # A model a cached row does not name may be one a switch just started, and an id it does
+    # not name one a namespace erasure just gave the name: the rows of those orgs are read
+    # again before any chunk is deleted as no longer embedded.
     stale = {q.org for q in picked if _unnamed(q, entries)}
     if stale:
         entries = {k: e for k, e in entries.items() if k[0] not in stale}
         entries |= await _entries([q for q in picked if q.org in stale], fresh=True)
     batch.waiting |= any((q.org, q.namespace) not in entries for q in picked)
     picked = [q for q in picked if (q.org, q.namespace) in entries]
+    await _drop_retired(batch, [q for q in picked if q.key[1] != entries[q.org, q.namespace].ns_id])
+    picked = [q for q in picked if q.key[1] == entries[q.org, q.namespace].ns_id]
     embeds = {name: _embeds(e) for name, e in entries.items()}
     opened = await _open(batch.client, picked, entries)
     embedders = _embedders(m for q in picked for m in q.models if m in embeds[q.org, q.namespace])
@@ -510,9 +513,23 @@ def _embeds(entry: Entry) -> tuple[str, ...]:
 
 
 def _unnamed(q: Queued, entries: Mapping[tuple[str, str], Entry]) -> bool:
-    """Whether `q` is queued under a model its namespace's row does not embed with."""
+    """Whether `q` is queued under a model its namespace's row does not embed with, or under
+    an id other than the row's."""
     entry = entries.get((q.org, q.namespace))
-    return entry is not None and not set(q.models) <= set(_embeds(entry))
+    if entry is None:
+        return False
+    return q.key[1] != entry.ns_id or not set(q.models) <= set(_embeds(entry))
+
+
+async def _drop_retired(batch: _Batch, retired: Sequence[Queued]) -> None:
+    """Delete the queue rows of `retired`, chunks of an id their namespace's name no longer
+    holds (a namespace erasure gives the name a fresh one), unsent. Their counts stay under
+    that id, which no search reads."""
+    rows: dict[tuple[int, int], list[tuple[int, bytes, int, int, str]]] = defaultdict(list)
+    for q in retired:
+        rows[q.org_id, q.key[1]] += [(at, *q.key[2:], m) for at, m in q.rows]
+    for (org_id, ns_id), found in sorted(rows.items()):
+        await store.settle(batch.client, org_id, ns_id, found)
 
 
 async def _open(

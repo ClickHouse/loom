@@ -8,10 +8,11 @@ segments its chunks' windows reach; a version that ended after it was queued is 
 opened nor sent; each chunk is sent once and lands under every model in one call, and its
 namespace's rows are settled before the next namespace's call; each call's tokens are
 metered as it returns; an input refused as too long is that chunk's alone; a dropped vector
-takes its count back; a chunk queued under a model its cached row does not name is decided
-on a fresh read; a model this process cannot embed with, a writer's batch still landing, an
-org whose model calls are held and an org past its daily budget or whose spend cannot be
-read hold no other chunk back; an embedder that fails leaves every unsent row queued.
+takes its count back; a chunk queued under a model or an id its cached row does not name is
+decided on a fresh read, and one of an id a namespace erasure retired is deleted unsent; a
+model this process cannot embed with, a writer's batch still landing, an org whose model
+calls are held and an org past its daily budget or whose spend cannot be read hold no other
+chunk back; an embedder that fails leaves every unsent row queued.
 tests/integration/test_embed_drain_pg.py runs the statements on a shard and Postgres."""
 
 from __future__ import annotations
@@ -702,6 +703,25 @@ async def test_a_model_a_cached_row_does_not_name_is_checked_against_a_fresh_rea
     result = await embed_drain.drain([1])
     assert world.forgotten == ["acme"]
     assert (result.embedded, result.landed) == (1, 2) and world.queue == {}
+
+
+async def test_the_rows_of_an_id_a_namespace_erasure_retired_are_deleted_unsent(
+    world: _World, base: _Base
+) -> None:
+    world.place(ACME, "team", 11, SERVING)
+    world.write("acme", "team", "doc://old", ["old words"])
+    # The erasure gave the name a fresh id after this process cached its row.
+    world.stale["acme", "team"] = world.entries["acme", "team"]
+    world.place(ACME, "team", 12, SERVING)
+    new = world.write("acme", "team", "doc://new", ["new words"])
+    result = await embed_drain.drain([1])
+    # Decided on the org's rows read again, not on this process's cache.
+    assert world.forgotten == ["acme"]
+    assert (result.embedded, result.landed) == (1, 1) and world.queue == {}
+    assert base.calls == [[world.texts[new][0]]]
+    assert [v.doc_key for _, vectors in world.submitted for v in vectors] == [new[2]]
+    # The retired id's count stays under it, where no search reads.
+    assert not [r for r in world.metering if r["metric"] == unembedded_metric(SERVING)]
 
 
 async def test_a_chunk_whose_writers_batch_is_still_landing_waits_and_ends_the_turn(

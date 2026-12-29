@@ -1883,8 +1883,11 @@ A batch takes up to `content_embed_drain_batch_chunks` (1,000) of the picked chu
    taken back after it was queued is decrypted or sent: its queue rows are deleted and its
    counts taken back, as for a live version missing a segment a window reaches. A version
    with no head yet, whose writer's batch is still landing, waits for a later turn. A row
-   under a model the namespace no longer embeds with, as its row reads again from Postgres
-   (the row a process cached may predate a switch that just started), is deleted;
+   under a model the namespace no longer embeds with, or under an id its name no longer
+   holds ([erasure](#erasure) gives it a fresh one), as its row reads again from Postgres
+   (the row a process cached may predate a switch or an erasure that just ran), is deleted
+   before anything is read for it; a retired id's counts stay under it, where no search
+   reads;
 2. unwraps the live versions' document keys from one Postgres key statement for the batch
    (`source_keys.read_org_keys`); a version whose source key is gone has ended;
 3. rebuilds each chunk's embedding input from its window's segments, the text and context
