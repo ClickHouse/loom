@@ -33,7 +33,7 @@ from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.methods import Scan
 from server.core.vectors.search_settings import vector_search_settings
-from server.knowledge.app import copy_freshness, coverage_tally, shadow_copy
+from server.knowledge.app import copy_freshness, coverage_tally, shadow_clusters, shadow_copy
 from server.knowledge.domain import source_fields
 from server.knowledge.domain.assigned_source import counted_columns
 from server.knowledge.domain.chunk_metadata import read_structure
@@ -397,13 +397,15 @@ async def hybrid_search(
     (`vector_index_read.plan`): through its graph, its clusters or its complete copy, or
     by its scan (`_scan`), exact or codes first, which ranks a complete copy's rows, one
     read per path, all at once; their lists merge by distance, which every path computes
-    exactly from the same stored values. No index or cluster holds a shadow's chunks, and
-    no statement of the namespaces' own reads names one, so the readable shadows of the
-    namespaces are read beside them (`_shadow_scan`), each chunk once, by the shadow's
-    own method: through the copy, by the reader's label sets as key ranges, once the
-    shadow's copy is filled, by a scan of its chunks before. A graph, clustered or copy
-    read that fails or cannot fill its page is answered by the scan of its namespaces,
-    their shadows included. What ranked the leg is recorded for the request
+    exactly from the same stored values. No statement of the namespaces' own reads names
+    a shadow, so the readable shadows of the namespaces are read beside them
+    (`_shadow_scan`), each chunk once, by the shadow's own method: through the copy, by
+    the reader's label sets as key ranges, once the shadow's copy is filled, by a scan
+    of its chunks before. Through the copy, each clustered label set the reader holds is
+    read within its clusters (`shadow_clusters.routed`), and set 0, a set too small to
+    cluster, and every set under brute force or a filter are read whole. A graph,
+    clustered or copy read that fails or cannot fill its page is answered by the scan of
+    its namespaces, their shadows included. What ranked the leg is recorded for the request
     (`vector_index_read.record`), unless `record` is False, and what its statements read
     (`record_leg`), which names the leg's tier.
 
@@ -508,14 +510,14 @@ async def _label_nearest(
     withheld for their label (`LabelScope.withhold`), and the `q.top_k` chunks of those
     rows nearest the query (`label_scope.withheld_scope`), under the request's filters
     whatever the state of their copies, each its key and distance alone (`cut_hit`), in
-    one scan of their chunks, which keep their vectors: no index or cluster holds a
-    shadow's chunks, and its copy holds them all only once filled. No statement when no
-    shadow is withheld. The scan reads at full precision when the request asks for the
-    exact scan of every namespace (`q.brute_force`), as the page's and the cut's scans
-    then do; otherwise codes first where they apply, whatever each namespace's method,
-    since one statement reads the shadows of all of them: its distances are rescored at
-    full precision, so it can miss only a row past its shortlist. It runs as
-    `_cut_nearest` runs, and serves none of its rows."""
+    one scan of their chunks, which keep their vectors: no index holds a shadow's
+    chunks, and its copy holds them all only once filled. No statement when no shadow is
+    withheld. The scan reads at full precision when the request asks for the exact scan
+    of every namespace (`q.brute_force`), as the page's and the cut's scans then do;
+    otherwise codes first where they apply, whatever each namespace's method, since one
+    statement reads the shadows of all of them: its distances are rescored at full
+    precision, so it can miss only a row past its shortlist. It runs as `_cut_nearest`
+    runs, and serves none of its rows."""
     q = _with_cut(q)
     shadows = frozenset((await label_scope.scope(q.org, q.namespaces)).withhold)
     if not shadows:
@@ -791,9 +793,10 @@ async def _shadow_scan(
     scan: Callable[..., Awaitable[list[ChunkHit]]],
 ) -> list[ChunkHit]:
     """`scan` of the readable shadows of `q.namespaces` and of those its audience cut
-    alone, none of whose chunks an index or cluster holds, each by its own method and
-    from its copy once filled (`_shadow_parts`), all at once, none outliving another's
-    failure; no statement when the request reads none."""
+    alone, each by its own method and from its copy once filled (`_shadow_parts`), all
+    at once, none outliving another's failure: within its clusters for each clustered
+    label set the reader holds, every other set whole (`_copy_where`); no statement when
+    the request reads none."""
     parts = await _shadow_parts(q)
     pages = await gather_or_cancel(
         *(
@@ -988,7 +991,7 @@ async def _scanned(
     copy_where = _leaving_out(copy_scope, params, held) if in_copy else []
 
     async def nearest_rows(counted: tuple[str, str, str] | None) -> list[dict[str, Any]]:
-        filters = where if counted is None else scope
+        filters = where if counted is None else held.counted_where(scope, params)
         columns, rows = counted_columns(counted)
         # A statement that counts its withheld copies reads twice the rows.
         limit = q.top_k * (2 if rows else 1)
@@ -996,7 +999,9 @@ async def _scanned(
             return await _nearest_in_copy(
                 filters,
                 params,
-                copy_scope=copy_where if counted is None else copy_scope,
+                copy_scope=copy_where
+                if counted is None
+                else held.counted_where(copy_scope, params),
                 keyed=keyed,
                 limit=limit,
                 exact=exact,
@@ -1389,7 +1394,10 @@ async def _copy_where(
     then takes the keys the chunks' scope selects. The namespaces' own rows alone, or with
     `shadows_only` their readable shadows' alone, read by the label sets the reader holds
     there as key ranges of the copy (`access_sets.shadow_ranges`) beside the label
-    condition the copy rows carry the columns of, which decides."""
+    condition the copy rows carry the columns of, which decides. A shadow that serves
+    clusters (`shadow_clusters.routed`) has each clustered set the reader holds read
+    within the clusters the query routes to, unless the request asks for brute force or
+    has a filter, which could leave its probed clusters short of the page."""
     keyed = bool(_uncarried_filters(q)[0])
     where, bound = await _common_where(
         q, copy=True, shadows_only=shadows_only, targets_only=not shadows_only
@@ -1402,7 +1410,12 @@ async def _copy_where(
             label_scope.reads_shadows(scope, q.namespaces),
             capped=scope.capped,
         )
-        if ranges := copy_repo.shadow_ranges_sql(pairs, whole, params):
+        probed: list[tuple[str, int, int]] = []
+        if pairs and q.query_vec and not q.brute_force and not filtered(q):
+            pairs, probed = await shadow_clusters.routed(
+                q.org, pairs, q.query_vec, model=q.embedding_model
+            )
+        if ranges := copy_repo.shadow_ranges_sql(pairs, whole, params, clusters=probed):
             where = [*where, ranges]
     return where, keyed
 
@@ -1623,7 +1636,7 @@ async def recent_order(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> 
 
     async def read_order(counted: tuple[str, str, str] | None) -> list[dict[str, Any]]:
         sql, bound = source_candidates.recent_statement(
-            where if counted is None else scope,
+            where if counted is None else held.counted_where(scope, params),
             params,
             page_k=q.top_k,
             after=q.after,

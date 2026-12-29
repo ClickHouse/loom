@@ -4,8 +4,11 @@ bound, as the sync worker runs it: of 1,200 listed pages, the 1,000 a collection
 central source holds are covered while the owner's own grant reads its namespace, and
 none once that grant is revoked. A per-item central copy covers a page its list names
 the owner on once the owner's grant reads its namespace, and none its list shares with a
-group or a domain. The registry rows, the copies, the listing and the grants are written
-straight into the server's ClickHouse."""
+group or a domain. An observed central copy covers the owner's pages only once they
+present to it with a complete listing within the bound, and an observed source's own pass
+is covered by a collection-wide copy of its tenant in its own collection alone. The
+registry rows, the copies, the presenter sets and rows, the listing and the grants are
+written straight into the server's ClickHouse."""
 
 from __future__ import annotations
 
@@ -13,7 +16,7 @@ import hashlib
 import os
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -185,3 +188,118 @@ async def test_a_per_item_copy_covers_only_a_page_its_list_names_an_owner_who_re
         assert await decided() == {"named": False, "group": False, "domain": False}
         await _grant(org, central.namespace, revoked=False)
         assert await decided() == {"named": True, "group": False, "domain": False}
+
+
+async def test_an_observed_copy_covers_for_its_owner_once_they_present_with_a_fresh_listing() -> (
+    None
+):
+    """Of 1,200 pages the owner lists, the 1,000 an observed central source holds under a
+    presenter set naming the owner are covered by none while the owner does not present,
+    nor while their first listing is in progress, and all once it completed within the
+    bound."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    import dataclasses
+
+    from server.core.ch import get_client
+    from server.core.naming import new_mirror_name
+    from server.knowledge.app import source_covering
+    from server.knowledge.domain import access_list, observed
+    from server.knowledge.domain.sources import OBSERVED_ACCESS, mirror_uri, source_id_tag
+    from server.knowledge.store import mirrors
+    from server.knowledge.store import presenters as presenter_store
+    from server.knowledge.store import sources as source_store
+
+    org = unique_org("covering-observed")
+    tenant = f"notion:ws-{uuid.uuid4().hex[:8]}"
+    person, central = _sources(org, tenant)
+    central = dataclasses.replace(central, access=OBSERVED_ACCESS)
+    mirror = new_mirror_name()
+    members = [OWNER, "zoe@example.com"]
+    named = access_list.to_json(
+        access_list.AccessList(presenters=observed.presenter_set_id(members))
+    )
+    addresses = [f"{BASE}{i}" for i in range(PAGES)]
+    uris = [mirror_uri(a, person.source_id) for a in addresses]
+
+    async def covered() -> list[str]:
+        cover = await source_covering.cover_for(person, {"tenant_key": tenant})
+        assert cover is not None
+        await cover.prefetch(uris)
+        return [uri for uri in uris if await cover.covers(uri)]
+
+    async with stores():
+        await source_store.insert_source(person)
+        await source_store.insert_source(central)
+        await mirrors.add_mirror(org, central.namespace, mirror)
+        await _grant(org, central.namespace, revoked=False)
+        now = datetime.now(UTC)
+        await presenter_store.write_sets(
+            org, mirror, {observed.presenter_set_id(members): members}, at=now
+        )
+        tag = source_id_tag(central.source_id)
+        rows = [
+            _copy(org, mirror, mirror_uri(a, central.source_id), tag, named)
+            for a in addresses[:CENTRAL]
+        ]
+        await get_client().insert("loom.documents", rows)
+        assert await covered() == []
+        row = presenter_store.presenter_row(
+            org,
+            central.namespace,
+            central.source_id,
+            OWNER,
+            connection_id=f"conn-{uuid.uuid4().hex[:8]}",
+            consented_at=now - timedelta(days=1),
+            notice_version=observed.NOTICE_VERSION,
+            version=presenter_store.next_version(None),
+        )
+        await presenter_store.write([row])
+        assert await covered() == []
+        listed = dataclasses.replace(
+            row,
+            first_listing_state=observed.FirstListingState.COMPLETE,
+            complete_pass="pass-1",
+            last_complete_listing_at=now - timedelta(minutes=1),
+            version=presenter_store.next_version(row),
+        )
+        await presenter_store.write([listed])
+        assert await covered() == uris[:CENTRAL]
+
+
+async def test_an_observed_pass_is_covered_by_a_collection_wide_copy_in_its_collection() -> None:
+    """An observed source's pass decides covered every address a collection-wide source
+    of its tenant in its own collection holds, whose readers include each of its
+    presenters; one of the same tenant in another collection covers nothing."""
+    os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
+    from server.core.ch import get_client
+    from server.knowledge.app import source_covering
+    from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource, mirror_uri
+    from server.knowledge.store import sources as source_store
+
+    org = unique_org("covering-watched")
+    tenant = f"notion:ws-{uuid.uuid4().hex[:8]}"
+    here, there = f"eng-{uuid.uuid4().hex[:6]}", f"ops-{uuid.uuid4().hex[:6]}"
+    watched = KnowledgeSource(
+        org,
+        here,
+        "team-wiki",
+        "notion",
+        str(uuid.uuid4()),
+        access=OBSERVED_ACCESS,
+        tenant_key=tenant,
+    )
+    wide = KnowledgeSource(org, here, "wiki", "notion", str(uuid.uuid4()), tenant_key=tenant)
+    away = KnowledgeSource(org, there, "wiki", "notion", str(uuid.uuid4()), tenant_key=tenant)
+    addresses = [f"{BASE}{i}" for i in range(10)]
+    uris = [mirror_uri(a, watched.source_id) for a in addresses]
+    async with stores():
+        for src in (watched, wide, away):
+            await source_store.insert_source(src)
+        rows = [_copy(org, here, a, "source:wiki") for a in addresses[:6]]
+        rows += [_copy(org, there, a, "source:wiki") for a in addresses[6:]]
+        await get_client().insert("loom.documents", rows)
+        cover = await source_covering.cover_for(watched, {})
+        assert cover is not None
+        await cover.prefetch(uris)
+        covered = [uri for uri in uris if await cover.covers(uri)]
+    assert covered == uris[:6]

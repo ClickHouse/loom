@@ -520,7 +520,12 @@ def test_retirement_writers_and_accepting_command_roots_are_an_explicit_census()
                 commands.add(relative)
             if name == "participant_command":
                 plain.add(relative)
-            if name == "stopped" and isinstance(func, ast.Attribute):
+            if (
+                name == "stopped"
+                and isinstance(func, ast.Attribute)
+                # a restore's mark on a move, not a participant's stop
+                and relative != "router/moves.py"
+            ):
                 stopped.add(relative)
     assert constructors == {"core/retirement.py"}
     assert writers == {"insights/app/provider_barrier.py"}

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from server.core import ch, content_directory, content_placement, org_registry
+from server.core import ch, ch_params, content_directory, content_placement, org_registry
 from server.knowledge.domain.content_postings import (
     LAST_TERM,
     RecountStep,
@@ -94,7 +94,8 @@ class _Marked:
     held: Ranges = field(default_factory=list)
     # The walk reads what an earlier one held.
     retry: bool = False
-    # A statement failed, or the namespace may no longer be written: the pass leaves it.
+    # A statement failed, the namespace may no longer be written, or the pass has no time
+    # for its next check: the pass leaves it.
     stopped: bool = False
     cleared: bool = False
     # The pass moved the sweep past a step.
@@ -249,6 +250,18 @@ def _until(deadline: float) -> Iterator[None]:
         yield
 
 
+@contextmanager
+def _at_least_read_class(seconds: float) -> Iterator[None]:
+    """A read that grows with the namespace: `seconds` when that is longer than the read
+    class's bound, the read class's otherwise, so late in a pass it ends no sooner than it
+    would outside one; outside a pass (infinite `seconds`) the read class's."""
+    if 0 < ch.class_timeout_s("read") < seconds < math.inf:
+        with ch.statement_timeout(seconds):
+            yield
+    else:
+        yield
+
+
 async def _read(ns: _Marked, step: RecountStep, deadline: float) -> Corrections:
     """A step's corrections: its term range in one statement, and each heavy term's counts
     summed over its document-key slices, less what `term_df` holds of it."""
@@ -291,13 +304,19 @@ async def _check(item: _Step, result: Result) -> None:
     """Write the step's corrections, except for keys held by a document whose head changed
     since `began_ms - settle`: its batch may have been in flight during the read. Any such
     change holds the step, since a batch in flight can also cancel a key's drift so that it
-    reads as no correction."""
+    reads as no correction. The check that ends the namespace's sweep clears its mark, so
+    the pass times the clear with the check."""
     ns, m = item.ns, item.ns.mark
     since = item.began_ms - round(settings.knowledge_content_recount_settle_s * 1000)
-    written = await store.written_since(ns.client, m.org_id, m.ns_id, since)
+    # Each of the check's reads gets half of what the pass has left: one that overruns it
+    # fails this namespace and leaves the pass time for the others.
+    with _at_least_read_class(pass_context.time_left() / 2):
+        written = await store.written_since(ns.client, m.org_id, m.ns_id, since)
     held: set[tuple[int, int]] = set()
     if written and item.corrections:
-        held = await store.touched(ns.client, m.org_id, m.ns_id, list(item.corrections), since)
+        for keys in ch_params.chunks(list(item.corrections)):
+            with _at_least_read_class(pass_context.time_left() / 2):
+                held |= await store.touched(ns.client, m.org_id, m.ns_id, keys, since)
     rows = [
         TermCount(m.org_id, m.ns_id, term, level, *found)
         for (term, level), found in sorted(item.corrections.items())
@@ -317,30 +336,67 @@ async def _check(item: _Step, result: Result) -> None:
     if written:
         result.held_steps += 1
     ns.passed(item.step, held=written)
-
-
-async def _finish(item: _Step, result: Result) -> None:
-    if item.ns.stopped:
-        return
-    try:
-        await _check(item, result)
-    except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
-        item.ns.stopped = True
-        pass_context.note_failure(e, f"content namespace {item.ns.mark.ns_id}")
+    # Checks run in due order, so every correction of the namespace is in before this.
+    if not ns.todo and await _writable(ns):
+        # As the corrections: a runner past its lease writes nothing.
+        with ch.checked_attempts(pass_context.check_stop):
+            await store.clear_mark(ns.client, ns.mark)
+        ns.cleared = True
+        result.recounted += 1
 
 
 @dataclass
 class _Reads:
-    """The pass's reads: the steps waiting for their checks, the longest step read so far,
-    and the namespace whose walk the time ran out in."""
+    """The pass's reads: the steps waiting for their checks, the longest step read and the
+    longest check run so far, and the namespace whose walk the time ran out in, a first walk
+    if it ran out in any."""
 
     pending: deque[_Step]
     longest: float = 0.0
+    longest_check: float = 0.0
     cut: _Marked | None = None
+
+    async def finish(self, result: Result) -> None:
+        """Check the first step waiting, timing its check when it runs. A check is not run
+        when the pass has less time left than the longest so far: its namespace stops, and a
+        later pass reads the step again."""
+        item = self.pending.popleft()
+        ns = item.ns
+        if ns.stopped:
+            return
+        if pass_context.time_left() < self.longest_check:
+            ns.stopped = True
+            self.cut_at(ns)
+            return
+        began = time.monotonic()
+        try:
+            await _check(item, result)
+        except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
+            ns.stopped = True
+            pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
+        self.longest_check = max(self.longest_check, time.monotonic() - began)
+
+    def cut_at(self, ns: _Marked) -> None:
+        """Note that the time ran out in the namespace's walk. The pass is behind when that
+        happens in any first walk, so a first walk's cut is kept."""
+        if self.cut is None or self.cut.retry:
+            self.cut = ns
 
     async def finish_due(self, result: Result) -> None:
         while self.pending and self.pending[0].due <= time.monotonic():
-            await _finish(self.pending.popleft(), result)
+            await self.finish(result)
+
+    def left(self) -> float:
+        """What the pass has left after the settle wait and the checks still to run: those
+        of the steps waiting in a namespace that goes on and of the next step, each as long
+        as the longest check so far."""
+        waiting = sum(1 for item in self.pending if not item.ns.stopped)
+        return _room() - (waiting + 1) * self.longest_check
+
+    def has_room(self) -> bool:
+        """Whether that covers twice the longest step so far, and never less than twice the
+        read class's bound, which a step's statements keep outside a pass."""
+        return self.left() > 2 * max(self.longest, ch.class_timeout_s("read"))
 
 
 async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
@@ -348,7 +404,15 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
     for them and the checks after them; whether it read one."""
     m = ns.mark
     span = settings.knowledge_content_recount_range_postings
-    found = await store.plan(ns.client, m.org_id, m.ns_id, span)
+    # The checks due run first: they may leave no time for the plan.
+    await reads.finish_due(result)
+    if not reads.has_room():
+        reads.cut_at(ns)
+        return False
+    # The plan reads the namespace's whole `term_df` and corpus postings: it gets what a
+    # step's reads get, never less than the read class's.
+    with _at_least_read_class(reads.left() / 2):
+        found = await store.plan(ns.client, m.org_id, m.ns_id, span)
     read = False
     steps = (
         step
@@ -359,12 +423,15 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
         await reads.finish_due(result)
         if ns.stopped:
             break
-        if _room() <= 2 * reads.longest:
-            reads.cut = ns
+        if not reads.has_room():
+            reads.cut_at(ns)
             break
         pass_context.check_stop()
-        began, began_ms = time.monotonic(), await store.now_ms(ns.client)
-        corrections = await _read(ns, step, began + _room() / 2)
+        began = time.monotonic()
+        deadline = began + reads.left() / 2
+        with _until(deadline):
+            began_ms = await store.now_ms(ns.client)
+        corrections = await _read(ns, step, deadline)
         read = True
         reads.longest = max(reads.longest, time.monotonic() - began)
         due = time.monotonic() + settings.knowledge_content_recount_settle_s
@@ -406,23 +473,18 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
             last = ns
             pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
         _leave_cursor(order, last)
+    if reads.cut is order[0] and not reads.longest:
+        # A pass with no time for its first namespace's first step reads nothing, and so
+        # will the next ones unless a setting changes: noted, so that it shows.
+        pass_context.note_failure(
+            TimeoutError("a step needs twice ch_timeout_read_s left after the settle wait"),
+            "content recount pass",
+        )
     while reads.pending:
         await asyncio.sleep(max(reads.pending[0].due - time.monotonic(), 0.0))
         pass_context.check_stop()
-        await _finish(reads.pending.popleft(), result)
+        await reads.finish(result)
         _leave_cursor(order, last)
-    for ns in order:
-        if ns.todo or ns.stopped:
-            continue
-        try:
-            if await _writable(ns):
-                # As the corrections: a runner past its lease writes nothing.
-                with ch.checked_attempts(pass_context.check_stop):
-                    await store.clear_mark(ns.client, ns.mark)
-                ns.cleared = True
-                result.recounted += 1
-        except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
-            pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
     _leave_cursor(order, last)
     result.oldest_mark_s = max((ns.mark.age_s for ns in order if not ns.cleared), default=0)
     # Behind only when the time ran out in a first walk. A walk through held steps is not

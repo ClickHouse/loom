@@ -48,8 +48,8 @@ from server.settings import settings
 
 class VendorError(RuntimeError):
     """`status` is the HTTP status the vendor answered, 0 when it gave none (a
-    network error, a body that is not JSON, a bound passed here); a client that retries a
-    body that is not JSON keeps the answered status on it (`github_issues.NotJson`).
+    network error, a body that is not JSON, a bound passed here); a client may keep the
+    answered status on a body that is not JSON (`github_issues.NotJson`).
     `error_code` is the integer `code` an error body names at its top level (Zoom's error
     codes), None when it names none."""
 

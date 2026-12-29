@@ -1,10 +1,12 @@
 /**
- * The Access tab's request and reader rows: each time is the list's one time format, and a
- * page of waiting requests has no primary button per row (one primary per surface).
+ * The Access tab's request and reader rows: each time is the list's one time format, a
+ * page of waiting requests has no primary button per row (one primary per surface), and
+ * an approval past a source's acknowledgement renews it in its own confirm.
  */
 import { cleanup, fireEvent, render, screen, within } from "../test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GrantEntry } from "../api";
+import { toast } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
@@ -39,6 +41,10 @@ vi.mock("../api", async (importOriginal) => {
     codeIndexStatus: async () => ({ org_readable: false }),
   };
 });
+vi.mock("../components/Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../components/Toast")>()),
+  toast: vi.fn(),
+}));
 const confirmAction = vi.fn(async (_opts: { message: string }) => true);
 vi.mock("../components/ConfirmDialog", () => ({
   confirmAction: (opts: { message: string }) => confirmAction(opts),
@@ -61,7 +67,9 @@ afterEach(() => {
   listMine.mockReset();
   removeCodeRepo.mockReset();
   removeCodeRepoAll.mockReset();
+  approveGrant.mockReset();
   confirmAction.mockClear();
+  vi.mocked(toast).mockClear();
 });
 
 describe("AccessTab rows", () => {
@@ -743,5 +751,92 @@ describe("AccessTab for a caller with no row on the repository", () => {
     expect(screen.getByTestId("access-locked")).toHaveTextContent(line);
     unavailable(screen.getAllByRole("button", { name: /^Approve as/ })[0]);
     unavailable(screen.getByRole("button", { name: "Retire…" }));
+  });
+});
+
+// Fails when an approval past a source's acknowledgement is not renewed in its own
+// confirm, a renewed branch stops the others, or Approve all approves past a refusal.
+describe("AccessTab's approvals past a source's acknowledgement", () => {
+  const HASH = "b".repeat(64);
+  const stale = () => new ApiError({ status: 409, code: "CONFLICT", detail: { reason: "acknowledgement_stale" } });
+  /** Approves at once, except on `refusing`, which takes the renewal pair. */
+  const approvals = (refusing: (namespace: string, subject: string) => boolean) =>
+    approveGrant.mockImplementation(
+      async (
+        t: { namespace: string },
+        subject: string,
+        decision: string,
+        _as?: string,
+        opts: Record<string, unknown> = {},
+      ) => {
+        if (!refusing(t.namespace, subject)) return { decision, role: "viewer" };
+        if (opts.dryRun)
+          return {
+            decision,
+            role: "viewer",
+            renewal: {
+              renewals: [{ namespace: t.namespace, name: "handbook", reader_count: 3, reader_count_after: 4 }],
+              renewals_truncated: false,
+              preview_sha256: HASH,
+            },
+          };
+        if (opts.previewSha256 === HASH) return { decision, role: "viewer" };
+        throw stale();
+      },
+    );
+
+  it("renews in the confirm of one approval", async () => {
+    approvals(() => true);
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
+    const waiting = await screen.findByRole("region", { name: "Waiting for approval" });
+    fireEvent.click(within(waiting).getAllByRole("button", { name: /^Approve as/ })[0]);
+    await vi.waitFor(() => expect(approveGrant).toHaveBeenCalledTimes(3));
+    expect(approveGrant.mock.calls.map((c) => c[4])).toEqual([{}, { dryRun: true }, { previewSha256: HASH }]);
+    expect(confirmAction.mock.calls.at(-1)?.[0]).toMatchObject({ confirmLabel: "Renew and approve" });
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("bob can now read code-app", "ok"));
+  });
+
+  it("renews the one branch that needs it and approves the others", async () => {
+    approvals((namespace) => namespace === "code-app-1-2");
+    const row = (namespace: string, branch: string) =>
+      ({ org: "dev", namespace, repo: "acme/app", branch, source: "registry", my_role: "admin" }) as never;
+    const repo = row("code-app", "main");
+    render(
+      <AccessTab
+        id={{ org: "dev", namespace: "code-app" }}
+        repo={repo}
+        siblings={[repo, row("code-app-1-2", "1.2")]}
+      />,
+    );
+    fireEvent.click((await screen.findAllByRole("button", { name: "Approve on all 2 branches" }))[0]);
+    await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("bob approved on 2 of 2 branches", "ok"));
+    expect(approveGrant.mock.calls.map((c) => [c[0].namespace, c[4]])).toEqual([
+      ["code-app", {}],
+      ["code-app-1-2", {}],
+      ["code-app-1-2", { dryRun: true }],
+      ["code-app-1-2", { previewSha256: HASH }],
+    ]);
+  });
+
+  it("stops Approve all at the person whose approval needs a renewal, and names them", async () => {
+    listGrants.mockResolvedValue({
+      rows: [
+        grant("alice", { role: "admin" }),
+        grant("bob", { status: "pending", pending_since: "2025-03-05 09:00:00" }),
+        grant("carol", { status: "pending", pending_since: "2025-03-06 09:00:00" }),
+        grant("dave", { status: "pending", pending_since: "2025-03-07 09:00:00" }),
+      ],
+    });
+    approvals((_namespace, subject) => subject === "carol");
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} />);
+    const waiting = await screen.findByRole("region", { name: "Waiting for approval" });
+    fireEvent.click(within(waiting).getByRole("button", { name: "Approve all" }));
+    await vi.waitFor(() =>
+      expect(toast).toHaveBeenCalledWith(
+        "Approved 1 of 3. carol's approval needs a renewed acknowledgement: approve them on their own",
+        "error",
+      ),
+    );
+    expect(approveGrant.mock.calls.map((c) => c[1])).toEqual(["bob", "carol"]);
   });
 });

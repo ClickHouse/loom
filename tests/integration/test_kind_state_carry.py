@@ -27,6 +27,7 @@ from tests.integration._consolidation import (
     caller,
     consolidated,
     merge_answer,
+    merge_namespace,
     process_stores,
 )
 from tests.integration._eventually import eventually
@@ -87,7 +88,13 @@ async def _add_tags(ch: Any, org: str, namespace: str, memory_id: str, tags: lis
 
 async def _refuted(call: Call, stores: Any, org: str, namespace: str) -> dict[str, Any]:
     written = await _ok(
-        call, "memory.set", namespace, memory_key=KEY, value=CLAIM, memory_type="hypothesis"
+        call,
+        "memory.set",
+        namespace,
+        memory_key=KEY,
+        value=CLAIM,
+        memory_type="hypothesis",
+        labels=[],
     )
     await _add_tags(stores, org, namespace, written["memory_id"], REFUTED)
     got = await _ok(call, "memory.get", namespace, memory_key=KEY)
@@ -156,7 +163,15 @@ async def test_deleting_a_hypothesis_retires_its_record(
     from server.memory.app.kind_records import ensure_kind_schema
     from server.memory.domain.record_kinds import KINDS
 
-    await _ok(call, "memory.set", namespace, memory_key=KEY, value=CLAIM, memory_type="hypothesis")
+    await _ok(
+        call,
+        "memory.set",
+        namespace,
+        memory_key=KEY,
+        value=CLAIM,
+        memory_type="hypothesis",
+        labels=[],
+    )
     await ensure_kind_schema(org, namespace, KINDS["hypothesis"])
     fields = {"name": {"value": "warm cache"}, "claim": {"value": CLAIM}}
     record = await _ok(
@@ -179,13 +194,15 @@ async def test_deleting_a_hypothesis_retires_its_record(
 async def test_consolidation_never_clusters_hypotheses(
     monkeypatch: pytest.MonkeyPatch, call: Call, stores: Any, org: str, namespace: str
 ) -> None:
+    await merge_namespace(call, namespace)
     for key in ("k1", "k2"):
-        await _ok(call, "memory.set", namespace, memory_key=key, value=VALUES[key])
+        await _ok(call, "memory.set", namespace, memory_key=key, value=VALUES[key], labels=[])
         await _ok(
             call,
             "memory.set",
             namespace,
             memory_key=f"hyp:{key}",
+            labels=[],
             value=VALUES[key],
             memory_type="hypothesis",
         )
@@ -195,38 +212,45 @@ async def test_consolidation_never_clusters_hypotheses(
     assert not any(k.startswith("hyp:") for k in named), out
 
 
+@pytest.mark.parametrize("recorded", [False, True], ids=["captured", "recorded"])
 async def test_captured_decisions_still_cluster_and_recorded_ones_do_not(
-    monkeypatch: pytest.MonkeyPatch, call: Call, stores: Any, org: str
+    monkeypatch: pytest.MonkeyPatch,
+    call: Call,
+    stores: Any,
+    org: str,
+    namespace: str,
+    recorded: bool,
 ) -> None:
     from server.memory.app.kind_records import ensure_kind_schema
     from server.memory.domain.record_kinds import KINDS
 
-    captured, recorded = (f"decide-{uuid.uuid4().hex[:8]}" for _ in range(2))
-    for namespace in (captured, recorded):
-        for key in ("k1", "k2"):
-            await _ok(
-                call,
-                "memory.set",
-                namespace,
-                memory_key=key,
-                value=VALUES[key],
-                memory_type="decision",
-                tags=["decision"],
-            )
-    out = await consolidated(monkeypatch, stores, org, captured, rows=2, answer=merge_answer("k1"))
-    assert [r.canonical_key for r in out.consolidated] == ["k1"], out
-
-    await ensure_kind_schema(org, recorded, KINDS["decision"])
-    fields = {
-        name: {"value": VALUES["k1"]} for name in ("category", "scenario", "reasoning", "outcome")
-    }
-    await _ok(
-        call,
-        "memory.record.write",
-        recorded,
-        schema_name="decision",
-        memory_key="k1",
-        fields=fields,
+    await merge_namespace(call, namespace)
+    for key in ("k1", "k2"):
+        await _ok(
+            call,
+            "memory.set",
+            namespace,
+            memory_key=key,
+            value=VALUES[key],
+            memory_type="decision",
+            tags=["decision"],
+            labels=[],
+        )
+    if recorded:
+        await ensure_kind_schema(org, namespace, KINDS["decision"])
+        fields = {
+            name: {"value": VALUES["k1"]}
+            for name in ("category", "scenario", "reasoning", "outcome")
+        }
+        await _ok(
+            call,
+            "memory.record.write",
+            namespace,
+            schema_name="decision",
+            memory_key="k1",
+            fields=fields,
+        )
+    out = await consolidated(
+        monkeypatch, stores, org, namespace, rows=1 if recorded else 2, answer=merge_answer("k1")
     )
-    out = await consolidated(monkeypatch, stores, org, recorded, rows=1, answer=merge_answer("k1"))
-    assert out.consolidated == [], out
+    assert [r.canonical_key for r in out.consolidated] == ([] if recorded else ["k1"]), out

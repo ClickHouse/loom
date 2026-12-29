@@ -25,7 +25,10 @@ of time that reads the same people's standings again; listings that start past t
 of the phase, leaving storing no time to fetch or retire; an item counted stored before its
 copy is; a copy written without what its fetch left out, or a turn that does not count
 it; the wait of an item no current listing holds kept; a pass that lists while not every
-process can erase what it writes.
+process can erase what it writes; a source's record that leaves the gauges while its own
+pass runs, or takes its uncounted requests with it; a record that stays in them once this
+process no longer turns its source; an item a collection-wide copy covers stored, or its
+stored copy kept.
 """
 
 from __future__ import annotations
@@ -41,11 +44,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.clients import notion as notion_client
 from server.clients import upstream_draw
+from server.code.app.index import repo_registry
 from server.code.app.index.pass_budget import PassBudget
 from server.core import instances
 from server.core.errors import ValidationError
@@ -59,8 +64,10 @@ from server.knowledge.domain import sources as domain
 from server.knowledge.domain.kinds import ListedItem, NativeDocument
 from server.knowledge.domain.kinds.base import SINGLE_PRESENTER_OFFER
 from server.knowledge.store import presenters as store
+from server.knowledge.store import sources as source_store
+from server.observability import metrics, metrics_gauges
 from server.settings import settings
-from server.workers import pass_context
+from server.workers import leader, pass_context
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 # The sync's own item step, before a fixture fakes it.
@@ -448,14 +455,20 @@ def _edges(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _pass(
-    w: World, *, left: int = 1000, run: sync.Pass | None = None, standings_from: int = 0
+    w: World,
+    *,
+    left: int = 1000,
+    run: sync.Pass | None = None,
+    standings_from: int = 0,
+    cover: Any = None,
 ) -> sync.TurnResult:
-    """One pass over `w`, with `left` of the pass's document bound."""
+    """One pass over `w`, with `left` of the pass's document bound and `cover` deciding
+    what a collection-wide copy covers."""
     result = sync.TurnResult()
     result.full = True
     started = time.monotonic()
     run = run or sync.Pass(budget=PassBudget(started, started + 600), left=left)
-    asyncio.run(listing.run_pass(WIKI, run, result, standings_from=standings_from))
+    asyncio.run(listing.run_pass(WIKI, run, result, standings_from=standings_from, cover=cover))
     return result
 
 
@@ -1191,7 +1204,9 @@ def test_an_observed_source_s_turn_is_its_listing_pass_in_the_mirror(
     unhomed = dataclasses.replace(WIKI, mirror="")
     seen: list[str] = []
 
-    async def _run_pass(src: Any, run: Any, result: Any, *, standings_from: int) -> None:
+    async def _run_pass(
+        src: Any, run: Any, result: Any, *, standings_from: int, cover: Any
+    ) -> None:
         seen.append((src.mirror, standings_from))
 
     fleet = _in_mirror(monkeypatch, {listing.KIND_STATE: {"listed": 1, listing.STANDINGS_FROM: 2}})
@@ -1499,34 +1514,190 @@ def test_the_page_store_listing_keeps_the_pages_the_source_reads() -> None:
 # -- the gauges -----------------------------------------------------------------------
 
 
+@dataclasses.dataclass
+class Published:
+    """What `listing.publish` sent: each publication of the presenter gauges, and each
+    count of listing requests by kind."""
+
+    gauges: list[tuple[dict[Any, int], dict[str, float]]] = dataclasses.field(default_factory=list)
+    counted: list[tuple[str, int]] = dataclasses.field(default_factory=list)
+
+
+@pytest.fixture
+def published(monkeypatch: pytest.MonkeyPatch) -> Published:
+    """`Published`, kept from a process with no listing record yet."""
+    sent = Published()
+    monkeypatch.setattr(listing, "_recorded", {})
+    monkeypatch.setattr(
+        metrics_gauges,
+        "set_observed_presenters",
+        lambda states, stale: sent.gauges.append((dict(states), dict(stale))),
+    )
+    monkeypatch.setattr(
+        metrics, "record_observed_listing_requests", lambda kind, n: sent.counted.append((kind, n))
+    )
+    return sent
+
+
 def test_the_pass_publishes_presenters_by_state_and_the_requests_once(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, published: Published, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a pass's requests are counted twice, a removed source stays in the
     gauges, or a gauge names a source or a person."""
-    published: list[tuple[dict[Any, int], dict[str, float]]] = []
-    counted: list[tuple[str, int]] = []
-    monkeypatch.setattr(listing, "_recorded", {})
-    monkeypatch.setattr(
-        listing.metrics_gauges,
-        "set_observed_presenters",
-        lambda states, stale: published.append((dict(states), dict(stale))),
-    )
-    monkeypatch.setattr(
-        listing.metrics,
-        "record_observed_listing_requests",
-        lambda kind, n: counted.append((kind, n)),
-    )
     world.rows = {A: _row(A), B: _row(B, state="waiting")}
     monkeypatch.setattr(observed, "admitted", lambda **_: 0)
     world.kind.opens = {A: [ListedItem(_page(1), EDITED)]}
     _pass(world)
     listing.publish([WIKI])
     listing.publish([WIKI])
-    assert counted == [("notion", 1)]
-    assert published[0] == (
+    assert published.counted == [("notion", 1)]
+    assert published.gauges[0] == (
         {("notion", "presenting"): 1, ("notion", "waiting"): 1},
         {"notion": 0.0},
     )
     listing.publish([])
-    assert published[-1] == ({}, {})
+    assert published.gauges[-1] == ({}, {})
+
+
+def test_a_record_ages_out_after_a_few_whole_passes_and_its_requests_count_first(
+    published: Published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a record's window counts sync intervals alone, so a pass longer than two
+    intervals drops its own source from the gauges, or when a record that drops out takes
+    its uncounted requests with it."""
+    monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", 120)
+    monkeypatch.setattr(settings, "knowledge_source_sync_max_pass_seconds", 600)
+    aged = dataclasses.replace(WIKI, name="old-wiki", source_id=f"{SID[:-1]}f")
+    removed = dataclasses.replace(WIKI, name="gone-wiki", source_id=f"{SID[:-1]}0")
+    # Three gaps of a whole pass and the interval after it.
+    window = 3 * (600 + 120)
+    now = time.time()
+    recorded = {
+        WIKI.source_id: listing._Recorded("notion", {"presenting": 2}, 0.5, 3, now - window + 60),
+        aged.source_id: listing._Recorded("notion", {"presenting": 1}, 1.0, 4, now - window - 60),
+        removed.source_id: listing._Recorded("notion", {"waiting": 1}, 0.0, 5, now),
+    }
+    monkeypatch.setattr(listing, "_recorded", recorded)
+    listing.publish([WIKI, aged])
+    assert published.counted == [("notion", 3), ("notion", 4), ("notion", 5)]
+    assert published.gauges == [({("notion", "presenting"): 2}, {"notion": 0.5})]
+    assert list(recorded) == [WIKI.source_id]
+
+
+def _sync_pass(
+    monkeypatch: pytest.MonkeyPatch, src: domain.KnowledgeSource, *, lease: bool
+) -> None:
+    """One sync pass over every source, `src` alone, that turns none of them, on a process
+    that holds the deployment lease or not."""
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(leader, "runs_deployment_part", lambda: lease)
+    monkeypatch.setattr(source_store, "all_active_sources", AsyncMock(return_value=[src]))
+    monkeypatch.setattr(source_store, "pending_delete_sources", AsyncMock(return_value=[]))
+    monkeypatch.setattr(source_store, "inactive_namespaces", AsyncMock(return_value=set()))
+    monkeypatch.setattr(source_store, "read_states_across", AsyncMock(return_value={}))
+    monkeypatch.setattr(repo_registry, "refresh_db_repos", AsyncMock())
+    monkeypatch.setattr(sync, "_sync_mirrored", AsyncMock())
+    asyncio.run(sync.run_sync())
+
+
+@pytest.mark.parametrize(
+    ("src", "lease"),
+    [(dataclasses.replace(WIKI, paused=True), True), (WIKI, False)],
+    ids=["paused", "without_the_deployment_lease"],
+)
+def test_a_record_drops_at_the_next_pass_once_this_process_stops_turning_its_source(
+    published: Published,
+    monkeypatch: pytest.MonkeyPatch,
+    src: domain.KnowledgeSource,
+    lease: bool,
+) -> None:
+    """Fails when a paused source's record, or one on a process that lost the deployment
+    lease, stays in the gauges for its window, or drops out with its uncounted requests."""
+    recorded = {SID: listing._Recorded("notion", {"presenting": 2}, 0.5, 3, time.time())}
+    monkeypatch.setattr(listing, "_recorded", recorded)
+    _sync_pass(monkeypatch, src, lease=lease)
+    assert published.counted == [("notion", 3)]
+    assert published.gauges == [({}, {})] and recorded == {}
+
+
+def test_a_running_source_s_record_stays_through_a_pass_that_did_not_turn_it(
+    published: Published, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source this process still turns leaves the gauges after a pass that
+    did not turn it, or its requests are counted again at the next publication."""
+    recorded = {SID: listing._Recorded("notion", {"presenting": 2}, 0.5, 3, time.time())}
+    monkeypatch.setattr(listing, "_recorded", recorded)
+    _sync_pass(monkeypatch, WIKI, lease=True)
+    _sync_pass(monkeypatch, WIKI, lease=True)
+    assert published.counted == [("notion", 3)]
+    assert published.gauges == [({("notion", "presenting"): 2}, {"notion": 0.5})] * 2
+
+
+@dataclasses.dataclass
+class _Cover:
+    """A cover that covers the addresses it holds, decided a page at a time, and counts
+    each item left to it."""
+
+    held: set[str]
+    covered: int = 0
+    pages: list[list[str]] = dataclasses.field(default_factory=list)
+
+    async def prefetch(self, uris: Any, **_: Any) -> None:
+        self.pages.append(list(uris))
+
+    async def covers(self, uri: str) -> bool:
+        return uri in self.held
+
+    def leave(self, stored: str) -> None:
+        self.covered += 1
+
+
+def test_an_item_a_collection_wide_copy_covers_is_not_stored_and_its_copy_is_retired(
+    world: World,
+) -> None:
+    world.rows = {
+        A: _complete(A, "old-a", timedelta(hours=1)),
+        B: _complete(B, "old-b", timedelta(hours=1)),
+    }
+    world.copies = [_copy(1, presenters=(A, B))]
+    world.kind.opens = {
+        A: [ListedItem(_page(1), EDITED), ListedItem(_page(2), EDITED)],
+        B: [ListedItem(_page(1), EDITED), ListedItem(_page(2), EDITED)],
+    }
+    covered = domain.mirror_uri(_page(1), SID)
+    cover = _Cover({covered})
+    _pass(world, cover=cover)
+    # The addresses are decided at once; page 1 is neither fetched nor written, its stored
+    # copy's list is brought to unread, which admits nobody, and, left out of what the
+    # listings hold, the copy is retired.
+    assert cover.pages == [[covered, domain.mirror_uri(_page(2), SID)]]
+    assert cover.covered == 1
+    assert [address for _, what, address in world.kind.calls if what == "fetch"] == [_page(2)]
+    assert [e for e in world.events if e[1][0] == covered] == [
+        ("list", (covered, access_list.UNREAD))
+    ]
+    assert world.retired_with == [{}]
+
+
+def test_a_turn_counts_the_items_it_left_to_a_collection_wide_copy(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.app import source_covering
+
+    _in_mirror(monkeypatch, {})
+    world.rows = {A: _complete(A, "old-a", timedelta(hours=1), single_presenter_opt_in=True)}
+    world.kind.opens = {A: [ListedItem(_page(1), EDITED), ListedItem(_page(2), EDITED)]}
+    cover = _Cover({domain.mirror_uri(_page(2), SID)})
+    bound: list[Any] = []
+
+    async def _cover_for(src: Any, detail: Any) -> _Cover:
+        bound.append(src.source_id)
+        return cover
+
+    monkeypatch.setattr(source_covering, "cover_for", _cover_for)
+    started = time.monotonic()
+    run = sync.Pass(budget=PassBudget(started, started + 600), left=1000)
+    result = asyncio.run(listing.turn(dataclasses.replace(WIKI, mirror=""), {}, run))
+    assert bound == [SID]
+    assert result.kind_state[source_covering.COVERED_KEY] == 1
+    assert [address for _, what, address in world.kind.calls if what == "fetch"] == [_page(1)]

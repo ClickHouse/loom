@@ -14,8 +14,9 @@ pytest.importorskip("tree_sitter_ruby")
 from server.code.app.index.ingest_chunks import _chunks_for
 from server.code.app.index.ingest_edges import (
     _lane_site_edges,
-    _py_island_edges,
+    _sql_lane_edges,
     _symbol_dialects_for,
+    sql_lane,
 )
 from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.app.index.ingest_resolve import _resolve_lane_includes
@@ -1507,7 +1508,8 @@ end
     assert {s.qualified_name.split("::")[0] for s in pf.symbols} == {"/.setup"}
     assert {qualified_name_class(s.qualified_name) for s in pf.symbols} == {"script"}
     # the edge stage names each statement as the parse did
-    edges = asyncio.run(_py_island_edges(_Repo(set(), {}), "o", "n", pf))
+    lane = sql_lane(pf)
+    edges = asyncio.run(_sql_lane_edges(_Repo(set(), {}), "o", "n", lane))
     assert [(e.edge_kind, e.to_qualified_name) for e in edges] == [("writes", "/.setup::entries")]
     assert {e.from_symbol_id for e in edges} <= {s.id for s in pf.symbols}
 

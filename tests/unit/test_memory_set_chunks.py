@@ -256,6 +256,44 @@ async def test_chunks_carry_the_writers_user() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("head", "stored"), [({"source_class": "external"}, "external"), ({}, "")])
+async def test_chunks_store_the_class_of_their_memory_row(
+    head: dict[str, Any], stored: str
+) -> None:
+    """A long value's chunks store the class of the memory row the write committed, and
+    none for a row that carries none: memory.ask's probation reads a chunk whose memory
+    row it finds no live version of by it."""
+    ch = _CH()
+    await sc.write_set_chunks(
+        _input(_NOTE_5KB),
+        head=head,
+        memory_type="semantic",
+        limit=_LIMIT,
+        ch=ch,
+        embedder=_BatchEmbedder(),
+    )
+    rows = ch.rows_for("loom.memory_chunks")
+    assert rows and {r["source_class"] for r in rows} == {stored}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("live", "stored"), [({"source_class": "external"}, "external"), ({}, "")])
+async def test_a_tombstone_carries_the_chunks_class_forward(
+    live: dict[str, Any], stored: str
+) -> None:
+    """The row that retires a chunk replaces it, so it stores the class the chunk stored;
+    a chunk read without one keeps none."""
+    ch = _CH(routes=[("FROM loom.memory_chunks FINAL", [{**_live_row(0, "old text"), **live}])])
+    n = await sc.tombstone_set_chunks(
+        org="test", namespace="ops-alerts", memory_key=_KEY, user_id="-", ch=ch
+    )
+    [row] = ch.rows_for("loom.memory_chunks")
+    assert n == 1 and row["source_class"] == stored and row["tombstoned_at"] is not None
+    (read,) = [sql for sql in ch.query_all_sqls if "FROM loom.memory_chunks FINAL" in sql]
+    assert "source_class" in read.split("FROM loom.memory_chunks")[0]
+
+
+@pytest.mark.asyncio
 async def test_a_tombstone_carries_the_chunks_user_forward() -> None:
     live = {**_live_row(0, "old text"), "user_id": "u-42"}
     ch = _CH(routes=[("FROM loom.memory_chunks FINAL", [live])])

@@ -63,8 +63,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(settings, "memory_search_abstain_threshold", 0.3)
     monkeypatch.setattr(settings, "memory_search_code_changed_places", 3)
     set_request_repo(HERE)
-    set_request_repos("")
-    set_request_lineage("")
     return env
 
 

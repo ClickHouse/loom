@@ -89,6 +89,7 @@ _CODE_CALLS: dict[str, tuple[dict[str, Any], str]] = {
 
 
 _KEY = "key-canary"
+_ADDRESS, _OTHER_ADDRESS = "doc://made-up/one", "doc://made-up/two"
 _COPY = OPERATIONS_BY_NAME["memory.copy_to"]
 
 
@@ -368,6 +369,25 @@ def test_a_row_in_a_namespace_the_gate_checked_keeps_the_names_the_call_sent(
         assert row.args["memory_key"] == _KEY and row.args["limit"] == "7"
         assert row.args["description"].endswith(_DIGEST)
         assert row.memory_key == (_KEY if transport == "http" else "")
+
+
+@pytest.mark.parametrize("transport", ["http", "mcp"])
+def test_a_row_copies_a_count_only_where_its_op_declares_it_and_the_field_takes_it(
+    env: _Env, transport: str
+) -> None:
+    """Fails when the row of a served call, over either transport, loses the count its
+    op declares, or holds an entry under the name of a count its op does not declare or
+    under `source_id`; or when the row of a call refused for a count its field does not
+    take holds an entry under that count's name."""
+    assert not {"top_k", "source_id"} & set(env.gated.input_model.model_fields)
+    sent = {**_keyed("n"), "top_k": _ADDRESS, "source_id": _OTHER_ADDRESS}
+    row = _serve(env, env.gated, sent, transport)
+    assert row.args["limit"] == "7"
+    assert not {"top_k", "source_id"} & set(row.args)
+    unread = {**_keyed("n"), "limit": _ADDRESS}
+    refused = _refused(env, env.gated, unread, transport, "VALIDATION_FAILED")
+    assert "limit" not in refused.args
+    assert refused.args["memory_key"] == _KEY
 
 
 @pytest.mark.parametrize("transport", ["http", "mcp"])

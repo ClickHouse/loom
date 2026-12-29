@@ -3,17 +3,19 @@ being derived again is removed with cause `rolling_expired`, and one purge-worke
 leaves no row of it in any table of `PURGED_TABLES`; `knowledge.restore` answers
 `purged` with that cause in the copy's namespace and as for a missing document in
 another. The same holds for a copy a removed source kept. The leg stamps the decisions
-mined from a source before its window, and the decision cascade then purges the unpinned
-one from every table and keeps the pinned one with its edge's quotes emptied. Removing a
-rolling source queues the purge of every copy it wrote: one pass of the revocation leg
-leaves no row of them in any purged table and files one `knowledge.source.copies_purged`
-receipt with cause `source_removed`, which `audit.list` answers its namespace's admin.
+mined from a source before its window, and the decision cascade then purges each from
+every table, a pinned one too: a provider's terms keep no decision a person stood behind.
+Removing a rolling source queues the purge of every copy it wrote: one pass of the
+revocation leg leaves no row of them in any purged table and files one
+`knowledge.source.copies_purged` receipt with cause `source_removed`, which `audit.list`
+answers its namespace's admin.
 
 A defect these fail on: a statement of the leg the schema refuses (the stale read, the
 state read and write, the removal), a removal under another cause or mechanism, a copy
 left in a table, a restore that answers another cause or answers in another namespace,
-a removed source's copy left, a decision stamp the cascade does not act on, and a removal
-that leaves a rolling source's copy or files no receipt.
+a removed source's copy left, a decision stamp the cascade does not act on or keeps a
+pinned decision for, and a removal that leaves a rolling source's copy or files no
+receipt.
 
 Each case sweeps its own source in-process (`rolling_sweep.sweep`) and runs the purge
 worker's batch on its own records, not a pass, so another test's sources and records are
@@ -201,7 +203,7 @@ async def test_a_removed_sources_kept_copy_leaves_every_table_by_its_window(
     await _expired_and_purged(ch_client, removed, uri)
 
 
-async def test_the_decisions_mined_before_the_window_go_and_a_pinned_one_loses_its_quote(
+async def test_the_decisions_mined_before_the_window_go_a_pinned_one_too(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from server.settings import settings
@@ -222,9 +224,8 @@ async def test_the_decisions_mined_before_the_window_go_and_a_pinned_one_loses_i
         tags = {"_tags": [source_tag(NAME)]}
         await lineage.record_mined(org, ns, key, ns, uri, section, outcome, tags)
         keys[section] = key
-    gone, pinned = keys["Launch"], keys["Price"]
-    await lineage.pin(org, ns, pinned)
-    gone_id = (await lineage.rows(org, ns))[gone]["memory_id"]
+    await lineage.pin(org, ns, keys["Price"])
+    ids = {k: str(r["memory_id"]) for k, r in (await lineage.rows(org, ns)).items()}
 
     tally = await _sweep(src)
     assert tally.decisions_marked == 2
@@ -234,21 +235,17 @@ async def test_the_decisions_mined_before_the_window_go_and_a_pinned_one_loses_i
         await lineage.projected(org, ns)
         await decision_cascade.cascade_namespace(org, ns, [ns], Counter())
         states = {e["memory_key"]: e for e in await lineage.edges(org, namespace=ns)}
-        if states[gone]["state"] == "deleted":
+        if {states[k]["state"] for k in keys.values()} == {"deleted"}:
             break
-    assert (states[gone]["state"], states[gone]["cause"], states[gone]["quotes"]) == (
-        "deleted",
-        "rolling_expired",
-        "[]",
-    )
-    assert gone not in await lineage.rows(org, ns)
-    assert await _ids_left(org, ns, gone, [gone_id]) == {}
-    # The pinned decision stays, its edge kept (or released once its document stays
-    # live) with no quote of the copy.
-    kept = states[pinned]
-    assert kept["state"] in ("kept", "live") and kept["quotes"] == "[]"
-    assert pinned in await lineage.rows(org, ns)
-    assert (await lineage.rows(org, ns))[pinned]["tombstoned_at"] is None
+    left = await lineage.rows(org, ns)
+    for key in keys.values():
+        assert (states[key]["state"], states[key]["cause"], states[key]["quotes"]) == (
+            "deleted",
+            "rolling_expired",
+            "[]",
+        )
+        assert key not in left
+        assert await _ids_left(org, ns, key, [ids[key]]) == {}
 
 
 async def test_a_removal_purges_every_copy_of_a_rolling_source_with_one_receipt(

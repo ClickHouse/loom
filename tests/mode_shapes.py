@@ -726,6 +726,13 @@ P_KEPT: tuple[Kept, ...] = (
                 "knowledge_source_archive_imports",
             ),
             *_seq("erasure.store.steps_compliance_exports.blank_by_user", "compliance_exports"),
+            # the bindings that name the user as accountable: the registry rows the first
+            # boot copied, then every older version of the registry's rows
+            *_seq("knowledge.store.sources.admission_holders", "knowledge_sources"),
+            *_seq(
+                "erasure.store.steps_knowledge_sources.delete_replaced_accountable",
+                "knowledge_sources",
+            ),
             *_seq("erasure.store.steps_lineage._scrub", "decision_sources", "documents"),
             # the links, aliases, facet values, derivation records and audit samples the
             # user wrote or that name the user, each table pair read by whole key

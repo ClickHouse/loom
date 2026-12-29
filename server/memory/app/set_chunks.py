@@ -68,6 +68,8 @@ _CHUNK_COLUMNS = (
     "caption",
     "source_url",
     "source_local_path",
+    # The class the row's write stored (`write_set_chunks`).
+    "source_class",
     # The memory row's label set and removals (`label_scope.DEPENDENT_COLUMNS`).
     *label_scope.DEPENDENT_COLUMNS,
 )
@@ -215,6 +217,7 @@ def _chunk_state_row(
             "line_end": int(r.get("line_end") or 0),
             "run_id": str(r.get("run_id") or "-"),
             "user_id": str(r.get("user_id") or "-"),
+            "source_class": str(r.get("source_class") or ""),
             "created_at": r.get("created_at") or stamp,
             "tombstoned_at": None if live else stamp,
             **label_scope.carried(r, label_scope.DEPENDENT_COLUMNS),
@@ -473,9 +476,9 @@ async def write_set_chunks(
 ) -> int:
     """Write the verbatim chunks of a long memory.set value; the number of
     chunk rows written (0 when the value is short, the type is not
-    searchable, or the setting is off). Each chunk carries the label set and
-    removals of `head`, the memory row the write committed (the defaults for a row
-    without them).
+    searchable, or the setting is off). Each chunk carries the label set,
+    removals and source class of `head`, the memory row the write committed (the
+    defaults for a row without them).
 
     Called AFTER the fact row and its embedding are committed (on ClickHouse, inserted;
     under Postgres a write answering at its commit may not be published yet): the chunks
@@ -550,6 +553,7 @@ async def write_set_chunks(
                 "line_start": int(line_start),
                 "line_end": int(line_end),
                 "source_url": session_id,
+                "source_class": str(head.get("source_class") or ""),
                 "created_at": now,
                 "tombstoned_at": None,
                 **label,

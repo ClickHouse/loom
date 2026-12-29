@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import Any, Never
 
 import pytest
 
@@ -114,7 +115,7 @@ def graph(monkeypatch):
     return graph
 
 
-async def run(name="start", flow_to="sink", **kwargs):
+async def run(name: str = "start", flow_to: str = "sink", **kwargs: Any) -> dict[str, Any]:
     query = CodeEditContextInput(name=name, flow_to=flow_to, **kwargs)
     answer = await handle_code_edit_context(query)
     assert answer.tokens_returned == estimate_json_tokens(answer.model_dump(mode="json"))
@@ -1032,3 +1033,57 @@ async def test_unavailable_second_base_still_protects_its_implementation(graph, 
     assert out[0].body and out[-1].body
     assert all(bool(u.body) == (members == 3) for u in out[1:-1])
     assert not graph.bodies
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("pending", "repair_pending"),
+        ("late", "repair_pending"),
+        ("head", "shipment_changed"),
+        ("failed", "shipment_changed"),
+        ("missing", "unpublished"),
+        ("clear", ""),
+    ],
+)
+async def test_external_flow_checks_both_sets_of_repair_queues(
+    graph: Any, monkeypatch: pytest.MonkeyPatch, change: str, reason: str
+) -> None:
+    from server.code.app import shipments
+    from server.code.domain.index.state import SHIPMENT_KEY
+    from server.core.ch import sequential_reads_active
+
+    graph.node("start", "    sink()")
+    graph.link("start", "sink")
+    monkeypatch.setattr(shipments, "external", lambda *_: True)
+    reads: list[bool] = []
+
+    async def states(org: str, namespaces: list[str]) -> tuple[dict[str, Any], int]:
+        assert sequential_reads_active()
+        assert org == "o" and namespaces == ["n"]
+        reads.append(bool(graph.reads))
+        late = len(reads) == 2
+        if late and change == "failed":
+            raise OSError("unavailable")
+        head = OTHER if late and change == "head" else SHA
+        active = change == "pending" or (late and change == "late")
+        rows = {
+            SHIPMENT_KEY: {"value": "one"},
+            "dependents_rederive": {"value": "1" if active else "0"},
+        }
+        if change != "missing":
+            rows["git_head"] = {"value": head}
+        return {"n": rows}, 1
+
+    async def extra(*args: Any, **kwargs: Any) -> Never:
+        pytest.fail("the shipment read already includes publication state")
+
+    monkeypatch.setattr(graph, "state_with_clock", states, raising=False)
+    graph.get_states = extra
+    result = await run()
+    if reason:
+        assert result == {"status": "drift", "stop": reason}
+    else:
+        assert result["status"] == "found" and result["head"] == SHA
+    assert reads == [False, change not in ("pending", "missing")]
+    assert graph.generation == (1 if change in ("pending", "missing") else 2)

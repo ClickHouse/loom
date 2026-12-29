@@ -35,14 +35,17 @@ from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
 from server.erasure.store import census, mutations, steps_memory
 from server.knowledge.domain.chunk_terms import version_id_sql
 from server.knowledge.store import chunks as chunks_repo
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import (
+    LEVEL_WITH_THE_VIEW_SETTING_OFF,
+    add_insert_settings,
+    past_rate_limit_sync,
+    unique_org,
+)
 
 pytestmark = [pytest.mark.oldest_clickhouse, pytest.mark.usefixtures("ch_target_required")]
 
 DIM = 3072
 MODEL = "fake-ngram-fixture"
-# The newest level at which the server's default for the view setting is 0.
-LEVEL_WITH_THE_SETTING_OFF = "26.1"
 # ClickHouse's VIOLATED_CONSTRAINT.
 VIOLATED_CONSTRAINT = 469
 
@@ -152,21 +155,11 @@ def _one_batch(ch: CHClient, monkeypatch: pytest.MonkeyPatch) -> None:
     the view setting is 0: each names the same deduplication token, as the retries of
     one insert do, and the `compatibility` level before the default became 1. A setting
     the statement names itself wins over the level."""
-    token = uuid.uuid4().hex
-    send = ch.insert
-
-    async def insert(
-        table: str, rows: list[dict[str, Any]], settings: Any = None, **kw: Any
-    ) -> None:
-        if table == "loom.chunks":
-            settings = {
-                **(settings or {}),
-                "insert_deduplication_token": token,
-                "compatibility": LEVEL_WITH_THE_SETTING_OFF,
-            }
-        await send(table, rows, settings, **kw)
-
-    monkeypatch.setattr(ch, "insert", insert)
+    added = {
+        "insert_deduplication_token": uuid.uuid4().hex,
+        "compatibility": LEVEL_WITH_THE_VIEW_SETTING_OFF,
+    }
+    add_insert_settings(ch, monkeypatch, added, into="loom.chunks")
 
 
 class _Refusal:

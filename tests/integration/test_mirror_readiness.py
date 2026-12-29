@@ -16,6 +16,7 @@ import httpx
 import pytest
 
 from tests.integration._in_process import run
+from tests.unit._fleet import lowest_live
 
 SWITCH = "knowledge_mirrored_sources_enabled"
 RESTART = "set LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED and restart"
@@ -73,9 +74,6 @@ def test_a_red_prerequisite_keeps_mirrors_off_and_every_surface_names_it(
     from server.knowledge.domain.sources import REASON_MIRRORED_SOURCES_OFF
     from server.settings import settings
 
-    async def current(_ch: Any, migration: int) -> bool:
-        return True
-
     async def red() -> bool:
         return False
 
@@ -83,10 +81,9 @@ def test_a_red_prerequisite_keeps_mirrors_off_and_every_surface_names_it(
     monkeypatch.setitem(
         mirror_readiness._registered, held.name, dataclasses.replace(held, check=red)
     )
-    monkeypatch.setattr(instances, "fleet_state", current)
+    lowest_live(monkeypatch, instances.schema_version())
     monkeypatch.setattr(settings, "knowledge_mirrored_sources_enabled", True)
     monkeypatch.setattr(mirror_readiness, "_kept", (0.0, False))
-    instances._fleet.clear()
 
     async def surfaces() -> tuple[Any, ...]:
         with pytest.raises(PreconditionFailedError) as refused:

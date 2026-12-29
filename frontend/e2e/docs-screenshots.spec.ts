@@ -1311,7 +1311,7 @@ test.describe("docs screenshots", () => {
     await page.goto("/memories");
     await page.getByText("api/rate-limit/public", { exact: true }).first().click();
     const drawer = page.getByRole("dialog");
-    await expect(drawer.getByText("Conflicts with 1 other memory")).toBeVisible();
+    await expect(drawer.getByText("Check this conflict before relying on the memory.")).toBeVisible();
     await drawer.getByRole("button", { name: /History/ }).click();
     const provenance = drawer.getByRole("button", { name: /Provenance/ });
     await provenance.click();

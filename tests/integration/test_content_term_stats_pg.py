@@ -21,7 +21,7 @@ from server.core import ch, content_directory
 from server.core.content_directory import Entry
 from server.knowledge.app import content_bm25, content_term_stats
 from server.knowledge.domain import content_postings as postings
-from server.knowledge.store import content_postings as store
+from server.knowledge.store import content_search as search_store
 from server.knowledge.store import content_term_stats as rollup
 from server.settings import settings
 from tests.integration import _content_documents as documents
@@ -30,6 +30,8 @@ from tests.integration._content_shards import (
     own_shards,
     refresh_term_stats,
     settle_term_changes,
+    shard_term_counts,
+    term_stats,
 )
 from tests.integration._resources import ch_client_from_env, unique_org
 
@@ -62,35 +64,6 @@ async def _namespace(
     return c, ns, entry
 
 
-async def _rollup(ns: documents.Ns, shard: int) -> dict[int, tuple[int, int, list[Any]]]:
-    """The cell's rows of the namespace's slice on `shard`, by term."""
-    rows = await ch.get_client().query_all(
-        f"SELECT term, chunks, postings, crossings FROM {rollup.TABLE} FINAL "
-        "WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND shard = {shard:UInt64}",
-        {"org_id": ns.org_id, "ns_id": ns.ns_id, "shard": shard},
-    )
-    return {
-        int(r["term"]): (int(r["chunks"]), int(r["postings"]), [tuple(x) for x in r["crossings"]])
-        for r in rows
-    }
-
-
-async def _shard_counts(
-    c: ch.ContentShardClient, ns: documents.Ns
-) -> dict[int, tuple[int, int, list[Any]]]:
-    """The shard's `term_df` counts of the namespace (`stats_sql`), by term, less the terms
-    it no longer counts, which the rollup holds as deleted."""
-    rows = await c.query_all(
-        store.stats_sql("org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64}"),
-        {"org_id": ns.org_id, "ns_id": ns.ns_id},
-    )
-    return {
-        int(r["term"]): (int(r["chunks"]), int(r["postings"]), [tuple(x) for x in r["crossings"]])
-        for r in rows
-        if (int(r["chunks"]), int(r["postings"])) != (0, 0)
-    }
-
-
 async def _stamp(ns: documents.Ns, shard: int) -> int:
     rows = await ch.get_client().query_all(
         f"SELECT toUnixTimestamp64Milli(refreshed) AS at FROM {rollup.TABLE} FINAL "
@@ -108,15 +81,17 @@ async def test_the_refresh_copies_the_shards_counts_again_and_picks_up_a_delta(
     c, ns, _ = await _namespace(unique_org("ts-refresh"), "docs", shard)
     first = await documents.write(c, ns, "a", _TEXT)
     await refresh_term_stats([shard])
-    copied = await _rollup(ns, shard)
-    assert copied == await _shard_counts(c, ns)
+    copied = await term_stats(ns.org_id, ns.ns_id, shard)
+    assert copied == await shard_term_counts(c, ns.org_id, ns.ns_id)
     assert set(copied) == {postings.CORPUS_TERM, *(p.term for p in first)}
     assert copied[postings.CORPUS_TERM][:2] == (3, 9)
     stamp = await _stamp(ns, shard)
 
     # Nothing changed since: the next pass reads no hour and writes nothing.
     await refresh_term_stats([shard])
-    assert await _rollup(ns, shard) == copied and await _stamp(ns, shard) == stamp
+    assert (
+        await term_stats(ns.org_id, ns.ns_id, shard) == copied and await _stamp(ns, shard) == stamp
+    )
     # An hour read again writes the same rows.
     await c.execute(
         "INSERT INTO term_changes (org_id, ns_id, term, hour) "
@@ -125,15 +100,15 @@ async def test_the_refresh_copies_the_shards_counts_again_and_picks_up_a_delta(
         {"org_id": ns.org_id, "ns_id": ns.ns_id},
     )
     await refresh_term_stats([shard])
-    assert await _rollup(ns, shard) == copied
+    assert await term_stats(ns.org_id, ns.ns_id, shard) == copied
     assert await _stamp(ns, shard) > stamp
 
     # The document ends and another is written: an ended term is deleted.
     await documents.end(c, ns, "a", first)
     await documents.write(c, ns, "b", ["alpha zeta"])
     await refresh_term_stats([shard])
-    now = await _rollup(ns, shard)
-    assert now == await _shard_counts(c, ns)
+    now = await term_stats(ns.org_id, ns.ns_id, shard)
+    assert now == await shard_term_counts(c, ns.org_id, ns.ns_id)
     assert set(now) == {postings.CORPUS_TERM, *content_bm25.query_terms("alpha zeta")}
     assert now[postings.CORPUS_TERM][:2] == (1, 2)
 
@@ -164,9 +139,9 @@ async def test_an_hour_of_more_terms_than_a_page_is_read_in_pages_and_a_cut_turn
     assert int(left[0]["n"]) == len(words) + 1 - page
     # The next pass reads the rest, the corpus row with it.
     await content_term_stats.refresh([shard])
-    copied = await _rollup(ns, shard)
+    copied = await term_stats(ns.org_id, ns.ns_id, shard)
     assert len(copied) == len(words) + 1
-    assert copied == await _shard_counts(c, ns)
+    assert copied == await shard_term_counts(c, ns.org_id, ns.ns_id)
     assert not await rollup.settled_hours(c, settle)
 
 
@@ -179,15 +154,18 @@ async def test_a_word_only_documents_written_since_the_refresh_hold_is_found(
     await refresh_term_stats([shard])
     await documents.write(c, ns, "b", ["alpha newword"])
     terms = content_bm25.query_terms("newword")
-    scope = await content_bm25.scope_stats(ns.org_id, [(ns.ns_id, shard)], terms)
+    scope = await content_bm25.scope_stats(
+        ns.org_id, [(ns.ns_id, shard)], terms, max_age_s=math.inf
+    )
     assert scope.terms == {}
     plan = content_bm25.lexical_plan(scope, terms, 1.0)
     assert [r.limit is not None for r in plan.reads] == [True]
-    sql, params = content_bm25.leg_statement(
-        ns.org_id, [ns.ns_id], plan, store.readable_groups({ns.ns_id: [0]})
-    )
-    hits = await store.leg(c, sql, params)
-    assert {h.doc_key8 for h in hits} == {postings.doc_key8(documents.doc_key("b"))}
+    # The candidate statement's lexical arm, the reader's bitmap holding group index 0.
+    params: dict[str, Any] = {"org_id": ns.org_id, "rg": [0]}
+    summed = plan.summed
+    arm = search_store.lexical_sql(params, [ns.ns_id], plan.reads, summed.idfs, summed.avgdl, 10)
+    rows = await c.query_all(f"WITH bitmapBuild({{rg:Array(UInt32)}}) AS _r0 {arm}", params)
+    assert {int(r["doc_key8"]) for r in rows} == {postings.doc_key8(documents.doc_key("b"))}
 
 
 async def test_a_whole_org_plan_reads_the_rollup_once_and_no_shards_term_df(
@@ -213,10 +191,11 @@ async def test_a_whole_org_plan_reads_the_rollup_once_and_no_shards_term_df(
 
     tag = f"it-scope-{uuid.uuid4().hex[:12]}"
     with ch.query_tag(tag):
-        scope = await content_bm25.scope_stats(org_id, scope_slices, terms)
+        scope = await content_bm25.scope_stats(org_id, scope_slices, terms, max_age_s=math.inf)
         plan = content_bm25.lexical_plan(scope, terms, 1.0)
         # A second search of the scope is served from the process's entry.
-        assert await content_bm25.scope_stats(org_id, scope_slices, terms) == scope
+        again = await content_bm25.scope_stats(org_id, scope_slices, terms, max_age_s=math.inf)
+        assert again == scope
     # The scope's three documents: 1 + 2 + 3 chunks of 3, 4 and 2 words.
     assert (scope.chunks, scope.length) == (6, 3 + (3 + 4) + (3 + 4 + 2))
     assert {t: s.chunks for t, s in scope.terms.items()} == {
@@ -236,7 +215,7 @@ async def test_a_whole_org_plan_reads_the_rollup_once_and_no_shards_term_df(
 
     client = ch_client_from_env()
     try:
-        client.command("SYSTEM FLUSH LOGS")
+        client.command("SYSTEM FLUSH LOGS query_log")
         found = client.query(
             "SELECT query_kind, tables FROM system.query_log "
             "WHERE type = 'QueryFinish' AND splitByChar(' ', log_comment)[1] = {tag:String} "

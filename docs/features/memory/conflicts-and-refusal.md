@@ -413,8 +413,8 @@ policy, a row is retired only behind a row whose source stands at least as high
 
 `memory.set` with `pinned: true`, or `memory.pin`, writes a fact and marks it pinned. The
 two are the same write but for one thing: a `memory.pin` of the value its key already
-serves keeps the row's source trace, class and resource id where the request names none,
-and a `memory.set` stores what its request says
+serves keeps each of the row's source trace, class and resource id its request does not
+change, and a `memory.set` stores what its request says
 ([actor and source class](history-and-provenance.md#who-wrote-it-actor-and-source-class)).
 A pin is a write-time rule, not a ranking hint:
 
@@ -597,6 +597,10 @@ The op takes the change's `fingerprint` and the memory's `current.version_text`:
 - When the memory changed after the person read it, the answer is 409 `MEMORY_MOVED` with
   the memory as it is now, and nothing is written. A pin on another memory of the key or a
   lock refuses an accept as it refuses that person's own edit, and the request stays open.
+- A change that does not wait answers `decided: false` with its `state`, whichever version
+  the call names, and nothing is written. The op keeps no stored answer, so a decision
+  sent again with its `Idempotency-Key` is decided again and answers the state the first
+  call left: `accepted` or `rejected`, or `closed` for a change the memory settled.
 
 Each decision leaves an audit row `memory.change_request` that names the asking agent and
 holds no text. [Erasure](./retention-and-erasure.md) deletes a request with the memory's
@@ -707,10 +711,17 @@ rows is settled as before.
 
 | Decision   | Effect                                                                                                                                                                    |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `revise`   | The chosen row wins: it returns to `active` and its peers are superseded behind it (`superseded_by`), as the conflict resolver retires a row.                             |
-| `contract` | The chosen row is wrong: it is tombstoned and its peers return to `active`.                                                                                               |
-| `allow`    | Both are distinct: every row returns to `active` and each key pair goes on the allowlist (`loom.conflict_allowlist`).                                                     |
+| `revise`   | Keep the chosen memory and supersede its disputed peers. Each retired memory links to it through `superseded_by`.                                                         |
+| `contract` | Delete the chosen memory and keep its peers.                                                                                                                              |
+| `allow`    | Keep both sides and save an exception for each eligible key pair in `loom.conflict_allowlist`.                                                                            |
 | `confirm`  | Two definitions of one name disagree: the pair `memory_id` and `peer_id` name is recorded so, and no row changes ([a confirmed disagreement](#a-confirmed-disagreement)). |
+
+Each kept memory returns to `active` when it has no other open pair.
+Suppose A and B disagree with each other and each also disagrees with C.
+Deciding **Allow both** for A and B leaves two comparisons open, A with C
+and B with C. **Keep A** for that pair retires B and leaves A with C.
+Deleting A leaves B with C. An agent can send `peer_id` to name the pair.
+Without it the decision covers every open conflict with the chosen memory.
 
 `reason` goes to the audit trail, with `resolved_by` on a `revise` and a `contract`. An
 `allow` and a `confirm` are recorded under the caller's token: the pair's `allowed_by` is
@@ -735,8 +746,13 @@ pair.
 A resolve decides a row that `conflicts.list` shows. On a row that is not flagged, or on
 a proposal awaiting review, it answers `resolved: false` and changes nothing. A resolve
 writes the row and the peers flagged against it: those that await a decision and name
-the row back in their own `conflict_with`. A row keeps its `conflict_with` once its
-conflict is settled, so a peer settled earlier, revised since or still a proposal is
+the row back in their own `conflict_with`. The links can include earlier decisions.
+Loom removes the link between two memories it allows so that a later flag
+against a third memory cannot reopen their pair. For two sessions of the same key,
+the resolver checks the decision in the version history. An edit to either
+statement can put the pair back in review. Other sessions and keys are
+unaffected.
+A peer settled earlier, revised since or still a proposal is
 neither tombstoned nor returned to `active`, and neither is a peer flagged only against
 other rows. A restatement of a replaced value is decided alone, since the row that
 replaced the value does not name it ([a replaced value's
@@ -753,8 +769,11 @@ as the insert is committed. A refused resolve changes no memory and allowlists n
 and a 503 can be retried as it is.
 
 `allow` writes its pairs once that insert is accepted. When the allowlist write fails,
-the call answers the error with the rows `active` and no pair: a retry answers
-`resolved: false`, and the next write that conflicts flags the rows again.
+the call reports the error. The memories stay live and a later write can
+flag them again. Refresh the queue before retrying. Without `peer_id`, a
+retry can now decide a different pair. With `peer_id`, the removed link
+means a new `allow` follows the rule for definitions below. An administrator
+who repeats the request for two ordinary memories receives a validation error.
 
 An `allow` whose `peer_id` names a memory the row does not list in `conflict_with`
 settles no conflict. It is a decision that two definitions of one name both apply
@@ -1004,7 +1023,10 @@ architecture](../../architecture/memory-architecture.md#the-conflict-resolver).
 ### The Review queue
 
 The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists conflicted pairs and
-applies `conflicts.resolve`. Open **Conflicts** to compare the memories or view
+applies `conflicts.resolve`. When both entries flag each other, a decision starts with that pair.
+Select **Apply to all open conflicts involving A** to include its other
+disagreements. If the queue cannot verify the pair, check the other records
+before deciding. Open **Conflicts** to compare the memories or view
 **Exceptions**, where you can check which pairs may coexist. **Auto-resolved** (below)
 lists automatic retirements. The [dashboard guide](../dashboard.md#the-review-queue)
 also covers [Learnings](./procedures-and-learnings.md#learnings-review-queue).
@@ -1315,6 +1337,24 @@ A `dry_run` call makes the same LLM call per cluster, writes no memory, and reco
 consolidation run and no `loom.memory_drops` row. A merging call asks the model again, so
 its merges can differ from the preview.
 
+Resolve a conflict before you merge similar memories. The preview and the merge leave
+out memories with an open conflict. **Allow both** also keeps each approved value at
+its own key, even when only one side would be in the cluster. If the keys match or one is
+empty, Loom checks that the pair was settled and both values still stand.
+If the decision arrived before its comparison, Loom waits for the missing
+history before it offers either memory.
+An exception by key protects later text too, until an admin removes it under
+**Conflicts**.
+If a member comes under review or receives an exception after the preview,
+`memory.consolidate_apply` skips its cluster as `changed`. Other clusters can still
+merge. If a reviewer is saving **Allow both**, Loom waits for that decision on
+either key. When applying a preview it waits up to two seconds at a time and
+stops waiting after the first 30 seconds of the request.
+If the wait ends first or the reviewer allows both values, Loom
+leaves the group's remaining sources in place. A change to a source while Loom
+prepares the summary also stops the write. A summary already saved stays visible.
+Review the result and preview again.
+
 `memory.consolidate` leaves alone a cluster one of whose keys a
 [required regression suite](../../architecture/regression-suites.md#a-batch-write) covers:
 it asks the model nothing for it, in a `dry_run` too, counts it in
@@ -1333,15 +1373,15 @@ previewed summary and retires the members as a merging call does, with one embed
 for each summary, and records a consolidation run with no model and no tokens. A request
 holds at most 50 clusters, and each is answered with a `status`:
 
-| `status`          | `reason`                                                                                                      | Meaning                                                                                                                                                                                                                                      |
-| ----------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `applied`         | none, or `members_left_live`                                                                                  | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, a member changed while the summary was written and stays beside it.                                                           |
-| `already_applied` | none                                                                                                          | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                                                                   |
-| `skipped`         | `changed`                                                                                                     | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review, labelled `high` or became one only a person may change. |
-| `skipped`         | `unsafe_merge`                                                                                                | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).                                       |
-| `skipped`         | `checks_required`                                                                                             | A required regression suite covers one of the cluster's keys.                                                                                                                                                                                |
-| `skipped`         | `not_reached`                                                                                                 | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                                                      |
-| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `label_pending`, `label_too_wide`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                                                       |
+| `status`          | `reason`                                                                                                      | Meaning                                                                                                                                                                                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `applied`         | none, or `members_left_live`                                                                                  | The summary is stored at `canonical_key` and the keys in `retired_keys` are retired. With `members_left_live`, some sources stayed in place. A source or the summary may have changed or come under review. Compare them before trying again. |
+| `already_applied` | none                                                                                                          | An earlier call stored this summary and the members are gone. Nothing is written, so a resend after a lost answer is safe.                                                                                                                    |
+| `skipped`         | `changed`                                                                                                     | The hash does not verify (an edited text, key or member, or a preview made for another namespace, agent or user), or a member was edited, deleted, pinned, locked, put under review, labelled `high` or became one only a person may change.  |
+| `skipped`         | `unsafe_merge`                                                                                                | The previewed text drops a date, quantity, identifier or name a member states now, or holds fewer of a negation than a member (every negation word counts as "not", a stop or quit form as that word).                                        |
+| `skipped`         | `checks_required`                                                                                             | A required regression suite covers one of the cluster's keys.                                                                                                                                                                                 |
+| `skipped`         | `not_reached`                                                                                                 | The call starts no cluster after 30 seconds. Send these clusters again.                                                                                                                                                                       |
+| `failed`          | `blacklisted`, `key_taken`, `embed_failed`, `label_pending`, `label_too_wide`, `forgotten`, `checks_required` | The summary could not be written. The members stay as they were and a `failed` run records the reason.                                                                                                                                        |
 
 A skipped cluster writes nothing and records no run: preview again to merge what the
 memories hold now. An edited merged text is never applied, since the hash binds the text
@@ -1564,7 +1604,9 @@ charts, its outcome is `no_answer`, its coverage counts `withheld.screen` and na
 nothing, and `loom.done` and the `assistant.ask` answer carry `screen_withheld` (`block`
 or `unavailable`). The chat app then tells the asker, in a private note, that the screen
 held the answer back. Health shows `outbound_screen_unavailable`, with what clears its
-reason, while a replica could not run the screen.
+reason, while a replica could not run the screen. The screen of a mirrored answer still
+runs and withholds, but sets no Health reason and ticks no `loom.outbound_screen.*`
+metric, since its reason can follow what the mirror holds.
 
 The org's admins keep the terms on the dashboard's **Guardrails** page, under **Outbound
 screen terms**, or from a terminal:

@@ -23,6 +23,7 @@ from server.identity.domain.type_tree import ONTOLOGY_TYPES_MIGRATION
 from server.identity.domain.vocabulary import CODE_REFS_MIGRATION, VOCABULARY_MIGRATION
 from server.insights.domain.audit_chain import AUDIT_CHAIN_MIGRATION
 from server.knowledge.app.conformance import PERSON_LISTING_MIGRATION
+from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION_MIGRATION
 from server.knowledge.domain.derived_rules import DERIVED_RULES_MIGRATION
 from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
 from server.knowledge.domain.item_links import SERVED_TEXT_MIGRATION
@@ -641,6 +642,12 @@ def test_the_journal_files() -> None:
         "510_terms_attestation_gate.sql",
         "511_content_term_stats.sql",
         "512_observed_listing.sql",
+        "513_shadow_clusters_gate.sql",
+        "514_collection_wide_ack_gate.sql",
+        "515_rolling_mining_gate.sql",
+        "516_memory_shadow_clusters_gate.sql",
+        "517_audience_admission_gate.sql",
+        "518_memory_chunk_class.sql",
     ]
 
 
@@ -687,6 +694,7 @@ def test_the_gate_constants_name_their_files() -> None:
     assert (MIGRATIONS / f"{LINK_TABLES_MIGRATION}_tracker_link_tables_gate.sql").is_file()
     assert (MIGRATIONS / f"{PERSON_LISTING_MIGRATION}_person_listing_gate.sql").is_file()
     assert (MIGRATIONS / f"{CAPTURE_TURNS_MIGRATION}_capture_turns_apart_gate.sql").is_file()
+    assert (MIGRATIONS / f"{AUDIENCE_ADMISSION_MIGRATION}_audience_admission_gate.sql").is_file()
 
 
 def test_the_catalogue_index_constant_names_its_file() -> None:

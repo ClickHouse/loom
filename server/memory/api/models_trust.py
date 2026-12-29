@@ -382,8 +382,17 @@ DECISION_ROW_EXTRAS = ("quote", "source_gone", "rederiving")
 class DecisionTrustOptional(BaseModel):
     """The decision row's fields on a model that serves rows of every type: set on a
     decision, left out of the answer for any other row, and a people field also on a
-    decision whose record names no one in it. A model with a serializer of its own calls
-    `without_unset_trust` in it."""
+    decision whose record names no one in it. A model that names a `source_class` names
+    there, on a decision row read with its record's people, the copied class that record
+    is read by (`imported` or `external`) when a copy from outside Loom wrote the record,
+    whatever class the row stores (`decision_trust.apply_trust`). A model with a
+    serializer of its own calls `without_unset_trust` in it."""
+
+    # Whether the model's `source_class` is the class its row stores, '' for a row that
+    # stores none (a listing's row), where any other model names the class the row is
+    # read by: the record's class is then joined to the one that row is read by
+    # (`decision_trust.apply_trust`).
+    names_stored_class: ClassVar[bool] = False
 
     @model_serializer(mode="wrap")
     def _omit_unset_trust(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:

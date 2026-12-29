@@ -43,6 +43,7 @@ from server.memory.api.models_labels import Disclosure
 from server.memory.app import (
     blacklist_guard,
     change_requests,
+    decision_trust,
     disclosure,
     graph_holders,
     kind_status,
@@ -1046,12 +1047,6 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         if existing is not None and bool(getattr(existing, "memory_id", ""))
         else str(_uuid.uuid4())
     )
-    # Captured here because `existing` is rebound inside the merge branch below. It
-    # distinguishes a first write to this key from a new version of one that already
-    # existed — both insert a row and reuse the same memory_id, but "learning something new"
-    # vs "restating what we had" is the question the writes panel asks.
-    had_existing_row = existing is not None
-
     # Server-decided provenance: the writer from the token, the class from the op +
     # source_trace convention; the body may only downgrade to external / imported.
     writer_actor = app_provenance.writer_actor()
@@ -1121,7 +1116,7 @@ def _set_build_memory_row(w: _SetWrite) -> None:
     }
     if not input._extracted:
         memory_row |= app_provenance.vouched(existing, new_sha, at=now_naive)
-    memory_row |= _stored_support(w)
+    memory_row |= _stored_support(w, source_trace, source_resource_id)
     if existing is not None:
         # A revision: every column not set above (usage counters, lineage) comes
         # from the live row; the builder resets the ones about the old value.
@@ -1147,7 +1142,10 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # The request's other audit rows name the row it stores only to its readers.
         audit_label.note(memory_row)
     w.memory_id = memory_id
-    w.had_existing_row = had_existing_row
+    # False for a write served no live version of the key, which takes a new memory_id;
+    # true for a new version, which takes the row's own. The commit and the steps after
+    # the answer read it as `created` or `updated`.
+    w.had_existing_row = existing is not None
     w.writer_actor = writer_actor
     w.source_class = source_class
     w.memory_row = memory_row
@@ -1259,47 +1257,92 @@ def _stored_source(w: _SetWrite) -> tuple[str, str, str]:
     (`MemorySetInput._pin_op`) says nothing about where the text came from: the row keeps
     each of the three its request does not change, as the version the request is served
     holds them. A trace or a resource id sent back as that version holds it is kept, not
-    named: a caller that pins a row it read sends both back. The class is the stored one
-    unless the request names a class or another trace, which decide it as on any write,
-    so no version stores a trace beside the class of another one. The trace is kept, and
-    compared, as a new version of the row carries it (`carried_trace`), one only the
-    server writes included: a trace that a read serves and a request may carry
-    (`caller_trace`) is that one. The class is kept as it is stored, so a row that stores
-    none keeps none and reads as copied text (`fenced_class`)."""
+    named: a caller that pins a row it read sends both back. So is a class sent back as
+    a read of that version names it, which is not always the class the row stores: the
+    class the row is read by (`fenced_class`, `imported` for a row that stores none), or
+    on a decision the one a read names with the people of its record (`_class_as_read`).
+    The class is the stored one unless the request names another class or another trace,
+    which decide it as on any write, so no version stores a trace beside the class of
+    another one. The trace is kept, and compared, as a new version of the row carries it
+    (`carried_trace`), one only the server writes included: a trace that a read serves
+    and a request may carry (`caller_trace`) is that one. The class is kept as it is
+    stored, so a row that stores none keeps none and reads as copied text
+    (`fenced_class`)."""
     input = w.input
     trace = getattr(input, "_trace", "") or input.source_trace
     requested = getattr(input, "source_class", None)
     decided = _prov.source_class_for(default="asserted", requested=requested, source_trace=trace)
     if not _restating_pin(w):
         return trace, decided, input.source_resource_id
-    held = carried_trace(w.existing.source_trace)
-    named = trace not in ("", held) or bool((requested or "").strip())
+    served = w.existing
+    carried = carried_trace(served.source_trace)
+    as_read = ("", _prov.fenced_class(served.source_class), w.class_as_read)
+    named = trace not in ("", carried) or (requested or "").strip() not in as_read
     return (
-        trace or held,
-        decided if named else w.existing.source_class,
-        input.source_resource_id or w.existing.source_resource_id,
+        trace or carried,
+        decided if named else served.source_class,
+        input.source_resource_id or served.source_resource_id,
     )
 
 
-def _stored_support(w: _SetWrite) -> dict[str, str]:
-    """The `grounding` and `evidence` columns the write sets. What the row rests on, when
-    the server set it for the write (`MemorySetInput._grounding`): the document an
-    accepted curator's draft cites, or the checked references of a proposal's citations.
-    Else, for a memory.pin that restates the live value and stores the trace and the
-    resource id of the version the request is served (`_stored_source`), the grade and
-    the evidence of that version: they are about that trace and that resource. A pin
-    that names another trace or another resource id sets neither, as any other write,
-    and a revision resets both (`REVISION_RESETS`)."""
+async def _class_as_read(w: _SetWrite) -> str:
+    """The class a read of the version the request is served names with the people of its
+    decision's active record (`decision_trust.class_with_people`), for a memory.pin that
+    restates a decision row (`_restating_pin`) and names a copied class the row alone is
+    not read by (`fenced_class`): a record adds a copied class to a read and no other,
+    and none to a row read as `imported`. A caller that pins a row it read sends that
+    class back, and `_stored_source` then keeps the stored one. This is the one record
+    read of the write path: '' for any other write, which reads none, a pin of another
+    memory type among them. '' too where the record's people were not read, for want of
+    a record or because the read failed (`decision_trust: people_unread` in `degraded`):
+    the class the request names is then stored, as on any write. Of the classes a read
+    can name, only `imported` over a stored `external` is looser than the stored one,
+    since it ends the row's hold (`probation`): a read names it where the record stores
+    `imported` or a class Loom does not know, so a pin that names it keeps the stored
+    class with no record read, whatever the record stores now: a class a read may have
+    named never ends a hold."""
+    existing = w.existing
+    requested = (getattr(w.input, "source_class", None) or "").strip()
+    if (
+        not _restating_pin(w)
+        or existing.memory_type != "decision"
+        or not _prov.names_copied(requested)
+        or _prov.fenced_class(existing.source_class) in (requested, "imported")
+    ):
+        return ""
+    if (existing.source_class, requested) == ("external", "imported"):
+        return requested
+    # `trust_fields` reads for a decision alone, here its people and nothing else.
+    found = await decision_trust.trust_fields(
+        w.input.org, [existing], want=decision_trust.ROW_PEOPLE_WIRE
+    )
+    read = found.get(str(existing.memory_id))
+    if read is None or read.people is None:
+        return ""
+    return decision_trust.class_with_people(
+        _prov.fenced_class(existing.source_class), read.people_class
+    )
+
+
+def _stored_support(w: _SetWrite, trace: str, resource_id: str) -> dict[str, str]:
+    """The `grounding` and `evidence` columns the write sets, given the trace and the
+    resource id its row stores (`_stored_source`). What the row rests on, when the
+    server set it for the write (`MemorySetInput._grounding`): the document an accepted
+    curator's draft cites, or the checked references of a proposal's citations. Else,
+    for a memory.pin that restates the live value and stores the trace and the resource
+    id of the version the request is served, the grade and the evidence of that version:
+    they are about that trace and that resource. A pin that names another trace or
+    another resource id sets neither, as any other write, and a revision resets both
+    (`REVISION_RESETS`)."""
     input = w.input
     if input._grounding:
         return {"grounding": input._grounding, "evidence": input._evidence}
     if not _restating_pin(w):
         return {}
-    held = w.existing
-    trace, _, resource_id = _stored_source(w)
-    if (trace, resource_id) != (carried_trace(held.source_trace), held.source_resource_id):
+    served = w.existing
+    if (trace, resource_id) != (carried_trace(served.source_trace), served.source_resource_id):
         return {}
-    return {"grounding": held.grounding, "evidence": held.evidence}
+    return {"grounding": served.grounding, "evidence": served.evidence}
 
 
 def _restating_pin(w: _SetWrite) -> bool:
@@ -1553,6 +1596,7 @@ async def _set_decided(
         # Above the served version under the other name too, so the new row is the
         # newest the pair serves even before that version is tombstoned.
         w.version = version_over(w.existing, w.version)
+    w.class_as_read = await _class_as_read(w)
     _set_build_memory_row(w)
     w.noted = await _set_read_notes(w)
 

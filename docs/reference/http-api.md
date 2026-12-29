@@ -96,6 +96,19 @@ does not return it.
 `sender_constrained` is true for a token bound to a proof key (its `cnf.jkt` claim), which
 is served only with `Authorization: DPoP` and a proof of that key
 ([tokens bound to the bot's key](../operations/sso.md#tokens-bound-to-the-bots-key-dpop)).
+With `?delegation=true` a bot's own token (an `sa:` subject, not minted from another token,
+not acting for anyone and not an agent of a workload trust) also gets `delegation`,
+whether the bot can ask people for consent to read as them: `deployment_enabled`, whether
+the deployment can issue consent links, that is `LOOM_AUTH_DELEGATION_ENABLED` is on and a
+public address names the consent page (`LOOM_OAUTH_ISSUER` or `LOOM_PUBLIC_BASE_URL`, or
+the org's own host); `registered`, true when it can and the bot is registered with
+`delegation: consented`; `redirect_uris`, the registration's redirect URIs when it is
+registered and otherwise empty; and `unread`, true when the registration could not be
+read, which answers `registered: false`. While `deployment_enabled` is false the
+registration is not read, so `registered` is false whatever the bot holds and the fix is a
+deployment setting. Any other bearer gets no such key, and a server that predates it
+returns none
+([bots that read as a person](../architecture/delegation.md#the-consent)).
 
 The whoami answer is a [stable route](./operations.md#stable-contracts) at contract 1: a
 field it answers is neither removed nor retyped without a new contract number.
@@ -873,6 +886,11 @@ however often it is sent with its key:
 - A call of `knowledge.source.update` sent with `dry_run: true` stores no answer and
   takes no claim: it changes nothing and answers what its caller may read then, so a
   retry with the same key runs it again and a key sent again is never a conflict.
+- A dry run of `skill.decide`, and a `memory.set` or `memory.update_by_id` that names
+  `disclosure`, store no answer and take no claim either: the handler alone decides such
+  a call, so a retry with the same key is decided again and a key sent again is never a
+  conflict. A disclosure sent again is checked on the row as it is then, and a confirm
+  sent again after it landed writes what the same call sent with no key writes.
 - The answer is stored once the call has run. When that store fails, a retry runs the
   call again, except for the writes that record their key with what they write:
   `memory.update` and `memory.update_by_id` (on the revision they write, or in its

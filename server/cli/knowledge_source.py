@@ -73,6 +73,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import shlex
 import sys
 import unicodedata
@@ -111,7 +112,9 @@ from server.cli._client import (
 from server.cli._paths import create_private
 from server.cli._transcript_exports import sanitize_display_title
 from server.core.hashing import sha256_text
+from server.core.principals import GROUP
 from server.knowledge.domain import rate_budget
+from server.knowledge.domain.audience_admission import CONVERSATION_RE
 from server.knowledge.domain.removals import REASONS
 from server.operations.base import PUBLISHER_WAIT_TIMEOUT_S
 
@@ -340,7 +343,7 @@ def _register_assign(ssub: Any) -> None:
         "own",
     )
     _mailing(p_assign, shape=True)
-    _mining(p_assign, left_out=_MINING_LEFT_OUT_ASSIGN)
+    _mining(p_assign, then=_MINING_LEFT_OUT_ASSIGN)
     p_assign.add_argument(
         "--preview-sha256",
         default="",
@@ -349,8 +352,12 @@ def _register_assign(ssub: Any) -> None:
         "printed. Without it the switch is refused, and its preview is printed with the "
         "command that confirms it",
     )
+    _acknowledging(p_assign, "assignment", rights=True)
     p_assign.add_argument(
-        "--dry-run", action="store_true", help="Preview the assignment and write nothing"
+        "--dry-run",
+        action="store_true",
+        help="Preview the assignment and write nothing; prints the Who reads offers "
+        "--access takes and the hash --collection-wide-ack takes",
     )
     p_assign.set_defaults(func=_cmd_assign)
 
@@ -487,10 +494,12 @@ def _register_add(ssub: Any) -> None:
         default=None,
         help="Who reads the copies, chosen here and kept by every update: namespace, every "
         "reader of the namespace; mirrored, only the readers each copy's upstream permission "
-        "list admits, for a kind whose release proves it keeps them (gdrive); observed, only "
-        "the readers who presented their own account and whose last listing held the item, "
-        "for a kind whose release proves it lists per person. Left out: namespace, or what "
-        "the kind's private options set",
+        "list admits, for a kind whose release proves it keeps them (gdrive, and recording "
+        "with config.audience participants); observed, only the readers who presented their "
+        "own account and whose last listing held the item, for a kind whose release proves "
+        "it lists per person. Left out: namespace, or what the kind's private options set. "
+        "A recording source's access follows its config.audience: leave it out or send the "
+        "matching one (another is refused access_audience_mismatch)",
     )
     _items(p_add)
     _include(p_add, "default docs, slides, pdf, pptx")
@@ -556,9 +565,15 @@ def _register_add(ssub: Any) -> None:
         help="recording: delete Loom's copies of transcripts Zoom deletes, from the first "
         "sync pass; default off",
     )
-    p_add.add_argument("--dry-run", action="store_true", help="Probe and store nothing")
+    _acknowledging(p_add, "add", rights=False)
+    p_add.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Probe and store nothing; prints the Who reads offers --access takes and the "
+        "hash --collection-wide-ack takes",
+    )
     p_add.add_argument("--profile-file", metavar="FILE", help=_PROFILE_FILE_ADD)
-    _mining(p_add, left_out=_MINING_LEFT_OUT_ADD)
+    _mining(p_add, then=_MINING_LEFT_OUT_ADD)
     _mining_options(p_add)
     p_add.add_argument(
         "--backfill-days",
@@ -866,7 +881,7 @@ def _register_update(ssub: Any) -> None:
         help="A recording source's whole config as a JSON file (- reads standard input); it "
         "replaces the stored one",
     )
-    _mining(p_update)
+    _mining(p_update, then=_MINING_ROLLING_UPDATE)
     _mining_options(p_update)
     _pausing(p_update)
     _attesting(p_update)
@@ -900,6 +915,8 @@ def _register_update(ssub: Any) -> None:
         "access list is older than this, a read asks the source before serving it and "
         "withholds it when the source gives no answer; 0 turns it off. Given alone.",
     )
+    _acknowledging(p_update, "update", rights=True)
+    _admitting(p_update)
     _profiling(p_update)
     p_update.add_argument(
         "--derivation",
@@ -912,6 +929,51 @@ def _register_update(ssub: Any) -> None:
     _unfurling(p_update)
     _duplicate_reason(p_update, "; '' clears it. A namespace admin's, given alone.")
     p_update.set_defaults(func=_cmd_update)
+
+
+def _admitting(p: argparse.ArgumentParser) -> None:
+    """`update`'s audience admission flags, given with no other change but `--dry-run`."""
+    p.add_argument(
+        "--audience-admission",
+        action="append",
+        default=[],
+        metavar="BOT=GROUP@CONVERSATION",
+        help="A source read per item: enrol bot BOT and bind it to group audience GROUP "
+        "(group:<id>) in the private conversation CONVERSATION a chat source of the "
+        "collection holds; BOT=GROUP with --host-enforced. Repeatable: the flags name every "
+        "binding the source keeps, and replace the stored ones. A namespace admin's, on "
+        "their own sign-in; --dry-run prints what each binding admits and the hash "
+        "--preview-sha256 confirms",
+    )
+    p.add_argument(
+        "--no-audience-admission",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Clear every bot enrolled on the source",
+    )
+    p.add_argument(
+        "--accountable",
+        default=None,
+        metavar="EMAIL",
+        help="With --audience-admission: the active person accountable for every binding the "
+        "run names; by default you. Bindings that name different people are set on the "
+        "source card's Answer in team channels",
+    )
+    p.add_argument(
+        "--host-enforced",
+        action="store_true",
+        help="With --audience-admission: the bot's host keeps its answers to each group, so "
+        "every binding the run names is BOT=GROUP, with no conversation. Host-enforced "
+        "bindings beside ones in a conversation are set on the source card",
+    )
+    p.add_argument(
+        "--preview-sha256",
+        default=None,
+        metavar="HASH",
+        help="With --audience-admission: the preview_sha256 its --dry-run printed, which a "
+        "binding the source does not hold needs",
+    )
 
 
 def _unfurling(p: argparse.ArgumentParser) -> None:
@@ -988,6 +1050,50 @@ _PROFILE_FILE_ADD = (
 PROFILE_APPLY_HINT = "dry run: nothing was written; a namespace admin re-runs with --apply to write"
 
 
+def _acknowledging(p: argparse.ArgumentParser, call: str, *, rights: bool) -> None:
+    """The acknowledgement flags of an add, an assignment or an update."""
+    p.add_argument(
+        "--collection-wide-ack",
+        default=None,
+        metavar="HASH",
+        help=f"The ack_hash the {call}'s --dry-run printed: acknowledges what the source "
+        "exposes to every reader of its collection and the readers it counted",
+    )
+    if rights:
+        p.add_argument(
+            "--upstream-rights",
+            choices=("per_item", "none"),
+            default=None,
+            help="Of a worker, push or table source read by every reader of the namespace: "
+            "whether its upstream restricts items per reader (per_item, which then needs "
+            "--collection-wide-ack) or not (none)",
+        )
+
+
+def _who_reads_lines(out: Mapping[str, Any]) -> list[str]:
+    """A dry run's Who reads offers, each with whether it needs the acknowledgement, and the
+    hash `--collection-wide-ack` takes with what it acknowledges; none from an answer
+    without them."""
+    lines = []
+    offers = [p for p in out.get("paths") or () if isinstance(p, dict)]
+    if offers:
+        words = [
+            f"{p.get('access')}" + (" (needs --collection-wide-ack)" if p.get("needs_ack") else "")
+            for p in offers
+        ]
+        lines.append("Who reads, as --access takes it: " + ", ".join(words))
+    if digest := out.get("ack_hash"):
+        found = out.get("exposure") or {}
+        roots = len(found.get("roots") or []) + int(found.get("more_roots") or 0)
+        lines.append(
+            f"Every reader of the collection reads it: {roots} root(s), "
+            f"{int(found.get('counted') or 0)} item(s) counted, "
+            f"{int(out.get('reader_count') or 0)} reader(s). Acknowledge with "
+            f"--collection-wide-ack {digest}"
+        )
+    return lines
+
+
 def _profiling(p: argparse.ArgumentParser) -> None:
     """`update`'s link profile flags: the file, previewed unless `--apply`, sent alone."""
     p.add_argument(
@@ -1001,7 +1107,9 @@ def _profiling(p: argparse.ArgumentParser) -> None:
     applying.add_argument(
         "--dry-run",
         action="store_true",
-        help="With --profile-file: preview the change and write nothing (the default)",
+        help="With --profile-file: preview the change and write nothing (the default); "
+        "alone, or with --upstream-rights: print the acknowledgement the source takes now and "
+        "the hash --collection-wide-ack takes",
     )
     applying.add_argument(
         "--apply",
@@ -1301,24 +1409,29 @@ def _include(p: argparse.ArgumentParser, then: str) -> None:
 
 
 # What `--mining` left out stores on `add`, and on `assign`, whose first call makes the source.
-_MINING_LEFT_OUT_ADD = "Left out: the default for the source's origin."
+_MINING_LEFT_OUT_ADD = "Left out: the default for the source's origin, off for a rolling source."
 _MINING_LEFT_OUT_ASSIGN = (
     "Left out: on the call that makes the source, the default for its origin; on a later "
     "call, the stored switch."
 )
+# What `update --mining` does first for a rolling source (`_rolling_refusal`).
+_MINING_ROLLING_UPDATE = (
+    "A source rolling before the update has its warning printed first, and a terminal asks."
+)
 
 
-def _mining(p: argparse.ArgumentParser, *, left_out: str = "") -> None:
+def _mining(p: argparse.ArgumentParser, *, then: str) -> None:
     """`--mining` and `--no-mining`; with neither, `mining` is None and the op keeps the
-    stored value, or for a new source takes the default for its origin (`left_out`, the
-    help's sentence saying so)."""
+    stored value, or for a new source takes the default for its origin. `then` is the help's
+    sentence after the flag's: what leaving it out stores, or on `update` what turning a
+    rolling source on asks first."""
     group = p.add_mutually_exclusive_group()
     group.add_argument(
         "--mining",
         dest="mining",
         action="store_true",
         default=None,
-        help=f"Mine decisions from this source's documents. {left_out}".rstrip(),
+        help=f"Mine decisions from this source's documents. {then}",
     )
     group.add_argument(
         "--no-mining", dest="mining", action="store_false", default=None, help=_NO_MINING
@@ -1473,13 +1586,20 @@ def _mining_flags(args: argparse.Namespace) -> list[str]:
     return flags
 
 
-def _mining_default(out: Mapping[str, Any]) -> bool | None:
-    """The switch an add's or an assignment's answer reports it took by default (its
-    `applied` entry for `mine_decisions`); None when it took none."""
+def _mining_taken(out: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """The `applied` entry for `mine_decisions` of an add's or an assignment's answer: the
+    switch it took by default; None when it took none."""
     for taken in out.get("applied") or ():
         if isinstance(taken, dict) and taken.get("field") == "mine_decisions":
-            return taken.get("served") is True
+            return taken
     return None
+
+
+def _mining_default(out: Mapping[str, Any]) -> bool | None:
+    """The switch an add's or an assignment's answer reports it took by default
+    (`_mining_taken`); None when it took none."""
+    taken = _mining_taken(out)
+    return None if taken is None else taken.get("served") is True
 
 
 def _mining_default_line(
@@ -1487,15 +1607,18 @@ def _mining_default_line(
 ) -> str:
     """The line an add or the assignment that makes a source prints for the switch it
     stored: the default its answer's `applied` reports, sent as it (the add after a Slack
-    notice) or not, with its origin and the update that changes it; else the one the run
-    `sent`; '' for neither (a source whose documents are never mined, or an older server's
-    answer)."""
-    on = _mining_default(out)
-    if on is None:
+    notice) or not, with its origin, or for a rolling source that it is one, and the update
+    that changes it; else the one the run `sent`; '' for neither (a source whose documents
+    are never mined, or an older server's answer)."""
+    taken = _mining_taken(out)
+    if taken is None:
         return "" if sent is None else f"Decision mining: {'on' if sent else 'off'} (set by you)"
+    on = taken.get("served") is True
     origin = _one_line(str(out.get("mining_origin", "")))
     command = _again(args, "update", ["--name", args.name, *_switch_flags(not on)], notified=False)
     state, then = ("on", "off") if on else ("off", "on")
+    if taken.get("reason") == "rolling":
+        return f"Decision mining: off (default for a rolling source; {command} turns it on)"
     return f"Decision mining: {state} (default for {origin} sources; {command} turns it {then})"
 
 
@@ -1761,20 +1884,30 @@ def _person_refusal(args: argparse.Namespace, cmd: str, body: Mapping[str, Any])
     if not sent:
         return None
     reason = f"it sets {', '.join(sent)}"
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if not _at_terminal():
         print(_NO_TERMINAL.format(cmd=f"{cmd} ({reason})"), file=sys.stderr)
         return 2
     print(_LIMIT_TEXT, file=sys.stderr)
     if not jwt_claims(connect(args)[0]):
         print(_SINGLE_USER_TEXT, file=sys.stderr)
+    return None if _agreed(_PROMPT.format(cmd=cmd, reason=reason)) else 1
+
+
+def _at_terminal() -> bool:
+    """Whether a person may answer at a terminal: standard input and output are both one."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def _agreed(prompt: str) -> bool:
+    """Whether the person at the terminal answers `prompt` yes; any other answer, or the
+    end of input, prints that nothing was changed (`_DECLINED`)."""
     try:
-        agreed = input(_PROMPT.format(cmd=cmd, reason=reason)).strip().lower() in {"y", "yes"}
+        agreed = input(prompt).strip().lower() in {"y", "yes"}
     except EOFError:
         agreed = False
-    if agreed:
-        return None
-    print(_DECLINED, file=sys.stderr)
-    return 1
+    if not agreed:
+        print(_DECLINED, file=sys.stderr)
+    return agreed
 
 
 def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
@@ -2705,8 +2838,9 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
     """For each listed source whose rolling window applies (`sync.rolling_since`): its
     window, how many copies were derived again and how many media copies were handed to
     transcription again, or that none is in strict mode, and once the governance pass read
-    them the age of its oldest copy and the copies removed with none derived again. An
-    answer without the fields, an older server's, names none."""
+    them the age of its oldest copy and the copies removed with none derived again; and
+    for one that mines, which an admin turned on for it, that its decisions are purged
+    with the window. An answer without the fields, an older server's, names none."""
     from server.knowledge.domain.rolling import DEFAULT_DAYS
 
     def lines_of(source: dict[str, Any], sync: dict[str, Any]) -> list[str]:
@@ -2715,17 +2849,23 @@ def _rolling_lines(out: dict[str, Any]) -> list[str]:
         options = source.get("kind_options")
         options = options if isinstance(options, dict) else {}
         name = _one_line(str(source.get("name") or ""))
-        window = f"{name}: {options.get('rolling_days') or DEFAULT_DAYS}-day window"
+        days = options.get("rolling_days") or DEFAULT_DAYS
+        window = f"{name}: {days}-day window"
         age, purged = sync.get("max_derived_age_s"), sync.get("purged_unrederived")
         tail = f"; oldest copy {age_words(age)}" if isinstance(age, int) and age > 0 else ""
         tail += f"; {purged} removed unrederived" if isinstance(purged, int) and purged > 0 else ""
+        mining = (
+            [f"{name}: mining on: decisions purged with the {days}-day window"]
+            if source.get("mine_decisions") is True
+            else []
+        )
         if options.get("rolling_rederive") is False:
-            return [f"{window}: copies not re-derived{tail}"]
+            return [f"{window}: copies not re-derived{tail}", *mining]
         total, queued = sync.get("rederived_total"), sync.get("rederive_queued")
         count = f"{total if isinstance(total, int) else 0} copies re-derived"
         if isinstance(queued, int) and queued > 0:
             count += f"; {queued} handed to transcription again"
-        return [f"{window}: {count}{tail}"]
+        return [f"{window}: {count}{tail}", *mining]
 
     return _source_lines(out, lines_of)
 
@@ -3375,6 +3515,8 @@ def _add_body(args: argparse.Namespace) -> dict[str, Any] | None:
         return None
     if mining:
         body["mining"] = mining
+    if args.collection_wide_ack:
+        body["collection_wide_ack"] = args.collection_wide_ack
     # Off is the default, so it is never sent.
     if args.recording_links:
         body["recording_links"] = True
@@ -3481,14 +3623,20 @@ def _added(args: argparse.Namespace, body: dict[str, Any]) -> int:
 
 # Printed after an add refused for a tier other than the deployment's.
 _TIER_OVERRIDE_HINT = 'Add --tier-override-reason "<why>" (a namespace admin) to add it anyway.'
+# Printed after the server's text of an add that named no permission path.
+_PATH_HINT = (
+    "--dry-run prints the paths and the hash: add it again with --collection-wide-ack "
+    "<hash>, or with --access observed where the dry run offers it."
+)
 
 
 def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """A refused add: a config that reads named people sent without the statement prints
     the notice and the add command with `--participants-notified`; a tier other than the
-    deployment's, sent without a reason, is followed by `_TIER_OVERRIDE_HINT`; a recording
-    add refused for a config key an older build does not read is followed by
-    `_OLDER_BUILD`. Any other refusal as `_profile_unserved` reads it."""
+    deployment's, sent without a reason, is followed by `_TIER_OVERRIDE_HINT`; an add that
+    named no permission path prints the server's text whole, which names each path, and
+    `_PATH_HINT`; a recording add refused for a config key an older build does not read is
+    followed by `_OLDER_BUILD`. Any other refusal as `_profile_unserved` reads it."""
     from server.knowledge.domain.recording_scope import KEYS
 
     if detail.get("reason") == "notice_required":
@@ -3497,6 +3645,8 @@ def _add_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) ->
         return _notice_lines(notice, _TELL_PARTICIPANTS, command)
     if detail.get("reason") == "tier_mismatch":
         return [line, _TIER_OVERRIDE_HINT]
+    if detail.get("reason") == "permission_path_missing" and (said := detail.get("message")):
+        return [str(said), _PATH_HINT]
     newer = KEYS - {"provider", "ids"}
     if args.kind.strip().lower() == "recording" and any(f"'{k}'" in line for k in newer):
         return [line, _OLDER_BUILD]
@@ -3550,6 +3700,14 @@ _TELL_MEMBERS = (
     "Tell each channel's members that Loom reads it (notice below), then run again with "
     "--members-notified."
 )
+# What `update --mining` prints before it turns a rolling source's mining on, then asks
+# at a terminal (`_rolling_refusal`), as the source card asks
+# (sdk/testdata/rolling_mining_question.json).
+_ROLLING_WARNING = (
+    "Decisions from this source are deleted when its window ends, confirmed or not, unless "
+    "an org admin attests the terms."
+)
+_ROLLING_QUESTION = "Turn on decision mining? [y/N] "
 # What an update that turned mining on prints before the notice, with channels waiting.
 _TELL_MINING = (
     "Tell each channel's members that a model reads it to find decisions (notice below), "
@@ -3858,7 +4016,8 @@ class _AppliedCheck:
         # Flushed: a script reads standard output whole before the line on standard error.
         print(json.dumps(out, indent=2, sort_keys=True), flush=True)
         self.missed = unapplied(out, _asked(self.body))
-        for line in [*self._unapplied_lines(), *_warning_lines(out), *_projection_lines(out)]:
+        shown = [*self._unapplied_lines(), *_warning_lines(out), *_projection_lines(out)]
+        for line in [*shown, *_who_reads_lines(out)]:
             print(line, file=sys.stderr)
 
     def _unapplied_lines(self) -> list[str]:
@@ -4036,24 +4195,38 @@ def _rule_line(out: Mapping[str, Any]) -> str:
 def _switch_lines(out: Mapping[str, Any], namespace: str) -> list[str]:
     """What a previewed switch of a held source's access does, as of the preview: which
     way, the copies the source holds now, of a mirrored source's those whose list is past
-    its bound, and for a widening the live grants whose holders then read them. None for
-    an answer with no switch."""
+    its bound; for a widening the people who then read them through grants on the
+    namespace and the collections above it, and for a narrowing the grant subjects who
+    lose reach and the decisions it keeps, each where the answer carries it (an older
+    server's answers neither). None for an answer with no switch."""
     switch = out.get("switch")
     copies, stale = out.get("copies", 0), out.get("access_stale", 0)
     held = f"Copies now: {copies}" + (f", {stale} with a list past its bound." if stale else ".")
     if switch == "widen":
+        readers = out.get("readers", 0)
         return [
             f"This widens who reads the copies: every reader of {namespace} reads them once "
             "you confirm.",
             held,
-            f"Live grants on the namespace: {out.get('readers', 0)}.",
+            f"Readers then: {readers} {'person' if readers == 1 else 'people'}, through grants "
+            "on the namespace and the collections above it.",
         ]
     if switch == "narrow":
-        return [
+        lines = [
             f"This narrows who reads the copies: they stop being shown to every reader of "
             f"{namespace} at once, and each document is sent again with its list.",
             held,
         ]
+        if "losing_reach" in out:
+            losing = ", ".join(out["losing_reach"] or []) or "no grant subject you can see"
+            more = " and others you cannot see" if out.get("losing_reach_truncated") else ""
+            lines.append(
+                f"Loses reach: {losing}{more}. Each then reads only the items whose list "
+                "names them."
+            )
+        if (decisions := out.get("decisions")) is not None:
+            lines.append(f"Decisions kept: {decisions.get('move', 0)}.")
+        return lines
     return []
 
 
@@ -4132,6 +4305,8 @@ def _show_assign_preview(out: dict[str, Any], args: argparse.Namespace) -> None:
     else:
         print("Later matches are not included: only the items named are read.")
     print(f"Items named: {out.get('item_count', 0)}.")
+    for line in _who_reads_lines(out):
+        print(line)
     for line in _mailbox_lines(out):
         print(line)
     if confirm := str(out.get("preview_sha256") or ""):
@@ -4187,6 +4362,9 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         body["mine_decisions"] = args.mining
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
+    for field in ("collection_wide_ack", "upstream_rights"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
     # an assignment it stored is read by every reader of the namespace until a retry after
     # the upgrade switches it.
@@ -4682,6 +4860,218 @@ def _alone_update(args: argparse.Namespace, field: str) -> int:
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
 
 
+def audience_bindings(
+    specs: Sequence[str], *, host_enforced: bool, accountable: str | None
+) -> list[dict[str, Any]] | str:
+    """`--audience-admission` specs as the update's `audience_admission`, one enrolment per
+    bot in the order first named; or the refusal's text. A spec is BOT=GROUP@CONVERSATION,
+    the conversation after the last `@`, since a group id may hold one; with
+    `host_enforced` it is BOT=GROUP. A group not spelled `group:<id>` takes the prefix."""
+    by_bot: dict[str, list[dict[str, Any]]] = {}
+    for spec in specs:
+        bot, sep, rest = spec.partition("=")
+        bot, rest = bot.strip(), rest.strip()
+        if not sep or not bot or not rest:
+            return f"--audience-admission {spec}: give BOT=GROUP@CONVERSATION"
+        group, conversation = rest, ""
+        if not host_enforced:
+            group, sep, conversation = rest.rpartition("@")
+            if not sep or not group or not re.fullmatch(CONVERSATION_RE, conversation):
+                return (
+                    f"--audience-admission {spec}: name the conversation after the last @, "
+                    "or give --host-enforced"
+                )
+        if not group.startswith(GROUP):
+            group = GROUP + group
+        binding: dict[str, Any] = {"group": group}
+        if host_enforced:
+            binding["host_enforced"] = True
+        else:
+            binding["conversation"] = conversation
+        if accountable is not None:
+            binding["accountable"] = accountable
+        by_bot.setdefault(bot, []).append(binding)
+    return [{"bot": bot, "bindings": bindings} for bot, bindings in by_bot.items()]
+
+
+# The dests of `update`'s audience admission flags (`_admitting`), each None, [] or False
+# when not given.
+_ADMISSION_FLAGS = (
+    "audience_admission",
+    "no_audience_admission",
+    "accountable",
+    "host_enforced",
+    "preview_sha256",
+)
+
+
+def _admission_given(args: argparse.Namespace) -> list[str]:
+    """The audience admission flags the run gives."""
+    return [d for d in _ADMISSION_FLAGS if getattr(args, d) not in (None, [], False)]
+
+
+def _routed_first(args: argparse.Namespace) -> int | None:
+    """`update`'s exit status when the run changes the derivation, or the audience
+    admission by `--audience-admission` or `--no-audience-admission`; None for any other
+    update. It exits 2 for `--accountable` or `--host-enforced` without
+    `--audience-admission`, beside `--no-audience-admission` too, and for
+    `--preview-sha256` with neither."""
+    if args.derivation is not None:
+        return _derivation_update(args)
+    qualified = args.accountable is not None or args.host_enforced
+    if args.audience_admission or (args.no_audience_admission and not qualified):
+        return _audience_update(args)
+    if qualified or args.preview_sha256 is not None:
+        print(
+            "--accountable, --host-enforced and --preview-sha256 go with --audience-admission",
+            file=sys.stderr,
+        )
+        return 2
+    return None
+
+
+def _audience_update(args: argparse.Namespace) -> int:
+    """`update --audience-admission` (or `--no-audience-admission`), with `--dry-run` or
+    `--preview-sha256`: given with no other change, as the server takes it. A dry run
+    prints, on stderr, each binding's members and the items it admits, each bot's write
+    cost and the command that confirms it."""
+    other = _other_changes(args)
+    if args.profile_file is not None:
+        other.append("profile_file")
+    other += [d for d in ("apply", "json") if getattr(args, d)]
+    other += [d for d in ("collection_wide_ack", "upstream_rights") if getattr(args, d)]
+    if args.audience_admission and args.no_audience_admission:
+        other.append("no_audience_admission")
+    if other:
+        print(
+            "--audience-admission is given alone: run it without "
+            + ", ".join("--" + d.replace("_", "-") for d in other),
+            file=sys.stderr,
+        )
+        return 2
+    if args.dry_run and args.preview_sha256 is not None:
+        print("--dry-run prints the hash: run it without --preview-sha256", file=sys.stderr)
+        return 2
+    enrolments = audience_bindings(
+        args.audience_admission, host_enforced=args.host_enforced, accountable=args.accountable
+    )
+    if isinstance(enrolments, str):
+        print(enrolments, file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name, "audience_admission": enrolments}
+    if args.dry_run:
+        body["dry_run"] = True
+    if args.preview_sha256:
+        body["preview_sha256"] = args.preview_sha256
+    check = _AppliedCheck(body)
+
+    def show(out: dict[str, Any]) -> None:
+        check(out)
+        for line in _admission_lines(out.get("audience_admission"), args):
+            print(line, file=sys.stderr)
+
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=show, whole=True))
+
+
+def _admission_lines(found: Any, args: argparse.Namespace) -> list[str]:
+    """A dry run's bindings and bots in words, and the command that confirms it; the
+    stored enrolments' count after a confirm."""
+    if not isinstance(found, dict):
+        return []
+    previews = [b for b in found.get("bindings") or () if isinstance(b, dict)]
+    if not previews and args.dry_run:
+        return [
+            "No binding: nothing was written, and the run without --dry-run clears every "
+            "binding the source holds."
+        ]
+    if not previews:
+        stored = sum(len(e.get("bindings") or ()) for e in found.get("enrolments") or ())
+        return [f"Bindings stored: {stored}."]
+    least, most = found.get("min_members"), found.get("max_members")
+    lines = []
+    for b in previews:
+        lines.append(_binding_line(b, least, most))
+        lines += [f"  {line}" for line in _presence_lines(b)]
+        if warnings := b.get("warnings"):
+            lines.append("  warnings: " + ", ".join(str(w) for w in warnings))
+    for bot in found.get("bots") or ():
+        if isinstance(bot, dict):
+            lines.append(f"{bot.get('bot')}: {bot.get('write_cost')}")
+            if remedy := bot.get("remedy"):
+                lines.append(f"  {remedy}")
+    if confirm := str(found.get("preview_sha256") or ""):
+        lines.append(
+            f"Nothing was written. Confirm with --preview-sha256 {confirm} in place of --dry-run."
+        )
+    return lines
+
+
+def _binding_line(b: Mapping[str, Any], least: Any, most: Any) -> str:
+    """A previewed binding's line in the source card's words (`bindingLine` in
+    `frontend/src/lib/audienceAdmission.ts`): where the bot answers, the group's size,
+    with the bounds when it lies outside them, and the items it admits."""
+    where = "host-enforced" if b.get("host_enforced") else f"in {b.get('conversation')}"
+    members = b.get("members")
+    if members is None:
+        size = "members unknown"
+    else:
+        size = f"{members} member{'' if members == 1 else 's'}"
+        if not b.get("members_within_bounds"):
+            size += f" (a binding allows {least} to {most}: admits nothing)"
+    admitted = b.get("items_admitted")
+    items = (
+        "items not counted"
+        if admitted is None
+        else f"{admitted} of {b.get('items') or 0} items admitted"
+    )
+    return f"{b.get('bot')} · {b.get('group')} {where}: {size}; {items}"
+
+
+def _presence_lines(b: Mapping[str, Any]) -> list[str]:
+    """A previewed binding's members presenting, on an observed source, and its accountable
+    person's state, in the source card's words (`frontend/src/lib/audienceAdmission.ts`)."""
+    lines = []
+    present, members = b.get("members_presenting"), b.get("members")
+    if present is not None and members is not None:
+        lines.append(
+            f"{present} of {members} member{'' if members == 1 else 's'} present; items are "
+            f"admitted only when all of {b.get('group')} present"
+        )
+    accountable = b.get("accountable")
+    if b.get("accountable_presenting") is False:
+        lines.append(f"{accountable} presents: no")
+    elif (on := b.get("items_accountable")) is not None:
+        lines.append(f"{accountable} is on {on} of {b.get('items')} items' lists")
+    return lines
+
+
+def _ack_update(args: argparse.Namespace) -> int:
+    """`update --dry-run` alone, and `--collection-wide-ack` and `--upstream-rights`, given
+    with no other change, as the server takes them: the source card's Renew. Refused
+    before any call (exit 2) beside a flag that changes something else, or beside
+    `--profile-file`, `--apply` or `--json`, which a profile change takes."""
+    other = _other_changes(args)
+    other += [d for d in ("profile_file", "apply", "json") if getattr(args, d) not in (None, False)]
+    if other:
+        print(
+            "--collection-wide-ack, --upstream-rights and a lone --dry-run go with no other "
+            "change: run it without " + ", ".join("--" + d.replace("_", "-") for d in other),
+            file=sys.stderr,
+        )
+        return 2
+    if args.dry_run and args.collection_wide_ack is not None:
+        print("--dry-run prints the hash: run it without --collection-wide-ack", file=sys.stderr)
+        return 2
+    body: dict[str, Any] = {"name": args.name}
+    if args.dry_run:
+        body["dry_run"] = True
+    for field in ("collection_wide_ack", "upstream_rights"):
+        if (value := getattr(args, field)) is not None:
+            body[field] = value
+    check = _AppliedCheck(body)
+    return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
 def _tier_update(args: argparse.Namespace) -> int:
     """`update --tier` and `--tier-override-reason`: given alone, as the server takes
     them. An answer whose tier check is a mismatch prints the `TIER` line too: the
@@ -4704,8 +5094,11 @@ def _tier_update(args: argparse.Namespace) -> int:
 
 
 def _cmd_update(args: argparse.Namespace) -> int:
-    if args.derivation is not None:
-        return _derivation_update(args)
+    if (alone := _routed_first(args)) is not None:
+        return alone
+    acking = args.collection_wide_ack is not None or args.upstream_rights is not None
+    if acking or (args.dry_run and args.profile_file is None and not args.json):
+        return _ack_update(args)
     if args.profile_file is not None or args.dry_run or args.apply or args.json:
         return _profile_update(args)
     if _card_asked(args):
@@ -4770,6 +5163,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
         if config is None:
             return 2
         body["config"] = config
+    if args.mining and (refused := _rolling_refusal(args)) is not None:
+        return refused
     check = _AppliedCheck(body)
 
     def show(out: dict[str, Any]) -> None:
@@ -4816,8 +5211,32 @@ def _mining_update(args: argparse.Namespace) -> int:
     body: dict[str, Any] = {"name": args.name, "mining": mining}
     if args.mining is not None:
         body["mine_decisions"] = args.mining
+    if args.mining and (refused := _rolling_refusal(args)) is not None:
+        return refused
     check = _AppliedCheck(body)
     return check.exit_code(_call(args, "knowledge.source.update", body, show=check, whole=True))
+
+
+def _rolling_refusal(args: argparse.Namespace) -> int | None:
+    """None when `update --mining` may send. A source whose `knowledge.source.inspect`
+    answer says it is rolling and not mined yet (`mining.rolling`, `mining.mine_decisions`)
+    first has the warning printed, then at a terminal is turned on only on a yes
+    (`_agreed`), else exits 1 with nothing sent. Off a terminal it is sent, the flag being
+    the admin's choice. 1 once the read failed and said why; an answer without the view,
+    an older server's, sends as before. The source is judged as it reads before the
+    update: one that also attests the terms stays rolling when it keeps a window it set,
+    which the answer does not tell apart from the default."""
+    if (out := _inspected(args)) is None:
+        return 1
+    view = out.get("mining")
+    if not isinstance(view, dict) or view.get("rolling") is not True:
+        return None
+    if view.get("mine_decisions") is True:
+        return None
+    print(_ROLLING_WARNING, file=sys.stderr)
+    if not _at_terminal():
+        return None
+    return None if _agreed(_ROLLING_QUESTION) else 1
 
 
 def _channel_label(channel: Mapping[str, Any]) -> str:
@@ -4827,9 +5246,9 @@ def _channel_label(channel: Mapping[str, Any]) -> str:
 
 
 def _mining_lines(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """After an update that turned a Slack source's mining on while read channels wait for
-    a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS of
-    those channels and how many more, the notice and the command that confirms them,
+    """After an update that turned mining on for a Slack source while read channels wait
+    for a notice that names it (the answer's `hint`): the hint, the first CONFIRM_CHANNELS
+    of those channels and how many more, the notice and the command that confirms them,
     pinned to that notice; `inspect` prints the command for the rest. Nothing otherwise."""
     hint = str(out.get("hint") or "")
     channels = [c for c in out.get("channels") or () if isinstance(c, dict)]
@@ -4968,7 +5387,9 @@ def _derivation_update(args: argparse.Namespace) -> int:
     other = _other_changes(args)
     if args.profile_file is not None:
         other.append("profile_file")
-    other += [d for d in ("dry_run", "apply", "json") if getattr(args, d)]
+    alone = ("dry_run", "apply", "json", "collection_wide_ack", "upstream_rights")
+    other += [d for d in alone if getattr(args, d) not in (None, False)]
+    other += _admission_given(args)
     if other:
         print(
             "--derivation is given alone: run it without "

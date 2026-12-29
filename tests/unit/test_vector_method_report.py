@@ -96,6 +96,44 @@ def test_an_ivf_scope_reads_its_probed_rows_or_its_cluster_cap() -> None:
     assert r.method_share(replace(whole, clusters=50, probes=64), T) == (0.9, "vector_rows")
 
 
+def test_a_shadows_ivf_reads_within_each_label_set_it_clusters() -> None:
+    """A derived shadow's read routes its probes within each clustered label set apart,
+    priced for a reader of every set, and reads every other set whole, set 0 among them:
+    a set of 3,000,000 rows in 300 clusters read at 80 probes takes 800,000 rows, which
+    200,000 rows read whole keep under the report share and 2,000,000 take past the
+    threshold. Two such sets take 800,000 rows each, not 80 probes of their 600 clusters
+    together. Its clusters are told only where a build of them brings the read under the
+    share, at the settings' 64 probes in each set: not for three such sets."""
+    shadow = replace(_ivf(rows=3_200_000, clusters=300, probes=80), scope="derived", kind="derived")
+    one = ((3_000_000, 300),)
+    under = r.judge(replace(shadow, clustered_sets=one), T, r.Prev())
+    assert (under.state, under.share) == ("clear", 0.4545)
+    over = r.judge(replace(shadow, rows=5_000_000, clustered_sets=one), T, r.Prev())
+    assert (over.state, over.binding, over.share) == ("over", "vector_rows", 1.2727)
+    two = r.judge(
+        replace(shadow, rows=6_200_000, clusters=600, clustered_sets=one * 2), T, r.Prev()
+    )
+    assert (two.state, two.share) == ("report", 0.8182)
+    scanned = replace(shadow, configured="codes_first", serving="codes_first", clusters=0)
+    told = replace(scanned, ivf_settable=True, ivf_build_clusters=300, ivf_build_sets=one)
+    assert r.judge(told, T, r.Prev()).recommended == ("ivf",)
+    big_set_0 = replace(told, rows=5_500_000)
+    assert r.judge(big_set_0, T, r.Prev()).recommended == ()
+    three = replace(told, rows=9_200_000, ivf_build_clusters=900, ivf_build_sets=one * 3)
+    assert r.judge(three, T, r.Prev()).recommended == ()
+
+
+def test_a_label_sets_read_is_cut_at_the_scan_threshold() -> None:
+    """A read routed within a label set keeps as many of its probes as stay within the
+    scan threshold, the nearest cluster at least, as the clamp does: 300 probes of 300
+    clusters of 10,000 rows take 220 of them, and a set of 5,000,000 rows in two clusters
+    one cluster of 2,500,000. A set with no rows or no cluster is read whole."""
+    assert r.set_read(3_000_000, 300, 80, 2_200_000) == 800_000
+    assert r.set_read(3_000_000, 300, 300, 2_200_000) == 2_200_000
+    assert r.set_read(5_000_000, 2, 80, 2_200_000) == 2_500_000
+    assert (r.set_read(0, 300, 80, 2_200_000), r.set_read(40, 0, 80, 2_200_000)) == (0, 40)
+
+
 def test_a_graph_scope_reads_its_largest_term() -> None:
     graph = facts(
         configured="hnsw",
@@ -336,14 +374,14 @@ def test_recommend_names_nothing_for_the_memory_chunks_scope() -> None:
     assert r.judge(exact, T, r.Prev()).recommended == ()
 
 
-def test_recommend_names_nothing_for_memorys_derived_scope() -> None:
-    """No set writes memory's `derived` (`READ_ONLY`): the memory scan ranks a shadow's
-    memories, so it is told no scan that differs from what it serves, where a documents
-    shadow in the same state is told its own."""
+def test_recommend_names_its_scan_to_memorys_derived_scope() -> None:
+    """A set writes memory's `derived` as it writes a memory scope: set to `exact` past
+    its exact threshold, it is told its own scan, as a documents shadow in the same state
+    is, and no graph."""
     exact = {"configured": "exact", "serving": "exact", "scan": "codes_first", "rows": 280_000}
     memory = facts(scope="derived", kind="derived", **exact)
     j = r.judge(memory, T, r.Prev())
-    assert j.state != "clear" and j.recommended == ()
+    assert (j.state, j.recommended) == ("over", ("codes_first",))
     documents = replace(memory, cls="documents", rows=500_000)
     assert r.judge(documents, T, r.Prev()).recommended == ("codes_first",)
 

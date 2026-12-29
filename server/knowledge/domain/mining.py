@@ -4,12 +4,13 @@
 A source mines when it is eligible and its switch is on. Eligible: an active source whose
 documents are stored in its namespace and shown to every reader of it, native
 (`sources.served`) or assigned to a worker subject (a mapped, table or push source
-included), and not rolling, since a decision would outlive a rolling source's copy. A
-mirrored copy is shown only to the readers its list admits and a decision row to every
-reader of the namespace, so no mirrored source mines. A native source's switch is its
-row's `mine_decisions`; an assigned source's is `mine_decisions` in its controls row's
-mining options, since every assignment rewrites its registration row's options: absent
-reads off.
+included). A mirrored copy is shown only to the readers its list admits and a decision
+row to every reader of the namespace, so no mirrored source mines. A native source's
+switch is its row's `mine_decisions`, and for a rolling source also an admin's act that
+turned mining on for it (`mining_enabled_at`): a stored switch alone never mines a rolling
+source, whose decisions, confirmed or not, are purged with its window. An assigned
+source's switch is `mine_decisions` in its controls row's mining options, since every
+assignment rewrites its registration row's options: absent reads off.
 
 A namespace whose `mine_uploads` is on also mines its uploads: the documents no source
 wrote (no `source:` tag) and no other writer of its own documents (`SOURCE_ACTORS`), as one
@@ -88,10 +89,6 @@ MACHINE_FORMATS: Final = frozenset({SUMMARY_FORMAT})
 NOT_SHOWN_TO_ALL: Final = (
     "Decisions are mined only from a source shown to every reader of its namespace."
 )
-ROLLING_NOT_MINED: Final = (
-    "A rolling Drive source's copies are derived again within its rolling_days window and "
-    "a decision would outlive them, so its documents are not mined."
-)
 # A document that waits at its revision (its chunks are not searchable yet, its channel's
 # notice is pending, or its own label cannot be stored or read yet) is chosen again after
 # a wait that doubles from the first to the last.
@@ -122,9 +119,7 @@ SELECT_FIELDS: Final[Mapping[str, Mapping[str, str]]] = {
 def refusal(src: KnowledgeSource) -> str:
     """Why `src`'s documents are never mined, as an update that turns mining on is refused;
     '' when they may be. Judged on the source's kind and access, whatever its switch."""
-    if served(src):
-        return ROLLING_NOT_MINED if rolling.rolling_of(src) is not None else ""
-    if is_assigned(src) and src.access == NAMESPACE_ACCESS:
+    if served(src) or (is_assigned(src) and src.access == NAMESPACE_ACCESS):
         return ""
     return NOT_SHOWN_TO_ALL
 
@@ -143,11 +138,14 @@ def eligible(src: KnowledgeSource) -> bool:
 
 
 def switch_of(src: KnowledgeSource, mining_json: str) -> bool:
-    """Whether mining is turned on for `src`: a native source's row option, an assigned
+    """Whether mining is turned on for `src`: a native source's row option, for a rolling
+    one only once an admin turned mining on for it (`mining_enabled_at`); an assigned
     source's controls option (`mining_json`, as stored; off when absent or unreadable).
     Off for any other source."""
     if served(src):
-        return src.mine_decisions
+        return src.mine_decisions and (
+            rolling.rolling_of(src) is None or bool(src.mining_enabled_at)
+        )
     if is_assigned(src):
         return mining_switch(mining_json)
     return False

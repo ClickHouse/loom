@@ -203,12 +203,13 @@ pub struct SearchHit {
     pub resolved_from: Option<String>,
     /// The key of the replaced memory this hit was found through; None on any other row.
     pub matched_via_superseded: Option<String>,
-    /// Where a decision came from: meeting, chat, document or recorded; empty on any
-    /// other row.
+    /// Where a decision came from: meeting, chat, email, issue, document or
+    /// recorded; empty on any other row.
     #[serde(default)]
     pub origin: String,
-    /// Whether a person stands behind a decision at its current content; a meeting or chat
-    /// decision whose state is unconfirmed is a lead to check. None on any other row.
+    /// Whether a person stands behind a decision at its current content; a decision from a
+    /// meeting or a chat, email or issue thread whose state is unconfirmed is a lead to
+    /// check. None on any other row.
     pub confirmation: Option<crate::wire_models::Confirmation>,
     /// A meeting decision's words to check against the recording.
     #[serde(default)]

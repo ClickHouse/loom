@@ -446,7 +446,7 @@ class KeptCH:
 
     @asynccontextmanager
     async def raw_stream(
-        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         """What `sql` prints in the FORMAT it names, in chunks cut at odd places, as the
         server's `raw_stream` hands a response over."""

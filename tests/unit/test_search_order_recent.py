@@ -692,6 +692,8 @@ async def test_the_mirrored_pass_orders_the_same_way(monkeypatch: pytest.MonkeyP
         discovery_sources={(MIRROR, SID): "ns"},
         discovery_reader=None,
         discovery_keys=lambda: ["anyone"],
+        discovery_tags=lambda: [],
+        unpresented=lambda: [],
         failed=False,
         unread=False,
         check=AsyncMock(return_value=[]),

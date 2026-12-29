@@ -16,8 +16,12 @@ from loom_chat_app.renderer.split import Limits
 # marked out of its copies, so this is the value Loom's chat source reads.
 POST_TYPE: Final = "loom_answer"
 
-# What a post is to its turn, in the metadata every post carries.
-Part = Literal["answer", "progress", "stopped", "note", "chart", "pointer"]
+# What a post is to its turn, in the metadata every post carries: `consent`, `renewal`
+# and `connect` are the lines sent to the asker alone after a direct-message answer
+# (`private_lines`).
+Part = Literal[
+    "answer", "progress", "stopped", "note", "chart", "pointer", "consent", "renewal", "connect"
+]
 
 # A one-to-one conversation with the app, one with several people and the app, a channel
 # anyone in the workspace may join, or one only its members see.

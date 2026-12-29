@@ -7,7 +7,8 @@ rows go in the job's coalesced delete, one statement a table naming every org du
 org's rows, and one of `ORG_STEP` is reached by an erasure step the job calls once per
 org, and one of `ORG_DERIVED` is rebuilt from tables the delete takes. Each table with no
 `org` column is in `ORG_LESS` with its class (`expiry`, `deployment` or `dropped`) and its
-reason, or in `ORG_STEP`.
+reason, or in `ORG_STEP`; of those, `BATCH_LOGS` goes with the coalesced delete and count,
+by the orgs' ids in the content directory.
 tests/unit/test_org_deletion.py holds the lists to schemas/schema.sql.
 
 Postgres. Each table with an `org` column is in `PG_ORG_BATCHES`, deleted in transactions
@@ -19,7 +20,7 @@ source worker accounts are revoked at their workers before the first batch.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 from urllib.parse import quote
 
@@ -32,7 +33,8 @@ from server.core import (
     pg_mirrors,
 )
 from server.core.cell_ch import databases
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
+from server.core.ch_writes import read_acknowledged
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store import key_tables, removal_markers
 from server.erasure.store.mutations import (
@@ -43,6 +45,9 @@ from server.erasure.store.mutations import (
 )
 from server.insights.domain.audit_chain import RECEIPT_TABLES
 from server.settings import settings
+
+# The content writers' batch logs, keyed by the content directory's ids.
+BATCH_LOGS = "loom.content_batch_logs"
 
 # The org-keyed ClickHouse tables whose rows the deletion keeps, and why.
 ORG_KEPT: dict[str, str] = {
@@ -75,6 +80,10 @@ ORG_STEP: dict[str, str] = {
     "loom.instance_transfer_orgs": "instance_transfers.drop",
     "loom.instance_transfers": "instance_transfers.drop",
     "loom.instance_transfer_parts": "instance_transfers.drop",
+    # No erasure step of the census: keyed by the content directory's numeric org id, it is
+    # listed last by `org_tables` under the Postgres authority, and the job's coalesced
+    # delete (`delete_orgs`) and its count (`count_batch_logs`) reach it by that id.
+    BATCH_LOGS: "org_scope.delete_orgs",
 }
 
 # The targets of a refreshable view that rebuilds them whole from tables the delete takes,
@@ -569,14 +578,18 @@ _MARK = "'loom.org_delete' = 'loom.org_delete'"
 
 
 async def org_tables(*, ch: _CHClient | None = None) -> dict[str, str]:
-    """Every class `org` table of the live schema, with its engine."""
+    """Every class `org` table of the live schema, with its engine, and under the Postgres
+    authority, the only one a content writer runs under, `BATCH_LOGS`, last."""
     ch = ch or _default_client()
     rows = await ch.query_all(
         _ORG_TABLES_SQL, {"dbs": databases(), "copy": ch_names.PROVIDER_COPY_PREFIX}
     )
     found = {f"{ch_names.logical(r['database'])}.{r['name']}": str(r["engine"]) for r in rows}
     skipped = ORG_KEPT.keys() | ORG_STEP.keys() | ORG_DERIVED.keys()
-    return {t: e for t, e in found.items() if t not in skipped}
+    tables = {t: e for t, e in found.items() if t not in skipped}
+    if pg.enabled():
+        tables[BATCH_LOGS] = "MergeTree"
+    return tables
 
 
 async def count_orgs(
@@ -621,6 +634,9 @@ async def delete_orgs(
     reach it. A receipt table's erased markers are written first
     (`removal_markers.mark_erased`)."""
     ch = ch or _default_client()
+    if table == BATCH_LOGS:
+        await _delete_batch_logs(orgs, ch, wait_s)
+        return
     where = f"org IN {{orgs:Array(String)}} AND {_MARK}"
     params = {"orgs": list(orgs)}
     if table in RECEIPT_TABLES:
@@ -634,6 +650,62 @@ async def delete_orgs(
             await run_mutation(
                 table, mutation="DELETE", where=where, params=params, ch=ch, wait_s=wait_s
             )
+
+
+async def content_org_ids(orgs: Sequence[str]) -> dict[int, str]:
+    """Each of `orgs` with a content namespace, by its id in the content directory, which an
+    org's deletion keeps (`PG_ORG_KEPT`)."""
+    rows = await pg.fetch(
+        "SELECT org, org_id FROM loom.content_orgs WHERE org = ANY($1::text[])", list(orgs)
+    )
+    return {int(r["org_id"]): str(r["org"]) for r in rows}
+
+
+async def count_batch_logs(
+    ids: Mapping[int, str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The batch-log rows of each org of `ids` (`content_org_ids`) that holds any, every
+    acknowledged one counted (`ch_writes.read_acknowledged`)."""
+    ch = ch or _default_client()
+    with decision_reads():  # a short count closes a deletion with rows live
+        found = await read_acknowledged(ch, BATCH_LOGS)
+        rows = await ch.query_all(
+            f"SELECT org_id, count() AS n FROM {BATCH_LOGS} "
+            "WHERE org_id IN {org_ids:Array(UInt64)} GROUP BY org_id",
+            params={"org_ids": sorted(ids)},
+            settings=found or None,
+        )
+    return {ids[int(r["org_id"])]: int(r["n"]) for r in rows if int(r["n"])}
+
+
+async def deletion_tables() -> list[str]:
+    """The ClickHouse tables an org's deletion counts before it closes: every class `org`
+    table (`org_tables`) and the instance transfers' org rows."""
+    return [*await org_tables(), "loom.instance_transfer_orgs"]
+
+
+async def count_left(table: str, orgs: Sequence[str]) -> dict[str, int]:
+    """The rows each of `orgs` holds in `table`, one of `deletion_tables`; orgs with none
+    left out. `BATCH_LOGS` is read by the orgs' ids in the content directory, every other
+    table by its `org` column."""
+    if table != BATCH_LOGS:
+        return await count_orgs(table, orgs)
+    ids = await content_org_ids(orgs)
+    return await count_batch_logs(ids) if ids else {}
+
+
+async def _delete_batch_logs(orgs: Sequence[str], ch: _CHClient, wait_s: float) -> None:
+    """One lightweight delete of every batch-log row of `orgs`, whose payloads hold their
+    documents' rows (docs/architecture/content-writers.md#the-batch-log), waited for up to
+    `wait_s`."""
+    if ids := await content_org_ids(orgs):
+        await run_lightweight_delete(
+            BATCH_LOGS,
+            where=f"org_id IN {{org_ids:Array(UInt64)}} AND {_MARK}",
+            params={"org_ids": sorted(ids)},
+            ch=ch,
+            wait_s=wait_s,
+        )
 
 
 def bucket_prefix(org: str) -> str:

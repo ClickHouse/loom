@@ -16,6 +16,7 @@
  */
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
+import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -45,6 +46,7 @@ import {
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { useReadableRepos } from "../lib/readableRepos";
+import { AcknowledgementPanel } from "./AcknowledgementPanel";
 import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields } from "./SourceRegistrationFields";
 import { DatabaseRefusal } from "./sourceKinds/notion";
@@ -62,6 +64,10 @@ import {
   acceptAbsentRequested,
   acceptAbsentTitle,
   accessRuleWords,
+  PATH_POLICY,
+  pathWord,
+  type PathOffer,
+  type SourceExposure,
   actorScope,
   ASSIGN_WORDS,
   CHANNEL_SHORT,
@@ -293,6 +299,9 @@ function SlackCheck({ result }: { result: KnowledgeSourceCheckResult }) {
   );
 }
 
+/** Who reads, before the first Check. */
+export const WHO_READS_BEFORE_CHECK = "Press Check to see who can read this source.";
+
 /** A kind as the form's Kind choice names it. */
 function kindChoice(kind: SourceForm["kind"]): string {
   return KIND_OPTIONS.find((o) => o.value === kind)?.label ?? kind;
@@ -464,7 +473,18 @@ function SourceRegistration({
     transcriptionUnread: boolean;
     /** Another registration of the same upstream already exists in the org. */
     warnings: KnowledgeSourceWarning[];
+    /** The Who reads offers; null where the source takes none. */
+    paths: PathOffer[] | null;
+    /** What the source exposes, its readers and the hash that acknowledges both; null,
+     *  null and "" when no offer, and with none the source, needs it. */
+    exposure: SourceExposure | null;
+    readerCount: number | null;
+    ackHash: string;
+    /** The `access` the check's body carried: `namespace` when it carried none. */
+    access: string;
   } | null>(null);
+  // The acknowledgement box, ticked for the check it is held with: a new check clears it.
+  const [ackedFor, setAckedFor] = useState<object | null>(null);
   // A refused slack check or add, one line per channel or reason.
   const [refusal, setRefusal] = useState<string[] | null>(null);
   // A refused github check or add: the checklist's lines it reached.
@@ -517,6 +537,8 @@ function SourceRegistration({
         ...f,
         [key]: value,
         ...(switched ? CLEARED_CREDENTIAL : {}),
+        // The Who reads pick is one of the check's offers for this kind and account.
+        ...(switched ? { access: "" } : {}),
         ...(key === "kind" && sharedOnlyKind(String(value)) ? { credentialMode: "shared" as const } : {}),
       };
       return githubFormChange(f, noticeFormChange(f, next));
@@ -539,6 +561,7 @@ function SourceRegistration({
       kind: sharedOnlyKind(f.kind) ? emptySourceForm().kind : f.kind,
       credentialMode: "connected",
       ...CLEARED_CREDENTIAL,
+      access: "",
       membersNotified: false,
     }));
     setError(saveSaid);
@@ -594,9 +617,22 @@ function SourceRegistration({
   // The check answered for the form, account and destination as they are now.
   const answered =
     checked !== null && checked.fingerprint === fingerprint && accountReady && previewReady && destinationReady;
-  const rule = accessRuleWords(checked?.rule, noun);
-  // Add also needs the answer to state who reads the copies, in a policy this dashboard words.
-  const passed = answered && rule.stated;
+  // The Who reads pick among the check's offers, and whether it, or with no offers the
+  // source itself, needs the acknowledgement panel.
+  const offers = checked?.paths ?? null;
+  const pick = offers?.find((o) => o.access === form.access) ?? null;
+  const panel = checked !== null && (offers ? pick?.needs_ack === true : checked.ackHash !== "");
+  const acked = ackedFor !== null && ackedFor === checked;
+  // The rule lines word the pick: the answer's own when the check sent it, else that rule
+  // with the pick's policy and no limits, which only narrow who reads.
+  const pickedPolicy = checked && form.access && form.access !== checked.access ? PATH_POLICY[form.access] : "";
+  const rule = accessRuleWords(
+    pickedPolicy && checked?.rule ? { ...checked.rule, reader_policy: pickedPolicy, limits: [] } : checked?.rule,
+    noun,
+  );
+  // Add also needs the answer to state who reads the copies, in a policy this dashboard
+  // words, a pick among its offers, and the acknowledgement a pick that needs it takes.
+  const passed = answered && rule.stated && (!offers || pick !== null) && (!panel || acked);
   // A slack source also needs the person's statement that each channel's members were
   // told, given for the notice this check answered; one that follows channels by name and
   // names none needs none, as nothing of a followed channel is read before its notice is
@@ -730,14 +766,18 @@ function SourceRegistration({
       const sent: SourceForm = carried ? { ...form, mineDecisions: carried.mining ? "on" : "off" } : form;
       // Sent from here: until it answers, whether this pick holds a source is not known.
       if (!dryRun && destination) destination.adding.current = namespace;
-      const out = await addKnowledgeSource({ org, namespace }, sent, dryRun);
+      const ack = !dryRun && panel && acked && checked ? checked.ackHash : undefined;
+      const out = await addKnowledgeSource({ org, namespace }, sent, dryRun, ack);
       if (!current()) return;
       if (out.tier_check) setDeploymentTier(out.tier_check.deployment_tier);
       if (dryRun && currentFingerprint.current !== fingerprint) {
         setDropped(true);
         return;
       }
-      if (dryRun)
+      if (dryRun) {
+        // A recording source's Who reads is its audience, chosen in the form: an older
+        // server's offers for it are not a second choice.
+        const paths = out.paths?.length && form.kind !== "recording" ? out.paths : null;
         setChecked({
           fingerprint,
           probe: out.probe,
@@ -749,11 +789,22 @@ function SourceRegistration({
           transcription: out.transcription ?? null,
           transcriptionUnread: out.transcription_unread ?? false,
           warnings: registeredWarnings(out.warnings),
+          paths,
+          exposure: out.exposure ?? null,
+          readerCount: out.reader_count ?? null,
+          ackHash: out.ack_hash ?? "",
+          access: form.access && form.access !== "namespace" ? form.access : "namespace",
         });
-      else {
+        // A lone offer is picked; a pick the offers no longer hold is cleared.
+        setForm((f) => {
+          const access =
+            paths?.length === 1 ? paths[0].access : paths?.some((o) => o.access === f.access) ? f.access : "";
+          return access === f.access ? f : { ...f, access };
+        });
+      } else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
         // A server a release behind adds the source without the fields it does not read.
-        const missed = notApplied(out, sourceAddSent(sent));
+        const missed = notApplied(out, [...sourceAddSent(sent), ...(ack ? ["collection_wide_ack"] : [])]);
         const to = destination ? { namespace, title: destination.title } : undefined;
         onAdded(out.name, to, shared, missed.length === 0, carried?.miningLine ?? miningAppliedLine(out));
         // It also drops `retention.follow_store` without naming it (the key is nested): the
@@ -764,7 +815,9 @@ function SourceRegistration({
           // asked to delete or keep private: a failure, not a warning.
           setAddedWithout(
             new NotAppliedError("knowledge.source.add", missed, {
-              governance: missed.includes("retention") || missed.includes("recording_links"),
+              // A source stored wider than asked is a failure too.
+              governance:
+                missed.includes("retention") || missed.includes("recording_links") || missed.includes("access"),
               stored: "Added",
               labels: SOURCE_FIELD_LABELS,
               then: SOURCE_FIELD_THEN,
@@ -1009,6 +1062,29 @@ function SourceRegistration({
             [rule.policy, ...rule.limits, rule.later].filter(Boolean).map((line) => <p key={line}>{line}</p>)}
           <TranscriptionProjection transcription={checked.transcription} unread={checked.transcriptionUnread} />
         </ProbeResult>
+      )}
+      {/* Who reads: before a check, what it will offer; after one, its offers. A recording
+          source chooses it in its fields. */}
+      {!worker && form.credentialMode === "shared" && form.kind !== "recording" && !(checked && answered) && (
+        <p>{WHO_READS_BEFORE_CHECK}</p>
+      )}
+      {!worker && checked && answered && offers && (
+        <ChoiceGroup
+          label="Who reads"
+          value={form.access}
+          onChange={(access) => setForm((f) => ({ ...f, access }))}
+          options={offers.map((o) => ({ value: o.access, label: pathWord(o) }))}
+        />
+      )}
+      {!worker && checked && answered && panel && (
+        <AcknowledgementPanel
+          exposure={checked.exposure}
+          readerCount={checked.readerCount}
+          noun={noun}
+          checked={acked}
+          onChange={(v) => setAckedFor(v ? checked : null)}
+          kind={form.kind}
+        />
       )}
       {/* Another source already reads this upstream: the add goes ahead, with a reason. */}
       {!worker && checked && answered && checked.warnings.length > 0 && (
