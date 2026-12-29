@@ -148,7 +148,7 @@ had one.
 **A pass a dependency outage holds.** While the process holds the embedder or a store
 ([a dependency that is down](failure-and-recovery.md#document-ingest-and-source-sync-while-a-dependency-is-down)),
 a sync pass starts no turn, mirrored or not, and one that the hold met midway starts no
-further turn and mines nothing; the request worker starts no prompt turn either. The
+further turn; the request worker starts no prompt turn either. The
 pass marks itself behind, so the next one runs after
 `LOOM_KNOWLEDGE_SOURCE_SYNC_HELD_INTERVAL_SECONDS` (60 s; 10 to 300), not the sync
 interval or the idle interval: the first turn after the dependency recovers starts at
@@ -224,12 +224,12 @@ hold is one sync interval after a turn that served a request and found nothing t
 write; `sync_now`, `update` and `loom knowledge sync --full` end it
 ([the hold](source-push.md#from-a-delivery-to-a-turn)). The turn is the poll pass's (`_sync_one`), recorded under the request worker's name, so a
 source's state, counts and documents are what a poll turn writes. It is a reduced turn:
-the archive import legs of the request worker's pass share 30 s, a GitHub source lists
-only the boards whose last listing started a sync interval before, and all such turns of
-a process handle `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN` documents per sync
-interval between them, one turn's budget. So the source's next poll turn does not wait
-half a sync interval on a workers pod: the turn records `prompt_synced_at` beside
-`last_synced_at`, and a pod does not count it as a recent turn. A poll turn clears a
+the archive import legs of the request worker's pass share 30 s, a GitHub prompt turn
+lists only the boards whose last listing started a sync interval before, and all such
+turns of a process handle `LOOM_KNOWLEDGE_SOURCE_SYNC_DOCUMENTS_PER_TURN` documents per
+sync interval between them, one turn's budget. So the source's next poll turn does not
+wait half a sync interval on a workers pod: the prompt turn records `prompt_synced_at`
+beside `last_synced_at`, and a pod does not count it as a recent turn. A poll turn clears a
 pending marker at its start, so a request the poll pass served starts no second turn. A
 source whose last turn failed gets no marker and no early turn: its provider sees no more
 requests than polling sends. The marker is latency only: with the worker stopped, a
