@@ -1229,6 +1229,7 @@ class _Search:
         self.asked: list[tuple[str, int]] = []
         self.done: list[tuple[str, int]] = []
         self.offered = 0
+        self.offered_shards: list[list[int]] = []
         self.shares: dict[int, float] = {}
         self.lists: dict[int, int] = {}
         self.unreadable: set[int] = set()
@@ -1311,6 +1312,7 @@ class _Search:
 
         def offer(*args: Any, **kw: Any) -> int:
             self.offered += 1
+            self.offered_shards.append(sorted(args[2]))
             return 0
 
         from server.embedding import content as content_embedding
@@ -1615,6 +1617,25 @@ async def test_term_statistics_failed_or_late_send_each_shard_its_vector_leg_alo
     assert _reasons(answer) == [("input_unavailable" if failed else "deadline", "partial")]
     # The vector leg lost nothing: its rescoring is still a recall sample.
     assert fakes.offered == 1
+
+
+async def test_a_whole_org_search_offers_the_recall_check_the_shards_its_slices_read_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Shard 1 reads the org's lists, which its slices' recall does not measure: the
+    recall check is offered shard 2's slices alone."""
+    from server.knowledge.app import org_lists
+
+    fakes = _Search(monkeypatch, [_entry("docs", NS, 1), _entry("ops", NS + 1, 2)])
+
+    async def search_lists(org_id: int, model: str, query: Any, **kw: Any) -> Any:
+        return (5,), frozenset({(1, NS)})
+
+    monkeypatch.setattr(org_lists, "search_lists", search_lists)
+    await fakes.search(whole_org=True)
+    sent = {shard: params for shard, params in fakes.sent}
+    assert sent[1]["org_lists"] == [5] and "org_lists" not in sent[2]
+    assert fakes.offered_shards == [[2]]
 
 
 async def test_late_term_statistics_run_on_and_the_next_search_plans_from_them(

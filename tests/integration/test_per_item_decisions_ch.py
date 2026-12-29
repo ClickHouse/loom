@@ -191,6 +191,7 @@ async def test_a_decision_is_read_through_its_next_item_and_by_no_one_with_none_
 
 async def test_an_observed_item_s_decision_stops_serving_its_presenter_once_stale(
     unmined: ItemDecisions,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a decision mined from an observed source's copy is not served to the
     presenter its presenter set names while their own listing is fresh, or is served to
@@ -199,7 +200,9 @@ async def test_an_observed_item_s_decision_stops_serving_its_presenter_once_stal
     from server.knowledge.store import sources
     from server.settings import settings
     from tests.integration import _lineage, _observed_copy
+    from tests.integration._resources import mirrored_sources_on
 
+    mirrored_sources_on(monkeypatch)  # an observed copy is served only on green readiness
     w = unmined
     source = _observed_copy.ObservedCopy(w.org, ENG, w.mirror, str(uuid.uuid4()), "")
     await sources.insert_source(

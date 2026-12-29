@@ -16,7 +16,7 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 373 tables + 8 views + 29 materialized views.
+-- Counts: 374 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
@@ -2267,6 +2267,36 @@ PARTITION BY toDate(written_at)
 ORDER BY (org_id, ns_id, writer_bucket, head_version, kind)
 TTL toDateTime(written_at) + toIntervalDay(9)
 SETTINGS non_replicated_deduplication_window = 1000, ttl_only_drop_parts = 1, index_granularity = 8192;
+
+-- loom.content_org_lists
+CREATE TABLE IF NOT EXISTS loom.content_org_lists
+(
+    `org` SimpleAggregateFunction(anyLast, LowCardinality(String)),
+    `org_id` UInt64,
+    `model` LowCardinality(String),
+    `generation` UInt8,
+    `level` UInt8,
+    `list` UInt32 DEFAULT 0,
+    `shard` UInt64 DEFAULT 0,
+    `ns_id` UInt64 DEFAULT 0,
+    `doc_key` FixedString(16) DEFAULT '',
+    `content_version` UInt64 DEFAULT 0,
+    `run` UInt64 DEFAULT 0,
+    `parent` SimpleAggregateFunction(anyLast, UInt32) DEFAULT 0,
+    `first` SimpleAggregateFunction(anyLast, UInt32) DEFAULT 0,
+    `lists` SimpleAggregateFunction(anyLast, UInt32) DEFAULT 0,
+    `dim` SimpleAggregateFunction(anyLast, UInt32) DEFAULT 0,
+    `centre` SimpleAggregateFunction(anyLast, Array(Int8)) DEFAULT [],
+    `scale` SimpleAggregateFunction(anyLast, Float32) DEFAULT 0,
+    `delta` Array(Int64) EPHEMERAL,
+    `sums` AggregateFunction(sumForEach, Array(Int64)) DEFAULT arrayReduce('sumForEachState', [delta]),
+    `size` SimpleAggregateFunction(sum, Int64) DEFAULT 0,
+    `rows` SimpleAggregateFunction(anyLast, UInt64) DEFAULT 0,
+    `ins_time` SimpleAggregateFunction(max, DateTime64(3)) DEFAULT now64(3)
+)
+ENGINE = AggregatingMergeTree
+ORDER BY (org_id, model, generation, level, list, shard, ns_id, doc_key, content_version, run)
+SETTINGS allow_dimensions_outside_sorting_key = 1, non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.content_screen_terms
 CREATE TABLE IF NOT EXISTS loom.content_screen_terms

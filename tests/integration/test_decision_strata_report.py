@@ -567,7 +567,7 @@ async def test_a_per_item_document_counts_only_in_the_report_answer_of_an_admin_
     # An admin the list does not name: its report counts neither, and is the stored one.
     refused = unnamed(await _call(client, admin, org, ns, action="report"))
     assert _counts(refused["figures"]["document"]["decision_recall"]) == (0, 0), refused
-    assert refused["per_item_counted"] == 0
+    assert refused["caller_counted"] == 0
     task, stored = await _task_and_report(org, ns)
     _check_stored(stored, task, refused, subject)
     assert "mirrored" not in json.loads(stored["body"])["by_source"]
@@ -575,18 +575,18 @@ async def test_a_per_item_document_counts_only_in_the_report_answer_of_an_admin_
     assert _counts(got["figures"]["document"]["decision_recall"]) == (0, 0)
 
     # An admin the list names: its answer adds the document's gold and the decision that
-    # pairs with it, the two it names in `per_item_counted`; the stored report adds neither.
+    # pairs with it, the two it names in `caller_counted`; the stored report adds neither.
     added = unnamed(await _call(client, named, org, ns, action="report"))
     assert _counts(added["figures"]["document"]["decision_recall"]) == (1, 1), added
     assert _counts(added["by_source"]["mirrored"]["decision_recall"]) == (1, 1)
-    assert added["per_item_counted"] == 2
+    assert added["caller_counted"] == 2
     assert await stored_counts() == ((0, 0), {})
     _, stored = await _task_and_report(org, ns)
     assert stored["actor"] == f"human:{named_subject}"
     for token in (admin, named):
         later = await _ok(client, token, org, ns, action="get")
         assert _counts(later["figures"]["document"]["decision_recall"]) == (0, 0)
-        assert (later["per_item_counted"], later["by_source"]) == (0, {})
+        assert (later["caller_counted"], later["by_source"]) == (0, {})
 
 
 async def test_a_namespace_with_no_task_reports_none_and_a_writer_is_refused(

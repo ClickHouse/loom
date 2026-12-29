@@ -141,6 +141,16 @@ class FileSelection:
                 pair := file_result_preview.suggest(request, texts, openings)
             ):
                 return pair, ()
+        if (
+            pair_first
+            and len(preview) == 1
+            and next(iter(preview)).endswith(".go")
+            and sources.catalog._links
+        ):
+            from loom import file_callback_preview
+
+            if pair := file_callback_preview.suggest(request, texts, openings):
+                return pair, ()
         result = suggest(request, texts, openings, pair_first=pair_first)
         return (result, ()) if isinstance(result, LinkedPair) else (None, result)
 

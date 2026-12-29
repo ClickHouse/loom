@@ -8512,6 +8512,9 @@ fn default_decision_review_output_review_rule() -> DecisionReviewOutputReviewRul
 fn default_decision_review_output_stored_people() -> Option<DecisionPeopleOut> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_decision_review_output_dry_run() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_decision_review_queue_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -16691,7 +16694,7 @@ fn default_decision_sample_output_below_gate() -> Vec<String> {
 fn default_decision_sample_output_reported_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_decision_sample_output_per_item_counted() -> Integer {
+fn default_decision_sample_output_caller_counted() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
 fn default_decision_sample_output_public_default_origins() -> Vec<String> {

@@ -21,7 +21,7 @@ from server.erasure.store import mutations, steps_pg
 from server.knowledge.app import content_erasure as ce
 from server.knowledge.app import content_writer
 from server.knowledge.domain import content_batch as cb
-from server.knowledge.store import pg_legal_holds, shard_erasure, source_keys
+from server.knowledge.store import permission_feeds, pg_legal_holds, shard_erasure, source_keys
 from server.settings import settings
 
 TEAM = Directory(
@@ -113,6 +113,9 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
         f.calls.append(f"keys:{','.join(names)}:{saga}")
         return 1
 
+    async def delete_feeds(_conn: Any, _org: str, names: Any) -> None:
+        f.calls.append(f"feeds:{','.join(names)}")
+
     async def insert_placement(entries: Any) -> None:
         for e in entries:
             f.calls.append(f"placement:{e.ns_id}:active:{e.generation}")
@@ -133,6 +136,7 @@ def fakes(monkeypatch: pytest.MonkeyPatch) -> _Fakes:
     monkeypatch.setattr(content_placement, "rows", rows)
     monkeypatch.setattr(content_directory, "renumber", renumber)
     monkeypatch.setattr(source_keys, "delete_namespace_keys", delete_keys)
+    monkeypatch.setattr(permission_feeds, "delete_namespaces", delete_feeds)
     monkeypatch.setattr(content_placement, "insert_placement", insert_placement)
     return f
 
@@ -160,11 +164,13 @@ async def test_a_namespace_step_stops_the_writers_then_drops_the_old_id_and_renu
         "key_step",
         # The old id dropping one generation up, read back.
         "placement:11:dropping:4",
-        # The holds read again; the fresh id, the step's mark and the keys, last.
+        # The holds read again; the fresh id, the step's mark, the permission feeds and the
+        # keys, last.
         "claim:team",
         "holds:team",
         "renumber",
         "mark:conn",
+        "feeds:team",
         "keys:team:s1",
         "placement:12:active:1",
         "hand_back:0",
@@ -197,7 +203,7 @@ async def test_a_hold_placed_between_the_two_reads_fails_the_step_before_any_key
     with pytest.raises(HoldsUnreadableError):
         await ce.drop_namespaces("acme", ["team"], mark=_marker(fakes))
     assert "placement:11:dropping:4" in fakes.calls
-    assert not [c for c in fakes.calls if c.startswith(("renumber", "mark", "keys"))]
+    assert not [c for c in fakes.calls if c.startswith(("renumber", "mark", "feeds", "keys"))]
     # The refusal clears the key step under the claim: a placement is taken again.
     assert fakes.calls[-6:] == [
         "claim:team",

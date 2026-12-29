@@ -6,7 +6,7 @@ then keeps its copies as any source does, unless it sets a window of its own."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from server.core.datetimes import iso_seconds, utc_now
@@ -121,6 +121,14 @@ def check(merged: Mapping[str, Any]) -> str | None:
     return None
 
 
+def corpora(items: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The change list corpora a source of `items` reads: each shared drive item's, and the
+    account's own ('') unless every item is a shared drive."""
+    drives = sorted({str(i["id"]) for i in items if i["type"] == "shared_drive"})
+    own = any(i["type"] != "shared_drive" for i in items)
+    return ["", *drives] if own else drives
+
+
 SPEC = KindSpec(
     kind="gdrive",
     item_types=tuple(ITEM_FIELDS["gdrive"]),
@@ -161,6 +169,7 @@ __all__ = [
     "SPEC",
     "TERMS_ATTESTATION",
     "check",
+    "corpora",
     "document_id",
     "synced_at",
 ]
