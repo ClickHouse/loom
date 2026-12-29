@@ -24112,6 +24112,74 @@ async def test_a_link_filter_counts_no_link_of_a_copy_its_list_leaves_the_caller
     assert _hits(search(owner)) == set()
 
 
+async def test_a_not_linked_filter_counts_a_mirrored_copy_for_the_reader_its_list_admits(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """Fails when `not_linked` reads no mirrored copy as a candidate for the person its
+    access list admits. A mirrored source holds a closed issue: that person's search for
+    the closed issues no change fixes serves it until a change of the namespace fixes it
+    and leaves it out after, while the same search without the filter still serves it. A
+    signed-in person the list leaves out gets the answer it got before the fix was stored,
+    byte for byte, with nothing of the copy in it, on a server that requires auth."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+    from tests.integration._item_links import Link, write_links
+
+    org, ns = unique_org("leak-link-candidate"), f"team-{uuid.uuid4().hex[:6]}"
+    word = _canary()
+    writer = mint_test_token(org=org, namespaces=["*"], subject="ci")
+    for uri, tags in (("issues/1.md", ["state:closed"]), ("changes/7.md", [])):
+        body = {"org": org, "namespace": ns, "source_uri": uri, "title": uri, "tags": tags}
+        added = _past_own_pace(
+            control_plane_url, writer, "knowledge.add", {**body, "content": f"The {word} record."}
+        )
+        assert added.status_code == 200, added.text[:300]
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org,
+            ns,
+            f"The {word} mirrored issue.",
+            AccessList(owner="source-owner"),
+            embed=word,
+            tags=("state:closed",),
+            name="plans",
+            public_uri="doc://made-up/one",
+        )
+
+    def person(subject: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["viewer"],
+                subject=subject,
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    owner, outsider = person("source-owner"), person("outsider")
+    closed = {"tags": ["state:closed"]}
+    no_fix = {**closed, "not_linked": _NO_FIX}
+
+    def search(token: str, **body: Any) -> dict[str, Any]:
+        return _link_search(control_plane_url, token, org, ns, word, **body)
+
+    issue, mirrored = (ns, "issues/1.md"), (ns, copy.public_uri)
+    before = search(outsider, **no_fix)
+    assert _hits(before) == {issue}
+    assert _hits(search(owner, **no_fix)) == {issue, mirrored}
+
+    write_links(ch_client, org, Link(ns, "changes/7.md", "changes/7.md", copy.public_uri))
+    assert _hits(search(owner, **no_fix)) == {issue}
+    assert _hits(search(owner, **closed)) == {issue, mirrored}
+    after = search(outsider, **no_fix)
+    assert after == before
+    for trace in (copy.public_uri, copy.mirror, copy.source):
+        assert trace not in json.dumps(after), trace
+
+
 async def test_a_listing_lists_and_counts_no_item_the_caller_cannot_read(
     control_plane_url, mint_test_token, ch_client, monkeypatch
 ) -> None:
