@@ -3956,10 +3956,7 @@ _MEETING_TRANSCRIPTS = (
     "These hours count meetings without a transcript file; one the store has a meeting "
     "transcript for is written from it and not transcribed (transcripts: all)."
 )
-# The warning of a source some of whose media goes to a remote route with no price, when
-# it names no kind for it: those files are not transcribed. The hours that follow leave
-# them out; a previous build's answer, which has no `untranscribed`, counts them, so the
-# warning stands in place of its hours.
+# The warning that the files a remote route with no price takes are not transcribed.
 _UNPRICED = (
     "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files "
     "routed to it are not transcribed: each of their jobs ends stt_unpriced. A platform admin "
@@ -3974,6 +3971,12 @@ _UNTRANSCRIBED = {
     "has no price (knowledge_stt_price_per_minute_usd), so each of their jobs ends "
     "stt_unpriced. A platform admin sets the price.",
 }
+# The warning on route `none` before every process transcribes a source's media, when the
+# answer names no kind (`untranscribed` empty).
+_ROLLOUT = (
+    "Not every Loom process on this deployment transcribes a source's audio and video yet, "
+    "so nothing is transcribed until every one runs the build that does."
+)
 # What an answer says of a source that transcribes when its projection could not be read.
 _UNREAD = (
     "The audio and video this source transcribes could not be counted just now; a later "
@@ -3996,8 +3999,9 @@ def _transcription_lines(t: object) -> list[str]:
     namespace's daily quota (for a Drive source that transcribes each file once, that it
     does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
     warning when the quota does not cover a window. In place of them one warning when no
-    transcriber takes the media (`none`), or when a remote one with no price takes some of
-    it and the answer, a previous build's, has no `untranscribed`; before them one for each
+    transcriber takes the media (`none`), or not every process transcribes it yet (`none`
+    with `untranscribed` empty), or when a remote one with no price takes some of it and
+    the answer, a previous build's, has no `untranscribed`; before them one for each
     reason a kind no file of which is transcribed is named for (`untranscribed`), and one
     when a remote transcriber with no price takes some files though no kind is named for
     it, these alone when no file was counted (`files_counted`). With no file counted at a
@@ -4009,6 +4013,8 @@ def _transcription_lines(t: object) -> list[str]:
         return []
     recording = t.get("backfill_days") is not None
     if t.get("route") == "none":
+        if t.get("untranscribed") == []:  # every kind is named when no route takes it
+            return [_ROLLOUT]
         item = "meeting without a transcript" if recording else "audio or video file"
         return [
             "No transcriber serves audio or video on this deployment, so nothing is "

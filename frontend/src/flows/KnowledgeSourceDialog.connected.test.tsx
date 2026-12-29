@@ -249,6 +249,11 @@ describe("connected account to document source", () => {
       /^No transcriber serves audio or video on this deployment/,
     ],
     [
+      "none, before every process transcribes a source's media",
+      unserved("none"),
+      /^Not every Loom process on this deployment transcribes a source's audio and video yet/,
+    ],
+    [
       "unpriced",
       { ...unserved("unpriced"), untranscribed: [{ kind: "audio", reason: "unpriced" }] },
       /^Audio files are not transcribed: the remote transcriber that takes them has no price /,

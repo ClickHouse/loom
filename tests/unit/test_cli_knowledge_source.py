@@ -4967,6 +4967,11 @@ NO_ROUTE = (
     "each {item} is counted no_extractor. An operator enables one (the chart's "
     "transcriber.enabled, or audio and video routes in document_extractors_json)."
 )
+# On `none` before every process transcribes a source's media, when no kind is named.
+ROLLOUT = (
+    "Not every Loom process on this deployment transcribes a source's audio and video yet, so "
+    "nothing is transcribed until every one runs the build that does."
+)
 # A remote route with no price leaves the files it takes untranscribed, never all of them.
 UNPRICED = (
     "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files "
@@ -5039,6 +5044,13 @@ UNSERVED = _projection(
         (
             _projection(route="none", backfill_days=30),
             [NO_ROUTE.format(item="meeting without a transcript")],
+        ),
+        # Not every process transcribes a source's media yet: no kind is named, and the
+        # warning names no missing transcriber.
+        (UNSERVED | {"route": "none"}, [ROLLOUT]),
+        (
+            _projection(route="none", files_counted=0, backfill_days=30, untranscribed=[]),
+            [ROLLOUT],
         ),
         # Nothing counted, as a connected source's answer has it: the warning alone.
         (_projection(route="unpriced", files_counted=0, untranscribed=[]), [UNPRICED]),
@@ -5158,6 +5170,8 @@ UNSERVED = _projection(
         "none",
         "none-named",
         "none-recording",
+        "none-rollout",
+        "none-rollout-recording",
         "unpriced",
         "unpriced-mixed",
         "unpriced-previous-build",

@@ -6231,8 +6231,9 @@ const projectedCost = (usd: number | null) => (usd == null ? "" : `, about $${_c
  *  hours a window transcribes against the namespace's daily quota (for a Drive source that
  *  transcribes each file once, that it does), the first sync's (Drive) or backfill's
  *  (recording) hours, days and cost, and a warning when the quota does not cover a window.
- *  In place of them one warning when no transcriber takes the media (`none`), or when a
- *  remote one with no price takes some of it and the answer, a previous build's, has no
+ *  In place of them one warning when no transcriber takes the media (`none`), or not every
+ *  process transcribes it yet (`none` with `untranscribed` empty), or when a remote one
+ *  with no price takes some of it and the answer, a previous build's, has no
  *  `untranscribed`; before them one for each reason a kind no file of which is transcribed
  *  is named for (`untranscribed`), and one when a remote transcriber with no price takes
  *  some files though no kind is named for it, these alone when no file was counted
@@ -6255,6 +6256,8 @@ export function transcriptionLines(
   if (!t) return [];
   const recording = t.backfill_days != null;
   if (t.route === "none") {
+    // Every kind is named when no route takes it.
+    if (t.untranscribed?.length === 0) return [ROLLOUT];
     const item = recording ? "meeting without a transcript" : "audio or video file";
     return [
       {
@@ -6329,14 +6332,20 @@ export function transcriptionLines(
   return lines;
 }
 
-// The warning of a source some of whose media goes to a remote route with no price, when it
-// names no kind for it, as the CLI words it (`_UNPRICED`): those files are not transcribed.
-// The hours that follow leave them out; a previous build's answer, which has no
-// `untranscribed`, counts them, so the warning stands in place of its hours.
+// The CLI's `_UNPRICED`: the files a remote route with no price takes are not transcribed.
 const UNPRICED: TranscriptionLine = {
   text:
     "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files routed to it are " +
     "not transcribed: each of their jobs ends stt_unpriced. A platform admin sets the price.",
+  warning: true,
+};
+
+// The CLI's `_ROLLOUT`: on route `none` before every process transcribes a source's media,
+// when the answer names no kind.
+const ROLLOUT: TranscriptionLine = {
+  text:
+    "Not every Loom process on this deployment transcribes a source's audio and video yet, so nothing is " +
+    "transcribed until every one runs the build that does.",
   warning: true,
 };
 
@@ -6352,7 +6361,8 @@ const UNTRANSCRIBED: Record<KnowledgeSourceUntranscribed["reason"], (kinds: stri
 
 /** The warnings of a projection whose route is not `none` for the media it does not
  *  transcribe (the CLI's `_untranscribed_lines`): one for each reason `untranscribed`
- *  names kinds for, then `UNPRICED` when no kind is named `unpriced`. */
+ *  names kinds for, then `UNPRICED` when the route is `unpriced` and no kind is named
+ *  `unpriced`. */
 function untranscribedLines(t: KnowledgeSourceTranscription): TranscriptionLine[] {
   const named = t.untranscribed ?? [];
   const lines: TranscriptionLine[] = [];

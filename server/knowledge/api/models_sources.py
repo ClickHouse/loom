@@ -1370,8 +1370,8 @@ class KnowledgeSourceTranscription(BaseModel):
     estimate when `estimated` is set without `cut`, and a ceiling when
     `meeting_transcripts` alone is; it never blocks an add. A connected source's projection
     counts nothing: it names only its route and `untranscribed`, when some of its media is
-    not transcribed (a kind is named, or the route is unpriced) or at a daily quota of 0,
-    which transcribes none of them."""
+    not transcribed (a kind is named, or the route is none or unpriced) or at a daily quota
+    of 0, which transcribes none of them."""
 
     audio_hours_per_window: float | None = Field(
         default=None,
@@ -1438,8 +1438,9 @@ class KnowledgeSourceTranscription(BaseModel):
     )
     route: Literal["local", "remote", "none", "unpriced", "unread"] = Field(
         description="The transcriber the source's audio and video would go to: local or "
-        "remote; none when this deployment has no transcriber for them, so each item is "
-        "counted no_extractor and nothing is transcribed; unpriced when a remote one without "
+        "remote; none when nothing is transcribed, as this deployment has no transcriber for "
+        "them, so each item is counted no_extractor, or not every process transcribes a "
+        "source's media yet, so each is counted skipped; unpriced when a remote one without "
         "knowledge_stt_price_per_minute_usd takes some of them, whose jobs end stt_unpriced, "
         "so those files are neither transcribed nor counted; unread when its capabilities, "
         "or the deployment's processes, could not be read."
@@ -1448,7 +1449,8 @@ class KnowledgeSourceTranscription(BaseModel):
         default_factory=list,
         description="Each media kind the source includes no file of which is transcribed, "
         "with why; a kind some of whose files a transcriber takes is not named. Empty when "
-        "every kind is transcribed or the routes could not be read.",
+        "every kind is transcribed, when the routes could not be read, and on route none "
+        "before every process transcribes a source's media.",
     )
     meeting_transcripts: bool = Field(
         default=False,
@@ -1465,8 +1467,8 @@ _TRANSCRIPTION = (
     "transcribes, the daily quota and what the first sync or backfill takes; null for any "
     "other source and when transcription_unread is set. For a connected source, set only on "
     "its owner's dry run or check when some of its media is not transcribed (untranscribed "
-    "names a kind, or the route is unpriced) or the daily quota is 0, with nothing counted; "
-    "null otherwise."
+    "names a kind, or the route is none or unpriced) or the daily quota is 0, with nothing "
+    "counted; null otherwise."
 )
 _TRANSCRIPTION_UNREAD = (
     "the source transcribes audio or video but its projection could not be read (a listing "

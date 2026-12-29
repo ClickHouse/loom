@@ -97,6 +97,7 @@ async def test_a_drive_dry_run_and_a_check_project_the_folder_s_audio(
         )
         assert (t["fits"], t["backfill_hours"], t["backfill_days"]) == (True, hours, None)
         assert t["backfill_days_at_quota"] == 2 and t["cost_usd_per_window"] is None
+        assert t["untranscribed"] == []
         assert await sources_store.latest_source(org, ns, "standups") is None
         assert drive.streams == 0 and transcriber == []
 

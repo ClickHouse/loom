@@ -1762,6 +1762,17 @@ describe("a transcription projection", () => {
     expect(transcriptionLines({ ...recording, route: "none" })).toEqual([
       { text: noRoute("meeting without a transcript"), warning: true },
     ]);
+    // Not every process transcribes a source's media yet: no kind is named, and the
+    // warning names no missing transcriber.
+    for (const t of [drive, recording])
+      expect(transcriptionLines({ ...t, route: "none", files_counted: 0, untranscribed: [] })).toEqual([
+        {
+          text:
+            "Not every Loom process on this deployment transcribes a source's audio and video yet, so nothing is " +
+            "transcribed until every one runs the build that does.",
+          warning: true,
+        },
+      ]);
     // Nothing counted, as a connected source's answer has it: the warning alone.
     expect(transcriptionLines({ ...drive, route: "unpriced", files_counted: 0, untranscribed: [] })).toEqual([
       unpriced,

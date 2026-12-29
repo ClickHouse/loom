@@ -2983,8 +2983,8 @@ can read:
   source's owner and a platform admin. Of a connected Drive source's audio and video,
   its add's dry run and its owner's check answer only the transcription `route` and the
   kinds no file of which is transcribed (`untranscribed`), when some of its media is not
-  transcribed (a kind is named, as every kind on `none`, or the route is `unpriced`) or
-  the daily quota is 0, which transcribes none of them, with nothing counted
+  transcribed (a kind is named, or the route is `none` or `unpriced`) or the daily quota
+  is 0, which transcribes none of them, with nothing counted
   ([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
 - To anyone else, a mirrored source's probe, status and `sync_now` answer only
   source-level codes, whether the credential and its scopes work and `owner_inactive`,
