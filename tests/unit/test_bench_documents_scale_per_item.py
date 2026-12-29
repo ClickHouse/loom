@@ -871,8 +871,8 @@ async def test_a_transport_error_is_sent_again_and_withholds_on_the_last_attempt
     assert len(tries) == dpi.ATTEMPTS
 
 
-@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
-async def test_a_429_or_any_5xx_is_sent_again_and_withholds_on_the_last_attempt(
+@pytest.mark.parametrize("status", [429, 503])
+async def test_a_429_or_503_is_sent_again_and_withholds_on_the_last_attempt(
     world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
     monkeypatch.setattr(dpi, "RETRY_S", 0.0)
@@ -888,10 +888,27 @@ async def test_a_429_or_any_5xx_is_sent_again_and_withholds_on_the_last_attempt(
         answers[:] = [status] * dpi.ATTEMPTS
         with pytest.raises(dpi.Withhold, match=f"run.begin as admin answered {status}"):
             await pi.post_ok(None, "run.begin", {}, "run")
-        # Any other refusal says something of the call: it is not sent again.
-        answers[:] = [404, 200]
-        refused = await pi.post_ok(None, "run.begin", {}, "run", allow=dpi.answered)
-        assert refused.status_code == 404
+    assert answers == []
+
+
+@pytest.mark.parametrize("status", [404, 500, 502, 504])
+async def test_any_other_refusal_is_sent_once(world: _World, tmp_path: Path, status: int) -> None:
+    # A 5xx but a 503 may follow a write the server stored: sending it again would restate
+    # the rows, so it withholds the arm unless `allow` takes it, as any other refusal does.
+    answers: list[int] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(answers.pop(0), json={"written": []})
+
+    async with httpx.AsyncClient(base_url=BASE, transport=httpx.MockTransport(handle)) as http:
+        pi = _calls(world, tmp_path, http)
+        answers[:] = [status, 200]
+        with pytest.raises(dpi.Withhold, match=f"memory.bulk_set as admin answered {status}"):
+            await pi.post_ok(None, "memory.bulk_set", {}, "seed")
+        assert answers == [200]
+        answers[:] = [status, 200]
+        refused = await pi.post_ok(None, "memory.bulk_set", {}, "seed", allow=dpi.answered)
+        assert refused.status_code == status
     assert answers == [200]
 
 

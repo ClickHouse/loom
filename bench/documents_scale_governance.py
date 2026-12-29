@@ -2577,7 +2577,7 @@ def labelled_phase(
                 "inside_p95_ms": paired.p95_a_ms,
                 "outside_p95_ms": paired.p95_b_ms,
                 "added_p95_ms": paired.delta_ms if paired.judged else None,
-                "paired_failed": paired.errors_a + paired.errors_b,
+                "paired_errors": paired.errors_a + paired.errors_b,
                 "status_unlisted": unlisted_status,
                 **report,
             },

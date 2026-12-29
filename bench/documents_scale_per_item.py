@@ -99,7 +99,8 @@ WRITER_DOCS: Final = 100  # documents each writer writes through the server: the
 BATCH: Final = 100  # entries a bulk call sends
 FETCH_ITEMS: Final = 20  # items a `knowledge.get` reads: `knowledge_fetch_max_items`' default
 CONCURRENCY: Final = 8  # seeding calls in flight at once
-ATTEMPTS: Final = 5  # a call answered 429 or a 5xx is sent again after its Retry-After
+REJECTED: Final = (429, 503)  # refusals of a call the server did not process
+ATTEMPTS: Final = 5  # a call answered one of `REJECTED` is sent again after its Retry-After
 RETRY_S: Final = 2.0  # the wait before a call is sent again, when no Retry-After names one
 DISK_SLACK: Final = 1.2  # free disk the run needs, over its projected growth
 SEEDED_SAMPLE: Final = 200  # stored per-item ids a by-id read draws from
@@ -399,8 +400,7 @@ def count_changes(baseline: Mapping[str, Any], now: Mapping[str, Any]) -> list[s
 
 def transient(r: httpx.Response) -> bool:
     """Whether an answer says nothing of the row asked for: a 429 or a 5xx, which a
-    loaded server answers whatever the row, and which a seeding call is sent again after
-    (`PerItem.post_ok`)."""
+    loaded server answers whatever the row."""
     return r.status_code == 429 or r.status_code >= 500
 
 
@@ -575,9 +575,11 @@ class PerItem:
         *,
         allow: Callable[[httpx.Response], bool] = lambda r: False,
     ) -> httpx.Response:
-        """`op` until it is answered with anything but a 429 or a 5xx (`transient`), up to
+        """`op` until it is answered with anything but a 429 or a 503 (`REJECTED`), up to
         `ATTEMPTS` times, sent again after a transport error too; a refusal `allow` does
-        not take, or a transport error on the last attempt, withholds the arm with it."""
+        not take, or a transport error on the last attempt, withholds the arm with it. Any
+        other 5xx is not sent again: it may follow a write the server stored, and a rerun
+        writes what is missing (`missing`)."""
         for attempt in range(1, ATTEMPTS + 1):
             try:
                 r = await self.post(who, op, body, step, run_id)
@@ -586,7 +588,7 @@ class PerItem:
                     raise Withhold(f"{op} as {who or 'admin'} failed: {type(e).__name__}") from e
                 wait = RETRY_S
             else:
-                if not transient(r) or attempt == ATTEMPTS:
+                if r.status_code not in REJECTED or attempt == ATTEMPTS:
                     break
                 wait = float(r.headers.get("retry-after") or RETRY_S)
             await asyncio.sleep(wait)
