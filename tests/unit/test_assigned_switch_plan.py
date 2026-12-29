@@ -41,6 +41,7 @@ from server.knowledge.domain.assigned_source import (
 from server.knowledge.domain.audience_admission import Binding, Enrolment
 from server.knowledge.domain.source_controls import ControlsUnreadable
 from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store.source_retirements import ACCESS_CHANGED
 from server.memory.app import decision_moves, decision_narrowing
 from server.observability import degradations
@@ -465,6 +466,37 @@ def test_a_widening_that_turns_mining_on_under_bounded_terms_is_judged_as_the_so
     out = _assign(access="namespace", mine_decisions=True, preview_sha256=preview.preview_sha256)
     assert (out.changed, out.switch) == (True, "widen")
     assert registry.rows["notes"].access == domain.NAMESPACE_ACCESS
+    assert [json.loads(c.mining_json)["mine_decisions"] for c in written] == [True]
+
+
+def test_a_switch_sent_with_terms_that_lift_the_bound_is_judged_under_the_terms_it_leaves(
+    registry: _Registry, world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a later call that sends `mine_decisions: true` with the terms that lift
+    the bound a mirrored source's card puts on its copies, or its preview, is refused
+    under the window the stored card gives: the call leaves a source no window bounds,
+    so its preview accepts it and the switch is stored."""
+    _mirrored(registry, world)
+    week = json.dumps({"storage": "bounded", "bounded_days": 7})
+    written: list[controls_domain.Controls] = []
+
+    async def cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {tuple(k): {**catalog_store.CARD_DEFAULTS, "terms_override": week} for k in keys}
+
+    async def stored(src: KnowledgeSource) -> controls_domain.StoredControls:
+        return controls_domain.StoredControls(controls_domain.defaults(src.kind, src.source_id), "")
+
+    async def write(src: KnowledgeSource, controls: controls_domain.Controls, **_: Any) -> None:
+        written.append(controls)
+
+    monkeypatch.setattr(catalog_store, "read_cards", cards)
+    monkeypatch.setattr(source_controls, "stored_controls", stored)
+    monkeypatch.setattr(source_controls, "write_controls", write)
+    # Under the card's terms as stored, the window refuses the switch.
+    assert _refused(mine_decisions=True)["message"] == assigned.mining.WINDOWED_NOT_MINED
+    lifted = {"storage": "allowed"}
+    assert _preview(mine_decisions=True, terms=lifted).changed is True
+    assert _assign(mine_decisions=True, terms=lifted).changed is True
     assert [json.loads(c.mining_json)["mine_decisions"] for c in written] == [True]
 
 

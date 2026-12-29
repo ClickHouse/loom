@@ -14,6 +14,7 @@ import asyncio
 import dataclasses
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -209,16 +210,20 @@ def test_the_row_that_turns_disclosure_off_carries_every_other_column_as_stored(
         controls_store.disclosure_off_row(source, {"source_id": "x"}, actor="ada", version=5)
 
 
-# Fails when the write that turns disclosure off over a stored row that does not decode
-# sends a statement ClickHouse refuses, takes a version the next read does not serve, or
-# stores a column of the row other than as the controls read answered it.
+# Fails when `knowledge.source.update` turning disclosure off over a stored row that does
+# not decode sends a statement ClickHouse refuses, takes a version the next read does not
+# serve, or stores a column of the row other than as the controls read answered it.
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 @pytest.mark.source_controls  # the store's own statements, not the unit stubs
 async def test_off_over_a_stored_row_that_does_not_decode_reads_back_with_its_other_columns(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    fake: _Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     kept = KeptCH(tmp_path, ddl("knowledge_source_controls"))
     monkeypatch.setattr(controls_store, "_default_client", lambda: kept)
+    # The fleet reads the option, and the journal takes the change's record.
+    monkeypatch.setattr(app.machines, "fleet_at", AsyncMock(return_value=True))
+    monkeypatch.setattr(app.ch, "get_client", lambda: None)
+    monkeypatch.setattr(app.governance_journal, "record", AsyncMock(return_value=[]))
     src = KnowledgeSource(
         org=ORG,
         namespace=NS,
@@ -235,20 +240,21 @@ async def test_off_over_a_stored_row_that_does_not_decode_reads_back_with_its_ot
         "exclude_authors": ["answer_app", "a later build's author"],
         "mining_json": '{"daily_budget_usd": 5}',
     }
+    fake.rows[(ORG, NS, src.name)] = src
     written = controls_store.controls_row(src, Controls(src.source_id), "", actor="ada", version=4)
     await controls_store.insert_controls([{**written, **held}])
-    with pytest.raises(ControlsUnreadable) as unread:
+    before = (await controls_store.read_controls(ORG, NS, [src.name]))[src.name]
+    with pytest.raises(ControlsUnreadable):
         await source_controls.stored_controls(src)
-    found = source_controls.undecoded_for_off(src, unread.value)
-    assert found is not None
-    option, before = found
-    await source_controls.write_disclosure_off(src, before, actor="human:ana@acme.com")
+    await app.handle_knowledge_source_update(
+        KnowledgeSourceUpdateInput(org=ORG, namespace=NS, name=src.name, disclosure="off")
+    )
     after = (await controls_store.read_controls(ORG, NS, [src.name]))[src.name]
     stamp = {"disclosure", "updated_by", "updated_at", "version"}
     assert {c: v for c, v in after.items() if c not in stamp} == {
         c: v for c, v in before.items() if c not in stamp
     }
     assert {c: after[c] for c in held} == held
-    assert (option, before["disclosure"], after["disclosure"]) == ("declassify_role", "", "off")
-    assert (before["updated_by"], after["updated_by"]) == ("ada", "human:ana@acme.com")
+    assert (before["disclosure"], after["disclosure"]) == ("", "off")
+    assert (before["updated_by"], after["updated_by"]) == ("ada", app.writer_actor())
     assert int(after["version"]) > int(before["version"]) == 4
