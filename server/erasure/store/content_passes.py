@@ -27,6 +27,7 @@ from server.core import ch, governance_journal
 from server.erasure.domain.scopes import ERASED, PERSON_COLUMNS
 from server.erasure.store.census import CONTENT_MASKS, CONTENT_SHARD_SUBSTRATES
 from server.knowledge.domain.content_batch import RESTORES_RUN, RESTORING
+from server.knowledge.domain.org_lists import SummedVersion
 
 # The `pass_marks` passes: the masking pass's watermark, a slice's training mark (written by
 # its training), and the compaction pass's two watermarks: erased versions past `compaction`
@@ -167,9 +168,15 @@ _MARKS = (
 _NOW = "/* content:shard_now */ SELECT now64(3) AS now"
 
 
+# A table whose sort key the version does not lead, with a set index on `content_version`:
+# a delete names the versions in a term of their own, which the index reads.
+_VERSION_INDEXED: Final = frozenset({"vector_codes_org"})
+
+
 def _key(table: str) -> tuple[str, str]:
     """A version-keyed delete's key on `table` and what it reads of the run's rows: the
-    key's leading columns, so the delete reads only the granules of the keys it names."""
+    key's leading columns, so the delete reads only the granules of the keys it names, but
+    on a table of `_VERSION_INDEXED`."""
     if table == "heads":
         cols = "org_id, ns_id, doc_key, content_version, head_version"
         return f"({cols})", cols
@@ -191,18 +198,27 @@ def mask_sql(table: str, states: Collection[str], dropping: bool) -> str:
     """The run's one delete on `table`: the rows of the staged versions of `states`, but
     those of a deleted version a restore made live again or can still make live, and with
     `dropping` every row of the run's dropped namespaces."""
+    return f"/* content:masking */ DELETE FROM {table} WHERE {named_sql(table, states, dropping)}"
+
+
+def named_sql(table: str, states: Collection[str], dropping: bool) -> str:
+    """Where a row of `table` is one the run's delete on it names (`mask_sql`)."""
     terms = []
     if states:
         key, read = _key(table)
         staged = "run = {run:UInt64} AND kind IN {states:Array(String)}"
         if DELETED in states:
             staged += f" AND {_RESTORED}"
-        terms.append(f"{key} IN (SELECT {read} FROM pass_sets WHERE {staged})")
+        named = f"{key} IN (SELECT {read} FROM pass_sets WHERE {staged})"
+        if table in _VERSION_INDEXED:
+            versions = f"SELECT content_version FROM pass_sets WHERE {staged}"
+            named = f"(content_version IN ({versions}) AND {named})"
+        terms.append(named)
     if dropping:
         terms.append(_DROPPING_PAIRS)
     if not terms:
         raise ValueError(f"a masking delete on {table} names no rows")
-    return f"/* content:masking */ DELETE FROM {table} WHERE {' OR '.join(terms)}"
+    return " OR ".join(terms)
 
 
 def mask_settings(table: str) -> dict[str, Any]:
@@ -366,6 +382,59 @@ async def mask(
         await c.execute(sql, params, settings=mask_settings(table))
 
 
+# The versions of the summed rows the run's delete on `vector_codes_org` names, in key order
+# past the last one read, with their rows: what the org lists' sums lose before that delete
+# (`knowledge.app.org_lists.subtract`).
+_SUMMED_VERSIONS = (
+    "/* content:masking_org_versions */ SELECT org_id, model, ns_id, hex(doc_key) AS doc_key_hex, "
+    "content_version, count() AS n FROM vector_codes_org WHERE summed = 1 AND ({named}){past} "
+    "GROUP BY org_id, model, ns_id, doc_key, content_version "
+    "ORDER BY org_id, model, ns_id, doc_key, content_version LIMIT {limit:UInt32}"
+)
+_SUMMED_PAST = (
+    " AND (org_id, model, ns_id, doc_key, content_version) > ({a_org:UInt64}, {a_model:String}, "
+    "{a_ns:UInt64}, {a_doc:FixedString(16)}, {a_version:UInt64})"
+)
+
+
+async def summed_versions(
+    c: ch.ContentShardClient,
+    run: int,
+    states: Collection[str],
+    dropping: bool,
+    *,
+    limit: int,
+    after: SummedVersion | None = None,
+) -> list[SummedVersion]:
+    """Up to `limit` versions with summed rows that run `run`'s delete on `vector_codes_org`
+    names (`mask`), past `after`, in key order."""
+    sql = _SUMMED_VERSIONS.replace("{named}", named_sql("vector_codes_org", states, dropping))
+    params: dict[str, Any] = {"run": run, "states": sorted(states), "limit": limit}
+    if after is None:
+        sql = sql.replace("{past}", "")
+    else:
+        sql = sql.replace("{past}", _SUMMED_PAST)
+        params.update(
+            a_org=after.org_id,
+            a_model=after.model,
+            a_ns=after.ns_id,
+            a_doc=after.doc_key,
+            a_version=after.content_version,
+        )
+    rows = await c.query_all(sql, params)
+    return [
+        SummedVersion(
+            int(r["org_id"]),
+            str(r["model"]),
+            int(r["ns_id"]),
+            bytes.fromhex(str(r["doc_key_hex"])),
+            int(r["content_version"]),
+            int(r["n"]),
+        )
+        for r in rows
+    ]
+
+
 def new_run() -> int:
     """A run number, drawn at random and never 0, the restore markers' partition
     (`RESTORES_RUN`): a masking run and a compaction run on one shard never share a
@@ -398,6 +467,12 @@ _FORGET_LOGS = (
 _FORGET_TERM_STATS = (
     "/* content:term_stats_drop */ DELETE FROM loom.content_term_stats "
     "WHERE (org_id, ns_id) IN {pairs:Array(Tuple(UInt64, UInt64))}"
+)
+# The org lists' records of the namespace on the shard: the run subtracted its members
+# before its deletes, and no row of it is left to subtract or sum.
+_FORGET_ORG_LISTS = (
+    "/* content:org_lists_drop */ DELETE FROM loom.content_org_lists "
+    "WHERE shard = {shard:UInt64} AND (org_id, ns_id) IN {pairs:Array(Tuple(UInt64, UInt64))}"
 )
 
 
@@ -434,6 +509,18 @@ async def forget_cell_rows(orgs: Collection[str], pairs: Collection[tuple[int, i
     with governance_journal.not_journalled("content.namespace_drop"):
         for sql in (_FORGET_LOGS, _FORGET_TERM_STATS):
             await ch.mutate_org(sorted(orgs), sql, params)
+
+
+async def forget_org_lists(
+    orgs: Collection[str], shard: int, pairs: Collection[tuple[int, int]]
+) -> None:
+    """Delete the org lists' records of each dropped (org_id, ns_id) of `pairs` on shard
+    `shard` from the cell's service, waited for."""
+    if not pairs:
+        return
+    params = {"shard": shard, "pairs": sorted(pairs)}
+    with governance_journal.not_journalled("content.namespace_drop"):
+        await ch.mutate_org(sorted(orgs), _FORGET_ORG_LISTS, params)
 
 
 # -- the compaction pass -------------------------------------------------------------------

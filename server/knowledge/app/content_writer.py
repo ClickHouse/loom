@@ -33,12 +33,14 @@ batch inserts it as a `vectors` row while its version's head, read in step 1, is
 and drops it otherwise. Step 4 inserts a `vector_codes` row for each `vectors` row of the
 batch and for each stored vector of a version it narrows, widens or restores, whose list is
 assigned against the slice's centres read just before it is sent, and a bitmap row for
-each principal and source its groups name (`content_vectors`); the close of a batch that
+each principal and source its groups name (`content_vectors`), and, for an org that holds
+a set, a `vector_codes_org` row under its org list (`org_lists`); the close of a batch that
 did not land codes such a version again under its head's group. The writer of a
 namespace's lowest bucket on a shard trains the slice's IVF centres under its lease, in a
 check a batch starts, at most one every `content_training_check_seconds`, which a release
-or a lost lease stops (`vector_training`). A change of a namespace's bucket count
-(`change_buckets`) stops every writer of the namespace first.
+or a lost lease stops (`vector_training`), and starts its org's check beside it
+(`org_lists.start_check`). A change of a namespace's bucket count (`change_buckets`) stops
+every writer of the namespace first.
 """
 
 from __future__ import annotations
@@ -76,13 +78,26 @@ from server.core import (
 from server.core.ch_errors import is_throw_if_refusal, retry_may_pass
 from server.core.content_directory import WRITER_LEASE
 from server.core.errors import LoomServerError
-from server.knowledge.app import content_vectors, model_switch, vector_training, writer_client
+from server.knowledge.app import (
+    content_quotas,
+    content_vectors,
+    model_switch,
+    org_lists,
+    vector_training,
+    writer_client,
+)
 from server.knowledge.app.writer_client import NamespaceMoved, OutcomeUnknown, WriterStarting
 from server.knowledge.domain import content_batch as cb
 from server.knowledge.domain import content_postings, content_seal, segments, vector_lists
 from server.knowledge.domain.access_groups import Group, Interned, bitmap_rows, intern
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.content_batch import Embedded, Entry, Op, Refusal, StoredHead
+from server.knowledge.domain.content_metering import (
+    DOCUMENTS,
+    WRITTEN_BYTES,
+    entry_bytes,
+    live_delta,
+)
 from server.knowledge.domain.hidden_text import ChunkMark
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
@@ -674,7 +689,7 @@ async def ready(b: Bucket, wait_s: float) -> None:
     if not b.started:
         if not b.lease.held:
             raise WriterStarting(_ttl() / 6)
-        with _unsent(b, "start"):
+        with _unsent(b, "start"), ch.without_quota_key():
             await _sends_over(b)
             await _start(b)
 
@@ -689,6 +704,8 @@ async def _start(b: Bucket) -> None:
     await _open_epoch(b, shard)
     owners = await hold_owners(b.entry.org, [b.entry.namespace])
     b.holds_of = owners.get(b.entry.namespace, b.entry.namespace)
+    # The org's usage, which its batches check their quotas against (`content_quotas`).
+    await content_quotas.prime(b.entry.org)
     b.started = True
 
 
@@ -1035,12 +1052,21 @@ async def _batch(
     failure answers as `_unsent` says. Raises, having written nothing, when the batch log
     is not written; OutcomeUnknown when the lease was lost by the head insert."""
     order = sorted(range(len(entries)), key=lambda i: not entries[i].erasure)
-    with _unsent(b, "batch"):
-        results, landed, plan = await _plan(b, [entries[i] for i in order], vectors)
-    if plan is not None:
-        await _commit(b, plan.shard, plan.built, plan.version, erasure=plan.erasure)
-        _observe_vectors(b, plan.kept)
-        _check_training(b, plan.shard)
+    # The writer's statements are its own work, though a synchronous write's batch runs in
+    # its caller's task: with no quota key, a shard whose search service is its writer's
+    # meters none of them as the caller's search CPU.
+    with ch.without_quota_key():
+        with _unsent(b, "batch"):
+            results, landed, plan = await _plan(b, [entries[i] for i in order], vectors)
+        if plan is not None:
+            # A read of the org's usage that lands from here on may count the batch.
+            read_before = content_quotas.last_read(b.entry.org)
+            await _commit(b, plan.shard, plan.built, plan.version, erasure=plan.erasure)
+            content_quotas.committed(
+                b.entry.org, plan.documents, plan.wrote, read_before=read_before
+            )
+            _observe_vectors(b, plan.kept)
+            _check_training(b, plan.shard)
     out: list[Refusal | None] = [None] * len(entries)
     for i, r in zip(order, results, strict=True):
         out[i] = r
@@ -1049,13 +1075,16 @@ async def _batch(
 
 class _Plan(NamedTuple):
     """What a batch commits once its log is written: its rows at head version `version`,
-    whether it is an erasure step's alone, and the returned vectors that land."""
+    whether it is an erasure step's alone, the returned vectors that land, and what it adds
+    to its namespace's live documents and the text bytes it writes, its `metering` rows'."""
 
     shard: ch.ContentShardClient
     built: _Built
     version: int
     erasure: bool
     kept: list[Embedded]
+    documents: int
+    wrote: int
 
 
 async def _plan(
@@ -1087,6 +1116,9 @@ async def _plan(
             results[i] = cb.held(e, docs.get(e.doc_key, []), holds)
         if results[i] is None and _key_gone(b, e, docs.get(e.doc_key, []), keys):
             results[i] = Refusal.ERASED  # its source's keys were deleted
+    # Before any insert: what would take the org past a quota.
+    for i, refusal in content_quotas.refused(b.entry.org, ordered, results, docs).items():
+        results[i] = refusal
     todo = [e for e, r in zip(ordered, results, strict=True) if r is None]
     # The models of the row `_refresh` just read: a switch narrows them within the
     # directory cache's bound.
@@ -1101,11 +1133,14 @@ async def _plan(
     kept = [v for v, k in zip(vectors, landed, strict=True) if k]
     built.rows["vectors"] += [_vector_row(b, v) for v in kept]
     built.unembedded.subtract(v.model for v in kept)
-    built.rows["metering"] += _metering(b, built.unembedded)
+    documents = live_delta(heads, written)
+    wrote = sum(entry_bytes(e) for e in todo)
+    built.rows["metering"] += _metering(b, built.unembedded, documents, wrote)
+    built.metering_token = f"metering:{b.entry.org_id}:{b.entry.ns_id}:{b.bucket}:{version}"
     again = vector_lists.recoded(written, heads)
     await _code(b, shard, built, again, vector_lists.group_of(written, heads))
     erasure = bool(todo) and all(e.erasure for e in todo)
-    return results, landed, _Plan(shard, built, version, erasure, kept)
+    return results, landed, _Plan(shard, built, version, erasure, kept, documents, wrote)
 
 
 def _check_training(b: Bucket, shard: ch.ContentShardClient) -> None:
@@ -1145,22 +1180,35 @@ async def _training_check(b: Bucket, shard: ch.ContentShardClient, shard_id: int
             lambda: b.lease.held and not b.stopping,
         )
         await vector_training.run(trainer)
+        # The org's lists are checked beside its slices, under the org's own lease.
+        org_lists.start_check(b.entry)
         if not b.training_again:
             return
 
 
-def _metering(b: Bucket, unembedded: Mapping[str, int]) -> list[dict[str, Any]]:
-    """The batch's `metering` rows of its namespace's count of chunks without a vector, one a
-    model whose count it moves: a signed delta
-    (docs/architecture/content-shards.md#unembedded-chunks)."""
+def _metering(
+    b: Bucket, unembedded: Mapping[str, int], documents: int, wrote: int
+) -> list[dict[str, Any]]:
+    """The batch's `metering` rows, each a measure it moves: its namespace's running counts
+    of chunks without a vector, one a model
+    (docs/architecture/content-shards.md#unembedded-chunks), and of its live documents,
+    signed deltas; and the text bytes it writes in the hour
+    (docs/architecture/content-shards.md#metering)."""
     e = b.entry
-    return [
-        content_metering.count_row(
-            e.org_id, e.ns_id, e.org, e.namespace, vector_store.unembedded_metric(model), n
-        )
-        for model, n in sorted(unembedded.items())
+    counts = [
+        *((vector_store.unembedded_metric(model), n) for model, n in sorted(unembedded.items())),
+        (DOCUMENTS, documents),
+    ]
+    rows = [
+        content_metering.count_row(e.org_id, e.ns_id, e.org, e.namespace, metric, n)
+        for metric, n in counts
         if n
     ]
+    if wrote:
+        rows.append(
+            content_metering.row(e.org_id, e.ns_id, e.org, e.namespace, WRITTEN_BYTES, wrote)
+        )
+    return rows
 
 
 def _vector_row(b: Bucket, v: Embedded) -> dict[str, Any]:
@@ -1345,6 +1393,9 @@ class _Built:
     # By model, the chunks it inserts without a vector less the returned vectors it inserts:
     # its delta to the namespace's `metering` count of chunks without one (`_metering`).
     unembedded: Counter[str] = field(default_factory=Counter)
+    # The deduplication token of its `metering` rows, the batch's own: a retry of their
+    # insert inside the table's window adds nothing.
+    metering_token: str = ""
 
     def add(self, other: _Built) -> None:
         for table, found in other.rows.items():
@@ -1492,6 +1543,9 @@ async def _recode_unlanded(
     await _code(b, shard, built, again, groups)
     built.rows["vector_codes"] = await content_vectors.code_rows(
         b.lists, shard, b.entry.org_id, b.entry.ns_id, built.coded
+    )
+    built.rows["vector_codes_org"] = await org_lists.code_rows(
+        b.entry.org_id, b.entry.ns_id, built.coded
     )
     with _sending(b):
         await _send_before_heads(shard, built)
@@ -1733,6 +1787,9 @@ async def _insert(b: Bucket, shard: ch.ContentShardClient, built: _Built, *, era
     rows["vector_codes"] = await content_vectors.code_rows(
         b.lists, shard, b.entry.org_id, b.entry.ns_id, built.coded
     )
+    # Each chunk's row under its org list, in every generation of the org's set writers
+    # code into, none where the org has no set (`org_lists.code_rows`).
+    rows["vector_codes_org"] = await org_lists.code_rows(b.entry.org_id, b.entry.ns_id, built.coded)
     with _sending(b):
         # The markers go first: a masking delete that could take a restored version's rows
         # then reads its marker or its head.
@@ -1776,10 +1833,10 @@ async def _send_before_heads(shard: ch.ContentShardClient, built: _Built) -> Non
     """Send `built`'s rows that go before its heads, every one at once, and raise the first
     failure once all have answered. Run under the lease (`_sending`)."""
     sends = [
-        shard_writes.insert(shard, table, group)
+        shard_writes.insert(shard, table, group, _token(built, table, i))
         for table in cb.BEFORE_HEADS
         if table != "term_df"
-        for group in cb.same_columns(built.rows.get(table, []))
+        for i, group in enumerate(cb.same_columns(built.rows.get(table, [])))
     ]
     sends += [
         shard_writes.insert(shard, "term_df", [c._asdict() for c in counts], token)
@@ -1787,6 +1844,14 @@ async def _send_before_heads(shard: ch.ContentShardClient, built: _Built) -> Non
         if counts
     ]
     _raise_first(await asyncio.gather(*sends, return_exceptions=True))
+
+
+def _token(built: _Built, table: str, group: int) -> str:
+    """The deduplication token of `built`'s rows of `table` in their `group`th insert: the
+    batch's own for its `metering` rows, none for the rest."""
+    if table != "metering" or not built.metering_token:
+        return ""
+    return f"{built.metering_token}:{group}"
 
 
 async def _insert_heads(

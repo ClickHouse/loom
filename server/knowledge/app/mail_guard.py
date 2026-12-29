@@ -563,8 +563,9 @@ MEMBER_KEYS: Final[tuple[str, ...]] = ("members_sha256", "members_n", "complete"
 
 
 def _members_of(report: KnowledgeSourceWorkerMailboxMembers | None, now: str) -> dict[str, Any]:
-    """A mailbox's member keys from its member report; a mailbox the report leaves out
-    reads as not complete."""
+    """A mailbox's member keys from a last commit's member report, in place of those an
+    earlier report stored: a mailbox the report leaves out, or lists incompletely, keeps
+    no hash, so no earlier report stands for it."""
     if report is None:
         return {"members_sha256": "", "members_n": 0, "complete": False, "reported_at": now}
     complete = report.complete and bool(report.members_sha256)

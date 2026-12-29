@@ -89,6 +89,7 @@ test("a participant confirms a meeting decision as written, and Undo withdraws i
 test("a writer edits and confirms a meeting decision, sending only the field changed", async ({ page }) => {
   await installApi(page);
   const reviews: Record<string, unknown>[] = [];
+  const previews: Record<string, unknown>[] = [];
   let decision = meetingDecision(KEY, { review_actions: ["confirm", "correct", "reject"] });
   await page.route("**/v1/memory.get", (r) => r.fulfill({ json: decision }));
   await page.route("**/v1/memory.chain", (r) =>
@@ -110,6 +111,11 @@ test("a writer edits and confirms a meeting decision, sending only the field cha
   );
   await page.route("**/v1/decision.review", (r) => {
     const call = posted(r);
+    if (call.dry_run) {
+      // The editor's dry run on its first change: the decision as it stands.
+      previews.push(call);
+      return r.fulfill({ json: { ...decisionReviewed(decision, call), changed: false, dry_run: true } });
+    }
     reviews.push(call);
     const answer = {
       ...decisionReviewed(decision, { action: "confirm" }),
@@ -131,11 +137,14 @@ test("a writer edits and confirms a meeting decision, sending only the field cha
   await expect(edited).toBeVisible();
   // No Undo: a withdraw takes back the confirmation, never the edit.
   await expect(edited.getByRole("button", { name: "Undo" })).toHaveCount(0);
+  expect(reviews).toHaveLength(1);
   expect(reviews[0]).toMatchObject({
     action: "correct",
     if_match_sha256: meetingDecision(KEY).content_sha256,
     fields: { outcome: "Keep the in-process cache at 80 MB" },
   });
+  expect(previews).toHaveLength(1);
+  expect(previews[0]).toMatchObject({ action: "correct", fields: { outcome: "Keep the in-process cache at 80 MB" } });
   await expect(drawer.getByRole("button", { name: "Withdraw my confirmation (your edit stays)" })).toBeVisible();
 });
 

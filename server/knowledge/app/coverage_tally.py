@@ -30,7 +30,10 @@ of their own under its token, so no tool read cuts the namespaces the audience c
 the set: the answer holds them as its cut (`AnswerCut`) around each tool call
 (`carrying`), and a read of a request made with that token counts, beside its page, the
 candidates of theirs that rank onto that page into the answer's cut alone (`carried`,
-`rank_withheld` with `carried`). Such a count runs apart from the request (`apart`): it
+`rank_withheld` with `carried`), and beside them, under `label`, the rows of the set
+whose label sets name a namespace of the cut beside entries the token holds, which the
+token's own label check leaves out and no count of the request sees
+(`AnswerCut.labelled`). Such a count runs apart from the request (`apart`): it
 serves, pools and notes nothing of the read's own, spends none of its item budget and
 leaves its answer verified; and one that fails, is not sent or runs past the wait counts
 nothing and marks nothing (`count_beside` with no provider). Only the answer's coverage
@@ -225,6 +228,9 @@ def _count_ranked(rankings: list[_Ranking]) -> None:
     into = rankings[0].into
     if into is None:
         add_withheld(rankings[0].reason, found)
+    elif rankings[0].reason == "label":
+        # A shadow row of a namespace the answer reads, labelled with the cut.
+        into.labelled.update(found)
     else:
         # A shadow's chunk counts for its target, the namespace the cut names.
         into.found.update(a for a in found if naming.target_of(a[0]) in into.names)
@@ -256,13 +262,17 @@ def audience_uncounted() -> bool:
 class AnswerCut:
     """The namespaces an assistant answer's audience cut from what it was asked to read,
     each one its asker reads, and the candidates of theirs its tool reads ranked onto their
-    pages (`rank_withheld` with `carried`). `token_id`: the answer token's id, the only
+    pages (`rank_withheld` with `carried`). `labelled`: the shadow rows of the namespaces
+    the answer reads that its tool reads ranked onto their pages under `label`, whose label
+    sets name a namespace of the cut, so the asker reads them and the audience does not
+    (`namespace_labels.judged_for_asker`). `token_id`: the answer token's id, the only
     credential whose requests count them (`carried`)."""
 
     org: str
     token_id: str
     names: tuple[str, ...]
     found: set[Address] = field(default_factory=set)
+    labelled: set[Address] = field(default_factory=set)
 
 
 # The cut of the answer whose tool call runs inside `carrying`; None elsewhere.

@@ -1782,13 +1782,19 @@ async def test_a_past_read_by_id_of_a_per_item_decision_never_names_its_mirror(
         "memory_id": str(row.memory_id),
         "version": version,
         # the item's entry: the collection's shadow, no label set, the item in the mirror
+        # by the keyed hash of its address
         audit_label.FIELD: [
             {
                 "namespace": "ns~derived",
                 "input_namespaces": [],
                 "label_set_id": 0,
                 "reach_removed": [],
-                "items": [{"mirror": _MIRROR, "source_uri": item}],
+                "items": [
+                    {
+                        "mirror": _MIRROR,
+                        "address_hmac": decision_mirror.item_hmac(_MIRROR, item),
+                    }
+                ],
             }
         ],
     }

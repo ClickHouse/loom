@@ -996,6 +996,13 @@ def _cut_found(ticket: Ticket) -> int:
     return len(ticket.audience_cut.found) if ticket.audience_cut is not None else 0
 
 
+def _cut_labelled(ticket: Ticket) -> int:
+    """How many rows of the answer's set its tool calls left out and ranked onto their
+    pages for a label naming a namespace of the answer's cut (`AnswerCut.labelled`):
+    counted under the coverage's `label`, which that summary never names either."""
+    return len(ticket.audience_cut.labelled) if ticket.audience_cut is not None else 0
+
+
 def _cut_legs(ticket: Ticket, options: AskOptions) -> tuple[str, ...]:
     """The live leg when the answer's cut holds a live source (`Ticket.cut_live`) and the
     request did not leave live reads out (`live: false`), so its coverage reads it skipped
@@ -1068,6 +1075,7 @@ async def _stream(
                     state.receipts,
                     state.extra_legs,
                     audience_withheld=sum(r.withheld for r in state.receipts) + _cut_found(ticket),
+                    label_withheld=_cut_labelled(ticket),
                     audience_legs=_cut_legs(ticket, options),
                     narrowed=_narrowed(ticket.answer_reach),
                 )

@@ -22,7 +22,10 @@ namespace it brought back is `active` again, so a run started again picks up the
    still places on the lost shard, are deleted before anything serves, and the rest are
    fenced as on the lost shard. One org: the backup restored into a scratch database of the
    run's own on the shard's service, the org's rows deleted from the shard and copied back
-   from it.
+   from it, but for its `writer_epochs` and `metering` rows, which stay. Either way the org
+   lists' sets of this cell's orgs with rows in the backup go, since their sums may count
+   members the restored rows lack, and each org trains again
+   (`org_lists.after_shard_restore`).
 3. Each namespace in turn, smallest first: its writer buckets' batch logs since an hour
    before the backup started are replayed a page at a time, every bucket's in the order
    they were logged (`content_replay`), and a user erasure that may have missed a batch of
@@ -32,9 +35,9 @@ namespace it brought back is `active` again, so a run started again picks up the
    newest complete generation and every vector without a code row gets one; its access
    bitmaps are rebuilt; its `term_df` is recounted from its postings; its queue rows the
    drain has nothing to send for are deleted and its counts of chunks without a vector
-   recounted from its chunks; its term statistics are written whole; then it is `active`
-   two generations above the one it was restored at, on the new shard after a whole
-   shard's restore, and its leases go back.
+   recounted from its chunks; its count of live documents is recounted from its heads; its
+   term statistics are written whole; then it is `active` two generations above the one it
+   was restored at, on the new shard after a whole shard's restore, and its leases go back.
 
 The shards a run restores or restores into are not backed up while it runs, and no backup
 of them that started before it ended is restored (`content_restores.restores`). A whole
@@ -53,7 +56,7 @@ import dataclasses
 import heapq
 import logging
 from collections import defaultdict
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
@@ -70,19 +73,23 @@ from server.knowledge.app import (
     content_vectors,
     content_writer,
     model_switch,
+    org_lists,
     vector_training,
 )
 from server.knowledge.domain import content_batch as cb
+from server.knowledge.domain import content_metering as cm
 from server.knowledge.domain import content_replay
 from server.knowledge.store import (
     access_groups,
     batch_logs,
+    content_postings,
     embed_queue,
     mirrors,
     shard_writes,
     vector_codes,
 )
 from server.knowledge.store import content_backups as backup_store
+from server.knowledge.store import content_metering as metering_store
 from server.knowledge.store import content_restores as store
 from server.knowledge.store import content_vectors as vector_store
 from server.knowledge.store.content_restores import Run
@@ -570,6 +577,20 @@ async def _count_unembedded(c: ch.ContentShardClient, entry: Entry) -> None:
             )
 
 
+async def _count_documents(c: ch.ContentShardClient, run: Run, entry: Entry) -> None:
+    """Move the namespace's running count of live documents to an exact read of its heads,
+    as the daily recount does: the batch logs' deltas are not replayed
+    (`content_replay.NOT_REPLAYED`), and the run holds its writer leases, so no batch moves
+    the count meanwhile."""
+    found = await content_postings.documents(c, entry.org_id, entry.ns_id)
+    delta = found.found - found.counted
+    if delta:
+        o, n = entry.org_id, entry.ns_id
+        row = metering_store.count_row(o, n, entry.org, entry.namespace, cm.DOCUMENTS, delta)
+        token = f"metering:restore:{run.run_id}:{o}:{n}:{cm.DOCUMENTS}:{delta}"
+        await metering_store.insert(c, [row], token)
+
+
 async def _bring_back(
     c: ch.ContentShardClient,
     run: Run,
@@ -593,6 +614,7 @@ async def _bring_back(
     await content_recount.recount_now(c, entry.org_id, entry.ns_id, str(run.run_id))
     await _settle_queue(c, entry)
     await _count_unembedded(c, entry)
+    await _count_documents(c, run, entry)
     await content_term_stats.refresh_namespace(c, entry, into, replaced=lost)
     generation = entry.generation + 2
     serving = content_placement.placed_row(entry, "active", generation)
@@ -780,7 +802,7 @@ class Leftover:
         await store.delete_pairs(
             c, content_masking.DROPPED_TABLES, pairs, content_masking.PATCHED_TABLES
         )
-        await content_masking.finish_drops(c, self.ours, cell_rows=False)
+        await content_masking.finish_drops(c, self.shard.shard, self.ours, cell_rows=False)
 
 
 async def leftover(lost: Shard) -> Leftover | None:
@@ -892,8 +914,9 @@ async def _register(run: Run, lost: Shard, warehouse: str, database: str) -> Run
 async def _restore_database(
     run: Run, lost: Shard, warehouse: str, database: str, report: Report
 ) -> Run:
-    """Step 2 of a whole shard: its rows on the new shard, migrated, less the namespaces
-    no directory row places on the lost one, and the rest fenced as on the lost shard."""
+    """Step 2 of a whole shard: its rows on the new shard, migrated, the org lists' sets of
+    their orgs dropped, less the namespaces no directory row places on the lost one, and the
+    rest fenced as on the lost shard."""
     old = await content_directory.get_warehouse(lost.warehouse)
     admin = await content_directory.warehouse_client(warehouse)
     if not run.target:
@@ -916,27 +939,40 @@ async def _restore_database(
     await content_migrate.apply_shard(run.target)
     c = await content_directory.writer_client(run.target)
     entries = await _on(lost.shard)
-    report.dropped = await _keep_placed(c, entries)
+    kept = {(e.org_id, e.ns_id): e for e in entries}
+    placed = await content_placement.every(c)
+    for p in placed:
+        if (p.org_id, p.ns_id) in kept:
+            content_placement.check_target(kept[(p.org_id, p.ns_id)], p)
+    # Before any row of the copy changes, the org lists' sets of the orgs it restores and of
+    # this cell's other orgs with a row here go, which waits out every writer and search of
+    # the cell. A run started again on a copy it does not restore again (a Cloud service's)
+    # reads no org of a row an earlier attempt turned `dropped`, so this comes first.
+    here = {
+        p.org_id: p.org for p in placed if p.cell == settings.cell_number and p.state != "dropped"
+    }
+    await org_lists.after_shard_restore({e.org_id: e.org for e in entries} | here)
+    report.dropped = await _keep_placed(c, lost.shard, placed, kept)
     # The backup's `placement` rows say `active`: until the namespace serves again, the
     # passes that read them leave it alone.
     await _fence(c, [e for e in entries if e.state == "restoring"])
     return await store.finish(run, "restored")
 
 
-async def _keep_placed(c: ch.ContentShardClient, entries: Sequence[Entry]) -> int:
-    """Delete from the restored shard behind `c` the rows of each namespace its `placement`
-    holds that is not one of `entries`, whose rows come back. Its `placement` row stays,
-    `dropped` with its names cleared: an id of this cell no directory row names any more (an
-    erasure's old id, a deleted org's) also loses its batch logs, term statistics and
-    leases; an id a directory row places on another shard keeps them, and so does another
-    cell's namespace, which that cell's directory still places on the lost shard. Each of
-    `entries` is checked against its row (`content_placement.check_target`). The namespaces
-    dropped."""
-    kept = {(e.org_id, e.ns_id): e for e in entries}
-    placed = await content_placement.every(c)
-    for p in placed:
-        if (p.org_id, p.ns_id) in kept:
-            content_placement.check_target(kept[(p.org_id, p.ns_id)], p)
+async def _keep_placed(
+    c: ch.ContentShardClient,
+    lost: int,
+    placed: Sequence[content_placement.Placed],
+    kept: Collection[tuple[int, int]],
+) -> int:
+    """`placed` is the restored copy's `placement` rows, and `kept` the (org id, ns id) of
+    the namespaces whose rows come back. Delete the rows of every other namespace from the
+    copy behind `c`; its `placement` row stays, `dropped` with its names cleared. An id of
+    this cell no directory row names any more (an erasure's old id, a deleted org's) also
+    loses its batch logs, term statistics, org lists' records on shard `lost` and leases; an
+    id a directory row places on another shard keeps them, and so does another cell's
+    namespace, which that cell's directory still places on the lost shard. Returns how many
+    namespaces it dropped."""
     # A `dropped` row's rows may be in the backup still: it copies the tables one at a time.
     gone = [p for p in placed if (p.org_id, p.ns_id) not in kept]
     if not gone:
@@ -952,9 +988,9 @@ async def _keep_placed(c: ch.ContentShardClient, entries: Sequence[Entry]) -> in
     forgotten = [p for p in ours if p.ns_id not in named]
     elsewhere = [p for p in dropping if p.cell != settings.cell_number or p.ns_id in named]
     if forgotten:
-        await content_masking.finish_drops(c, forgotten)
+        await content_masking.finish_drops(c, lost, forgotten)
     if elsewhere:
-        await content_masking.finish_drops(c, elsewhere, cell_rows=False)
+        await content_masking.finish_drops(c, lost, elsewhere, cell_rows=False)
     return len(dropping)
 
 
@@ -1005,6 +1041,7 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
         entries = await _again(entries)
         if not run.past("restored"):
             await _copy_back(c, shard, run, entries)
+            await org_lists.after_shard_restore({e.org_id: e.org for e in entries})
             run = await store.finish(run, "restored")
         await _bring_back_all(c, run, entries, leases, report, lost=shard_id, into=shard_id)
     finally:
@@ -1013,16 +1050,19 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
     return report
 
 
-# Every table a per-org restore deletes and copies back: a namespace's `writer_epochs` stay,
-# so its next epoch is above every one its buckets had.
-_COPIED: Final = tuple(t for t in content_masking.DROPPED_TABLES if t != "writer_epochs")
+# Every table a per-org restore deletes and copies back. A namespace's `writer_epochs` stay,
+# so its next epoch is above every one its buckets had, and so do its `metering` rows: they
+# count the usage that happened, and its running counts are moved to exact reads.
+_KEPT: Final = frozenset({"writer_epochs", "metering"})
+_COPIED: Final = tuple(t for t in content_masking.DROPPED_TABLES if t not in _KEPT)
 
 
 async def _copy_back(
     c: ch.ContentShardClient, shard: Shard, run: Run, entries: Sequence[Entry]
 ) -> None:
     """Step 2 of one org: the shard's backup restored into a scratch database, the org's
-    rows deleted from the shard and copied back from it, then the scratch dropped."""
+    rows of `_COPIED` deleted from the shard and copied back from it, then the scratch
+    dropped."""
     for e in entries:
         found = await content_placement.rows(c, e.org_id, [e.ns_id])
         content_placement.check_target(e, found.get(e.ns_id))

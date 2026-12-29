@@ -759,6 +759,53 @@ def test_a_leg_under_a_plan_whose_read_failed_fails(
     assert check_plan["marks"] == 0
 
 
+def test_a_principal_s_request_checks_each_item_once_and_a_failed_check_again(
+    check_plan: dict[str, Any],
+) -> None:
+    """Fails when a later read of the same items by one principal of a request checks their
+    lists again, when a failed check is kept, or when another principal bound in the
+    request is answered from the first one's checks."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.operations.base import Role
+
+    first, both = dict(list(RECORDS.items())[:1]), dict(list(RECORDS.items())[:2])
+
+    async def admits(subject: str, records: dict[str, dict[str, Any]]) -> set[str]:
+        auth = AuthInfo(
+            subject=subject,
+            org="acme",
+            namespaces=(COLLECTION,),
+            roles=(Role.VIEWER,),
+            is_service_account=False,
+        )
+        set_current_auth(auth)
+        return await decision_mirror.admit("acme", COLLECTION, MIRROR, records)
+
+    async def run() -> list[set[str]]:
+        check_plan["failed"] = True
+        out = [await decision_mirror.admit("acme", COLLECTION, MIRROR, first)]
+        check_plan["failed"] = False
+        out.append(await decision_mirror.admit("acme", COLLECTION, MIRROR, first))
+        out.append(await decision_mirror.admit("acme", COLLECTION, MIRROR, both))
+        out.append(await decision_mirror.admit("acme", COLLECTION, MIRROR, both))
+        out.append(await admits("bo@example.com", first))
+        return out
+
+    async def as_ana() -> list[set[str]]:
+        await admits("ana@example.com", {})
+        return await run()
+
+    admitted = {"decision:aaaaaaaaaaaaaaaa~1111111111111111"}
+    assert asyncio.run(as_ana()) == [set(), admitted, admitted, admitted, admitted]
+    assert [copies for _, copies in check_plan["asked"]] == [
+        [(MIRROR, ITEM)],
+        [(MIRROR, ITEM)],
+        [(MIRROR, OTHER)],
+        [(MIRROR, ITEM)],
+    ]
+
+
 # ---- the item that governs once its own left ----------------------------------------------
 
 

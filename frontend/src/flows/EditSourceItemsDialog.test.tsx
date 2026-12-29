@@ -11,6 +11,7 @@ import {
 import type { KnowledgeSource, KnowledgeSourceDetail } from "../lib/knowledgeSources";
 import { useStore } from "../lib/state";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
+import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ApiError } from "../lib/errors";
 
 vi.mock("../api/knowledgeSources", async (load) => ({
@@ -589,6 +590,62 @@ describe("a GitHub source's edit", () => {
       add_items: [{ type: "repository", owner: "acme", name: "secret" }],
       kind_options: { private_repositories_attested: true },
     });
+  });
+
+  // Fails when a statement that opens private repositories to every reader of the
+  // collection is not sent with the acknowledgement its dry run answers, or a declined
+  // acknowledgement stores anything.
+  it("sends the acknowledgement the statement takes once the person confirms who reads", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] } });
+    const required = new ApiError({
+      status: 422,
+      code: "VALIDATION_ERROR",
+      message: "this source needs a person's acknowledgement",
+      detail: { reason: "acknowledgement_required" },
+    });
+    const preview = { ...UPDATED, reader_count: 12, exposure: null, ack_hash: "a".repeat(64) };
+    vi.mocked(updateKnowledgeSource)
+      .mockRejectedValueOnce(unattested())
+      .mockRejectedValueOnce(required)
+      .mockResolvedValueOnce(preview)
+      .mockRejectedValueOnce(required)
+      .mockResolvedValueOnce(preview)
+      .mockResolvedValueOnce(UPDATED);
+    const onClose = vi.fn();
+    render(
+      <>
+        <EditSourceItemsDialog {...NS} source={GITHUB} canManage onClose={onClose} onUpdated={vi.fn()} />
+        <ConfirmViewport />
+      </>,
+    );
+    fireEvent.input(screen.getByLabelText(/^Repositories to add/), { target: { value: "acme/secret" } });
+    await review();
+    const save = screen.getByRole("button", { name: "Save changes" });
+    await userEvent.click(save);
+    await userEvent.click(await screen.findByRole("checkbox", { name: statement }));
+    const stated = {
+      add_items: [{ type: "repository", owner: "acme", name: "secret" }],
+      kind_options: { private_repositories_attested: true },
+    };
+    // Declined: the dialog stays open and nothing more is sent.
+    await userEvent.click(save);
+    const asked = await screen.findByRole("dialog", { name: "Acknowledge who reads the private repositories?" });
+    expect(asked).toHaveTextContent("12 readers now");
+    await userEvent.click(within(asked).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(vi.mocked(updateKnowledgeSource)).toHaveBeenCalledTimes(3));
+    expect(onClose).not.toHaveBeenCalled();
+    await userEvent.click(save);
+    const again = await screen.findByRole("dialog", { name: "Acknowledge who reads the private repositories?" });
+    await userEvent.click(within(again).getByRole("button", { name: "Acknowledge and save" }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    const bodies = vi.mocked(updateKnowledgeSource).mock.calls.map((call) => call[2]);
+    expect(bodies.slice(1)).toEqual([
+      stated,
+      { ...stated, dry_run: true },
+      stated,
+      { ...stated, dry_run: true },
+      { ...stated, collection_wide_ack: "a".repeat(64) },
+    ]);
   });
 
   it("names the kind's default author tags", () => {

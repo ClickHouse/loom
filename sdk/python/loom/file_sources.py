@@ -28,6 +28,7 @@ from loom import (
     file_class_choices,
     file_class_handlers,
     file_class_operands,
+    file_collection_errors,
     file_composition,
     file_converters,
     file_decoder_pairs,
@@ -1419,6 +1420,9 @@ def source_catalog(
         _headers=MappingProxyType(header_sites(catalog, scripts, go, _digest)),
         _stages=MappingProxyType(stage_links(catalog, rust, _digest)),
         _diagnostics=MappingProxyType(diagnostic_sites(catalog, rust, _digest)),
+        _collection_errors=MappingProxyType(
+            file_collection_errors.sites(catalog, scripts) if len(passage_docs) == count else {}
+        ),
         _operators=MappingProxyType(operator_sites(catalog, rust, _digest)),
         _omitted=MappingProxyType(omission_sites(catalog, rust, verified, _digest)),
         _predicates=MappingProxyType(predicate_sites(catalog, verified, _digest)),
@@ -1998,6 +2002,7 @@ class SourceCatalog:
     _slices: Mapping[bytes, SliceSite | None] = field(repr=False)
     _stages: Mapping[tuple[str, str], Stage | None] = field(repr=False)
     _diagnostics: Mapping[bytes, tuple[str, str] | None] = field(repr=False)
+    _collection_errors: Mapping[str, tuple[str, str] | None] = field(repr=False)
     _operators: Mapping[bytes, OperatorSite | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
@@ -2668,17 +2673,13 @@ class SourceCatalog:
             (first, second),
             self._passage_links,
             recipient_action=recipient_action,
-            evidence=file_passage_pairs.Evidence(self._passage_docs, first | second | observed),
+            evidence=file_passage_pairs.Evidence(
+                self._passage_docs, first | second | observed, observed
+            ),
         )
+        if len(selected) < 2:
+            return _locations(left + " and " + right, selected)
         docs = [d for d in self._passage_docs if d.path in selected]
-        # Without a link the observation cannot also supply both answers.
-        if len(selected) == 1 and not any(
-            d.layout.code[i] == 1
-            for d in docs
-            for word in (first ^ second) - observed
-            for i in d.positions.get(word, ())
-        ):
-            return ()
         # A repeated subject may be the only reason both questions score.
         for distinct in (first - second, second - first):
             if not any(
@@ -2731,6 +2732,15 @@ class SourceCatalog:
         if not paths and _claimed(query, self.catalog):
             return ()
         if pair:
+            if self.catalog.extension == ".go" or (
+                not self.catalog.extension
+                and all(m.path.endswith(".go") for m in self.catalog._modules)
+            ):
+                typed = file_collection_errors.paths(
+                    query, pair, self._collection_errors, self.catalog
+                )
+                if typed is not None:
+                    return typed
             return self._action_paths(query, pair)
         if aligned:
             return self._aligned_path(query, aligned)
