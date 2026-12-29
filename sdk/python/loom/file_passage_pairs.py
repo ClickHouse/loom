@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import dataclass
 from itertools import combinations
 from math import isclose, sqrt
@@ -11,6 +12,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable, Set
 
     from loom.file_passage_links import Link, Links
+    from loom.file_passage_terms import Document
     from loom.file_passages import Match
 
 
@@ -310,17 +312,44 @@ def _ambiguous_recipient(
     return False
 
 
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    """Postings for the observation and both actions, reused only at a disputed call."""
+
+    docs: tuple[Document, ...]
+    words: Set[bytes]
+
+    def covered(self, caller: str, sites: set[int], target: _File) -> bool:
+        doc = next((d for d in self.docs if d.path == caller), None)
+        if not doc or not sites:
+            return False
+        # A file's highest-scoring passage can hide a different action at
+        # the call itself. Look for it even if the other words match elsewhere.
+        covered = target.whole.code_terms | target.left.code_terms | target.right.code_terms
+        for term in self.words - covered:
+            for position in doc.positions.get(term, ()):
+                if doc.layout.code[position] == 1:
+                    section = bisect_right(doc.layout.ends, position)
+                    if section in sites or section - 1 in sites:
+                        return False
+        return True
+
+
 def _caller_matches_elsewhere(
     lead: _File,
     best: _Partner,
     others: list[_Partner],
     links: Links,
     distinct: tuple[Set[bytes], Set[bytes]],
+    evidence: Evidence | None,
 ) -> bool:
     """The target covers both actions and the caller's best evidence misses every link."""
     edge = best.edge
     if (
-        best.grounded
+        not evidence
+        or lead.context != 1
+        or isclose(lead.context, best.file.context)
+        or best.grounded
         or best.gain >= 0
         or not edge
         or edge.kind != "typed"
@@ -335,12 +364,14 @@ def _caller_matches_elsewhere(
         return False
     # Check the caller's side of every connection, including reverse calls.
     matches = (best.file.whole, best.file.left, best.file.right)
-    return all(m.supported for m in matches) and not any(
-        i in m.supported
+    sites = {
+        i
         for link in links[edge.a, edge.b]
         for lo, hi in (link.left if edge.from_left else link.right)
         for i in range(lo, hi)
-        for m in matches
+    }
+    return all(m.supported and sites.isdisjoint(m.supported) for m in matches) and evidence.covered(
+        best.file.whole.path, sites, lead
     )
 
 
@@ -353,6 +384,7 @@ def _choose(
     links: Links,
     distinct: tuple[Set[bytes], Set[bytes]],
     recipient_action: Set[bytes] | None,
+    evidence: Evidence | None,
 ) -> tuple[str, ...]:
     ranked = sorted(partners, key=lambda p: -p.rank)
     if ranked:
@@ -365,7 +397,7 @@ def _choose(
         if (
             not shared
             and best.contender
-            and not _caller_matches_elsewhere(lead, best, ranked[1:], links, distinct)
+            and not _caller_matches_elsewhere(lead, best, ranked[1:], links, distinct, evidence)
         ):
             if not best.grounded or (not linked and best.gain == 0):
                 return ()
@@ -414,6 +446,7 @@ def select(
     links: Links,
     *,
     recipient_action: Set[bytes] | None = None,
+    evidence: Evidence | None = None,
 ) -> tuple[str, ...]:
     """Return an empty tuple when either action lacks evidence or the files are ambiguous."""
     if len(whole) < 2 or whole[0].score < 2.5 or not left or not right:
@@ -454,6 +487,7 @@ def select(
             links,
             distinct,
             recipient_action,
+            evidence,
         )
     if not chosen:
         return ()
