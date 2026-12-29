@@ -413,6 +413,32 @@ async def test_an_erasure_step_called_with_a_moved_signature_fails_its_case(
     assert any("loom.label_sets" in sql for sql in deletes)
 
 
+async def test_every_combination_starts_from_an_empty_grant_cache() -> None:
+    """The grant cache keeps an org's value for seconds, so a read an earlier case filled
+    would send its statement only in a render slow enough for the value to lapse, and the
+    shape set would follow the render's speed. Fails when a value read before a
+    combination still answers after `_drop_read_caches`."""
+    from server.core import grant_cache
+
+    reads: list[str] = []
+
+    async def load(org: str) -> list[str]:
+        reads.append(org)
+        return []
+
+    kind = grant_cache.PUBLICATION_REQUESTS
+    corpus._drop_read_caches()
+    try:
+        await grant_cache.org_value(kind, "acme", load)
+        await grant_cache.org_value(kind, "acme", load)
+        assert reads == ["acme"]
+        corpus._drop_read_caches()
+        await grant_cache.org_value(kind, "acme", load)
+        assert reads == ["acme", "acme"]
+    finally:
+        grant_cache.clear()
+
+
 def test_shapes_file_is_in_written_form() -> None:
     """Sorted, one line per shape, the header `--write` puts there: a hand
     edit or a merge that duplicated or reordered lines shows here."""

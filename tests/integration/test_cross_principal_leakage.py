@@ -22596,9 +22596,10 @@ async def test_a_page_ordered_by_date_names_only_the_namespaces_its_caller_reads
 
     org, tag = unique_org("leak-listed-names"), uuid.uuid4().hex[:6]
     first, later, reader = f"first-{tag}", f"later-{tag}", f"reader-{tag}"
-    # As many names as the conversations leg reads beside the first under the limit the
-    # deployment holds for the test, so that limit leaves the last one unread.
-    between = [f"fill-{tag}-{i:02d}" for i in range(fanout_limit)]
+    # One more name than the conversations leg reads beside the first under the limit the
+    # deployment holds for the test, so that limit leaves the last of them and `later`
+    # unread.
+    between = [f"fill-{tag}-{i:02d}" for i in range(fanout_limit + 1)]
     admin = mint_test_token(
         org=org, namespaces=[first, later], roles=["admin", "writer"], subject="owner@loom.test"
     )
@@ -22638,10 +22639,15 @@ async def test_a_page_ordered_by_date_names_only_the_namespaces_its_caller_reads
             bound = unread(out)[0] == "partial"
             return out if out["knowledge"]["results"] and follows and bound else None
 
-        answer = await eventually(listed, max_wait=30, description="a page of next documents")
+        answer = await eventually(
+            listed, max_wait=30, description="a page of next documents under the lowered limit"
+        )
         state, reason, names = unread(answer)
         assert (state, reason) == ("partial", "fanout_limit") and names, answer["coverage"]
         assert later in names
+        # The name the limit left unread that the caller reads after the revoke.
+        kept = [name for name in names if name != later]
+        assert kept == [between[-1]], answer["coverage"]
         # In the view that names every namespace, as the first answer was asked.
         follow = {**answer["knowledge"]["cut"]["next"]["arguments"], "coverage": "full"}
         before = await pages._page(http, "search.query", follow)
@@ -22655,8 +22661,7 @@ async def test_a_page_ordered_by_date_names_only_the_namespaces_its_caller_reads
         await eventually(refused, max_wait=30, description="the revoke is read")
         page = await pages._page(http, "search.query", follow)
     assert "abstain_code" not in page
-    still = [name for name in names if name != later] or None
-    assert unread(page) == (state, reason, still), page["coverage"]
+    assert unread(page) == (state, reason, kept), page["coverage"]
     assert page["coverage"]["complete"] is False
     assert later not in json.dumps(page)
     assert page["knowledge"]["results"]

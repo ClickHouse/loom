@@ -1318,6 +1318,49 @@ async def test_only_reciprocal_links_since_both_assertions_settle_sessions(
     assert result.kept == (both if changed == "none" else set())
 
 
+async def test_the_merge_checks_both_sessions_in_the_same_history_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One side of each comparison is outside the candidates. Only settled pairs count."""
+    from uuid import UUID
+
+    from server.core.ch_params import fits
+
+    claims = {str(UUID(int=i)): "a" * 64 for i in range(1, 1901)}
+    peers = {mid: str(UUID(int=i)) for i, mid in enumerate(claims, start=2000)}
+    allowed = set(list(claims)[::3])
+    checked = set()
+    batches = 0
+
+    async def query(sql: str, params: Any) -> list[dict[str, Any]]:
+        assert fits(params["ids"])
+        return [
+            {"source_id": mid, "peer_id": peers[mid], "peer_hash": "b" * 64}
+            for mid in params["ids"]
+        ]
+
+    async def compare(
+        org: str, namespace: str, rows: list[tuple[str, str]], *, sessions: list[str], ch: Any
+    ) -> queue.Asserted:
+        nonlocal batches
+        batches += 1
+        assert fits(rows) and fits(sessions)
+        values = dict(rows)
+        assert set(values) == set(sessions)
+        candidates = claims.keys() & values.keys()
+        assert {peers[mid] for mid in candidates} == values.keys() - candidates
+        assert all(
+            values[mid] == claims[mid] and values[peers[mid]] == "b" * 64 for mid in candidates
+        )
+        checked.update(candidates)
+        return queue.Asserted({}, [], frozenset((mid, peers[mid]) for mid in candidates & allowed))
+
+    monkeypatch.setattr(queue, "asserted_versions", compare)
+    ch: Any = NS(query_all=query)
+    assert await queue.kept_session_ids("o", "n", claims, ch=ch) == allowed
+    assert batches > 1 and checked == set(claims)
+
+
 def test_a_value_its_writer_restated_after_a_retirement_is_asserted_then() -> None:
     """Versions (version, holds the hash, superseded): the row held the value at 10, was
     retired at 20, and holds it again at 30, written by an Undo or by its writer."""

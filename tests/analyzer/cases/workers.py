@@ -511,6 +511,7 @@ async def _conflict_resolver(ch: RecordingCH, c: dict[str, Any]) -> None:
     await queue.unjudged_conflicted_rows(limit=10, held=held, ch=ch)
     value = ("00000000-0000-0000-0000-000000000001", "a" * 64)
     await queue.asserted_versions(ORG, NS, [value], sessions=[value[0]], ch=ch)
+    await queue.kept_session_ids(ORG, NS, dict([value]), ch=ch)
 
 
 async def _audit_publish(ch: RecordingCH, c: dict[str, Any]) -> None:

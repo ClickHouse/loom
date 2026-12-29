@@ -25907,26 +25907,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `withheld`, for each reason, the larger of the parked count and its own, never a
       sum, since the page's own search can count what the parked count holds, answers in
       `sources_more` and `source_notes_more` the two parked counts, each less the
-      sources the page's own search lists as not current or in those two lists, and
-      answers `complete: false`; it names no source of the answer it continues, since a
-      page does not read again who is shown a source. N-1 ignores the key: it serves a
-      page of a list N parked with none of those counts and, with every leg it lists
-      `searched` and nothing withheld on the page, `complete`, as it serves a page of
-      its own list, and N serves a page of a list N-1 parked, which holds no such key,
-      the same way. So during a rollout the pages of one list can read `complete` or not
-      by the replica that serves each, with the same hits, and a page ordered by date
-      that follows one N-1 served restates none of the counts; the first answer, which
-      both builds answer alike, names what kept it from `complete`. On a page of a list
-      that holds the key N answers `sources_more` and `source_notes_more` in the full
-      view too, where N-1 answers them in the summary view alone. N reads of the key
-      those three parts alone and ignores any other, reads a count that is no whole
-      number above zero as none and counts no withheld reason it does not know, and
-      answers the page that reads the key `complete: false` all the same; the list a
-      page ordered by date stores for the page after it holds the key only for the
-      counts N read, so nothing a later build parks under the key fails a page. Nothing
-      else is stored, so a rollback needs no step. `tests/unit/test_parked_refs.py` and
-      `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
-      check this rule.
+      sources the page's own search lists as not current or in `connect_to_read` and
+      `source_withheld`, and answers `complete: false`; it names no source of the answer
+      it continues, since a page does not read again who is shown a source. N-1 ignores
+      the key: it serves a page of a list N parked with none of those counts and, with
+      every leg it lists `searched` and nothing withheld on the page, `complete`, as it
+      serves a page of its own list, and N serves a page of a list N-1 parked, which
+      holds no such key, the same way. So during a rollout the pages of one list can
+      read `complete` or not by the replica that serves each, with the same hits, and a
+      page ordered by date that follows one N-1 served restates none of the counts; the
+      first answer, which both builds answer alike, names what kept it from `complete`.
+      On a page of a list that holds the key N answers `sources_more` and
+      `source_notes_more` in the full view too, where N-1 answers them in the summary
+      view alone. N reads of the key those three parts alone and ignores any other,
+      reads a count that is no whole number above zero as none and counts no withheld
+      reason it does not know, and answers the page that reads the key `complete: false`
+      all the same, so nothing a later build parks under the key fails a page; the list
+      a page ordered by date stores for the page after it holds under the key the counts
+      that page answers alone, so a part N read no count of is not restated after it.
+      Nothing else is stored, so a rollback needs no step.
+      `tests/unit/test_parked_refs.py` and `tests/unit/test_parked_recent.py` check N's
+      side; the mixed-version gate does not check this rule.
 
 1040. **`memory.ask` fences each text a writer chose that its prompts quote, and its
       synthesis prompt says where a block ends** (no migration; no wire field added or
@@ -26499,7 +26500,34 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_repository_column_sets_match_schema.py` check N's side; the
       mixed-version gate does not check this rule.
 
-1057. **A write that keeps a live document's text stores the copied class its writer
+1057. **The removal timestamps in the analyst's grants** (no migration): N's grants for
+      `insights.query` add the column that says a row is removed on each allowlisted
+      table that has one, `tombstoned_at` of `loom.memory` and of
+      `loom.memory_record_conflicts` and `superseded_at` of `loom.documents`, and the
+      analyst entity version is 15. N builds each report's statement itself, reads such
+      a table with `FINAL` and tests the column after it, so the analyst needs the
+      grant; `insights.catalog` lists none of the three, and a report that names one is
+      refused with 422. A build writes the entities only when its version is at least
+      the stored one, so N-1 (version 14) never puts its narrower grants back over N's
+      (rule 108). The first N process writes the entities at its start, no N probe
+      passes before them, and N's probe requires the three grants: where the server's
+      ClickHouse user cannot manage access, N answers `insights.query` with 503
+      `ANALYSIS_UNAVAILABLE`, its probe naming the table that lacks its grants, until
+      `loom ch-setup --apply-analyst-sql` runs from N's build. N-1 runs the statement
+      its caller sends as the one analyst user, and an
+      [upgrade](../operations/upgrades.md) keeps such a replica out of client traffic: a
+      statement that names a removal timestamp is refused there (422, ClickHouse's
+      `ACCESS_DENIED`) until the first N process has written the entities and runs after
+      it, where the column reads NULL in every row, since the scope policy admits only a
+      row whose removal timestamp is NULL. After a rollback the entities stay at version
+      15: N-1's probe checks its key canary and leaves the grants to the newer version,
+      and `loom ch-setup` from N-1 refuses to write over them.
+      `tests/unit/test_analysis_boundary.py` pins the version to the digest of the
+      grants, `tests/unit/test_analysis_app.py` checks that N's probe finds a missing
+      removal timestamp, and the mixed-version gate checks that the stored entities are
+      at N's version while both builds answer `insights.query`.
+
+1058. **A write that keeps a live document's text stores the copied class its writer
       declares, a draft from code stores the class of the repository prose it prints, and
       a worklist entry that quotes a definition's names, a channel's name or a document's
       headings names their class** (no migration, setting or wire field; no stored column
