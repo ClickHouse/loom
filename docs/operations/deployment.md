@@ -951,9 +951,9 @@ addresses, from `deploy/clickhouse-config/system_logs.xml`. The server's log fil
 keeps every level, and `send_logs_level = 'trace'` returns one statement's lines to the
 client. ClickHouse reads the file when it starts. A `helm upgrade` that changes it rolls
 the dev ClickHouse, but an installer upgrade that keeps the ClickHouse image does not
-restart it: after one that changes the file, run `docker compose --project-directory
-~/.loom restart clickhouse`. On a self-managed server, put the same file in
-`/etc/clickhouse-server/config.d/` and restart the server:
+restart it: after one that changes the file, run
+`docker compose --project-directory ~/.loom restart clickhouse`. On a self-managed
+server, put the same file in `/etc/clickhouse-server/config.d/` and restart the server:
 
 ```xml
 <clickhouse>
