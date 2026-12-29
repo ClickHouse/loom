@@ -4361,8 +4361,10 @@ the card words as nothing to acknowledge. Only a person ends that withhold: a pe
 the admin role declares `none` again, as the card's banner then says,
 `loom knowledge source update --namespace <ns> --name <source> --upstream-rights none`, or
 the person who assigned it sends its assignment again over HTTP (anyone else's assignment
-is refused 403 `SOURCE_MANAGED_BY_REGISTRANT`). The same assignment sent again by a bot, a
-service account or an agent over MCP is applied and leaves the source withheld.
+is refused 403 `SOURCE_MANAGED_BY_REGISTRANT`). That assignment's preview then answers
+`changed: true`, so the source's **Edit assignment** saves `none` declared again. The same
+assignment sent again by a bot, a service account or an agent over MCP is applied, changes
+nothing, as its preview answers, and leaves the source withheld.
 
 No acknowledgement can be given ahead of that first report to a table source that declares
 `none`, since until then it takes none: its update's dry run answers 422

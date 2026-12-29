@@ -3221,12 +3221,11 @@ the table it stored.
 
 The **Worklist** card lists what waits for a person's decision, read with
 the operation's defaults (served reads over 30 days, 10 rows of each kind). It has no
-window control, and **List all** is its one control over how many rows are read. Each
-kind that holds a waiting row is a section (Conflicts, Disputed definitions, Contradicted
-by the user, Evidence changed, Upstream changes, Possibly stale sections, Possibly stale
-terms, Reports, Stale
-verifications, Reviews, Proposals, Drafted answers, Skill drafts, Draft suite cases,
-Questions, Corrections, Names something from a replaced decision) with why its rows wait and its count; a count the server could only bound
+window control, and **List all** is its one control over how many rows are read. Each kind
+the answer names that holds a waiting row is a section, in the worklist's fixed order,
+which starts with Conflicts ([the worklist](namespaces-and-sharing.md#the-worklist) says
+what each kind lists and gives their order). A section is headed by the dashboard's name
+for its kind, with why its rows wait and its count; a count the server could only bound
 reads "at least M". A section shows five rows, and **Show the other N listed** shows the
 rest of a kind the card read whole. A kind the dashboard does not know yet shows under its
 own name, and its rows open nothing. A question row is named by the question's text, with

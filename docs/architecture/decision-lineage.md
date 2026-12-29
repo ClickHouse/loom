@@ -951,7 +951,9 @@ that fits one form field:
    its own clock stamp and sent no document row for (a version numbered one past the row
    the run read is left as it is stored); the per-item labels' references to the address
    go too, each item set that held one retired in the same statement (step 6).
-2. The chunks, then their postings.
+2. The chunks, then the coded copies of their vectors and their postings, of each version
+   below its floor that `loom.chunks`, `loom.chunk_ivf` or `loom.chunk_supersessions`
+   holds a row of, so a pass names a version while any of the three does.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
 5. Parses (section paths hold transcript words), discussion turns, held values, anchors,
@@ -1762,8 +1764,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   that runs as private work (`diagnostics.private_work`), counted in no part of
   `Server-Timing`: the plan, the mirror's rows and records a list or timeline reads, the
   record a key is checked by, and for an id its collection and its row or key in the
-  mirror. So a refused or orphaned decision leaves the answer exactly as a key nobody
-  holds leaves it, its statement count and bytes read included. A request cut to an
+  mirror. The collection's own statements still read more bytes where a refused decision
+  passes their skip indexes. When a request finds a live mirror outside a private check,
+  Loom omits the store parts of `Server-Timing` (`request_work.withhold_store_parts`).
+  A private check alone cannot change which parts the caller sees. For `audit.list`,
+  Loom omits them whenever the filters allow `memory.sensitive_read`, even on an empty
+  page. This keeps the counts from disclosing a read the page cannot show. A lookup
+  such as `memory.get_by_id` also omits them when it clears the row's namespace on a miss
+  (`request_work.drop_row_namespace`). So a refused or orphaned decision leaves the answer
+  exactly as a key nobody holds leaves it. A request cut to an
   audience, a request of no per-item scope and a failed read admit none, and a list or
   timeline reads none of the mirror for the first two (`decision_mirror.read_leg` prepares
   the plan before it reads), so their answer is the same whatever the mirror holds. A
@@ -1786,13 +1795,14 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
 - **By key and by id.** A per-item key (its `~` and 16 hex) names a row of the collection
   only once a widening moved a kept decision there with its key and id
   ([path changes](#path-changes)), while its copy in the mirror waits for the move's purge,
-  so the collection is read first. `memory.get` of one the collection misses, and
-  `memory.history` of one the collection holds no revision of, read the mirror's rows once
-  the key's decision is admitted (`decision_mirror.by_key`). A history decides by the
-  collection's newest revision the caller's labels read, not by the page: a page or a
-  period that lists none of a moved decision's revisions answers empty, never from its
-  mirror copy. That revision is read before the mirror is asked, since admitting the
-  mirror's copy marks the answer `mirrored` and notes its item as served. Its cursor is
+  so the collection is read first. On a miss, `memory.get` checks the mirror for an
+  admitted decision (`decision_mirror.by_key`). An empty `memory.history` page first
+  looks up the live mirror (`decision_mirror.mirror_for_key`), without reading its rows.
+  It then checks the collection for a revision the caller's labels admit, regardless of
+  the period or page (`_holds_revision`). A retained revision keeps the page empty. Only
+  when the collection has no such revision does history check the mirror's copy
+  (`decision_mirror.admitted_item`). Admission marks the answer `mirrored` and notes
+  the item as served. The history cursor is
   bound to the call as sent, so its next page reads the collection first too. A list names
   each row it serves by its store and id, so a page holding both copies of a moved decision
   serves the collection's with its label view.
@@ -1909,14 +1919,16 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   `breadth_within` leaf, `policy.check`'s included, count none. A call that serves one is
   marked as one that read a mirror, and a breadth rule reads it as it reads every marked
   call, as history it cannot count: an enforcing rule refuses while one is in its window.
-  A decision stratum report stores figures that count no per-item decision and no
-  per-item item, the items drawn from a mirror's documents, so `get`, the gauge and the
-  alert read the same figures for every admin. Its answer adds, for its caller alone, the
+  A decision stratum report stores figures that count no per-item decision or per-item
+  item (one drawn from a mirror's document), and no item or decision whose row carries a
+  label (`audit_label.label_of`), so `get`, the gauge and the alert read the same figures
+  for every admin, whoever reports. Its answer adds, for its caller alone, the items and
+  decisions that carry a label the caller's label admits, the
   per-item items whose copy the caller's list admits now (`decision_mirror.counted_copies`)
   and the per-item decisions of the namespace's one live mirror that quote them and that
   their item's list admits the caller to (`decision_sample.per_item_on_items`, through
   `decision_mirror.counted_records`), both checked under one read plan prepared once
-  (`decision_mirror.counting_plan`), and says in `per_item_counted` how many of them enter
+  (`decision_mirror.counting_plan`), and says in `caller_counted` how many of them enter
   a figure. Those checks serve and mark nothing, and every read of the mirror they make
   is private work: the edges in a statement of their own, then, once, the records the
   check and the people fields read. A check whose read failed refuses the report (503)
