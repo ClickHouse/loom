@@ -1503,9 +1503,9 @@ namespace's writer then runs, ahead of its queued batches:
 
 A version whose newest head is `erased` or scrubbed is not read again, so a run that
 completes leaves none to find. A writer's refusal fails the step, which runs again. The
-earlier head rows that still name the user, the batch's row of an erased `withdrawn`
-version among them, and an erased version's segments, vectors and code rows, stay on the
-shard, refused by the head check, until a pass removes them.
+earlier head rows that still name the user, among them the batch's row below a user's
+`withdrawn` version that the erasure stripped, and an erased version's segments, vectors and
+code rows, stay on the shard, refused by the head check, until a pass removes them.
 
 `content_shards.drop`, a namespace erasure's step after `pg_knowledge.delete`, runs for
 each namespace of the scope that has a directory row, its shadow and mirrors among them:

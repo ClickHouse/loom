@@ -290,21 +290,17 @@ def test_a_hold_waits_out_a_content_erasure_between_its_hold_read_and_its_keys(
     """Under the Postgres authority a namespace erasure reads the holds, then deletes the
     source keys a hold would keep: a placement in between answers ERASURE_RUNNING, read
     under the directory row. ClickHouse-only has no content namespace and reads nothing."""
-    from server.core import content_directory, pg
+    from server.core import pg
     from server.core.errors import ErasureRunningError
+    from server.knowledge.store import pg_legal_holds
 
     asked: list[tuple[str, str]] = []
 
-    async def in_key_step(conn: Any, org: str, ns: str) -> bool:
+    async def in_key_step(org: str, ns: str) -> bool:
         asked.append((org, ns))
         return True
 
-    @asynccontextmanager
-    async def connection() -> AsyncIterator[str]:
-        yield "conn"
-
-    monkeypatch.setattr(content_directory, "in_key_step", in_key_step)
-    monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(pg_legal_holds, "in_key_step", in_key_step)
     assert place(_src("a")).placed and asked == []
     written = len(corpus.writes)
     monkeypatch.setattr(pg, "enabled", lambda: True)

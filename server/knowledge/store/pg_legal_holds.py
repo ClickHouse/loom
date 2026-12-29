@@ -7,7 +7,8 @@ record to bring the store that was restored up to the other
 (`server/knowledge/app/legal_holds_boot.py`). A content namespace's writer reads its
 namespace's active holds here, in its batch's key statement
 (`source_keys.batch_keys`), and so do the erasure steps on content namespaces
-(`active_on`); every other hold read stays on ClickHouse.
+(`active_on`); every other hold read stays on ClickHouse. A hold placement reads here
+whether such a step is between its hold read and its key deletion (`in_key_step`).
 
 An upsert replaces a row only with a newer version, compared by Postgres, so a write that
 repeats or arrives late changes nothing. It records nothing for an org whose deletion has
@@ -31,6 +32,7 @@ from typing import Any
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc
+from server.core.naming import is_reserved_name, shadow_of
 
 KEY = ("org", "namespace", "hold_no")
 # The times, and the columns stored as JSON text; the rest is stored as it is.
@@ -165,6 +167,27 @@ async def active_on(conn: Any, org: str, namespaces: Sequence[str]) -> int:
         list(namespaces),
     )
     return int(found or 0)
+
+
+async def in_key_step(org: str, namespace: str) -> bool:
+    """Whether a content namespace that a hold on `namespace` keeps is in a namespace
+    erasure's key step (`content_directory.begin_key_step`): `namespace` itself, its derived
+    shadow or one of its mirrors. A hold placement asks it under the directory row claim the
+    erasure's hold read takes."""
+    names = [namespace]
+    if not is_reserved_name(namespace):
+        names.append(shadow_of(namespace))
+    return bool(
+        await pg.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM loom.content_namespaces c WHERE c.org = $1 "
+            "AND c.key_step AND (c.namespace = ANY($2::text[]) OR c.namespace IN "
+            "(SELECT m.mirror FROM loom.knowledge_mirrors m WHERE m.org = $1 "
+            "AND m.namespace = $3)))",
+            org,
+            names,
+            namespace,
+        )
+    )
 
 
 async def page(after: tuple[str, str, int], limit: int) -> list[dict[str, Any]]:

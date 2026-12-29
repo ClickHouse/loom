@@ -620,8 +620,8 @@ async def begin_key_step(w: Writing, entry: Entry) -> None:
     """Mark `entry`'s namespace as in a namespace erasure's key step, in the transaction
     that read its holds: from its commit until the key transaction clears it (`renumber`),
     or the erasure fails or a later hold read refuses it (`end_key_step`), a hold placement
-    on the namespace answers ERASURE_RUNNING (`in_key_step`). ShardRefused when the row no
-    longer has the `ns_id` and the bucket count `entry` read."""
+    on the namespace answers ERASURE_RUNNING (`pg_legal_holds.in_key_step`). ShardRefused
+    when the row no longer has the `ns_id` and the bucket count `entry` read."""
     row = await _row_for_update(w.conn, entry.org, entry.namespace)
     _check_unchanged(row, entry)
     await w.conn.execute(
@@ -634,8 +634,8 @@ async def begin_key_step(w: Writing, entry: Entry) -> None:
 
 async def end_key_step(w: Writing, entry: Entry) -> None:
     """Clear the key step an erasure marked on `entry`'s namespace, at the `ns_id` it read,
-    once the erasure failed after marking it or a hold read refuses it: a placement is
-    taken again while the erasure waits, or once the saga gives it up."""
+    once the erasure failed after marking it or a hold read refuses it. So a hold can be
+    placed while the erasure waits, or after the saga stops retrying."""
     await w.conn.execute(
         "UPDATE loom.content_namespaces SET key_step = false, version = version + 1 "
         "WHERE org = $1 AND namespace = $2 AND ns_id = $3 AND key_step",
@@ -648,25 +648,6 @@ async def end_key_step(w: Writing, entry: Entry) -> None:
 def _check_unchanged(row: Mapping[str, Any], entry: Entry) -> None:
     if (int(row["ns_id"]), int(row["writer_buckets"])) != (entry.ns_id, entry.writer_buckets):
         raise ShardRefused("the namespace changed while its writers were being stopped")
-
-
-async def in_key_step(conn: Any, org: str, namespace: str) -> bool:
-    """Whether a content namespace that a hold on `namespace` keeps is in a key step
-    (`begin_key_step`): `namespace` itself, its derived shadow or one of its mirrors."""
-    names = [namespace]
-    if not naming.is_reserved_name(namespace):
-        names.append(naming.shadow_of(namespace))
-    return bool(
-        await conn.fetchval(
-            "SELECT EXISTS (SELECT 1 FROM loom.content_namespaces c WHERE c.org = $1 "
-            "AND c.key_step AND (c.namespace = ANY($2::text[]) OR c.namespace IN "
-            "(SELECT m.mirror FROM loom.knowledge_mirrors m WHERE m.org = $1 "
-            "AND m.namespace = $3)))",
-            org,
-            names,
-            namespace,
-        )
-    )
 
 
 async def renumber(w: Writing, org: str, namespace: str) -> tuple[Entry, Entry]:

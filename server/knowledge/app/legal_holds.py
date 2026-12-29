@@ -29,7 +29,7 @@ from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified
 from server.auth.grant_claims import account_change
 from server.code.domain.index.repo_documents import rid_of
-from server.core import ch, content_directory, label_scope, leases, pg
+from server.core import ch, label_scope, leases, pg
 from server.core.ch import decision_reads, sequential_reads
 from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.datetimes import naive_utc_now_ms
@@ -109,6 +109,7 @@ from server.knowledge.domain.sources import (
     source_tags,
 )
 from server.knowledge.store import legal_holds as store
+from server.knowledge.store import pg_legal_holds
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
 from server.memory.app import decision_lineage
@@ -922,14 +923,11 @@ async def _refuse_key_step(org: str, namespace: str) -> None:
     """Under the Postgres authority, refuse a placement while an erasure of a content
     namespace the hold would keep is between its hold read and its key deletion
     (`content_directory.begin_key_step`): it reads the holds under this directory row."""
-    if not pg.enabled():
-        return
-    async with pg.connection() as conn:
-        if await content_directory.in_key_step(conn, org, namespace):
-            raise ErasureRunningError(
-                "an erasure of this namespace is running: place the hold once it finishes "
-                "(erasure.status)"
-            )
+    if pg.enabled() and await pg_legal_holds.in_key_step(org, namespace):
+        raise ErasureRunningError(
+            "an erasure of this namespace is running: place the hold once it finishes "
+            "(erasure.status)"
+        )
 
 
 @asynccontextmanager

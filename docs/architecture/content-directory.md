@@ -148,9 +148,10 @@ keep the namespace, under the directory row claim of the namespace they are plac
 shadow's target, a mirror's namespace, or itself). `renumber` clears it in the transaction
 that deletes its source keys, and `end_key_step` once the erasure fails after setting it,
 or a later attempt's hold read refuses it. Meanwhile a hold placement on that namespace,
-which writes under the same claim, answers 409 `ERASURE_RUNNING` (`in_key_step`): a hold
-placed between the two would keep documents whose keys the erasure deletes.
-`begin_key_step` refuses a row whose `ns_id` or bucket count changed since it was read.
+which writes under the same claim, answers 409 `ERASURE_RUNNING`
+(`pg_legal_holds.in_key_step`): a hold placed between the two would keep documents whose
+keys the erasure deletes. `begin_key_step` refuses a row whose `ns_id` or bucket count
+changed since it was read.
 
 A failed directory read refuses the request: under the Postgres authority nothing falls back
 to the cell's own document tables.

@@ -183,8 +183,8 @@ async def _drop(entry: Entry, *, mark: Mark | None, saga: str) -> None:
     one whose hold the second read finds refuses before any key goes. A step that fails
     after it marked the key step, under a hold or not, clears it in a transaction of its
     own under the claim. A first hold read that finds a hold also clears a key step left
-    by an earlier attempt that stopped. So a placement is taken again while the step
-    waits, or once the saga gives it up."""
+    by an earlier attempt that stopped. So a hold can be placed while the step waits, or
+    after the saga stops retrying."""
     org, namespace = entry.org, entry.namespace
     if entry.state != "active":
         raise BackendUnavailableError(
