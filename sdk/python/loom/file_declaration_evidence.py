@@ -298,11 +298,7 @@ def _subject(sources: SourceCatalog, report: str) -> _Declaration | None:
     if len(rows) != 1 or not re.search(r"(?<![\w.:-])" + re.escape(name) + r"(?![\w.:-])", report):
         return None
     row = rows[0]
-    if (
-        _supported(sources, row)
-        and row.kind == ("function" if marks else "class")
-        and row.qualified.count("::") == 1
-    ):
+    if row.kind == ("function" if marks else "class") and row.qualified.count("::") == 1:
         return row
     return None
 
@@ -462,9 +458,11 @@ def _keys(sources: SourceCatalog, owner: _Declaration) -> tuple[DeclarationEvide
     return tuple(result)
 
 
-def associations(
-    sources: SourceCatalog, question: str, *, preview: bool = False
-) -> tuple[DeclarationEvidence, ...]:
+def named_question(
+    sources: SourceCatalog,
+    question: str,
+) -> tuple[_Declaration, tuple[str, str, str]] | None:
+    """Find the named subject. Callers must still verify it in source."""
     catalog = sources.catalog
     paths = catalog.source_paths
     if (
@@ -472,7 +470,6 @@ def associations(
         or not question.isascii()
         or catalog.path_prefix
         or catalog.extension not in ("", ".py")
-        or not sources._passage_links
         or not paths
         or not all(p.endswith(".py") for p in paths)
         or {doc.path for doc in sources._documents} != set(paths)
@@ -492,6 +489,17 @@ def associations(
         or _limit_request(catalog, question) is not None
         or file_claims.recognized(catalog, question, _terms)
     ):
+        return None
+    return owner, parts
+
+
+def associations(
+    sources: SourceCatalog, question: str, *, preview: bool = False
+) -> tuple[DeclarationEvidence, ...]:
+    if not sources._passage_links or not (request := named_question(sources, question)):
+        return ()
+    owner, parts = request
+    if not _supported(sources, owner):
         return ()
     if owner.kind == "function":
         # A shared key spelling can guide inspection but does not identify a call.

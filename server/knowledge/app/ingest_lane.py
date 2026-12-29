@@ -786,7 +786,10 @@ async def _decided(
     from one read of the request's run evidence, its removal entries stored first. A copy
     of a source under a rolling window is derived at the write, or keeps the derivation
     of the copy it replaces as a put's does (`turns.keeps_derivation`). The entries to
-    write, up to the first that failed."""
+    write, up to the first that failed. With no entry screened, the screen having answered
+    the first, nothing is read: a card read failing then would replace that answer."""
+    if not screens:
+        return []
     turn, src = lane.turn, lane.turn.src
     # Counted after the keep-out read, whose retirements leave fewer live copies.
     room = turns.CopyRoom.of(turn, lane.home)

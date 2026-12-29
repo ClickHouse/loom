@@ -21,10 +21,12 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from loom_extractor import service
+from server.core import instances
 from server.core.document_formats import SERVER_FORMATS, format_of
 from server.knowledge.api.models_knowledge import KnowledgeFormatsInput
 from server.knowledge.app import extractors
 from server.knowledge.app.ingest import handle_knowledge_formats
+from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_MIGRATION
 
 TOKEN = "s" * 24
 
@@ -104,8 +106,13 @@ async def test_each_format_says_its_names_and_whether_an_extractor_serves_it(
 
 
 async def test_with_no_extractor_configured_only_the_servers_own_formats_are_available(
-    hosts: _Hosts, settings_override: Any
+    hosts: _Hosts, settings_override: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Mail is the server's once every live process threads it.
+    async def fleet_at_cached(migration: int) -> bool:
+        return migration == MAIL_UPLOAD_MIGRATION
+
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     settings_override(document_extractor_url="")
     out = await handle_knowledge_formats(_input())
     own = {f.format: f.available for f in out.formats if f.format in SERVER_FORMATS}

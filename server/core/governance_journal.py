@@ -214,6 +214,48 @@ class PathRule:
     governance: frozenset[str] = frozenset()
 
 
+# Every content table of a shard a dropped namespace leaves (`content_passes.DROPPED`, less
+# the tables holding ids and times alone): what the masking pass and a restore delete whole.
+_SHARD_CONTENT = frozenset(
+    f"content.{t}"
+    for t in (
+        "heads",
+        "segments",
+        "vectors",
+        "vector_codes",
+        "vector_centres",
+        "chunk_terms",
+        "postings",
+        "term_df",
+        "term_changes",
+        "document_blobs",
+        "held_keys",
+        "sync_entries",
+        "access_groups",
+        "access_members",
+        "access_principal_groups",
+        "datasets",
+        "dataset_rows",
+        "discussion_turns",
+        "document_parses",
+        "document_anchors",
+        "document_facets",
+        "document_facet_items",
+        "document_links",
+        "document_link_targets",
+        "document_marks",
+        "document_mark_events",
+        "document_open_marks",
+        "item_derivations",
+        "knowledge_held_items",
+        "item_links",
+        "item_link_ends",
+        "address_aliases",
+        "address_alias_owners",
+        "link_audit_labels",
+    )
+)
+
 _MEMORY = frozenset(
     {
         "loom.memory",
@@ -674,45 +716,7 @@ _PATHS: dict[str, PathRule] = {
     # deletes of the rows of ended versions, by key, and of a dropped namespace, whole.
     "content.masking": PathRule(
         "housekeeping",
-        frozenset(
-            f"content.{t}"
-            for t in (
-                "heads",
-                "segments",
-                "vectors",
-                "vector_codes",
-                "vector_centres",
-                "chunk_terms",
-                "postings",
-                "term_df",
-                "term_changes",
-                "document_blobs",
-                "held_keys",
-                "sync_entries",
-                "access_groups",
-                "access_members",
-                "access_principal_groups",
-                "datasets",
-                "dataset_rows",
-                "discussion_turns",
-                "document_parses",
-                "document_anchors",
-                "document_facets",
-                "document_facet_items",
-                "document_links",
-                "document_link_targets",
-                "document_marks",
-                "document_mark_events",
-                "document_open_marks",
-                "item_derivations",
-                "knowledge_held_items",
-                "item_links",
-                "item_link_ends",
-                "address_aliases",
-                "address_alias_owners",
-                "link_audit_labels",
-            )
-        ),
+        _SHARD_CONTENT,
         "worker",
         reason=(
             "deletes the rows of versions whose newest head ended them, which the head check "
@@ -732,8 +736,22 @@ _PATHS: dict[str, PathRule] = {
             "earlier head row of its version is left"
         ),
     ),
+    # A content shard's restore (`server/knowledge/app/content_restore.py`): on the shard
+    # it brings back, the rows of a namespace no directory row places there, and an org's
+    # rows a per-org restore copies back from its backup.
+    "content.restore": PathRule(
+        "housekeeping",
+        _SHARD_CONTENT,
+        "cli",
+        reason=(
+            "deletes from a restored shard the rows of a namespace an erasure gave a fresh "
+            "id, an org deletion dropped or a move took elsewhere, which no directory row "
+            "places there, and an org's current rows before their backed-up copy and the "
+            "batch logs since bring them back; what ended them was recorded"
+        ),
+    ),
     # A dropped content namespace's batch logs, once its shard rows are gone
-    # (`content_masking._finish_drops`).
+    # (`content_masking.finish_drops`).
     "content.namespace_drop": PathRule(
         "housekeeping",
         frozenset({"loom.content_batch_logs", "loom.content_term_stats"}),

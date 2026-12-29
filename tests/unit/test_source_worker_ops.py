@@ -75,6 +75,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.document_gate import HeldDocument
 from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_message
+from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_KEY
 from server.knowledge.domain.source_unread import Summary
 from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store import chunks as knowledge_repo
@@ -2350,6 +2351,7 @@ class _Library:
             # As JSONExtractString and JSONExtractUInt read them: '' and 0 for none.
             "item_type": str(metadata.get("source_item_type", "")),
             **{k: v if type(v := metadata.get(k)) is int else 0 for k in ("part", "parts")},
+            "uploaded": bool(metadata.get(MAIL_UPLOAD_KEY)),
             # As `has_live_chunks_sql` reads it: live chunks of the row's version or of
             # its revision, so a row written alone keeps its chunks.
             "searchable": any(
@@ -2868,6 +2870,18 @@ def _claims() -> dict[str, str]:
     while (answer := _claim()).status == "claimed":
         found[answer.source.name] = answer.claim
     return found
+
+
+def test_stored_leaves_out_a_copy_a_mail_upload_wrote(world: _World, library: _Library) -> None:
+    """Fails when `stored` lists a copy a mail upload wrote, which no upstream holds: the
+    worker's complete listing would report it absent and retire it."""
+    src = world.assign()
+    (claim,) = _claims().values()
+    library.seed(src.source_id, "page-1")
+    uploaded = library.seed(src.source_id, "mail/box.mbox#thread-0123456789abcdef")
+    metadata = json.loads(library.docs[uploaded]["metadata"])
+    library.docs[uploaded]["metadata"] = json.dumps({**metadata, MAIL_UPLOAD_KEY: "a" * 64})
+    assert [i.document_id for i in _stored(claim).items] == ["page-1"]
 
 
 def test_stored_reads_one_sources_key_range(world: _World, library: _Library) -> None:

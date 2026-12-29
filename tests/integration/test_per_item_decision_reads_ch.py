@@ -15,14 +15,18 @@ the caller is admitted to: one for x, none for r. x's `knowledge.get` of `A` wit
 lists the `decided_in` link `A` runs to its decision, shown under `eng` with `access:
 per_item`; r's of a later copy of `A`'s channel whose list names r alone, which states the
 decision too and runs its own link to it, lists no link, node, degree that counts it or
-name of it until `A`'s list names r. Reading a per-item decision by id, and by key for callers outside the
-lists, is in tests/integration/test_leakage_per_item_decisions.py.
+name of it until `A`'s list names r. Once the decision is `high`, the audit rows of x's
+reads of it by key and by id are listed by `audit.list` of `eng` to x alone, never to r, l
+or an admin of every namespace, none of whom the item's list names. Reading a per-item
+decision by id, and by key for callers outside the lists, is in
+tests/integration/test_leakage_per_item_decisions.py.
 
 Skips without LOOM_CH_HOST, and under the Postgres authority.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -186,6 +190,42 @@ async def test_a_full_read_of_refused_decisions_leaves_a_list_as_without_them(
         asked["offset"] += page["rows_read"]
         asked["mirror_cursor"] = page["next_mirror_cursor"]
     assert sorted(seen) == mine, seen
+
+
+async def test_the_audit_rows_of_a_sensitive_per_item_read_are_listed_to_its_readers_alone(
+    items: ItemDecisions,  # noqa: F811
+) -> None:
+    """Fails when the `memory.sensitive_read` rows of x's reads of its `high` per-item
+    decision, by key and by id, are listed by `audit.list` of `eng` to r, a viewer of `eng`
+    whom no item's list names, to l, whom only the other item's list names, or to an admin
+    of every namespace, or their key or id named to any of them. Or when x is not listed
+    both rows, or is served the mirror's name or the item's entry."""
+    from server.memory.store import lifecycle
+
+    held = await items.decisions()
+    key = _keyed(held)[CA]
+    memory_id = held[key]["memory_id"]
+    assert await lifecycle.write_versions_by_ids(
+        items.org, [memory_id], lambda _r: {"sensitivity": "high"}, namespace=items.mirror
+    )
+    asked = {"namespace": ENG, "agent": EXTRACTOR_AGENT, "memory_key": key}
+    assert (await items.call("x", "memory.get", asked))["found"] is True
+    assert (await items.call("x", "memory.get_by_id", {"memory_id": memory_id}))["found"]
+    listing = {"namespace": ENG, "event_type": "memory.sensitive_read", "limit": 100}
+    listed: dict[str, Any] = {}
+    for _ in range(25):
+        listed = await items.call("x", "audit.list", listing)
+        if len(listed["rows"]) >= 2:
+            break
+        await asyncio.sleep(0.2)
+    subjects = [json.loads(r["subject"]) for r in listed["rows"]]
+    assert sorted((s["memory_key"], s["memory_id"]) for s in subjects) == [(key, memory_id)] * 2
+    assert all("row_labels" not in s for s in subjects), subjects
+    assert items.mirror not in json.dumps(listed), listed
+    for who in ("r", "l", "admin"):
+        refused = await items.call(who, "audit.list", listing)
+        assert refused["rows"] == [], (who, refused)
+        assert key not in json.dumps(refused) and memory_id not in json.dumps(refused), who
 
 
 async def test_a_decided_in_link_to_a_per_item_decision_reaches_only_a_reader_its_item_admits(

@@ -109,10 +109,11 @@ async def _inspect(
         if shown and set(choice.shortlist) <= texts.keys():
             return _Result("preview", choice.shortlist, searched=True)
         return _Result("open", searched=True)
-    pair = choice.linked_pair(question, sources=index, expected_commit=commit)
+    pair, lines = choice.inspect_preview(
+        question, sources=index, texts=texts, expected_commit=commit
+    )
     if pair:
         return _Result(pair.basis, (pair.caller, pair.target), searched=True)
-    lines = choice.candidate_lines(question, sources=index, texts=texts, expected_commit=commit)
     if lines:
         return _Result(
             "compare", tuple(p for p, _ in lines), tuple(n for _, n in lines), searched=True

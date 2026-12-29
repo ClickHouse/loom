@@ -19,7 +19,7 @@ import { ownWords } from "./error-recall.mjs";
 import { commandsNamed, commandsRun } from "./error-signature.mjs";
 import { resolveScope } from "./loom-client.mjs";
 import { PRIVATE_SECTION, rowKeys } from "./prompt-recall.mjs";
-import { servedMemoryRows } from "./run-hook.mjs";
+import { runMayName, servedMemoryRows } from "./run-hook.mjs";
 import { appendLog, readLog } from "./session-log.mjs";
 import { callFiles } from "./session-paths.mjs";
 import { commandText, normalizeToolName } from "./shell-command.mjs";
@@ -134,13 +134,14 @@ export function noteSpoken(sessionId, prompt) {
   if (h.length) note(sessionId, { t: Date.now(), e: "said", h });
 }
 
-/** The memories a Loom tool's result served, as noteServed takes them. A row that names no
- *  namespace is of the one the call named, else of the person's home. */
+/** The memories a Loom tool's result served that a run may name (runMayName), as noteServed
+ *  takes them. A row that names no namespace is of the one the call named, else of the
+ *  person's home. */
 function toolRecords({ tool_input: input, tool_response: result, cwd }) {
   let home;
   const atHome = (namespace) => !namespace || namespace === (home ??= resolveScope(cwd || process.cwd()).namespace);
   return servedMemoryRows(result)
-    .filter((row) => row.private || atHome(row.namespace || input?.namespace))
+    .filter((row) => runMayName(row) && (row.private || atHome(row.namespace || input?.namespace)))
     .map((row) => {
       const text = row.content_excerpt ?? row.value ?? "";
       return { keys: [row.memory_key], text: typeof text === "string" ? text : JSON.stringify(text) };

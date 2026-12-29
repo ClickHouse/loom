@@ -2051,7 +2051,8 @@ def plan_lines(bundle: Bundle, p: Plan, targets: Mapping[str, TargetOrg]) -> lis
     lines = [
         "This import is selective. The memory history, conversations and tasks stay "
         "on the source. To retain them, keep the source or use `loom instance absorb` "
-        "to transfer whole orgs between servers when their names are free on the target."
+        "to transfer whole orgs between servers. On ClickHouse alone, "
+        "`--org <source> --as-org <new-name>` can land one under a free name."
     ]
     content = carried(bundle)
     owners = {

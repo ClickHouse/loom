@@ -2094,18 +2094,35 @@ was queued, counted as `documents_pending` is. The row stays active and keeps it
 `worker:knowledge-source-sync`, not the actor of the token that uploaded it. This is
 the one exception to the rule that a row's `actor` is the caller's
 ([invariants](memory-architecture.md#invariants)). The server sets it, never a request
-field, and only in the `put` handler after the turn is proved on an assigned source, so
-no other op writes as that actor. Ownership, counts and retirement find a source's
-copies by that actor inside the source's key range, and a document a member wrote at an
-address of that form keeps the member's actor, so one fixed actor is what keeps the two
-apart whichever worker subject the source is assigned to. The row still names who
-uploaded it: its metadata holds the worker subject as `source_worker_subject`. A
+field: in the `put` handler after the turn is proved on an assigned source, and in the
+two jobs that hold the source's turn lease (below). Ownership, counts and retirement
+find a source's copies by that actor inside the source's key range, and a document a
+member wrote at an address of that form keeps the member's actor, so one fixed actor is
+what keeps the two apart whichever worker subject the source is assigned to. The row
+still names who uploaded it: its metadata holds the worker subject as `source_worker_subject`. A
 writer's re-save of a copy's own text keeps the sync's actor on the row, so it is held
 to the copy's `source:*` tags and to the `source_*` keys of its metadata
 (`SOURCE_TAGS_LOCKED`, `SOURCE_METADATA_LOCKED`): what a row of that actor says of its
 source is what the sync recorded, and a search hit's `synced_from` reads it from there.
 A copy is `imported`, so the mining workers, which read conversation content, never
 mine it.
+
+**A job under the turn lease.** Two jobs write a source's copies without a turn: the
+media job that writes the transcript of a worker's audio or video original, which a
+proved turn's put queued, and a namespace admin's mail upload for a mailbox ([mail
+sources](../guides/mail-sources.md#uploading-mail)). Each holds the source's turn lease
+while it writes, so no turn writes beside it, and writes as the sync worker's actor. A
+mail upload's copy is the source's own: the reads scoped to that actor, the renewal of
+its list at a turn's end once it is off its mailbox's members or half the source's bound
+old, and the source's removal treat it
+as every other copy, and a document a member wrote at its address keeps the member's
+actor, so the upload's write there is refused (`source_address_taken`). The uploader is
+recorded in the audit log instead: one `knowledge.ingest` row for each part the job
+stores, written as soon as the part is stored, so a job or a thread's write stopped later
+leaves no stored part without one, under the uploader's actor, naming the source, the
+part's address hash, the mailbox's hash and the job. The
+copy itself names nobody who uploaded it, so no erasure has to find the uploader on it,
+and the audit log outlives every erasure.
 
 **Pacing.** The worker calls its upstream itself, so a turn paces its reader's steps,
 each a page of the listing, a fetch, or a removal or move check, to a share of the worker
@@ -2981,9 +2998,10 @@ can read:
   never a count, a sample of titles or a summary that names a file, since it lists as
   the owner or as crawled people; which items were checked goes only to a connected
   source's owner and a platform admin. Of a connected Drive source's audio and video,
-  its add's dry run and its owner's check answer only the transcription `route`, when
-  it is `none` (no transcriber takes them) or `unpriced` (the files a remote route with
-  no price takes are not transcribed), with nothing counted
+  its add's dry run and its owner's check answer only the transcription `route` and the
+  kinds no file of which is transcribed (`untranscribed`), when some of its media is not
+  transcribed (a kind is named, or the route is `none` or `unpriced`) or the daily quota
+  is 0, which transcribes none of them, with nothing counted
   ([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
 - To anyone else, a mirrored source's probe, status and `sync_now` answer only
   source-level codes, whether the credential and its scopes work and `owner_inactive`,
@@ -3146,8 +3164,9 @@ the redirect URI registered with the store is built from it, never from a reques
 
 - The flow is bound to the browser that starts it, as SSO account linking binds its
   ticket (`_link_cookie` in `server/auth/oauth.py`). The dashboard's page calls
-  `POST /v1/connect/<kind>/start` with its bearer token, which must carry a sign-in
-  session (`sid`), which a password sign-in's or a service account's token lacks
+  `POST /v1/connect/<kind>/start` with its bearer token, which must be the person's own
+  first-party sign-in session (`sid` and `fps`: the dashboard's sign-in, with a password or
+  single sign-on, or `loom login`), which a minted or service account's token lacks
   (`reason: sign_in_session_required`); the cookie below, not the token,
   is what ties the connection to one browser. The server keeps a single-use `state` in
   Keeper for 10 minutes, bound to the subject and to a random binding it sets in that
@@ -8631,8 +8650,9 @@ The redirect URI to register with each store is
   live mirror sets it ([access follows the source](#access-follows-the-source)).
 - N-1 never operates on a source it cannot honour: such a source is stored with `kind`
   empty.
-- Only a proved turn on an assigned source writes as the sync worker's actor, and that
-  copy names the worker subject that uploaded it
+- Only a proved turn on an assigned source, or a job holding the source's turn lease,
+  writes as the sync worker's actor. A turn's copy names the worker subject that uploaded
+  it, and a mail upload's copy has an audit row that names its uploader
   ([a worker subject's turn](#a-worker-subjects-turn)).
 - No copy of an assigned source is retired on the evidence of a listing that was
   partial, failed or empty.
