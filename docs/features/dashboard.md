@@ -2595,9 +2595,11 @@ last sync, the opt-out line of a Slack source and the documents it wrote) and **
 archive, and the four clocks and the quality tier from one catalogue read of the source,
 the details' only clocks; a failed read says "Clocks could not be read" with its request
 id. The place's administrator also sees **Contract**, **Access** (who reads its copies,
-the principals its bot mapping reads them as under **Bots read as**, with a person target,
-and one Loom could not check, marked as admitting nothing, its legal holds, its retention,
-a mirrored source's [disclosure setting](knowledge.md#who-reads-a-sources-copies) under
+the [acknowledgement](knowledge.md#acknowledging-a-collection-wide-source) of a
+collection-wide source that takes one under **Acknowledgement**, with **Renew**, the
+principals its bot mapping reads them as under **Bots read as**, with a person target, and
+one Loom could not check, marked as admitting nothing, its legal holds, its retention, a
+mirrored source's [disclosure setting](knowledge.md#who-reads-a-sources-copies) under
 **Disclosure** and the **Excluded** list), **Content** (the source's [decision
 mining](knowledge.md#a-sources-mining-state) and the files a required regression suite
 holds) and **Jobs**, in **Coverage** a Slack source's channels with **Read again…** and

@@ -246,7 +246,7 @@ async def _move_reads(ch: Any) -> list[tuple[str, str, str]]:
             or (r["state"] == "held" and r["source_residue"])
         )
     ]
-    side = await fence.side(ch, str(settings.ch_cluster or ""))
+    side = await fence.side(ch, settings.ch_cluster)
     shown = await fence.moves_shown(side, [ch_names.database(), ch_names.telemetry_database()])
     named = {str(r["move_id"])[:12] for r in rows if r["move_id"]}
     leftover = sorted(shown - named)
