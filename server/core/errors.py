@@ -2313,8 +2313,9 @@ class ErasureRunningError(LoomServerError):
     item pinned again or marked drifted) while an erasure of the namespace or of an item's
     namespace that row names, or of the person who drew the items when it copies an item
     row, is unfinished or finished after the request began. A content shard's writer
-    answers it while its namespace's directory row is `dropping`
-    (docs/architecture/content-directory.md)."""
+    answers it while its namespace's directory row is `dropping`, and
+    `knowledge.legal_hold.place` while an erasure of a content namespace the hold would keep
+    is between its hold read and its key deletion (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -2469,7 +2470,9 @@ class OverloadedError(LoomServerError):
     replica lacks the composite reads table (`reason: "rollout_incomplete"`,
     `retry_after_s` 30; nothing was written); `erasure.suppressions_remove` while another
     Remove of the same keep-out entry held its claim past the 5 s wait (`retry_after_s` 1;
-    nothing was removed); the
+    nothing was removed); a reject by `memory.change_request_decide` while another reject
+    of the same change held its claim past the 5 s wait (`reason: "change_request_busy"`,
+    `retry_after_s` 1; nothing was written); the
     assistant while this web process already runs its limit of answers in the namespace
     (`reason: "answer_slots"`, `retry_after_s` 5), or under an audience while a live replica
     runs a build that does not read an answer token's audience (`reason:

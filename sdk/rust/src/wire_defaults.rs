@@ -16211,6 +16211,9 @@ fn default_knowledge_source_worker_assign_preview_output_losing_reach_truncated(
 fn default_decision_switch_preview_move() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_decision_switch_preview_retire() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_knowledge_source_worker_assign_preview_output_decisions() -> Option<DecisionSwitchPreview>
 {
     serde_json::from_str("null").expect("schema default")

@@ -64,6 +64,10 @@ def context(tmp_path: Path) -> Row:
     (tmp_path / PATH).write_text(SOURCE)
     (tmp_path / "twin.py").write_text(SOURCE)
     (tmp_path / "indent.py").write_text("    w = 1\n")
+    (tmp_path / "wide.py").write_text("x" * 200 + "\n" + "x" * 201 + "\n")
+    (tmp_path / "bare.py").write_text("one")
+    (tmp_path / "blank.py").write_text("one\n\n")
+    (tmp_path / "empty.py").write_text("")
     git("add", ".")
     revision = git("commit-tree", git("write-tree"), "-m", "fixture")
     git("update-ref", "HEAD", revision)
@@ -109,7 +113,7 @@ def answer(context: Row) -> str:
     )
 
 
-def call(key: str, name: str, content: str, **args: object) -> list[Row]:
+def call(key: str, name: str, content: str, /, **args: object) -> list[Row]:
     use = {"type": "tool_use", "id": key, "name": name, "input": args}
     result = {"type": "tool_result", "tool_use_id": key, "content": content}
     return [
@@ -182,6 +186,64 @@ def test_windows_and_real_numbered_reads_respect_resets(tmp_path: Path, context:
     assert row["spans"].count({"kind": "reset"}) == 2
     assert row["hooks"] is None and row["pointers_delivered"] is None
     assert "private" not in json.dumps(row)
+
+
+def test_native_read_terminal_row_has_no_source_coordinate(tmp_path: Path, context: Row) -> None:
+    from bench.code_clients import Location
+    from bench.code_launch import Observed
+
+    for line in (1, 2):
+        observed = Observed(tmp_path, context, Location(path="indent.py", line=line))
+        observed.result("Read", {"file_path": "indent.py"}, "1\t    w = 1\n2\t")
+        assert observed.unknown == 0
+        assert observed.events[0]["start"] == observed.events[0]["end"] == 1
+        assert (observed.first is not None) == (line == 1)
+
+
+def test_terminal_row_preserves_real_blanks_and_overlap(tmp_path: Path, context: Row) -> None:
+    events = [
+        *call("a", READ, answer(context)),
+        *call("b", "Read", "2\tδ-private\n3\tthree\n4\t", file_path=PATH),
+        *call("c", "Read", "1\tone\n2\t", file_path="blank.py"),
+        *call("d", "Read", "2\t\n3\t", file_path="blank.py"),
+        *call("e", "Read", "1\tone", file_path="bare.py"),
+    ]
+    row = collect(stream(INIT, *events, END), context, tmp_path, codex=False)
+    assert row["rereads"] == 1
+    assert [(e["start"], e["end"]) for e in row["spans"][1:]] == [(2, 3), (1, 2), (2, 2), (1, 1)]
+    assert navigation_run(tmp_path, *events, END)["overlap"] == {"Read": 1, "Grep": 0}
+
+
+@pytest.mark.parametrize(
+    ("path", "content"),
+    [
+        ("bare.py", "1\tone\n2\t"),
+        ("empty.py", "1\t"),
+        (PATH, "4\t"),
+        (PATH, "3\tthree\n4\t\n5\t"),
+        (PATH, "3\tthree\n5\t"),
+        (PATH, "3\tthree\n4\t "),
+        (PATH, "2\tδ-private\n3\t"),
+        (PATH, "3\tthree\r\n4\t"),
+        ("indent.py", "1\tw = 1\n2\t"),
+    ],
+)
+def test_native_read_needs_exact_source_through_eof(
+    tmp_path: Path, context: Row, path: str, content: str
+) -> None:
+    report = navigation_run(tmp_path, *call("a", "Read", content, file_path=path), END)
+    assert not report["verified"] and report["overlap"] is None
+
+
+def test_only_native_read_can_add_a_terminal_row(tmp_path: Path, context: Row) -> None:
+    forged = json.loads(answer(context))
+    forged["results"][0]["windows"] = [{"start_line": 3, "end_line": 4, "text": "three\n\n"}]
+    for events in (
+        call("a", READ, json.dumps(forged)),
+        call("b", "Bash", "three\n\n", command=f"sed -n 3,4p {PATH}"),
+        call("c", "Grep", f"{PATH}:3:three\n{PATH}:4:", output_mode="content"),
+    ):
+        assert navigation_run(tmp_path, *events, END)["overlap"] is None
 
 
 def test_exec_stream_counts_completed_tools_and_separates_cache(
@@ -772,6 +834,180 @@ def test_a_location_without_a_body_is_not_delivery(tmp_path: Path, context: Row)
     )
     assert report["verified"] and not report["delivered"]
     assert report["overlap"] == {"Read": 0, "Grep": 0}
+
+
+def _boundary(**changes: object) -> Row:
+    return (
+        dict(owner="s", path=PATH, line=2, form="keyed_dispatch", key="paid", snippet="δ-private")
+        | changes
+    )
+
+
+@pytest.mark.parametrize(
+    ("op", "args", "labels"),
+    [
+        ("callers", {"name": "f"}, {"edges": [], "seed_symbols": ["f"]}),
+        (
+            "callees",
+            {"name": "f"},
+            {"edges": [{"path": PATH, "line": 2, "from_symbol": "f"}], "seed": "g"},
+        ),
+        (
+            "impact",
+            {"name": "f"},
+            {"impacted_symbols": [], "impacted_tests": [], "co_change_files": []},
+        ),
+        (
+            "verify",
+            {"kind": "unused", "subject": "f"},
+            {"verdict": "not_established", "reason": "no_caller_edges", "evidence": []},
+        ),
+    ],
+)
+def test_graph_sites_count_whole_lines_only(
+    tmp_path: Path, context: Row, op: str, args: Row, labels: Row
+) -> None:
+    def graph(**fields: object) -> list[Row]:
+        return call("a", "mcp__loom__loom_code_" + op, json.dumps(labels | fields), **args)
+
+    reads = [
+        *call("b", "Read", "2→δ-private", file_path=PATH),
+        *call("c", "Grep", f"{PATH}:2:δ-private", output_mode="content"),
+        *call("d", "Read", "2→δ-private", file_path="twin.py"),
+    ]
+    pointers = navigation_run(tmp_path, *graph(), *reads, END)
+    assert pointers["verified"] and not pointers["delivered"]
+    assert pointers["overlap"] == {"Read": 0, "Grep": 0}
+    sites = [_boundary(), _boundary(form="computed_call")]
+    reported = navigation_run(tmp_path, *graph(boundaries=sites), *reads, END)
+    assert reported["checkout_only"] and reported["delivered"]
+    assert reported["overlap"] == {"Read": 1, "Grep": 1}
+    assert "private" not in json.dumps(reported)
+    strict = collect(
+        stream(INIT, *graph(boundaries=sites), *reads[:2], END), context, tmp_path, codex=False
+    )
+    assert strict["rereads"] is None
+    stamped = graph(boundaries=sites, as_of={"commit": context["revision"]})
+    strict = collect(stream(INIT, *stamped, *reads[:2], END), context, tmp_path, codex=False)
+    assert strict["rereads"] == 1
+
+
+@pytest.mark.parametrize("op", ["callers", "callees"])
+def test_graph_tier_shared_across_edges(tmp_path: Path, context: Row, op: str) -> None:
+    from server.transport.code_lean import lean_code
+
+    edges = [dict(path=PATH, line=i, from_symbol="f", tier="treesitter") for i in (1, 2, 3)]
+    data = lean_code("code." + op, dict(edges=edges, boundaries=[_boundary()]))
+    assert data["defaults"] == {"tier": "treesitter"}
+    assert all("tier" not in row for row in data["edges"])
+    graph = call("a", "loom_code_" + op, json.dumps(data), name="f")
+    read = call("b", "Read", "2→δ-private", file_path=PATH)
+    result = navigation_run(tmp_path, *graph, *read, END)
+    assert result["overlap"] == {"Read": 1, "Grep": 0}
+
+
+def test_graph_snippets_must_include_the_whole_line(tmp_path: Path, context: Row) -> None:
+    def run(site: Row) -> Row:
+        response = json.dumps(dict(edges=[], boundaries=[site]))
+        return navigation_run(tmp_path, *call("a", "loom_code_callers", response, name="f"), END)
+
+    whole = _boundary(path="wide.py", line=1, snippet="x" * 200)
+    assert run(whole)["delivered"]
+    for site in [
+        whole | {"line": 2},
+        _boundary(path="indent.py", line=1, snippet="w = 1"),
+        _boundary(line=True),
+        _boundary(line=0),
+        _boundary(line=1),
+        _boundary(snippet="δ-private\n"),
+        _boundary(snippet="changed"),
+        _boundary(snippet=""),
+        _boundary(form="unknown"),
+        _boundary(namespace="elsewhere"),
+        _boundary(commit="f" * 40),
+        _boundary(snippet=None),
+    ]:
+        report = run(site)
+        assert report["overlap"] is report["delivered"] is None
+        assert report["dollars"] == 0.2
+
+
+def test_graph_summaries_cannot_hide_unmeasured_source(tmp_path: Path, context: Row) -> None:
+    unsupported: list[tuple[str, Row, Row]] = [
+        ("callers", {}, {"edges": [], "defaults": {"tier": 1}}),
+        ("callers", {}, {"edges": [], "defaults": {"tier": "semantic", "text": "other"}}),
+        ("callees", {}, {"edges": [], "defaults": {}}),
+        (
+            "impact",
+            {},
+            {
+                "impacted_symbols": [],
+                "impacted_tests": [],
+                "co_change_files": [],
+                "defaults": {"tier": "treesitter"},
+            },
+        ),
+        ("callers", {}, {"note": "partial answer"}),
+        ("callers", {}, {"edges": [], "ambiguous": True, "candidates": ["f", "g"]}),
+        ("callers", {"pr_number": 1}, {"edges": []}),
+        ("callees", {"commit": "f" * 40}, {"edges": []}),
+        ("callees", {}, {"edges": [{"path": PATH, "line": 2, "body": "δ-private"}]}),
+        ("impact", {}, {"impacted_symbols": []}),
+        ("verify", {"kind": "contains"}, {"verdict": "confirmed", "evidence": []}),
+        ("verify", {"kind": "reaches"}, {"verdict": "confirmed", "evidence": [{"line": 2}]}),
+        ("verify", {"kind": "calls"}, {"verdict": "confirmed", "evidence": [{"excerpt": "one"}]}),
+        ("callers", {}, {"edges": [], "cross_repo": {"other": []}}),
+        ("callers", {}, {"edges": [], "overlay": True, "as_of": {"commit": context["revision"]}}),
+        ("callers", {"working_files": {PATH: "new"}}, {"edges": []}),
+        ("callers", {}, {"edges": [], "as_of": {"commit": "f" * 40}}),
+        ("callers", {}, {"edges": [], "boundaries": "one"}),
+        ("callees", {}, {"edges": [], "candidate_sites": {"groups": [{"sites": []}]}}),
+    ]
+    for op, args, data in unsupported:
+        event = call("a", "loom_code_" + op, json.dumps(data), **args)
+        assert navigation_run(tmp_path, *event, END)["overlap"] is None
+
+
+def test_verified_call_chain_is_a_list_of_locations(tmp_path: Path, context: Row) -> None:
+    edge = {"from": "f", "to": "g", "path": PATH, "line": 2, "tier": "scip"}
+    data = json.dumps({"verdict": "confirmed", "evidence": [edge]})
+    for kind in ("calls", "reaches"):
+        graph = call("a", "loom_code_verify", data, kind=kind, subject="f", object="g")
+        local = call("b", "Read", "2→δ-private", file_path=PATH)
+        assert navigation_run(tmp_path, *graph, *local, END)["overlap"] == {"Read": 0, "Grep": 0}
+
+
+def test_flow_boundary_outside_the_numbered_window(tmp_path: Path, context: Row) -> None:
+    data = json.loads(flow_answer(context, id="s", source="3\tthree\n"))
+    flow = data["flow"]
+    read = call("b", "Read", "2→δ-private", file_path=PATH)
+
+    def run(site: Row) -> Row:
+        flow["boundaries"] = [site]
+        return navigation_run(
+            tmp_path, *call("a", "loom_code_edit_context", json.dumps(data)), *read, END
+        )
+
+    assert run(_boundary())["overlap"] == {"Read": 1, "Grep": 0}
+    gap = dict(owner="s", path=PATH, line=2, form="source_unverified")
+    assert run(gap)["overlap"] == {"Read": 0, "Grep": 0}
+    for bad in [
+        _boundary(owner="other"),
+        _boundary(path="twin.py"),
+        _boundary(snippet="δ"),
+        gap | {"snippet": "δ-private"},
+    ]:
+        assert run(bad)["overlap"] is None
+    flow["symbols"][0].update(indexed_commit="f" * 40, source="")
+    assert run(_boundary())["overlap"] is None
+    flow["frontier"] = [dict(flow["symbols"].pop(), indexed_commit=context["revision"])]
+    flow["status"] = "no_path"
+    assert run(_boundary(form="reflection"))["overlap"] == {"Read": 1, "Grep": 0}
+    flow["frontier"][0]["start_line"] = 3
+    assert run(_boundary())["overlap"] is None
+    flow["frontier"][0]["start_line"] = 1
+    data["overlay"] = True
+    assert run(_boundary())["overlap"] is None
 
 
 def test_navigation_runner_checks_checkout_outside_client_process(

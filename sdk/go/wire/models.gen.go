@@ -8818,7 +8818,8 @@ type DecisionStage struct {
 
 // DecisionSwitchPreview is a model used by Loom operations.
 type DecisionSwitchPreview struct {
-	Move *int64 `json:"move,omitempty"`
+	Move   *int64 `json:"move,omitempty"`
+	Retire *int64 `json:"retire,omitempty"`
 }
 
 // DecisionTotals is a model used by Loom operations.

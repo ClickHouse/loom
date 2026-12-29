@@ -616,19 +616,54 @@ async def set_state(
     return await _entry_of(w.conn, org, row)
 
 
+async def begin_key_step(w: Writing, entry: Entry) -> None:
+    """Mark `entry`'s namespace as in a namespace erasure's key step, in the transaction
+    that read its holds: from its commit until the key transaction clears it (`renumber`),
+    or the erasure fails or a later hold read refuses it (`end_key_step`), a hold placement
+    on the namespace answers ERASURE_RUNNING (`pg_legal_holds.in_key_step`). ShardRefused
+    when the row no longer has the `ns_id` and the bucket count `entry` read."""
+    row = await _row_for_update(w.conn, entry.org, entry.namespace)
+    _check_unchanged(row, entry)
+    await w.conn.execute(
+        "UPDATE loom.content_namespaces SET key_step = true, version = version + 1 "
+        "WHERE org = $1 AND namespace = $2",
+        entry.org,
+        entry.namespace,
+    )
+
+
+async def end_key_step(w: Writing, entry: Entry) -> None:
+    """Clear the key step an erasure marked on `entry`'s namespace, at the `ns_id` it read,
+    once the erasure failed after marking it or a hold read refuses it. So a hold can be
+    placed while the erasure waits, or after the saga stops retrying."""
+    await w.conn.execute(
+        "UPDATE loom.content_namespaces SET key_step = false, version = version + 1 "
+        "WHERE org = $1 AND namespace = $2 AND ns_id = $3 AND key_step",
+        entry.org,
+        entry.namespace,
+        entry.ns_id,
+    )
+
+
+def _check_unchanged(row: Mapping[str, Any], entry: Entry) -> None:
+    if (int(row["ns_id"]), int(row["writer_buckets"])) != (entry.ns_id, entry.writer_buckets):
+        raise ShardRefused("the namespace changed while its writers were being stopped")
+
+
 async def renumber(w: Writing, org: str, namespace: str) -> tuple[Entry, Entry]:
     """A namespace erasure's Postgres step: the namespace takes a fresh `ns_id`, `active`,
-    at its first generation, on the shards it had, with its buckets' lease rows released, so
-    it is writable and empty at once. The fresh id is refused where a shard's `placement`
-    already holds it, as `place` refuses one. The old row and the new one; the old id's
-    lease rows stay until its rows on the shards are gone (`forget_leases`)."""
+    at its first generation, on the shards it had, with its buckets' lease rows released and
+    its key step cleared, so it is writable and empty at once. The fresh id is refused where
+    a shard's `placement` already holds it, as `place` refuses one. The old row and the new
+    one; the old id's lease rows stay until its rows on the shards are gone
+    (`forget_leases`)."""
     old = await _entry_of(w.conn, org, await _row_for_update(w.conn, org, namespace))
     [ns_id] = await _draw(w.conn, _NS_IDS, 1)
     for shard_id in old.shard_ids():
         await _refuse_held(w.conn, await _registered_shard(w.conn, shard_id), 0, [ns_id])
     fresh = await w.conn.fetchrow(
         "UPDATE loom.content_namespaces SET ns_id = $3, state = 'active', target = '[]', "
-        "generation = 1, version = version + 1 "
+        "generation = 1, key_step = false, version = version + 1 "
         f"WHERE org = $1 AND namespace = $2 RETURNING {_ENTRY_COLUMNS}",
         org,
         namespace,
@@ -647,9 +682,8 @@ async def set_writer_buckets(w: Writing, entry: Entry, count: int) -> Entry:
     transaction. ShardRefused when the row no longer has the `ns_id` and the count `entry`
     read. The row as written."""
     row = await _row_for_update(w.conn, entry.org, entry.namespace)
+    _check_unchanged(row, entry)
     now = await _entry_of(w.conn, entry.org, row)
-    if (now.ns_id, now.writer_buckets) != (entry.ns_id, entry.writer_buckets):
-        raise ShardRefused("the namespace changed while its writers were being stopped")
     ranges = bucket_change(now, count)
     row = await w.conn.fetchrow(
         "UPDATE loom.content_namespaces SET writer_buckets = $3, shard = $4, "
@@ -929,6 +963,21 @@ async def resolve(org: str, namespaces: Sequence[str]) -> Resolution:
             placed[name] = row
     dropping = tuple(n for n in left_out if entry.rows[n].state == "dropping")
     return Resolution(placed, tuple(left_out), dropping)
+
+
+async def org_entries(org: str, namespaces: Sequence[str] | None = None) -> list[Entry]:
+    """The directory rows of `org`, of `namespaces` alone when given, read from Postgres and
+    not the cache, in name order: an erasure step's read."""
+    names = None if namespaces is None else sorted(set(namespaces))
+    rows = await pg.fetch(
+        f"SELECT o.org_id, {', '.join(f'n.{c}' for c in _ENTRY_COLUMNS.split(', '))} "
+        "FROM loom.content_namespaces n JOIN loom.content_orgs o ON o.org = n.org "
+        "WHERE n.org = $1 AND ($2::text[] IS NULL OR n.namespace = ANY($2::text[])) "
+        "ORDER BY n.namespace",
+        org,
+        names,
+    )
+    return [_entry(org, int(r["org_id"]), r) for r in rows]
 
 
 async def any_placed() -> bool:
