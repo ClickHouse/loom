@@ -11992,7 +11992,7 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.owner.set": 400,
     "org.update": 300,
     "org.model_calls": 50,
-    # A keyed read of the switch; the counts come from the grant cache's org values.
+    # A keyed read of the switch; the counts come from the grant cache.
     "org.public_grants": 100,
     # The switch's journalled insert, the watermark row and the counts.
     "org.set_public_grants": 200,

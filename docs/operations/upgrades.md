@@ -1946,10 +1946,11 @@ FROM loom.code_repo_audience FINAL
 WHERE has(audience_grants, 'public');
 ```
 
-Once the new build serves, an org that relies on its public grants reads how many
-collections hold a live grant to `public` and how many repositories' stored audience grants
-name it, as the two statements above list them, whether or not they would serve, and turns
-the switch on:
+Once the new build serves, an org that relies on its public grants reads how many of its
+collections still in the collection tree hold a live grant to `public`, and how many
+repositories' stored audience grants name it, whether or not they would serve, and turns
+the switch on. The collection count leaves out an expired grant and a grant on a namespace
+no longer in the tree, both of which the collections statement above still lists:
 
 ```bash
 loom call org.public_grants org=<org>

@@ -619,8 +619,8 @@ async def test_the_read_counts_the_collections_and_repositories_granted_to_publi
     """Fails when the count takes a revoked grant, a grant on a collection no longer in the
     tree, or a repository whose stored grants do not name `public`, or leaves out a stored
     row that names it because nothing serves it (no indexed entry here, an operator entry
-    that narrows it), or follows the switch: both count stored grants, as the upgrade
-    guide's statements list them."""
+    that narrows it), or follows the switch: both count stored grants, and the collection
+    count takes only live grants on collections still in the tree."""
     _tree(monkeypatch, {"col-docs": "", "col-faq": "col-docs", "col-team": ""})
     _public_holds(monkeypatch, {"col-docs": 1, "col-faq": 1, "col-team": 0, "col-gone": 1})
 

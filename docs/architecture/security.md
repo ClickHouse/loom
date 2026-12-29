@@ -1092,7 +1092,8 @@ namespace's pattern, and a call with `scope` `org` or `global` answers `OP_NOT_O
 naming the field (`Operation.person_fields`): such a pattern refuses writes, and its sweep
 tombstones rows, in namespaces the session does not work in. `org.retention`,
 `org.model_calls`, `org.public_grants` and `extraction_policy.get` stay callable: each
-reads one setting.
+reads one setting, and `org.public_grants` also counts the org's collections and
+repositories that hold a grant to `public`.
 `delegation.admin_consent.list` stays callable too: it lists the org's group consents cut
 to the admin's view, and granting or ending one is hidden. The cost is that an org
 admin's agent shows nothing of the org's sign-in connection, issuers, domains, identity
