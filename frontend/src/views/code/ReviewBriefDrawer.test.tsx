@@ -130,6 +130,23 @@ describe("the review brief drawer", () => {
     expect(reviewBrief).not.toHaveBeenCalled();
   });
 
+  // Fails when a saved link that names no id opens whichever remote is listed first.
+  it.each(["original first", "fork first"])(
+    "opens nothing without an id where two remotes share the name, %s",
+    async (order) => {
+      const original = repo({ namespace: "code-app", primary_namespace: "code-app", repo_key: "github.com/acme/app" });
+      const fork = repo({
+        namespace: "code-app-fork",
+        primary_namespace: "code-app-fork",
+        repo_key: "github.com/me/app",
+      });
+      sharedCodeRepos.mockResolvedValue(order === "fork first" ? [fork, original] : [original, fork]);
+      show({ repo: "acme/app", repoId: "" }, 7);
+      await screen.findByText(NOT_INDEXED);
+      expect(reviewBrief).not.toHaveBeenCalled();
+    },
+  );
+
   it("shows a merged PR's steps in reading order, each with Why at the merge commit", async () => {
     reviewBrief.mockResolvedValue(brief());
     codeWhy.mockResolvedValue({ verdict: "unknown", causes: [], prs: [], runs: [], related_decisions: [] });

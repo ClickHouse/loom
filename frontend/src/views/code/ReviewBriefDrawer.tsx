@@ -32,15 +32,16 @@ export type BriefTarget = { namespace: string } | { repo: string; repoId?: strin
 /** The trunk code namespace of `repo` from the repository list the page shares: the
  *  `primary_namespace` of the rows whose `repo` is equal in any case, returned only when the
  *  row of that namespace is itself readable; null when absent or unreadable. Rows of `repoId`
- *  win: a fork under its original's name has a trunk of its own. Where no row carries that id
- *  (a mirror's, say), the name counts only if all its rows are of one remote. Never
- *  `default_branch`, which the server sends as '' on a host that keeps no mirror. */
+ *  win: a fork under its original's name has a trunk of its own. Without an id (a saved link),
+ *  or where no row carries it (a mirror's, say), the name counts only if all its rows are of
+ *  one remote. Never `default_branch`, which the server sends as '' on a host that keeps no
+ *  mirror. */
 export async function trunkNamespaceOf(org: string, repo: string, repoId = ""): Promise<string | null> {
   const rows = await sharedCodeRepos(org);
   const name = repo.toLowerCase();
   const named = rows.filter((r) => r.repo.toLowerCase() === name);
   const own = repoId ? named.filter((r) => r.documents?.repo_id === repoId) : [];
-  const oneRemote = !repoId || new Set(named.map((r) => r.repo_key)).size === 1;
+  const oneRemote = new Set(named.map((r) => r.repo_key)).size === 1;
   const trunk = (own.length ? own : oneRemote ? named : []).find((r) => r.primary_namespace)?.primary_namespace;
   if (!trunk) return null;
   return rows.some((r) => r.namespace === trunk && r.readable !== false) ? trunk : null;
