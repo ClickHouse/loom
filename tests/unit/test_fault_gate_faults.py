@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -21,6 +22,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
 )
 from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, unproven, write_artifact
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
+from scripts.gates.testsupport.fault_gate.schedule import Phase, Step
 from scripts.gates.testsupport.fault_gate.workload import Workload
 
 
@@ -137,6 +139,32 @@ def test_a_run_fails_on_a_fault_no_write_met_and_on_no_judged_read() -> None:
     # One the fault cut: open as it began, then failed.
     cut = _write(6, 29.8, 503)
     assert unproven(marks, {"F3": 35.0}, [*writes, cut], [1.0]) == []
+
+
+async def test_a_write_after_the_step_that_ends_an_outage_does_not_prove_the_fault() -> None:
+    ledger = SimpleNamespace(writes=[], erasures=[])
+    workload = SimpleNamespace(phase="", churn=False, ledger=ledger, judged=[1.0])
+
+    class _Runner(Runner):
+        async def kill(self) -> None: ...
+
+        async def restore(self) -> None:
+            now = time.time()
+            ledger.writes.append(_write(1, now, 200, answered=now))
+
+        async def recover(self) -> None: ...
+
+    for restores, found in (("F8b", 1), ("", 0)):
+        ledger.writes.clear()
+        runner = _Runner(cast(Any, None), cast(Any, workload), 1)
+        steps = (
+            Step("kill", opens="F8b"),
+            Step("restore", restores=restores),
+            Step("recover", closes="F8b"),
+        )
+        await runner.run_phase(Phase("F8", 1, steps))
+        runner.judge_faults()
+        assert len(runner.report["unproven"]) == found
 
 
 @pytest.mark.parametrize(

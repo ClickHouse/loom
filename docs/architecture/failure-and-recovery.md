@@ -1859,10 +1859,10 @@ and the copies of an erased write found outside the erasure's scope.
 
 A run that tested too little fails too (`unproven` in the report): a fault that met no
 write in progress, or a run in which no read of a key owed an acknowledged version. A
-fault met a write that was open as it began, or that was acknowledged or left with an
-unknown outcome before its outage ended; a later one it only refused does not count. F2's
-dropped answer is judged by whether an insert met it instead. A fault can refuse every
-read, so the reads judged during each fault are reported, not gated.
+fault met a write that was open as it began and failed with a 5xx, or that was sent before
+its outage ended and was acknowledged or left with an unknown outcome; one it only refused
+does not count. F2's dropped answer is judged by whether an insert met it instead. A fault
+can refuse every read, so the reads judged during each fault are reported, not gated.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
 already cover it and the gate's cases in each profile that covers it.

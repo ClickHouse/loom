@@ -416,6 +416,29 @@ def test_the_hosted_timeline_fits_its_budgets_and_rebuilds_the_standby_first() -
     assert not {"leakage", "suspend_and_delete_d", "restart_bc_reclaim"} & steps
 
 
+@pytest.mark.parametrize("profile", [*schedule.PROFILES, "hosted"])
+def test_an_outage_that_ends_before_its_heal_says_where(profile: str) -> None:
+    """A write acknowledged in between is served by a deployment that works again."""
+    ends = {
+        "wait_resumed",
+        "stop_loom",
+        "ch_pass",
+        "start_replica",
+        "start_both_replicas",
+        "rebuild_standby",
+    }
+    open_fault, restored = "", ""
+    for phase, step in _steps(profile):
+        open_fault = step.opens or open_fault
+        if step.restores:
+            assert step.restores == open_fault != restored, f"{phase}: {step}"
+            restored = step.restores
+        elif step.name in ends and open_fault and not step.closes:
+            assert restored == open_fault, f"{phase}: {step.name} ends {open_fault}'s outage"
+        if step.closes:
+            open_fault = ""
+
+
 @pytest.mark.parametrize("profile", ["postgres", "clickhouse"])
 def test_each_kill_of_a_store_finds_writes_in_flight(profile: str) -> None:
     """The writers send one a second, so without a burst just before it a kill cuts none."""
