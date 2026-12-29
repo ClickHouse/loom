@@ -2011,9 +2011,12 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # `guide#3`. No citation is kept of an address that cannot stand in one: one that holds
     # a blank, `,`, `;`, `[` or `]`, a character whose compatibility form holds `,`, `;`,
     # `[` or `]` (a full-width comma), or a character a reader does not see (such as a
-    # control or format character, a joiner among them, a variation selector or a letter
-    # that renders blank), and one whose compatibility form starts with a blank (a spacing
-    # accent first). `cited_chunks` names each chunk by its address as stored.
+    # control or format character, a joiner among them, a variation selector, a letter
+    # that renders blank or a mark that only asks for two signs to be drawn as one), and
+    # one whose compatibility form starts with a blank (a spacing accent first). A served
+    # answer holds no bracket that reads as a citation other than a citation of chunks the
+    # call read, in its canonical form. `cited_chunks` names each chunk by its address as
+    # stored.
     answer: str
     # How many windows were read (one LLM map call each).
     windows: int
@@ -2037,15 +2040,18 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # (NFKC), an address that cannot stand in a citation, or a calculation not run. An
     # address cannot stand in one when it holds a blank, `,`, `;`, `[`, `]` or a character
     # a reader does not see, or when its compatibility form holds `,`, `;`, `[` or `]` or
-    # starts with a blank, and two documents print alike only where each serves the call a
-    # chunk. Also the text of each bracket removed because it reads as a citation and is
-    # none as written: in its compatibility form (full-width brackets, `#` or digits),
-    # without a character a reader does not see, or, where it names a document of the
-    # call or the calculation, without the blanks between an item's parts. Each as the
-    # model wrote it, which is text and no address to open; of a list that keeps some of
-    # its items, the items removed, and a list that keeps none as one entry. An entry can
-    # equal one of `citations`: the text of a removed bracket whose citation `answer`
-    # also keeps as written.
+    # starts with a blank; one whose compatibility form holds a blank is not cited where
+    # the part of that form after its last blank is the compatibility form of another
+    # named document's address, as stored or as the model reads it; and two documents
+    # print alike only where each serves the call a chunk. Also what is removed of a
+    # bracket that is no citation as written and reads as one: in its compatibility form
+    # (full-width brackets, `#`, `-`, digits or separators), without the characters a
+    # reader does not see, or, where an item names a document of the call or the
+    # calculation, without the blanks between the item's parts. An item of it that names
+    # chunks the call read is written as their citation and kept, and any other bracket
+    # is prose and stays in `answer`. Each entry as the model wrote it, which is text and
+    # no address to open; of a list that keeps some of its items, the items removed, and a
+    # list that keeps none as one entry.
     unsupported_citations: list[str] = Field(default_factory=list)
     # True when the documents needed more than `max_windows` windows and only the first were read.
     truncated: bool = False

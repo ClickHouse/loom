@@ -10034,38 +10034,53 @@ Search finds a passage; three other reads cover the rest of the work with a long
   compatibility form (NFKC) holds `,`, `;`, `[` or `]` (a full-width comma or bracket),
   or a character a reader does not see (such as a control or format character, the
   zero-width joiners among them, a variation selector, a letter that renders as a blank
-  or a mark that only joins two signs of its script, as the Tifinagh consonant joiner
-  does). No citation of its chunks is kept: each is removed from `answer` and listed in
-  `unsupported_citations`, so a citation an answer keeps holds the stored address of a
-  document the call read. A document that should be cited takes an address without those
-  characters, such as a URL with each of them percent-encoded, a blank as `%20`. A
-  spacing accent such as `´`, whose compatibility form holds a blank, is no blank and
-  stands in a citation, except where it starts the address: an address whose
-  compatibility form starts with a blank stands in none. An address that holds `#` is
-  cited as stored, and a citation's index or range is its last `#` field: `[guide#3#0]`
-  cites chunk 0 of `guide#3`. `unsupported_citations` holds each removed citation as the
-  model wrote it. `cited_chunks` lists each chunk the kept citations name by its address
-  as stored, with the document `revision` the chunk was written as and, for an ingested
-  file, its `locator`. Two documents of one call whose addresses read alike reach the
-  model under one label, so a citation of that form names neither: it is removed from
-  `answer` and listed in `unsupported_citations`, as a citation of a chunk that was not
-  read is. So is a citation of either of two documents of one call whose addresses, as
-  stored or as the model reads them, are equal once text is normalized (NFKC), such as
-  `café` spelled with a composed letter and with a combining accent, or `doc` in
-  full-width letters beside `doc`. A call that names one of them alone cites it by its
-  own address. A bracket holding anything else, or naming a source with a blank, comma
-  or semicolon, is prose and stays as written (of nested brackets, the innermost is
-  read), unless it reads as a citation: one written in full-width or vertical brackets
-  or with a full-width `#`, `-` or digits, one that holds a character a reader does not
-  see, and one that names a document of the call or the calculation with blanks between
-  the parts of an item (`[guide #3]`). Such a bracket is removed and listed by its text,
-  whether or not its chunk was read, so `unsupported_citations` can hold the text of a
-  citation that `citations` keeps; `[PR #42]` stays unless a document of the call is
-  `PR`. An answer that is empty (no letter or digit) as written or once those citations
-  are removed, or that still changes on the eighth pass that grounds its brackets,
-  abstains with `abstain_reason="empty_answer"`. A call sent again with the same
-  idempotency key runs again and answers from the documents its caller may read at that
-  time.
+  or a mark that only asks for two signs to be drawn as one, as the format joiners do:
+  the Tifinagh consonant joiner and the Brahmi number joiner). No citation of its chunks
+  is kept: each is removed from `answer` and listed in `unsupported_citations`, so a
+  citation an answer keeps holds the stored address of a document the call read. A
+  document that should be cited takes an address without those characters, such as a URL
+  with each of them percent-encoded, a blank as `%20`. A spacing accent such as `´`,
+  whose compatibility form holds a blank, is no blank and stands in a citation, except
+  where it starts the address: an address whose compatibility form starts with a blank
+  stands in none. An address whose compatibility form holds a blank is not cited in a
+  call where the part of that form after its last blank is the compatibility form of
+  another document's address, as stored or as the model reads it: a client that
+  normalizes the citation and splits it at blanks would read it as that document's. A
+  mark that puts the next consonant under the one before it is seen and stands in a
+  citation, as every other combining mark does: a virama, the Zanabazar Square and
+  Soyombo subjoiners, the Kawi conjoiner. An address that holds `#` is cited as stored,
+  and a citation's index or range is its last `#` field: `[guide#3#0]` cites chunk 0 of
+  `guide#3`. `unsupported_citations` holds each removed citation as the model wrote it.
+  `cited_chunks` lists each chunk the kept citations name by its address as stored, with
+  the document `revision` the chunk was written as and, for an ingested file, its
+  `locator`. Two documents of one call whose addresses read alike reach the model under
+  one label, so a citation of that form names neither: it is removed from `answer` and
+  listed in `unsupported_citations`, as a citation of a chunk that was not read is. So
+  is a citation of either of two documents of one call whose addresses, as stored or as
+  the model reads them, are equal once text is normalized (NFKC), such as `café` spelled
+  with a composed letter and with a combining accent, or `doc` in full-width letters
+  beside `doc`. A call that names one of them alone cites it by its own address. A
+  bracket holding anything else, or naming a source with a blank, comma or semicolon, is
+  prose and stays as written (of nested brackets, the innermost is read), unless it
+  reads as a citation in one of three readings: in its compatibility form (full-width or
+  vertical brackets, a full-width `#`, `-`, digit, comma or semicolon), without the
+  characters a reader does not see, and, where an item names a document of the call or
+  the calculation, without the blanks between the item's parts (`[guide #3]`). Such a
+  bracket is judged as the citation it reads as. An item whose source reads as one
+  document of the call, by its address as stored or as the model reads it, and whose
+  chunks were read is written as that document's citation (`source#idx` or
+  `source#a-b`), so the bracket is served as a citation of those chunks and counts in
+  `citations` and `cited_chunks`; every other item is removed and listed as the model
+  wrote it, and the text of the bracket whole when it keeps no item. So a served answer
+  holds no bracket that reads as a citation other than a citation of chunks the call
+  read, in its canonical form. Any other bracket is prose: a range written with an en
+  dash or a minus sign, an item with no source (`[guide#3, #4]`, `[guide#3,4]`), digits
+  of another script, a bracket of another shape; and `[PR #42]` stays unless a document
+  of the call is `PR`. An answer that is empty (no letter or digit) as written or once
+  those citations are removed, or that still changes on the eighth pass that grounds its
+  brackets, abstains with `abstain_reason="empty_answer"`. A call sent again with the
+  same idempotency key runs again and answers from the documents its caller may read at
+  that time.
   With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
   task and the datasets' schemas, their names as data, and proposes a `knowledge.query`

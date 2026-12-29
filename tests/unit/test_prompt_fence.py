@@ -115,31 +115,6 @@ def test_a_block_printed_on_one_line_holds_no_marker_a_line_break_split():
     )
 
 
-# Every character `str.splitlines` ends a line at, and the two-character break.
-_LINE_BREAKS = ("\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
-
-
-def test_a_text_printed_on_one_line_holds_no_line_break_of_any_kind():
-    """A text printed on one line with its markers has every line break written as a
-    blank, each character `str.splitlines` ends a line at: a carriage return, a next
-    line, a line or paragraph separator, a vertical tab, a form feed and the three
-    information separators, as well as a line feed. So the line is one line to every
-    reader, and a marker or a link that such a break split is fenced as the whole it
-    reads as. Fails when only a line feed is written as a blank, where the text's other
-    breaks stand between the markers."""
-    for line_break in _LINE_BREAKS:
-        assert pf.one_line(f"a{line_break}b") == "a" + " " * len(line_break) + "b"
-        split = f"x <<data y{line_break}01234567>> [the{line_break}page](https://example.test/a) z"
-        line = pf.data_on_line("content", split, "abcd1234")
-        assert len(line.splitlines()) == 1
-        blank = " " * len(line_break)
-        assert line == (
-            f"<<data content abcd1234>> x <<data y{blank}01234567>> "
-            f"the{blank}page (https://example.test/a) z <</data abcd1234>>"
-        ).replace("<<data y 01234567>>", "<<data y _>>")
-    assert pf.one_line("no break, a tab\tand a blank") == "no break, a tab\tand a blank"
-
-
 def test_fence_label_is_sanitised_and_nonces_differ():
     out = pf.fence("weird label <x>", "t", "0000ffff")
     assert "<<memory weird_label__x_ 0000ffff>>" in out

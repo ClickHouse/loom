@@ -7,6 +7,7 @@ import hashlib
 import json
 import random
 import re
+import time
 import unicodedata
 from datetime import datetime
 from pathlib import Path
@@ -25,6 +26,12 @@ def _c(idx: int, text: str, section: tuple[str, ...] = (), uri: str = "doc://a")
     return cs.CorpusChunk(
         source_uri=uri, idx=idx, text=text, section_path=section, printed=cs.printed_source(uri)
     )
+
+
+def _kept_whole(tag: str, read: Any) -> bool:
+    """Whether grounding keeps `tag` as written: a citation, every item of which names
+    chunks of `read`."""
+    return cs.ground_citations(f"[{tag}]", read) == (f"[{tag}]", [tag], [])
 
 
 def test_windows_respect_size_and_section_boundaries() -> None:
@@ -209,7 +216,7 @@ def test_a_kept_citation_is_served_by_the_address_as_stored() -> None:
         ("knowledge.query", 1): None,
     }
     # The returned citations name the same chunks, read against the returned keys.
-    assert all(cs.cites_what_was_read(tag, stored) for tag in cited)
+    assert all(_kept_whole(tag, stored) for tag in cited)
     assert cs.cited_chunks(cited, stored) == cs.cited_chunks(kept, read)
     assert cs.cited_chunks(cited, stored) == [*((_STORED, i) for i in range(3)), ("doc://a", 2)]
 
@@ -238,11 +245,8 @@ def test_a_kept_citation_is_served_by_the_address_as_stored() -> None:
         "trusted/policy.md#0\uff3d\uff3bnotes",  # full-width brackets
         "a\uff0cb",  # a full-width comma
         "a\u00a0b",  # a no-break space
-        "notes\u2d7fv2",  # the Tifinagh consonant joiner
-        "notes\U0001107fv2",  # the Brahmi number joiner
-        "notes\U00011a47v2",  # the Zanabazar Square subjoiner
-        "notes\U00011a99v2",  # the Soyombo subjoiner
-        "notes\U00011f42v2",  # the Kawi conjoiner
+        "notes\u2d7fv2",  # the Tifinagh consonant joiner: it only joins two signs
+        "notes\U0001107fv2",  # the Brahmi number joiner: it only joins two signs
         "\u00b4notes.md",  # a spacing accent first: its compatibility form starts with a blank
         "\uffe3notes",  # the full-width macron first
         "",
@@ -341,14 +345,18 @@ def test_a_served_citation_names_the_stored_address_of_a_document_read(
         "docs/\u00e9t\u00e9.md",
         "\u1010\u1000\u1039\u1000\u101e\u102d\u102f\u101c\u103a.md",  # Burmese, a stacked pair
         "\u1781\u17d2\u1798\u17c2\u179a.md",  # Khmer, a subscript consonant
+        "\U00011a0b\U00011a47\U00011a0d.md",  # Zanabazar Square, with its subjoiner
+        "\U00011a5c\U00011a99\U00011a5e.md",  # Soyombo, with its subjoiner
+        "\U00011f12\U00011f42\U00011f13.md",  # Kawi, with its conjoiner
     ],
 )
 def test_an_address_of_seen_characters_of_any_script_is_cited_as_stored(stored: str) -> None:
     """A letter of any script and the combining marks its spelling needs are characters
-    a reader sees, so such an address stands in a citation as stored: the virama of
-    Burmese and the coeng of Khmer too, each of which puts the consonant after it under
-    the one before. Fails when `citable` refuses a combining mark, where a document
-    named in such a script would get no citation."""
+    a reader sees, so such an address stands in a citation as stored. A mark that puts
+    the consonant after it under the one before is one of them: the virama of Burmese,
+    the coeng of Khmer, the subjoiners of Zanabazar Square and Soyombo and the conjoiner
+    of Kawi. Fails when `citable` refuses a combining mark or one of those five, where
+    a document named in such a script would get no citation."""
     assert cs.citable(stored)
     printed = cs.printed_source(stored)
     read = cs.printed_chunks([_c(0, "x", uri=stored)])
@@ -378,7 +386,7 @@ def test_a_window_holds_documents_a_citation_can_name_or_ones_it_cannot_never_bo
         assert len({(c.printed, c.idx) in read for c in w.chunks}) == 1
     # The part tag of each window is kept whole or removed whole.
     tags = [w.cite() for w in wins]
-    assert [cs.cites_what_was_read(tag, read) for tag in tags] == [True, False, True]
+    assert [_kept_whole(tag, read) for tag in tags] == [True, False, True]
     together = cs.map_windows([_c(0, "a"), _c(0, "e", uri="doc://b")], window_chars=10_000)
     assert [len(w.chunks) for w in together] == [2]
 
@@ -460,7 +468,7 @@ def test_an_address_that_holds_a_hash_sign_prints_an_underscore_and_is_cited_as_
     read = cs.printed_chunks(chunks)
     assert cs.cited_chunks(["guide#3"], read) == [("guide", 3)]
     assert cs.cited_chunks(["guide_3#0"], read) == [("guide#3", 0)]
-    assert not cs.cites_what_was_read("guide#3#0", read)
+    assert not _kept_whole("guide#3#0", read)
     answer = "First [guide_3#0], then [guide#3]."
     grounded, kept, removed = cs.ground_citations(answer, read)
     assert (grounded, kept, removed) == (answer, ["guide_3#0", "guide#3"], [])
@@ -649,9 +657,9 @@ def test_a_range_names_only_chunks_the_passes_read() -> None:
     when a window's own tag spans the index it skips and is removed."""
     chunks = [_c(i, "x") for i in (2, 4, 5)]
     read = cs.printed_chunks(chunks)
-    assert not cs.cites_what_was_read("doc://a#2-5", read)
-    assert cs.cites_what_was_read("doc://a#4-5", read)
-    assert not cs.cites_what_was_read("doc://a#2-999999999", read)
+    assert not _kept_whole("doc://a#2-5", read)
+    assert _kept_whole("doc://a#4-5", read)
+    assert not _kept_whole("doc://a#2-999999999", read)
     answer = "All [doc://a#2-5], the end [doc://a#4-5], a list [doc://a#2, doc://a#2-4]."
     assert cs.ground_citations(answer, read) == (
         "All, the end [doc://a#4-5], a list [doc://a#2].",
@@ -660,7 +668,7 @@ def test_a_range_names_only_chunks_the_passes_read() -> None:
     )
     (window,) = cs.map_windows(chunks, window_chars=10_000)
     assert window.cite() == "doc://a#2-2,doc://a#4-5"
-    assert cs.cites_what_was_read(window.cite(), read)
+    assert _kept_whole(window.cite(), read)
     assert cs.cited_chunks([window.cite()], read) == [("doc://a", i) for i in (2, 4, 5)]
     assert f"PART {window.cite()}:\n" in cs.map_prompt("t", window)
 
@@ -861,27 +869,27 @@ def test_registered() -> None:
 
 def test_a_citation_counts_only_when_it_names_chunks_that_were_read() -> None:
     read = cs.printed_chunks([_c(0, ""), _c(1, ""), _c(2, ""), _c(0, "", uri="doc://b")])
-    assert cs.cites_what_was_read("doc://a#1", read)
-    assert cs.cites_what_was_read("doc://a#0-2", read)
-    assert not cs.cites_what_was_read("doc://a#7", read)  # never shown
-    assert not cs.cites_what_was_read("doc://a#2-7", read)  # a range past what was read
-    assert not cs.cites_what_was_read("doc://a#2-1", read)  # a backwards range
-    assert not cs.cites_what_was_read("doc://c#0", read)  # a document not named
+    assert _kept_whole("doc://a#1", read)
+    assert _kept_whole("doc://a#0-2", read)
+    assert not _kept_whole("doc://a#7", read)  # never shown
+    assert not _kept_whole("doc://a#2-7", read)  # a range past what was read
+    assert not _kept_whole("doc://a#2-1", read)  # a backwards range
+    assert not _kept_whole("doc://c#0", read)  # a document not named
     # a window spanning two documents is cited as a list: every part must be read
-    assert cs.cites_what_was_read("doc://a#2,doc://b#0", read)
-    assert not cs.cites_what_was_read("doc://a#2,doc://b#1", read)
+    assert _kept_whole("doc://a#2,doc://b#0", read)
+    assert not _kept_whole("doc://a#2,doc://b#1", read)
     # an address holding '#' prints it as '_', so a pass's tag holds one '#'
     fragment = cs.printed_chunks([_c(0, "", uri="doc://a#frag")])
-    assert cs.cites_what_was_read("doc://a_frag#0", fragment)
-    assert not cs.cites_what_was_read("doc://a#frag#0", fragment)
+    assert _kept_whole("doc://a_frag#0", fragment)
+    assert not _kept_whole("doc://a#frag#0", fragment)
     # the answer's tag names the address as stored, and splits at its last '#'
-    assert cs.cites_what_was_read("doc://a#frag#0", cs.stored_citations("", [], fragment)[2])
+    assert _kept_whole("doc://a#frag#0", cs.stored_citations("", [], fragment)[2])
     # a tag with no item names nothing read
-    assert not cs.cites_what_was_read("", read)
-    assert not cs.cites_what_was_read("bad tag", read)
+    assert not _kept_whole("", read)
+    assert not _kept_whole("bad tag", read)
     # only a list of items is a tag: prose around one is not
-    assert not cs.cites_what_was_read("see doc://a#1", read)
-    assert not cs.cites_what_was_read("doc://a#1x", read)
+    assert not _kept_whole("see doc://a#1", read)
+    assert not _kept_whole("doc://a#1x", read)
 
 
 _LONG_INDEX = "[doc#" + "9" * 5000 + "]"
@@ -945,6 +953,17 @@ _GROUNDING_CASES = {
         "[doc://a#0,doc://a#1] [doc://a#0, doc://a#1]",
         ("[doc://a#0,doc://a#1] [doc://a#0, doc://a#1]", ["doc://a#0,doc://a#1"], []),
     ),
+    # a range written with an en dash or a minus sign is prose
+    "en-dash-range": ("x [doc://a#0\u20131] y", ("x [doc://a#0\u20131] y", [], [])),
+    "minus-sign-range": ("x [doc://a#0\u22121] y", ("x [doc://a#0\u22121] y", [], [])),
+    # an item with no source is no item, so the list is prose
+    "list-item-without-a-source": ("x [doc://a#0, #1] y", ("x [doc://a#0, #1] y", [], [])),
+    "list-item-without-a-number-sign": ("x [doc://a#0,1] y", ("x [doc://a#0,1] y", [], [])),
+    # a bracket of another shape is prose
+    "round-brackets": ("x (doc://a#0) y", ("x (doc://a#0) y", [], [])),
+    "curly-brackets": ("x {doc://a#0} y", ("x {doc://a#0} y", [], [])),
+    "lenticular-brackets": ("x \u3010doc://a#0\u3011 y", ("x \u3010doc://a#0\u3011 y", [], [])),
+    "no-brackets": ("x doc://a #0 y", ("x doc://a #0 y", [], [])),
 }
 
 
@@ -954,55 +973,127 @@ _GROUNDING_CASES = {
 def test_grounding_removes_the_tags_of_unread_chunks_from_the_answer(
     text: str, expected: tuple[str, list[str], list[str]]
 ) -> None:
+    """A citation of a chunk that was not read is removed and listed, one of a chunk
+    read stays as written, and a bracket that neither is a citation nor reads as one in
+    a compatibility form, without an unseen character or without the blanks between an
+    item's parts is prose and stays: words in it, a range written with an en dash or a
+    minus sign, an item with no source, digits of another script, a bracket of another
+    shape."""
     assert cs.ground_citations(text, cs.printed_chunks([_c(0, ""), _c(1, "")])) == expected
 
 
 # (answer as written, the answer grounded, kept, removed), over chunks 0 and 1 of doc://a
-_LOOSELY_WRITTEN_CASES = {
-    # brackets, a number sign or an index in a compatibility form (NFKC) of the syntax
-    "full-width-brackets": ("x \uff3bdoc://a#1\uff3d y", ("x y", [], ["doc://a#1"])),
+# and chunk 0 of the document `caf\u00e9`, spelled with a composed letter
+_READ_AS_A_CITATION_CASES = {
+    # brackets, a number sign, a hyphen or an index in a compatibility form (NFKC)
+    "full-width-brackets": ("x \uff3bdoc://a#1\uff3d y", ("x [doc://a#1] y", ["doc://a#1"], [])),
     "vertical-brackets": ("x \ufe47doc://z#0\ufe48 y", ("x y", [], ["doc://z#0"])),
-    "one-full-width-bracket": ("x [doc://a#1\uff3d y", ("x y", [], ["doc://a#1"])),
-    "full-width-number-sign": ("x [doc://a\uff031] y", ("x y", [], ["doc://a\uff031"])),
-    "small-number-sign": ("x [doc://a\ufe5f1] y", ("x y", [], ["doc://a\ufe5f1"])),
-    "full-width-index": ("x [doc://a#\uff11] y", ("x y", [], ["doc://a#\uff11"])),
-    "full-width-range": ("x [doc://a#0\uff0d1] y", ("x y", [], ["doc://a#0\uff0d1"])),
-    # a chunk that was read is no more kept in that form than one that was not
-    "beside-the-kept-one": (
+    "one-full-width-bracket": ("x [doc://a#1\uff3d y", ("x [doc://a#1] y", ["doc://a#1"], [])),
+    "full-width-number-sign": ("x [doc://a\uff031] y", ("x [doc://a#1] y", ["doc://a#1"], [])),
+    "small-number-sign": ("x [doc://a\ufe5f1] y", ("x [doc://a#1] y", ["doc://a#1"], [])),
+    "full-width-index": ("x [doc://a#\uff11] y", ("x [doc://a#1] y", ["doc://a#1"], [])),
+    "full-width-index-unread": ("x [doc://a#\uff19] y", ("x y", [], ["doc://a#\uff19"])),
+    "full-width-range": ("x [doc://a#0\uff0d1] y", ("x [doc://a#0-1] y", ["doc://a#0-1"], [])),
+    "full-width-range-unread": ("x [doc://a#0\uff0d2] y", ("x y", [], ["doc://a#0\uff0d2"])),
+    # beside the citation as written it is the same citation, kept once
+    "beside-the-citation-as-written": (
         "x [doc://a#0] \uff3bdoc://a#0\uff3d y",
-        ("x [doc://a#0] y", ["doc://a#0"], ["doc://a#0"]),
+        ("x [doc://a#0] [doc://a#0] y", ["doc://a#0"], []),
     ),
     # a character a reader does not see between the parts of a citation
     "format-character-in-the-index": (
         "x [doc://a#\u200b1] y",
-        ("x y", [], ["doc://a#\u200b1"]),
+        ("x [doc://a#1] y", ["doc://a#1"], []),
     ),
     "format-character-after-the-index": (
         "x [doc://a#1\u2060] y",
-        ("x y", [], ["doc://a#1\u2060"]),
+        ("x [doc://a#1] y", ["doc://a#1"], []),
     ),
     "variation-selector-in-a-range": (
         "x [doc://a#0-\ufe0f1] y",
-        ("x y", [], ["doc://a#0-\ufe0f1"]),
+        ("x [doc://a#0-1] y", ["doc://a#0-1"], []),
     ),
-    # one in the source is another source, which no pass read
+    "format-character-and-an-unread-chunk": (
+        "x [doc://a#\u200b9] y",
+        ("x y", [], ["doc://a#\u200b9"]),
+    ),
+    # one in the source of a citation as written is another source, which no pass read
     "format-character-in-the-source": (
         "x [doc://a\u200b#1] y",
         ("x y", [], ["doc://a\u200b#1"]),
     ),
     # a blank between the parts of an item that names a document of the call
-    "blank-before-the-number-sign": ("x [doc://a #1] y", ("x y", [], ["doc://a #1"])),
-    "blank-after-the-number-sign": ("x [doc://a# 1] y", ("x y", [], ["doc://a# 1"])),
-    "blanks-in-a-range": ("x [doc://a#0 - 1] y", ("x y", [], ["doc://a#0 - 1"])),
+    "blank-before-the-number-sign": ("x [doc://a #1] y", ("x [doc://a#1] y", ["doc://a#1"], [])),
+    "blank-after-the-number-sign": ("x [doc://a# 1] y", ("x [doc://a#1] y", ["doc://a#1"], [])),
+    "blanks-in-a-range": ("x [doc://a#0 - 1] y", ("x [doc://a#0-1] y", ["doc://a#0-1"], [])),
     "blank-and-an-unread-chunk": ("x [doc://a #9] y", ("x y", [], ["doc://a #9"])),
-    "blank-in-a-list": (
-        "x [doc://a#0, doc://a #1] y",
-        ("x y", [], ["doc://a#0, doc://a #1"]),
-    ),
     "blank-and-a-full-width-number-sign": (
         "x [doc://a \uff031] y",
-        ("x y", [], ["doc://a \uff031"]),
+        ("x [doc://a#1] y", ["doc://a#1"], []),
     ),
+    "blank-and-a-format-character-in-the-source": (
+        "x [doc://a\u200b #1] y",
+        ("x [doc://a#1] y", ["doc://a#1"], []),
+    ),
+    # the blanks before the bracket stay, and an index is written as read
+    "blanks-before-the-bracket": (
+        "x \t [doc://a #01] y",
+        ("x \t [doc://a#01] y", ["doc://a#01"], []),
+    ),
+    # its citation is listed where the bracket stands
+    "before-a-citation-as-written": (
+        "x [doc://a #1] y [doc://a#0] z",
+        ("x [doc://a#1] y [doc://a#0] z", ["doc://a#1", "doc://a#0"], []),
+    ),
+    # a list is read item by item, each as a reader takes it
+    "list-of-read-chunks": (
+        "x [doc://a#0, doc://a #1] y",
+        ("x [doc://a#0, doc://a#1] y", ["doc://a#0, doc://a#1"], []),
+    ),
+    "list-keeps-its-read-items": (
+        "x [doc://a #0; doc://z #1 , doc://a#9] y",
+        ("x [doc://a#0] y", ["doc://a#0"], ["doc://z #1", "doc://a#9"]),
+    ),
+    "list-that-keeps-no-item": (
+        "x [doc://a #8, doc://z#1] y",
+        ("x y", [], ["doc://a #8, doc://z#1"]),
+    ),
+    "full-width-comma": (
+        "x [doc://a#0\uff0cdoc://a #9] y",
+        ("x [doc://a#0] y", ["doc://a#0"], ["doc://a #9"]),
+    ),
+    # a full-width comma between two items written with no blank is part of a source
+    "full-width-comma-in-a-source": (
+        "x [doc://a#0\uff0cdoc://a#1] y",
+        ("x y", [], ["doc://a#0\uff0cdoc://a#1"]),
+    ),
+    "full-width-semicolon": (
+        "x \uff3bdoc://z#0 \uff1b doc://a#1\uff3d y",
+        ("x [doc://a#1] y", ["doc://a#1"], ["doc://z#0"]),
+    ),
+    # a digit written with its comma reads as the index and the separator
+    "digit-with-its-comma": (
+        "x \uff3bdoc://a#\U0001f101doc://a#1\uff3d y",
+        ("x [doc://a#0, doc://a#1] y", ["doc://a#0, doc://a#1"], []),
+    ),
+    "digit-with-its-comma-unread": (
+        "x [doc://a #\U0001f10adoc://a#1] y",
+        ("x [doc://a#1] y", ["doc://a#1"], ["doc://a #\U0001f10a"]),
+    ),
+    "digit-with-its-comma-and-a-comma": (
+        "x \uff3bdoc://a#\U0001f101,doc://a#1\uff3d y",
+        ("x \uff3bdoc://a#\U0001f101,doc://a#1\uff3d y", [], []),
+    ),
+    # the compatibility form is taken again once an unseen character is dropped
+    "unseen-between-a-letter-and-its-accent": (
+        "x [cafe\u200d\u0301 #0] y",
+        ("x [caf\u00e9#0] y", ["caf\u00e9#0"], []),
+    ),
+    "unseen-between-a-letter-and-its-accent-unread": (
+        "x [cafe\u200d\u0301 #9] y",
+        ("x y", [], ["cafe\u200d\u0301 #9"]),
+    ),
+    "decomposed-accent": ("x [cafe\u0301 #0] y", ("x [caf\u00e9#0] y", ["caf\u00e9#0"], [])),
     # with a blank, a bracket that names no document of the call is prose
     "blank-and-another-source": ("x [doc://z #1] y", ("x [doc://z #1] y", [], [])),
     "prose-issue-number": ("see [issue #12, #13] y", ("see [issue #12, #13] y", [], [])),
@@ -1026,47 +1117,64 @@ _LOOSELY_WRITTEN_CASES = {
         "see \uff3bdoc://q#7[doc://z#0]\uff3d now",
         ("see now", [], ["doc://z#0", "doc://q#7"]),
     ),
+    # a citation as written whose source holds a full-width bracket is read whole
+    "full-width-bracket-in-a-source": ("x [doc\uff3bx#1] y", ("x y", [], ["doc\uff3bx#1"])),
 }
 
 
 @pytest.mark.parametrize(
     ("text", "expected"),
-    list(_LOOSELY_WRITTEN_CASES.values()),
-    ids=list(_LOOSELY_WRITTEN_CASES),
+    list(_READ_AS_A_CITATION_CASES.values()),
+    ids=list(_READ_AS_A_CITATION_CASES),
 )
-def test_a_bracket_that_reads_as_a_citation_is_removed_and_listed(
+def test_a_bracket_that_reads_as_a_citation_is_judged_as_that_citation(
     text: str, expected: tuple[str, list[str], list[str]]
 ) -> None:
     """A bracket that is no citation as written reads as one where its compatibility
-    form (NFKC) is one (full-width brackets, number sign or digits), where it is one
-    without the characters a reader does not see, and where an item that names a
-    document of the call is one without the blanks between its parts. No pass's label is
-    written so, so such a bracket is removed and listed, as the model wrote it, whether
-    or not its chunk was read, and the passes that ground an answer count its removal
-    as any other. With a blank, a bracket that names no document of the call is prose.
-    Fails when such a bracket stays in the answer, where a reader takes it for a
-    citation that nothing grounded."""
-    assert cs.ground_citations(text, cs.printed_chunks([_c(0, ""), _c(1, "")])) == expected
+    form (NFKC) is one (full-width brackets, number sign, hyphen, digits or separators),
+    where it is one without the characters a reader does not see, and where an item
+    that names a document of the call is one without the blanks between its parts. Each
+    item of it is read as a reader takes it. One that names chunks read is written as
+    its label's citation, which is kept and listed once. Any other is removed and
+    listed as the model wrote it: on its own when the bracket keeps another item, and
+    by the whole text of the bracket when it keeps none. With a blank, a bracket that
+    names no document of the call is prose. Fails when such a bracket stays as
+    written, where a reader takes it for a citation that nothing grounded, or when one
+    that names a chunk read is removed, where the answer loses its evidence."""
+    read = cs.printed_chunks([_c(0, ""), _c(1, ""), _c(0, "", uri="caf\u00e9")])
+    assert cs.ground_citations(text, read) == expected
 
 
 def test_a_blank_between_the_parts_names_any_document_of_the_call() -> None:
     """A citation written with a blank between its parts is told from prose by its
     source: a document of the call, by the address a prompt printed or by the one
-    stored, read by the kept windows or not, and the calculation's source. Fails when
-    only the sources of the chunks read are known, where a citation written so of a
-    document that `max_windows` cut away, or of one that cannot be cited, stays."""
+    stored, read by the kept windows or not, and the calculation's source, run or not.
+    One of a document no kept window read, or of a calculation that did not run, is
+    removed and listed; one of a chunk read is written as its label's citation, by
+    either address, and served by the stored one. Fails when only the sources of the
+    chunks read are known, where a citation written so of a document that `max_windows`
+    cut away, or of one that cannot be cited, stays."""
     read = cs.printed_chunks([_c(0, "")])
     answer = "One [wiki/Refunds_rev_3 #0], two [wiki/Refunds?rev=3 #0], three [PR #42]."
     assert cs.ground_citations(answer, read) == (answer, [], [])
-    assert cs.ground_citations(answer, read, [_PRINTED, _STORED, "knowledge.query"]) == (
+    sources = [_PRINTED, _STORED, "knowledge.query"]
+    assert cs.ground_citations(answer, read, sources) == (
         "One, two, three [PR #42].",
         [],
         ["wiki/Refunds_rev_3 #0", "wiki/Refunds?rev=3 #0"],
     )
-    assert cs.ground_citations("A sum [knowledge.query #1].", read, ["knowledge.query"]) == (
+    assert cs.ground_citations("A sum [knowledge.query #1].", read, sources) == (
         "A sum.",
         [],
         ["knowledge.query #1"],
+    )
+    read = cs.printed_chunks([_c(0, "", uri=_STORED)])
+    read[("knowledge.query", 1)] = None
+    grounded, kept, removed = cs.ground_citations(f"{answer} A sum [knowledge.query # 1].", read)
+    assert (kept, removed) == ([f"{_PRINTED}#0", "knowledge.query#1"], [])
+    assert cs.stored_citations(grounded, kept, read)[:2] == (
+        f"One [{_STORED}#0], two [{_STORED}#0], three [PR #42]. A sum [knowledge.query#1].",
+        [f"{_STORED}#0", "knowledge.query#1"],
     )
 
 
@@ -1074,9 +1182,9 @@ def test_a_blank_between_the_parts_names_a_document_as_a_reader_takes_its_addres
     """A bracket and an address are compared as a reader takes them: without the
     characters a reader does not see. So a bracket written with a blank between its
     parts names a document whose stored address holds such a character, by that address
-    and by what a reader sees of it. Fails when the bracket is read without those
-    characters and the address with them, where the two never match and the bracket
-    stays as prose."""
+    and by what a reader sees of it: the address cannot be cited, so the bracket is
+    removed and listed. Fails when the bracket is read without those characters and the
+    address with them, where the two never match and the bracket stays as prose."""
     stored = "x\u200by"
     chunk = _c(0, "", uri=stored)
     assert not cs.citable(stored) and cs.printed_chunks([chunk]) == {}
@@ -1085,6 +1193,52 @@ def test_a_blank_between_the_parts_names_a_document_as_a_reader_takes_its_addres
         "As stored, as seen, another [xz #0].",
         [],
         ["x\u200by #0", "x\u200by# 0", "xy #0"],
+    )
+
+
+def test_a_source_that_reads_as_two_documents_of_the_call_names_neither() -> None:
+    """A bracket is judged by the one document of the call its source reads as.
+    `a?b...c` prints as `a_b...c`, and that text is the compatibility form (NFKC) of the
+    address `a_b\u2026c`, spelled with a horizontal ellipsis, which prints as `a_b_c`:
+    two documents, each cited as written by its own label, and `a_b...c` reads as
+    either. A bracket that names that source with a blank between its parts or in
+    full-width brackets is removed and listed, beside the citation as written of the
+    same text, which stays. So it is where the kept windows read the first document
+    alone and the call names the second, and where the second document cannot be
+    cited: `xy` beside `x\u200by`, whose address holds a character a reader does not
+    see. Fails when such a bracket is written as a citation of one of the two, where
+    the answer cites one document for a bracket a reader takes for the other."""
+    chunks = [_c(0, "", uri="a?b...c"), _c(0, "", uri="a_b\u2026c")]
+    assert [c.label for c in chunks] == ["a_b...c#0", "a_b_c#0"]
+    read = cs.printed_chunks(chunks)
+    assert list(read.values()) == [("a?b...c", 0), ("a_b\u2026c", 0)]
+    answer = (
+        "As written [a_b...c#0] [a_b_c#0], not [a_b...c #0] or \uff3ba_b...c#0\uff3d; "
+        "[a_b_c #0] and [a?b...c #0] each read as one."
+    )
+    assert cs.ground_citations(answer, read) == (
+        "As written [a_b...c#0] [a_b_c#0], not or; [a_b_c#0] and [a_b...c#0] each read as one.",
+        ["a_b...c#0", "a_b_c#0"],
+        ["a_b...c #0", "a_b...c#0"],
+    )
+    # The kept windows read the first document alone: the second is a source of the call.
+    sources = [form for c in chunks for form in (c.source_uri, c.printed)]
+    first = {shown: at for shown, at in read.items() if at[0] == "a?b...c"}
+    assert cs.ground_citations("One [a_b...c #0], two [a?b...c #0].", first, sources) == (
+        "One, two [a_b...c#0].",
+        ["a_b...c#0"],
+        ["a_b...c #0"],
+    )
+    # A document that cannot be cited is a source of the call too.
+    twins = [_c(0, "", uri="xy"), _c(0, "", uri="x\u200by")]
+    read = cs.printed_chunks(twins)
+    assert list(read.values()) == [("xy", 0)]
+    sources = [form for c in twins for form in (c.source_uri, c.printed)]
+    answer = "As written [xy#0], not [xy #0], \uff3bxy#0\uff3d or [x\u200by #0]."
+    assert cs.ground_citations(answer, read, sources) == (
+        "As written [xy#0], not, or.",
+        ["xy#0"],
+        ["xy #0", "xy#0", "x\u200by #0"],
     )
 
 
@@ -1097,75 +1251,215 @@ def test_a_blank_between_the_parts_names_a_document_as_a_reader_takes_its_addres
         "\ufdfa",  # an Arabic ligature: words with blanks between them
     ],
 )
-def test_a_bracket_that_reads_as_a_citation_of_an_address_with_a_spacing_accent_is_removed(
+def test_a_bracket_that_reads_as_a_citation_of_an_address_with_a_spacing_accent_is_written_so(
     accent: str,
 ) -> None:
     """An address that holds a spacing accent is cited, and a reader takes the accent as
     written. A bracket that names such an address in full-width syntax, with a character
-    a reader does not see or with a blank between its parts reads as a citation of it,
-    and is removed and listed while the citation as written stays. Fails when the
-    bracket is read in its compatibility form whole, where the blank that form holds for
-    the accent splits the source and the bracket stays beside the grounded citation."""
+    a reader does not see or with a blank between its parts reads as a citation of it:
+    it is written as the label's citation where its chunk was read, and removed and
+    listed where it was not. Fails when the bracket is read in its compatibility form
+    whole, where the blank that form holds for the accent splits the source and the
+    bracket stays as written beside the grounded citation."""
     stored = f"L{accent}Oreal.pdf"
     chunk = _c(0, "", uri=stored)
     read = cs.printed_chunks([chunk])
     assert list(read.values()) == [(stored, 0)]
     answer = (
-        f"Kept [{chunk.label}], not \uff3b{stored}#0\uff3d, [{stored}\uff030], [{stored} #0], "
-        f"[{stored}#\u200b99] or [{chunk.printed} #0]; [the L{accent}Oreal file #2] is prose."
+        f"Kept [{chunk.label}], \uff3b{stored}#0\uff3d, [{stored}\uff030], [{stored} #0] and "
+        f"[{chunk.printed} #0], not [{stored}#\u200b99]; [the L{accent}Oreal file #2] is prose."
     )
-    removed = [
-        f"{stored}#0",
-        f"{stored}\uff030",
-        f"{stored} #0",
-        f"{stored}#\u200b99",
-        f"{chunk.printed} #0",
-    ]
-    assert cs.ground_citations(answer, read, [stored, chunk.printed]) == (
-        f"Kept [{chunk.label}], not,,, or; [the L{accent}Oreal file #2] is prose.",
+    kept = f"[{chunk.label}]"
+    assert cs.ground_citations(answer, read) == (
+        f"Kept {kept}, {kept}, {kept}, {kept} and {kept}, not; "
+        f"[the L{accent}Oreal file #2] is prose.",
         [chunk.label],
-        list(dict.fromkeys(removed)),  # an address that prints as stored is listed once
+        [f"{stored}#\u200b99"],
     )
+
+
+@pytest.mark.parametrize(
+    ("spaced", "other"),
+    [
+        ("a\u00b4b", "\u0301b"),  # a spacing acute accent: a blank and a combining accent
+        ("\ufdfa", "\u0648\u0633\u0644\u0645"),  # an Arabic ligature of four words
+        ("\ufdfb", "\u062c\u0644\u0627\u0644\u0647"),  # an Arabic ligature of two words
+        ("\ufdfa_x", "\u0648\u0633\u0644\u0645?x"),  # the other address only prints so
+    ],
+)
+def test_an_address_whose_last_word_is_another_address_of_the_call_is_not_cited(
+    spaced: str, other: str
+) -> None:
+    """An address that can stand in a citation may hold a blank in its compatibility
+    form (NFKC), after its first character. A client that normalizes a citation of it
+    and splits the text at blanks reads the part after the last blank as the citation's
+    source. Where that part is the compatibility form of another address of the call,
+    or of the form one prints as, the address is not cited: its citation is removed and
+    listed, it shares no window with a document that is cited, and the other documents
+    keep their citations. Read without the other document, it is cited by its stored
+    address. Fails when both are cited, where such a client reads the citation of one
+    as naming a chunk of the other."""
+    last_word = re.split(r"\s", unicodedata.normalize("NFKC", spaced))[-1]
+    forms = {unicodedata.normalize("NFKC", form) for form in (other, cs.printed_source(other))}
+    assert cs.citable(spaced) and cs.citable(other) and last_word in forms
+    chunks = [_c(0, "a", uri=spaced), _c(0, "b", uri=other), _c(0, "c")]
+    assert cs.cited_addresses({c.source_uri: c.printed for c in chunks}) == {other, "doc://a"}
+    read = cs.printed_chunks(chunks)
+    assert list(read.values()) == [(other, 0), ("doc://a", 0)]
+    labels = [chunk.label for chunk in chunks]
+    assert len(set(labels)) == 3
+    grounded, kept, removed = cs.ground_citations(
+        f"One [{labels[0]}], two [{labels[1]}], three [{labels[2]}].", read
+    )
+    assert (grounded, kept, removed) == (
+        f"One, two [{labels[1]}], three [{labels[2]}].",
+        labels[1:],
+        labels[:1],
+    )
+    assert cs.stored_citations(grounded, kept, read)[1] == [f"{other}#0", "doc://a#0"]
+    wins = cs.map_windows(chunks, window_chars=10_000)
+    assert [[c.source_uri for c in w.chunks] for w in wins] == [[spaced], [other, "doc://a"]]
+    assert _round_trips(spaced) and _round_trips(other)
+
+
+@pytest.mark.parametrize(
+    "bracket",
+    ["guide" + " " * 128_000 + "#9", "x#1" + " " * 128_000 + "\uff0cy#2"],
+    ids=["blanks-before-the-number-sign", "blanks-before-a-full-width-comma"],
+)
+def test_a_removed_bracket_with_a_long_run_of_blanks_is_listed_in_one_scan(bracket: str) -> None:
+    """A removed bracket is listed under its text less the blanks around its
+    separators, and the text of one that only reads as a citation can hold a run of
+    blanks that no separator follows: before the `#` of an item written with blanks
+    between its parts, and before a full-width comma. The run is scanned once. The
+    bound separates the two costs: a scan that starts again at each blank of a run of
+    128,000 takes minutes, and one scan of it takes hundredths of a second, so 20
+    seconds hold on a slow machine with a wide margin. Fails when the run is scanned
+    from each of its blanks, where one such bracket holds its handler for minutes."""
+    read = cs.printed_chunks([_c(0, "", uri="guide")])
+    started = time.perf_counter()
+    grounded = cs.ground_citations(f"A [{bracket}] z", read)
+    assert time.perf_counter() - started < 20
+    assert grounded == ("A z", [], [bracket])
+
+
+def test_a_list_is_split_where_a_reader_takes_an_item_to_end() -> None:
+    """A bracket that reads as a list is read item by item, split as written where a
+    reader takes an item to end: at each character whose compatibility form (NFKC) is
+    `,` or `;`, and after each one whose form is a digit and a comma. Over every
+    character, those and no others split a text. Over generated texts of the characters
+    a bracket can hold (separators in each form, characters a reader does not see,
+    marks that compose, a spacing accent), the parts read on their own as the whole
+    text reads between its separators. Fails when a character that reads as a separator
+    ends no item, where a list written with it stays in the answer as prose, or when a
+    part read alone reads as another text."""
+    for code in range(0x110000):
+        ch = chr(code)
+        form = unicodedata.normalize("NFKC", ch)
+        parts = cs._ENDS_ITEM.split(f"a{ch}b")
+        if form in (",", ";"):
+            assert parts == ["a", "b"], hex(code)
+        elif "," in form or ";" in form:
+            assert parts == [f"a{ch}", "b"] and form[:-1].isdigit() and form[-1] == ",", hex(code)
+        else:
+            assert parts == [f"a{ch}b"], hex(code)
+    rnd = random.Random(5)
+    alphabet = (
+        "ab#1- \t,;\uff0c\uff1b\u037e\U0001f101\U0001f10a\u200b\u200d\u0301\u00b4\ufdfa"
+        "e\uff03\uff11\uff0d\u00e9\u1100\u1161\u11a8"
+    )
+    for _ in range(3000):
+        text = "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 12)))
+        parts = [cs._as_read(part).rstrip(",") for part in cs._ENDS_ITEM.split(text)]
+        assert parts == re.split("[,;]", cs._as_read(text)), ascii(text)
 
 
 class _CountedReads(dict[tuple[str, int], tuple[str, int] | None]):
-    """The chunks read, counting each lookup of one of them."""
+    """The chunks read, counting each chunk a caller looks up or is handed."""
 
-    lookups = 0
+    reads = 0
 
     def __contains__(self, key: object) -> bool:
-        self.lookups += 1
+        self.reads += 1
         return super().__contains__(key)
 
     def __getitem__(self, key: tuple[str, int]) -> tuple[str, int] | None:
-        self.lookups += 1
+        self.reads += 1
         return super().__getitem__(key)
 
     def get(self, key: tuple[str, int], default: Any = None) -> Any:
-        self.lookups += 1
+        self.reads += 1
         return super().get(key, default)
 
+    def __iter__(self) -> Any:
+        self.reads += len(self)
+        return super().__iter__()
 
-def test_a_range_is_read_in_one_step_however_many_chunks_it_names() -> None:
+    def items(self) -> Any:
+        self.reads += len(self)
+        return super().items()
+
+
+def test_grounding_reads_the_chunks_as_often_for_fifty_long_ranges_as_for_one() -> None:
     """Grounding an answer, and writing its citations by the stored addresses, read each
-    item of a tag against the runs of indexes read (`_run_ends`): one step for a range
-    of any length. Fails when a range is walked index by index each time its bracket is
-    read, where an answer of long ranges over a large document holds its handler for
-    seconds between two awaits."""
+    item of a tag in one step, however long its range is. So each reads the chunks of a
+    document of 5,000 as often for an answer of fifty ranges over them as for an answer
+    of one: a few passes over the chunks. Fails when a range is walked index by index
+    each time its bracket is read, where an answer of long ranges over a large document
+    holds its handler for seconds between two awaits."""
+    chunks = cs.printed_chunks([_c(i, "") for i in range(5000)])
+    counts = []
+    for ranges in (1, 50):
+        read = _CountedReads(chunks)
+        answer = " ".join(f"[doc://a#{i}-{4999 - i}]" for i in range(ranges))
+        grounded, kept, removed = cs.ground_citations(answer, read)
+        grounding = read.reads
+        served, cited, _ = cs.stored_citations(grounded, kept, read)
+        assert (served, len(cited), removed) == (answer, ranges, [])
+        counts.append((grounding, read.reads - grounding))
+    assert counts[0] == counts[1]
+    assert max(counts[1]) <= 3 * len(chunks)
+
+
+def _walked(tags: list[str], read: Any) -> list[tuple[str, int]]:
+    """The chunks `tags` name, each index of each range in turn: what `cited_chunks`
+    lists."""
+    out: dict[tuple[str, int], None] = {}
+    for tag in tags:
+        for item in tag.replace(";", ",").split(","):
+            source, _, span = item.strip().rpartition("#")
+            first, _, last = span.partition("-")
+            for idx in range(int(first), int(last or first) + 1):
+                if (source, idx) in read:
+                    out.setdefault(read[source, idx])
+    return list(out)
+
+
+def test_ranges_that_overlap_list_each_chunk_once_and_read_it_once() -> None:
+    """`cited_chunks` lists each chunk the kept citations name once, in the order first
+    cited, and a range walks only the indexes no earlier item listed. Over 300 kept
+    ranges that each run to the end of a document of 5,000 chunks it reads each chunk
+    once, and over generated tags (ranges that overlap, repeat, run backwards or name
+    indexes that were not read, lists over two documents) it lists what a walk of every
+    range lists, in that order. Fails when each range walks its chunks again, where 300
+    ranges read more than a million chunks for the 5,000 they list between two awaits
+    of the handler, or when a chunk is listed twice or out of its order."""
     read = _CountedReads(cs.printed_chunks([_c(i, "") for i in range(5000)]))
-    answer = " ".join(f"[doc://a#{i}-{4999 - i}]" for i in range(50))
-    grounded, kept, removed = cs.ground_citations(answer, read)
-    served, cited, _ = cs.stored_citations(grounded, kept, read)
-    assert (served, len(cited), removed) == (answer, 50, [])
-    assert read.lookups < 4900  # fewer than the chunks of one of the ranges
-    chunks = [_c(i, "") for i in (0, 1, 2, 4, 7, 8)] + [_c(1, "", uri="doc://b")]
-    assert cs._run_ends(cs.printed_chunks(chunks)) == {
-        **{("doc://a", i): 2 for i in (0, 1, 2)},
-        ("doc://a", 4): 4,
-        ("doc://a", 7): 8,
-        ("doc://a", 8): 8,
-        ("doc://b", 1): 1,
-    }
+    tags = [f"doc://a#{i}-4999" for i in range(299, -1, -1)]
+    listed = cs.cited_chunks(tags, read)
+    assert listed == [("doc://a", i) for i in (*range(299, 5000), *range(298, -1, -1))]
+    assert read.reads <= len(read)
+    rnd = random.Random(11)
+    served = [_c(i, "", uri=uri) for uri in ("doc://a", "doc://b") for i in range(60) if i % 7]
+    sparse = cs.printed_chunks(served)
+    for _ in range(300):
+        items = []
+        for _ in range(rnd.randint(1, 12)):
+            first = rnd.randint(0, 62)
+            span = rnd.choice(["", f"-{max(0, first + rnd.randint(-3, 30))}"])
+            items.append(f"{rnd.choice(['doc://a', 'doc://b', 'doc://z'])}#{first}{span}")
+        tags = [rnd.choice([",", "; "]).join(items[i : i + 3]) for i in range(0, len(items), 3)]
+        assert cs.cited_chunks(tags, sparse) == _walked(tags, sparse), tags
 
 
 _LONG = "https://example.org/" + "p" * 200
@@ -1254,9 +1548,10 @@ def test_a_kept_citation_names_one_document_of_the_call_and_chunks_its_windows_r
     address of the call. A window of documents that are all cited keeps its tag whole,
     and no bracket stays that names a chunk of the call with a blank before the `#`, by
     its label or by a stored address whose compatibility form holds no blank or
-    separator, or by its label with a full-width `#`. Fails when a kept citation names a
-    chunk no kept window holds, or an address a normalizing client reads as another
-    document of the call, or when such a bracket stays."""
+    separator, or by its label with a full-width `#`: the served answer, grounded again
+    against the stored addresses, stays as it is and nothing is removed from it. Fails
+    when a kept citation names a chunk no kept window holds, or an address a normalizing
+    client reads as another document of the call, or when such a bracket stays."""
     rnd = random.Random(7)
     checked = 0
     for _ in range(300):
@@ -1285,6 +1580,8 @@ def test_a_kept_citation_names_one_document_of_the_call_and_chunks_its_windows_r
                     assert forms.count(unicodedata.normalize("NFKC", source)) == 1, tag
                     checked += 1
             assert set(cs.cited_chunks(cited, by_stored)) <= held
+            again = cs.ground_citations(served, by_stored, sources)
+            assert (again[0], again[2]) == (served, []), served
             for c in every:
                 assert f"[{c.printed} #{c.idx}]" not in served, c.label
                 assert f"{c.printed}\uff03{c.idx}" not in served, c.label
@@ -1292,7 +1589,7 @@ def test_a_kept_citation_names_one_document_of_the_call_and_chunks_its_windows_r
                     assert f"[{c.source_uri} #{c.idx}]" not in served, c.label
             for w in wins[:cut]:
                 if {c.source_uri for c in w.chunks} <= cited_documents:
-                    assert cs.cites_what_was_read(w.cite(), read), w.cite()
+                    assert _kept_whole(w.cite(), read), w.cite()
     assert checked > 2000
 
 
@@ -1716,23 +2013,27 @@ async def test_an_answer_over_two_addresses_equal_after_normalization_keeps_no_c
 
 
 @pytest.mark.asyncio
-async def test_an_answer_keeps_no_bracket_that_reads_as_a_citation_and_is_none(
+async def test_an_answer_holds_a_bracket_that_reads_as_a_citation_only_as_one_of_chunks_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The whole op over two documents of one long chunk each, the second cut away by
     `max_windows`. The answer writes citations in full-width brackets, with a full-width
-    number sign, with a blank or a character a reader does not see between their parts:
-    each is removed and listed as the model wrote it, of the document that was cut away
-    too and of the calculation, which the call did not run, and a bracket of prose with
-    a number stays. Fails when one of them stays in the answer, where a reader takes it
-    for a citation of a chunk the call grounded."""
+    number sign, with a blank or a character a reader does not see between their parts.
+    Each one of the chunk that was read is served as its citation, so the statement it
+    stands by keeps its evidence, and a list keeps its item of that chunk. Each one of
+    the document that was cut away, and of the calculation, which the call did not run,
+    is removed and listed as the model wrote it, and a bracket of prose with a number
+    stays. Fails when a bracket of a chunk that was not read stays in the answer, where
+    a reader takes it for a citation the call grounded, or when one of the chunk read
+    is removed."""
     import server.knowledge.app.synthesize as kh
     from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
 
     rows = [SimpleNamespace(chunk_idx=0, content="x" * 1900, chunk_metadata="{}")]
     answer = (
-        "From [doc://a#0], not \uff3bdoc://a#0\uff3d, [doc://a\uff030], [doc://a #0], "
-        "[doc://a#\u200b0], [doc://b #0] or [knowledge.query #1]; fixed in [PR #42]."
+        "From [doc://a #0], also \uff3bdoc://a#0\uff3d, [doc://a\uff030], [doc://a#\u200b0] "
+        "and [doc://b #0, doc://a # 0], not [doc://b #0] or [knowledge.query #1]; "
+        "fixed in [PR #42]."
     )
     _patch_corpus(monkeypatch, rows, [answer])
     out = await kh.handle_knowledge_synthesize(
@@ -1746,15 +2047,57 @@ async def test_an_answer_keeps_no_bracket_that_reads_as_a_citation_and_is_none(
         )
     )
     assert out.truncated and out.chunks_read == 1
-    assert out.answer == "From [doc://a#0], not,,,, or; fixed in [PR #42]."
+    assert out.answer == (
+        "From [doc://a#0], also [doc://a#0], [doc://a#0], [doc://a#0] and [doc://a#0], "
+        "not or; fixed in [PR #42]."
+    )
+    assert out.citations == ["doc://a#0"]
+    assert out.unsupported_citations == ["doc://b #0", "knowledge.query #1"]
+    assert [(c.source_uri, c.chunk_idx) for c in out.cited_chunks] == [("doc://a", 0)]
+
+
+@pytest.mark.asyncio
+async def test_a_bracket_written_with_a_blank_names_every_document_the_call_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The whole op over three named documents: `doc://a`, which is read;
+    `wiki/Refunds?rev=3`, which prints as `wiki/Refunds_rev_3` and which `max_windows`
+    cuts away; and `ghost`, which serves no chunk. The answer names each with a blank
+    between the parts of a citation. The bracket of the chunk read is served as its
+    citation, and the others name a document of the call and no chunk read, so each is
+    removed and listed: the one of the document cut away by its stored address and by
+    its printed one, and the one of the document that served nothing. Fails when the
+    addresses the call names, or the printed ones of its chunks, are no sources of the
+    call, where such a bracket stays in the answer and a reader takes it for a
+    citation."""
+    import server.knowledge.app.synthesize as kh
+    import server.llm.client as llm_client
+    from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
+
+    rows = [SimpleNamespace(chunk_idx=0, content="x" * 1900, chunk_metadata="{}")]
+    _patch_reads(monkeypatch, lambda uri: [] if uri == "ghost" else rows)
+    llm = _Recording(
+        "From [doc://a #0], not [wiki/Refunds?rev=3 #0], [wiki/Refunds_rev_3 #0] or [ghost #3]; "
+        "fixed in [PR #42]."
+    )
+    monkeypatch.setattr(llm_client, "get_llm_client", lambda: llm)
+    out = await kh.handle_knowledge_synthesize(
+        KnowledgeSynthesizeInput(
+            org="o",
+            namespace="n",
+            source_uris=["doc://a", "wiki/Refunds?rev=3", "ghost"],
+            task="t",
+            window_chars=2000,
+            max_windows=1,
+        )
+    )
+    assert out.truncated and (out.documents, out.chunks_read) == (2, 1)
+    assert out.answer == "From [doc://a#0], not, or; fixed in [PR #42]."
     assert out.citations == ["doc://a#0"]
     assert out.unsupported_citations == [
-        "doc://a#0",
-        "doc://a\uff030",
-        "doc://a #0",
-        "doc://a#\u200b0",
-        "doc://b #0",
-        "knowledge.query #1",
+        "wiki/Refunds?rev=3 #0",
+        "wiki/Refunds_rev_3 #0",
+        "ghost #3",
     ]
     assert [(c.source_uri, c.chunk_idx) for c in out.cited_chunks] == [("doc://a", 0)]
 
