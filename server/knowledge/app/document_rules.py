@@ -27,7 +27,7 @@ from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequen
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from server.auth import authz
 from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at
@@ -71,6 +71,8 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
+# The lease kinds this module takes (the fault gate's census reads it): RULES_LEASE's.
+LEASE_KINDS: Final = ("document-rules",)
 RULES_LEASE_TTL_S = 30  # not a setting: one read and one insert
 RULES_LEASE_WAIT_S = 5  # not a setting: another setter of the same namespace
 RULES_UNREAD_RETRY_S = 5  # not a setting: the wait an unread rules row answers
