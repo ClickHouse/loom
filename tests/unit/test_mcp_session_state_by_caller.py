@@ -94,8 +94,9 @@ _TOKENS = {
 # Two tokens of subject `alice` in org `o`, each pinned to one end user.
 _U1, _U2 = "alice-pinned-to-u1", "alice-pinned-to-u2"
 # The second caller of a session id, by what sets it apart from `alice` of org `o`. The
-# token of every org acts in org `o` here (the sign-up org), as `alice` of org `o` does: its
-# org claim alone sets the two apart.
+# token of every org acts in org `o` here (the sign-up org), as `alice` of org `o` does. It
+# is a platform admin, since a plain token of every org acts in no org; a session's key reads
+# no role, so the org claim alone sets the two keys apart.
 _SECOND = {
     "another-subject": "bob",
     "token-of-every-org": "alice-of-every-org",
