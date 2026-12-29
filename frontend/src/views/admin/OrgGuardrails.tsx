@@ -286,7 +286,7 @@ function ModelCallsPanel() {
  *  what the public reads may apply again. Either way the grants stay stored. */
 function PublicGrantsPanel() {
   const identity = useIdentity();
-  // Turning the switch on takes the org-wide view (`authz.org_wide_admin`): an org admin on
+  // Turning the switch on takes the org-wide view (`authz.org_reach`): an org admin on
   // a scoped or delegated token turns it off only.
   const mayTurnOn = useStore((s) => orgWideAdmin(s.whoami));
   const [state, setState] = useState<OrgPublicGrants | null>(null);

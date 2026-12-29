@@ -665,18 +665,15 @@ describe("RepoAudienceGrants: Public, a dry run and its confirm", () => {
 describe("RepoAudienceGrants: while the org's public grants are off", () => {
   it("notes the stored public as serving nothing and offers Public disabled to an org admin", async () => {
     switchReads(false);
-    for (const role of ["org_admin", "platform_admin"] as const) {
-      signIn(role);
-      const { unmount } = render(view()());
-      const entry = screen.getByText(PUBLIC_IF_ON).closest("li") as HTMLElement;
-      expect(await within(entry).findByText(PUBLIC_OFF_ROW)).toBeInTheDocument();
-      expect(within(entry).getByText(PUBLIC_IF_ON)).toBeInTheDocument();
-      unmount();
-      render(view({ audience_grants: ["group:eng"] })());
-      await waitFor(() => expect(publicButton()).toHaveAttribute("aria-disabled", "true"));
-      expect(publicButton()).toHaveAccessibleDescription(PUBLIC_OFF_TYPED);
-      cleanup();
-    }
+    signIn("org_admin");
+    const { unmount } = render(view()());
+    const entry = screen.getByText(PUBLIC_IF_ON).closest("li") as HTMLElement;
+    expect(await within(entry).findByText(PUBLIC_OFF_ROW)).toBeInTheDocument();
+    expect(within(entry).getByText(PUBLIC_IF_ON)).toBeInTheDocument();
+    unmount();
+    render(view({ audience_grants: ["group:eng"] })());
+    await waitFor(() => expect(publicButton()).toHaveAttribute("aria-disabled", "true"));
+    expect(publicButton()).toHaveAccessibleDescription(PUBLIC_OFF_TYPED);
     expect(set).not.toHaveBeenCalled();
   });
 
@@ -692,10 +689,12 @@ describe("RepoAudienceGrants: while the org's public grants are off", () => {
   });
 
   it("reads no switch for a caller who is not an org admin, nor notes one that could not be read", async () => {
-    signIn("viewer");
-    render(view()());
+    for (const role of ["viewer", "platform_admin"] as const) {
+      signIn(role);
+      render(view()());
+      cleanup();
+    }
     expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
-    cleanup();
     vi.mocked(guardrails.getOrgPublicGrants).mockRejectedValue(new Error("unavailable"));
     signIn("org_admin");
     render(view()());

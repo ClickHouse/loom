@@ -279,9 +279,7 @@ describe("OrgGuardrails", () => {
     const { unmount } = render(<OrgGuardrails />);
     expect(await screen.findByRole("switch", { name: "Public grants" })).toBeDisabled();
     expect(
-      screen.getByText(
-        "Only an org admin signed in with their own account, or a platform admin, can turn public grants on.",
-      ),
+      screen.getByText("Only an org admin signed in with their own account can turn public grants on."),
     ).toBeInTheDocument();
     expect(screen.queryByLabelText("Reason (sent with the public grants switch)")).toBeNull();
     unmount();

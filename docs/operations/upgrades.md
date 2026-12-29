@@ -1957,8 +1957,7 @@ loom call org.public_grants org=<org>
 loom call org.set_public_grants org=<org> enabled=true reason="<why>"
 ```
 
-Turning the switch on takes an org admin signed in themselves, or a platform admin; any
-org admin turns it off. A rollback leaves the table, which the previous build ignores.
+Turning the switch on takes an org admin signed in themselves; any org admin turns it off. A rollback leaves the table, which the previous build ignores.
 
 ## The speaker erasure request
 

@@ -508,8 +508,8 @@ export function MembersDialog({
   const readsSources =
     canManage && (!!manage || allows("viewer", held) || (held === null && (administers || allows("viewer", ownRole))));
   const copies = useImportedCopies(org, namespace, open && readsSources);
-  // Whether the org's public grants are on, read by whoever may read the switch (an org or
-  // platform admin): a public grant is offered only while they are.
+  // Whether the org's public grants are on, read by whoever may read the switch (an org
+  // admin): a public grant is offered only while they are.
   const readsPublicSwitch = open && isCollection && hasOrgAdminClaim(whoami);
   const publicSwitch = usePublicGrantsSwitch(org, readsPublicSwitch);
   // Named by its label (a repository's "owner/name @ branch", a collection's title), else

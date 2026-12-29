@@ -1927,7 +1927,6 @@ _UNNOTED_CALLERS = {
         "nothing, so a retry of their completion is served the answer of the call that landed"
     ),
     ("server/identity/app/org_admin.py", "own_authority"): _OWN_ROLE,
-    ("server/identity/app/org_owner.py", "_setter"): _OWN_ROLE,
     ("server/memory/app/blacklist.py", "_require_scope_authority"): _OWN_ROLE,
     ("server/identity/app/scim_groups.py", "_caller"): (
         "authenticates the group routes, which are no op and store no answer"
@@ -2181,6 +2180,7 @@ _UNNOTED_CALLERS = {
         "decides the namespace adoption route, which is no op and stores no answer"
     ),
     # An org admin's own authority over its org (`authz.org_reach`, `authz.org_admin_of`).
+    ("server/code/app/repo_admin.py", "_require_reach_admin"): _OWN_ROLE,
     ("server/code/app/repo_admin.py", "may_turn_on_inheritance"): _OWN_ROLE,
     ("server/code/app/repo_audience.py", "validate_change"): _OWN_ROLE,
     ("server/erasure/app/handlers.py", "_administers_any"): _OWN_ROLE,
@@ -2208,6 +2208,7 @@ _UNNOTED_CALLERS = {
     ("server/identity/app/delegation.py", "handle_delegation_list"): _OWN_ROLE,
     ("server/identity/app/label_settings.py", "_require_org_admin"): _OWN_ROLE,
     ("server/identity/app/org_owner.py", "_setter"): _OWN_ROLE,
+    ("server/identity/app/org_public_grants.py", "handle_org_set_public_grants"): _OWN_ROLE,
     ("server/identity/app/public_grant.py", "handle_public_grant"): _OWN_ROLE,
     ("server/insights/app/cost.py", "_org_admin"): _OWN_ROLE,
     ("server/knowledge/app/consolidate.py", "_require_admin"): _OWN_ROLE,

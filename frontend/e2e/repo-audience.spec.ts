@@ -30,7 +30,12 @@ async function open(
       trunk_namespace: r.primary_namespace,
       ...(r.namespace === r.primary_namespace ? { audience_grants: held, audience_grants_source: "op" } : {}),
     }));
-  await installApi(page, { codeRepos: rows(), viewer: opts.viewer, publicGrantsOff: opts.switchOff });
+  await installApi(page, {
+    codeRepos: rows(),
+    viewer: opts.viewer,
+    orgAdmin: !opts.viewer,
+    publicGrantsOff: opts.switchOff,
+  });
   // `code.repos` as a server with audience grants answers it, the trunk named on every row,
   // whatever `fields` names.
   await page.route("**/v1/code.repos", (route) => route.fulfill({ json: { repos: rows() } }));

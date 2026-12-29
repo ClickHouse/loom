@@ -1764,6 +1764,8 @@ export async function routeArchiveImports(page: Page, cases: string[]): Promise<
 
 /** A token with the flat VIEWER role and no admin claim. */
 const WHOAMI_VIEWER = { ...WHOAMI, roles: ["VIEWER"] };
+/** An org admin's own token of the org. */
+const WHOAMI_ORG_ADMIN = { ...WHOAMI, roles: ["ORG_ADMIN"] };
 
 // ---- Patterns mode: the tracker plane's answers for the bound namespace — the binding,
 // the board and gaps, a cell's area plan, the record of 97288 (caused by PR 90220, fixed
@@ -2141,6 +2143,9 @@ export interface InstallOptions {
   liveSources?: "absent" | Record<string, unknown>[];
   /** Sign in as a flat VIEWER instead of a platform admin. */
   viewer?: boolean;
+  /** Sign in as an org admin of the org instead of a platform admin, who holds no tenant
+   *  role: what a grant readable outside the org needs. */
+  orgAdmin?: boolean;
   /** Answer `org.public_grants` as off (default: on). */
   publicGrantsOff?: boolean;
   /** The token's `namespaces` claim (default: `[NAMESPACE]`). */
@@ -2299,7 +2304,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
     if (ns !== null) localStorage.setItem("loom_namespace_v1", ns);
   }, saved);
   const who = {
-    ...(options.viewer ? WHOAMI_VIEWER : WHOAMI),
+    ...(options.viewer ? WHOAMI_VIEWER : options.orgAdmin ? WHOAMI_ORG_ADMIN : WHOAMI),
     ...(options.claims ? { namespaces: options.claims } : {}),
   };
   await page.route("**/v1/**", async (route) => {

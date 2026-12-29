@@ -3614,8 +3614,7 @@ stored and opens nothing. Each process keeps the switch as a grant-cache value, 
 where it changes and within `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere; a switch that
 cannot be read counts as off for the grants a caller reads through and is never kept, and
 a grant to `public` or a count of who reads a place refuses with 503 on it. Turning it on
-takes the authority a public grant takes (`authz.org_wide_admin`); any org admin turns it
-off.
+takes the authority a public grant takes (`authz.org_reach`); any org admin turns it off.
 
 **Unauthenticated routes.** Sign-up and password sign-in are rate-limited
 (`server/auth/attempts.py`) per client address (the connection's peer, which uvicorn

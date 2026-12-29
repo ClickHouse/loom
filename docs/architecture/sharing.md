@@ -291,7 +291,7 @@ restricted repository's too, though it serves none.
 The switch is off by default because a public grant is the one grant that reaches people
 outside the org: an org decides once, as an org, that its content may leave it before any
 collection admin can make it do so. Turning it on takes the authority a public grant
-takes (`authz.org_wide_admin`); turning it off only narrows, so any org admin may. While it
+takes (`authz.org_reach`); turning it off only narrows, so any org admin may. While it
 is off the grants are withheld rather than deleted: turning it off is then a reversible
 stop that loses no admin's decision, a deletion would need its own erasure and journal
 path, and turning it back on restores exactly the grants that were made, each with its own
