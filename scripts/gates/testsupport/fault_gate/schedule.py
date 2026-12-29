@@ -44,9 +44,9 @@ LEAKAGE_CLICKHOUSE_ALONE = (
     "test_finding_confirm_hidden_record_answers_as_missing",
 )
 # The preload's minutes for 100,000 memories and 20,000 chunks on a runner's four CPUs, under
-# ClickHouse alone and under the Postgres authority, which stores about 60 memories a second.
+# ClickHouse alone and under the Postgres authority, where the calls are smaller.
 PRELOAD_MIN = 25
-PRELOAD_PG_MIN = 45
+PRELOAD_PG_MIN = 50
 
 
 class Preload(NamedTuple):
@@ -64,8 +64,8 @@ PRELOAD = Preload(calls=4, entries=500)
 PRELOAD_PG = Preload(calls=2, entries=100)
 PRELOAD_HOSTED = Preload(calls=8, entries=50)
 # An oracle of the replicated profiles: on a runner it reads back the preload's 5,000
-# documents, one a call, in half of its 11 minutes.
-ORACLE_MIN = 14
+# documents, one a call, in half of its 11 minutes, or 16 under the Postgres authority.
+ORACLE_MIN = 19
 # A worker pass deadline the org stop wait can wait out within F4.
 MAX_DEADLINE_S = 900.0
 # The lease TTL's floor (catalog: supervisor_lease_ttl_s ge=24); two terms are 48 s.
@@ -159,6 +159,10 @@ _POSTGRES_ENV: dict[str, str] = {
     "LOOM_SQL_SURFACE_PG_HOST": "primary:5432",
     "LOOM_PG_CONTENT_KEY_RETIRE_INTERVAL_S": "60",
     "LOOM_ROUTER_PLACEMENTS_PER_MINUTE": "600",
+    # Each entry checked for conflicts ranks its namespace's vectors, about 36 ms of CPU. The
+    # preload's small calls would have every entry checked, 75 minutes on a runner. The
+    # writers' calls have three entries, all checked.
+    "LOOM_BULK_CONFLICT_CHECK_MAX_ENTRIES": "10",
 }
 # The profiles in which a search document can follow its write's answer.
 _CLICKHOUSE_ALONE_ENV: dict[str, str] = {
@@ -250,7 +254,7 @@ def _postgres(victim: int) -> tuple[Phase, ...]:
         ),
         Phase(
             "F1b",
-            6,
+            10,
             (
                 _burst(15),
                 Step("kill_primary", 15, opens="F1b"),
@@ -464,10 +468,11 @@ def _f5(victim: int, *, after: str) -> Phase:
     """A web worker of server A killed during a bulk_set burst, then the lease holder's
     process group (under the Postgres authority, during a delivery pass, which a burst gives
     rows to deliver). The phase ends once a running server holds the lease, since F6 stops its
-    holder. Its budget holds the wait for the pass, a server's boot and the lease's term."""
+    holder. Its budget holds the wait for the pass, two boots and the lease's term; on a
+    runner, beside the writers, a boot takes about 80 s under the Postgres authority."""
     return Phase(
         "F5",
-        4,
+        9 if after else 4,
         (
             Step("bulk_burst", 0),
             Step("kill_web_worker", 5, opens="F5.web", args={"worker": victim}),
