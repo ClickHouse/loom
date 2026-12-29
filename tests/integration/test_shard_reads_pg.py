@@ -3,8 +3,9 @@ test's own (LOOM_PG_DSN, LOOM_CH_*) (docs/architecture/content-shards.md#get-lis
 a get serves the written text opened under its source key, and a history read decides
 access by the newest head; a list pages the namespace's heads in key order, leaving out
 what the caller cannot read; a grep narrows by its terms, or pages every document without
-one, and returns each matching line; the head functions answer the written heads; and
-another org's documents of the same names are never read."""
+one, returns each matching line and resumes where its last page stopped; the head
+functions answer the written heads; and another org's documents of the same names are
+never read."""
 
 from __future__ import annotations
 
@@ -156,6 +157,32 @@ async def test_a_grep_narrows_by_its_terms_and_pages_every_document_without_one(
         entry.org, [entry.namespace], caller, "text", limit=10, after=found.after
     )
     assert len(found.lines) + len(rest.lines) == 7 and rest.after is None
+
+
+async def test_a_narrowed_grep_resumes_past_each_page_and_narrows_again(
+    shards: Shards, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entry = await _namespace(shards, "sr-grep-narrowed")
+    await _docs(entry, 8)
+    sent = _sent(monkeypatch)
+    caller = principals()
+    # Two candidates a narrowing and two documents a page: the seven documents holding the
+    # whole word "text" take several narrowings, and each call resumes where the last ended.
+    monkeypatch.setattr(settings, "knowledge_content_grep_candidates", 2)
+    monkeypatch.setattr(settings, "knowledge_content_grep_page_documents", 2)
+    seen: list[tuple[str, int]] = []
+    after = None
+    for _ in range(10):
+        found = await shard_reads.grep(
+            entry.org, [entry.namespace], caller, "plain text ", limit=3, after=after
+        )
+        seen += [(f.source_uri, f.line) for f in found.lines]
+        after = found.after
+        if after is None:
+            break
+    by_key = sorted((doc_address(_uri(i)), _uri(i)) for i in range(8) if i != 3)
+    assert seen == [(uri, 1) for _, uri in by_key]
+    assert sent.count(store.GREP_TERMS) >= 4
 
 
 async def test_the_head_functions_answer_the_written_heads(shards: Shards) -> None:

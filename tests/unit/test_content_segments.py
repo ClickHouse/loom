@@ -197,7 +197,7 @@ def test_a_hidden_passage_is_a_chunk_of_its_own_and_its_segment_carries_its_mark
     chunks = chunk_document(HIDDEN, spec=spec, apart=marks.ranges())
     ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
     written = hidden_text.chunk_marks(ranges, marks.spans)  # as `writes._chunk_marks` marks
-    found = sg.of_chunks(HIDDEN, chunks, written)
+    found = sg.of_chunks(HIDDEN, chunks, written, marks.spans)
     _check(HIDDEN, found, chunks, spec)
     (hidden,) = [s for s in found if s.hidden]
     assert sg.window_text(found, hidden.chunk) == "The secret passage the original hid."
@@ -221,7 +221,7 @@ def test_an_extracted_hidden_block_keeps_its_mark_on_its_segment() -> None:
     spec = window_spec(300, 0.83)
     chunks = structural.chunk_artifact(artifact, spec=spec)
     written = [hidden_text.mark_for(*rendered.marks.get(c.block_ids[0], ("", ""))) for c in chunks]
-    found = sg.of_blocks(rendered.content, chunks, written)
+    found = sg.of_blocks(rendered.content, chunks, written, rendered.spans)
     _check(rendered.content, found, chunks, spec)
     (hidden,) = [s for s in found if s.hidden]
     assert sg.window_text(found, hidden.chunk) == "Hidden words."
@@ -265,7 +265,7 @@ def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:
     marks = _hidden(HIDDEN, "The secret passage the original hid.")
     chunks = chunk_document(HIDDEN, spec=window_spec(200, 0.82), apart=marks.ranges())
     ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
-    found = sg.of_chunks(HIDDEN, chunks, hidden_text.chunk_marks(ranges, marks.spans))
+    found = sg.of_chunks(HIDDEN, chunks, hidden_text.chunk_marks(ranges, marks.spans), marks.spans)
     key = cs.new_document_key()
     rows = sg.seal(found, key, ORG_ID, NS_ID, DOC, VERSION)
     for s, r in zip(found, rows, strict=True):
@@ -287,6 +287,27 @@ def test_a_row_carries_its_offsets_and_mark_plain_and_its_text_sealed() -> None:
             s.hidden_passage,
         )
         assert s.text.encode() not in r["enc"]
+
+
+def test_the_hidden_passages_ride_the_payload_of_the_segment_each_starts_in() -> None:
+    """A read cuts hidden text by the passages' spans, since text no window holds (a heading
+    line) is marked by no chunk: each span is sealed with the segment it starts in, and a
+    chunk marked with a passage the spans lack is refused."""
+    marks = _hidden(HIDDEN, "The secret passage the original hid.")
+    chunks = chunk_document(HIDDEN, spec=window_spec(200, 0.82), apart=marks.ranges())
+    ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
+    written = hidden_text.chunk_marks(ranges, marks.spans)
+    found = sg.of_chunks(HIDDEN, chunks, written, marks.spans)
+    [span] = marks.spans
+    [holder] = [s for s in found if s.spans]
+    assert holder.spans == (span,)
+    assert holder.start <= span.start < holder.start + len(holder.text)
+    key = cs.new_document_key()
+    rows = sg.seal(found, key, ORG_ID, NS_ID, DOC, VERSION)
+    assert [p.get("hidden") for p in _payloads(rows, key)].count([span.to_dict()]) == 1
+    assert sg.opened(rows, key, ORG_ID, NS_ID, DOC, VERSION) == found
+    with pytest.raises(ValueError):
+        sg.of_chunks(HIDDEN, chunks, written)
 
 
 def test_a_segment_opens_only_at_its_own_place() -> None:
@@ -374,12 +395,16 @@ def _naming(pattern: re.Pattern[str]) -> set[str]:
 
 def test_only_the_content_writer_imports_the_segments_and_nothing_their_reads() -> None:
     """ClickHouse-only and Loom Lite send no new statement: no server module imports the
-    segment reads (`shard_segments`). They and the content writer use `domain.segments`:
-    the writer, which runs under the Postgres authority alone, seals a write's segments and
-    joins their text for its index and embeddings; its batch takes only the `Segment` type."""
+    segment reads (`shard_segments`). They, the content writer and the shard reads use
+    `domain.segments`, all under the Postgres authority alone: the writer seals a write's
+    segments and joins their text for its index and embeddings, its batch takes only the
+    `Segment` type, and a search's page, get and grep open the segments they read."""
     assert _naming(_READS) == set()
     assert _naming(_SEGMENTS) == {
+        "server/knowledge/app/content_search.py",
         "server/knowledge/app/content_writer.py",
+        "server/knowledge/app/shard_reads.py",
         "server/knowledge/domain/content_batch.py",
+        "server/knowledge/domain/shard_reads.py",
         "server/knowledge/store/shard_segments.py",
     }

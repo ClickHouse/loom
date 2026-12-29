@@ -1,18 +1,13 @@
 """A content namespace's document heads, read from its shards under the Postgres authority
 (docs/architecture/content-shards.md#heads-by-address): `heads`, `head_lists`,
 `head_revisions` and `head_hashes`, with the signatures and answers of their
-`pg_documents` twins over the shard's `heads` rows, for the content tier's cutover to point
-their readers at.
+`pg_documents` twins, for the content tier's cutover to point their readers at.
 
-Each read resolves the namespace through the directory and sends one statement to each
-shard holding one of its sources, the shard its writer bucket names, which reads the
-sources' newest head rows by key beside the namespace's `placement` row
-(`shard_reads.read_shards`): a namespace that moved is resolved again once, and a
-restoring one refuses with 503 rather than answer without its heads. A head is the
-document's newest row: its newest content version's highest `head_version`, deleted ones
-included. A shard keeps no owed delivery, since a batch's rows are in place once its head
-insert is acknowledged, so no head is owed. The heads answer their plain columns; the
-sealed metadata, which needs the source keys, is opened by its readers. ClickHouse-only and
+Each read sends one statement to each shard holding one of its sources, which reads the
+sources' head rows by key beside the namespace's `placement` row
+(`shard_reads.read_shards`). A head is the document's newest landed row, deleted ones
+included. An erased document has none, as an erasure deletes its twin's head, nor has a
+taken-back one. A shard keeps no owed delivery, so no head is owed. ClickHouse-only and
 Loom Lite never call this module.
 """
 
@@ -51,6 +46,8 @@ _PLAIN: Final = (
 )
 COLUMNS: Final = frozenset({*_PLAIN, "version", "deleted"})
 
+# A `withdrawn` row closes a batch that did not land and names no state; an erased or
+# taken-back newest row leaves its document with no head.
 _HEADS = (
     "SELECT 1 AS found, ns_id, hex(doc_key) AS doc_key_hex, "
     + ", ".join(
@@ -59,7 +56,8 @@ _HEADS = (
     )
     + f", toString(argMax(state, {shard_reads.NEWEST})) AS state "
     "FROM heads PREWHERE org_id = {org_id:UInt64} AND ns_id IN {ns:Array(UInt64)} "
-    "AND doc_key IN {keys:Array(FixedString(16))} GROUP BY ns_id, doc_key"
+    "AND doc_key IN {keys:Array(FixedString(16))} WHERE heads.state != 'withdrawn' "
+    "GROUP BY ns_id, doc_key HAVING state NOT IN ('erased', 'taken_back')"
 )
 # Each live head's group's stored list, beside the heads' rows: only the heads' groups.
 _LISTS = (
@@ -90,10 +88,11 @@ async def _newest(
         params = {"org_id": entry.org_id, "ns": [entry.ns_id], "keys": keys}
         client = await content_directory.search_client(shard)
         return await shard_reads.run(
-            client, f"{HEADS} {shard_reads.placed(sql)}", params, shard_reads.get_settings()
+            client, f"{HEADS} {shard_reads.placed(sql)}", params, shard_reads.keyed()
         )
 
-    read = await shard_reads.read_shards(org, [namespace], statement, shards=shards)
+    resolution = await content_directory.resolve(org, [namespace])
+    read = await shard_reads.read_shards(org, resolution, statement, shards=shards)
     read.refuse_left_out()
     return {wanted[bytes.fromhex(str(r["doc_key_hex"]))]: r for r in read.all_rows()}
 
@@ -112,7 +111,7 @@ async def heads(
 ) -> dict[str, Head]:
     """The heads of these sources (deleted ones included), as `pg_documents.heads` answers
     them: with `columns` each head's row holds those alone. ValueError for a column a
-    shard head does not answer, the text among them: `shard_segments.text_at` reads it."""
+    shard head does not answer, the text among them, which the segments hold."""
     unknown = set(columns) - COLUMNS
     if unknown:
         raise ValueError(f"not a column of a shard head: {sorted(unknown)}")

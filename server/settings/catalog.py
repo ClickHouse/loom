@@ -4341,6 +4341,12 @@ class KnowledgeSettings(BaseModel):
     # Documents one page of a content grep reads the text of, in one statement a shard
     # (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
     knowledge_content_grep_page_documents: Annotated[int, LIVE] = Field(default=64, ge=1, le=1000)
+    # Bytes of sealed text one page of a content grep reads, an even share a shard: each
+    # shard keeps its documents in key order while their text fits its share, and at least
+    # its first (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+    knowledge_content_grep_page_bytes: Annotated[int, LIVE] = Field(
+        default=16 * 1024 * 1024, ge=1024, le=1024 * 1024 * 1024
+    )
     # The share of a search scope a caller can read below which the lexical leg reads more
     # postings a term: this share over the caller's times as many, at most
     # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
@@ -12228,10 +12234,10 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "knowledge.corrections.close": {"plan": 800},
     "knowledge.corrections.get": {"plan": 800},
     "knowledge.corrections.open": {"plan": 800},
-    # "content": a document of a content namespace read from its shard: one keyed
-    # statement for its head check and its served version's segments, and one Postgres
-    # statement for its source key (docs/architecture/content-shards.md#get-list-and-grep).
-    # The warm p99 target with its segments cached, not measured.
+    # "content": a document of a content namespace read from its shard: one keyed statement
+    # for its head check and its served version's segments, and one Postgres statement for
+    # its source key (docs/architecture/content-shards.md#get-list-and-grep). The warm p99
+    # target with its segments cached, not measured.
     # "discussion": a meeting or chat document read without `include_turns`. Once its row
     # is read, it reads its turn map's header (one row of under 1 KB) with the row read's
     # sequential consistency, so on a replicated store a second Keeper round trip (about

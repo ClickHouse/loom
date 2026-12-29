@@ -396,15 +396,20 @@ the segment before it. A row keeps plain its window's `window_start` and `window
 characters, `window_end` exclusive, its version's `chunk_count`, and its chunk's `hidden`,
 `hidden_reason` and `hidden_passage`, so a read picks the segments a window reaches into,
 knows when it holds all of a version, and leaves out hidden chunks, without opening any.
-Chunk i's window is rebuilt from segment i and the segments after it that start before its
-end, and embedded under the context its chunker gave it (`chunking.window_context`): the
-characters the write embedded, so the embedding input's digest is the same.
+Text no window holds is marked by no chunk, so a read of a whole version cuts hidden text by
+the document's hidden passages, which ride the sealed payload instead: each passage's hash,
+reason, place and offsets in the text, kept by the segment it starts in. A write passes them
+with the chunks' marks, and a chunk marked with a passage they lack is refused. Chunk i's
+window is rebuilt from segment i and the segments after it that start before its end, and
+embedded under the context its chunker gave it (`chunking.window_context`): the characters
+the write embedded, so the embedding input's digest is the same.
 
 `enc` holds raw bytes: a 12-byte nonce, then AES-256-GCM, at the segment's place, over the
-zlib-compressed JSON of the segment's text, its heading path, its speakers and the spans of
-marker lines its windows read as spaces, each left out when empty
-(`content_seal.seal_bytes`). A segment takes 28 bytes over its compressed JSON. Each segment
-carries its own heading path, so one opens without the segments before it.
+zlib-compressed JSON of the segment's text, its heading path, its speakers, the spans of
+marker lines its windows read as spaces and the hidden passages that start in it, each left
+out when empty (`content_seal.seal_bytes`). A segment takes 28 bytes over its compressed
+JSON. Each segment carries its own heading path, so one opens without the segments before
+it.
 
 A document's shard is the one its writer bucket names: `content_directory.doc_bucket`, from
 the first 8 bytes of its `doc_key`, big-endian, for its writer and its readers alike.
@@ -1129,30 +1134,36 @@ A content namespace's reads by address (`server/knowledge/app/shard_reads.py`) r
 Postgres authority alone, beside [a content search](#a-content-search): ClickHouse-only and
 Loom Lite keep the cell's reads, and no namespace is served from them until the content
 tier's cutover routes `knowledge.get`, `knowledge.list` and `knowledge.grep` to them. Each
-resolves its namespaces through the directory and the caller's access scope
-(`access_scope.shard_scope`), which refuses a strict caller whose withhold state was not
-read, and sends its statements to the shards' search services
-(`server/knowledge/store/shard_reads.py`), hedged as a search's are. Each statement reads
-the `placement` row of every namespace it reads beside its own rows, so a restoring
-namespace is left out and named in coverage and a moved one reads the directory again once;
-it reads by key or key range with `ch.SHARD_KEYED_READ`, and its head check is the page's:
-access, label scope, withholding and, for a shared-only read, shared heads. No predicate
-reads a sealed column: the process opens the segments under the version's document key, from
-one Postgres statement for the source keys, and leaves out what the read does not serve.
+resolves its namespaces and the caller's access scope (`access_scope.shard_scope`) once,
+which refuses a strict caller whose withhold state was not read, and sends its statements to
+the shards' search services (`server/knowledge/store/shard_reads.py`), hedged as a search's
+are. Each statement reads the `placement` row of every namespace it reads beside its own
+rows, so a restoring namespace is left out and named in coverage and a moved one reads the
+directory again once; it reads by key or key range with `ch.SHARD_KEYED_READ`, and its head
+check is the page's: access, label scope, withholding and, for a shared-only read, shared
+heads. A document's head is its newest row that is not `withdrawn`, the state that closes a
+batch that did not land, as the writer reads it (`content_batch.current`); an erased or
+taken-back document has no head and is served by no read. No predicate reads a sealed
+column: the process opens the segments under the version's document key, from one Postgres
+statement for the source keys, and leaves out what the read does not serve.
 
 A get is one statement on the document's shard and one Postgres statement. The statement
-reads the document's head rows by key, each version's newest; the document's newest head
-decides access whatever version is served: it is not erased or withdrawn and passes the head
-check as a fetch by address, and its `hidden_visible` lists the passages shown. The served
-version is the current one (a deleted one too with `include_superseded`), the newest of a
-`revision`, or the one live at `known_as_of`, never an erased or withdrawn one; a superseded
-version's own head keeps the group it had, so a principal removed after an edit reads no
-earlier version. The same statement reads the served version's segments by `segments`' key.
-A version whose rows are not each of its chunks once from 0, or whose key is gone, reads as
-missing. A hidden chunk's segment is cut from the served text with its passage unless the
-newest head shows it or a person's call over HTTP sets `include_hidden`, which is refused
-before any read otherwise. A mirrored copy is served only when the mirror leg's plan admits
-its stored list as a read by address.
+reads the document's head rows by key, each version's newest. Access is judged on the
+document's newest head whatever version is served: it passes the head check as a fetch by
+address, and its `hidden_visible` lists the passages shown, so a principal removed from it
+reads no version. The served version is the current one (a deleted one too with
+`include_superseded`), the newest of a `revision`, or the one live at `known_as_of`, never
+an erased or withdrawn one. A version's `content_version` is its writer's clock in
+nanoseconds, which merges keep, so the version live at a time is the newest one written by
+then, unless its newest head row deleted it by then; merges keep only each version's newest
+head row, so a deletion that a later write or restore replaced is not seen. The same
+statement reads the served version's segments by `segments`' key. A version whose rows are
+not each of its chunks once from 0, or whose key is gone, reads as missing. The served text
+is cut of the hidden passages its segments carry, by their exact spans, as the cell's reads
+cut a document's (`hidden_text.served`): a passage is cut unless the newest head shows it or
+a person's call over HTTP sets `include_hidden`, which is refused before any read otherwise,
+and a hidden slide or sheet is kept and listed. A mirrored copy is served only when the
+mirror leg's plan admits the stored list of its newest head's group as a read by address.
 
 A list is one statement a shard holding the namespace, over heads alone: it reads
 `knowledge_content_list_scan_heads` documents' newest heads in key order from its cursor,
@@ -1167,13 +1178,25 @@ the lexical leg does, and finds the documents whose postings of one version hold
 of a branch of the pattern, at most `knowledge_content_grep_candidates` a shard. A posting
 is a whole word lowered, while grep matches any substring, so a word of a literal narrows
 only when the pattern bounds it by separators on both sides (`shard_reads.grep_terms`); a
-pattern with no such word narrows nothing. Then a page at a time,
-`knowledge_content_grep_page_documents` documents, one text statement a shard reads the
-documents' newest heads, checks them, and reads the passing ones' segments, and one Postgres
-statement reads their source keys; each document's served text is cut as a get cuts it and
-scanned line by line in key order. A pattern that narrows nothing pages through every
-document in key order the same way. No page starts after grep's deadline, and the answer
-names where the next page resumes.
+pattern with no such word narrows nothing. The postings key holds the term and level before
+the document, so a narrowing that resumes prunes only within each term and level's range.
+Then a page at a time, `knowledge_content_grep_page_documents` documents, one text statement
+a shard reads the documents' newest heads, checks them, and reads the passing ones'
+segments, and one Postgres statement reads their source keys; each document's served text is
+cut as a get cuts it and scanned line by line in key order. A pattern that narrows nothing
+pages through every document in key order the same way. Each shard keeps a page's documents
+in key order while their sealed text, sized from the segments' lengths before any is read,
+fits its even share of `knowledge_content_grep_page_bytes`, and at least its first. No page
+starts after grep's deadline. Every statement after the first page's text has the time left
+as its limit: a first narrowing past it pages every document instead, and a later statement
+past it ends the call at the last page read. The answer names where the next page resumes,
+by the namespace's id and the document key, so a grep resumes in place though a namespace it
+read is left out now.
+
+A list and a grep answer in key order, a hash of the address, and keep none of the cell's
+orders: neither `knowledge.list`'s `order` (`ingested`, `recent`, `stale_since`) nor its
+`delimiter`, nor grep's path order. The content tier's cutover names this as a wire break
+for content namespaces.
 
 ## Heads by address
 
@@ -1181,12 +1204,14 @@ names where the next page resumes.
 `head_hashes` with the signatures and answers of their `pg_documents` twins over the shard's
 `heads` rows, for the content tier's cutover to point their readers at. Each sends one
 statement to each shard holding one of the sources asked, the shard its writer bucket names,
-which reads their newest head rows by key beside the namespace's `placement` row; a
-restoring namespace refuses with 503 rather than answer without its heads. A head is the
-document's newest row, deleted ones included; no head is owed, since a batch's rows are in
-place once its head insert is acknowledged. A shard keeps no plain measure of a version's
-text, so `head_revisions` answers `text_bytes` 0, and `head_lists` reads each live head's
-group's stored list in the same statement.
+which reads their head rows by key beside the namespace's `placement` row. A restoring
+namespace refuses with 503 rather than answer without its heads, and a namespace an erasure
+is dropping with ERASURE_RUNNING (409), as its writer refuses them. A head is the document's
+newest row that is not `withdrawn`, deleted ones included. An erased document has none, as
+an erasure deletes its twin's head, nor has a taken-back one. No head is owed, since a
+batch's rows are in place once its head insert is acknowledged. A shard keeps no plain
+measure of a version's text, so `head_revisions` answers `text_bytes` 0, and `head_lists`
+reads each live head's group's stored list in the same statement.
 
 ## The recall check
 

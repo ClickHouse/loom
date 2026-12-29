@@ -4753,6 +4753,13 @@
           "type": "integer",
           "description": "Documents grep's narrowing statement finds on one content shard before the pages read their text; a grep that reads past them narrows again from the last (docs/architecture/content-shards.md#get-list-and-grep). Not measured."
         },
+        "knowledge_content_grep_page_bytes": {
+          "default": 16777216,
+          "maximum": 1073741824,
+          "minimum": 1024,
+          "type": "integer",
+          "description": "Bytes of sealed text one page of a content grep reads, an even share a shard: each shard keeps its documents in key order while their text fits its share, and at least its first (docs/architecture/content-shards.md#get-list-and-grep). Not measured."
+        },
         "knowledge_content_grep_page_documents": {
           "default": 64,
           "maximum": 1000,

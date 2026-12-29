@@ -8,41 +8,31 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import re2
 
 from server.code.domain.index import grep_plan
 from server.core.bm25 import is_separator
-from server.knowledge.domain import content_postings, hidden_text
+from server.knowledge.domain import content_postings, hidden_text, segments
 from server.knowledge.domain.grep_match import Mode
-from server.knowledge.domain.hidden_text import HiddenSpan, Served
+from server.knowledge.domain.hidden_text import Served
 from server.knowledge.domain.segments import Segment
+
+if TYPE_CHECKING:
+    from _typeshed import SupportsDunderLT
 
 
 def served(found: Sequence[Segment], visible: Collection[int], *, include_hidden: bool) -> Served:
-    """A version's text, its `found` segments joined in chunk order, as a read serves it
-    (`hidden_text.served_spans`): each run of hidden segments of one passage is a span, cut
-    unless the newest head shows its passage (`visible`) or a person asked for hidden text;
-    a held secret's placeholder is cut whatever the request. A segment is the text its
-    window adds, so a hidden chunk's passage is cut from where its window starts to where
-    the next window starts."""
-    spans: list[HiddenSpan] = []
-    at = 0
-    for s in found:
-        end = at + len(s.text)
-        if s.hidden:
-            passage = str(s.hidden_passage)
-            last = spans[-1] if spans else None
-            if last is not None and last.end == at and last.passage_sha256 == passage:
-                spans[-1] = HiddenSpan(passage, last.reason, "", last.start, end)
-            else:
-                spans.append(HiddenSpan(passage, s.hidden_reason, "", at, end))
-        at = end
-    shown = {str(p) for p in visible}
-    if include_hidden:
-        shown |= {s.passage_sha256 for s in spans}
-    return hidden_text.served_spans("".join(s.text for s in found), spans, shown)
+    """A version's text, its `found` segments joined in chunk order, as main's reads serve a
+    document (`hidden_text.served`) under the hidden passages its segments carry: a passage
+    is cut unless the newest head shows it (`visible`, passage ids) or a person asked for
+    hidden text, and a labelled one is kept and listed."""
+    spans = [h for s in found for h in s.spans]
+    ids = set(visible)
+    shown = {h.passage_sha256 for h in spans if segments.passage_id(h.passage_sha256) in ids}
+    stored = hidden_text.spans_json(spans, checked=True)
+    return hidden_text.served(segments.join(found), stored, shown, include=include_hidden)
 
 
 def _interior(literal: str) -> list[str]:
@@ -87,24 +77,26 @@ def grep_terms(pattern: str, mode: Mode, ignore_case: bool) -> list[frozenset[in
 
 
 @dataclass(frozen=True)
-class Window[K]:
+class Window[K, R]:
     """What one shard's window answered: the rows it passed in key order, the last key it
     read, and whether it was full, so keys past `last` on that shard were not read."""
 
-    rows: list[Any]
+    rows: list[R]
     last: K | None
     full: bool
 
 
-def merged[K](windows: Sequence[Window[K]], key: Callable[[Any], K]) -> tuple[list[Any], K | None]:
-    """The windows' rows in key order up to the cut, the least last key of a full window,
-    and the cut (None when every window ended its shard's keys): a key past it may be on a
-    shard not yet read that far."""
+def merged[K: SupportsDunderLT[Any], R](
+    windows: Sequence[Window[K, R]], key: Callable[[R], K]
+) -> tuple[list[R], K | None]:
+    """The windows' rows in key order up to the cut, and the cut: the least last key of a
+    full window, past which a key may be on a shard not read that far (None when every
+    window ended its shard's keys)."""
     ends = [w.last for w in windows if w.full and w.last is not None]
-    cut = min(ends) if ends else None  # type: ignore[type-var]
-    rows = sorted((r for w in windows for r in w.rows), key=key)  # type: ignore[arg-type]
+    cut = min(ends) if ends else None
+    rows = sorted((r for w in windows for r in w.rows), key=key)
     if cut is not None:
-        rows = [r for r in rows if key(r) <= cut]  # type: ignore[operator]
+        rows = [r for r in rows if not cut < key(r)]
     return rows, cut
 
 

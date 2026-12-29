@@ -16,6 +16,7 @@ import os
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,7 @@ from server.knowledge.domain.access_groups import (
 from server.knowledge.domain.content_batch import Entry, Op, Read, Refusal, StoredHead
 from server.knowledge.domain.content_seal import DIRECT, SealBroken, SourceKey, doc_address
 from server.knowledge.domain.content_vectors import sign_code
+from server.knowledge.domain.hidden_text import HiddenSpan
 from server.knowledge.domain.legal_holds import (
     MAX_ACTIVE_HOLDS,
     HeldSet,
@@ -348,6 +350,12 @@ def test_the_payload_and_the_wire_keep_every_value() -> None:
         rows={"hold_waits": ({"hold": 1, "erasure": DIRECT},)},
     )
     assert cb.entry_from_wire(cb.entry_to_wire(entry)) == entry
+    # A forwarded write keeps the hidden passages its segments carry, which a read cuts by.
+    span = HiddenSpan(
+        passage_sha256="a" * 64, reason="markup_comment", place="body", start=0, end=9
+    )
+    hidden = replace(entry, segments=(replace(_segment(), spans=(span,)),))
+    assert cb.entry_from_wire(cb.entry_to_wire(hidden)) == hidden
 
 
 def test_a_batch_that_did_not_land_is_withdrawn_only_for_versions_with_no_head() -> None:

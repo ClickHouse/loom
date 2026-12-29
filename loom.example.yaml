@@ -4856,6 +4856,12 @@ settings:
   # (docs/architecture/content-shards.md#get-list-and-grep). Not measured. [live]
   # knowledge_content_grep_page_documents: 64
 
+  # Bytes of sealed text one page of a content grep reads, an even share a shard: each
+  # shard keeps its documents in key order while their text fits its share, and at least
+  # its first (docs/architecture/content-shards.md#get-list-and-grep). Not measured.
+  # [live]
+  # knowledge_content_grep_page_bytes: 16777216
+
   # The share of a search scope a caller can read below which the lexical leg reads more
   # postings a term: this share over the caller's times as many, at most
   # LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times
