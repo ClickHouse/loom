@@ -152,6 +152,7 @@ if TYPE_CHECKING:
     from tree_sitter import Node, Parser
 
     from loom.file_catalog import FileCatalog, _Declaration
+    from loom.file_declaration_evidence import DeclarationEvidence
 
 _FILE_BYTES = 256 * 1024
 _TOTAL_BYTES = 4 * 1024 * 1024
@@ -2005,6 +2006,21 @@ class SourceCatalog:
     _passage_docs: tuple[file_passage_terms.Document, ...] = field(repr=False)
     _passage_links: file_passage_links.Links = field(repr=False)
     _spellings: tuple[file_spelling_pairs.Site, ...] = field(repr=False)
+
+    def declaration_evidence(
+        self, question: str, *, expected_commit: str
+    ) -> tuple[DeclarationEvidence, ...]:
+        """Inspect a named Python declaration in this reader's authorized snapshot.
+
+        Calls show the indexed caller and target spans. A key match shows the
+        declaration and a section with the same spelling. Neither establishes
+        runtime behavior. This local view leaves the shortlist unchanged.
+        """
+        if type(expected_commit) is not str or self.catalog.commit != expected_commit:
+            return ()
+        from loom.file_declaration_evidence import associations
+
+        return associations(self, question)
 
     def _checked_limit(self, query: str, request: _Limit) -> tuple[str, ...]:
         name, path, bound, argument, context = request
