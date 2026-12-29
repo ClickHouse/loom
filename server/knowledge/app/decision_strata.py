@@ -74,7 +74,7 @@ from server.auth import fail_closed, machines, namespace_labels
 from server.auth.context import current_auth
 from server.core import audit_label, ch_params, label_scope, leases
 from server.core.background import bounded_gather
-from server.core.ch import current_query_tag, decision_reads, get_client, query_tag
+from server.core.ch import decision_reads, get_client
 from server.core.datetimes import (
     as_aware_utc,
     naive_utc_now_ms,
@@ -198,7 +198,9 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
     a task is open, 503 `draw_busy` while another draw of the namespace holds its claim,
     and 503 `mirror_unread` while the lists that decide which per-item decisions the
     caller reads cannot be read (`_require_decided`). The answer's reads of the drawn
-    items run before the insert, so one that fails stores nothing."""
+    items run before the insert, so a check of those lists that fails there answers
+    `mirror_unread` too and stores nothing, where a resend would answer `task_open` once
+    the task was stored."""
     await require_fleet()
     org, namespace = input.org, input.namespace
     claim = "decision-strata:" + json.dumps([org, namespace])
@@ -237,10 +239,10 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
         ]
         mirrors = await mirrors_of(org, [namespace], live_only=True)
         rows = await _drawn_rows(org, namespace, rule, mining, mirrors)
-        # What the answer reads of the drawn items, read before the insert: a check of the
-        # lists that fails answers 503 with nothing written, as `mirror_unread` does, not
-        # once the task is stored, when a resend would answer `task_open`.
-        read = await _read_of(org, namespace, [r for r in rows if r["row_kind"] == "item"])
+        try:
+            read = await _read_of(org, namespace, [r for r in rows if r["row_kind"] == "item"])
+        except decision_mirror.ListsUnread as e:
+            raise _mirror_unread() from e
         await store.insert_rows(rows)
     return await get(input, rows[0], read=read)
 
@@ -390,10 +392,9 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
         exclude=out.exclude,
     )
     if admission is not None:
-        # Private work, its tag kept to itself: what a caller's draw counts, and the tag
-        # its later statements carry, are the same whether or not its lists refuse a
-        # candidate the mirror stores.
-        with private_work(), query_tag(current_query_tag()):
+        # Private work: what a caller's draw counts is the same whether or not its lists
+        # refuse a candidate the mirror stores.
+        with private_work():
             admitted = await admission.admit(
                 [r["memory_key"] for r in found if r["namespace"] == mirror]
             )
@@ -440,13 +441,19 @@ async def _require_decided(admission: decision_mirror.Admission) -> None:
     (`Admission.undecided`): drawn without its decisions, their share would go to the
     namespace's own and the same seed would draw other items from the same data."""
     if await admission.undecided():
-        raise BackendUnavailableError(
-            "the access lists that decide which per-item decisions the caller reads could "
-            "not be read; nothing was drawn, so resend the draw",
-            retry_after_s=5,
-            reason="mirror_unread",
-            retryable=True,
-        )
+        raise _mirror_unread()
+
+
+def _mirror_unread() -> BackendUnavailableError:
+    """The 503 `mirror_unread` of a draw that could not read the lists that decide which
+    per-item decisions its caller reads: nothing was drawn."""
+    return BackendUnavailableError(
+        "the access lists that decide which per-item decisions the caller reads could "
+        "not be read; nothing was drawn, so resend the draw",
+        retry_after_s=5,
+        reason="mirror_unread",
+        retryable=True,
+    )
 
 
 def _origin(row: Mapping[str, Any]) -> str:

@@ -1671,6 +1671,78 @@ async def test_a_report_whose_check_failed_refuses_and_stores_nothing(
     assert world.inserted == []
 
 
+@pytest.mark.parametrize("action", ["report", "get"])
+async def test_a_refused_callers_statements_read_alike_whatever_the_mirror_holds_at_its_keys(
+    world: World, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """The decision of a precision item of the namespace's own is checked in the mirror,
+    which holds its key once a narrowing moved it there. Fails when, for a caller the list
+    of the item that decision governs from refuses, a report's or a get's statements that
+    count in `Server-Timing`, or the tag they carry, differ between a mirror that holds
+    the key and one that does not: the check tags its own statements, and that tag must
+    end with it."""
+    from server.core.ch import current_query_tag, query_tag, set_query_tag
+
+    world.mirror = MIRROR
+    item = _precision(0, "meeting", "calls")
+    world.add(item)
+    _real_checks(monkeypatch, governing=GOVERNING, opened=set())
+    held: set[str] = set()
+    records = decision_mirror.active_decision_records
+
+    async def mirror_records(org: str, ns: str, keys: list[str], **kw: Any) -> list[Any]:
+        return [r for r in await records(org, ns, keys, **kw) if r.memory_key in held]
+
+    monkeypatch.setattr(decision_mirror, "active_decision_records", mirror_records)
+    check = decision_mirror.source_documents.admitted_copies
+    checks: list[str] = []
+
+    async def admitted_copies(*args: Any) -> Any:
+        checks.append(current_query_tag())
+        set_query_tag("knowledge.mirror.document_admission")  # as the real check tags its own
+        return await check(*args)
+
+    monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
+    statements: list[tuple[str, bool, str]] = []
+
+    def noted(owner: Any, name: str) -> None:
+        inner = getattr(owner, name)
+
+        async def call(*args: Any, **kw: Any) -> Any:
+            statements.append((name, codes_only(), current_query_tag()))
+            return await inner(*args, **kw)
+
+        monkeypatch.setattr(owner, name, call)
+
+    for owner, name in (
+        (app.store, "task_sets"),
+        (app.store, "progress"),
+        (app.store, "stored_report"),
+        (app.store, "insert_rows"),
+        (app.documents, "revision_heads"),
+        (decision_sample, "reviews"),
+        (decision_mirror, "active_decision_records"),
+    ):
+        noted(owner, name)
+
+    async def answered() -> list[tuple[str, str]]:
+        statements.clear()
+        with query_tag("knowledge.suites.decision_sample r1"):
+            await app.handle_decision_sample(_input(action, task_id=TASK))
+        return [(name, tag) for name, private, tag in statements if not private]
+
+    held.add(item["memory_key"])
+    there = await answered()
+    # The mirror's record of the key was read and its item's list asked, as private work.
+    assert ("active_decision_records", True, "knowledge.suites.decision_sample r1") in statements
+    assert checks == ["knowledge.suites.decision_sample r1"]
+    held.clear()
+    none_there = await answered()
+    assert checks == ["knowledge.suites.decision_sample r1"], "no list asked"
+    assert [name for name, _ in there] == [name for name, _ in none_there]
+    assert there == none_there
+
+
 # --- what carries a label ---------------------------------------------------------------------
 
 # A removal entry a document, a decision or a record carries: one admin's label condition

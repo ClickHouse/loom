@@ -1019,7 +1019,9 @@ async def test_a_draw_whose_answer_cannot_count_its_items_is_refused_and_writes_
     yet the answer reads the drawn decisions' reviews under a counting plan of its own
     (`caller_reviews`), which checks whether a narrowing moved one into the mirror. Fails
     when that plan went unread, or its check failed, and the task is stored anyway: the
-    503 would come after the insert, and a resend would answer `task_open`."""
+    503 would come after the insert, and a resend would answer `task_open`. Fails too
+    when it answers otherwise than the draw's own check of those lists does
+    (`mirror_unread`)."""
     item_lists["marked"] = False  # the draw's own admission opens no mirror
     if failed == "plan":
         item_lists["unread"] = True
@@ -1036,9 +1038,15 @@ async def test_a_draw_whose_answer_cannot_count_its_items_is_refused_and_writes_
     monkeypatch.setattr(app.store, "progress", progress)
     monkeypatch.setattr(app.store, "stored_report", stored_report)
     monkeypatch.setattr(app, "get", STRATA_GET)
-    with pytest.raises(BackendUnavailableError, match="access check"):
+    with pytest.raises(BackendUnavailableError) as refused:
         await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
     assert drawn["rows"] == []
+    extra = refused.value.extra
+    assert (extra["reason"], extra["retry_after_s"], extra["retryable"]) == (
+        "mirror_unread",
+        5,
+        True,
+    )
 
 
 async def test_a_drawer_its_list_refuses_reads_as_one_with_no_candidate_in_the_mirror(
