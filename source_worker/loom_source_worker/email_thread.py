@@ -32,9 +32,10 @@ MAILBOX_REFUSED: Final = "mailbox_refused"
 # `outside_bodies`.
 MAIL_TERMS: Final = "mail_terms"
 # The put statuses, and counts, of a mirrored source's thread the member check refuses:
-# no complete report of its mailbox yet, or a list that hashes otherwise. The turn goes
-# on, and the next pass sends the thread again. A thread of a mailbox the turn's own
-# listing did not complete is not sent, and counts MEMBERS_UNKNOWN.
+# its mailbox's latest report is missing or was of an incomplete listing, or its list
+# hashes otherwise than that report. The turn goes on, and the next pass sends the thread
+# again. A thread of a mailbox the turn's own listing did not complete is not sent, and
+# counts MEMBERS_UNKNOWN.
 MEMBERS_UNKNOWN: Final = "mailbox_members_unknown"
 ACCESS_MISMATCH: Final = "access_mismatch"
 # The headers that mark automated mail, by lower-cased name: the server's mail composer

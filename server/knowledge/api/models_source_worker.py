@@ -250,9 +250,10 @@ class KnowledgeSourceWorkerClaimInput(BaseModel):
         "turn names; `qualify_revision` qualifies a revision of a source's spec it holds "
         "beside the assigned one; `mail_members` reports each mailbox's members in the "
         "last commit and sends each thread of a mirrored mail source with its mailbox's "
-        "list once the claim answers `mail_terms`, and the server then writes such a turn's "
-        "thread only when its list hashes to its mailbox's latest report, when that listing "
-        "was complete. A word this server does not know is ignored.",
+        "list once the claim answers `mail_terms`. While every live process runs the member "
+        "check, a mirrored mail source's thread of a turn whose claim listed `mail_members` "
+        "is written only when its list hashes to its mailbox's latest report, when that "
+        "listing was complete. A word this server does not know is ignored.",
     )
     kinds: list[TurnKind] = Field(
         default=["documents"],
@@ -1100,9 +1101,10 @@ class KnowledgeSourceWorkerCommitInput(BaseModel):
         description="With `done`, of a mail source, to a server that lists `mail_terms`: what "
         "the worker's listing of each mailbox's delegates or members found, in place of the "
         "mailbox's stored report; a mailbox the list leaves out reads as not complete. On a "
-        "turn whose claim listed `mail_members`, a mirrored mail source writes a thread only "
-        "when its access list hashes to its mailbox's latest report, when that listing was "
-        "complete. None reports nothing.",
+        "turn whose claim listed `mail_members`, and while every live process runs the "
+        "member check, the server writes a thread of a mirrored mail source only when its "
+        "access list hashes to its mailbox's latest report, when that listing was complete. "
+        "None reports nothing.",
     )
     total_estimate: int | None = Field(
         None,
@@ -1559,7 +1561,7 @@ class KnowledgeSourceWorkerPutOutput(BaseModel):
     # with an original or a transcript `queued`, `upload_required`, `object_mismatch`,
     # `no_extractor`, `extraction_failed` or `extractor_unavailable`, with an issue or
     # email thread's record `invalid_format`, and with an email thread's
-    # `mailbox_refused`, and of a mirrored source's turn whose claim listed `mail_members`
+    # `mailbox_refused`, and of a mirrored source's turn whose claim listed `mail_members`:
     # `mailbox_members_unknown` (its mailbox's latest member report is missing or was of
     # an incomplete listing), `access_mismatch` (a list that names more than addresses,
     # or hashes otherwise than that report) or `acl_too_large` (a list past the

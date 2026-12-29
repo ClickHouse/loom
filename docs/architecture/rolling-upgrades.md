@@ -27138,13 +27138,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       it refuses such a put 503 `fleet_unread` while it cannot read the live processes
       rather than skip the check. A worker deploys apart from the servers and the gate does
       not count it, so an N-1 worker may run turns past the gate. It lists no
-      `mail_members` and reports no members, and a put status it does not know ends its
-      turn at that thread with the last commit's error `internal`, so N checks none of its
-      threads: it writes each as below the gate, with the list its mapping's fetch names
-      unchecked, answers a list past the cap `access_missing`, and a thread written so
-      keeps that list until N's worker sends it again, when the thread changes or its list
-      comes due. The card
-      fields `external_senders`, `sender_exclusions`, `automated_senders` and
+      `mail_members`, so N checks none of its threads and answers it no such status; one
+      would end its turn at that thread with the last commit's error `internal`. N writes
+      each of its threads as below the gate, with the list its mapping's fetch names
+      unchecked, answers a list past the cap `access_missing`, and a thread written so keeps
+      that list until N's worker sends it again, when the thread changes or its list comes
+      due. The card fields `external_senders`, `sender_exclusions`, `automated_senders` and
       `attachment_names`, and terms that state `outside_bodies`, are taken on
       `knowledge.source.worker_assign`, its preview and `knowledge.source.update` only past
       the gate (503 `OVERLOADED`, `reason: "rollout_incomplete"`): N-1 reads the mail
