@@ -46,7 +46,8 @@ const SHARED = "help@example.com";
 const PERSON = "kim@example.com";
 
 // The server's texts by key, or null in a frontend-only checkout.
-let TEXTS: { card_text: Record<string, string>; refusal_text: Record<string, string> } | null = null;
+let TEXTS: { card_text: Record<string, string>; refusal_text: Record<string, string> } | null =
+  null;
 beforeAll(async () => {
   const raw = await repositoryText("sdk", "testdata/refusals/mail_guard.json");
   TEXTS = raw === null ? null : JSON.parse(raw);
@@ -126,7 +127,9 @@ async function mailForm() {
   type(screen.getByRole("spinbutton", { name: "Generation" }), "1");
   type(text("Profile digest"), "ab".repeat(32));
   type(text("Items"), "inbox");
-  fireEvent.click(screen.getByRole("radio", { name: "Every item is meant for the whole namespace" }));
+  fireEvent.click(
+    screen.getByRole("radio", { name: "Every item is meant for the whole namespace" }),
+  );
   await userEvent.click(screen.getByRole("radio", { name: new RegExp(`^${MAIL_WORDS.mail}`) }));
   type(text(MAIL_WORDS.mailboxes), `${SHARED}\n${PERSON}\n${SHARED.toUpperCase()}`);
 }
@@ -169,7 +172,9 @@ describe("a mail source from Add a source", () => {
     expect(body.shape).toBe("email_thread");
     expect(body.upstream_rights).toBe("none");
     expect(body.mailboxes).toEqual([SHARED, PERSON]);
-    expect(body.mailbox_attestations).toEqual([{ address: SHARED, purpose: "support queue", owner: "support team" }]);
+    expect(body.mailbox_attestations).toEqual([
+      { address: SHARED, purpose: "support queue", owner: "support team" },
+    ]);
     expect(body).not.toHaveProperty("mailbox_credential_ack");
     expect(await screen.findByText(`${SHARED}: ${card("mailbox_pending")}`)).toBeInTheDocument();
     expect(screen.getByText(`${PERSON}: ${card("person_address")}`)).toBeInTheDocument();
@@ -271,8 +276,18 @@ describe("a mail source from Add a source", () => {
   // the admin the guard reads a source it does not.
   it("says a save that took no mailbox was not guarded", async () => {
     serve(
-      () => ({ ...behind(), ignored_args: [], mailboxes: [{ ...verdicts()[0], verdict: "pending" }] }),
-      () => ({ name: "help", source_id: "s-1", created: true, changed: true, ignored_args: ["shape", "mailboxes"] }),
+      () => ({
+        ...behind(),
+        ignored_args: [],
+        mailboxes: [{ ...verdicts()[0], verdict: "pending" }],
+      }),
+      () => ({
+        name: "help",
+        source_id: "s-1",
+        created: true,
+        changed: true,
+        ignored_args: ["shape", "mailboxes"],
+      }),
     );
     await mailForm();
     type(text(MAIL_WORDS.mailboxes), SHARED);
@@ -280,7 +295,9 @@ describe("a mail source from Add a source", () => {
     await waitFor(() => expect(saveButton()).toBeEnabled());
     fireEvent.click(saveButton());
     await waitFor(() => expect(toast).toHaveBeenCalled());
-    expect(vi.mocked(toast).mock.calls).toEqual([[MAIL_WORDS.unappliedSaved("help"), "error", { stays: true }]]);
+    expect(vi.mocked(toast).mock.calls).toEqual([
+      [MAIL_WORDS.unappliedSaved("help"), "error", { stays: true }],
+    ]);
   });
 });
 
@@ -296,7 +313,11 @@ describe("a mail source's terms and readers at Add", () => {
     source_id: "",
     created: true,
     changed: true,
-    access_rule: { reader_policy: "source_permission_checked", stores_copy: true, later_matches: false },
+    access_rule: {
+      reader_policy: "source_permission_checked",
+      stores_copy: true,
+      later_matches: false,
+    },
     stores_copy: true,
     includes_later_matches: false,
     item_count: 1,
@@ -304,7 +325,8 @@ describe("a mail source's terms and readers at Add", () => {
     ...over,
   });
   const UNKNOWN = "Terms: known after the worker's first pass";
-  const ADMIN_LIMIT = "At most 7 days (your limit); the provider's terms are known after the worker's first pass";
+  const ADMIN_LIMIT =
+    "At most 7 days (your limit); the provider's terms are known after the worker's first pass";
 
   // Fails when the review words the terms itself, or leaves out the line the preview
   // answered.
@@ -332,7 +354,9 @@ describe("a mail source's terms and readers at Add", () => {
     );
     await mailForm();
     type(text(MAIL_WORDS.mailboxes), SHARED);
-    expect(screen.getByRole("radio", { name: "Only the people each document's list names" })).toBeChecked();
+    expect(
+      screen.getByRole("radio", { name: "Only the people each document's list names" }),
+    ).toBeChecked();
     await review();
     expect(sent(PREVIEW)[0].access).toBe("mirrored");
     await userEvent.click(screen.getByRole("radio", { name: "Everyone in this namespace" }));
@@ -350,7 +374,9 @@ describe("a mail source's terms and readers at Add", () => {
     serve(() => plan());
     await mailForm();
     type(text(MAIL_WORDS.mailboxes), SHARED);
-    await userEvent.click(screen.getByRole("radio", { name: new RegExp(`^${MAIL_WORDS.externalOmit}`) }));
+    await userEvent.click(
+      screen.getByRole("radio", { name: new RegExp(`^${MAIL_WORDS.externalOmit}`) }),
+    );
     type(text(MAIL_WORDS.exclusions), "@example.org");
     await userEvent.click(screen.getByRole("checkbox", { name: MAIL_WORDS.attachmentNames }));
     await review();
@@ -369,7 +395,13 @@ describe("a mail source's card", () => {
     vi.clearAllMocks();
   });
 
-  const ADMIN: SourceCaller = { subject: "ada", admin: true, writer: true, platformAdmin: false, closed: false };
+  const ADMIN: SourceCaller = {
+    subject: "ada",
+    admin: true,
+    writer: true,
+    platformAdmin: false,
+    closed: false,
+  };
   const LIST = "news@example.com";
   const ROOM = "room@example.com";
   const verdict = (address: string, over: Record<string, unknown>) => ({
@@ -452,7 +484,8 @@ describe("a mail source's card", () => {
     await screen.findByText("Assigned to", { selector: "dt" });
   }
 
-  const mailboxRow = () => screen.getByText("Mailboxes", { selector: "dt" }).nextElementSibling as HTMLElement;
+  const mailboxRow = () =>
+    screen.getByText("Mailboxes", { selector: "dt" }).nextElementSibling as HTMLElement;
   const linesOf = (item: HTMLElement) => [...item.children].map((line) => line.textContent);
 
   // Fails when the card leaves out a mailbox, its evidence's line, the "Credential scope
@@ -461,13 +494,20 @@ describe("a mail source's card", () => {
   it("lists each mailbox with its evidence after a pass", async () => {
     await openCard(detail(PASSED()));
     const [shared, list, desk, room] = within(mailboxRow()).getAllByRole("listitem");
-    expect(linesOf(shared)).toEqual([`${SHARED}: ${card("ok_directory").replace("{type}", "shared")}`]);
+    expect(linesOf(shared)).toEqual([
+      `${SHARED}: ${card("ok_directory").replace("{type}", "shared")}`,
+    ]);
     expect(linesOf(list)).toEqual([
       `${LIST}: ${card("ok_directory").replace("{type}", "list")}`,
       card("scope_unverified"),
     ]);
-    expect(linesOf(desk)).toEqual([`desk@example.com: ${card("ok_attested").replace("{purpose}", "Support queue")}`]);
-    expect(linesOf(room)).toEqual([`${ROOM}: ${card("user_mailbox")}`, refusalText("user_mailbox", ROOM)]);
+    expect(linesOf(desk)).toEqual([
+      `desk@example.com: ${card("ok_attested").replace("{purpose}", "Support queue")}`,
+    ]);
+    expect(linesOf(room)).toEqual([
+      `${ROOM}: ${card("user_mailbox")}`,
+      refusalText("user_mailbox", ROOM),
+    ]);
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
@@ -532,7 +572,9 @@ describe("the mail fields", () => {
     expect(mailFields(draft({ on: false }))).toEqual({});
     expect(mailFields(draft({ mailboxes: "" }))).toBeNull();
     expect(mailFields(draft({ mailboxes: "not an address" }))).toBeNull();
-    expect(mailFields(draft({ attestations: { [SHARED]: { purpose: "queue", owner: "" } } }))).toBeNull();
+    expect(
+      mailFields(draft({ attestations: { [SHARED]: { purpose: "queue", owner: "" } } })),
+    ).toBeNull();
     expect(mailFields(draft({ ack: true }))).toEqual({
       shape: "email_thread",
       mailboxes: [SHARED],
@@ -545,7 +587,16 @@ describe("the mail fields", () => {
     const mail = { shape: "email_thread" as const, mailboxes: [SHARED] };
     expect(mailUnapplied({}, {})).toBe(false);
     expect(mailUnapplied(mail, {})).toBe(true);
-    expect(mailUnapplied(mail, { mailboxes: [], ignored_args: ["mailbox_credential_ack"] })).toBe(true);
+    expect(mailUnapplied(mail, { mailboxes: [], ignored_args: ["mailbox_credential_ack"] })).toBe(
+      true,
+    );
     expect(mailUnapplied(mail, { mailboxes: [], ignored_args: ["paused"] })).toBe(false);
+    // A server that runs the guard but not the sender rules ignores only those.
+    expect(
+      mailUnapplied(mail, {
+        mailboxes: [],
+        ignored_args: ["external_senders", "attachment_names"],
+      }),
+    ).toBe(false);
   });
 });

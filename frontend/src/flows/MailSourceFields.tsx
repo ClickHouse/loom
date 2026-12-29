@@ -43,7 +43,8 @@ export const MAIL_WORDS = {
   reads: "What the source reads",
   documents: "Documents",
   mail: "Mailbox or list archive",
-  mailHint: "A shared, group or list mailbox, each thread one document. A person's mailbox is refused.",
+  mailHint:
+    "A shared, group or list mailbox, each thread one document. A person's mailbox is refused.",
   mailboxes: "Mailboxes",
   mailboxesNote: "One address a line: a shared, group, list or resource mailbox, never a person's.",
   mailboxesWrong: "Each line is one email address.",
@@ -79,16 +80,14 @@ export const MAIL_WORDS = {
     `${name} was assigned without its mailboxes: the server that took the save does not read mail sources yet, so no guard checks it. Pause or remove the source, then assign it again once every Loom process runs this release.`,
 } as const;
 
-// The mail fields, which a server a release behind names in `ignored_args`.
-const MAIL_FIELDS = new Set([
+// The fields the mailbox guard reads, which a server that runs no guard names in
+// `ignored_args`. A server that runs the guard but not the sender rules ignores only
+// those, so they say nothing of whether the guard ran.
+const GUARD_FIELDS = new Set([
   "shape",
   "mailboxes",
   "mailbox_attestations",
   "mailbox_credential_ack",
-  "external_senders",
-  "sender_exclusions",
-  "automated_senders",
-  "attachment_names",
 ]);
 
 /** What the mail fields hold: off for a source of documents. */
@@ -130,12 +129,15 @@ export function mailboxesOf(text: string): string[] {
 
 /** Why the typed mailboxes cannot be sent, or "". */
 export function mailboxesProblem(addresses: string[]): string {
-  return addresses.some((a) => a.length > ADDRESS_MAX || !ADDRESS_RE.test(a)) ? MAIL_WORDS.mailboxesWrong : "";
+  return addresses.some((a) => a.length > ADDRESS_MAX || !ADDRESS_RE.test(a))
+    ? MAIL_WORDS.mailboxesWrong
+    : "";
 }
 
 /** Why the typed sender exclusions cannot be sent, or "". */
 export function exclusionsProblem(exclusions: string[]): string {
-  return exclusions.length > EXCLUSIONS_MAX || exclusions.some((e) => e.length > ADDRESS_MAX || !EXCLUSION_RE.test(e))
+  return exclusions.length > EXCLUSIONS_MAX ||
+    exclusions.some((e) => e.length > ADDRESS_MAX || !EXCLUSION_RE.test(e))
     ? MAIL_WORDS.exclusionsWrong
     : "";
 }
@@ -179,7 +181,9 @@ export function mailTermsLines(out: MailTerms): string[] {
  *  and a refused one's refusal. */
 export function mailboxLines(mailboxes: MailboxVerdict[] | undefined): string[] {
   return (mailboxes ?? []).flatMap((m) =>
-    [`${m.address}: ${m.text}`, m.scope_text, m.verdict === "refused" ? m.refusal : ""].filter(Boolean),
+    [`${m.address}: ${m.text}`, m.scope_text, m.verdict === "refused" ? m.refusal : ""].filter(
+      Boolean,
+    ),
   );
 }
 
@@ -199,14 +203,14 @@ export function MailboxList({ mailboxes }: { mailboxes: MailboxVerdict[] }) {
   );
 }
 
-/** Whether an answer to `sent`'s mail fields comes from a server a release behind: it
- *  answers no `mailboxes` and names the fields it ignored, so no guard reads the source. */
+/** Whether an answer to `sent`'s mail fields comes from a server that runs no mailbox
+ *  guard: it answers no `mailboxes` or names a guard field it ignored. */
 export function mailUnapplied(
   sent: Partial<SourceAssignment>,
   out: { mailboxes?: MailboxVerdict[]; ignored_args?: string[] },
 ): boolean {
   if (sent.shape === undefined) return false;
-  return !out.mailboxes || (out.ignored_args ?? []).some((f) => MAIL_FIELDS.has(f));
+  return !out.mailboxes || (out.ignored_args ?? []).some((f) => GUARD_FIELDS.has(f));
 }
 
 /** Whether the guard refuses any mailbox an answer names. */
@@ -244,7 +248,9 @@ export function MailSourceFields({
   const change = (next: Partial<MailDraft>) => onDraft({ ...draft, ...next });
   const addresses = mailboxesOf(draft.mailboxes);
   const wrong = draft.mailboxes.trim() ? mailboxesProblem(addresses) : "";
-  const exclusionsWrong = draft.exclusions.trim() ? exclusionsProblem(mailboxesOf(draft.exclusions)) : "";
+  const exclusionsWrong = draft.exclusions.trim()
+    ? exclusionsProblem(mailboxesOf(draft.exclusions))
+    : "";
   const attest = (address: string, next: Partial<{ purpose: string; owner: string }>) => {
     const held = draft.attestations[address] ?? { purpose: "", owner: "" };
     change({ attestations: { ...draft.attestations, [address]: { ...held, ...next } } });
@@ -272,7 +278,9 @@ export function MailSourceFields({
               onChange={(value: string) => change({ mailboxes: value })}
               disabled={disabled}
               {...fieldError(`${id}-mailboxes-error`, wrong)}
-              aria-describedby={wrong ? `${id}-mailboxes-error ${id}-mailboxes-note` : `${id}-mailboxes-note`}
+              aria-describedby={
+                wrong ? `${id}-mailboxes-error ${id}-mailboxes-note` : `${id}-mailboxes-note`
+              }
             />
             <p id={`${id}-mailboxes-note`} className="mt-1 text-xs text-text-muted">
               {MAIL_WORDS.mailboxesNote}
@@ -326,8 +334,16 @@ export function MailSourceFields({
             onChange={(value) => change({ external: value })}
             disabled={disabled}
             options={[
-              { value: "include", label: MAIL_WORDS.externalInclude, hint: MAIL_WORDS.externalIncludeHint },
-              { value: "omit_bodies", label: MAIL_WORDS.externalOmit, hint: MAIL_WORDS.externalOmitHint },
+              {
+                value: "include",
+                label: MAIL_WORDS.externalInclude,
+                hint: MAIL_WORDS.externalIncludeHint,
+              },
+              {
+                value: "omit_bodies",
+                label: MAIL_WORDS.externalOmit,
+                hint: MAIL_WORDS.externalOmitHint,
+              },
               { value: "exclude", label: MAIL_WORDS.externalExclude },
             ]}
           />
@@ -341,7 +357,9 @@ export function MailSourceFields({
               disabled={disabled}
               {...fieldError(`${id}-exclusions-error`, exclusionsWrong)}
               aria-describedby={
-                exclusionsWrong ? `${id}-exclusions-error ${id}-exclusions-note` : `${id}-exclusions-note`
+                exclusionsWrong
+                  ? `${id}-exclusions-error ${id}-exclusions-note`
+                  : `${id}-exclusions-note`
               }
             />
             <p id={`${id}-exclusions-note`} className="mt-1 text-xs text-text-muted">
