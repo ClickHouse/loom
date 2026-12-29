@@ -4326,8 +4326,10 @@ its update's dry run, and so its card's **Renew**, answers 422 `nothing_to_previ
 the card words as nothing to acknowledge. Only a person ends that withhold: a person with
 the admin role declares `none` again, as the card's banner then says,
 `loom knowledge source update --namespace <ns> --name <source> --upstream-rights none`, or
-a person sends the source's assignment again over HTTP. The same assignment sent again by
-a bot, a service account or an agent over MCP is applied and leaves the source withheld.
+a person sends the source's assignment again over HTTP, which its preview answers with
+`changed: true`, so the source's **Edit assignment** can save `none` declared again. The
+same assignment sent again by a bot, a service account or an agent over MCP is applied,
+changes nothing, as its preview answers, and leaves the source withheld.
 
 No acknowledgement can be given ahead of that first report to a table source that declares
 `none`, since until then it takes none: its update's dry run answers 422
