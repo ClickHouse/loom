@@ -35,6 +35,7 @@ from server.core.cell import ORG_MAX_BYTES
 from server.core.errors import IdentityIncompleteError, register_exception_handler
 from server.core.invisible_chars import export_ranges, strip_invisible
 from server.core.listed_names import (
+    LISTED_BYTES,
     NAME_NOT_SHOWN,
     leading_names,
     names_fit,
@@ -305,12 +306,12 @@ def test_a_quoted_name_is_within_the_bound_as_it_is_written() -> None:
     marks = "'\"" * 255 + "'"
     at_bound = quoted_name(marks)
     assert at_bound == "'" + r"\x27\x22" * 255 + r"\x27'"
-    assert len(at_bound.encode()) == 2_046
+    assert len(at_bound.encode()) == LISTED_BYTES
     assert shown_name(marks + "a") == marks + "a"
     assert quoted_name(marks + "a") == NAME_NOT_SHOWN
     for control, escape in (("\b", r"\x08"), ("\f", r"\x0c")):
         assert quoted_name(control * 511) == "'" + escape * 511 + "'"
-        assert len(quoted_name(control * 511).encode()) == 2_046
+        assert len(quoted_name(control * 511).encode()) == LISTED_BYTES
         assert shown_name(control * 512) == control * 512
         assert quoted_name(control * 512) == NAME_NOT_SHOWN
     # 227 fillers and three letters, and 170 supplementary selectors and four letters, are
@@ -334,7 +335,7 @@ def test_a_log_line_lists_the_leading_names_within_the_bound_and_counts_the_rest
     # Two names and the `, ` between them at the bound are the whole list.
     first, second = quoted_name("a" * 1_020), quoted_name("b" * 1_020)
     assert leading_names([first, second]) == (f"{first}, {second}", 0)
-    assert len(f"{first}, {second}".encode()) == 2_046
+    assert len(f"{first}, {second}".encode()) == LISTED_BYTES
     # One byte past the bound, the list ends between the two.
     longer = quoted_name("b" * 1_021)
     assert leading_names([first, longer]) == (first, 1)
@@ -355,7 +356,7 @@ def test_an_entry_past_the_bound_alone_ends_the_list_of_leading_names_before_it(
     # Two names written as one address: at the bound, and one byte past it.
     at_bound = f"{quoted_name('a' * 1_021)}/{quoted_name('b' * 1_020)}"
     over = f"{quoted_name('a' * 1_021)}/{quoted_name('b' * 1_021)}"
-    assert (len(at_bound.encode()), len(over.encode())) == (2_046, 2_047)
+    assert (len(at_bound.encode()), len(over.encode())) == (LISTED_BYTES, LISTED_BYTES + 1)
     assert leading_names([at_bound]) == (at_bound, 0)
     assert leading_names([over]) == ("", 1)
     assert leading_names([over, "'c'"]) == ("", 2)

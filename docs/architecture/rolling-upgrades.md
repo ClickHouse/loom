@@ -27270,22 +27270,42 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/api.sessionRefresh.test.ts` check N's side; the mixed-version gate does
       not check this rule.
 
-1076. **The audit row of a per-item decision's read names the item it governs from** (no
-      migration; a stored form: a `row_labels` entry with `items`). N's
-      `memory.sensitive_read` row of a read of a per-item decision by key, by id or
-      through its history, filed under the collection, carries in `row_labels` an entry
-      of the collection's shadow with no label set and, under `items`, the mirror and the
-      address of the item the decision governs from
-      ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`,
-      `erasure.export`, namespace snapshot audit tail and `memory.lineage` audit chain
-      serve that row only to a caller the item's current list admits, and never the
-      entry. N-1 writes the row with no entry, which both builds serve to every reader of
-      the collection, as N-1 serves its own rows. N-1 judges N's entry by its columns
-      alone, which no label scope admits: it serves N's row to nobody and never the entry,
-      so no reader reads on N-1 a row N refuses it, and a reader N admits finds the row on
-      N alone. A rollback leaves N's rows stored, which N-1 serves to nobody until N serves
-      again. `tests/unit/test_audit_label.py` checks both readings of the entry; the
-      mixed-version gate does not check this rule.
+1076. **The audit row of a per-item decision's read names the item it governs from, and that
+      of a write drawn from per-item reads keeps no document it cited** (no migration; a
+      stored form: a `row_labels` entry with `items`). N's `memory.sensitive_read` row of a
+      read of a per-item decision by key, by id or through its history, filed under the
+      collection, carries in `row_labels` an entry of the collection's shadow with no label
+      set and, under `items`, the mirror and `address_hmac`, a hash keyed by the root secret
+      of the address of the item the decision governs from
+      ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`, `erasure.export`,
+      namespace snapshot audit tail and `memory.lineage` audit chain serve that row only to
+      a caller the decision's own check admits through the collection's live mirror while
+      the decision governs from that item, and never the entry. Until
+      `decision_gates.per_item_ready` holds, the collection has no live mirror read through
+      its items (`decision_mirror.item_mirror` answers ''), so N serves the row to nobody,
+      as it answers the decision as missing. N-1 writes the row with no entry, which both
+      builds serve to every reader of the collection, as N-1 serves its own rows. N-1 judges
+      N's entry by its columns alone, which no label scope admits: it serves N's row to
+      nobody and never the entry, so no reader reads on N-1 a row N refuses it, and a reader
+      N admits finds the row on N alone. N reads an entry that names its item by anything
+      but `address_hmac` as unreadable and serves its row to nobody. Both builds share the
+      root secret; a row written before a rotation of it, or brought by an absorb from a
+      deployment under another root secret, is served to nobody. N's audit row of a write
+      whose label carries per-item items keeps the `derived_from` references to memory keys
+      and none to a document (`knowledge:`; `labels.audited_refs`), and no N row keeps a
+      `source_resource_id` that cites a document (`audit_label.stored_subject`), the
+      transport's row of `decision.record` and `memory.move` and the decision miner's row
+      included. The row of any other write keeps every reference on both builds, and
+      labelled outputs list its cited items on both. N-1 keeps them all, and both builds
+      serve its rows to a reader the row's labels admit; a write N-1 stored from per-item
+      reads lists its cited documents in labelled outputs, which a write N stored does not.
+      A namespace snapshot's audit tail leaves out every `knowledge:` reference of
+      `derived_from` on both builds (`audit_label.without_items`); a `knowledge:`
+      `source_resource_id` of an N-1 row it leaves out on N and keeps on N-1. N-1 serves N's
+      write rows as stored. A rollback leaves N's rows stored: N-1 serves N's read rows to
+      nobody until N serves again, and N's write rows without the references N never stored.
+      `tests/unit/test_audit_label.py` checks both readings of the entry and the stored form
+      of both rows; the mixed-version gate does not check this rule.
 
 1077. **A `.eml` or `.mbox` upload is threaded into one document a thread**
       (`526_mail_upload_gate.sql`, no statement; `mail_ingest.MAIL_UPLOAD_MIGRATION`). N's
@@ -27440,6 +27460,263 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       leaves nothing behind, since N writes no new column or row.
       `tests/unit/test_decision_review_rights.py` checks the rules and the owner on write and
       read; the mixed-version gate does not check this rule.
+
+1082. **A source's collection-wide acknowledgement follows what its upstream keeps per
+      item** (`528_knowledge_source_card_acl_columns.sql`; wire change:
+      `table_contract.acl_columns` on `knowledge.source.worker.commit`,
+      `access_rule.acknowledgement_needed` on the source list, inspect and assignment
+      preview answers, and the `applied` of `knowledge.source.update` (rule 1074) names an
+      attestation's stamp). N asks the acknowledgement of rule 1044 of a shared github
+      source only once a person attested its private repositories (`github.attested`), of
+      a worker source that runs a mapped spec (`mcp_mapped`, `http_mapped`) whatever it
+      declared, and of a table source whose profile reads none of its table's access
+      columns (`acl_columns: ignore`), which the worker reports in the `table_contract` of
+      each commit, the first sent before any upload, and N keeps in the source card's
+      `acl_columns` column (`exposure.card_needs_ack`). N-1 takes that first commit as any
+      progress commit. N-1 keeps that column through its card writes (`rmt_carry`, rule 2)
+      and none of its decisions reads it, so its assignment of such a source from any
+      caller, or a person's declaration of `none` on it, can clear the due stamp N stored
+      (`_unneeded_cleared`, `collection_wide_ack.acknowledge`), and N stamps the source
+      again at its next commit that N serves. On N only a person's call over HTTP clears a
+      due stamp the card no longer needs: the same assignment sent again by a bot, a
+      service account or an agent over MCP is applied and keeps the stamp, as does their
+      switch of the source to `mirrored`, where the stamp withholds nothing, so their
+      switch back to namespace access finds the source withheld (`_unneeded_cleared`); N-1
+      clears the stamp on each of those calls. N's access rule states in
+      `acknowledgement_needed`, which N-1 leaves out, whether the source needs the
+      acknowledgement as it stands, its card counted, and N's source card names the
+      declaration of `none` again, in place of Renew in its banner, only for a due source
+      that declares `none` whose rule says false, where Renew's refusal reads as nothing
+      to acknowledge. A rule N-1 answers names no declaration, so the card never offers
+      one that N-1 would take for a source whose card still needs the acknowledgement, and
+      a person who follows it while N-1 serves clears on N-1 a stamp N clears too. N-1's
+      commit model ignores `table_contract.acl_columns` and does not name it in
+      `ignored_args`, which lists top-level keys only, and N-1 stores the contract of a
+      turn's last commit alone, as N does without that key. An N-1 worker reports nothing,
+      and N reads an empty `acl_columns` as nothing reported (`table_reported`): the card
+      keeps what an N worker last recorded, and a source whose card records nothing is
+      decided by its declaration. A commit whose report stamps the source
+      (`collection_wide_ack.table_reported`) and an update that attests private
+      repositories (`sources._acknowledged_update`, through `register`) read the mark of
+      rule 1044 (`keeping`, `instances.fleet_state_cached`): before it the source is due
+      with no deadline (a table source's row unchanged and only its card saying so, from
+      which a stamp pass after the mark stores the grace deadline, until its next such
+      commit withholds it), and from it the source is withheld at once with no grace
+      period, and a person's update without the dry run's hash is refused 422
+      `acknowledgement_required`. Before an N worker's first report, N takes no
+      acknowledgement of a table source that declares `none` (an update's dry run 422
+      `nothing_to_preview`, a hash 422 `nothing_to_acknowledge`), so from the mark such a
+      source whose profile reads none of the access columns is withheld from that worker's
+      first commit until a person with the admin role renews it on its card; one declared
+      `per_item` beforehand holds the acknowledgement stored with that declaration, by the
+      update of a person with the admin role, sent with the dry run's hash
+      (`collection_wide_ack.acknowledge`), or by a person's assignment of a source that
+      person assigned (`collection_wide_ack.register`), and the report stamps nothing
+      (`_unacknowledged`). Builds that cannot be read refuse such a commit, and such an
+      update without a valid hash, with a retryable 503 (`fleet_unread`), and nothing is
+      written. N-1 reports `514_collection_wide_ack_gate.sql`, so the mark holds while N-1
+      and N serve, and N-1 withholds a source N stamped too: it takes any worker source
+      holding a due stamp and every shared github source. A mapped-spec source that holds
+      no acknowledgement and no deadline serves on N and reads `ack_due`, and a stamp pass
+      N runs (`stamp_due`) stores now plus `knowledge_collection_wide_ack_grace_days`; a
+      deadline an N-1 rewrite clears is stored again by a later pass. N-1 still asks a
+      mapped spec's assignment for `upstream_rights` and stores it, which N reads as
+      nothing; N names one sent in `applied` (`mapped_spec`) and refuses it on an update
+      (422 `upstream_rights`). N's dashboard sends no declaration for a mapped spec, which
+      N-1 refuses from a person (422 `upstream_rights_missing`), and offers Renew to such
+      a source withheld while it declares `none`, whose dry run N-1 answers 422
+      `nothing_to_preview`, as it takes no acknowledgement of it: the person saves or
+      renews again. N's source card names the declaration of an undeclared source as its
+      dry run and then the same command with the hash, or `none` alone where the rule says
+      `acknowledgement_needed` false; for a table source whose card says it ignores the
+      access columns, N-1 counts no card column but mail, so it answers the dry run of
+      `none` 422 `nothing_to_preview` and the hash N printed 422 `nothing_to_acknowledge`,
+      and writes nothing: the person runs the steps again until N answers them. A github
+      source of public repositories that was due or withheld serves on N, which checks and
+      stamps no grant against it, while N-1 still withholds it past its deadline and
+      stamps it at a grant write. N answers a github add's dry run with the
+      acknowledgement once its probe finds a private repository (`sources._as_attested`)
+      and without one otherwise, and N-1 asks it of every shared github add, so a person's
+      add N checked without one that reaches N-1 is refused 422 `acknowledgement_required`
+      and is checked again. N-1 answers an update that sends
+      `private_repositories_attested` beside `collection_wide_ack` with 422
+      `collection_wide_ack_alone`, and beside `dry_run` with 422 `nothing_to_preview`, and
+      writes nothing; it stores the attestation sent without them and asks no
+      acknowledgement of its own. N's dashboard sends either only after N answered 422
+      `acknowledgement_required`, so when the follow-up reaches N-1, Edit items shows
+      N-1's refusal and the person saves again, and N's CLI prints the refusal and exits
+      with status 1. N-1's CLI refuses `--dry-run` or `--collection-wide-ack` beside
+      `--private-repositories-attested` before any call (exit 2), and N-1's Edit items
+      shows the 422 `acknowledgement_required` N answers its statement. N's update answer
+      always carries `applied`, `[]` when the update stored nothing due, and names there
+      the stamp an attestation from a bot or a service token stored; N-1's answer has none
+      (rule 1074), and an attestation N-1 stores stamps nothing. A rollback leaves the
+      column and every due stamp N stored: N-1 withholds those sources past their
+      deadline, a person ends the stamp of a table or mapped-spec source with a
+      declaration (`none`, or `per_item` with Renew) and that of a github source with
+      Renew, and a github source of public repositories takes the acknowledgement again,
+      one with no deadline getting the grace of N-1's next stamp pass; N reads the column
+      again on the next upgrade. `tests/unit/test_collection_wide_ack.py` checks what
+      needs the acknowledgement, the mark and an unread fleet for both stamps, the
+      mapped-spec grace, that only a person's assignment clears a stamp the card no longer
+      needs, a switch to `mirrored` and back included, and `acknowledgement_needed` on the
+      list, inspect and preview answers, `tests/unit/test_source_worker_ops.py` the
+      commit's report and the stored contract without it,
+      `tests/unit/test_card_columns.py` and `tests/unit/test_catalog_store.py` the column
+      through card writes and the dump, `tests/unit/test_mcp_person_fields.py` and
+      `tests/unit/test_cli_knowledge_source.py` the declaration and the CLI,
+      `tests/unit/test_collection_wide_ack_stamp.py` the stamp pass's read of the config
+      and the card, `tests/unit/test_knowledge_source_github.py` the attestation through
+      the update op, `frontend/src/flows/EditSourceItemsDialog.test.tsx` the dashboard's
+      follow-up, `frontend/src/flows/AssignedSourceEdit.test.tsx` and
+      `frontend/src/flows/sourceDetail/Acknowledgement.test.tsx` a mapped spec's forms and
+      Renew, the card's declaration of `none` for a source whose rule says it needs no
+      acknowledgement and Renew's words there, and the undeclared source's update command,
+      and `source_worker/tests/test_table_reader.py` and
+      `source_worker/tests/test_table_contract.py` the worker's report in every commit and
+      before the first upload; the mixed-version gate does not check this rule.
+
+1083. **A review of a per-item decision stores text drawn from its own item, and a
+      correction previews with `dry_run`** (no migration;
+      `labels.refuse_drawn_from_other_items`). N stores a correction, note or reason for
+      a per-item decision in place when the reviewer's per-item reads hold only its own
+      item, and refuses text drawn from any other item 422 `derived_from_mirror` with
+      `items` and `items_total`. N-1 refuses such text from a reviewer with any per-item read
+      (`labels.refuse_drawn_from_items`), or answers the id as missing (rule 1081), so a
+      review that lands on N-1 refuses where N stores: it writes nothing, and neither
+      build stores text drawn from an item the decision's reads do not check. N-1 has no
+      `dry_run` on `decision.review` and refuses the key 422 `UNKNOWN_ARGUMENT`
+      (`arg_check.DRY_RUN_KEYS`) rather than correct for real; N echoes it
+      (`APPLIED_FIELDS`). The dashboard's editor says nothing for a refusal of its dry run
+      other than `derived_from_mirror`, so one that lands on N-1 shows nothing and the save
+      answers for itself. A rollback leaves nothing behind: N writes no new column or row,
+      and a correction it stored is a version N-1 reads.
+      `tests/unit/test_decision_review_item_text.py`, `tests/unit/test_per_item_write.py`
+      and `tests/integration/test_mined_decision_review.py` check N's half; the
+      mixed-version gate does not check this rule.
+
+1084. **A text printed on one line with its fence markers holds no line break of any
+      kind** (no migration, no setting, no wire field; `one_line` in
+      `server/memory/domain/prompt_fence.py`). In a text printed on one line with its
+      markers through `data_on_line` or as a document owner's path (a copied hit's line in
+      an MCP text, a copied row's line and a document's title and path in a file hook's
+      block, a copied hit's type in a reader block), N writes as a blank every character
+      that ends a line (a carriage return, a next-line control and a line or paragraph
+      separator among them), where N-1 writes a line feed alone, so a text that holds one
+      prints on one line on N and, to a reader that ends a line at that character, on
+      several on N-1. A line that splits its text on blanks before it is fenced (a check's
+      line, the candidate lines of a deep ask) is the same on both builds. Nothing stored
+      changes, and a client reads either line. A rollback needs no step.
+      `tests/unit/test_prompt_fence.py` checks N's side; the mixed-version gate does not
+      check this rule.
+
+1085. **A `namespace` erasure deletes the `memory.ask` precedents whose window names a
+      memory row of the namespace, and a `user_id` or `namespace` erasure moves the org's
+      write mark around its steps** (no migration, no wire field, no stored form; the
+      statements of `ask_precedents.delete`): both builds delete a namespace's precedents
+      from `loom.memory_ask_precedents` with their own statement over columns of the
+      baseline schema. N selects by `namespace` or by `window_namespaces`
+      (`predicates.PRECEDENT_NS_EQ`), for one namespace and for a list, and N's census
+      counts the table by the predicate N deletes by; a speaker erasure on N deletes the
+      precedents of its namespaces by the same predicate. Each build moves the write marks
+      its own saga moves: N's `user_id`, `namespace` and `namespace_list` sagas move the
+      org-wide mark (`namespace_write_marks.bump`) before their first step and again after
+      the last step of `NAMESPACE_STEPS`, or of the `USER_STEPS` the user saga's loop
+      runs, and N's replay of one moves it before its first step and after its last; a
+      session erasure moves none on either build. Both builds read a mark the same way. So
+      the precedents whose window names a memory row of the namespace are deleted, and the
+      org's mark is moved around the steps, by a saga build N runs. An
+      `ask_precedents.delete` that either build recorded as completed is not run again,
+      unless the saga's last census counted a row of `loom.memory_ask_precedents`, and a
+      saga resumed on N moves both marks. No operator step: a `namespace` erasure
+      requested once every replica runs N deletes by both columns. A rollback restores
+      N-1's statement and marks; a mark N wrote is a time, and nothing else is left
+      behind. `tests/unit/test_erasure_cache_key_axis.py` and
+      `tests/unit/test_restore_reconcile.py` check N's side; the mixed-version gate does
+      not check this rule.
+
+1086. **The `min_reply_chars` a `live.query` refusal names** (no migration, no setting, no
+      wire field; `_add_fences`, `widest_times` and `_with_a_row` in
+      `server/live/app/query.py`, `_size` in `server/core/read_envelope.py`, `fit_entry`
+      in `server/knowledge/app/composite_run.py`). Over MCP the fence wraps a value of a
+      table's `constants` where a row has that field wrapped, so the reply with no rows
+      can hold as written a constant that the reply with its first row holds wrapped: a
+      text beside a copied row, a person beside a row that holds `memory_key` or a basis.
+      When N fits the rows to the reply it adds the markers around the constants fenced
+      beside the first row to that row's size, so the `min_reply_chars` of a
+      `reply_budget_too_small` refusal is larger by them and the call sent again with that
+      `reply_chars` answers its first row. N-1 leaves those markers out: the call sent
+      again with the `min_reply_chars` N-1 named can answer `ok` with no rows and a
+      `cut.next` on N-1, and is refused with the larger one on N. N counts the markers
+      around the constants fenced beside a later row from the second row on, where N-1
+      takes rows off a filled reply that is over by them, so a preview of the same call
+      can hold a different number of rows on the two builds, and its `cut` names the rest
+      on both. N also measures the reply with no rows with every time it names written at
+      its widest, six digits before any fraction: a call's `stats.elapsed_ms`, each
+      coverage leg's `ms`, and for a composite call each part's `elapsed_ms` and the times
+      in its coverage, its parts' coverage and their answers, a search's
+      `fallback_elapsed_ms`, `loop_lag_ms` and `stage_ms` among them; a number there whose
+      JSON is longer than that counts as written. N fits a composite call's entry to its
+      share with its times counted the same way, so the entry leaves out the same results
+      whatever time its parts took; N-1 counts them as the parts ran, so an entry within
+      those digits of its share keeps on N-1 a result N leaves out, and its `cut` names
+      what is left out on both. N measures the reply with no rows with each of two
+      coverage blocks, the one it writes and the one a reply that holds a row writes, and
+      keeps the larger measure: the second has no sentence on an empty answer, so it can
+      keep the legs' hits and times where the first is cut to its bound. N measures the
+      filled reply the same way, with its times at their widest, so the rows a preview
+      keeps do not turn on the run's time, where N-1 measures it as the run wrote it. On
+      every read that answers a summary view of its coverage, N cuts the block to its
+      bound with each leg's `ms` read at six digits, so the cuts a block takes are the
+      same whatever time its legs took; N-1 reads the time as the leg ran, so a block
+      within five characters a timed leg of its bound keeps on N-1 the hits and times N
+      cuts, and a client reads either block. A refusal so names the same `min_reply_chars`
+      whatever time the refused run took. It is larger than the one N-1 names by the
+      digits each of those times is short of six and, where only the reply that holds a
+      row keeps its legs' hits and times, by what those are longer than the sentence on an
+      empty answer, which HTTP writes once and MCP twice. On N-1 a call sent again with
+      the `min_reply_chars` it was given is refused again, with a larger one, when its
+      time is a digit longer. Neither build sends a reply over its budget, and in the
+      `objects` and `csv` formats and over HTTP the two builds differ by that room for the
+      times and by the coverage block alone. A rollback needs no step.
+      `tests/unit/test_live_query_budget.py`, `tests/unit/test_read_envelope.py` and
+      `tests/unit/test_composite_run.py` check N's side; the mixed-version gate does not
+      check this rule.
+
+1087. **The deep pass of `memory.ask` takes its row cap a row of each memory at a time**
+      (no migration; no wire field added or removed; no stored row changes shape). The
+      deep pass joins the evidence links of the memories it opens to their source turns,
+      the rows ordered by memory key, and of one memory its scoped turns first, then its
+      oldest. Of the rows probation does not hold, N keeps 400, taken one row of each
+      memory at a time, before the high-content check and the character bounds read them,
+      where N-1 keeps the first 400 in that order. N leaves the window turns of a memory
+      that has a scoped turn, which never open, out of that count; N-1 counts them. One
+      extraction call links a memory to every turn of its window when it finds no turn
+      that supports the memory, and a memory that later calls restate gains their links,
+      so one memory can hold 400 links or more. Where the memory whose key sorts first
+      holds that many, an ask whose deep pass runs on N-1 opens that memory's turns and
+      none of the memories sorted after it, and the same ask on N opens turns of those
+      memories too, inside the character bounds, so its answer and its `deep_chars` can
+      differ between the two builds while both serve. Where the memories an ask opens hold
+      400 such rows or fewer between them, both builds keep every row and open the same
+      turns. The read writes nothing, so a rollback needs no step, and no operator step is
+      needed. `tests/unit/test_memory_ask_deep_evidence.py` and
+      `tests/unit/test_ask_holds_out_external_turns.py` check N's side, and the
+      mixed-version gate does not check this rule.
+
+1088. **`curator.status` says when it did not count the proposal decisions** (no
+      migration, no stored form; one wire field added, `proposals.decided_unavailable`):
+      when the decisions of the last 30 days carry more than 1,000 labels, N counts none
+      of them and answers `decided_unavailable: "too_large"` with `decided_7d`,
+      `accepted_7d`, `rejected_7d`, `accepted_30d` and `rejected_30d` at 0, and the rest
+      of the section as always. N-1 sends no such field. N's dashboard and
+      `loom curator status` read a missing field as counts that were computed, so they
+      show what an N-1 replica answers; N-1's dashboard and SDKs ignore the field, so a
+      tab on N-1's bundle shows the zeros an N replica answers past the bound as counts.
+      Nothing is stored, so a rollback leaves nothing behind.
+      `tests/unit/test_curator_status.py`, `tests/unit/test_cli_curator.py` and
+      `frontend/src/views/admin/Curator.test.tsx` check N's side; the mixed-version gate
+      does not check this rule.
 
 ## What checks them
 

@@ -35,6 +35,8 @@ from server.erasure.store.predicates import (
     READ_NS_HAS_ANY,
     SHADOW_CLUSTERS_EQ,
     SHADOW_CLUSTERS_IN,
+    WINDOW_NS_HAS,
+    WINDOW_NS_HAS_ANY,
 )
 from server.erasure.store.rows import MutationRow
 from server.settings import settings
@@ -771,12 +773,14 @@ def ns_list_predicate(where: str) -> str:
     """`namespace = {ns:String}` → `namespace IN {ns:Array(String)}`, inside a longer
     column name too (`memory_namespace`), and the same for a label item's `mirror` and a
     shadow's clusters (`SHADOW_CLUSTERS_EQ`); `has(namespaces_read, {ns:String})` →
-    `hasAny(namespaces_read, {ns:Array(String)})`."""
+    `hasAny(namespaces_read, {ns:Array(String)})`, and the same for a precedent's
+    `window_namespaces`."""
     return (
         where.replace(SHADOW_CLUSTERS_EQ, SHADOW_CLUSTERS_IN)
         .replace(NS_EQ, NS_IN)
         .replace(MIRROR_NS_EQ, MIRROR_NS_IN)
         .replace(READ_NS_HAS, READ_NS_HAS_ANY)
+        .replace(WINDOW_NS_HAS, WINDOW_NS_HAS_ANY)
     )
 
 

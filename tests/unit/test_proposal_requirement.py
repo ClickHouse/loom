@@ -112,8 +112,9 @@ async def test_a_reject_reads_no_checks(bench: _Bench, monkeypatch: pytest.Monke
     monkeypatch.setattr(p, "policy_for", _policy)
     monkeypatch.setattr(p, "graded_counts", _one_fail)
     no_text_history(monkeypatch)
-    assert [key for key, *_ in await p.apply_policy("o", "n", ["by_policy"], ch=seen)] == [
-        "by_policy"
+    decided = await p.apply_policy("o", "n", ["by_policy"], ch=seen)
+    assert [(d.memory_key, d.decision, d.row.memory_id) for d in decided] == [
+        ("by_policy", "reject", _id(2))
     ]
     assert seen.suite_reads() == []
 

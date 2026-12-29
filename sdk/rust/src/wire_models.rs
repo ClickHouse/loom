@@ -3300,6 +3300,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "decision.review",
+        &[("dry_run", "dry_run"), ("audience", "audience")],
+    ),
+    (
         "delegation.consent_link",
         &[
             ("audiences", "audiences"),
@@ -4386,7 +4390,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "decision.pr_block",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("decision.review", &[("audience", "audience")]),
     (
         "decision.review_queue",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -48711,6 +48714,8 @@ pub struct CuratorProposals {
     pub accepted_30d: Integer,
     #[serde(default = "default_curator_proposals_rejected_30d")]
     pub rejected_30d: Integer,
+    #[serde(default = "default_curator_proposals_decided_unavailable")]
+    pub decided_unavailable: String,
     #[serde(default = "default_curator_proposals_overridden_30d")]
     pub overridden_30d: Integer,
     #[serde(default = "default_curator_proposals_overridden_since")]
@@ -50658,6 +50663,8 @@ pub struct DecisionReviewOutput {
     pub review_rule: DecisionReviewOutputReviewRule,
     #[serde(default = "default_decision_review_output_stored_people")]
     pub stored_people: Option<DecisionPeopleOut>,
+    #[serde(default = "default_decision_review_output_dry_run")]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50901,6 +50908,12 @@ pub struct DecisionReviewInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -50918,6 +50931,7 @@ impl DecisionReviewInput {
             reason: None,
             note: None,
             proposed_revision_id: None,
+            dry_run: None,
             include_per_item: None,
         }
     }
@@ -50959,6 +50973,10 @@ impl DecisionReviewInput {
     }
     pub fn proposed_revision_id(mut self, proposed_revision_id: impl Into<String>) -> Self {
         self.proposed_revision_id = Some(proposed_revision_id.into());
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -76645,6 +76663,8 @@ pub struct KnowledgeSourceAccessRule {
     pub acknowledgement: Option<KnowledgeSourceAccessRuleAcknowledgement>,
     #[serde(default = "default_knowledge_source_access_rule_acknowledgement_due_at")]
     pub acknowledgement_due_at: Option<String>,
+    #[serde(default = "default_knowledge_source_access_rule_acknowledgement_needed")]
+    pub acknowledgement_needed: Option<bool>,
     #[serde(default = "default_knowledge_source_access_rule_upstream_rights")]
     pub upstream_rights: Option<KnowledgeSourceAccessRuleUpstreamRights>,
     #[serde(default = "default_knowledge_source_access_rule_upstream_rights_at")]
@@ -90155,6 +90175,12 @@ pub struct KnowledgeSourceWorkerTableContract {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub acl_columns: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub kit: Option<Option<KnowledgeSourceWorkerTableKit>>,
 }
 impl KnowledgeSourceWorkerTableContract {
@@ -90169,6 +90195,7 @@ impl KnowledgeSourceWorkerTableContract {
             access,
             deletion_mode,
             permission_lag_s: None,
+            acl_columns: None,
             kit: None,
         }
     }
@@ -90182,6 +90209,14 @@ impl KnowledgeSourceWorkerTableContract {
     }
     pub fn permission_lag_s_null(mut self) -> Self {
         self.permission_lag_s = Some(None);
+        self
+    }
+    pub fn acl_columns(mut self, acl_columns: impl Into<String>) -> Self {
+        self.acl_columns = Some(Some(acl_columns.into()));
+        self
+    }
+    pub fn acl_columns_null(mut self) -> Self {
+        self.acl_columns = Some(None);
         self
     }
     pub fn kit(mut self, kit: KnowledgeSourceWorkerTableKit) -> Self {
@@ -95645,8 +95680,8 @@ pub struct DecisionSampleOutput {
     pub below_gate: Vec<String>,
     #[serde(default = "default_decision_sample_output_reported_at")]
     pub reported_at: Option<String>,
-    #[serde(default = "default_decision_sample_output_per_item_counted")]
-    pub per_item_counted: Integer,
+    #[serde(default = "default_decision_sample_output_caller_counted")]
+    pub caller_counted: Integer,
     #[serde(default = "default_decision_sample_output_public_default_origins")]
     pub public_default_origins: Vec<String>,
 }

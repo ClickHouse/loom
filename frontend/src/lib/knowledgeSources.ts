@@ -466,6 +466,13 @@ export interface AccessRule {
   /** Of a source whose acknowledgement is not `ok`: the deadline it is withheld from; null
    *  while it has none yet. */
   acknowledgement_due_at?: string | null;
+  /** Of a source with an acknowledgement state: whether it needs one as it stands (its kind,
+   *  a declaration of `per_item`, a mapped spec, the mail or ignored access columns its card
+   *  names); false only for a worker source that needs it for none of these: one that lacks
+   *  nothing but its declaration, or holds only an acknowledgement or a stamp nothing needs
+   *  now, which a person's declaration of `none` ends. Null or absent from an older server,
+   *  or when the card of a worker source could not be read. */
+  acknowledgement_needed?: boolean | null;
   /** Of a collection-wide worker source: its declaration of its upstream's rights, and
    *  when it was made; null while it has none. */
   upstream_rights?: "per_item" | "none" | null;
@@ -2476,9 +2483,10 @@ function renewRoot(r: SourceExposure["roots"][number]): string {
   return `${name} (${fmtInt(r.members)} ${r.members === 1 ? "member" : "members"})`;
 }
 
-/** The source card's Renew confirm: what the source exposes (a mail source's mailboxes, with
- *  their members) and who reads it now. */
-export function renewMessage(readers: number, exposure: SourceExposure | null): string {
+/** The source card's Renew confirm, and another confirm of an acknowledgement whose `act`
+ *  stores it: what the source exposes (a mail source's mailboxes, with their members) and
+ *  who reads it now. */
+export function renewMessage(readers: number, exposure: SourceExposure | null, act = "Renewing"): string {
   const roots = (exposure?.roots.length ?? 0) + (exposure?.more_roots ?? 0);
   const named = exposure?.roots.slice(0, 5).map(renewRoot).join("; ");
   const [one, many] = namesMailboxes(exposure) ? ["mailbox", "mailboxes"] : ["root", "roots"];
@@ -2486,7 +2494,7 @@ export function renewMessage(readers: number, exposure: SourceExposure | null): 
   return [
     `Every reader of this source's collection reads its copies: ${fmtInt(readers)} ${readers === 1 ? "reader" : "readers"} now.`,
     roots ? `It exposes ${fmtInt(roots)} ${noun}${named ? `: ${named}` : ""}.` : "",
-    "Renewing records you as acknowledging it at this count.",
+    `${act} records you as acknowledging it at this count.`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -7608,6 +7616,16 @@ export const PUSH_ASSIGNMENT = {
 
 /** The readers whose sources name an owner webhook and may say they are derived. */
 export const OWNER_READERS: readonly string[] = ["table", PUSH_READER];
+
+/** The readers that read an upstream through an approved mapped spec. */
+const MAPPED_READERS: readonly string[] = ["mcp_mapped", "http_mapped"];
+
+/** Whether a worker source running `reader` declares its upstream's rights: any but one
+ *  running a mapped spec, which takes no declaration and, read by everyone in the
+ *  namespace, always needs the acknowledgement. */
+export function declaresRights(reader: string): boolean {
+  return !MAPPED_READERS.includes(reader.trim());
+}
 
 /** Seconds in words, as a whole number of hours, else of minutes. */
 export function durationWords(seconds: number): string {

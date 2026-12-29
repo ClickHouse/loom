@@ -417,6 +417,10 @@ def test_external_false_is_only_allowed_for_a_namespace_list() -> None:
     assert parse_external_flag('["a"]', default=True) is True
 
 
+async def _no_mark(*a: Any) -> None:
+    """Stands in for the write mark a namespace saga moves around its steps."""
+
+
 async def test_a_loom_only_saga_never_calls_the_external_backends(monkeypatch) -> None:
     import server.erasure.app.saga as h
 
@@ -433,6 +437,7 @@ async def test_a_loom_only_saga_never_calls_the_external_backends(monkeypatch) -
         return SimpleNamespace(step=step_name, rows_affected=0, status="completed")
 
     monkeypatch.setattr(h, "_do_step", fake_do_step)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _no_mark)
     import server.erasure.app.backends as eb
 
     monkeypatch.setattr(eb, "all_backends", lambda: [_Backend()])
@@ -524,6 +529,7 @@ async def test_the_namespace_saga_runs_the_entity_graph_step(monkeypatch) -> Non
         return SimpleNamespace(step=step_name, rows_affected=0, status="completed")
 
     monkeypatch.setattr(h, "_do_step", fake_do_step)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _no_mark)
     await h._saga_namespace("o", ["lme-1"], completed=set(), row={}, external=False)
     assert calls.index("entity_graph.delete") == calls.index("graph_links.delete") + 1
 

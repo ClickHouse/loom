@@ -154,8 +154,9 @@ async def _retention_days(org: str, namespace: str) -> int:
 
 
 async def _coverage(org: str, namespace: str, asked: _Asked, found: _Found) -> Coverage:
-    """The block of a document read at `asked`: the level of the kind, where the
-    namespace's stored ingestions start, and every reason the answer may be incomplete."""
+    """The block of a document read at `asked`: the level of the kind, where the stored
+    ingestions the caller may read start, in the namespace or its derived shadow
+    (`history_start`), and every reason the answer may be incomplete."""
     first = await history_start(org, namespace)
     at = bound_time(asked.k)
     now = utc_now()
@@ -227,7 +228,8 @@ class _Restores:
     def __init__(self, rows: list[dict[str, Any]]) -> None:
         self.absent = {str(r["source_uri"]) for r in rows if int(r["absent"])}
         # Absent by a delete stamped in the very second asked: the restore removed the
-        # retirement rows that second is counted from.
+        # retirement rows that second is counted from. Counted only for the records the
+        # request is served (`store.restores_after`).
         self.in_second = {str(r["source_uri"]) for r in rows if int(r["in_second"])}
         self.unrecorded = {str(r["source_uri"]) for r in rows if int(r["unrecorded"])}
         self.cut = any(int(r["records"]) > store.RESTORES_BOUND for r in rows)

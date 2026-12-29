@@ -14,6 +14,7 @@ skip without the `clickhouse` binary.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -24,7 +25,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core import label_scope, naming
+from server.core import audit_label, label_scope, naming
 from server.core.datetimes import utc_now
 from server.core.label_scope import LabelScope
 from server.core.past_time import KIND_LEVELS, record_bound_ns, settle_seconds
@@ -341,6 +342,153 @@ async def test_a_namespace_holds_imported_while_a_row_of_it_has_the_class() -> N
     assert held == {NS: False, "synced": True, "both": True, "empty": False}
 
 
+# A document stored with a label, in the namespace's derived shadow, and one of the
+# namespace that carries a removal: the record of each one's restore carries its label.
+_SHADOW, _READ_SET, _REMOVAL = naming.shadow_of(NS), 7, "finance#0:default_label"
+_LABEL = {
+    "namespace": _SHADOW,
+    "input_namespaces": ["r1#0"],
+    "label_set_id": _READ_SET,
+    "reach_removed": [],
+}
+_REMOVED = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": [_REMOVAL]}
+# Readers of the namespace: one whose scope reads the shadow's label set, one that reads no
+# shadow set, one that does not hold the removal, the scope the loader answers when the
+# label state cannot be read: no shadow set, and the removals unread; and a request with no
+# caller (None), which reads the plain filter.
+_READS_SET = LabelScope(targets=(NS,), shadows={_SHADOW: (_READ_SET,)})
+_NO_SHADOW = LabelScope(targets=(NS,))
+_HIDES_REMOVAL = LabelScope(targets=(NS,), unheld={NS: (_REMOVAL,)})
+_UNREAD = LabelScope(targets=(NS,), shadows_unread=True, summary_unread=True)
+_READERS = [
+    "admits the label",
+    "no shadow set",
+    "removal unheld",
+    "label state unread",
+    "no caller",
+]
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None) -> None:
+    """Every read takes `scope` as the request's label scope; None installs no loader,
+    the plain filter a request with no caller reads."""
+
+    held = scope
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        assert held is not None
+        return held
+
+    monkeypatch.setattr(label_scope, "_loader", None if scope is None else load)
+
+
+def _restored(uri: str, deleted_at: datetime, labels: Any = None) -> str:
+    """The record `knowledge.restore` writes of a delete made at `deleted_at`, undone by a
+    version written after any stamp a test asks at, with `labels` when the document is
+    stored with one."""
+    subject = {
+        "org": ORG,
+        "namespace": NS,
+        "source_uri": uri,
+        "revision": 1,
+        "deleted_at": deleted_at.isoformat() + "+00:00",
+        "restored_version": 2000,
+        **({} if labels is None else {audit_label.FIELD: labels}),
+    }
+    return (
+        "INSERT INTO loom.audit_log (ts, event_type, org, namespace, actor, subject, request_id)"
+        f" VALUES (now64(3), 'knowledge.restore', '{ORG}', '{NS}', 'human:dana',"
+        f" '{json.dumps(subject, sort_keys=True)}', 'r')"
+    )
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "in_second"),
+    [
+        (_READS_SET, {"a.md", "b.md", "c.md"}),
+        (_NO_SHADOW, {"a.md", "c.md"}),
+        (_HIDES_REMOVAL, {"a.md"}),
+        (_UNREAD, {"a.md"}),
+        (None, {"a.md", "c.md"}),
+    ],
+    ids=_READERS,
+)
+async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_record(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, in_second: set[str]
+) -> None:
+    """The statement on the real `loom.audit_log`: fails when the restore of a document
+    stored with a label counts in `in_second`, the restores a search's `below_precision`
+    counts across the namespace, for a reader whose label scope does not admit the
+    label, when it does not count for one whose scope does, or when a record whose labels
+    cannot be read counts for anyone. Every record still says its document was deleted at
+    the time asked (`absent`), whoever reads it: a hit of it is left out."""
+    _scoped(monkeypatch, scope)
+    k_s = utc_now().replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
+    ch = LocalCH(
+        ddl("audit_log"),
+        _restored("a.md", k_s),
+        _restored("b.md", k_s, [_LABEL]),
+        _restored("c.md", k_s, [_REMOVED]),
+        _restored("d.md", k_s, _SHADOW),
+        _restored("e.md", k_s, [{"label_set_id": _READ_SET}]),
+    )
+    restores = past_time._Restores(await past_store.restores_after(ORG, NS, 1000, k_s, ch=ch))
+    assert restores.in_second == in_second
+    assert restores.absent == {"a.md", "b.md", "c.md", "d.md", "e.md"}
+    assert not restores.cut and not restores.unrecorded
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "retired"),
+    [(_READS_SET, 4), (_NO_SHADOW, 3), (_HIDES_REMOVAL, 1), (_UNREAD, 1), (None, 3)],
+    ids=_READERS,
+)
+async def test_a_retirement_counts_below_precision_only_for_a_reader_served_its_document(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, retired: int
+) -> None:
+    """The statement on the real `loom.chunks` and `loom.chunk_supersessions`: fails when
+    an ingestion retired in the second asked counts in `below_precision` for a reader the
+    request's label condition does not serve it, judged by the retired ingestion's own
+    chunks, when it does not count for a reader it serves (a document stored in the
+    shadow, for a reader of its label set, among them), or when a retirement whose chunks
+    are gone or stamped by an erasure counts for anyone. A retirement in another second
+    counts for none."""
+    _scoped(monkeypatch, scope)
+    k_s = utc_now().replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk("a.md", 10, TODAYS),
+        _retired("a.md", 10, TODAYS, k_s),
+        _chunk("b.md", 10, TODAYS, namespace=_SHADOW, label_set_id=_READ_SET),
+        _retired("b.md", 10, TODAYS, k_s, namespace=_SHADOW),
+        _chunk("c.md", 10, TODAYS, reach_removed=(_REMOVAL,)),
+        _retired("c.md", 10, TODAYS, k_s),
+        # The retired ingestion carries the removal; the live one after it does not.
+        _chunk("h.md", 10, TODAYS, reach_removed=(_REMOVAL,)),
+        _chunk("h.md", 20, TODAYS),
+        _retired("h.md", 10, TODAYS, k_s),
+        # No chunk of the retired ingestion is left, or an erasure stamped it.
+        _retired("g.md", 10, TODAYS, k_s),
+        _chunk("e.md", 10, TODAYS, erased=True),
+        _retired("e.md", 10, TODAYS, k_s),
+        _chunk("f.md", 10, TODAYS),
+        _retired("f.md", 10, TODAYS, k_s + timedelta(seconds=1)),
+    )
+
+    async def count(**narrowed: Any) -> int:
+        return await past_store.retired_in_second(ORG, NS, k_s, ch=tables, **narrowed)
+
+    assert await count() == retired
+    assert await count(besides=["a.md"]) == retired - 1
+    assert await count(source_uri="b.md") == int(scope is _READS_SET)
+    assert await count(source_uri="c.md") == int(scope in (_READS_SET, _NO_SHADOW, None))
+    assert await count(source_uri="a.md") == 1
+
+
 # --------------------------------------------------- a search and another embedding model
 
 _UNSEARCHED = (
@@ -621,14 +769,17 @@ def _chunk(
     content: str = "text",
     reach_removed: tuple[str, ...] = (),
     label_set_id: int = 0,
+    erased: bool = False,
 ) -> str:
     """One embedded chunk of `uri` written at the stamp `version` under `model`, carrying
-    the removal entries `reach_removed` and the label set `label_set_id`."""
+    the removal entries `reach_removed` and the label set `label_set_id`, and with
+    `erased` the stamp of an erasure."""
     return (
         "INSERT INTO loom.chunks (org, namespace, embedding_model, source_uri, chunk_idx, "
-        "doc_version, content, tags, embedding_dim, embedding, reach_removed, label_set_id) "
-        f"VALUES ('{org}', '{namespace}', '{model}', '{uri}', 0, {version}, '{content}', {tags}, "
-        f"3072, arrayWithConstant(3072, toBFloat16(0.1)), {list(reach_removed)}, {label_set_id})"
+        "doc_version, content, tags, embedding_dim, embedding, reach_removed, label_set_id, "
+        f"doc_superseded_at) VALUES ('{org}', '{namespace}', '{model}', '{uri}', 0, {version}, "
+        f"'{content}', {tags}, 3072, arrayWithConstant(3072, toBFloat16(0.1)), "
+        f"{list(reach_removed)}, {label_set_id}, {'now()' if erased else 'NULL'})"
     )
 
 
@@ -963,16 +1114,17 @@ async def test_an_ingestion_the_label_condition_hides_is_never_replaced_by_an_ol
 
 # ------------------------------------------- a document stored in the derived shadow
 
-_SHADOW, _SHADOW_SET, _UNREAD_SET = naming.shadow_of(NS), 7, 8
+# A label set of the derived shadow no reader in these cases holds.
+_UNREAD_SET = 8
 _SHADOWED, _IN_SECOND = "notes/shadowed.md", "notes/in-second.md"
 
 
 def _reads_shadow(shadow: bool) -> None:
     """Install a label scope that reads each target and, with `shadow`, the label set
-    `_SHADOW_SET` of its derived shadow, never `_UNREAD_SET`."""
+    `_READ_SET` of its derived shadow, never `_UNREAD_SET`."""
 
     async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        sets = {naming.shadow_of(t): (_SHADOW_SET,) for t in targets or ()} if shadow else {}
+        sets = {naming.shadow_of(t): (_READ_SET,) for t in targets or ()} if shadow else {}
         return LabelScope(targets=targets, shadows=sets)
 
     label_scope.install(loader)
@@ -984,7 +1136,7 @@ def _in_shadow(
     model: str = TODAYS,
     content: str = "text",
     *,
-    label_set_id: int = _SHADOW_SET,
+    label_set_id: int = _READ_SET,
     of: str = NS,
 ) -> str:
     """`_chunk` of `uri` stored in the derived shadow of `of` under the label set
@@ -1009,7 +1161,8 @@ async def test_a_shadow_ingestion_retired_by_then_is_not_read_as_live(newest_onl
     under the shadow's name, as a delete or a write of the address files it. Fails when
     the document read or the search's ingestions read a shadow ingestion retired by then
     as live, or leave out the one live then; when the document's retirements miss one
-    filed under the shadow; or when a reader who may not read the shadow reads any of it,
+    filed under the shadow; when the count of documents retired in the second asked
+    misses the shadow's; or when a reader who may not read the shadow reads any of it,
     its retirements in the second asked among them."""
     asked = past_time._Asked.at(utc_now() - timedelta(days=1))
     at, k = asked.k_s, asked.k
@@ -1049,6 +1202,7 @@ async def test_a_shadow_ingestion_retired_by_then_is_not_read_as_live(newest_onl
     assert await read(_IN_SECOND) == []
     assert await ingestions() == [(URI, k - 10, k - 10), (_SHADOWED, k - 5, k - 5)]
     assert await retired() == [(_IN_SECOND, k - 5), (URI, k - 5), (_SHADOWED, k - 5)]
+    assert (await in_second(), await in_second(_IN_SECOND), await in_second(URI)) == (1, 1, 0)
     _reads_shadow(False)
     assert await read(URI) == ["kept"]
     assert await read(_SHADOWED) == [] and await read(_IN_SECOND) == []
@@ -1141,6 +1295,31 @@ async def test_where_the_history_starts_counts_the_shadow_ingestions_the_reader_
     assert await starts() == (k - 50, k - 30)
     _reads_shadow(False)
     assert await starts() == (k - 5, 0)
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "oldest"),
+    [(_HIDES_REMOVAL, 5), (_NO_SHADOW, 100), (None, 100)],
+    ids=["removal unheld", "holds the removal", "no caller"],
+)
+async def test_where_the_history_starts_leaves_out_the_chunks_a_removal_hides(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope | None, oldest: int
+) -> None:
+    """The statement on the real tables: the namespace's oldest ingestion carries a
+    removal entry and a newer one carries none. Fails when the history of a reader who
+    does not hold the removal starts at the ingestion it hides (the block would date the
+    answer from a chunk the reader is never served), or when a reader who holds it, or a
+    request with no caller, does not start at that ingestion."""
+    _scoped(monkeypatch, scope)
+    k = record_bound_ns(utc_now() - timedelta(days=1))
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        _chunk(URI, k - 100, TODAYS, reach_removed=(_REMOVAL,)),
+        _chunk(URI, k - 5, TODAYS),
+    )
+    assert await past_store.retained_from(ORG, NS, ch=tables) == k - oldest
 
 
 def _shadow_revisions(tmp_path: Path, k: int, at: datetime) -> KeptCH:

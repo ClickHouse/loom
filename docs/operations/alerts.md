@@ -3256,6 +3256,15 @@ In the answer of `get` or `report`:
 - `public_default_origins` names the origins Loom's own public stratum passed, for
   comparison.
 
+The stored report counts no item or decision that carries a label and no per-item item,
+so it reads the same whichever admin reported. In a namespace that uses removals its
+recall is a lower bound: a mined decision that took a removal its document lacks pairs
+with no gold there, and the gold it finds reads as missed. Before acting on a recall
+figure, compare it with the answer of `action=report` from an admin whose label holds
+the namespace's removals, which counts those decisions and names how many items and
+decisions it added in `caller_counted` ([items that carry a
+label](../features/memory/decision-strata.md#items-that-carry-a-label)).
+
 Then the admin decides: turn mining of that origin off on the sources that fail
 (`mine_decisions`), keep it on and draw again after the miner changes, or keep it on as
 it is. Closing the task (`action=close`) takes its namespace out of the count, and so does

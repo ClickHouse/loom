@@ -4414,6 +4414,22 @@ def test_the_github_attestation_is_sent_as_a_kind_option(tmp_path: Path, calls: 
     assert "kind_options" not in calls[0][1]
 
 
+def test_a_github_attestation_previews_and_sends_its_acknowledgement(calls: list[Any]) -> None:
+    """Fails when `update --private-repositories-attested` with `--dry-run` or
+    `--collection-wide-ack` is refused as a lone acknowledgement, or does not send them
+    beside the statement and the items, as the server takes the acknowledgement of
+    private repositories every reader of the collection then reads."""
+    attest = [*_UPDATE, "--item", "repository:acme/secret", "--private-repositories-attested"]
+    assert cli._cmd_update(_command([*attest, "--dry-run"])) == 0
+    assert cli._cmd_update(_command([*attest, "--collection-wide-ack", "a" * 64])) == 0
+    [(_, previewed), (_, confirmed)] = calls
+    for body in (previewed, confirmed):
+        assert body["add_items"] == [{"type": "repository", "id": "acme/secret"}]
+        assert body["kind_options"] == {"private_repositories_attested": True}
+    assert previewed["dry_run"] is True and "collection_wide_ack" not in previewed
+    assert confirmed["collection_wide_ack"] == "a" * 64 and "dry_run" not in confirmed
+
+
 def test_an_update_adds_and_removes_a_repository_by_its_name(calls: list[Any]) -> None:
     assert cli._cmd_update(_command([*_UPDATE, "--item", "repository:acme/web"])) == 0
     assert cli._cmd_update(_command([*_UPDATE, "--remove-item", "repository:acme/web"])) == 0

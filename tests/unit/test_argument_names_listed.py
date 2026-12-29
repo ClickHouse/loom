@@ -16,7 +16,7 @@ from pydantic import BaseModel
 
 from server.core import request_work
 from server.core.errors import ValidationError, register_exception_handler
-from server.core.listed_names import names_fit
+from server.core.listed_names import LISTED_BYTES, names_fit
 from server.operations import registry
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.transport import arg_check
@@ -35,8 +35,6 @@ _UNLISTED: dict[str, dict[str, Any]] = {
     "long": {"n" * 200_000: 1},
     "many": {f"unread_argument_{i:04d}": 1 for i in range(300)},
 }
-# The bytes one name alone may take in its longer form: the bound less the two a name adds.
-_ONE_NAME = 2046
 # Characters a name may hold, by what each costs in the two forms.
 _CHARACTERS: dict[str, str] = {
     "quote": '"',
@@ -54,10 +52,11 @@ _CHARACTERS: dict[str, str] = {
 def _most(character: str) -> int:
     """How many of `character` the longest name that can be listed holds, by the rule:
     the longer of its JSON form (each character escaped, inside two quotes) and its
-    percent-encoded form is at most `_ONE_NAME` bytes."""
+    percent-encoded form is at most `LISTED_BYTES` bytes, the bound less the two a name
+    adds."""
     as_json = len(json.dumps(character, ensure_ascii=True)) - 2
     as_header = len(quote(character, safe=""))
-    return min((_ONE_NAME - 2) // as_json, _ONE_NAME // as_header)
+    return min((LISTED_BYTES - 2) // as_json, LISTED_BYTES // as_header)
 
 
 # The longest lists that fit, by what a name costs: an identifier its JSON form, a space
@@ -231,7 +230,7 @@ def test_names_at_the_bound_are_listed_whole_and_one_step_past_it_is_refused(
     served = wired.post(op, {**IDENT, **dict.fromkeys(names, 1)})
     assert served.status_code == 200, served.text
     header = served.headers["X-Loom-Ignored-Args"]
-    assert len(header) <= 2046
+    assert len(header) <= LISTED_BYTES
     assert [unquote(part) for part in header.split(",")] == sorted(names)
     assert served.json()["ignored_args"] == sorted(names)
     over_mcp = wired.call(op, {**IDENT, **dict.fromkeys(names, 1)})
@@ -540,20 +539,22 @@ def test_names_fit_counts_the_longer_of_a_names_json_and_header_forms(
 
 
 def test_the_longest_name_of_each_character_is_counted_by_its_longer_form() -> None:
-    """Fails when the figures the cases above are built from stop following the rule: a
-    name of one character repeated holds 682 of a character that is three bytes
+    """Fails when one name alone may take other than 2,046 bytes in its longer form, or
+    when the figures the cases above are built from stop following the rule: a name of
+    one character repeated holds 682 of a character that is three bytes
     percent-encoded, 340 of one that is six bytes escaped in JSON, and 170 of one that
     is twelve."""
+    assert LISTED_BYTES == 2046
     assert {shape: _most(character) for shape, character in _CHARACTERS.items()} == {
-        "quote": 2046 // 3,
-        "backslash": 2046 // 3,
-        "percent": 2046 // 3,
-        "comma": 2046 // 3,
-        "cr": 2046 // 3,
-        "lf": 2046 // 3,
-        "control": 2044 // 6,
-        "two-byte": 2044 // 6,
-        "four-byte": 2044 // 12,
+        "quote": LISTED_BYTES // 3,
+        "backslash": LISTED_BYTES // 3,
+        "percent": LISTED_BYTES // 3,
+        "comma": LISTED_BYTES // 3,
+        "cr": LISTED_BYTES // 3,
+        "lf": LISTED_BYTES // 3,
+        "control": (LISTED_BYTES - 2) // 6,
+        "two-byte": (LISTED_BYTES - 2) // 6,
+        "four-byte": (LISTED_BYTES - 2) // 12,
     }
 
 

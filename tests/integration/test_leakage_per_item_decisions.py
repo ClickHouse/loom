@@ -37,6 +37,7 @@ from tests.integration._item_decisions import (  # noqa: F401 — fixture reuse
     TRANSPORTS,
     UNKNOWN_ID,
     ItemDecisions,
+    installed,
     masked,
     served,
     settled,
@@ -131,11 +132,36 @@ async def test_a_per_item_decision_read_alone_reaches_only_a_reader_its_item_s_l
                 shown = (who, op, call.__name__)
                 assert masked(got, name) == masked(absent, absent_name), shown
                 assert store_parts(got) == store_parts(absent), shown
+                # An alias or grant from the first call may be cached. Repeat in reverse.
+                missing_again = await call(who, op, absent_body)
+                held_again = await call(who, op, body)
+                assert masked(missing_again, absent_name) == masked(held_again, name), shown
+                assert store_parts(missing_again) == store_parts(held_again), shown
+                if op == "memory.get_by_id":
+                    assert not store_parts(got) and not store_parts(held_again), shown
         for call in (w.send, w.rpc):
             matched, unmatched = [await call(who, "memory.list", body) for body in listed]
             shown = (who, "memory.list", call.__name__)
             assert masked(matched) == masked(unmatched), shown
             assert store_parts(matched) == store_parts(unmatched), shown
+
+
+async def test_a_rolling_source_creates_no_per_item_decision(
+    served: tuple[Any, Any],  # noqa: F811
+    mint_test_token: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A copy with a rolling retention window cannot leave a decision in the mirror."""
+    from server.knowledge.domain.mining import ROLLING_NOT_MINED
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.memory.app.decision_extract import extract_document
+    from server.memory.domain.provenance import pipeline_actor
+
+    w = await installed(served, mint_test_token, monkeypatch, kind_options={})
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        report = await extract_document(w.org, w.mirror, w.a.uri, dry_run=False)
+    assert ROLLING_NOT_MINED in report.error and not report.records, report
+    assert await w.decisions() == {}
 
 
 async def test_a_run_s_record_names_no_per_item_decision_to_another_viewer(

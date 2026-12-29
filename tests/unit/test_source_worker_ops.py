@@ -18,7 +18,7 @@ import inspect
 import json
 import logging
 import tracemalloc
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -52,7 +52,13 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceListInput,
     KnowledgeSourceSyncNowInput,
 )
-from server.knowledge.app import conformance, source_push_turns, suite_checks
+from server.knowledge.app import (
+    catalog_admin,
+    collection_wide_ack,
+    conformance,
+    source_push_turns,
+    suite_checks,
+)
 from server.knowledge.app import document_gate as gate_ops
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import source_worker_turns as turns
@@ -60,7 +66,7 @@ from server.knowledge.app import sources as source_ops
 from server.knowledge.app import writes as kh
 from server.knowledge.app.mcp_worker_read import MAX_LIVE_TEXT_BYTES
 from server.knowledge.app.removal_audit import address_sha256
-from server.knowledge.domain import access_list, email_thread, source_contract
+from server.knowledge.domain import access_list, email_thread, exposure, source_contract
 from server.knowledge.domain import source_passes as passes
 from server.knowledge.domain import source_worker_held as holds
 from server.knowledge.domain import source_worker_observations as observations
@@ -78,6 +84,7 @@ from server.knowledge.domain.legal_holds import HoldsUnreadable, unreadable_mess
 from server.knowledge.domain.mail_ingest import MAIL_UPLOAD_KEY
 from server.knowledge.domain.source_unread import Summary
 from server.knowledge.domain.sources import CHECKS_HELD_SHOWN, NAMESPACE_ACCESS, KnowledgeSource
+from server.knowledge.store import catalog as catalog_store
 from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_retirements as retirement_queue
@@ -2001,6 +2008,100 @@ def test_a_done_commit_stores_the_table_contract_shown_on_its_profile_alone(
             KnowledgeSourceWorkerCommitInput(
                 org=ORG, namespace=HOME, name="notes", claim="c", seq=1, table_contract=wrong
             )
+
+
+def test_a_commit_reports_ignored_access_columns_from_any_commit_to_the_card(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a commit's report of what the table profile does with its access columns
+    is not passed on (`collection_wide_ack.table_reported`) from a progress commit as from
+    the last, when a report that names none is, or when the source's sync state stores it
+    beside the contract."""
+    reported: list[tuple[str, bool]] = []
+
+    async def table_reported(src: KnowledgeSource, acl_columns: str, *, done: bool) -> None:
+        reported.append((acl_columns, done))
+
+    monkeypatch.setattr(turns.collection_wide_ack, "table_reported", table_reported)
+    world.assign()
+    claim = _claim().claim
+    _commit(claim, 1, table_contract=_CONTRACT)
+    assert reported == []
+    ignoring = {**_CONTRACT, "acl_columns": "ignore"}
+    _commit(claim, 2, table_contract=ignoring)
+    _done(claim, 3, table_contract=ignoring)
+    assert reported == [("ignore", False), ("ignore", True)]
+    assert "acl_columns" not in world.detail()["table_contract"]
+
+
+def test_a_commit_reporting_ignored_access_columns_withholds_its_source_and_ends_the_turn(
+    world: _World,
+    monkeypatch: pytest.MonkeyPatch,
+    _acknowledgements_not_kept: Callable[[], Awaitable[bool]],
+) -> None:
+    """Fails when a progress commit whose table contract says the profile ignores the
+    table's access columns, of a source read collection-wide that declares `none` and holds
+    no acknowledgement, leaves the stored source row serving, or its card not recording
+    `ignore`, or when the turn goes on committing or uploading past the source row write.
+    The real commit, `collection_wide_ack.table_reported` and card write run over the
+    world's registry and an in-memory card table, read back after the commit."""
+    cards: dict[tuple[str, str, str], catalog_store.CardRow] = {}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {key: cards[key] for key in keys if key in cards}
+
+    async def next_version(*_: Any, **__: Any) -> int:
+        return len(cards) + 1
+
+    async def write_card(row: catalog_store.CardRow, **_: Any) -> None:
+        cards[(row["namespace"], row["card_key"], row["source_id"])] = row
+
+    async def insert_assigned_source(row: KnowledgeSource) -> None:
+        world.write(row)
+
+    monkeypatch.setattr(catalog_store, "read_cards", read_cards)
+    monkeypatch.setattr(catalog_store, "card_next_version", next_version)
+    monkeypatch.setattr(catalog_store, "write_card", write_card)
+    monkeypatch.setattr(source_store, "insert_assigned_source", insert_assigned_source)
+    monkeypatch.setattr(collection_wide_ack, "utc_now", lambda: world.now)
+    monkeypatch.setattr(catalog_store, "utc_now", lambda: world.now)
+    # The real fleet read, of a fleet where every live process keeps acknowledgements:
+    # the stamp withholds at once.
+    monkeypatch.setattr(collection_wide_ack, "keeping", _acknowledgements_not_kept)
+    world.fleet.add(exposure.COLLECTION_WIDE_ACK_MIGRATION)
+    declared = world.write(exposure.with_ack(world.assign(), rights={"value": exposure.NO_RIGHTS}))
+    assert collection_wide_ack.state(declared) is None
+    claim = _claim().claim
+    assert _commit(claim, 1, table_contract=_CONTRACT).status == "ok"
+    assert (world.rows["notes"], cards) == (declared, {})
+
+    _commit(claim, 2, table_contract={**_CONTRACT, "acl_columns": "ignore"})
+    stored = world.rows["notes"]
+    # The row as declared, stamped due from now and nothing else changed.
+    due = world.now.isoformat(timespec="microseconds")
+    stamped = exposure.with_ack(declared, due=due)
+    assert stored == dataclasses.replace(stamped, version=stored.version)
+    assert stored.version > declared.version and not stored.collection_wide_ack
+    assert collection_wide_ack.withheld(stored)
+    card = asyncio.run(catalog_admin.stored_card(stored))
+    assert card == catalog_store.card_row(
+        None,
+        ORG,
+        HOME,
+        "notes",
+        source_id=stored.source_id,
+        changes={"acl_columns": "ignore"},
+        actor=actor_for(WORKER, is_service_account=True),
+        version=1,
+    )
+    assert card is not None and card["acl_columns"] == "ignore"
+    assert asyncio.run(collection_wide_ack.stored_says(stored)).ignores_acl
+    # The source row write ended the turn: its next commit and its next upload are lost.
+    _lost(claim, 3, table_contract={**_CONTRACT, "acl_columns": "ignore"})
+    with pytest.raises(LoomServerError) as refused:
+        _put(claim)
+    assert (refused.value.status_code, refused.value.to_detail()["code"]) == (409, "CLAIM_LOST")
+    assert world.rows["notes"] == stored
 
 
 def test_a_worker_poll_spends_no_knowledge_add_bucket() -> None:

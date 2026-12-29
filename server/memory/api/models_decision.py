@@ -431,6 +431,10 @@ class DecisionReviewInput(PerItemInput, AudienceInput):
     # accept and decline only, and required there (refused otherwise:
     # proposed_revision_id): the `proposed_revision_id` of the decision's pending revision.
     proposed_revision_id: str = Field(default="", max_length=64)
+    # correct only (refused with another action: dry_run): check whether the correction's
+    # text may be stored and what it changes, and answer as the decision stands, storing
+    # and recording nothing; the blacklist and the version's other checks run on the save.
+    dry_run: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class DecisionReviewOutput(AudienceEcho):
@@ -454,7 +458,7 @@ class DecisionReviewOutput(AudienceEcho):
     # The decision's confirmation after the action.
     confirmation: Confirmation
     # The review record written, or for a repeat the record that stands; '' when none (a
-    # decline, which writes none).
+    # decline or a dry run, which write none).
     review_id: str = ""
     # Who that record names: `human:<subject>` for a person, `process:<subject>` for a
     # service account, whose confirm is recorded as a process's check.
@@ -479,10 +483,13 @@ class DecisionReviewOutput(AudienceEcho):
     review_rule: Literal["", "writer", "participant"] = ""
     # After confirm, correct and accept: the decision's people fields as its record now
     # stores them, each with its basis, and which of them name no person (`unlinked`); null
-    # otherwise. Wherever the prompt fence runs on this answer, a person a source gave
-    # (`stated`, `field`, or no basis) is fenced, as on every read of the decision; MCP
-    # does not serve this op.
+    # otherwise and for a dry run. Wherever the prompt fence runs on this answer, a person
+    # a source gave (`stated`, `field`, or no basis) is fenced, as on every read of the
+    # decision; MCP does not serve this op.
     stored_people: DecisionPeopleOut | None = None
+    # Echoes the input's dry_run: nothing was stored, and the other fields describe the
+    # decision as it stands, its people fields left out (`stored_people` is null).
+    dry_run: bool = False
 
 
 class ReturnedOut(BaseModel):
