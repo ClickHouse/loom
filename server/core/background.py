@@ -207,10 +207,15 @@ async def bounded_gather[T](
             return await asyncio.gather(*runs, return_exceptions=True)
         return await gather_or_cancel(*runs)
     finally:
-        # Only never-started ones: a started coroutine belongs to the task awaiting it.
-        for aw in awaitables:
-            if inspect.iscoroutine(aw) and inspect.getcoroutinestate(aw) == inspect.CORO_CREATED:
-                aw.close()
+        close_unstarted(awaitables)
+
+
+def close_unstarted(awaitables: Iterable[object]) -> None:
+    """Close each coroutine of `awaitables` that never started, so it does not warn that it
+    was never awaited. Only those: a started coroutine belongs to the task awaiting it."""
+    for aw in awaitables:
+        if inspect.iscoroutine(aw) and inspect.getcoroutinestate(aw) == inspect.CORO_CREATED:
+            aw.close()
 
 
 def retrieve_task(task: asyncio.Task[Any]) -> None:

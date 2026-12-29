@@ -30,6 +30,7 @@ import {
   copiesExpired,
   commentsChoice,
   addFileType,
+  allFileTypesChecked,
   DEFAULT_FILE_TYPES,
   containerLabel,
   containerLine,
@@ -65,6 +66,7 @@ import {
   termsAttested,
   termsLine,
   ROLLING_DEFAULT_LINE,
+  ALL_FILE_TYPES,
   FILE_TYPES,
   FILE_TYPES_SUPPORTED,
   fileTypePatterns,
@@ -72,6 +74,7 @@ import {
   NO_FILE_TYPE,
   mediaKindsNotice,
   parseFileTypes,
+  pressAllFileTypes,
   kindLabel,
   laggingLine,
   databaseIds,
@@ -1280,7 +1283,7 @@ describe("the file types field", () => {
   // its kind with nothing under the field to say so.
   it("says that one audio or video extension transcribes every file of its kind", () => {
     expect(mediaKindsNotice(parseFileTypes("*.pdf *.wav").include)).toBe(
-      "Every audio file is pulled, whatever its extension, and transcribed by a speech-to-text service this deployment runs or calls.",
+      "Every audio file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.",
     );
     expect(mediaKindsNotice(parseFileTypes(".mov *.m4a").include)).toMatch(/^Every audio and video file is pulled/);
     expect(mediaKindsNotice(parseFileTypes(DEFAULT_FILE_TYPES).include)).toBe("");
@@ -1332,6 +1335,36 @@ describe("the file types field", () => {
       ["video", "*.mp4"],
     ]);
     expect(DEFAULT_INCLUDE).toEqual(["docs", "slides", "pdf", "pptx"]);
+  });
+
+  // Fails when All file types leaves out a type the server reads, names one out of the
+  // server's order, or stands for every type with one token, which a later server would
+  // widen without an admin acting.
+  it("All file types names every type the server reads, audio and video included, in its order", () => {
+    const all = "*.gdoc, *.gslides, *.pdf, *.pptx, *.docx, *.gsheet, *.xlsx, *.md, *.txt, *.csv, *.html, *.mp3, *.mp4";
+    expect(allFileTypesChecked(DEFAULT_FILE_TYPES)).toBe("indeterminate");
+    expect(pressAllFileTypes(DEFAULT_FILE_TYPES, "")).toBe(all);
+    expect(parseFileTypes(all).include).toEqual([...ALL_FILE_TYPES]);
+    expect(fileTypesProblem(all)).toBe("");
+    expect(allFileTypesChecked(all)).toBe(true);
+    // Typed in another order, or by other extensions, the field still names them all.
+    expect(allFileTypesChecked("mov wav html csv txt md xlsx gsheet docx pptx pdf gslides gdoc")).toBe(true);
+    // A field that names no type is unchecked and takes them all.
+    for (const typed of ["", " ,, ", "*.zip"]) expect(allFileTypesChecked(typed)).toBe(false);
+    expect(pressAllFileTypes("*.zip", "")).toBe(all);
+    expect(allFileTypesChecked("*.mp3")).toBe("indeterminate");
+  });
+
+  // Fails when unticking All file types drops the types the admin named before the tick,
+  // or puts back a field the form refuses, which would leave it empty or invalid.
+  it("unticked, All file types puts back the field as it stood at the tick, else the defaults", () => {
+    const all = pressAllFileTypes("*.pdf", "");
+    expect(pressAllFileTypes(all, "*.pdf")).toBe("*.pdf");
+    expect(pressAllFileTypes(all, "PDF; .wav")).toBe("PDF; .wav");
+    for (const before of ["", " ,, ", "*.pdf, *.zip", "report.pdf"])
+      expect(pressAllFileTypes(all, before)).toBe(DEFAULT_FILE_TYPES);
+    // A tick ignores the earlier field.
+    expect(pressAllFileTypes("*.pdf", "*.gdoc")).toBe(all);
   });
 
   it("words a Drive filter's kinds as the field's patterns", () => {
@@ -1752,7 +1785,7 @@ describe("a transcription projection", () => {
       "That is more than the daily quota transcribes in 28 days (knowledge_stt_daily_audio_seconds): copies " +
         "expire before they are transcribed again.",
     ]);
-    expect(none.map((l) => l.warning)).toEqual([false, false, true]);
+    expect(none.map((l) => l.warning)).toEqual([false, true, true]);
   });
 
   it("says only a warning when no transcriber, or only an unpriced one, takes the media", () => {
@@ -1892,6 +1925,19 @@ describe("a transcription projection", () => {
         warning: false,
       },
       { text: "First sync: about 30.0 h of audio, about 30 days at the daily quota, about $10.80.", warning: false },
+    ]);
+    // A daily quota of 0 transcribes nothing: its line warns, though no window outruns it.
+    expect(transcriptionLines({ ...once, daily_quota_hours: 0, backfill_days_at_quota: null })).toEqual([
+      {
+        text: "Each audio or video file is transcribed once, as it is new or changed; this namespace transcribes up to 0.0 h a day.",
+        warning: false,
+      },
+      {
+        text:
+          "First sync: about 30.0 h of audio, about $10.80, and this namespace transcribes nothing until " +
+          "knowledge_stt_daily_audio_seconds is raised.",
+        warning: true,
+      },
     ]);
   });
 

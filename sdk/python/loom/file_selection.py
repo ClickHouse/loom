@@ -34,6 +34,14 @@ if TYPE_CHECKING:
     from loom.file_sources import SourceCatalog
 
 
+class PreviewEvidence(NamedTuple):
+    """Function names and one-based source lines to inspect in one preview file."""
+
+    path: str
+    names: tuple[str, ...]
+    lines: tuple[int, ...]
+
+
 class LinkedPair(NamedTuple):
     """One possible cross-file call. A unique name alone cannot establish binding."""
 
@@ -163,6 +171,25 @@ class FileSelection:
         ):
             return {}
         return files
+
+    def preview_evidence(
+        self, query: str, *, sources: SourceCatalog, texts: Mapping[str, str], expected_commit: str
+    ) -> tuple[PreviewEvidence, ...]:
+        """Compare functions and lines for two questions after an observation.
+
+        Use on an open preview with the same authorized text and commit as
+        the source catalog. The original candidate order stays intact.
+        Names and lines are independent reading hints, not a call chain.
+        """
+        from loom.file_preview_evidence import suggest
+
+        if not isinstance(texts, Mapping):
+            return ()
+        preview = self._catalog_preview(query, sources, expected_commit)
+        if not preview or not self.preview:
+            return ()
+        openings = {row["path"]: dict(row) for row in self.preview["results"]}
+        return suggest(query.strip(), sources, texts, tuple(preview), openings)
 
     def preview_lines(
         self,

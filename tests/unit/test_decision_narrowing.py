@@ -1,0 +1,1727 @@
+"""What a narrowing does with each kept decision it splits
+(`server.memory.app.decision_narrowing`), its store calls replaced: the mirror's copies
+come first; then the part that holds every version moves with the id when nothing stays,
+or the decision is purged whole, or the collection's side is settled and each copy joined
+to what stays; and the purge and the settle read the decision again under its review lease
+first."""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import functools
+import json
+import logging
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.hashing import sha256_value
+from server.memory.app import decision_narrowing as dn
+from server.memory.app import decision_rederive
+from server.memory.app.decision_moves import Found
+from server.memory.domain.decision_schema import SCHEMA_NAME
+from server.memory.domain.decision_scope import disambiguated, item_scope, under_origin
+from server.memory.domain.decision_split import Part, SplitPlan, VersionSplit
+from server.memory.domain.decision_statement import memory_value
+from server.memory.domain.lineage import EXTRACTOR_WRITER, LineageEdge, Quote, extractor_key
+from server.memory.domain.redaction_lineage import RecordStamp, Version, statement_hashes
+from server.memory.store import pg_memory
+from server.memory.store.decision_moves import KeyHistory
+from server.memory.store.records import KindRecord
+from server.settings import settings
+
+pytestmark = pytest.mark.asyncio
+
+COLLECTION = "team"
+MIRROR = "team-items"
+KEY = "decision:storage_retries"
+WIDE = (COLLECTION, "wiki/w")
+T0 = datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
+SOURCE_ID = "src-1"
+
+
+def _split(rid: str, action: Any, *origins: str, wide: tuple[Any, ...] = ()) -> VersionSplit:
+    return VersionSplit(rid, action, tuple(origins), wide)
+
+
+def _part(origin: str, *rids: str, edges: tuple[Any, ...] = ()) -> Part:
+    return Part(origin, tuple(rids), edges)
+
+
+def _version(rid: str, hours: float) -> Any:
+    at = T0 + timedelta(hours=hours)
+    return SimpleNamespace(version_id=rid, said_at=at, ingested_at=at, proposal=False)
+
+
+def _read(
+    plan: SplitPlan, versions: list[Any] | None = None, edges: list[Any] | None = None
+) -> Any:
+    head = SimpleNamespace(memory_id="m-1", version=3, sensitivity="", tags=())
+    return dn._Read(KEY, head, versions or [], edges or [], frozenset(), plan)  # type: ignore[arg-type]
+
+
+def _queued(**sources: Any) -> decision_rederive.Queueing:
+    return decision_rederive.Queueing("c", T0, sources, {}, on_fail="move")
+
+
+def _held(*rids: str, active: str) -> list[Any]:
+    """Versions `rids`, `active` the active one."""
+    return [
+        SimpleNamespace(
+            version_id=r, proposal=False, status="active" if r == active else "superseded"
+        )
+        for r in rids
+    ]
+
+
+CHANGE = dn._Change("acme", COLLECTION, MIRROR, "drive", SOURCE_ID, "narrowed:s:2")
+# The edit check itself, which the `calls` fixture replaces.
+_EDITS = dn._edits
+
+
+@dataclass
+class _Calls:
+    steps: list[str] = field(default_factory=list)
+    refuse: str = ""
+    behind: bool = False
+    settle: str = ""
+    staying: frozenset[str] = frozenset()
+    purge: str = ""
+    seen: tuple[int, int] = (3, 1)
+    queueing: decision_rederive.Queueing | None = None
+    head_edit: bool = False
+    replaced: bool = False
+    edit_reads: int = 0
+
+
+@pytest.fixture
+def calls(monkeypatch: pytest.MonkeyPatch) -> _Calls:
+    out = _Calls()
+
+    async def records(*_a: Any) -> dict[str, Any]:
+        return {}
+
+    async def fork(
+        _change: Any, _read: Any, part: Part, _held: Any, _target: Any = None
+    ) -> tuple[str, str]:
+        out.steps.append(f"fork {part.origin}")
+        return (out.refuse, "") if out.refuse else ("", f"{KEY}~{part.origin}")
+
+    async def move_keeper(_change: Any, _read: Any, keeper: str, _seen: Any) -> str:
+        out.steps.append(f"move {keeper}")
+        return ""
+
+    async def settle(_change: Any, _read: Any, seen: Any) -> tuple[str, frozenset[str]]:
+        out.steps.append(f"settle {seen}")
+        return out.settle, out.staying
+
+    async def purge_whole(_change: Any, _read: Any, seen: Any) -> str:
+        out.steps.append(f"purge {seen}")
+        return out.purge
+
+    async def join(_change: Any, _read: Any, part: Part, fork_key: str, staying: Any) -> None:
+        out.steps.append(f"join {part.origin} {fork_key} {sorted(staying)}")
+
+    async def mutations_behind() -> bool:
+        return out.behind
+
+    async def reviewed_state(*_a: Any) -> tuple[int, int]:
+        return out.seen
+
+    async def for_change(*_a: Any, **_k: Any) -> Any:
+        return out.queueing
+
+    async def edits(*_a: Any) -> tuple[bool, bool]:
+        out.edit_reads += 1
+        return out.head_edit, out.head_edit or out.replaced
+
+    monkeypatch.setattr(dn, "_records", records)
+    monkeypatch.setattr(dn, "_edits", edits)
+    monkeypatch.setattr(dn, "_fork", fork)
+    monkeypatch.setattr(dn, "_move_keeper", move_keeper)
+    monkeypatch.setattr(dn, "_settle", settle)
+    monkeypatch.setattr(dn, "_purge_whole", purge_whole)
+    monkeypatch.setattr(dn, "_join", join)
+    monkeypatch.setattr(dn.decision_purge, "mutations_behind", mutations_behind)
+    monkeypatch.setattr(dn.decision_review, "reviewed_state", reviewed_state)
+    monkeypatch.setattr(dn.decision_rederive, "for_change", for_change)
+    return out
+
+
+async def test_the_other_parts_are_copied_before_the_keeper_moves(calls: _Calls) -> None:
+    plan = SplitPlan(
+        (_split("r1", "move", "a", "b"),), (_part("a", "r1"), _part("b", "r1")), keeper="a"
+    )
+    assert await dn._narrow_one(CHANGE, _read(plan)) == ("moved", "")
+    assert calls.steps == ["fork b", "move a"]
+
+
+async def test_a_decision_no_part_holds_whole_is_copied_then_purged_as_it_was_seen(
+    calls: _Calls,
+) -> None:
+    plan = SplitPlan(
+        (_split("r1", "move", "a"), _split("r2", "move", "b")),
+        (_part("a", "r1"), _part("b", "r2")),
+        keeper=None,
+    )
+    assert await dn._narrow_one(CHANGE, _read(plan)) == ("moved", "")
+    assert calls.steps == ["fork a", "fork b", "purge (3, 1)"]
+
+
+@pytest.mark.parametrize("why", ["changed", "busy", "purging"])
+async def test_a_whole_purge_that_stops_leaves_the_decision(calls: _Calls, why: str) -> None:
+    calls.purge = why
+    plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), keeper=None)
+    assert await dn._narrow_one(CHANGE, _read(plan)) == ("none", why)
+
+
+async def test_what_stays_is_settled_after_the_copies_and_each_copy_joined(
+    calls: _Calls,
+) -> None:
+    calls.staying = frozenset({"r1"})
+    plan = SplitPlan(
+        (_split("r1", "stay"), _split("r2", "move", "a")), (_part("a", "r2"),), keeper=None
+    )
+    assert await dn._narrow_one(CHANGE, _read(plan)) == ("split", "")
+    assert calls.steps == ["fork a", "settle (3, 1)", f"join a {KEY}~a ['r1']"]
+
+
+@pytest.mark.parametrize("why", ["changed", "busy"])
+async def test_a_settle_that_stops_leaves_the_copies_unjoined(calls: _Calls, why: str) -> None:
+    calls.settle = why
+    plan = SplitPlan(
+        (_split("r1", "stay"), _split("r2", "move", "a")), (_part("a", "r2"),), keeper=None
+    )
+    assert await dn._narrow_one(CHANGE, _read(plan)) == ("none", why)
+    assert calls.steps == ["fork a", "settle (3, 1)"]
+
+
+async def test_a_refused_copy_leaves_the_collections_decision_as_it_is(calls: _Calls) -> None:
+    calls.refuse = "refused"
+    plan = SplitPlan(
+        (_split("r1", "move", "a", "b"),), (_part("a", "r1"), _part("b", "r1")), keeper="a"
+    )
+    assert await dn._narrow_one(CHANGE, _read(plan)) == ("none", "refused")
+    assert calls.steps == ["fork b"]
+
+
+async def test_a_split_that_keeps_a_version_waits_while_mutations_are_behind(
+    calls: _Calls,
+) -> None:
+    calls.behind = True
+    plan = SplitPlan(
+        (_split("r1", "stay"), _split("r2", "move", "a")), (_part("a", "r2"),), keeper=None
+    )
+    assert await dn._narrow_one(CHANGE, _read(plan)) == ("none", "busy")
+    assert calls.steps == []
+
+
+async def test_a_decision_whose_head_moved_since_its_read_is_left_uncopied(
+    calls: _Calls,
+) -> None:
+    calls.seen = (4, 1)
+    plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), keeper="a")
+    assert await dn._narrow_one(CHANGE, _read(plan)) == ("none", "changed")
+    assert calls.steps == []
+
+
+async def test_a_version_no_source_may_state_again_leaves_and_the_part_holding_it_moves(
+    calls: _Calls,
+) -> None:
+    """The decision's one version is to be stated again from another source that told
+    nobody a model reads it: it cannot be, so nothing stays and the part that holds it
+    moves with the id, never purged or joined to a purged decision."""
+    calls.queueing = decision_rederive.Queueing("c", T0, {}, {"r1": "notice"}, on_fail="move")
+    plan = SplitPlan((_split("r1", "rederive", "a", wide=(WIDE,)),), (_part("a", "r1"),), "a")
+    assert await dn._narrow_one(CHANGE, _read(plan)) == ("moved", "")
+    assert calls.steps == ["move a"]
+
+
+async def test_a_version_queued_to_be_stated_again_stays(calls: _Calls) -> None:
+    calls.queueing, calls.staying = _queued(r1=(WIDE,)), frozenset({"r1"})
+    plan = SplitPlan((_split("r1", "rederive", "a", wide=(WIDE,)),), (_part("a", "r1"),), "a")
+    assert await dn._narrow_one(CHANGE, _read(plan)) == ("split", "")
+    assert calls.steps == ["fork a", "settle (3, 1)", f"join a {KEY}~a ['r1']"]
+
+
+async def test_a_version_stated_again_already_does_not_leave() -> None:
+    plan = SplitPlan(
+        (
+            _split("r1", "rederive", "a", wide=(WIDE,)),
+            _split("r2", "rederive", "a", wide=(WIDE,)),
+            _split("r3", "move", "a"),
+        ),
+        (_part("a", "r1", "r2", "r3"),),
+        "a",
+    )
+    q = decision_rederive.Queueing("c", T0, {}, {"r2": "cap"}, frozenset({"r1"}))
+    assert dn._leaving(plan, q) == {"r2", "r3"}
+    assert dn._leaving(plan, None) == {"r1", "r2", "r3"}
+
+
+SETTLED = SplitPlan(
+    (_split("r1", "stay"), _split("r2", "move", "a")), (_part("a", "r2"),), keeper=None
+)
+
+
+@pytest.mark.parametrize(
+    ("plan", "active", "queued"),
+    [
+        (
+            SplitPlan(
+                (_split("r1", "move", "a"), _split("r2", "move", "b")),
+                (_part("a", "r1"), _part("b", "r2")),
+                keeper=None,
+            ),
+            "r2",
+            False,
+        ),
+        (SETTLED, "r2", False),
+        (
+            SplitPlan(
+                (_split("r1", "stay"), _split("r2", "rederive", "a", wide=(WIDE,))),
+                (_part("a", "r2"),),
+                keeper=None,
+            ),
+            "r2",
+            True,
+        ),
+    ],
+    ids=["purged whole", "its active version leaving", "its active version stripped"],
+)
+async def test_a_split_that_would_lose_a_writers_own_edit_leaves_the_decision(
+    calls: _Calls, plan: SplitPlan, active: str, queued: bool
+) -> None:
+    """The head states an edit no record holds, which no copy carries: purged whole, or
+    settled with its active version leaving or stripped to be stated again, so that the
+    row moves off it, the edit would be gone from both stores. The decision is left
+    `edited`, nothing copied."""
+    calls.queueing = _queued(r2=(WIDE,)) if queued else None
+    calls.head_edit = True
+    assert await dn._narrow_one(CHANGE, _read(plan, _held("r1", "r2", active=active))) == (
+        "none",
+        "edited",
+    )
+    assert calls.steps == []
+
+
+@pytest.mark.parametrize(
+    ("plan", "active", "steps"),
+    [
+        (
+            SplitPlan((_split("r1", "move", "a", "b"),), (_part("a", "r1"), _part("b", "r1")), "a"),
+            "r1",
+            ["fork b", "move a"],
+        ),
+        (SETTLED, "r1", ["fork a", "settle (3, 1)", f"join a {KEY}~a ['r1']"]),
+    ],
+    ids=["moved whole", "its active version staying"],
+)
+async def test_a_writers_own_edit_is_split_when_it_moves_whole_or_its_row_stays(
+    calls: _Calls, plan: SplitPlan, active: str, steps: list[str]
+) -> None:
+    """A move under the decision's id takes its memory versions, the edit among them, and
+    a settle that keeps the active version leaves the row as it is: either split goes on,
+    and neither reads the edits."""
+    calls.staying, calls.head_edit = frozenset({"r1"}), True
+    assert (await dn._narrow_one(CHANGE, _read(plan, _held("r1", "r2", active=active))))[1] == ""
+    assert calls.steps == steps
+    assert calls.edit_reads == 0
+
+
+@pytest.mark.parametrize(
+    ("plan", "outcome", "steps"),
+    [
+        (
+            SplitPlan(
+                (_split("r1", "move", "a"), _split("r2", "move", "b")),
+                (_part("a", "r1"), _part("b", "r2")),
+                keeper=None,
+            ),
+            ("none", "edited"),
+            [],
+        ),
+        (SETTLED, ("split", ""), ["fork a", "settle (3, 1)", f"join a {KEY}~a ['r1']"]),
+    ],
+    ids=["purged whole", "settled"],
+)
+async def test_a_whole_purge_that_would_lose_an_edit_a_later_version_replaced_leaves_it(
+    calls: _Calls, plan: SplitPlan, outcome: tuple[str, str], steps: list[str]
+) -> None:
+    """An earlier memory version holds a writer's own edit that a recorded version
+    replaced: a whole purge would delete it and no copy holds it, so the decision is left
+    `edited` with nothing copied. A settle purges only the memory versions of the
+    versions that leave, so it goes on."""
+    calls.replaced, calls.staying = True, frozenset({"r1"})
+    assert await dn._narrow_one(CHANGE, _read(plan, _held("r1", "r2", active="r1"))) == outcome
+    assert calls.steps == steps
+
+
+def _stamp(rid: str, first: int, outcome: str) -> RecordStamp:
+    body = {"category": "storage", "scenario": "retries", "outcome": outcome}
+    return RecordStamp(rid, first, json.dumps(body), SCHEMA_NAME)
+
+
+def _said(stamp: RecordStamp) -> str:
+    """The content hash of the row the extractor writes for the record `stamp`."""
+    return sha256_value(memory_value(json.loads(stamp.record_json)))
+
+
+# The decision's active version, and a later one the extractor retired, whose record stays
+# tombstoned and whose memory version keeps its text.
+ACTIVE = _stamp("r1", 10, "We retry three times.")
+RETIRED = _stamp("r2", 20, "We retry five times.")
+EDIT = sha256_value("Writes retry five times, a person wrote.")
+
+
+@pytest.fixture
+def stored(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The key's memory versions (`history`), those a redaction replaced (`redacted`) and
+    its records in any state with their current fields (`stamps`), as `_edits` reads them."""
+    held: dict[str, Any] = {"history": [], "redacted": set(), "stamps": [ACTIVE, RETIRED]}
+
+    async def key_history(org: str, namespace: str, key: str) -> KeyHistory:
+        assert (org, namespace, key) == ("acme", COLLECTION, KEY)
+        return KeyHistory(list(held["history"]), frozenset(held["redacted"]), frozenset({"m-1"}))
+
+    async def kind_records(
+        key: tuple[str, ...], schemas: list[str], *, current: bool = False
+    ) -> list[RecordStamp]:
+        assert key == ("acme", COLLECTION, *EXTRACTOR_WRITER, KEY)
+        assert schemas == [SCHEMA_NAME] and current
+        return list(held["stamps"])
+
+    monkeypatch.setattr(dn.store, "key_history", key_history)
+    monkeypatch.setattr(dn, "kind_records", kind_records)
+    return held
+
+
+async def test_a_head_no_record_states_holds_a_writers_own_edit(
+    stored: dict[str, Any],
+) -> None:
+    """Fails when a head stating a record's text, a version the extractor retired
+    included, reads as an edit, or one stating text no record states, or whose hash
+    cannot be read, reads as none."""
+
+    async def edited(sha: str | None) -> bool:
+        head = SimpleNamespace(memory_id="m-1", content_sha256=sha, value=None)
+        return (await dn._edits(CHANGE, dataclasses.replace(_read(SETTLED), head=head)))[0]
+
+    assert not await edited(_said(ACTIVE))
+    assert not await edited(_said(RETIRED))
+    assert await edited(EDIT)
+    assert await edited(None)
+
+
+async def test_a_memory_version_no_record_holds_is_a_writers_own_edit(
+    stored: dict[str, Any],
+) -> None:
+    """The extractor retired the later version, moving the row back to the first, which a
+    person then pinned. Fails when the retired version's memory version, read with its
+    tombstoned record, or a pin's copy reads as an edit, or when a person's text no record
+    states reads as none, unless a redaction replaced it."""
+    head = SimpleNamespace(memory_id="m-1", content_sha256=_said(ACTIVE), value=None)
+    read = dataclasses.replace(_read(SETTLED), head=head)
+    stored["history"] = [
+        Version(10, _said(ACTIVE)),
+        Version(20, _said(RETIRED)),
+        Version(30, _said(ACTIVE)),
+        Version(40, _said(ACTIVE)),
+    ]
+    assert await dn._edits(CHANGE, read) == (False, False)
+    stored["stamps"] = [ACTIVE]
+    assert await dn._edits(CHANGE, read) == (False, True)
+    stored["stamps"] = [ACTIVE, RETIRED]
+    stored["history"].append(Version(25, EDIT))
+    assert await dn._edits(CHANGE, read) == (False, True)
+    stored["redacted"] = {25}
+    assert await dn._edits(CHANGE, read) == (False, False)
+
+
+async def test_a_memory_version_the_journal_holds_alone_leaves_the_decision_busy(
+    stored: dict[str, Any], calls: _Calls, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under the Postgres authority a memory version not yet delivered to ClickHouse, which
+    the versions are read from, may hold a writer's own edit. Fails when it goes unjudged,
+    so a whole purge deletes it, rather than leaving the decision `busy` for a later run,
+    or when a journal ClickHouse has caught up with holds the decision."""
+    journal: list[Version] = [Version(10, _said(ACTIVE)), Version(30, EDIT)]
+    asked: list[tuple[Any, list[str]]] = []
+
+    async def key_versions(key: Any, memory_ids: list[str]) -> list[Version]:
+        asked.append((key, memory_ids))
+        return list(journal)
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(pg_memory, "key_versions", key_versions)
+    monkeypatch.setattr(dn, "_edits", _EDITS)
+    head = SimpleNamespace(memory_id="m-2", version=3, content_sha256=_said(ACTIVE), value=None)
+    plan = SplitPlan(
+        (_split("r1", "move", "a"), _split("r2", "move", "b")),
+        (_part("a", "r1"), _part("b", "r2")),
+        keeper=None,
+    )
+    read = dataclasses.replace(_read(plan, _held("r1", "r2", active="r1")), head=head)
+    stored["history"] = [Version(10, _said(ACTIVE))]
+    assert await dn._narrow_one(CHANGE, read) == ("none", "busy")
+    assert calls.steps == []
+    assert asked == [(("acme", *extractor_key(COLLECTION, KEY)), ["m-1", "m-2"])]
+    journal.pop()
+    assert await dn._edits(CHANGE, read) == (False, False)
+
+
+@contextlib.asynccontextmanager
+async def _lease(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+    yield
+
+
+@pytest.fixture
+def leased(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The review lease held, the decision read again (`fresh`), its state (`seen`), the
+    queueing under the lease, and what the purge and the settle wrote (`wrote`)."""
+    held: dict[str, Any] = {"seen": (3, 1), "queueing": None, "wrote": [], "fresh": None}
+
+    async def reviewed_state(*_a: Any) -> tuple[int, int]:
+        return held["seen"]
+
+    async def read(*_a: Any) -> dict[str, Any]:
+        return {KEY: held["fresh"]}
+
+    async def edges_of(_org: str, keys: list[Any]) -> dict[Any, list[Any]]:
+        return {k: [] for k in keys}
+
+    async def for_change(*_a: Any, **_k: Any) -> Any:
+        return held["queueing"]
+
+    async def purge_moved(_org: str, _ns: str, heads: dict[str, Any]) -> set[str]:
+        held["wrote"].append(f"purge {sorted(heads)}")
+        return set(heads)
+
+    async def unexpected(*_a: Any, **_k: Any) -> None:
+        held["wrote"].append("settled")
+
+    monkeypatch.setattr(dn.decision_review, "review_lease", _lease)
+    monkeypatch.setattr(dn.decision_review, "reviewed_state", reviewed_state)
+    monkeypatch.setattr(dn, "_read", read)
+    monkeypatch.setattr(dn.decision_sources, "edges_of_decisions", edges_of)
+    monkeypatch.setattr(dn.decision_rederive, "for_change", for_change)
+    monkeypatch.setattr(dn.decision_moves, "purge_moved", purge_moved)
+    monkeypatch.setattr(dn.decision_purge, "settle_versions", unexpected)
+    return held
+
+
+MOVING = SplitPlan(
+    (_split("r1", "move", "a"), _split("r2", "move", "b")),
+    (_part("a", "r1"), _part("b", "r2")),
+    keeper=None,
+)
+
+
+async def test_a_whole_purge_reads_the_decision_again_under_its_lease(
+    leased: dict[str, Any],
+) -> None:
+    read = _read(MOVING)
+    leased["fresh"] = read
+    assert await dn._purge_whole(CHANGE, read, (3, 1)) == ""
+    assert leased["wrote"] == [f"purge {[KEY]}"]
+
+
+def _fresh_change() -> dn._Change:
+    """A change of its own, whose count of documents left unasked starts empty."""
+    return dn._Change("acme", COLLECTION, MIRROR, "drive", SOURCE_ID, "narrowed:s:2")
+
+
+@pytest.mark.parametrize(
+    ("confirmed", "reached"),
+    [(True, True), (True, False), (False, True)],
+    ids=["confirmed", "ask not sent", "unconfirmed"],
+)
+async def test_a_whole_purge_asks_the_other_sources_documents_to_mine_again_once_confirmed(
+    leased: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    confirmed: bool,
+    reached: bool,
+) -> None:
+    """The purge takes another source's edge with the decision: that document, never one
+    of the source's, is asked to be mined again once the purge is confirmed, and not
+    beside a purge still running, which counts it on the run instead, since no later run
+    holds its edge to ask it; so does an ask that did not reach it. No log line names it,
+    the run being private work."""
+    asked: list[Any] = []
+
+    async def purge_moved(_org: str, _ns: str, heads: dict[str, Any]) -> set[str]:
+        return set(heads) if confirmed else set()
+
+    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> frozenset[Any]:
+        asked.append((namespace, key, list(edges)))
+        return frozenset() if reached else frozenset(e.address for e in edges)
+
+    monkeypatch.setattr(dn.decision_moves, "purge_moved", purge_moved)
+    monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
+    own = SimpleNamespace(address=(COLLECTION, "drive/a"), state="live")
+    wide = SimpleNamespace(address=WIDE, state="live")
+    head = SimpleNamespace(memory_id="m-1", version=3, tags=())
+    read = dn._Read(KEY, head, [], [own, wide], frozenset({own.address}), MOVING)  # type: ignore[arg-type]
+    leased["fresh"] = read
+    change = _fresh_change()
+    with caplog.at_level(logging.DEBUG, logger=dn.__name__):
+        assert await dn._purge_whole(change, read, (3, 1)) == ("" if confirmed else "purging")
+    assert asked == ([(COLLECTION, KEY, [wide])] if confirmed else [])
+    assert change.unasked == (set() if confirmed and reached else {WIDE})
+    assert "wiki/w" not in caplog.text
+
+
+async def test_a_whole_purge_asks_before_the_rows_of_the_change_end(
+    leased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The purge is confirmed, then ending the rows the change queued for the decision
+    raises: the other source's document was asked already, since the purge took its edge
+    and no later run finds it."""
+    asked: list[Any] = []
+
+    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> frozenset[Any]:
+        asked.append((namespace, key, list(edges)))
+        return frozenset()
+
+    async def purged_whole(*_a: Any) -> None:
+        raise OverloadedError("a mutation is short of memory", retry_after_s=1)
+
+    monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
+    monkeypatch.setattr(dn.decision_rederive, "purged_whole", purged_whole)
+    own = SimpleNamespace(address=(COLLECTION, "drive/a"), state="live")
+    wide = SimpleNamespace(address=WIDE, state="live")
+    head = SimpleNamespace(memory_id="m-1", version=3, tags=())
+    read = dn._Read(KEY, head, [], [own, wide], frozenset({own.address}), MOVING)  # type: ignore[arg-type]
+    leased["fresh"], leased["queueing"] = read, _queued()
+    assert await dn._purge_whole(CHANGE, read, (3, 1)) == "busy"
+    assert leased["wrote"] == [f"purge {[KEY]}"]
+    assert asked == [(COLLECTION, KEY, [wide])]
+
+
+@pytest.mark.parametrize("change", ["reviewed", "revised", "split"])
+async def test_a_decision_changed_since_its_copies_is_never_purged(
+    leased: dict[str, Any], change: str
+) -> None:
+    """A confirm since the copies (a review record more), a write (another head version)
+    or a new version or edge (another split) leaves the decision as it is."""
+    read = _read(MOVING)
+    leased["fresh"] = read
+    if change == "reviewed":
+        leased["seen"] = (3, 2)
+    elif change == "revised":
+        leased["seen"] = (4, 1)
+    else:
+        leased["fresh"] = _read(
+            SplitPlan((*MOVING.versions, _split("r3", "stay")), MOVING.parts, keeper=None)
+        )
+    assert await dn._purge_whole(CHANGE, read, (3, 1)) == "changed"
+    assert leased["wrote"] == []
+
+
+async def test_a_settle_that_finds_no_version_left_to_stay_writes_nothing(
+    leased: dict[str, Any],
+) -> None:
+    """The version that was to be stated again can no longer be, under the lease: the
+    decision is left for the next run, which moves it, never purged in place."""
+    plan = SplitPlan(
+        (_split("r1", "rederive", "a", wide=(WIDE,)), _split("r2", "move", "a")),
+        (_part("a", "r1", "r2"),),
+        keeper="a",
+    )
+    read = _read(plan)
+    leased["fresh"] = read
+    leased["queueing"] = decision_rederive.Queueing("c", T0, {}, {"r1": "cap"}, on_fail="move")
+    assert await dn._settle(CHANGE, read, (3, 1)) == ("changed", frozenset())
+    assert leased["wrote"] == []
+
+
+async def test_a_settle_asks_the_documents_of_another_source_whose_edges_it_dropped_to_mine_again(
+    leased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The settle drops another source's edge that supports only a version that leaves
+    with the source's: that document, never one of the source's, is asked to be mined
+    again once the edges are dropped, as a whole purge asks, and counted on the run when
+    the ask did not reach it."""
+    steps: list[Any] = []
+    own = SimpleNamespace(address=(COLLECTION, "drive/a"), state="live")
+    wide = SimpleNamespace(address=WIDE, state="live")
+    head = SimpleNamespace(memory_id="m-1", version=3, tags=())
+    read = dn._Read(KEY, head, [], [own, wide], frozenset({own.address}), SETTLED)  # type: ignore[arg-type]
+    leased["fresh"] = read
+
+    def narrowing_plan(*_a: Any, **_k: Any) -> Any:
+        return SimpleNamespace(rederived=(), dropped=(own, wide))
+
+    async def wrote(name: str, *_a: Any, **_k: Any) -> None:
+        steps.append(name)
+
+    async def drop_edges(_org: str, edges: list[Any], **_k: Any) -> None:
+        steps.append(("drop", edges))
+
+    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> frozenset[Any]:
+        steps.append(("mine", namespace, key, edges))
+        return frozenset(e.address for e in edges)
+
+    monkeypatch.setattr(dn, "narrowing_plan", narrowing_plan)
+    monkeypatch.setattr(dn.decision_purge, "settle_versions", functools.partial(wrote, "settle"))
+    monkeypatch.setattr(dn.decision_purge, "purge_versions", functools.partial(wrote, "purge"))
+    monkeypatch.setattr(dn.decision_sources, "drop_edges", drop_edges)
+    monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
+    monkeypatch.setattr(dn, "_links", functools.partial(wrote, "links"))
+    change = _fresh_change()
+    assert await dn._settle(change, read, (3, 1)) == ("", frozenset({"r1"}))
+    assert change.unasked == {WIDE}
+    assert steps == [
+        "settle",
+        "purge",
+        ("drop", [own, wide]),
+        ("mine", COLLECTION, KEY, [wide]),
+        "links",
+    ]
+
+
+def _moves(monkeypatch: pytest.MonkeyPatch, outcome: str = "", *, busy: bool = False) -> list[Any]:
+    """What the keeper's move does, in order: the move asked, what its first step takes
+    off under the lease its copy holds, the copy, which answers `outcome`, and the
+    documents asked to be mined again. With `busy`, the proposals' delete raises, which
+    the move answers `busy`, as its copy step does."""
+    steps: list[Any] = []
+
+    async def drop_edges(_org: str, edges: list[Any], **_k: Any) -> None:
+        steps.append(("drop", edges))
+
+    async def delete_proposals(_org: str, key: Any, ids: list[str]) -> None:
+        if busy:
+            raise OverloadedError("a mutation is short of memory", retry_after_s=1)
+        steps.append(("proposals", key, ids))
+
+    async def move(_org: str, key: str, *, before_copy: Any, **kw: Any) -> Any:
+        steps.append(("move", key, kw))
+        try:
+            left = await before_copy()
+        except OverloadedError:
+            return SimpleNamespace(left="busy")
+        if left:
+            return SimpleNamespace(left=left)
+        steps.append(("copied", key))
+        return SimpleNamespace(left=outcome)
+
+    async def mine_again(_org: str, namespace: str, key: str, edges: list[Any]) -> frozenset[Any]:
+        if edges:
+            steps.append(("mine", namespace, key, list(edges)))
+        return frozenset()
+
+    monkeypatch.setattr(dn.decision_sources, "drop_edges", drop_edges)
+    monkeypatch.setattr(dn.purge_store, "delete_proposals", delete_proposals)
+    monkeypatch.setattr(dn.decision_moves, "move", move)
+    monkeypatch.setattr(dn.decision_moves, "mine_again", mine_again)
+    return steps
+
+
+@pytest.mark.parametrize(
+    ("outcome", "asked"),
+    [("", True), ("refused", True), ("purging", False)],
+    ids=["moved", "stopped at its copy", "purge unconfirmed"],
+)
+async def test_the_keeper_moves_with_only_its_own_edges_and_proposals(
+    leased: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    outcome: str,
+    asked: bool,
+) -> None:
+    """Every edge and proposal of a document outside the keeper's part is taken off
+    inside the move, under the review lease its copy holds, as that lease reads them:
+    another part's, another source's in any state, and one of the source's documents that
+    supports no version, whose proposal, stated since the split was read, would otherwise
+    show its text to the keeper's readers. The other source's documents are then asked to
+    be mined again, whatever the copy did, but not beside a purge still running: the run
+    counts each document with a live edge left unasked, since no later run holds it, and
+    no log line names it."""
+    own = SimpleNamespace(address=(COLLECTION, "drive/a"), state="live")
+    other = SimpleNamespace(address=(COLLECTION, "drive/b"), state="live")
+    proposing = SimpleNamespace(address=(COLLECTION, "drive/c"), state="live")
+    wide = SimpleNamespace(address=WIDE, state="live")
+    refused = SimpleNamespace(address=(COLLECTION, "wiki/old"), state="refused")
+    gone = SimpleNamespace(address=(COLLECTION, "wiki/gone"), state="deleted")
+    plan = SplitPlan(
+        (_split("r1", "rederive", "a", "b", wide=(WIDE,)),),
+        (_part("a", "r1", edges=(own,)), _part("b", "r1", edges=(other,))),
+        keeper="a",
+    )
+
+    def proposal(rid: str, address: tuple[str, str]) -> Any:
+        return SimpleNamespace(
+            version_id=rid, proposal=True, edges=(SimpleNamespace(address=address),)
+        )
+
+    versions = [
+        SimpleNamespace(version_id="r1", proposal=False, edges=()),
+        proposal("p-own", own.address),
+        proposal("p-other", proposing.address),
+        proposal("p-wide", WIDE),
+    ]
+    head = SimpleNamespace(memory_id="m-1", version=3)
+
+    items = frozenset({own.address, other.address, proposing.address})
+
+    def read(held: list[Any], edges: list[Any]) -> Any:
+        return dn._Read(KEY, head, held, edges, items, plan)  # type: ignore[arg-type]
+
+    steps = _moves(monkeypatch, outcome)
+    leased["fresh"] = read(versions, [own, other, proposing, wide, refused, gone])
+    stale = read(versions[:2], [own, other, wide, refused, gone])
+    change = _fresh_change()
+    with caplog.at_level(logging.DEBUG, logger=dn.__name__):
+        assert await dn._move_keeper(change, stale, "a", (3, 1)) == outcome
+    assert change.unasked == (set() if asked else {WIDE})
+    assert "wiki/w" not in caplog.text
+    assert steps == [
+        (
+            "move",
+            KEY,
+            {
+                "from_store": COLLECTION,
+                "to_store": MIRROR,
+                "set_keys": {"scope": f"a#{SOURCE_ID}", "origin_item": f"a#{SOURCE_ID}"},
+            },
+        ),
+        ("proposals", extractor_key(COLLECTION, KEY), ["p-other", "p-wide"]),
+        ("drop", [other, proposing, wide, refused]),
+        ("copied", KEY),
+        *([("mine", COLLECTION, KEY, [wide, refused])] if asked else []),
+    ]
+
+
+async def test_a_keeper_whose_proposals_could_not_be_deleted_keeps_every_edge(
+    leased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The proposals of documents outside the keeper's part go before their edges: a
+    delete that fails leaves the move `busy` with every edge in place, so the next run
+    finds the other source's document again, never its edge gone with no ask sent."""
+    own = SimpleNamespace(address=(COLLECTION, "drive/a"), state="live")
+    wide = SimpleNamespace(address=WIDE, state="live")
+    plan = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1", edges=(own,)),), "a")
+    versions = [
+        SimpleNamespace(version_id="r1", proposal=False, edges=()),
+        SimpleNamespace(version_id="p-wide", proposal=True, edges=(wide,)),
+    ]
+    head = SimpleNamespace(memory_id="m-1", version=3)
+    read = dn._Read(KEY, head, versions, [own, wide], frozenset({own.address}), plan)  # type: ignore[arg-type]
+    leased["fresh"] = read
+    steps = _moves(monkeypatch, busy=True)
+    assert await dn._move_keeper(CHANGE, read, "a", (3, 1)) == "busy"
+    assert [s[0] for s in steps] == ["move"]
+
+
+@pytest.mark.parametrize("since", ["reviewed", "stays"])
+async def test_a_keeper_whose_decision_changed_under_its_lease_is_left(
+    leased: dict[str, Any], monkeypatch: pytest.MonkeyPatch, since: str
+) -> None:
+    """A confirm since the split was read, or a version that now stays, queued to be
+    stated again under the change, found under the lease the move's copy holds, leaves
+    the decision in the collection: nothing taken off it, nothing copied."""
+    plan = SplitPlan((_split("r1", "rederive", "a", wide=(WIDE,)),), (_part("a", "r1"),), "a")
+    read = _read(plan)
+    leased["fresh"] = read
+    if since == "reviewed":
+        leased["seen"] = (3, 2)
+    else:
+        leased["queueing"] = _queued(r1=(WIDE,))
+    steps = _moves(monkeypatch)
+    assert await dn._move_keeper(CHANGE, read, "a", (3, 1)) == "changed"
+    assert [s[0] for s in steps] == ["move"]
+
+
+@pytest.mark.parametrize(
+    ("latest", "staying", "link"),
+    [
+        ("r2", {"r1", "r2"}, (MIRROR, "restates", COLLECTION)),
+        # r2 was to be stated again but could not be: it left, and the copy said later.
+        ("r2", {"r1"}, (MIRROR, "revises", COLLECTION)),
+        ("r1", {"r2"}, (COLLECTION, "revises", MIRROR)),
+    ],
+)
+async def test_a_copy_joins_by_what_stayed(
+    monkeypatch: pytest.MonkeyPatch, latest: str, staying: set[str], link: tuple[str, ...]
+) -> None:
+    linked: list[tuple[str, str, str]] = []
+
+    async def link_scope(_org: str, namespace: str, _key: str, scope_link: Any) -> None:
+        target = scope_link.to_address.removeprefix("decision:").split("/", 1)[0]
+        linked.append((namespace, scope_link.relation, target))
+
+    monkeypatch.setattr(dn.decision_lineage_links, "link_scope", link_scope)
+    plan = SplitPlan((), (), keeper=None)
+    read = _read(plan, versions=[_version("r1", 1), _version("r2", 2)])
+    await dn._join(CHANGE, read, _part("a", latest), f"{KEY}~a", staying)
+    assert linked == [link]
+
+
+@pytest.mark.parametrize("supported", [True, False], ids=["edges", "none"])
+async def test_nothing_is_split_before_every_server_reads_a_scoped_key(
+    monkeypatch: pytest.MonkeyPatch, supported: bool
+) -> None:
+    """Before the scope gate opens, a run reads only whether a decision holds a live or
+    kept edge from the source's documents, one key at most: one does, and the run
+    answers `waiting`, which holds the source's copies; none does, and it answers as a
+    run that left nothing, so a source with no decision to split is not held."""
+    asked: list[Any] = []
+
+    async def not_ready() -> bool:
+        return False
+
+    async def unexpected(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("read before the gate")
+
+    async def mirror_of() -> str:
+        raise AssertionError("mirror made before the gate")
+
+    async def source_keys(
+        org: str, namespace: str, source: str, states: Any, *, limit: int
+    ) -> list[str]:
+        asked.append((org, namespace, source, sorted(states), limit))
+        return [KEY] if supported else []
+
+    monkeypatch.setattr(dn.decision_gates, "scope_ready", not_ready)
+    monkeypatch.setattr(dn.decision_moves, "narrowing_of", unexpected)
+    monkeypatch.setattr(dn.decision_moves, "retire_unreviewed", unexpected)
+    monkeypatch.setattr(dn.leases, "take", unexpected)
+    monkeypatch.setattr(dn.store, "source_keys", source_keys)
+    out = await dn.narrow(
+        "acme",
+        collection=COLLECTION,
+        mirror_of=mirror_of,
+        source_name="drive",
+        source_id=SOURCE_ID,
+        change_id="c",
+        spent=lambda: False,
+    )
+    assert out == dn.Narrowed(waiting=supported)
+    assert asked == [("acme", COLLECTION, "drive", ["kept", "live"], 1)]
+
+
+@pytest.fixture
+def narrowing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`narrow` with its reads replaced: the decisions read (`reads`) and those found
+    whose versions read none (`unread`), each a person stands behind unless `frozen` names
+    it with '', the mirrors made, the unreviewed ones retired whole (`unreviewed`, with whether the run's time was spent then) and those
+    another source supports (`shared`, likewise), the splits started, and each decision's
+    outcome and the documents its split leaves unasked (`unasked`) by key, and those the
+    shared retire leaves unasked (`shared_unasked`). A person stood behind
+    `decision:since` after the run's read."""
+    held: dict[str, Any] = {
+        "reads": {},
+        "frozen": {},
+        "unread": [],
+        "made": [],
+        "unreviewed": [],
+        "shared": [],
+        "started": [],
+        "outcomes": {},
+        "unasked": {},
+        "shared_unasked": [],
+    }
+
+    async def ready() -> bool:
+        return True
+
+    async def narrowing_of(*_a: Any) -> tuple[dict[str, str], dict[str, Any]]:
+        found = {
+            k: Found(r.head, r.edges, held["frozen"].get(k, "pinned"))
+            for k, r in held["reads"].items()
+        }
+        unread: Any = SimpleNamespace(memory_id="m-u")
+        found |= {k: Found(unread, [], held["frozen"].get(k, "pinned")) for k in held["unread"]}
+        unreviewed = {"decision:gone": "m-gone", "decision:held": "m-held", "decision:since": "m-s"}
+        return unreviewed, found
+
+    async def retire(
+        _org: str, _ns: str, _source: str, ids: dict[str, str], *, spent: Any
+    ) -> tuple[list[str], dict[str, str]]:
+        held["unreviewed"].append((dict(ids), spent()))
+        return ["decision:gone"], {"decision:held": "left", "decision:since": "kept"}
+
+    async def retire_shared(
+        _org: str, _ns: str, _source: str, ids: dict[str, str], *, spent: Any, unasked: set[Any]
+    ) -> tuple[list[str], dict[str, str]]:
+        held["shared"].append((dict(ids), spent()))
+        unasked.update(held["shared_unasked"])
+        return sorted(ids), {}
+
+    async def read(*_a: Any) -> dict[str, Any]:
+        return held["reads"]
+
+    async def schema(*_a: Any) -> None:
+        return None
+
+    async def narrow_one(change: Any, read: Any) -> Any:
+        held["started"].append(read.memory_key)
+        change.unasked.update(held["unasked"].get(read.memory_key, ()))
+        outcome = held["outcomes"][read.memory_key]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    async def take(name: str, **_k: Any) -> Any:
+        held["leases"].append(name)
+        return held["lease"]
+
+    held["leases"], held["lease"] = [], SimpleNamespace(renewed=_lease)
+    monkeypatch.setattr(dn.decision_gates, "scope_ready", ready)
+    monkeypatch.setattr(dn.leases, "take", take)
+    monkeypatch.setattr(dn.decision_moves, "retire_unreviewed", retire)
+    monkeypatch.setattr(dn.decision_moves, "narrowing_of", narrowing_of)
+    monkeypatch.setattr(dn.decision_moves, "retire_shared", retire_shared)
+    monkeypatch.setattr(dn, "_read", read)
+    monkeypatch.setattr(dn, "ensure_kind_schema", schema)
+    monkeypatch.setattr(dn, "_narrow_one", narrow_one)
+    return held
+
+
+async def _narrow(held: dict[str, Any], *, spent: bool = False) -> dn.Narrowed:
+    async def mirror_of() -> str:
+        held["made"].append(MIRROR)
+        return MIRROR
+
+    return await dn.narrow(
+        "acme",
+        collection=COLLECTION,
+        mirror_of=mirror_of,
+        source_name="drive",
+        source_id=SOURCE_ID,
+        change_id="c",
+        spent=lambda: spent,
+    )
+
+
+async def test_each_decision_is_reported_by_what_its_split_did(
+    narrowing: dict[str, Any],
+) -> None:
+    moving = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), keeper="a")
+    keys = ["decision:kept", "decision:moved", "decision:busy", "decision:broken"]
+    narrowing["reads"] = {k: dataclasses.replace(_read(moving), memory_key=k) for k in keys}
+    narrowing["outcomes"] = {
+        "decision:kept": ("split", ""),
+        "decision:moved": ("moved", ""),
+        "decision:busy": ("none", "busy"),
+        "decision:broken": RuntimeError("the store refused"),
+    }
+    out = await _narrow(narrowing)
+    assert narrowing["made"] == [MIRROR]
+    assert narrowing["leases"] == [f"decision_narrowing:acme:{COLLECTION}:drive"]
+    assert (out.retired, out.split, out.moved) == (
+        ["decision:gone"],
+        ["decision:kept"],
+        ["decision:moved"],
+    )
+    assert out.left == {
+        "decision:held": "left",
+        "decision:since": "kept",
+        "decision:busy": "busy",
+        "decision:broken": "failed",
+    }
+    unreviewed = {"decision:gone": "m-gone", "decision:held": "m-held", "decision:since": "m-s"}
+    assert narrowing["unreviewed"] == [(unreviewed, False)]
+
+
+async def test_a_run_counts_each_document_its_splits_left_unasked_once(
+    narrowing: dict[str, Any],
+) -> None:
+    """Fails when the run's count of other sources' documents left unasked beside a purge
+    not confirmed, or by an ask that did not reach them, misses one, or counts twice a
+    document two decisions' purges, or a retire and a purge, left."""
+    moving = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), keeper="a")
+    keys = ["decision:a", "decision:b"]
+    narrowing["reads"] = {k: dataclasses.replace(_read(moving), memory_key=k) for k in keys}
+    narrowing["outcomes"] = dict.fromkeys(keys, ("none", "purging"))
+    narrowing["unasked"] = {"decision:a": [WIDE, (COLLECTION, "wiki/x")], "decision:b": [WIDE]}
+    wrote = SplitPlan((_split("r1", "rederive", "a", wide=(WIDE,)),), (_part("a", "r1"),), "a")
+    narrowing["reads"]["decision:wrote"] = dataclasses.replace(
+        _read(wrote), memory_key="decision:wrote"
+    )
+    narrowing["frozen"] = {"decision:wrote": ""}
+    narrowing["shared_unasked"] = [WIDE, (COLLECTION, "wiki/y")]
+    out = await _narrow(narrowing)
+    assert narrowing["shared"] == [({"decision:wrote": "m-1"}, False)]
+    assert out.unasked == 3
+    assert {k: out.left[k] for k in keys} == dict.fromkeys(keys, "purging")
+
+
+async def test_no_mirror_is_made_when_no_kept_decision_is_split(
+    narrowing: dict[str, Any],
+) -> None:
+    unaffected = SplitPlan((_split("r1", "stay"),), (), keeper=None)
+    narrowing["reads"] = {
+        "decision:kept": dataclasses.replace(_read(unaffected), memory_key="decision:kept")
+    }
+    out = await _narrow(narrowing)
+    assert narrowing["made"] == [] and (out.split, out.moved) == ([], [])
+
+
+async def test_no_retire_or_split_starts_once_the_runs_time_is_spent(
+    narrowing: dict[str, Any],
+) -> None:
+    """Each kept decision whose split has not started when the run's time is spent is
+    left `later`, for the next run: none is started, so none is cut part way. The retires
+    are handed the same bound (`decision_moves`, which starts none past it)."""
+    moving = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), keeper="a")
+    wrote = SplitPlan((_split("r1", "rederive", "a", wide=(WIDE,)),), (_part("a", "r1"),), "a")
+    keys = ["decision:a", "decision:b"]
+    narrowing["reads"] = {k: dataclasses.replace(_read(moving), memory_key=k) for k in keys}
+    narrowing["reads"]["decision:wrote"] = dataclasses.replace(
+        _read(wrote), memory_key="decision:wrote"
+    )
+    narrowing["frozen"] = {"decision:wrote": ""}
+    out = await _narrow(narrowing, spent=True)
+    assert narrowing["started"] == [] and (out.split, out.moved) == ([], [])
+    assert [spent for _ids, spent in narrowing["unreviewed"] + narrowing["shared"]] == [True] * 2
+    assert out.left == {
+        "decision:held": "left",
+        "decision:since": "kept",
+        "decision:a": "later",
+        "decision:b": "later",
+    }
+
+
+async def test_an_unreviewed_decision_another_source_supports_retires_when_an_item_wrote_it(
+    narrowing: dict[str, Any],
+) -> None:
+    """An unreviewed decision another source supports retires, never split, so the
+    collection keeps none of an item's words, when an item wrote a version the other source
+    keeps live, when a later version only an item supports would move, or when its versions
+    read none, so which of them an item gave is not known; one whose version the item only
+    supports, in the other source's words, is left as it is. A document the retire's ask
+    did not reach is counted, with no split to run."""
+    wrote = SplitPlan((_split("r1", "rederive", "a", wide=(WIDE,)),), (_part("a", "r1"),), "a")
+    revised = SplitPlan(
+        (_split("r1", "stay", wide=(WIDE,)), _split("r2", "move", "a")), (_part("a", "r2"),), None
+    )
+    supports = SplitPlan((_split("r1", "stay", "a", wide=(WIDE,)),), (_part("a", "r1"),), None)
+    plans = {"decision:wrote": wrote, "decision:revised": revised, "decision:supports": supports}
+    narrowing["reads"] = {k: dataclasses.replace(_read(p), memory_key=k) for k, p in plans.items()}
+    narrowing["unread"] = ["decision:unread"]
+    narrowing["frozen"] = dict.fromkeys([*plans, "decision:unread"], "")
+    narrowing["shared_unasked"] = [WIDE]
+    out = await _narrow(narrowing)
+    shared = {"decision:revised": "m-1", "decision:unread": "m-u", "decision:wrote": "m-1"}
+    assert narrowing["shared"] == [(shared, False)]
+    assert out.retired == ["decision:gone", *sorted(shared)]
+    assert out.left == {"decision:held": "left", "decision:since": "kept"}
+    assert out.unasked == 1
+    assert (narrowing["started"], narrowing["made"]) == ([], [])
+
+
+async def test_a_kept_decision_whose_versions_read_none_is_left_for_a_person(
+    narrowing: dict[str, Any],
+) -> None:
+    """A decision a person stands behind that the run's read of the lineage found whose
+    versions read none, the extractor holding no active record of it, keeps the source's
+    edges: it is named `unread`, never passed over as though nothing were left, and no
+    rerun splits it until a record of it is written, so it is final, as a decision left
+    for a person is, never holding the copies or running the owed split each scan."""
+    narrowing["unread"] = ["decision:unread"]
+    out = await _narrow(narrowing)
+    assert out.left == {
+        "decision:held": "left",
+        "decision:since": "kept",
+        "decision:unread": "unread",
+    }
+    assert narrowing["started"] == [] and narrowing["shared"] == []
+    left = dn.Narrowed(left={"decision:unread": "unread"})
+    assert left.final and not left.rerun_may_split and not left.settled
+
+
+@pytest.mark.parametrize(
+    ("left", "final"),
+    [
+        ({"decision:a": "edited", "decision:b": "refused", "decision:c": "unread"}, True),
+        ({"decision:a": "edited", "decision:b": "busy"}, False),
+        ({}, False),
+    ],
+    ids=["only final reasons", "one a rerun may split", "none left"],
+)
+async def test_a_run_is_final_only_when_each_decision_left_waits_for_a_person(
+    left: dict[str, str], final: bool
+) -> None:
+    """Fails when a run is read as final, or as settled, while it left a decision, one
+    left for a person included, so the split stops being owed and its count with it."""
+    assert dn.Narrowed(left=left).final is final
+    assert dn.Narrowed(left=left).settled is (not left)
+    assert not dn.Narrowed(waiting=True).settled and not dn.Narrowed(running=True).settled
+
+
+async def test_a_run_that_finds_another_holding_the_source_does_nothing(
+    narrowing: dict[str, Any],
+) -> None:
+    """Two runs of a source's split, the switch's and its retirement's, never work on its
+    decisions at once: the second reads and writes nothing and answers `running`."""
+    narrowing["lease"] = None
+    out = await _narrow(narrowing)
+    assert out == dn.Narrowed(running=True) and narrowing["made"] == []
+
+
+async def test_a_preview_lists_no_scenario_the_callers_label_condition_leaves_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a narrowing's preview serves the scenario of a decision whose head the
+    caller's label condition leaves out, read whatever the caller may read, or of a
+    sensitive one; or drops such a decision from the list, its count or its record ids."""
+    moving = SplitPlan((_split("r1", "move", "a"),), (_part("a", "r1"),), keeper="a")
+    versions = [
+        SimpleNamespace(
+            version_id="r1", proposal=False, status="active", texts={"scenario": "retry storage"}
+        )
+    ]
+    removals = {"decision:open": [], "decision:removed": ["restricted"], "decision:high": []}
+    reads = {
+        k: dataclasses.replace(
+            _read(moving, versions),
+            memory_key=k,
+            head=SimpleNamespace(
+                memory_id=f"m-{k}",
+                namespace=COLLECTION,
+                reach_removed=removed,
+                sensitivity="high" if k == "decision:high" else "",
+            ),
+        )
+        for k, removed in removals.items()
+    }
+
+    async def narrowing_preview(*_a: Any) -> tuple[Any, dict[str, Found]]:
+        found = {k: Found(r.head, r.edges, "pinned") for k, r in reads.items()}
+        return dn.MoveCounts(1, 2), found
+
+    async def read(*_a: Any) -> dict[str, Any]:
+        return reads
+
+    async def scope(_org: str, targets: Any) -> Any:
+        return dn.label_scope.LabelScope(
+            targets=tuple(targets), unheld={COLLECTION: ("restricted",)}
+        )
+
+    monkeypatch.setattr(dn.decision_moves, "narrowing_preview", narrowing_preview)
+    monkeypatch.setattr(dn, "_read", read)
+    monkeypatch.setattr(dn.label_scope, "scope", scope)
+    counts, affected = await dn.preview("acme", COLLECTION, "drive")
+    assert counts == dn.MoveCounts(1, 2)
+    assert {a.memory_key: (a.scenario, a.moving) for a in affected} == {
+        "decision:high": ("", ("r1",)),
+        "decision:open": ("retry storage", ("r1",)),
+        "decision:removed": ("", ("r1",)),
+    }
+
+
+async def test_a_settle_judges_the_changes_cap_under_its_lock(
+    leased: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The room under the change's cap is read and taken under the change's lock, so the
+    decisions one run settles at once never queue past it together."""
+    change = dn._Change("acme", COLLECTION, MIRROR, "drive", SOURCE_ID, "narrowed:s:2")
+    plan = SplitPlan(
+        (_split("r1", "rederive", "a", wide=(WIDE,)), _split("r2", "stay")),
+        (_part("a", "r1"),),
+        keeper=None,
+    )
+    read = _read(plan)
+    leased["fresh"] = read
+    locked: list[bool] = []
+    moved: list[Any] = []
+
+    async def for_change(*_a: Any, **_k: Any) -> Any:
+        locked.append(change.queueing.locked())
+        return decision_rederive.Queueing("c", T0, {}, {"r1": "cap"}, on_fail="move")
+
+    def narrowing_plan(*_a: Any, **kw: Any) -> Any:
+        moved.append(kw["moved"])
+        raise PreconditionFailedError("the record moved")
+
+    monkeypatch.setattr(dn.decision_rederive, "for_change", for_change)
+    monkeypatch.setattr(dn, "narrowing_plan", narrowing_plan)
+    assert await dn._settle(change, read, (3, 1)) == ("changed", frozenset())
+    assert (locked, moved) == ([True], [frozenset({"r1"})])
+    assert not change.queueing.locked()
+
+
+def _edge(
+    source_uri: str = "drive/a", *record_ids: str, quoted: tuple[str, ...] = ("",)
+) -> LineageEdge:
+    return LineageEdge(
+        org="acme",
+        key=extractor_key(COLLECTION, KEY),
+        doc_namespace=COLLECTION,
+        source_uri=source_uri,
+        memory_id="m-1",
+        section="",
+        doc_revision=1,
+        origin="document",
+        item_type="other_document",
+        item_time=None,
+        quotes=tuple(
+            Quote(f"We retry ({rid or 'any'}).", None, "", None, None, None, "", record_id=rid)
+            for rid in quoted
+        ),
+        outcome_quote_sha256="",
+        check_flags=(),
+        state="live",
+        cause="",
+        kept_by="",
+        pass_id="",
+        source_name="drive",
+        version=5,
+        record_ids=record_ids,
+    )
+
+
+async def test_an_edge_naming_none_of_the_copys_versions_is_not_copied() -> None:
+    """An edge that names only a proposal would read, with no version named, as
+    supporting the copy's active version; one that names no version supports the active
+    one as before; one that names a copied version names its copy, and keeps its quote
+    and the untagged one, but not the proposal's quote, which, untagged, would read as
+    the active version's words."""
+    target = extractor_key(MIRROR, f"{KEY}~a")
+    ids = {"r1": "c1"}
+    assert dn._copied_edge(_edge("drive/a", "p1"), target, "m-2", "a", ids) is None
+    assert dn._copied_edge(_edge("drive/a", quoted=("p1",)), target, "m-2", "a", ids) is None
+    untagged = dn._copied_edge(_edge("drive/a"), target, "m-2", "a", ids)
+    assert untagged is not None and untagged.record_ids == ()
+    edge = _edge("drive/a", "r1", "p1", quoted=("r1", "p1", ""))
+    named = dn._copied_edge(edge, target, "m-2", "a", ids)
+    assert named is not None
+    assert (named.key, named.memory_id, named.scope, named.record_ids) == (
+        target,
+        "m-2",
+        "a",
+        ("c1",),
+    )
+    assert [(q.record_id, q.text) for q in named.quotes] == [
+        ("c1", "We retry (r1)."),
+        ("", "We retry (any)."),
+    ]
+
+
+def _record(rid: str, key: str, hours: float, outcome: str, **fields: Any) -> KindRecord:
+    at = (T0 + timedelta(hours=hours)).replace(tzinfo=None)
+    body = {"category": "storage", "scenario": "retries", "outcome": outcome, **fields}
+    return KindRecord(key, EXTRACTOR_WRITER, rid, json.dumps(body), at, valid_at=at)
+
+
+@dataclass
+class _Mirror:
+    """The mirror's side of a copy: its records, served heads by key and edges, the write
+    that fails (`fail_at`, by how many records it holds), the edges dropped, how many
+    times a served head was read (`reads`) and whether the key lookup misses a record at
+    the disambiguated key (`missed`), as a replica behind does; and the collection's
+    records of the decision (`held`)."""
+
+    held: dict[str, KindRecord] = field(default_factory=dict)
+    records: dict[str, KindRecord] = field(default_factory=dict)
+    heads: dict[str, Any] = field(default_factory=dict)
+    edges: list[LineageEdge] = field(default_factory=list)
+    fail_at: int | None = None
+    dropped: list[LineageEdge] = field(default_factory=list)
+    reads: int = 0
+    missed: bool = False
+
+
+@pytest.fixture
+def mirror(monkeypatch: pytest.MonkeyPatch) -> _Mirror:
+    out = _Mirror()
+
+    async def recorded_key(_org: str, key: str, scope: Any) -> tuple[str, None]:
+        # As the write path's lookup: the disambiguated key once the mirror records there.
+        moved = disambiguated(key, scope)
+        held = not out.missed and any(r.memory_key == moved for r in out.records.values())
+        return (moved if held else key), None
+
+    async def records(_org: str, namespace: str, key: str) -> dict[str, KindRecord]:
+        if namespace == COLLECTION:
+            return dict(out.held)
+        assert namespace == MIRROR
+        return {r: rec for r, rec in out.records.items() if rec.memory_key == key}
+
+    async def served_head(_org: str, key: Any) -> Any:
+        out.reads += 1
+        return out.heads.get(key[-1])
+
+    async def copy_version(
+        _org: str, namespace: str, key: str, record: dict[str, Any], **kw: Any
+    ) -> Any:
+        assert namespace == MIRROR
+        if out.fail_at == len(out.records):
+            raise RuntimeError("the run stopped")
+        head = out.heads.get(key)
+        if kw["if_match_sha256"] != ("absent" if head is None else head.value):
+            raise PreconditionFailedError("the key moved")
+        rid = f"c{len(out.records) + 1}"
+        at = kw["said_at"].replace(tzinfo=None)
+        out.records[rid] = KindRecord(
+            key, EXTRACTOR_WRITER, rid, json.dumps(record), at, valid_at=at
+        )
+        out.heads[key] = SimpleNamespace(memory_id="m-copy", value=f"served:{rid}")
+        return SimpleNamespace(record_id=rid, row={"memory_id": "m-copy", "value": f"served:{rid}"})
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def copied(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    async def edges_of(_org: str, keys: list[Any]) -> dict[Any, list[LineageEdge]]:
+        return {k: [e for e in out.edges if e.key == k] for k in keys}
+
+    async def drop_edges(_org: str, edges: list[LineageEdge], **_k: Any) -> None:
+        out.dropped += edges
+        out.edges = [e for e in out.edges if e not in edges]
+
+    async def write_edges(edges: list[LineageEdge]) -> None:
+        out.edges += edges
+
+    monkeypatch.setattr(dn, "recorded_key", recorded_key)
+    monkeypatch.setattr(dn, "_records", records)
+    monkeypatch.setattr(dn, "_served_head", served_head)
+    monkeypatch.setattr(dn, "copy_version", copy_version)
+    monkeypatch.setattr(dn, "served_sha256", lambda head: head.value)
+    monkeypatch.setattr(dn, "served_row_value", lambda row: row["value"])
+    monkeypatch.setattr(dn, "served_content_sha256", lambda value: value)
+    monkeypatch.setattr(dn, "carried_pin", nothing)
+    monkeypatch.setattr(dn, "stored_label", lambda *_a: None)
+    monkeypatch.setattr(dn, "row_label", lambda _row: ((), ()))
+    monkeypatch.setattr(dn, "kept_class", lambda *_a: None)
+    monkeypatch.setattr(dn.store, "copy_reviews", copied)
+    monkeypatch.setattr(dn.decision_review, "project_copied", nothing)
+    monkeypatch.setattr(dn.decision_sources, "edges_of_decisions", edges_of)
+    monkeypatch.setattr(dn.decision_sources, "drop_edges", drop_edges)
+    monkeypatch.setattr(dn.decision_sources, "write_edges", write_edges)
+    return out
+
+
+HEAD = SimpleNamespace(memory_id="m-1", version=3, tags=(), source_resource_id="")
+HELD = {
+    "r1": _record("r1", KEY, 1, "We retry three times."),
+    "r2": _record("r2", KEY, 2, "We retry five times."),
+}
+
+
+def _forked(*rids: str) -> tuple[dn._Read, Part]:
+    part = Part("drive/a", rids, (_edge("drive/a", *rids),))
+    plan = SplitPlan(tuple(_split(r, "move", "drive/a") for r in rids), (part,), "drive/a")
+    read = dn._Read(KEY, HEAD, [], list(part.edges), frozenset(), plan)  # type: ignore[arg-type]
+    return read, part
+
+
+def _copied(mirror: _Mirror) -> list[str]:
+    return [json.loads(r.record_json)["outcome"] for r in mirror.records.values()]
+
+
+async def test_a_copy_cut_off_after_its_first_version_is_finished_by_the_next_run(
+    mirror: _Mirror,
+) -> None:
+    """The run stops after the copy's first version, before its edges: the next run goes
+    on from it over its served hash, never refused for the key its own copy holds."""
+    read, part = _forked("r1", "r2")
+    mirror.fail_at = 1
+    with pytest.raises(RuntimeError):
+        await dn._fork(CHANGE, read, part, HELD)
+    assert _copied(mirror) == ["We retry three times."] and mirror.edges == []
+    mirror.fail_at = None
+    left, fork_key = await dn._fork(CHANGE, read, part, HELD)
+    assert (left, mirror.dropped) == ("", [])
+    assert _copied(mirror) == ["We retry three times.", "We retry five times."]
+    (edge,) = mirror.edges
+    assert (edge.key, edge.memory_id, edge.record_ids) == (
+        extractor_key(MIRROR, fork_key),
+        "m-copy",
+        ("c1", "c2"),
+    )
+    item = f"drive/a#{SOURCE_ID}"
+    assert all(
+        (json.loads(r.record_json)["scope"], json.loads(r.record_json)["origin_item"])
+        == (item, item)
+        for r in mirror.records.values()
+    )
+    assert fork_key == under_origin(KEY, item) and edge.scope == item
+
+
+async def test_a_copy_its_part_outgrew_gains_the_new_version_and_its_edge_names_it(
+    mirror: _Mirror,
+) -> None:
+    """A run copies the part's one version, then leaves the decision `changed`; its
+    item's edge then supports a version mined since. The next run copies that version
+    over the copy and rewrites the edge to name both, so the collection's purge of it
+    leaves it in the mirror."""
+    read, part = _forked("r1")
+    assert (await dn._fork(CHANGE, read, part, HELD))[0] == ""
+    (first,) = mirror.edges
+    assert first.record_ids == ("c1",)
+    read, part = _forked("r1", "r2")
+    assert (await dn._fork(CHANGE, read, part, HELD))[0] == ""
+    assert _copied(mirror) == ["We retry three times.", "We retry five times."]
+    assert mirror.dropped == [first]
+    (edge,) = mirror.edges
+    assert edge.record_ids == ("c1", "c2")
+
+
+async def test_a_repeat_over_a_whole_copy_writes_nothing_again(mirror: _Mirror) -> None:
+    read, part = _forked("r1", "r2")
+    assert (await dn._fork(CHANGE, read, part, HELD))[0] == ""
+    edges = list(mirror.edges)
+    assert (await dn._fork(CHANGE, read, part, HELD))[0] == ""
+    assert len(mirror.records) == 2 and mirror.edges == edges and mirror.dropped == []
+
+
+@pytest.mark.parametrize(
+    ("hours", "outcome"),
+    [(1, "We keep one replica."), (2, "We retry five times.")],
+    ids=["another decision", "a copy the part no longer starts with"],
+)
+async def test_a_key_holding_anything_else_refuses_the_copy(
+    mirror: _Mirror, hours: float, outcome: str
+) -> None:
+    """The copy's key holds another decision's version, or a copy whose first version the
+    part no longer starts with: nothing is written over it."""
+    read, part = _forked("r1", "r2")
+    mirror.records["x1"] = _record("x1", under_origin(KEY, f"drive/a#{SOURCE_ID}"), hours, outcome)
+    mirror.heads[under_origin(KEY, f"drive/a#{SOURCE_ID}")] = SimpleNamespace(
+        memory_id="m-other", value="served:x1"
+    )
+    assert await dn._fork(CHANGE, read, part, HELD) == ("refused", "")
+    assert list(mirror.records) == ["x1"] and mirror.edges == []
+
+
+@pytest.mark.parametrize("lookup", ["found", "missed"])
+@pytest.mark.parametrize(
+    "mined",
+    ["served", "retired first", "edge dropped since", "withdrawn since", "records gone since"],
+)
+async def test_a_key_holding_what_the_mirror_mined_from_the_items_copy_takes_the_copy_beside_it(
+    mirror: _Mirror, mined: str, lookup: str
+) -> None:
+    """A split run after the copies retired finds at the part's key the decision the
+    mirror mined from the item's copy, whose list names no origin, served or retired by
+    the cascade, which keeps its records and turns its edge `retired`. Fails when the copy
+    is refused, which leaves the part's versions readable to the whole collection, when it
+    is written over the mined decision, or when a repeat does not find it again, whether
+    or not the key lookup finds the copy's records and whatever mining did to the mined
+    decision since: a copy made a second time at the part's key, or a repeat refused, a
+    reason no rerun changes."""
+    read, part = _forked("r1", "r2")
+    mirror.missed = lookup == "missed"
+    item = f"drive/a#{SOURCE_ID}"
+    mined_key = under_origin(KEY, item)
+    retired = mined == "retired first"
+    mirror.records["x1"] = _record("x1", mined_key, 3, "We retry twice.")
+    # The cascade's retire tombstones the row, which then serves no head.
+    served = SimpleNamespace(memory_id="m-mined", value="served:x1")
+    mirror.heads[mined_key] = None if retired else served
+    mined_edge = dataclasses.replace(
+        _edge(item, "x1"),
+        key=extractor_key(MIRROR, mined_key),
+        doc_namespace=MIRROR,
+        memory_id="m-mined",
+        state="retired" if retired else "live",
+    )
+    mirror.edges.append(mined_edge)
+    beside = disambiguated(mined_key, item_scope(COLLECTION, MIRROR, item, item))
+    assert await dn._fork(CHANGE, read, part, HELD) == ("", beside)
+    assert [r.memory_key for r in mirror.records.values()] == [mined_key, beside, beside]
+    assert _copied(mirror) == ["We retry twice.", "We retry three times.", "We retry five times."]
+    if mined == "edge dropped since":
+        mirror.edges.remove(mined_edge)
+    if mined in ("withdrawn since", "records gone since"):
+        mirror.heads[mined_key] = None
+    if mined == "records gone since":
+        del mirror.records["x1"]
+    records, edges = dict(mirror.records), list(mirror.edges)
+    assert await dn._fork(CHANGE, read, part, HELD) == ("", beside)
+    assert (mirror.records, mirror.edges, mirror.dropped) == (records, edges, [])
+
+
+async def test_a_key_the_key_lookup_disambiguated_is_the_parts_whatever_it_holds(
+    mirror: _Mirror,
+) -> None:
+    """The write path's key lookup names the part's disambiguated key, where the mirror
+    mined the item's copy. Fails when the copy goes to a key disambiguated twice rather
+    than being refused there."""
+    read, part = _forked("r1", "r2")
+    item = f"drive/a#{SOURCE_ID}"
+    beside = disambiguated(under_origin(KEY, item), item_scope(COLLECTION, MIRROR, item, item))
+    mirror.records["x1"] = _record("x1", beside, 3, "We retry twice.")
+    mirror.heads[beside] = SimpleNamespace(memory_id="m-mined", value="served:x1")
+    mined_edge = dataclasses.replace(
+        _edge(item, "x1"),
+        key=extractor_key(MIRROR, beside),
+        doc_namespace=MIRROR,
+        memory_id="m-mined",
+    )
+    mirror.edges.append(mined_edge)
+    assert await dn._fork(CHANGE, read, part, HELD) == ("refused", "")
+    assert list(mirror.records) == ["x1"] and mirror.edges == [mined_edge]
+
+
+async def test_a_copy_another_writer_moved_since_its_read_is_refused(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A version written over the copy's served hash, which another writer moved since it
+    was read, is refused, and no edge is written."""
+    read, part = _forked("r1", "r2")
+    mirror.fail_at = 1
+    with pytest.raises(RuntimeError):
+        await dn._fork(CHANGE, read, part, HELD)
+    mirror.fail_at = None
+
+    async def read_before(*_a: Any) -> Any:
+        return SimpleNamespace(memory_id="m-copy", value="served:read-before")
+
+    monkeypatch.setattr(dn, "_served_head", read_before)
+    assert await dn._fork(CHANGE, read, part, HELD) == ("refused", "")
+    assert len(mirror.records) == 1 and mirror.edges == []
+
+
+async def test_a_copy_whose_review_records_were_written_short_gets_no_edge(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copy's review records were written short: it gets no edge, so it never reads
+    as whole and the next run copies them again."""
+    read, part = _forked("r1")
+
+    async def short(*_a: Any, **_k: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(dn.store, "copy_reviews", short)
+    with pytest.raises(RuntimeError, match="written short"):
+        await dn._fork(CHANGE, read, part, HELD)
+    assert len(mirror.records) == 1 and mirror.edges == []
+
+
+async def test_a_copy_keeps_review_text_only_on_its_own_versions(
+    mirror: _Mirror, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the review records' copy is not given the text of the part's version, as
+    decided and as proposed, or is given another part's: the reason or note a person
+    wrote about a version of another part would reach the copy's readers."""
+    asked: list[Any] = []
+
+    async def copied(*_a: Any, **kw: Any) -> bool:
+        asked.append(kw["hashes"])
+        return True
+
+    monkeypatch.setattr(dn.store, "copy_reviews", copied)
+    read, part = _forked("r1")
+    assert (await dn._fork(CHANGE, read, part, HELD))[0] == ""
+    own = statement_hashes(HELD["r1"].record_json, SCHEMA_NAME)
+    assert asked == [own] and len(own) == 2
+    assert own.isdisjoint(statement_hashes(HELD["r2"].record_json, SCHEMA_NAME))
+
+
+@dataclass
+class _Runs:
+    """The collection's side of `_narrow_one` over the mirror's real copies: how the
+    versions to be stated again are queued, what the settle answers, and what the settle,
+    the whole purge, the keeper's move and the joins were asked (`steps`)."""
+
+    queueing: decision_rederive.Queueing | None = None
+    settle: str = ""
+    steps: list[str] = field(default_factory=list)
+
+
+@pytest.fixture
+def runs(mirror: _Mirror, monkeypatch: pytest.MonkeyPatch) -> _Runs:
+    out = _Runs()
+
+    async def reviewed_state(*_a: Any) -> tuple[int, int]:
+        return (3, 1)
+
+    async def for_change(*_a: Any, **_k: Any) -> Any:
+        return out.queueing
+
+    async def mutations_behind() -> bool:
+        return False
+
+    async def settle(_change: Any, _read: Any, _seen: Any) -> tuple[str, frozenset[str]]:
+        out.steps.append("settle")
+        return (out.settle, frozenset()) if out.settle else ("", frozenset({"r1"}))
+
+    async def purge_whole(*_a: Any) -> str:
+        out.steps.append("purge")
+        return ""
+
+    async def move_keeper(_change: Any, _read: Any, keeper: str, _seen: Any) -> str:
+        out.steps.append(f"move {keeper}")
+        return ""
+
+    async def join(_change: Any, _read: Any, _part: Part, fork_key: str, _s: Any) -> None:
+        out.steps.append(f"join {fork_key}")
+
+    async def edits(*_a: Any) -> tuple[bool, bool]:
+        return False, False
+
+    monkeypatch.setattr(dn.decision_review, "reviewed_state", reviewed_state)
+    monkeypatch.setattr(dn.decision_rederive, "for_change", for_change)
+    monkeypatch.setattr(dn.decision_purge, "mutations_behind", mutations_behind)
+    monkeypatch.setattr(dn, "_edits", edits)
+    monkeypatch.setattr(dn, "_settle", settle)
+    monkeypatch.setattr(dn, "_purge_whole", purge_whole)
+    monkeypatch.setattr(dn, "_move_keeper", move_keeper)
+    monkeypatch.setattr(dn, "_join", join)
+    return out
+
+
+def _shared(*rids: str) -> dn._Read:
+    """A decision whose first version an item wrote while another source supports it too,
+    the others only the item's, one part of the item's versions `rids`, its keeper."""
+    part = Part("drive/a", rids, (_edge("drive/a", "r1", "r2"),))
+    splits = tuple(
+        _split(r, "rederive", "drive/a", wide=(WIDE,))
+        if r == "r1"
+        else _split(r, "move", "drive/a")
+        for r in rids
+    )
+    plan = SplitPlan(splits, (part,), "drive/a")
+    return dn._Read(KEY, HEAD, [], list(part.edges), frozenset(), plan)  # type: ignore[arg-type]
+
+
+async def test_a_copy_an_earlier_run_made_of_the_keepers_part_is_taken_never_made_again(
+    mirror: _Mirror, runs: _Runs
+) -> None:
+    """A run copies the decision's one part, then its settle finds the decision changed;
+    by the next run the version to be stated again no longer can be, so nothing stays:
+    the copy is taken as it is, read once, and the collection's decision purged, never
+    moved into the mirror beside it."""
+    mirror.held = dict(HELD)
+    runs.queueing, runs.settle = _queued(r1=(WIDE,)), "changed"
+    assert await dn._narrow_one(CHANGE, _shared("r1", "r2")) == ("none", "changed")
+    copies, edges = dict(mirror.records), list(mirror.edges)
+    runs.queueing, mirror.reads = None, 0
+    assert await dn._narrow_one(CHANGE, _shared("r1", "r2")) == ("moved", "")
+    assert runs.steps == ["settle", "purge"]
+    assert mirror.reads == 1
+    assert (mirror.records, mirror.edges, mirror.dropped) == (copies, edges, [])
+
+
+@pytest.mark.parametrize("purged", [False, True], ids=["before its purge", "after it"])
+async def test_a_settle_cut_after_its_first_write_is_settled_again_over_its_copy(
+    mirror: _Mirror, runs: _Runs, purged: bool
+) -> None:
+    """A settle stops after it stripped the version to be stated again, before or after
+    it purged the version that left, and before it dropped the item's edge: the next run
+    takes the copy as it is, whose first version still says what the stripped one said,
+    and settles again, never refused for the key its own copy holds."""
+    mirror.held = dict(HELD)
+    runs.queueing = _queued(r1=(WIDE,))
+    fork_key = under_origin(KEY, f"drive/a#{SOURCE_ID}")
+    assert await dn._narrow_one(CHANGE, _shared("r1", "r2")) == ("split", "")
+    copies, edges = dict(mirror.records), list(mirror.edges)
+    stripped = _record("r1", KEY, 1, "", scenario="")
+    mirror.held = {"r1": stripped} if purged else {"r1": stripped, "r2": HELD["r2"]}
+    again = _shared("r1") if purged else _shared("r1", "r2")
+    assert await dn._narrow_one(CHANGE, again) == ("split", "")
+    assert runs.steps == ["settle", f"join {fork_key}"] * 2
+    assert (mirror.records, mirror.edges, mirror.dropped) == (copies, edges, [])

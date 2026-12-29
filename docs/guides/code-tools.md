@@ -146,8 +146,11 @@ before drawing a conclusion.
 
 With `--json`, `results` follows question order. `searched` indicates use of
 live search. For `compare`, each array in `lines` gives one-based line
-numbers for the corresponding path in `files`. The command prints neither
-the question nor source text. Exit 4 means the catalog was unavailable or
+numbers for the corresponding path in `files`. When two questions follow
+a reported observation, `compare` can also include a `symbols` array for
+each path. An empty array means there was no useful match of that kind.
+The command omits the question and source lines.
+Exit 4 means the catalog was unavailable or
 at least one question stayed open. A batch with suggestions can still
 miss relevant files.
 
@@ -293,9 +296,12 @@ When several candidates call the same leading helper, a single call must
 connect the strongest code passages for both actions. An indexed call
 whose name matches an action can also distinguish the caller. At least
 one file must be in the preview. The other may come from the catalog.
-When only the target appears in the preview, the two questions need
-separate support in code near the caller and target. Repeating the
-called name alone cannot identify a caller. An exact Python helper can
+If the caller only repeats the report or the helper name, check where
+the target matches both actions. An action found only in distant code
+cannot support the pair. When only the target appears in the preview,
+the two questions need separate support in code near the caller and
+target. Repeating the called name alone cannot identify a caller.
+An exact Python helper can
 also identify one calling file when the caller names a shared operand,
 its body calls the helper and its code supports both questions.
 
@@ -327,6 +333,23 @@ the catalog. The host checks each selected file against its digest and
 any opening lines from the preview. A mismatch or a missing file cancels
 the comparison.
 
+When the preview stays open, `choice.preview_evidence(question,
+sources=index, texts=texts, expected_commit=head)` can compare two or
+three files already in the preview. Use a short observation followed by
+two separate questions, each ending with a question mark. For example,
+“A parcel amount turned negative. Where is the value checked? Which
+operation returns zero?”
+
+The result preserves the order of the implementation hits. Each entry
+contains a `path`, up to three function or method `names` and up to three
+one-based `lines`. The names and lines are independent hints for that file.
+Check the definition and its callers before drawing a conclusion. The
+method verifies the file contents and the opening shown in the preview.
+Names require a matching declaration and line range in the source.
+Python uses its standard parser. Go, Java, JavaScript, Rust and TypeScript
+use the optional parser grammars in the `scip` extra.
+An empty result leaves the original preview available.
+
 For a Python decorator, the comparison can show a default option and
 a condition that tests the same option. Name the decorator with `@` and
 ask where the default is used. The decorator must forward the option
@@ -334,6 +357,13 @@ unchanged. The reader must import the registration key and check the
 option while iterating over entries for that key. This compares source
 lines. Check the registration and the reader before inferring which
 handlers run.
+
+With the optional parser grammars in the `scip` extra, a Go or JavaScript
+preview can compare a field assignment in a caller with the read and a
+guarded action in the target. This requires two related questions and one
+matching indexed call between files. A conflicting assignment can rule
+out the comparison. Inspect both excerpts before deciding whether the
+field has that value at runtime.
 
 A quoted message can score higher than the code that produces it. When
 that happens, the comparison can reserve a slot for the strongest match

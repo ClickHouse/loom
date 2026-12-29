@@ -37,7 +37,9 @@ Verdicts. A leg is `withheld` when a precondition or its shape file refuses it,
 knowledge read, `fail` on any miss and `pass` otherwise (`leg_verdict`); a part a
 precondition alone refuses keeps the leg from passing (`Leg.parts_withheld`). A changed
 setting is put back in a `finally` with `expected`, so a crashed leg leaves at most one
-stale override, which the next run's `expected` refuses.
+stale override, which the next run's `expected` refuses. The bench org's public grants
+switch is the exception: a leg that grants `public` turns it on and leaves it on, as it
+leaves the grants it made.
 
 Requests send `X-Request-Id: class-<leg>-<step>-<n>`, so a statement's `query_id` is the
 request id, a colon and more, and every direct statement sets `log_comment`
@@ -208,7 +210,11 @@ ROOT: Final = Path(__file__).resolve().parents[1]
 DATABASE: Final = "loom"  # the database every statement here names its tables in
 # The ops and request fields a leg needs beyond what every build serves: it is withheld,
 # naming them, on a server without them.
-PUBLIC_GRANT: Final = {"grants.create": ("dry_run", "preview_sha256")}
+PUBLIC_GRANT: Final = {
+    "grants.create": ("dry_run", "preview_sha256"),
+    "org.public_grants": (),
+    "org.set_public_grants": (),
+}
 VECTOR_REPORT: Final = {"knowledge.vector_search_report": ()}
 
 LegName = Literal["failover", "labelled", "governance"]
@@ -1338,8 +1344,11 @@ def new_collection(api: Api, prefix: str) -> tuple[str, str]:
 
 
 def grant_public(api: Api, collection: str, rid: str) -> dict[str, Any]:
-    """A grant to `public` on `collection`, confirmed with its dry run's hash: the
-    confirm's answer. Its journal record's `change_id` is `rid`."""
+    """A grant to `public` on `collection`, confirmed with its dry run's hash, once the
+    org's public grants are on: the confirm's answer. Its journal record's `change_id` is
+    `rid`. A switch already on is left as it is."""
+    if not api.ok("org.public_grants", {"org": ds.ORG})["enabled"]:
+        api.ok("org.set_public_grants", {"org": ds.ORG, "enabled": True, "reason": "benchmark"})
     dry = {
         "org": ds.ORG,
         "namespace": collection,

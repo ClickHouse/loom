@@ -405,10 +405,10 @@ const DEFINITION_SOURCE_RE =
 // lines between members (a class's head, its fields, constants and properties) are
 // `other`, as top-level code is. A file indexed as text is line windows, all `other`.
 const LANE_SOURCE_RE = /\.(?:cs|php|kt|kts|swift|scala|sc)$/i;
-// A test path: a test, tests, __tests__, spec, specs or test data directory, or a
-// test-named file.
+// Only TypeScript files count by their test-d/ directory. Check the
+// directory and extension once each, even with repeated components.
 const TEST_PATH_RE =
-  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$/;
+  /(?:^|\/)(?:tests?|__tests__|specs?|test[-_]?data)\/|(?:^|\/)(?:g?test_[^/]+|[^/]+[_-]test|[^/]+\.(?:test|spec)|[^/]*Tests?)\.\w+$|[.](?:(?:test|spec)-d[.][cm]?[jt]sx?|test-prop[.]ts)$|^(?=(?:.*\/)?test-d\/).*[.](?:[cm]?ts|tsx)$/;
 // HTML outside a published documentation tree can be a template or an application page.
 const DOCUMENT_RES = [
   /\.(?:md|mdx|markdown|rst|adoc)$/i,
