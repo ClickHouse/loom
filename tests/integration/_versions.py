@@ -1,9 +1,9 @@
-"""In-process steps of the decision version tests: the fleet gates opened, a design
-document of one section whose outcome each test words, written with an item time, the
-key's decision records, memory row and lineage links as ClickHouse holds them, a
-document resting on the decision and the state a decision-link pass gives its link, and
-a model that finds chosen stored decisions no longer stated and gives each decision it
-reads from a conversation the fields a test chose.
+"""In-process steps of the decision version tests: the fleet gates opened, a namespace
+granted to everyone, a design document of one section whose outcome each test words,
+written with an item time, the key's decision records, memory row and lineage links as
+ClickHouse holds them, a document resting on the decision and the state a decision-link
+pass gives its link, and a model that finds chosen stored decisions no longer stated and
+gives each decision it reads from a conversation the fields a test chose.
 
 The fake model mines one decision from the section, named by its heading path
 (`Storage > Retries`), and the placement call reads a recorded decision `same` when its
@@ -24,6 +24,7 @@ import pytest
 
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.integration import _lineage as lineage
+from tests.integration._resources import grant_row
 
 NS = "decisions"
 SECTION = "Storage > Retries"  # the section the fake model names the decision by
@@ -62,6 +63,20 @@ def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(decision_gates, "people_ready", ready)
     monkeypatch.setattr(decision_gates, "versions_ready", ready)
     monkeypatch.setattr(decision_gates, "links_ready", ready)
+
+
+async def granted_to_everyone(org: str, *names: str) -> None:
+    """Collections of `org`, each granted to everyone in it, as collection.create and
+    grants.create write them: a row that reads one carries a removal of it, and
+    a decision of any other namespace may be shown its decisions."""
+    from server.core import grant_cache
+    from server.identity.store import collections as collections_repo
+    from server.identity.store import grants as grants_repo
+
+    for n in names:
+        await collections_repo.write(collections_repo.collection_row(org, n))
+    await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
+    await grants_repo.insert_rows([grant_row(org, n, "everyone", "viewer") for n in names])
 
 
 async def add(

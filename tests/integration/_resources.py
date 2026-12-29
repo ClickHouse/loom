@@ -21,8 +21,9 @@ sensitivity. `auth_on` tells whether the server checks bearers, and
 `require_mirrored_sources` skips a case on a server that takes no new mirrored source.
 `register_rows` writes namespace registry rows where the server keeps them, and
 `seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
-builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
-a sync helper.
+builds a live grant row, which `grant_rows` writes on the caller's loop and `seed_grants`
+from a sync helper, for a subject no server has read. `in_postgres` runs a Postgres call
+from a sync helper.
 `from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 `SYNCHRONOUS_INSERTS` are the insert settings of a client whose rows a test reads back.
 `add_insert_settings` adds settings to a client's inserts, such as `compatibility =
@@ -435,7 +436,8 @@ GRANT_COLUMNS = ("org", "namespace", "subject", "role", "granted_by", "version")
 
 
 def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, Any]:
-    """A live grant of `role` on `namespace` to `subject`, for `grant_rows` to write."""
+    """A live grant of `role` on `namespace` to `subject`, for `grant_rows` or
+    `seed_grants` to write."""
     return {
         "org": org,
         "namespace": namespace,
@@ -447,6 +449,29 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
         "reason": "",
         "version": time.time_ns(),
     }
+
+
+def seed_grants(ch_client: Any, rows: list[dict[str, Any]]) -> None:
+    """Grant rows (`grant_row`) where the server keeps them, from a sync or an async test: in
+    `loom.namespace_grants` through the sync client `ch_client`, or under the Postgres
+    authority in the head. A seed names a subject no server has read in the org, so no cache
+    holds its grants and no generation moves."""
+    from server.core import pg, pg_grants
+    from server.core.grant_cache import Writing
+
+    if not pg.enabled():
+        ch_client.insert(
+            "loom.namespace_grants",
+            [list(r.values()) for r in rows],
+            column_names=list(rows[0]),
+        )
+        return
+
+    async def write(conn: Any) -> None:
+        async with conn.transaction():
+            await pg_grants.put(Writing(conn, []), rows)
+
+    in_postgres(write)
 
 
 async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:

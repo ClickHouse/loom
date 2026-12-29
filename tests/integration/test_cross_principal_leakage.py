@@ -98,6 +98,7 @@ from tests.integration._proven import held_sources as held_sources  # the fixtur
 from tests.integration._resources import (
     as_person,
     decided_nothing_for_a_writer,
+    grant_row,
     grant_rows,
     in_postgres,
     minted_identity,
@@ -105,6 +106,7 @@ from tests.integration._resources import (
     past_rate_limit_sync,
     protect_from_agents,
     register_rows,
+    seed_grants,
     unique_org,
 )
 from tests.integration.test_derived_shadow_methods import Served as _ShadowServed
@@ -2728,26 +2730,30 @@ async def test_a_decision_stated_in_two_scopes_shows_a_reader_of_one_neither_the
     mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Two namespaces, each in the other's default answer set, mine the same decision from
-    their own documents in this process; B's, said later, owns a `restates` link to A's.
+    their own documents in this process; B's, said later, owns a `restates` link to A's. A is
+    granted to everyone: a decision is compared with another namespace's only where each of
+    its readers reads that namespace.
     `knowledge.get` of B's document with `links` at depth 2: a viewer of B is shown B's
     decision and neither A's decision nor the link, for any authority, and a token of B
     bounded to one user, which reads no mined decision, is shown no decision at all. A
     viewer of both is shown the link, so the empty answers are no empty table."""
+    from server.auth.jwt import mint_token
     from server.knowledge.domain.addresses import decision_address
     from tests.integration import _versions as v
 
     org, tag = unique_org("leak-decision-scopes"), uuid.uuid4().hex[:6]
-    ns_a, ns_b = f"a-{tag}", f"b-{tag}"
+    ns_a, ns_b = f"col-a-{tag}", f"b-{tag}"
     _mined_decisions(monkeypatch, linked=(ns_a, ns_b))
-    b_viewer = mint_test_token(org=org, namespaces=[ns_b], roles=["viewer"], subject="bea")
-    b_user = mint_test_token(
-        org=org, namespaces=[ns_b], roles=["viewer"], subject="ugo", read_user_id="u1"
-    )
+    # A scoped token reads the namespaces it names alone, whatever everyone reads.
+    b_only = {"org": org, "namespaces": [], "roles": [], "ns_roles": {ns_b: "viewer"}}
+    b_viewer = mint_token(subject="bea", **b_only)
+    b_user = mint_token(subject="ugo", read_user_id="u1", **b_only)
     both = mint_test_token(org=org, namespaces=[ns_a, ns_b], roles=["viewer"], subject="erin")
     key, b_doc = v.key(), "notes/review.md"
     theirs, ours = decision_address(ns_a, key), decision_address(ns_b, key)
     now = datetime.now(UTC).replace(microsecond=0)
     async with _in_process.served(monkeypatch) as client:
+        await v.granted_to_everyone(org, ns_a)
         await v.mine(org, ns_a, "notes/standup.md", v.doc(v.THREE), at=now - timedelta(days=3))
         await v.mine(org, ns_b, b_doc, v.doc(v.THREE), at=now - timedelta(days=1))
         asked = {"org": org, "namespace": ns_b, "source_uri": b_doc}
@@ -2821,23 +2827,26 @@ async def test_a_decision_mined_from_another_namespaces_meeting_links_it_only_fo
 
 @pytest.mark.usefixtures("ch_target_required")
 async def test_answer_decision_link_leakage(
-    mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+    mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A team revises a company decision under the same key, both mined in this process.
-    An answer of a reader of both namespaces follows `memory.chain` from the company's
-    decision to the team's revision, reads it where its node names and cites it there. An
-    answer of a reader of the company namespace alone is sent no node, edge or count of the
-    revision, and nothing it shows or its model was sent holds the revision's words, its
-    namespace or its version; its citation is the company's decision."""
+    """A team revises a company decision, which everyone reads, under the same key, both
+    mined in this process. An answer of a reader of both namespaces follows `memory.chain`
+    from the company's decision to the team's revision, reads it where its node names and
+    cites it there. An answer of a reader of the company namespace alone is sent no node,
+    edge or count of the revision, and nothing it shows or its model was sent holds the
+    revision's words, its namespace or its version; its citation is the company's
+    decision."""
     from server.memory.domain.decision_lineage_links import CHAIN_RELATIONS
     from tests.integration import _scripted_answer_asgi as scripted
     from tests.integration import _versions as v
 
     org, tag = unique_org("leak-decision-answer"), uuid.uuid4().hex[:6]
-    company, team = f"co-{tag}", f"priv-{tag}"
+    company, team = f"col-co-{tag}", f"priv-{tag}"
     _mined_decisions(monkeypatch, linked=(company, team))
 
     def person(namespaces: list[str], subject: str) -> str:
+        # An answer reads each namespace on its asker's grant there.
+        seed_grants(ch_client, [grant_row(org, ns, subject, "viewer") for ns in namespaces])
         return mint_test_token(
             org=org,
             namespaces=namespaces,
@@ -2850,9 +2859,10 @@ async def test_answer_decision_link_leakage(
 
     both, company_only = person([company, team], "bea"), person([company], "cal")
     key, now = v.key(), datetime.now(UTC).replace(microsecond=0)
-    question = "How many times do writes retry?"
+    question = "What did we decide on retries of writes?"
     chain = ("loom_memory_chain", {"memory_key": key, "direction": "both"})
     async with scripted.served(monkeypatch) as client:
+        await v.granted_to_everyone(org, company)
         await v.mine(org, company, "notes/plan.md", v.doc(v.THREE), at=now - timedelta(days=3))
         await v.mine(org, team, "notes/review.md", v.doc(v.FIVE), at=now - timedelta(days=1))
         version = {ns: str((await v.head(org, ns, key)).version) for ns in (company, team)}
@@ -2863,7 +2873,6 @@ async def test_answer_decision_link_leakage(
             both,
             company,
             [
-                scripted.Turn(calls=[("loom_search", {"query": "writes retry"})]),
                 scripted.Turn(calls=[chain]),
                 scripted.Turn(calls=[("loom_memory_get", {"memory_key": key, "namespace": team})]),
                 f"Five times, since the team's review [memory:{key}@v{version[team]}].",
@@ -2884,7 +2893,6 @@ async def test_answer_decision_link_leakage(
             company_only,
             company,
             [
-                scripted.Turn(calls=[("loom_search", {"query": "writes retry"})]),
                 scripted.Turn(calls=[chain]),
                 scripted.Turn(calls=[("loom_memory_get", {"memory_key": key})]),
                 f"Three times [memory:{key}@v{version[company]}].",
@@ -22959,7 +22967,7 @@ def test_a_continuation_replayed_by_another_tenant_answers_only_its_own_call(
     control_plane_url, seed, tokens
 ) -> None:
     """Tenant A's `memory.history` cut to its reply budget names the call that reads on
-    from a position. Replayed with a token of another namespace or org, it answers what the
+    from the cut. Replayed with a token of another namespace or org, it answers what the
     same call without the continuation fields answers that token, and holds none of A's
     rows: a replay runs under the caller's own token, and nothing is kept between pages."""
     nonce = _canary()
@@ -22987,7 +22995,11 @@ def test_a_continuation_replayed_by_another_tenant_answers_only_its_own_call(
     )
     assert own.status_code == 200, own.text[:300]
     following = own.json()["cut"]["next"]["arguments"]
-    assert following["reply_offset"] > 0 and following["reply_set"], following
+    assert following["cursor"] and following["memory_key"] == key, following
+    rest = _post(control_plane_url, tokens["a_writer"], "memory.history", following)
+    assert rest.status_code == 200, rest.text[:300]
+    first, others = ({r["version"] for r in a.json()["rows"]} for a in (own, rest))
+    assert others and not first & others, (first, others)  # the control: it reads on
     for who in ("b_writer", "b_viewer", "other_org"):
         replayed = _post(control_plane_url, tokens[who], "memory.history", following)
         fresh = _post(control_plane_url, tokens[who], "memory.history", history)
@@ -26569,8 +26581,11 @@ class _Guarded:
         self.labels = ["elsewhere"]
         other = {"namespace": "elsewhere", "memory_key": "read"}
         self.ask("memory.set", **other, value="The bank moved to Cork")
+        self.agents_read(other)
+
+    def agents_read(self, memory: dict[str, Any]) -> None:
         for who in ("writer", "admin"):
-            r = self.send(who, "memory.get", other)
+            r = self.send(who, "memory.get", memory)
             assert r.status_code == 200 and r.json()["found"], r.text[:400]
 
 
@@ -26652,6 +26667,14 @@ def _closed(row: _Row, **more: Any) -> dict[str, Any]:
     """The close of the run named as the row's holder."""
     row.space.ask("run.begin", run_id=row.holder, goal="settle it")
     return {"run_id": row.holder, "status": "completed", **more}
+
+
+def _reflected(row: _Row) -> dict[str, Any]:
+    """The close of the person's run with a lesson. Each agent reads the memory first: a bot
+    that read nothing may write no lesson on a run another principal began, whatever the
+    lesson's key holds."""
+    row.space.agents_read({"memory_key": row.key})
+    return _closed(row, reflection={"what_worked": [_REWORDED]})
 
 
 def _question(holder: str) -> tuple[str, dict[str, Any]]:
@@ -26901,7 +26924,7 @@ _CHANGES = (
     _Change(
         "run.complete",
         "kept",
-        lambda row: _closed(row, reflection={"what_worked": [_REWORDED]}),
+        _reflected,
         lambda holder: _fact(holder, memory_key=f"reflection:{holder}", memory_type="reflection"),
     ),
     # out of use
@@ -26993,6 +27016,7 @@ _NO_CHANGE: dict[str, tuple[str, ...]] = {
     "takes the decision of a person alone": (
         "knowledge.corrections.apply",
         "memory.change_request_decide",
+        "memory.delete_unreadable",
         "memory.proposal_decide",
         "stewardship.review",
     ),
