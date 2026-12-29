@@ -31,6 +31,7 @@ POLICY = dict(
     admit_disk_bytes=16 * GIB,
     stop_mem_bytes=4 * GIB,
     stop_disk_bytes=16 * GIB,
+    # a process of Loom's; a store's is held to its container's memory limit
     stop_process_rss_bytes=7 * GIB // 2,
     sample_seconds=1,
     wall_seconds=140 * 60,
@@ -822,13 +823,17 @@ class Owner:
             need(all(births.values()), "resource root disappeared")
             observed = dict(births)
             disappeared = set()
+            store_limits = {
+                store["host_pid"]: store["memory_limit_bytes"]
+                for store in self.spec["stores"].values()
+            }
 
             def complete_forest() -> bool:
-                pending = list(roots)
+                pending = [(pid, store_limits.get(pid)) for pid in roots]
                 seen = set()
                 while pending:
                     need(time.monotonic() - now < 3, "resource census stale")
-                    pid = pending.pop()
+                    pid, store_limit = pending.pop()
                     if pid in seen:
                         continue
                     seen.add(pid)
@@ -844,10 +849,12 @@ class Owner:
                     )
                     observed[pid] = before
                     try:
-                        need(
-                            self.owned.rss(pid) * 1024 <= POLICY["stop_process_rss_bytes"],
-                            "process RSS",
-                        )
+                        rss = self.owned.rss(pid) * 1024
+                        # The evidence keeps a refusal's line and not its text.
+                        if store_limit is None:
+                            need(rss <= POLICY["stop_process_rss_bytes"], "process RSS")
+                        else:
+                            need(rss <= store_limit, "store process RSS")
                         children = self.owned.children(pid)
                     except (FileNotFoundError, ProcessLookupError):
                         need(
@@ -862,7 +869,7 @@ class Owner:
                         disappeared.add(pid)
                         return False
                     need(after[:2] == before[:2], "resource process birth changed")
-                    pending.extend(children)
+                    pending.extend((child, store_limit) for child in children)
                 return True
 
             # Discard an incomplete traversal; only a fresh whole forest can renew the sample.

@@ -24,8 +24,7 @@ main() {
   # The release build writes its own version here; this file in the repository
   # installs the latest release.
   RELEASE_VERSION=latest
-  # The release whose installer sets LOOM_SEALING_SECRET and reseals stored credentials
-  # under it; the releases after it open them under that root alone.
+  # The first release line whose servers open credentials under a separate root.
   SEALING_RELEASE=1.5.0
   REPOSITORY=${LOOM_REPOSITORY:-ClickHouse/loom}
   # Where the release files are served; a rehearsal serves its own.
@@ -360,21 +359,95 @@ main() {
       -f "$INSTALL_DIR/compose.yaml" "$@"
   }
 
-  # The releases after SEALING_RELEASE open stored credentials only under the sealing root,
-  # and only SEALING_RELEASE's own installer gives a kept .env that root and reseals under
-  # it: this one does neither. Refused here, before any file changes: SEALING_RELEASE or a
-  # later release over an older install, and an upgrade past SEALING_RELEASE while .env
-  # names no sealing root or while the installed release's check finds a value no sealing
-  # root opens. Going back to SEALING_RELEASE from there is a downgrade, so those refusals
-  # name another way.
+  # set_env KEY VALUE: replace KEY's line in .env, or append it. The value goes
+  # through the environment, so awk never interprets it.
+  set_env() {
+    KEY=$1 VALUE=$2 awk '
+      BEGIN { key = ENVIRON["KEY"]; line = key "=" ENVIRON["VALUE"] }
+      index($0, key "=") == 1 { if (!done) print line; done = 1; next }
+      { print }
+      END { if (!done) print line }
+    ' "$INSTALL_DIR/.env" >"$tmp_dir/env.updated"
+    mv "$tmp_dir/env.updated" "$INSTALL_DIR/.env"
+  }
+
+  # Before profiles, Compose pinned the bundled connection and ignored these
+  # settings. Keep the same store for both the offline import and the next boot.
+  keep_installed_profile() (
+    if ! grep -q '^COMPOSE_PROFILES=' "$INSTALL_DIR/.env"; then
+      umask 077
+      awk '
+        /^LOOM_CH_(HOST|PORT|USER|PASSWORD|READER_USER|DATABASE|SECURE)=/ { print "# ignored before profiles: " $0; next }
+        { print }
+        END { print "COMPOSE_PROFILES=bundled" }
+      ' "$INSTALL_DIR/.env" >"$tmp_dir/env.updated"
+      mv "$tmp_dir/env.updated" "$INSTALL_DIR/.env"
+    fi
+  )
+
+  # Use the destination image with the installed stack's stores and project name.
+  upgrade_image() (
+    export LOOM_VERSION="$version"
+    compose "$@"
+  )
+
+  upgrade_step() {
+    upgrade_image run --rm --no-deps loom loom "$@" \
+      || fail "Upgrade incomplete at loom $*. Keep Loom stopped and preserve .env. Resolve the error above using LOOM_VERSION=$version docker compose --project-directory $INSTALL_DIR run --rm --no-deps loom and rerun this installer."
+  }
+
+  # Keep VERSION at 1.4 until verification succeeds. A retry then uses the same
+  # sealing root even if only some of the credentials were rewritten.
+  upgrade_14() {
+    [ "$SKIP_START" != 1 ] || fail "the 1.4 upgrade needs Docker to move stored credentials before startup. Run again without LOOM_SKIP_START=1. Nothing was changed."
+    [ -z "$CH_URL" ] || fail "Upgrade 1.4 on its installed ClickHouse first, without --clickhouse."
+    [ -n "$(get_env LOOM_JWT_SECRET)" ] || fail "Restore the installed 1.4 LOOM_JWT_SECRET in .env before upgrading."
+    [ -z "$(get_env LOOM_JWT_SECRET_PREVIOUS)" ] || fail "Finish the signing key rotation on 1.4 before upgrading."
+    [ -z "$(get_env LOOM_SEALING_SECRET_PREVIOUS)" ] || fail "Finish the sealing key rotation before importing 1.4 credentials."
+    [ "$(get_env LOOM_SEALING_SECRET)" != "$(get_env LOOM_JWT_SECRET)" ] || fail "The sealing root for the upgrade must differ from the signing root."
+    [ "$(get_env LOOM_STORAGE_AUTHORITY)" != postgres ] || fail "The 1.4 installer upgrade requires ClickHouse alone."
+    upgrade_image pull loom || fail "Could not pull the upgrade image. Nothing was changed."
+    keep_installed_profile
+    case ",$(get_env COMPOSE_PROFILES)," in
+      *,bundled,*) bundled_14=1 ;;
+      *)
+        bundled_14=0
+        [ "$BUNDLED" = 0 ] || fail "Upgrade 1.4 on its installed ClickHouse first, without --bundled."
+        ;;
+    esac
+    if [ -z "$(get_env LOOM_SEALING_SECRET)$(get_env LOOM_SEALING_KMS_KEY)" ]; then
+      sealing=$(LC_ALL=C od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+      [ "${#sealing}" = 64 ] || fail "Could not generate a sealing root."
+      (
+        umask 077
+        set_env LOOM_SEALING_SECRET "$sealing"
+      )
+    fi
+    compose stop loom || fail "Could not stop Loom 1.4."
+    if [ "$bundled_14" = 1 ]; then
+      compose up -d --wait clickhouse || fail "Could not start the installed ClickHouse."
+    fi
+    printf 'Upgrading the stopped ClickHouse deployment from Loom %s\n' "$installed"
+    # No dependency may start Loom while the old schema or old seals remain.
+    upgrade_step secrets reseal --from-1-4 --dry-run
+    upgrade_step migrate --dry-run --strict
+    upgrade_step migrate
+    upgrade_step secrets reseal --from-1-4
+    upgrade_step secrets reseal --check-open
+  }
+
   if [ -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/VERSION" ]; then
     installed=$(sed -n '1p' "$INSTALL_DIR/VERSION")
-    older=$(version_below "$installed" "$SEALING_RELEASE") || fail "could not compare the installed Loom $installed with $SEALING_RELEASE"
-    early=$(version_below "$version" "$SEALING_RELEASE") || fail "could not compare Loom $version with $SEALING_RELEASE"
+    first="$SEALING_RELEASE-rc.0"
+    older=$(version_below "$installed" "$first") || fail "could not compare the installed Loom $installed with $first"
+    early=$(version_below "$version" "$first") || fail "could not compare Loom $version with $first"
     past=$(version_below "$SEALING_RELEASE" "$version") || fail "could not compare Loom $version with $SEALING_RELEASE"
-    # The version and directory are named: the environment of this run may name another.
-    [ "$older" = 0 ] || [ "$early" = 1 ] || fail "Install Loom $SEALING_RELEASE with its own installer first: curl -fsSL $RELEASES_URL/download/v$SEALING_RELEASE/install.sh -o loom-install-$SEALING_RELEASE.sh && LOOM_VERSION=$SEALING_RELEASE LOOM_INSTALL_DIR=$INSTALL_DIR sh loom-install-$SEALING_RELEASE.sh. It sets LOOM_SEALING_SECRET and reseals stored credentials under it, which this installer does not, and the releases after $SEALING_RELEASE open them only under that root. Then run this installer again. Nothing was changed."
-    if [ "$past" = 1 ]; then
+    if [ "$older" = 1 ] && [ "$early" = 0 ]; then
+      case "$installed" in
+        1.4.*) upgrade_14 ;;
+        *) fail "Upgrade to the latest Loom 1.4 release before installing Loom $version. Nothing was changed." ;;
+      esac
+    elif [ "$past" = 1 ]; then
       [ -n "$(get_env LOOM_SEALING_SECRET)$(get_env LOOM_SEALING_KMS_KEY)" ] \
         || fail "$INSTALL_DIR/.env names no sealing root, and Loom $installed seals stored credentials under one: put the deployment's LOOM_SEALING_SECRET (or LOOM_SEALING_KMS_KEY) back in .env, then run this installer again. Nothing was changed."
       if [ "$SKIP_START" = 1 ]; then
@@ -399,22 +472,9 @@ main() {
 
   mkdir -p "$INSTALL_DIR"
   cp "$bundle/compose.yaml" "$INSTALL_DIR/compose.yaml"
-  cp "$bundle/VERSION" "$INSTALL_DIR/VERSION"
   # Releases before the deploy/ layout kept these two at the top level.
   rm -rf "$INSTALL_DIR/clickhouse-config" "$INSTALL_DIR/lemmagen3" "$INSTALL_DIR/deploy"
   cp -R "$bundle/deploy" "$INSTALL_DIR/deploy"
-
-  # set_env KEY VALUE: replace KEY's line in .env, or append it. The value goes
-  # through the environment, so awk never interprets it.
-  set_env() {
-    KEY=$1 VALUE=$2 awk '
-      BEGIN { key = ENVIRON["KEY"]; line = key "=" ENVIRON["VALUE"] }
-      index($0, key "=") == 1 { if (!done) print line; done = 1; next }
-      { print }
-      END { if (!done) print line }
-    ' "$INSTALL_DIR/.env" >"$tmp_dir/env.updated"
-    mv "$tmp_dir/env.updated" "$INSTALL_DIR/.env"
-  }
 
   # A new install, until its memory check passes (below).
   pending="$INSTALL_DIR/.memory-check-pending"
@@ -450,15 +510,7 @@ main() {
         || set_env LOOM_DOCUMENT_EXTRACTOR_URL http://extractor:8790
       set_env LOOM_DOCUMENT_EXTRACTOR_TOKEN "$(LC_ALL=C od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
     fi
-    # An install from before profiles always ran the bundled ClickHouse, and its
-    # compose file pinned the connection settings, ignoring those lines in .env:
-    # keep it that way. Other LOOM_CH_* settings it honoured stay as they are.
-    if ! grep -q '^COMPOSE_PROFILES=' "$INSTALL_DIR/.env"; then
-      set_env COMPOSE_PROFILES bundled
-      awk '/^LOOM_CH_(HOST|PORT|USER|PASSWORD|READER_USER|DATABASE|SECURE)=/ { print "# ignored before profiles: " $0; next } { print }' \
-        "$INSTALL_DIR/.env" >"$tmp_dir/env.updated"
-      mv "$tmp_dir/env.updated" "$INSTALL_DIR/.env"
-    fi
+    keep_installed_profile
   fi
   if [ -n "$CH_URL" ]; then
     case "${had_env:-0},$(get_env COMPOSE_PROFILES)," in
@@ -575,6 +627,8 @@ main() {
   esac
   chmod 600 "$INSTALL_DIR/.env"
   umask "$saved_umask"
+  # A retry must never run a later release's checks with the 1.4 image pin.
+  cp "$bundle/VERSION" "$INSTALL_DIR/VERSION"
 
   # Said on every run while .env leaves telemetry on, before the server starts; the marker
   # cannot tell a first start from a later one, so the Ctrl-C step is stated as a condition.

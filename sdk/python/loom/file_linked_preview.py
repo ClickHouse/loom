@@ -1,0 +1,177 @@
+"""Rank a pair of related source files for a host inspecting an open search preview."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping
+from math import sqrt
+from typing import NamedTuple
+
+from loom import file_passage_terms as terms
+from loom import file_passages as passages
+from loom.file_passage_links import Link
+from loom.file_selection import (
+    _EXCLUSION,
+    _OTHER_INTENT,
+    _OTHER_OWNER,
+    LinkedPair,
+    _context_only,
+    _file_match,
+    _locations,
+    _requested_count,
+)
+from loom.file_sources import SourceCatalog, _claimed, _digest
+
+
+def _questions(query: str) -> tuple[str, str] | None:
+    if (
+        not 1 <= len(query) <= 256
+        or not query.isprintable()
+        or not query.endswith("?")
+        or query.count("?") > 2
+        or any(c in query for c in ("/", "\\", "=", "\x60"))
+        or re.search(r"\b(?:single|same|one|1) (?:[\w-]+ ){0,2}(?:files?|paths?)\b", query, re.I)
+        or passages._SEARCH_SCOPE.search(query)
+        or _OTHER_INTENT.search(query)
+        or _OTHER_OWNER.search(query)
+        or _EXCLUSION.search(query)
+        or _context_only(query)
+        or _requested_count(query)
+    ):
+        return None
+    asks = list(passages._ASK.finditer(query))
+    if len(asks) != 2:
+        return None
+    first, second = asks
+    if not passages._observed(query[: first.start(1)].strip(" ,.;")):
+        return None
+    if not re.search(
+        r"\b(?:and|plus|then|also)\b|[?;]", query[second.start() : second.start(1)], re.I
+    ):
+        return None
+    left, right = query[first.start(1) : second.start()], query[second.start(1) : -1]
+    if min(len(left.split()), len(right.split())) < 3 or any(
+        passages._SCOPE.search(ask)
+        or passages._LIMITED.search(ask)
+        or passages._DIFFERENT_REQUEST.search(ask)
+        or passages._DIRECTIVE.search(ask)
+        for ask in (left, right)
+    ):
+        return None
+    return left, right
+
+
+class _Support(NamedTuple):
+    whole: float
+    first: float
+    second: float
+
+
+class _Ranks(NamedTuple):
+    files: Mapping[str, passages.Match]
+    best: float
+
+    def at(self, path: str, span: tuple[tuple[int, int], ...]) -> float:
+        match = self.files[path]
+        return match.score * (match.near(span) if span else 1.0) / self.best
+
+
+class _Survey(NamedTuple):
+    whole: _Ranks
+    first: _Ranks
+    second: _Ranks
+
+    def support(self, path: str, span: tuple[tuple[int, int], ...] = ()) -> _Support:
+        return _Support(*(r.at(path, span) for r in self))
+
+
+def _connection(
+    ranking: _Survey, edge: Link, pool: set[str], lead: str, words: set[bytes]
+) -> tuple[float, LinkedPair] | None:
+    if edge.kind not in ("typed", "named"):
+        return None
+    a, b = edge.a, edge.b
+    u, v = ranking.support(a, edge.left), ranking.support(b, edge.right)
+    if not edge.from_left:
+        a, b, u, v = b, a, v, u
+    start, end = ranking.support(a), ranking.support(b)
+    if a not in pool or b not in pool:
+        # Only an indexed call from the lead can bring in an outside file.
+        # The target's own declaration must explain the second question better.
+        if a != lead or edge.kind != "typed":
+            return None
+        if min(u.whole, v.second, end.whole, start.first) < 0.5 or v.second <= start.second:
+            return None
+    together = sqrt(u.whole * v.whole)
+    if min(u.whole, v.whole) < (
+        0.5 if edge.kind == "named" and not (edge.terms & words) else 1 / 3
+    ):
+        return None
+    # Reward a different endpoint for each clause. An indexed call and
+    # a matching identifier each add a quarter to the lexical score.
+    # Both questions need support in different files. Discount evidence
+    # elsewhere in a file compared with evidence beside the actual link.
+    across = max(start.first * end.second, end.first * start.second)
+    if not across:
+        return None
+    nearby = max(u.first * v.second, v.first * u.second)
+    score = (together + max(sqrt(nearby), sqrt(across) / 2)) / 2
+    indexed = edge.kind == "typed"
+    score *= 1 + 0.25 * (indexed + bool(edge.terms & words))
+    return score, LinkedPair(a, b, "indexed_call" if indexed else "unique_name")
+
+
+def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> LinkedPair | None:
+    parts = _questions(query)
+    if (
+        not parts
+        or not sources._passage_links
+        or any(not p.endswith(sources.catalog.extension) for p in preview)
+        or not preview.keys() <= {m.path for m in sources.catalog._modules}
+        or _claimed(query, sources.catalog)
+        or _file_match(query, preview)
+    ):
+        return None
+    plans = []
+    for part in (query, *parts):
+        matches = terms.ranked(sources._passage_docs, (part,), _digest)
+        if not matches or matches[0].score <= 0:
+            return None
+        plans.append(_Ranks({m.path: m for m in matches}, matches[0].score))
+    survey = _Survey(*plans)
+    order = [p for p, m in survey.whole.files.items() if m.score > 0]
+    head = next(iter(preview))
+    if head in order and survey.support(head).whole >= 0.5:
+        lead = head
+    elif len(order) > 1 and survey.support(order[1]).whole == 1:
+        return None
+    else:
+        lead = order[0]
+    # Match the preview's three-file limit. Avoid breaking a tie by file name.
+    pool = list(dict.fromkeys([lead, *order]))
+    if len(pool) > 3 and survey.support(pool[2]).whole == survey.support(pool[3]).whole:
+        return None
+    candidates = set(pool[:3])
+    words = terms.terms(query, _digest)
+    choices: dict[tuple[str, str], tuple[float, LinkedPair]] = {}
+    for paths, links in sources._passage_links.items():
+        if paths[0] not in preview and paths[1] not in preview:
+            continue
+        for link in links:
+            if candidate := _connection(survey, link, candidates, lead, words):
+                key = candidate[1].caller, candidate[1].target
+                if key not in choices or candidate[0] > choices[key][0]:
+                    choices[key] = candidate
+    ranked = sorted(choices.values(), key=lambda x: -x[0])
+    if not ranked:
+        return None
+    top, pair = ranked[0]
+    if len(ranked) > 1 and ranked[1][0] >= top:
+        return None
+    if pair.basis == "unique_name" and not (
+        (pair.caller in preview and pair.target in preview) or top >= 1
+    ):
+        return None
+    if not _locations(query, (pair.caller, pair.target)):
+        return None
+    return pair

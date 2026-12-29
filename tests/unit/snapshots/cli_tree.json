@@ -72205,6 +72205,7 @@
            "description": null,
            "dests": [
             "help",
+            "from_1_4",
             "to_sealing_root",
             "dry_run",
             "check",
@@ -72237,6 +72238,21 @@
            "type": null,
            "required": false,
            "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--from-1-4"
+           ],
+           "dest": "from_1_4",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Import credentials on a stopped ClickHouse deployment upgraded from 1.4. Run with --dry-run before loom migrate, then without it before starting Loom.",
            "metavar": null
           },
           {

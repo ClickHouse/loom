@@ -4,18 +4,19 @@ batch's namespaces at once and the next batch embedded while the writes run, dra
 checkpoint and the namespace-wide rows counted apart; each slice a leg reads trained on its
 rows once the checks the load left have ended, no other slice with it, and the whole
 corpus's point; each namespace's documents and groups as the deal gives them; the real
-corpus's held-out queries and batches, a document the load leaves out never embedded; the
-filtered draws over one ranking and one probe order a layout; each statement's round as the
-query log names its tables, and its failure; the hedges; the latency figures the gate lines
-read with the timed passes unhedged and uncut, their partial answers and failed statements
-counted, on a search client with no slot gate; the GET rate at the I/O pool's width; the
-burst's partial answers, from no answer times; and the services stopped then deleted last
-named first, each gone before the next, a refused delete tried again, on the way out whether
-the run ended or failed, or kept and dropped later. At H2: a shard a namespace, none loaded
-past a full shard's rows, the neighbour orgs' copies, the whole-org searches at each
-checkpoint, the searches at the peak's rate and the victim beside its neighbours, each query
-drawn from every held-out one and each neighbour's from a share of its own, each giving the
-section its gate line reads. Fakes stand in for the services: no server and no spend."""
+corpus's held-out queries and batches, a document the load leaves out never embedded; each
+growth point with the generator's spec beside it; the filtered draws over one ranking and
+one probe order a layout; each statement's round as the query log names its tables, and its
+failure; the hedges; the latency figures the gate lines read with the timed passes unhedged
+and uncut, their partial answers and failed statements counted, on a search client with no
+slot gate; the GET rate at the I/O pool's width; the burst's partial answers, from no answer
+times; and the services stopped then deleted last named first, each gone before the next, a
+refused delete tried again, on the way out whether the run ended or failed, or kept and
+dropped later. At H2: a shard a namespace, none loaded past a full shard's rows, the
+neighbour orgs' copies, the whole-org searches at each checkpoint, the searches at the
+peak's rate and the victim beside its neighbours, each query drawn from every held-out one
+and each neighbour's from a share of its own, each giving the section its gate line reads.
+Fakes stand in for the services: no server and no spend."""
 
 from __future__ import annotations
 
@@ -344,7 +345,7 @@ def test_each_namespace_holds_the_documents_the_deal_gives_it(documents) -> None
     assert dealt == Counter(load.namespace_of(d) for d in range(documents))
     found = hosted.layouts(documents)
     n = dealt[hosted.PROPORTIONAL]
-    assert found[hosted.PROPORTIONAL] == corpus.Layout(n, fixed_groups=-(-n // hosted.PER_GROUP))
+    assert found[hosted.PROPORTIONAL] == corpus.Layout(n, fixed_groups=-(-n // corpus.PER_GROUP))
     assert {found[ns] for ns in load.NAMESPACES[:-1]} == {corpus.Layout(documents)}
 
 
@@ -433,6 +434,51 @@ async def test_the_real_corpus_embeds_only_the_documents_the_load_wants(
     assert asked == ["first document", "third document"]
     source = await hosted.real_source(path, "m", total=3, count=1, batch=2, concurrency=1)
     assert list(source.batches(lambda i: False)) == []
+
+
+# --- the growth points --------------------------------------------------------------------
+@pytest.mark.parametrize("generator", [True, False])
+async def test_a_growth_point_records_the_generators_spec_beside_its_facts(
+    monkeypatch, generator
+) -> None:
+    run = _run()
+    run.rows[hosted.FIXED] = 350
+    if generator:
+        run.source = hosted.generator_source(SPEC, 40, 3, 8)
+    else:
+        run.source = hosted.Source(fits.SELF_HOSTED, run.source.queries, run.source.batches)
+    records = np.zeros((3, 2, 2), dtype=np.float32)
+    lists = SimpleNamespace(
+        total=400, centres=SimpleNamespace(lists=[0, 1]), generation=SimpleNamespace(rows=300)
+    )
+
+    async def lists_of(run_: Any, ns: str) -> Any:
+        return run.entries[ns], lists
+
+    async def clients(run_: Any, ns: str = hosted.FIXED) -> Any:
+        return "search", "writer"
+
+    async def top_rows(client, entry, lists_, queries, depth):
+        return ["ranked"]
+
+    async def parts(client, ns_id):
+        return 3
+
+    monkeypatch.setattr(hosted, "_lists", lists_of)
+    monkeypatch.setattr(hosted, "_clients", clients)
+    monkeypatch.setattr(slices, "top_rows", top_rows)
+    monkeypatch.setattr(slices, "orders", lambda lists_, queries: "orders")
+    monkeypatch.setattr(slices, "records", lambda lists_, orders, ranked, groups: records)
+    monkeypatch.setattr(slices, "parts", parts)
+
+    await hosted.growth_point(run, 10**5)
+
+    [(point, meta)] = run.points
+    assert (point.source, point.n) == (run.source.name, 1e5)
+    facts = {"rung": "H1", "rows": 400, "loaded": 350, "lists": 2, "trained_rows": 300, "parts": 3}
+    # `content_scale.py growth` ties a generator's points to the rig that checked its spec.
+    assert meta == ({**facts, "spec": asdict(SPEC)} if generator else facts)
+    assert run.results["checkpoints"] == [meta]
 
 
 # --- the filtered draws -------------------------------------------------------------------
