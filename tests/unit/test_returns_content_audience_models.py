@@ -13,6 +13,7 @@ _ECHO = "server.core.read_envelope:AudienceEcho.audience"
 # Ops whose own `audience` field is for another purpose.
 _OWN_FIELD = {
     "help.get": "the documentation's reader: a person or an agent",
+    "knowledge.access.explain": "the group audience a bot's read is explained under",
     "tracker.source.set_audience": "the audience values a restricted tracker serves",
     "ops.capabilities": "whether this server enforces the audience",
 }

@@ -10,7 +10,9 @@ document still serves it, its source's listing is current, and its list admits t
 reader. A copy shared with the whole org or by link is admitted to every reader its entry
 admits, though search and listing show it only to a reader its list names
 (`ReadPlan.discoverable`): a row derived from it is read by whoever may fetch it. An
-audience-narrowed request gets a plain plan, which admits no item. The plan takes no
+audience-narrowed request gets a plain plan, which admits no item, unless a bot reads
+under a group audience the item's source binds it to: then the item is admitted only when
+its list admits every person the bindings name (`audience_admission`). The plan takes no
 collection limit: of the items it admits, those whose collection sets a limit the
 request's clamp refuses are answered apart with the limit's name
 (`label_scope.ItemsChecked.clamped`), so the reader's own rows that carry them are still
@@ -469,42 +471,47 @@ async def lists_admitting(
     evidence: GroupEvidence,
     bound_s: int,
     most: int,
+    identities: dict[str, ReaderIdentity | None] | None = None,
 ) -> list[frozenset[str]] | None:
     """For each of `lists`, access lists of one source's copies (`key`: its mirror and
     source id, `evidence` its group evidence declaration), which of `people` (subjects or
     verified addresses) it admits, as a fetch of a copy under it admits a reader: by
     owner, email, domain, or a group whose membership was read within `bound_s` (the
     source's, `source_access.membership_bound_s`; 0 trusts none) and that the source's
-    over-cap row does not hold back. Every person and owner is resolved in one batch and
-    the groups are read once for every person (`_group_rows`); the judging, which grows
-    as the people times the lists and the group rows, runs on a worker thread. It decides
-    a count only: nothing is served or recorded. None when the evidence could not be read,
-    or when the judging would pass `most` steps."""
+    over-cap row does not hold back. Every person and owner is resolved in one batch, and
+    `identities`, when given, holds those a caller resolved and takes those this
+    resolves; the groups are read once for every person (`_group_rows`); the judging,
+    which grows as the people times the lists and the group rows, runs on a worker
+    thread. It decides a dry run's counts and which copies a bot's read under a group
+    audience serves (`audience_admission.people_admitted`, which runs it as decision
+    reads), and records nothing. None when the evidence could not be read, or when the
+    judging would pass `most` steps, which admits no one: a dry run counts nothing and a
+    read refuses."""
     wanted = list(dict.fromkeys(people))
     if not lists or not wanted:
         return [frozenset() for _ in lists]
     evidence_of = [(access, key) for access in lists]
     named = sorted({a.owner for a in lists if a.owner})
+    known = {} if identities is None else identities
     try:
-        # A dry run's count, which no confirm reads: not a decision read.
+        # A dry run's count, which no confirm reads, is no decision read.
         with ch.sequential_reads(), private_work():
-            identities = await reader_identity.resolve_readers(
-                org, list(dict.fromkeys([*wanted, *named]))
-            )
-            emails = frozenset(e for p in wanted if (r := identities.get(p)) for e in r.emails)
+            if asked_for := [s for s in dict.fromkeys([*wanted, *named]) if s not in known]:
+                known.update(await reader_identity.resolve_readers(org, asked_for))
+            emails = frozenset(e for p in wanted if (r := known.get(p)) for e in r.emails)
             declared = {key: evidence} if evidence.org else {}
             rows, asked = (
                 await _group_rows(org, evidence_of, declared, emails) if bound_s > 0 else ([], [])
             )
-    except Exception as e:  # noqa: BLE001 — unreadable evidence counts nothing: a preview
+    except Exception as e:  # noqa: BLE001 — unreadable evidence admits no one: None
         log.warning("list check of org %s unread: %s", log_value(org), error_summary(e))
         return None
     if len(wanted) * (len(lists) + len(rows)) > most:
         return None
-    owners = {o: r.subject for o in named if (r := identities.get(o)) is not None}
+    owners = {o: r.subject for o in named if (r := known.get(o)) is not None}
     at = source_access.now()
     return await asyncio.to_thread(
-        _lists_judged, key, lists, wanted, identities, (rows, asked, owners), at, bound_s
+        _lists_judged, key, lists, wanted, known, (rows, asked, owners), at, bound_s
     )
 
 

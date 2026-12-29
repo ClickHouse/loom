@@ -1292,7 +1292,7 @@ tombstone heads; save and unsave write saved heads and version rows of the
   mutation's text that starts at `UPDATE` and names no table (its sender hands the
   table over beside it). Each entry says why the Postgres authority sends no state
   column through it, and the stamp writers are named as exempt. The scan's docstring
-  names what it does not read.
+  says what it reads and names forms it does not.
 
 ### Write marks
 

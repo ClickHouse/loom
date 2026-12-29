@@ -59,6 +59,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
+    accountable_people_needed,
     channels_proposed,
     channels_waiting,
     corrections_waiting,
@@ -102,6 +103,7 @@ from server.memory.domain.definitions import (
 from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    ACCOUNTABLE_PERSON_NEEDED,
     ANSWER_REPORT,
     CHANGE_REQUEST,
     CHANNEL_PENDING_NOTICE,
@@ -434,6 +436,7 @@ async def _discussion_decisions(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    ACCOUNTABLE_PERSON_NEEDED: accountable_people_needed,
     ANSWER_REPORT: answer_reports_waiting,
     CHANGE_REQUEST: change_requests.waiting_for_worklist,
     CHANNEL_PENDING_NOTICE: channels_waiting,
@@ -481,6 +484,7 @@ LISTERS: dict[str, Lister] = {
 # `KEPT_PERSON_INACTIVE` answers a bot's token nothing.
 ANY_CALLER: frozenset[str] = frozenset(
     {
+        ACCOUNTABLE_PERSON_NEEDED,
         ANSWER_REPORT,
         CHANNEL_PENDING_NOTICE,
         CHANNEL_PROPOSED,

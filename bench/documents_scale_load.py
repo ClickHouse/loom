@@ -49,8 +49,10 @@ of the report (`arms.<name>`), the run's verdict the worst of every row and arm.
 checks run before the base schedule and write nothing: one that cannot run is withheld,
 and the base schedule runs either way. The arms that read the observed source share one
 setup, run once before the first of them with no mix running
-(`bench/documents_scale_observed.py`). `--dry-run` prints the order, the checks and each
-arm's wall time and calls nothing.
+(`bench/documents_scale_observed.py`). The `per-item` arm (`bench/documents_scale_per_item.py`)
+needs the ClickHouse authority: `--arms` naming it on a Postgres-authority deployment
+refuses the setup. `--dry-run` prints the order, the checks and each arm's wall time and
+calls nothing.
 
     PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \\
         --tokens tokens.json --limits limits.json --spend-cap-usd 150
@@ -83,6 +85,7 @@ from bench import documents_scale as ds
 from bench import documents_scale_arms as arms
 from bench import documents_scale_corpus as cf
 from bench import documents_scale_observed as dso
+from bench import documents_scale_per_item as dpi
 from bench._gate import Verdict, worst
 from bench.notion_upstream import bind_address
 from bench.scale_load import (
@@ -185,8 +188,8 @@ class LoadRun:
     """What a load run's requests read: the documents run (its server, store, shape and
     generator), each consumer class's bearer header, and the replayed questions; and what
     its arms read (`documents_scale_arms.ArmRun`): the served identity provider, the plan
-    and mirror an arm's window runs the mix at, what the arms keep, the network, and the
-    mix's spend so far."""
+    and mirror an arm's window runs the mix at, what the arms keep, the network, the mix's
+    spend so far, and the corpus the mirror holds."""
 
     docs: ds.Run
     headers: dict[str, dict[str, str]]
@@ -198,6 +201,7 @@ class LoadRun:
     transport: httpx.AsyncBaseTransport | None = None
     spent_usd: float = 0.0
     arm_ch: Any = None
+    corpus: cf.CorpusSpec | None = None  # the mirror's, once `mirror_reader` staged it
 
     @property
     def org(self) -> str:
@@ -206,6 +210,10 @@ class LoadRun:
     @property
     def base_url(self) -> str:
         return self.docs.base_url
+
+    @property
+    def env(self) -> dict[str, str]:
+        return self.docs.env
 
     @property
     def ch(self) -> Any:
@@ -504,7 +512,11 @@ MIX: Final[tuple[MixEntry, ...]] = (
 )
 MIX_BY_NAME: Final = {e.name: e for e in MIX}
 # The arms `--arms` names, measured after the base schedule in the order given.
-ARMS: Final[dict[str, arms.Arm]] = {"observed": dso.OBSERVED_ARM, "recheck": dso.RECHECK_ARM}
+ARMS: Final[dict[str, arms.Arm]] = {
+    "observed": dso.OBSERVED_ARM,
+    "recheck": dso.RECHECK_ARM,
+    "per-item": dpi.ARM,
+}
 # The p95 the restart step's searches are held to: a plain search's bar.
 RESTART_P95_MS: Final = float(MIX_BY_NAME["search.plain"].p95_ms or 0)
 
@@ -1423,12 +1435,13 @@ def mirror_reader(
         write_principals,
     )
 
-    if refused := served_store(run.docs):
+    if refused := served_store(run.docs.base_url, run.docs.env):
         return refused
     if spec is None:
         # The permissioned leg's own generated corpus, so a mirror it left is read as it is.
         spec = cf.random_corpus(EMBED_MODEL, EMBED_DIM, mirror_rows, ds.Permissioned().queries)
         cf.stage(run.docs.ch, spec)
+    run.corpus = spec
     mirror = install_mirror(run.docs.ch, MIRROR_KIND, mirror_rows, spec)
     reader = next(r for r in cf.layout(MIRROR_KIND)[1] if r.name == MIRROR_READER)
     write_principals(run.docs.ch, mirror, [reader])
@@ -1520,12 +1533,15 @@ def run_load(args: argparse.Namespace) -> int:
 
 
 def check_arms(args: argparse.Namespace) -> list[str]:
-    """The requested arms in order, once each; an unknown arm, or a source arm without a
-    readable `--upstream-cert` and `--upstream-key` or with an `--upstream-bind` that is
-    no address (`bind_address`), refuses the setup before any call."""
+    """The requested arms in order, once each; an unknown arm, `per-item` on a deployment
+    of the Postgres authority, or a source arm without a readable `--upstream-cert` and
+    `--upstream-key` or with an `--upstream-bind` that is no address (`bind_address`),
+    refuses the setup before any call."""
     requested = list(dict.fromkeys(args.arms))
     if unknown := [n for n in requested if n not in ARMS]:
         raise SetupRefused(f"no such arm: {', '.join(unknown)}; the arms are {', '.join(ARMS)}")
+    if dpi.NAME in requested and (why := dpi.authority_refusal()):
+        raise SetupRefused(why)
     if sourced := ", ".join(n for n in requested if ARMS[n].shared is dso.OBSERVED):
         for flag in ("upstream_cert", "upstream_key"):
             path = getattr(args, flag)
@@ -1554,7 +1570,7 @@ def dry_run(args: argparse.Namespace, requested: Sequence[str]) -> int:
     """The run's order, its checks and each requested arm's wall time, calling nothing."""
     print(
         f"1. parse checks: arms {', '.join(requested) or 'none'} known; upstream files "
-        "readable; --upstream-bind is host:port"
+        "readable; --upstream-bind is host:port; the per-item arm on the ClickHouse authority"
     )
     if requested:
         print(
@@ -1931,6 +1947,7 @@ def parser() -> argparse.ArgumentParser:
     )
     arms.add_idp_args(p)
     dso.add_args(p)
+    dpi.add_args(p)
     p.add_argument(
         "--dry-run",
         action="store_true",

@@ -552,7 +552,7 @@ _SERVES_LABELS = frozenset({"memory.list", "memory.search", "memory.ask"})
 def _tested(selects: dict[str, list[str]]) -> dict[str, list[str]]:
     """Per call, its statements that name a label column under the plain filter: one that
     tests it or selects the heads' removals for the server to test and, for a read that
-    is not one of `_SERVES_LABELS`, which serves no row's label, one that selects it."""
+    serves no row's label (one not in `_SERVES_LABELS`), one that selects it."""
     out = {
         op: [
             q[:160]
