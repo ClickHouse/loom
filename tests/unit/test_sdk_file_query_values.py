@@ -783,3 +783,28 @@ def test_another_registration_can_use_many_distinct_constant_modes() -> None:
         "func batch(b *Board) {", "func batch(b *Board) {\n    different63 := scoreMode"
     )
     _check(_REPEATED + _CHECKED, internal=internal, public=shadowed)
+
+
+@pytest.mark.parametrize("placement", ["here", "elsewhere", "stale"])
+@pytest.mark.parametrize("other", ["literal", "constructor", "new"])
+def test_direct_construction_competes_with_the_registration(placement: str, other: str) -> None:
+    rule = "&Rule{field: field, mode: scoreMode}"
+    block = _SECOND.replace(
+        "return b.install(field, scoreMode)", f"b.rules = append(b.rules, {rule}); return nil"
+    )
+    if other == "constructor":
+        block = (
+            block.replace(rule, "build(field, scoreMode)")
+            + "func build(field string, kind int) *Rule { return &Rule{field: field, mode: kind} }\n"
+        )
+    if other == "new":
+        block = block.replace(rule, "r").replace(
+            "b.rules =", "r := new(Rule); r.field = field; r.mode = scoreMode; b.rules ="
+        )
+    options = dict(
+        public=_PUBLIC if placement == "elsewhere" else _PUBLIC + block,
+        old="More" if placement == "stale" else "",
+        extra="package stats\n" + block if placement == "elsewhere" else "",
+    )
+    _check(_REPEATED + _CHECKED, **options)
+    _check(answer=("reading.go",), **options)
