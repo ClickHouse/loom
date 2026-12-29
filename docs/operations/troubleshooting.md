@@ -97,22 +97,28 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   `remove_empty_parts = 0` on the tables this can happen to, but for one partitioned by org,
   which prevents it. It does not repair a table already in that state.
 - **Check:** the partition's id is the part's name up to the first `_` (`all` for a table with
-  no partition key). Count the rows it still holds:
+  no partition key). Count the rows it still holds on each replica, without
+  `select_sequential_consistency`:
 
   ```sql
-  SELECT sum(rows) FROM system.parts
-  WHERE database = 'loom' AND table = '<table>' AND partition_id = '<id>' AND active;
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
   ```
 
-- **Fix:** the next quorum insert into the partition repairs it. To repair it now, drop the
-  partition when it holds no row:
+- **Fix:** the next quorum insert into the partition repairs it. To repair a partition that
+  holds no row now, stop every Loom server and worker, since a row written between the count
+  and the drop would be dropped with it. Then run a sequential read and the count again on
+  each replica, and drop the partition only when every read still answers 289 and every count
+  is 0:
 
   ```sql
+  SELECT count() FROM loom.<table> SETTINGS select_sequential_consistency = 1;
+  SELECT count() FROM loom.<table> WHERE _partition_id = '<id>';
   ALTER TABLE loom.<table> DROP PARTITION ID '<id>';
   ```
 
   When it holds rows, insert one of them again. A `ReplacingMergeTree` table merges the copy
-  away; `run_reads` and `security_canaries` keep it until its TTL:
+  away; `run_reads` and `security_canaries` keep it until its TTL, and `authority_copy` until
+  its marker is deleted:
 
   ```sql
   INSERT INTO loom.<table> SELECT * FROM loom.<table> WHERE _partition_id = '<id>' LIMIT 1
