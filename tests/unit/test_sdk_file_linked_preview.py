@@ -840,3 +840,17 @@ async def test_a_repeated_report_noun_alone_cannot_support_the_other_action() ->
     query = "A parcel has a weight and a handling charge. Where is the charge encrypted, and how does the tariff round the amount?"
     choice = await _choice(query, paths=(_TARGET,))
     assert choice.linked_pair(query, sources=_catalog(), expected_commit=_HEAD) is None
+
+
+@pytest.mark.parametrize("adverb", ["how", "when"])
+async def test_a_weaker_name_match_cannot_add_a_second_answer(adverb: str) -> None:
+    query = _QUERY.replace("how does", f"{adverb} does")
+    files = _FILES | {
+        _ORIGIN: _FILES[_ORIGIN].replace(
+            "    return tariff", "    charge += parcel.amount\n    return tariff"
+        ),
+        _TARGET: "def tariff(amount):\n    return amount + parcel.weight\n",
+    }
+    choice = await _choice(query)
+    sources = _catalog(text=files, linked=False)
+    assert choice.linked_pair(query, sources=sources, expected_commit=_HEAD) is None
