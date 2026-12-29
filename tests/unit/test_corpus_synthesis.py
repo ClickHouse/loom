@@ -1242,9 +1242,9 @@ async def test_a_timeout_raised_by_a_model_call_is_raised(monkeypatch: pytest.Mo
 
 class _Folding(_LLM):
     """A model that names the notes each fold call was given in its merged note, and
-    counts its calls in flight. A call yields to the loop once for every note before the
-    first one it was given, so of the calls sent together an earlier batch answers
-    later; `at_once` answers every call on its first turn."""
+    counts its calls in flight. A call yields to the loop 100 times, less one for every
+    note before the first one it was given, so of the calls sent together an earlier
+    batch answers later; `at_once` answers every call after one yield."""
 
     def __init__(self, *, chars: int, at_once: bool = False) -> None:
         super().__init__()
