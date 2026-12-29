@@ -48,6 +48,7 @@ from server.knowledge.store import documents
 from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
 from server.memory.app.decision_sample import Review
+from server.memory.domain.decision_scope import item_key
 from server.memory.domain.review_state import ReviewOutcome, ReviewRecord
 from server.memory.store.decision_reviews import RecordsRead
 
@@ -1773,3 +1774,32 @@ async def test_a_review_the_mirror_stores_is_read_only_once_the_callers_read_adm
     assert _states(await _call(ANA, "claim", item_kind="precision")) == {"p1": "claimed"}
     world.reviews[at_mirror] = "wrong"
     assert _states(await _call(ANA, "list", item_kind="precision")) == {"p1": "reviewed"}
+
+
+async def test_a_namespace_items_decision_the_mirror_stores_is_reviewed_there(
+    world: World,
+) -> None:
+    """A narrowing copies a decision into the mirror under a list origin's key, with its
+    review records, its edges naming the namespace's own documents, so its precision item
+    is one of the namespace's (`per_item` 0), listed while the list of the item it governs
+    from admits the caller (`admitted`). Fails when its review is read in the namespace
+    alone, so a held item never reads reviewed and a claim takes one a review stands on;
+    when the mirror is read outside private work; or when it is read for a decision of the
+    namespace's own key, which no mirror holds."""
+    copied = {**_item_row("p1", kind="precision"), "memory_key": item_key("P", "Q?", "drive/a")}
+    world.add(copied)
+    at_mirror = ("policies-mirror", copied["memory_id"])
+    world.reviews[at_mirror] = "correct"
+    assert (await _call(CY, "claim", item_kind="precision")).none_left, "its review stands"
+    assert ([at_mirror], True) in world.reviews_read
+    del world.reviews[at_mirror]
+    assert _states(await _call(ANA, "claim", item_kind="precision")) == {"p1": "claimed"}
+    world.reviews[at_mirror] = "wrong"
+    assert _states(await _call(ANA, "list", item_kind="precision")) == {"p1": "reviewed"}
+
+    world.add(_item_row("p2", kind="precision"))
+    world.reviews_read.clear()
+    await _call(ANA, "list", item_kind="precision")
+    assert ("policies-mirror", "m-p2") not in {
+        ref for refs, _ in world.reviews_read for ref in refs
+    }

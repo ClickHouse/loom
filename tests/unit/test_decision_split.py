@@ -2,9 +2,7 @@
 (`server.memory.domain.decision_split.split`) and what it then does to the collection's
 side (`server.memory.domain.decision_removal.narrowing_plan`): a version only the
 narrowing items support moves, into one part per item; one another source supports
-stays, stated again from that source's words when an item authored it; and the part that
-holds every version, the originating item's first, is named to keep the decision's id and
-key, which it does when nothing stays."""
+stays, stated again from that source's words when an item authored it."""
 
 from __future__ import annotations
 
@@ -92,7 +90,7 @@ def test_a_version_only_an_item_supports_moves_and_one_a_wide_source_supports_st
     edges = [_edge(ITEM_A, "states", ("v1",)), _edge(WIDE, "states", ("v2",))]
     plan = split(versions, edges, ITEMS)
     assert {v.record_id: v.action for v in plan.versions} == {"v1": "move", "v2": "stay"}
-    assert (plan.moving, plan.staying, plan.keeper) == (("v1",), ("v2",), None)
+    assert (plan.moving, plan.staying) == (("v1",), ("v2",))
     assert [(p.origin, p.record_ids) for p in plan.parts] == [("drive/a", ("v1",))]
 
 
@@ -119,16 +117,17 @@ def test_a_version_already_derived_again_is_rederived_whatever_the_items_stance(
     assert _actions(versions, edges) == {"v1": "rederive"}
 
 
-def test_the_part_holding_every_version_is_named_whatever_may_stay() -> None:
-    """A version to state again stays only once a source can state it again: the part
-    that holds it is named, so the caller moves it with the id when none can."""
+def test_a_version_to_state_again_has_its_part_whatever_may_stay() -> None:
+    """A version to state again stays only once a source can state it again: its item's
+    part holds it, so the caller copies it to the mirror whether it stays or not."""
     versions = [_version("v1", 1, status="active")]
     edges = [_edge(ITEM_A, "states", ("v1",)), _edge(WIDE, "restates", ("v1",))]
     plan = split(versions, edges, ITEMS)
-    assert (plan.staying, plan.rederived, plan.keeper) == (("v1",), ("v1",), "drive/a")
+    assert (plan.staying, plan.rederived) == (("v1",), ("v1",))
+    assert [(p.origin, p.record_ids) for p in plan.parts] == [("drive/a", ("v1",))]
 
 
-def test_two_list_origins_give_two_parts_and_the_one_holding_every_version_keeps_the_id() -> None:
+def test_two_list_origins_give_two_parts_each_holding_the_versions_its_item_supports() -> None:
     versions = [_version("v1", 1), _version("v2", 2, status="active")]
     edges = [
         _edge(ITEM_A, "states", ("v1",), said=1),
@@ -141,28 +140,13 @@ def test_two_list_origins_give_two_parts_and_the_one_holding_every_version_keeps
         ("drive/a", ("v1",)),
         ("drive/b", ("v1", "v2")),
     ]
-    # The originating item's part (A said v1 first) holds v1 alone: B's holds every one.
-    assert plan.keeper == "drive/b"
 
 
-def test_the_originating_items_part_keeps_the_id_when_it_holds_every_version() -> None:
-    versions = [_version("v1", 1), _version("v2", 2, status="active")]
-    edges = [
-        _edge(ITEM_B, "restates", ("v1",), said=2),
-        _edge(ITEM_A, "states", ("v1",), said=1),
-        _edge(ITEM_A, "changes", ("v2",), said=3),
-        _edge(ITEM_B, "changes", ("v2",), said=4),
-    ]
-    plan = split(versions, edges, ITEMS)
-    assert {p.origin for p in plan.parts} == {"drive/a", "drive/b"}
-    assert plan.keeper == "drive/a"
-
-
-def test_no_part_keeps_the_id_when_none_holds_every_version() -> None:
+def test_no_version_stays_when_the_items_alone_support_every_one() -> None:
     versions = [_version("v1", 1), _version("v2", 2, status="active")]
     edges = [_edge(ITEM_A, "states", ("v1",)), _edge(ITEM_B, "changes", ("v2",))]
     plan = split(versions, edges, ITEMS)
-    assert (plan.staying, plan.keeper) == ((), None)
+    assert plan.staying == ()
     assert [p.record_ids for p in plan.parts] == [("v1",), ("v2",)]
 
 

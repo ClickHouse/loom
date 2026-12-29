@@ -5,7 +5,6 @@ import asyncio
 from collections.abc import Collection
 
 from server.core.ch import get_client
-from server.knowledge.app import mirrors
 from server.memory.app import decision_gates
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.decision_scope import Scope, disambiguated
@@ -14,29 +13,29 @@ from server.memory.store.records import scoped_record_rows
 
 
 async def other_stores(org: str, scope: Scope) -> list[str]:
-    """The stores of the collection of `scope` other than its own: the collection for a
-    per-item decision, and for a decision of the whole collection every mirror it has had,
-    written `deleted` or not, since a decision recorded at its disambiguated key beside one
-    outlives it. None, with no read, while a live server reads no scoped key; one registry
-    read for a decision of the whole collection."""
-    if not await decision_gates.scope_ready():
+    """The stores of the collection of `scope` other than its own that may hold a decision
+    at a key of `scope`: the collection for a per-item decision, which a widening moves
+    there with its key. None for a decision of the whole collection: every key a mirror
+    holds carries a list origin's digest (`under_origin`), a narrowed decision's too, so no
+    read of a mirror decides such a key, and a writer the mirror's lists refuse learns
+    nothing of the mirror from the key it is answered. None, with no read, while a live
+    server reads no scoped key."""
+    if not scope.per_item or not await decision_gates.scope_ready():
         return []
-    if scope.per_item:
-        return [scope.namespace]
-    return await mirrors.every_mirror(org, scope.namespace)
+    return [scope.namespace]
 
 
 async def recorded_key(org: str, key: str, scope: Scope) -> tuple[str, ActiveRecord | None]:
     """Where a decision of `scope` whose store holds no live record at `key` is recorded,
     and the live record there (None for a new decision): `disambiguated(key, scope)` when
-    the store holds a live decision under it, one of the same scope recorded while another
-    store of its collection held `key`, or when another store holds a live decision at
-    `key` (`other_stores`); else `key`. A decision moved between the two keeps its key, so
-    a new one with the same category and scenario would otherwise share it, and
-    (collection, key) would name two rows. One gathered round of keyed head reads, the
-    disambiguated key in the store and `key` in each other store, after `other_stores`'s
-    read; none for a collection that never had a mirror, whose decisions take no
-    disambiguated key, or while a live server reads no scoped key."""
+    the store holds a live decision under it, one of the same scope recorded while the
+    collection held `key`, or when the collection holds a live decision at `key`
+    (`other_stores`); else `key`. A per-item decision a widening moved into the collection
+    keeps its key, so a new one of the same list origin, category and scenario would
+    otherwise share it, and (collection, key) would name two rows. One gathered round of
+    keyed head reads, the disambiguated key in the store and `key` in the collection; none
+    for a decision of the whole collection, which takes no disambiguated key, or while a
+    live server reads no scoped key."""
     others = await other_stores(org, scope)
     if not others:
         return key, None
@@ -58,8 +57,8 @@ async def revised_keys(org: str, keys: Collection[str], scope: Scope) -> set[str
     (the extractor's placement and its reconcile of a stored row) reads it there. One
     keyed read of the store's newest active records at both forms of every key, whatever
     the request's label scope admits, as `recorded_key` reads them; none for no key or
-    while a live server reads no scoped key. A caller that knows the collection has no
-    other store (`other_stores`) does not call it."""
+    while a live server reads no scoped key. A caller whose scope has no other store
+    (`other_stores`), as a decision of the whole collection has none, does not call it."""
     if not keys or not await decision_gates.scope_ready():
         return set()
     moved = {disambiguated(key, scope): key for key in keys}

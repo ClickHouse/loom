@@ -1660,38 +1660,34 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   decision never merges into a decision of the whole namespace or of another list origin.
   It is joined to no decision of another scope by a link either (`link_scopes`): a link
   would name it to readers its list does not admit.
-- **Collisions.** A decision moved between the namespace and its mirror keeps its key. A
-  new decision whose key the namespace's other store holds (the mirror for a decision of
-  the whole namespace, the namespace for a per-item one) takes the key with `~s` and 8 hex
-  of its scope's digest, from the extractor and from `decision.record` alike, so the
-  namespace and the key name one decision. The extractor reports, links and later
-  reconciles the decision under the key it was recorded at. A key that holds the writer's
-  live decision is a revision of it and keeps its key, and so is a `~s` key that holds
-  one, even once the other store no longer holds the plain key, so one statement of one
-  scope stays one decision. With no live decision at the plain key,
-  `decision_scope_keys.recorded_key` reads, side by side, the `~s` key in the decision's
-  own store and the plain key in each other store (`other_stores`): every mirror the
-  namespace has had, written `deleted` or not, for a decision of the whole namespace,
-  after one read of the mirror registry, and the namespace for a per-item one. A
-  namespace that never had a mirror holds no `~s` key, and its keys are read no further.
-  The extractor finds such a decision before it places a candidate
-  (`decision_scope_keys.revised_keys`): one keyed read per window of both keys of each
-  candidate the support check keeps whose key the document holds no row at and no
-  earlier window read, whatever the run may read, as that record write reads them, and
-  none in a namespace that never had a mirror, which a run reads once. A
-  candidate whose `~s` key holds a live decision of its scope, and whose plain key holds
-  none, is placed and reconciled at the `~s` key, so a frozen or another writer's
-  decision there is compared as a stored row, never revised blind. A run that cannot
-  read the keys stops before it keeps the window's candidates, and writes and retires
-  nothing. A `~s` key in a `decision.record` answer tells its writer that the namespace's
-  other store holds a decision at the plain key. Decisions move both ways with their keys:
-  a widening moves a kept decision from the mirror into the namespace
-  ([path changes](#path-changes)), and a narrowing moves into the mirror, whole, with its
-  memory id, a kept decision whose every version the source's items alone support
-  ([narrowing a source](#narrowing-a-source)). Every other key in a mirror carries its
-  list origin's digest, so a mirror holds a key of the whole namespace only for a decision
-  a narrowing moved there, and a `~s` key in a `decision.record` answer then tells its
-  writer that the mirror holds a decision at the plain key.
+- **Collisions.** Every key a mirror holds carries a list origin's digest: a per-item
+  decision's (`item_key`), and a narrowed one's, which a narrowing derives from the
+  namespace decision's key (`under_origin`, [narrowing a source](#narrowing-a-source)).
+  So no key of the whole namespace names a decision of the mirror, and a new decision of
+  the whole namespace, from the extractor or from `decision.record`, takes the key it
+  derives, with no read of a mirror: the key a writer is answered says nothing of what a
+  mirror holds, which the mirror's item lists may refuse that writer. A widening moves a
+  kept decision from the mirror into the namespace with its key
+  ([path changes](#path-changes)), so the namespace may hold a per-item key. A new
+  per-item decision whose key the namespace holds takes the key with `~s` and 8 hex of its
+  scope's digest (`decision_scope.disambiguated`), so the namespace and the key name one
+  decision. The extractor reports, links and later reconciles the decision under the key
+  it was recorded at. A key that holds the writer's live decision is a revision of it and
+  keeps its key, and so is a `~s` key that holds one, even once the namespace no longer
+  holds the plain key, so one statement of one scope stays one decision. With no live
+  decision at the plain key, `decision_scope_keys.recorded_key` reads, side by side, the
+  `~s` key in the mirror and the plain key in the namespace (`other_stores`); for a
+  decision of the whole namespace it reads neither. The extractor finds such a decision
+  before it places a per-item candidate (`decision_scope_keys.revised_keys`): one keyed
+  read per window of both keys of each candidate the support check keeps whose key the
+  document holds no row at and no earlier window read, whatever the run may read, as that
+  record write reads them, and none for a decision of the whole namespace. A candidate
+  whose `~s` key holds a live decision of its scope, and whose plain key holds none, is
+  placed and reconciled at the `~s` key, so a frozen or another writer's decision there is
+  compared as a stored row, never revised blind. A run that cannot read the keys stops
+  before it keeps the window's candidates, and writes and retires nothing. A per-item
+  decision is the extractor's alone (`scope` is no wire field), so no `decision.record`
+  answer names a `~s` key.
 - **Labels.** The decision is written under the mining identity and labelled for the
   mirror (`labels.derive_label` with the mirror as its target), with no item entry and no
   item set: the leg answers no request. Who reads it is the current list of its item, at
@@ -2194,28 +2190,22 @@ reader still reads, so it is split by version rather than moved whole.
   disambiguated key is the part's once it holds anything, so every later run finds the
   copy there, whatever mining did to the mined decision since: withdrew it or dropped its
   edge. A key the mirror holds otherwise leaves the decision as it is, named `refused`.
-- **Nothing stays.** When no version stays, the part holding every version, the
-  originating item's first, keeps the decision's memory id and key: the other parts are
-  copied, then the decision moves whole ([path changes](#path-changes)). The move's
-  first step runs under the review lease its copy holds, so nothing mining writes before
-  the copy goes with it: the decision is read again there, unchanged and with still no
-  version to stay, every proposal a document outside the part stated is deleted, and
-  then every edge of such a document is dropped in any state (the other parts', the other
-  sources', and one of the source's documents that supports no version), last, so a
-  delete that fails leaves every edge for the next run. With no such part,
-  or when an earlier run copied that part already (one whose settle then found no
-  version left to stay), every part is copied, that copy reused rather than made twice,
-  and the decision is purged from the collection, under its review lease and read again
-  there unchanged, as below. No part keeps the id then: moving the decision under it
-  would take memory versions that hold another part's text, whose redaction in place
-  runs as a mutation the move could copy before it applies. Either way, the other sources'
-  documents whose live edges went with the decision are asked to be mined again, as for
-  a retired one, once the move is done or the purge is confirmed, before the rows the
-  change queued for the decision end; a move stopped at its copy asks too, so the
-  decision left in the collection gets those edges back. One whose purge was not
-  confirmed asks nothing, since a mining beside that purge could write over the row it
-  deletes, and a later run may hold those edges no more (the move dropped them, or the
-  purge landed since): the run counts each such document (`Narrowed.unasked`, reported
+- **Nothing stays.** When no version stays, every part is copied, a part holding every
+  version too, and the decision is purged from the collection, under its review lease and
+  read again there unchanged, with still no version to stay, as below. A copy an earlier
+  run made (one whose settle then found no version left to stay) is taken as it is, never
+  made twice. No part keeps the decision's memory id or key: under the key, a mirror
+  would hold a key of the whole collection, which a new decision of the collection could
+  not take ([per-item decisions](#per-item-decisions), Collisions); under the id, the
+  decision's memory versions would go with it, which may hold another part's text, whose
+  redaction in place runs as a mutation a move could copy before it applies. A copy holds
+  only its part's versions and edges, never a proposal, so nothing another document
+  gave the decision reaches the part's readers. The other sources' documents whose live
+  edges went with the decision are asked to be mined again, as for a retired one, once
+  the purge is confirmed, before the rows the change queued for the decision end. One
+  whose purge was not confirmed asks nothing, since a mining beside that purge could
+  write over the row it deletes, and a later run may hold those edges no more (the purge
+  landed since): the run counts each such document (`Narrowed.unasked`, reported
   as for a retire), and the decision may come back only at its next change. The switch's
   own run leaves the decision `purging`, named in its `decisions_left`.
 - **What stays.** Under the decision's review lease, with the decision read again and
@@ -2240,8 +2230,7 @@ reader still reads, so it is split by version rather than moved whole.
   split rather than reading as an edit. Under that authority a memory version its journal
   holds that ClickHouse, which the versions are read from, does not hold yet leaves the
   decision `busy`, for a later run: it would go unjudged. A decision whose head states
-  such an edit is split only when it moves whole under its id, its memory versions going
-  with it, or when the version its row serves stays as it is. Otherwise, when that
+  such an edit is split only when the version its row serves stays as it is. When that
   version would leave or be stripped, or the decision would be purged, it is left
   `edited`, nothing copied or purged: splitting it would delete what its writer wrote and
   never asked to delete. A decision purged whole is also left `edited` when an earlier

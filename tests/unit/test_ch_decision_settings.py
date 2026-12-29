@@ -2587,7 +2587,7 @@ async def _decision_narrowing_reads(client: _SettingsRecorder) -> None:
     n = decision_narrowing
     assert not await n._supported("acme", "team", "notes")
     change = n._Change("acme", "team", "team-items", "notes", "s1", "narrowed:s1:t")
-    plan = SplitPlan((), (Part("page-1", ("r1",), ()),), keeper=None)
+    plan = SplitPlan((), (Part("page-1", ("r1",), ()),))
     read = n._Read("k", _HEAD, [], [], frozenset(), plan)
     # No record states the head's text: it reads as an edit.
     assert await n._edits(change, read) == (True, False)

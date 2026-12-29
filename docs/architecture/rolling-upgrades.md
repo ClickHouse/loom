@@ -27717,6 +27717,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_curator_status.py`, `tests/unit/test_cli_curator.py` and
       `frontend/src/views/admin/Curator.test.tsx` check N's side; the mixed-version gate
       does not check this rule.
+1089. **A narrowed decision is copied into the mirror under its list origin's key, and a
+      decision of the whole collection takes its key whatever a mirror holds** (no
+      migration; no wire field added or removed; no stored row changes shape). When a
+      narrowing leaves no version of a decision in the collection
+      ([narrowing a source](decision-lineage.md#narrowing-a-source)), N copies every part
+      into the mirror under the decision's key with the part's list origin digest
+      (`under_origin`) and a new memory id, then purges the collection's decision; N-1
+      moves the part that holds every version whole, under the collection's key and memory
+      id, and copies the other parts as N does. N reads no mirror when it keys a new
+      decision of the whole collection (`decision_scope_keys.other_stores`); N-1 reads
+      every mirror the collection has had and gives the decision a `~s` key when one
+      holds the plain key. N reads a stratum task's precision item in the mirror only when
+      its key carries a list origin's digest, and then whether its first document is a
+      mirror's or the collection's, so N lists a narrowed copy to a caller the list of
+      the item it governs from admits, and N-1 lists it to no one. While both serve, a
+      decision N-1 moved whole stays in the mirror at the plain key: N reads it as N-1
+      does, except that neither lists it in a stratum task and N counts its review in no
+      report. A new decision of the whole collection
+      at that key is recorded at the plain key by N, beside the mirror's, so a later
+      widening of that key is refused (`decision_moves`) and the mirror keeps it, and at a
+      `~s` key by N-1, which N's extractor revises there through the document whose row it
+      is, and a `decision.record` call on N records at the plain key beside it. N-1 reads
+      N's copies as it reads its own copied parts and finds no plain key in a mirror for
+      them, so a rollback to N-1 leaves every row as it is and needs no step.
+      `tests/unit/test_decision_narrowing.py`, `tests/unit/test_decision_scope.py`,
+      `tests/unit/test_decision_strata_draw.py` and `tests/unit/test_decision_strata_label.py`
+      check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

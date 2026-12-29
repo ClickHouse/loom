@@ -36,6 +36,7 @@ from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_mirror, decision_sample
 from server.memory.app.decision_sample import MinedOn, Review
 from server.memory.domain.decision_people import PEOPLE_FIELDS
+from server.memory.domain.decision_scope import item_key
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import CORRECTABLE_FIELDS, ReviewOutcome, ReviewRecord
 from server.memory.store import decision_reviews as review_store
@@ -814,13 +815,13 @@ async def test_a_mirrored_decision_counts_only_while_the_item_it_governs_from_ad
 async def test_a_decision_narrowed_into_the_mirror_counts_only_for_a_caller_its_list_admits(
     world: World,
 ) -> None:
-    """A decision of the namespace's own item that a narrowing moved into the mirror with
-    its id, key and review records reads its review there. Fails when the review is read
-    in the namespace alone, so it reads pending for every caller once moved; when it
-    counts in the stored figures, which count no decision the mirror stores; or when it
-    counts or is read for a caller the list of the item it governs from refuses."""
+    """A decision of the namespace's own item that a narrowing copied into the mirror,
+    under a list origin's key and with its review records, reads its review there. Fails
+    when the review is read in the namespace alone, so it reads pending for every caller;
+    when it counts in the stored figures, which count no decision the mirror stores; or
+    when it counts or is read for a caller the list of the item it governs from refuses."""
     world.mirror = MIRROR
-    own = _precision(0, "meeting", "calls")
+    own = {**_precision(0, "meeting", "calls"), "memory_key": item_key("P", "Q?", "drive/a")}
     world.add(own)
     world.governs[own["memory_key"]] = "doc://m0#src"
     world.reviews[(MIRROR, own["memory_id"])] = Review("correct")
@@ -1675,16 +1676,15 @@ async def test_a_report_whose_check_failed_refuses_and_stores_nothing(
 async def test_a_refused_callers_statements_read_alike_whatever_the_mirror_holds_at_its_keys(
     world: World, monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
-    """The decision of a precision item of the namespace's own is checked in the mirror,
-    which holds its key once a narrowing moved it there. Fails when, for a caller the list
-    of the item that decision governs from refuses, a report's or a get's statements that
-    count in `Server-Timing`, or the tag they carry, differ between a mirror that holds
-    the key and one that does not: the check tags its own statements, and that tag must
-    end with it."""
-    from server.core.ch import current_query_tag, query_tag, set_query_tag
+    """The decision of a precision item of the namespace's own keyed under a list origin
+    is checked in the mirror, which holds it once a narrowing copied it there. Fails when,
+    for a caller the list of the item that decision governs from refuses, a report's or a
+    get's statements that count in `Server-Timing`, or the tag they carry, differ between
+    a mirror that holds the key and one that does not."""
+    from server.core.ch import current_query_tag, query_tag
 
     world.mirror = MIRROR
-    item = _precision(0, "meeting", "calls")
+    item = {**_precision(0, "meeting", "calls"), "memory_key": item_key("P", "Q?", "drive/a")}
     world.add(item)
     _real_checks(monkeypatch, governing=GOVERNING, opened=set())
     held: set[str] = set()
@@ -1699,7 +1699,6 @@ async def test_a_refused_callers_statements_read_alike_whatever_the_mirror_holds
 
     async def admitted_copies(*args: Any) -> Any:
         checks.append(current_query_tag())
-        set_query_tag("knowledge.mirror.document_admission")  # as the real check tags its own
         return await check(*args)
 
     monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)

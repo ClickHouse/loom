@@ -5,7 +5,7 @@ A per-item source's decisions live in its collection's mirror; a collection-wide
 in the collection. When a source switches from per-item to collection-wide (`widen`), its
 unreviewed decisions retire, and the new scope mines them again from the copies the
 switch sends, while a decision a person stood behind moves into the collection with its
-memory id, key and history (`move`). The dry run of the switch counts both from lineage
+memory id, key and history (`_move_keys`). The dry run of the switch counts both from lineage
 (`dry_run`). Only a decision every live or kept edge of which comes from the source's
 documents is counted, retired or moved: one another source also supports stays where it
 is. A switch the other way, a narrowing, splits by version the decisions a person stood
@@ -61,7 +61,7 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
@@ -115,8 +115,6 @@ from server.memory.store.refusals import insert_content_rows
 log = logging.getLogger(__name__)
 
 MoveClass = Literal["copied", "rederived", "dropped"]
-# A move's first step under the decision's review lease: '' to copy, else why not.
-BeforeCopy = Callable[[], Awaitable[str]]
 
 # What a move does with each table the decision purge deletes from, which is how the
 # source side of a move goes (tests/unit/test_decision_move_tables.py pins the keys to
@@ -254,8 +252,9 @@ MOVE_TABLES: Final[Mapping[str, tuple[MoveClass, str]]] = {
 # The record keys a widening sets: a decision of the whole collection names no list
 # origin and no governing item.
 WIDENED: Final[Mapping[str, str]] = {"scope": "", "origin_item": ""}
-# not a setting: how long one `move` waits for its leases and for its source side's purge
-# to be confirmed (its mutations are never awaited); a key past it is named as left
+# not a setting: how long a narrowing's purge of a decision whose parts it copied
+# (`purge_moved`) waits for the purge to be confirmed (its mutations are never awaited); a
+# key past it is named as left
 PURGE_WAIT_S: Final = 30.0
 # not a setting: how long the assignment that switches a source's access starts new
 # retires, moves and splits of its decisions, a purge's waits included; what it did not
@@ -274,37 +273,26 @@ _PASS: Final = "decision.move"
 @dataclass(frozen=True, slots=True)
 class MoveCounts:
     """What a switch of a source's path does with the decisions mined from its documents:
-    those a person stood behind move with the documents (`move`), the rest retire."""
+    those a person stood behind move with the documents (`_move_keys`), the rest retire."""
 
     move: int = 0
     retire: int = 0
 
 
-@dataclass(frozen=True, slots=True)
-class Moved:
-    """One decision's move: `left` is '' once the target holds it whole and the source
-    none of it, else why it stopped: `busy` (a lease, a pending send, a write since the
-    copy, or a removed copy's history still being deleted at the target), `refused`,
-    `gone` (no row at the source and no copy at the target), `stays` (a widening's move
-    found the decision, under its lease, no longer served, no longer the source's alone,
-    no longer one a person stands behind or with none of its documents' copies left),
-    `purging` (a purge, of the source or of a copy left at the target, not yet
-    confirmed), `failed`, or `later` (past the call's budget, or, in a widening, with
-    none of its documents' copies found while the switch still sends them)."""
-
-    memory_key: str
-    left: str = ""
-
-
 @dataclass(slots=True)
 class Widened:
     """What a widening did with a source's decisions: the keys retired, moved, and left
-    with the reason (`Moved.left`'s). A decision found no longer the source's alone, no
-    longer served or, at its move, no longer one a person stands behind (`stays`) is left
-    in the mirror, where the cascade judges it as the source's copies there retire, and
-    so is one a person stands behind none of whose documents has a copy, in the mirror or
-    sent to the collection, once the switch sent them (else it is left `later`); one with
-    no row anywhere (`gone`) leaves nothing to move. None of them is in any list."""
+    with the reason a move stopped for (`_move_keys`): `busy` (a lease, a pending send, a
+    write since the copy, or a removed copy's history still being deleted at the
+    target), `refused`, `purging` (a purge, of the source or of a copy left at the
+    target, not yet confirmed), `failed`, or `later` (past the call's budget, or with
+    none of its documents' copies found while the switch still sends them). A decision
+    found no longer the source's alone, no longer served or, at its move, no longer one a
+    person stands behind (`stays`) is left in the mirror, where the cascade judges it as
+    the source's copies there retire, and so is one a person stands behind none of whose
+    documents has a copy, in the mirror or sent to the collection, once the switch sent
+    them (else it is left `later`); one with no row anywhere (`gone`) leaves nothing to
+    move. None of them is in any list."""
 
     retired: list[str] = field(default_factory=list)
     moved: list[str] = field(default_factory=list)
@@ -1123,12 +1111,10 @@ async def _move_held(
     set_keys: Mapping[str, Any],
     docs: _Docs | None,
     until: float,
-    before_copy: BeforeCopy | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     """Steps one to five of the moves of `heads` (key -> its source head), under their
     review leases, which the caller holds: each read again there, and with `docs`, the
     source's documents, judged again as a widening judges it (`_judge`, `_carried`), then
-    `before_copy`, whose answer other than '' stops every move there with nothing copied,
     its target written (`_write_target`), its link set sent, then the source purged at
     the version copied (`_purge`), which names it in the target in each link another
     decision holds to it. Key -> '' for a move done, else why it stopped; and the keys
@@ -1154,8 +1140,6 @@ async def _move_held(
             if k not in judged or not judged[k].frozen
         }
         todo = {k: row for k, row in todo.items() if k not in out}
-    if todo and before_copy is not None and (why := await before_copy()):
-        return out | dict.fromkeys(todo, why), []
     there = await _heads(org, to_store, todo)
     got = await bounded_gather(
         MOVES_AT_ONCE,
@@ -1234,14 +1218,18 @@ async def _move_keys(
     set_keys: Mapping[str, Any],
     until: float,
     docs: _Docs | None = None,
-    before_copy: BeforeCopy | None = None,
 ) -> dict[str, str]:
-    """`move` for each of `memory_keys`, their leases held together, with one purge of the
-    source for them all, each judged again under its lease with `docs`, the source's
-    documents, and `before_copy` run there first (`_move_held`); a copy that began and
-    whose source's deletes never ran is then removed under the same leases
-    (`_remove_held_strays`), the key keeping why its move stopped. Key -> '' for a move
-    done, else why it stopped."""
+    """Move each of the extractor's decisions `memory_keys` from `from_store` to
+    `to_store`, two stores of one collection, with its memory id, key, every memory
+    version and every record, the record keys of `set_keys` set (`WIDENED` for a
+    widening), their review leases held together, with one purge of the source for them
+    all, each judged again under its lease with `docs`, the source's documents
+    (`_move_held`). The target is written whole first, then the source purged; a repeat
+    writes the target again, landing on what it holds, and one whose source row is gone
+    only finishes the source's purge (`_finish_gone`). A copy that began and whose
+    source's deletes never ran is removed under the same leases (`_remove_held_strays`),
+    the key keeping why its move stopped. Key -> '' for a move done, else why it stopped
+    (`Widened` names each reason)."""
     heads = await _heads(org, from_store, memory_keys)
     out = await _finish_gone(
         org,
@@ -1264,7 +1252,6 @@ async def _move_keys(
                 set_keys=set_keys,
                 docs=docs,
                 until=until,
-                before_copy=before_copy,
             )
             out |= moved
             if undo:
@@ -1280,36 +1267,6 @@ async def _move_keys(
         log.warning("decisions of %s not moved: %s", from_store, e)
         out |= {k: "failed" for k in heads if k not in out}
     return out
-
-
-async def move(
-    org: str,
-    memory_key: str,
-    *,
-    from_store: str,
-    to_store: str,
-    set_keys: Mapping[str, Any],
-    before_copy: BeforeCopy | None = None,
-) -> Moved:
-    """Move the extractor's decision `memory_key` from `from_store` to `to_store`, two
-    stores of one collection, with its memory id, key, every memory version and every
-    record, the record keys of `set_keys` set (`WIDENED` for a widening). The target is
-    written whole first, then the source purged, under the decision's review lease; a
-    repeat writes the target again, landing on what it holds, and one whose source row
-    is gone only finishes the source's purge. `before_copy` runs first under that lease,
-    with the decision read again there, so what it takes off the decision cannot come
-    back before the copy: '' goes on, anything else is why the move stopped there."""
-    until = time.monotonic() + PURGE_WAIT_S
-    done = await _move_keys(
-        org,
-        [memory_key],
-        from_store=from_store,
-        to_store=to_store,
-        set_keys=set_keys,
-        until=until,
-        before_copy=before_copy,
-    )
-    return Moved(memory_key, done[memory_key])
 
 
 async def purge_moved(org: str, namespace: str, heads: Mapping[str, MemoryRow]) -> set[str]:
@@ -1419,15 +1376,12 @@ __all__ = [
     "PURGE_WAIT_S",
     "SWITCH_BUDGET_S",
     "WIDENED",
-    "BeforeCopy",
     "Found",
     "MoveClass",
     "MoveCounts",
-    "Moved",
     "Widened",
     "dry_run",
     "mine_again",
-    "move",
     "narrowing_of",
     "narrowing_preview",
     "purge_moved",
