@@ -793,7 +793,7 @@ export interface AppState {
   /** The latest Review queue counts of each namespace (`org/namespace`), whoever read them
    *  (`readReviewCounts`): the sidebar's badge and the page's tabs draw the same answer.
    *  `failed` when that read failed. */
-  reviewWork: Record<string, ReviewWork | "failed">;
+  reviewWork: Record<string, ReviewSnapshot | "failed">;
   inspect: (
     memoryKey: string | null,
     opts?: {
@@ -1111,14 +1111,40 @@ export function reviewDecided(): void {
   useStore.setState((s) => ({ reviewDecisions: s.reviewDecisions + 1 }));
 }
 
-/** The Review queue's counts for `id` (`sharedReviewWork`), kept in the store for the
- *  namespace. An answer to a read asked before a later decision is dropped: the read after
- *  that decision answers. */
+interface ReviewSnapshot extends ReviewWork {
+  /** Order in which the whole poll and the separate count of earlier decisions started. */
+  poll?: number;
+  earlierCheck?: number;
+}
+
+let reviewRead = 0;
+export function nextReviewRead(): number {
+  return ++reviewRead;
+}
+
+/** The sidebar and the queue share each namespace's worklist. A full read can
+ * overlap a later check of earlier decisions. Keep the later count alongside
+ * the poll's other counts. A decision invalidates all pending reads. */
 export function readReviewCounts(id: Pick<Identity, "org" | "namespace">): Promise<ReviewWork> {
   const asked = useStore.getState().reviewDecisions;
+  const scope = `${id.org}/${id.namespace}`;
+  const poll = nextReviewRead();
   const keep = (work: ReviewWork | "failed") => {
-    if (useStore.getState().reviewDecisions !== asked) return;
-    useStore.setState((s) => ({ reviewWork: { ...s.reviewWork, [`${id.org}/${id.namespace}`]: work } }));
+    const state = useStore.getState();
+    if (state.reviewDecisions !== asked) return;
+    const held = state.reviewWork[scope];
+    const prior = held === "failed" ? null : held;
+    if (prior?.poll && prior.poll > poll) return;
+    let next: ReviewSnapshot | "failed" = work === "failed" ? work : { ...work, poll };
+    if (prior?.earlierCheck && prior.earlierCheck > poll) {
+      if (next === "failed") return;
+      // Never restore a count the current answer withholds.
+      if (next.counts.names_replaced && !next.hidden.includes("names_replaced")) {
+        next.earlierCheck = prior.earlierCheck;
+        next.counts = { ...next.counts, names_replaced: prior.counts.names_replaced };
+      }
+    }
+    useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
   };
   return sharedReviewWork(id).then(
     (work) => {

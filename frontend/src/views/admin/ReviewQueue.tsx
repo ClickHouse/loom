@@ -80,6 +80,7 @@ import { ProposalsPanel } from "./Proposals";
 import { restateNoteOf, restateOf, useRestates } from "./restates";
 import {
   readReviewCounts,
+  nextReviewRead,
   reviewDecided,
   STEWARDSHIP_ITEM_KEYS,
   setViewParam,
@@ -631,19 +632,34 @@ function countNotice(
 
 /** The search for memories about earlier decisions can run out of time before its first
  * match. Recount just that kind on request, leaving the other counts and every list alone. */
-function RecheckEarlierDecisions({ work }: { work: ReviewWork }) {
+function RecheckEarlierDecisions() {
   const { org, namespace } = useIdentity();
-  const button = useRef<HTMLButtonElement>(null);
+  const button = useRef<HTMLButtonElement | null>(null);
+  // Either this click or a background poll can remove the focused control.
+  const attach = useCallback((node: HTMLButtonElement | null) => {
+    if (!node && button.current === document.activeElement) focusViewHeading();
+    button.current = node;
+  }, []);
   const [phase, setPhase] = useState<"idle" | "checking" | "incomplete">("idle");
   const retry = async () => {
     const decisions = useStore.getState().reviewDecisions;
+    const earlierCheck = nextReviewRead();
     setPhase("checking");
     const result = await readReviewWork({ org, namespace }, { fresh: true }, ["names_replaced"]).catch(() => null);
     const scope = `${org}/${namespace}`;
     const state = useStore.getState();
     // A later poll or a decision owns the new answer, even if this click finishes last.
     if (!button.current) return;
-    if (state.reviewWork[scope] !== work || state.reviewDecisions !== decisions) {
+    const work = state.reviewWork[scope];
+    if (
+      !work ||
+      work === "failed" ||
+      state.reviewDecisions !== decisions ||
+      (work.poll ?? 0) > earlierCheck ||
+      (work.earlierCheck ?? 0) > earlierCheck ||
+      !work.counts.names_replaced ||
+      work.hidden.includes("names_replaced")
+    ) {
       setPhase("idle");
       return;
     }
@@ -652,11 +668,9 @@ function RecheckEarlierDecisions({ work }: { work: ReviewWork }) {
       setPhase("incomplete");
       return;
     }
-    const shouldFocus = document.activeElement === button.current;
     forgetShared(`review_work:${scope}`);
-    const next = { ...work, counts: { ...work.counts, names_replaced: count } };
+    const next = { ...work, earlierCheck, counts: { ...work.counts, names_replaced: count } };
     useStore.setState({ reviewWork: { ...state.reviewWork, [scope]: next } });
-    if (shouldFocus) focusViewHeading();
     toast(
       count.n ? "Updated the count for earlier decisions." : "No memories need review for earlier decisions.",
       "ok",
@@ -670,7 +684,7 @@ function RecheckEarlierDecisions({ work }: { work: ReviewWork }) {
           : "Loom could not finish checking for memories about earlier decisions."}
       </span>
       <BusyButton
-        ref={button}
+        ref={attach}
         htmlType="button"
         type="secondary"
         busy={phase === "checking"}
@@ -750,6 +764,7 @@ export function ReviewQueue() {
   // Count with each sidebar refresh and after each decision. Only an admin can see entities.
   const entityReason = callReason("entity.suggestions", queueRole, whoami, identity.namespace);
   const entityAdmin = entityReason === null;
+  const fullRead = held === "failed" ? held : held?.poll;
   const [suggested, setSuggested] = useState<(SuggestionCounts & { scope: string; entityAdmin: boolean }) | null>(null);
   useAbortableEffect(
     (_signal, live) => {
@@ -760,7 +775,7 @@ export function ReviewQueue() {
         () => live() && setSuggested({ scope, entityAdmin, links: null, entities: null }),
       );
     },
-    [identity.org, identity.namespace, decisions, wholeNamespace, held, entityAdmin, memory],
+    [identity.org, identity.namespace, decisions, wholeNamespace, fullRead, entityAdmin, memory],
   );
   const here = suggested?.scope === scopeKey && suggested.entityAdmin === entityAdmin ? suggested : null;
   const suggestedHere = here?.links;
@@ -1180,7 +1195,7 @@ export function ReviewQueue() {
         held !== "failed" &&
         held.counts.names_replaced?.capped &&
         !held.counts.names_replaced.n &&
-        !held.hidden.includes("names_replaced") && <RecheckEarlierDecisions key={scopeKey} work={held} />}
+        !held.hidden.includes("names_replaced") && <RecheckEarlierDecisions key={scopeKey} />}
       {tab === null ? (
         choose || work === null || first !== null ? (
           <TableSkeleton label="Loading the review queue" />

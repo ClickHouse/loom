@@ -3161,6 +3161,107 @@ describe("ReviewQueue", () => {
     expect(screen.queryByText("Nothing here rests on a change any more")).toBeNull();
   });
 
+  it.each(["admin", "viewer"] as const)(
+    "only rechecks earlier decisions after the suggestions cache expires as %s",
+    async (role) => {
+      const work = counted({ conflict: 1 });
+      work.counts.names_replaced.capped = true;
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+      vi.mocked(readReviewWork).mockResolvedValue(work);
+      vi.mocked(countSuggestions).mockResolvedValue({ links: 3, entities: 0 });
+      seed("ns-a", role);
+      render(<ReviewQueue />);
+      const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+      await waitFor(() => expect(tabNames()).toContain("Suggestions3"), WAIT);
+      const calls = vi.mocked(countSuggestions).mock.calls.length;
+      invalidateShared("review_work:suggestions:");
+      vi.mocked(countSuggestions).mockRejectedValue(new Error("offline"));
+      vi.mocked(readReviewWork).mockResolvedValueOnce(counted({}));
+      await userEvent.click(again);
+      await waitFor(() => expect(again).not.toBeInTheDocument(), WAIT);
+      expect(countSuggestions).toHaveBeenCalledTimes(calls);
+      expect(tabNames()).toEqual(["Conflicts1", "Suggestions3"]);
+    },
+  );
+
+  it.each([true, false])(
+    "keeps focus when a full read finishes before the recheck of earlier decisions (owns focus %s)",
+    async (owns) => {
+      const work = counted({ conflict: 1 });
+      work.counts.names_replaced.capped = true;
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+      vi.mocked(readReviewWork).mockResolvedValue(work);
+      seed("ns-a", "admin");
+      render(
+        <main id="main">
+          <ReviewQueue />
+        </main>,
+      );
+      const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+      let finish = () => {};
+      vi.mocked(readReviewWork).mockReturnValueOnce(
+        new Promise((r) => {
+          finish = () => r(counted({ names_replaced: 6 }));
+        }),
+      );
+      await userEvent.click(again);
+      const browse = screen.getByRole("button", { name: "Browse" });
+      if (!owns) browse.focus();
+      expect(owns ? again : browse).toHaveFocus();
+      invalidateShared("review_work:");
+      vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 3 }));
+      await act(async () => {
+        await readReviewCounts({ org: ORG, namespace: "ns-a" });
+      });
+      expect(again).not.toBeInTheDocument();
+      await act(async () => finish());
+      expect(tabNames()).toEqual(["Conflicts3"]);
+      expect(owns ? screen.getByRole("heading", { level: 1 }) : browse).toHaveFocus();
+    },
+  );
+
+  it.each(["first", "last"])(
+    "uses the newer recheck of earlier decisions when an older poll finishes %s",
+    async (order) => {
+      const work = counted({ conflict: 1 });
+      work.counts.names_replaced.capped = true;
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+      vi.mocked(readReviewWork).mockResolvedValue(work);
+      seed("ns-a", "admin");
+      render(<ReviewQueue />);
+      const again = await screen.findByRole("button", { name: "Recheck count" }, WAIT);
+      const older = counted({ conflict: 4 });
+      older.counts.names_replaced.capped = true;
+      let finishPoll = () => {};
+      let finishClick = () => {};
+      invalidateShared("review_work:");
+      vi.mocked(readReviewWork)
+        .mockReturnValueOnce(
+          new Promise((r) => {
+            finishPoll = () => r(older);
+          }),
+        )
+        .mockReturnValueOnce(
+          new Promise((r) => {
+            finishClick = () => r(counted({ names_replaced: 2 }));
+          }),
+        );
+      const poll = readReviewCounts({ org: ORG, namespace: "ns-a" });
+      await userEvent.click(again);
+      expect(again).toHaveAttribute("aria-busy", "true");
+      const reply = async () => {
+        finishPoll();
+        await poll;
+      };
+      if (order === "first") await act(reply);
+      await act(async () => finishClick());
+      if (order === "last") await act(reply);
+      expect(tabNames()).toEqual(["Conflicts4", "Upstream changes2"]);
+      expect(again).not.toBeInTheDocument();
+      expect(older.counts.names_replaced.capped).toBe(true);
+    },
+  );
+
   it("rechecks earlier decisions alone and preserves the other worklist counts", async () => {
     const work = counted({ conflict: 2, upstream_changed: 1 });
     work.counts.names_replaced.capped = true;
