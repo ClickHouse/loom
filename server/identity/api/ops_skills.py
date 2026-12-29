@@ -28,7 +28,7 @@ from server.identity.app.skill_fork import fork_audit_subject, handle_skill_fork
 from server.identity.app.skill_save import handle_skill_save, save_audit_subject
 from server.identity.app.skill_usage import handle_skill_usage
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
-from server.operations.base import Operation, Role
+from server.operations.base import Operation, Role, no_dry_run
 from server.operations.reply_shape import OFFSET, ReplyShape
 
 skill_check = Operation(
@@ -132,10 +132,10 @@ skill_decide = Operation(
     # The handler writes the op's one audit row, strictly and before the decision. The
     # transport's row is written after the handler and is fail-open.
     audit=False,
-    # `dry_run_replays=False`: a dry run answers what the handler alone judges of its
-    # caller, a person's own call among it, so a keyed dry run sent again is judged again.
-    # A decision that landed keeps its stored answer.
-    dry_run_replays=False,
+    # A dry run keeps no stored answer: it answers what the handler alone judges (the
+    # transition, the publish rule, the evidence), so a keyed dry run sent again is judged
+    # again. A decision that landed keeps its stored answer.
+    keeps_answer=no_dry_run,
 )
 
 # `replays=False`: only a person's own call reviews, which the handler alone checks, so a

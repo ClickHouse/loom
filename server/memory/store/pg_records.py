@@ -313,20 +313,34 @@ async def pending_records(
         schemas = _storable_only(schemas)
     if not keys or schemas == [] or not _storable(org, namespace, list(writer)):
         return []
-    agent, user_id, session_id = writer
-    args: list[Any] = [org, namespace, KIND, keys, user_id, agent, session_id]
+    args = _pending_args(org, namespace, keys, writer)
     rows = await pg.fetch(
-        "SELECT r.value AS row FROM loom.jobs j, "
-        "jsonb_each(j.payload #> ARRAY['memories', $2::text, $5::text]) AS e, "
-        "jsonb_array_elements(e.value->'records') AS r "
-        "WHERE j.org = $1 AND j.namespace = $2 AND j.kind = $3 "
-        "AND j.state IN ('ready', 'running') "
-        "AND r.value->>'memory_key' = ANY($4::text[]) "
-        "AND r.value->>'identity_agent' = $6 AND r.value->>'session_id' = $7"
+        f"SELECT r.value AS row {_PENDING_OF_WRITER}"
         + _schema_arm("r.value->>'schema_name'", schemas, args),
         *args,
     )
     return [_decoded(r["row"]) for r in rows]
+
+
+# The `memory_records` rows of a namespace's ready and running `record.publish` jobs that
+# one writer wrote at keys, on alias `r` ($1 org, $2 namespace, $3 the kind, $4 the keys,
+# $5 user, $6 agent, $7 session, `_pending_args`): what those jobs still owe ClickHouse.
+_PENDING_OF_WRITER = (
+    "FROM loom.jobs j, "
+    "jsonb_each(j.payload #> ARRAY['memories', $2::text, $5::text]) AS e, "
+    "jsonb_array_elements(e.value->'records') AS r "
+    "WHERE j.org = $1 AND j.namespace = $2 AND j.kind = $3 "
+    "AND j.state IN ('ready', 'running') "
+    "AND r.value->>'memory_key' = ANY($4::text[]) "
+    "AND r.value->>'identity_agent' = $6 AND r.value->>'session_id' = $7"
+)
+
+
+def _pending_args(
+    org: str, namespace: str, keys: Sequence[str], writer: Sequence[str]
+) -> list[Any]:
+    agent, user_id, session_id = writer
+    return [org, namespace, KIND, list(keys), user_id, agent, session_id]
 
 
 async def purge_records(
@@ -900,6 +914,78 @@ async def restamp_heads(
                         sorted(set(conflict_keys)),
                     )
     return HeadRestamp(frozenset(left), leases)
+
+
+async def copy_heads(
+    org: str,
+    schema: str,
+    memory_key: str,
+    *,
+    from_namespace: str,
+    to_namespace: str,
+    writer: tuple[str, str, str],
+    rows: Sequence[Mapping[str, Any]],
+    fields: Mapping[str, Sequence[Mapping[str, Any]]],
+    read_versions: Mapping[str, int],
+) -> jobs.Job | None:
+    """The Postgres step of a key's records copied into another namespace
+    (`records.copy_records`), in one transaction under the key's record lock in both
+    namespaces: the source's head, when the copy holds its record, becomes the target's
+    head in place of the one the target holds, when that one is a record the copy writes
+    again or there is none (`rows` are the copies, `fields` their field rows by record
+    id), and a held `record.publish` job of the target carries every copy to ClickHouse.
+    None, with nothing written, while the source's head stands at another version than
+    `read_versions` names, or a job still owes ClickHouse a row of the source's key: the
+    rows read are not the key's whole state, and the caller reads again."""
+    if not rows or not _storable(org, from_namespace, to_namespace, schema, memory_key):
+        return None
+    mine, by = _of_writer(schema, writer)
+    by_id = {str(r["record_id"]): r for r in rows}
+    owed_args = _pending_args(org, from_namespace, [memory_key], writer)
+    owed_sql = f"SELECT count(*) {_PENDING_OF_WRITER}" + _schema_arm(
+        "r.value->>'schema_name'", [schema], owed_args
+    )
+    with governance_journal.not_journalled("record.write"):
+        async with pg.transaction() as conn:
+            await pg.bound_lock_waits(conn)
+            await conn.execute(
+                pg.LOCK_RECORD_KEYS,
+                org,
+                [from_namespace, to_namespace],
+                [schema, schema],
+                [memory_key, memory_key],
+            )
+            owed = await conn.fetchval(owed_sql, *owed_args)
+            head = await conn.fetchrow(
+                f"SELECT {_SELECT_HEAD} FROM loom.records r WHERE {_KEY_HEADS}{mine}",
+                org,
+                from_namespace,
+                schema,
+                memory_key,
+                *by,
+            )
+            if owed or (
+                head is not None and read_versions.get(head["record_id"]) != int(head["version"])
+            ):
+                return None
+            there = await conn.fetchval(
+                f"SELECT record_id::text FROM loom.records r WHERE {_KEY_HEADS}{mine}",
+                org,
+                to_namespace,
+                schema,
+                memory_key,
+                *by,
+            )
+            copied = by_id.get(head["record_id"]) if head is not None else None
+            if copied is not None and (there is None or there in by_id):
+                if there is not None:
+                    await conn.execute(_DELETE_HEAD, org, to_namespace, there)
+                await _put_head(conn, copied, fields.get(head["record_id"], ()), copied)
+            bare, labels = labels_beside(rows)
+            payload = encode_payload(
+                bare, [f for rid in sorted(by_id) for f in fields.get(rid, ())], labels=labels
+            )
+            return await _held(conn, org, to_namespace, payload)
 
 
 # ---------------------------------------------------------------- the record write

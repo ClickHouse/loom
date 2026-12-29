@@ -26159,10 +26159,10 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       skill decision keep no stored answer** (no migration; wire change: `replays` of
       `skill.review` and `memory.change_request_decide` in `GET /v1/operations` and
       `ops.capabilities`). N declares `skill.review` and `memory.change_request_decide`
-      `replays=False`, as rule 1013 does for its two ops, and `skill.decide`
-      `dry_run_replays=False`; for `memory.set` and `memory.update_by_id` it declares
-      which calls keep an answer (`Operation.keeps_answer`), and a call that names
-      `disclosure`, a preview or a confirm, keeps none. For each of these calls N
+      `replays=False`, as rule 1013 does for its two ops; for `skill.decide`,
+      `memory.set` and `memory.update_by_id` it declares which calls keep an answer
+      (`Operation.keeps_answer`): a dry run of `skill.decide` and a call that names
+      `disclosure`, a preview or a confirm, keep none. For each of these calls N
       neither stores the answer of a keyed call nor reads one, an answer N-1 stored for
       the key included, so a repeat of the key runs the handler, which alone decides the
       call: a review, a decision on a change request and a disclosure are a person's own
@@ -26747,6 +26747,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_consolidate_handler.py` and
       `tests/unit/test_assistant_corpus_context.py` check N's side; the mixed-version gate
       does not check this rule.
+
+1063. **Rejects of one change request sent together record one decision** (no migration,
+      no wire change). On N a reject of a change that waits takes a claim on the change
+      (`server.core.leases`, named by the org, the namespace, the memory's stored id and
+      the change's fingerprint, so each spelling of the id takes one claim), reads the
+      change again with sequential consistency ([what it
+      covers](clickhouse.md#read-your-writes)) and then writes its decision row. A
+      second reject of the change, sent with an `Idempotency-Key` or without one, reads
+      after the first one's row landed: it answers `decided: false` with `rejected` and
+      writes no decision row and no `memory.change_request` audit row, or answers 503
+      `OVERLOADED` with `reason: "change_request_busy"` when the claim stays held past
+      its five seconds of wait. N-1 takes no claim and reads none, so while both serve a
+      reject that reaches N-1 beside another reject of the change, on either build, can
+      write a second decision row and a second audit row. Both decision rows carry the
+      state `rejected` under one sorting key, so the table keeps the later one, and a
+      reject writes nothing to the memory. An accept takes no claim on either build: the
+      revision it writes is serialised by the key's write lock. An accept and a reject
+      in flight together can both record on either build, and on N only when the
+      reject's second read finds neither the accept's revision nor its decision row: the
+      memory then takes the accepted text, each call writes a `memory.change_request`
+      audit row, and the table keeps the decision row with the later `version`. A
+      rollback needs no step: N-1 reads no claim, and one left held expires within 30
+      seconds. `tests/unit/test_change_requests.py` checks N's side, and the
+      mixed-version gate does not check this rule.
 
 ## What checks them
 

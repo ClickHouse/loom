@@ -4952,18 +4952,20 @@ another replica acknowledged a moment ago. Guarantees built on it include the si
 attempt recounts and the single signing-key retire (both ClickHouse-only), `task.create`'s
 idempotency key (a retry finds the task the first call stored), the retirement of a
 deleted memory's vector by whichever of the deletion and the vector's insert lands last
-([lifecycle](memory-architecture.md#lifecycle)), the single
-`code.coverage.ready` event, the document bucket's walk and user erasure, a skill save's
-compare-and-set and per-namespace bounds ([skill packages](skills.md#a-save)), the archive
-gate of a skill fetch (an archive or a newer publish another replica acknowledged decides
-what `skill.get` serves; [skill packages](skills.md#reading-team-skills)), the order of a
-namespace's vector index resets and the state read of a write an erasure overtook
-([the state table](#the-index-row-is-written-first); under the Postgres authority that
-state is Postgres's, and the boot's copy is the one sequential read of the ClickHouse
-table left), the audit verifier's walk (a window it closes holds every row Postgres
-published before the pass;
-[audit](../features/observability/audit.md#the-verifier-worker)), the facet read of a
-`knowledge.get` that explains its facets or may leave text out (the item's derivation
+([lifecycle](memory-architecture.md#lifecycle)), the single `code.coverage.ready` event,
+the one decision that rejects of a change request sent together record (the reject that
+waited reads the other's decision row; [change
+requests](memory-architecture.md#change-requests)), the document bucket's walk and user
+erasure, a skill save's compare-and-set and per-namespace bounds ([skill
+packages](skills.md#a-save)), the archive gate of a skill fetch (an archive or a newer
+publish another replica acknowledged decides what `skill.get` serves; [skill
+packages](skills.md#reading-team-skills)), the order of a namespace's vector index resets
+and the state read of a write an erasure overtook ([the state
+table](#the-index-row-is-written-first); under the Postgres authority that state is
+Postgres's, and the boot's copy is the one sequential read of the ClickHouse table left),
+the audit verifier's walk (a window it closes holds every row Postgres published before
+the pass; [audit](../features/observability/audit.md#the-verifier-worker)), the facet read
+of a `knowledge.get` that explains its facets or may leave text out (the item's derivation
 record, then its facet values, which a derive writes before the record;
 [links](links.md#facets)), a knowledge delete's read after a restore and, under the
 Postgres authority, five more: the read that confirms a knowledge head ClickHouse does
@@ -4979,8 +4981,8 @@ read-your-writes window
 Cloud and a single server. A self-hosted replicated cluster must send every Loom
 process to one replica, which covers each of them, the facet read included;
 `loom doctor`'s `replica_consistency` line warns while `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills` or
-`loom.audit_log`, under the ClickHouse authority
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
+`loom.memory_change_requests` or `loom.audit_log`, under the ClickHouse authority
 `loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
