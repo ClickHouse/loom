@@ -16,7 +16,7 @@ from loom.file_behaviors import _parser
 from loom.file_intent import coordinated_actions
 
 if TYPE_CHECKING:
-    from tree_sitter import Parser
+    from tree_sitter import Node, Parser
 
     from loom.file_catalog import FileCatalog
 
@@ -159,6 +159,19 @@ def _control(line: str, match: re.Match[str], reserved: frozenset[str]) -> bool:
     return word in {"try", "else"} and after.startswith("{")
 
 
+def _local_type_export(item: Node) -> bool:
+    # A module specifier can survive as an empty import or re-export
+    # under verbatimModuleSyntax. Only local exports are inert here.
+    if item.type != "export_statement" or item.child_by_field_name("source"):
+        return False
+    clause = next((n for n in item.named_children if n.type == "export_clause"), None)
+    return clause is not None and all(
+        n.type == "export_specifier" and any(c.type == "type" for c in n.children)
+        for n in clause.named_children
+        if not n.is_extra
+    )
+
+
 def _type_only(parser: Parser, source: bytes) -> bool:
     """A function type can look like a callback implementation in the lexical index."""
     try:
@@ -171,7 +184,7 @@ def _type_only(parser: Parser, source: bytes) -> bool:
         if item.is_extra or item.type == "empty_statement":
             continue
         if item.type in ("import_statement", "export_statement"):
-            if any(child.type == "type" for child in item.children):
+            if any(child.type == "type" for child in item.children) or _local_type_export(item):
                 continue
             item = item.child_by_field_name("declaration") or item
         if item.type not in (

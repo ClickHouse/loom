@@ -116,6 +116,9 @@ _SIGNATURES = """{
     ("ext", "declaration", "extra"),
     [
         ("ts", "export type Wallet =", ""),
+        ("ts", "type Wallet =", "export { type Wallet };"),
+        ("ts", "interface Wallet", "export { type Wallet as Account, /* note */ type Wallet };"),
+        ("ts", "interface Wallet", "export {};"),
         ("mts", "export interface Wallet", ""),
         ("cts", "export type Wallet =", 'import type { Credit } from "./ledger";'),
         ("ts", "export interface Wallet", 'export type { Credit } from "./ledger";'),
@@ -137,6 +140,20 @@ def test_type_signatures_cannot_implement_an_action(ext: str, declaration: str, 
 )
 def test_a_module_can_declare_a_type_and_implement_an_action(extra: str) -> None:
     _wallet_report("ts", "export type Wallet =", extra, runtime=True)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        'import { type Credit } from "./ledger";',
+        'export { type Credit } from "./ledger";',
+        'import "./ledger";',
+        'export {} from "./ledger";',
+        "declare const value: Wallet; export { type Wallet, value };",
+    ],
+)
+def test_an_export_or_import_with_possible_runtime_effects_keeps_the_ranking(extra: str) -> None:
+    _wallet_report("ts", "interface Wallet", extra, runtime=True)
 
 
 @pytest.mark.parametrize("failure", [None, ValueError, OverflowError])
@@ -191,6 +208,13 @@ def _wallet_report(ext: str, declaration: str, extra: str, *, runtime: bool) -> 
         assert local.shortlist("Where is Wallet defined?", expected_commit=_COMMIT) == (shape,)
         expected = (shape, payment) if runtime else ()
         assert local.shortlist(_REPORT, expected_commit=_COMMIT) == expected
+        if not runtime:
+            single = "Where does the wallet apply the loyalty credit to the account balance?"
+            for prefix in (
+                "",
+                "An expired coupon on my online order still earns a loyalty credit. ",
+            ):
+                assert not local.shortlist(prefix + single, expected_commit=_COMMIT)
 
 
 def test_terms_include_numeric_values_and_do_not_join_across_clauses() -> None:
