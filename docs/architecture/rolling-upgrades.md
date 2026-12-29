@@ -27249,7 +27249,24 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `frontend/src/api.sessionRefresh.test.ts` check N's side; the mixed-version gate does
       not check this rule.
 
-1076. **A source's collection-wide acknowledgement follows what its upstream keeps per
+1076. **The audit row of a per-item decision's read names the item it governs from** (no
+      migration; a stored form: a `row_labels` entry with `items`). N's
+      `memory.sensitive_read` row of a read of a per-item decision by key, by id or
+      through its history, filed under the collection, carries in `row_labels` an entry
+      of the collection's shadow with no label set and, under `items`, the mirror and the
+      address of the item the decision governs from
+      ([labels](labels.md#audit-rows-of-labelled-rows)). N's `audit.list`,
+      `erasure.export`, namespace snapshot audit tail and `memory.lineage` audit chain
+      serve that row only to a caller the item's current list admits, and never the
+      entry. N-1 writes the row with no entry, which both builds serve to every reader of
+      the collection, as N-1 serves its own rows. N-1 judges N's entry by its columns
+      alone, which no label scope admits: it serves N's row to nobody and never the entry,
+      so no reader reads on N-1 a row N refuses it, and a reader N admits finds the row on
+      N alone. A rollback leaves N's rows stored, which N-1 serves to nobody until N serves
+      again. `tests/unit/test_audit_label.py` checks both readings of the entry; the
+      mixed-version gate does not check this rule.
+
+1077. **A source's collection-wide acknowledgement follows what its upstream keeps per
       item** (`526_knowledge_source_card_acl_columns.sql`; wire change:
       `table_contract.acl_columns` on `knowledge.source.worker.commit`,
       `access_rule.acknowledgement_needed` on the source list, inspect and assignment

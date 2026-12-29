@@ -4580,6 +4580,27 @@ settings:
   # Read at each look; the default is an estimate. [live]
   # content_backup_concurrency: 2
 
+  # Batch log rows a content shard's restore reads at once while it replays a namespace
+  # (docs/architecture/content-shards.md#restore), shared by its writer buckets as
+  # content_restore_page_bytes is: each bucket holds the rows it read until their
+  # batches are decided. One row is one batch, whose size no setting bounds. Read at
+  # each namespace; the default is an estimate. [live]
+  # content_restore_page_rows: 100
+
+  # Logged payload bytes a content shard's restore reads at once while it replays a
+  # namespace, shared by its writer buckets, and holds of the batches it decided before
+  # it inserts what the shard lacks of them; a read or a page passes this by at most one
+  # batch. Beside these it holds one parsed batch a writer bucket waiting for its turn
+  # and the heads of the batches whose outcome no record names; a parsed batch takes
+  # several times its payload. Read at each namespace; the default is an estimate.
+  # [live]
+  # content_restore_page_bytes: 67108864
+
+  # Queue rows a content shard's restore reads at once, with their heads, vectors and
+  # parked rows, while it deletes the rows of a namespace the drain has nothing to send
+  # for. Read at each namespace; the default is an estimate. [live]
+  # content_restore_queue_page_rows: 10000
+
   # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
   # Cloud service is read from. [restart]
   # content_cloud_api_url: "https://api.clickhouse.cloud"

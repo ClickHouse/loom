@@ -971,7 +971,13 @@ async def _memory_get_at(input: MemoryGetInput, instants: Instants) -> MemoryGet
     return past_output(answer, read.coverage)
 
 
-async def _audit_sensitive_get(input: MemoryGetInput, row: MemoryRow, namespace: str) -> None:
+async def _audit_sensitive_get(
+    input: MemoryGetInput, row: MemoryRow, namespace: str, governed_by: str = ""
+) -> None:
+    """The `memory.sensitive_read` row of a read of a `high` row, filed under `namespace`.
+    `governed_by`: the item of `input`'s namespace, a mirror, that the per-item decision
+    read governs from, which the row names so only a reader that item's list admits is
+    served it (`audit_label.per_item_field`)."""
     if str(getattr(row, "sensitivity", "") or "") == "high":
         from server.observability import audit as _audit
 
@@ -985,7 +991,7 @@ async def _audit_sensitive_get(input: MemoryGetInput, row: MemoryRow, namespace:
             subject={
                 "memory_key": input.memory_key,
                 "memory_id": str(row.memory_id),
-                **audit_label.subject_field(row),
+                **audit_label.per_item_field(row, namespace, input.namespace, governed_by),
             },
         )
 
@@ -1089,7 +1095,7 @@ async def _row_get(
     """memory.get's answer of the row its point lookup found; its sensitive read is audited
     under `audited_in`, else the namespace read. `governed_by`: the item of the namespace
     read that a per-item decision there governs from, whose words alone it serves
-    (`_item_words`)."""
+    (`_item_words`) and which its sensitive read's audit row names."""
     # `follow` serves the canonical a duplicate points to.
     resolved_from: str | None = None
     if input.follow:
@@ -1115,7 +1121,7 @@ async def _row_get(
             source_class=fenced_class(row.source_class),
         )
 
-    await _audit_sensitive_get(input, row, audited_in or input.namespace)
+    await _audit_sensitive_get(input, row, audited_in or input.namespace, governed_by)
 
     # content_sha256 isn't stored on loom.memory; compute from canonical
     # JSON so the wire shape matches the SDK precondition.
@@ -1232,10 +1238,11 @@ async def _per_item_get(input: MemoryGetInput, fallback_at_once: bool) -> Memory
     """memory.get of a key the namespace holds no row at, for a read that serves per-item
     content: the namespace's per-item decision at the key, read in its mirror once the
     list of the item it governs from admits the caller (`decision_mirror.by_key`), audited
-    under the namespace, with `access: per_item`, no label view and a citation of that item
-    alone, at its address in the namespace (`served_citation`), since either would name the
-    mirror, and its quote and check flags only when said in that item (`_item_words`);
-    None for any other key and every refusal, which answers as the namespace's miss."""
+    under the namespace naming that item, with `access: per_item`, no label view and a
+    citation of that item alone, at its address in the namespace (`served_citation`),
+    since either would name the mirror, and its quote and check flags only when said in
+    that item (`_item_words`); None for any other key and every refusal, which answers as
+    the namespace's miss."""
     found = await decision_mirror.by_key(input.org, input.namespace, input.memory_key)
     if found is None:
         return None
@@ -3169,9 +3176,13 @@ async def _memory_get_by_id_at(
         key = await past_time.key_of_id(input.org, namespace, memory_id, live=live)
     if key is None:
         return missing()
-    if collection and key[3] not in await decision_mirror.admitted_keys(
-        input.org, collection, namespace, [key[3]]
-    ):
+    # The item a per-item decision governs from, whose list admits the caller; '' else.
+    item = (
+        await decision_mirror.admitted_item(input.org, collection, namespace, key[3])
+        if collection
+        else ""
+    )
+    if collection and not item:
         return missing()
     read = await past_time.read_keys(
         input.org,
@@ -3211,7 +3222,12 @@ async def _memory_get_by_id_at(
     note_row(row, high=answer.high)
     if answer.high and not omit_value:
         await past_time.audit_high_reads(
-            input.org, collection or namespace, "-", [(row.memory_key, row)]
+            input.org,
+            collection or namespace,
+            "-",
+            [(row.memory_key, row)],
+            mirror=namespace,
+            governed_by=item,
         )
     out = _by_id_output(
         row,
@@ -3353,7 +3369,9 @@ async def handle_memory_get_by_id(
             subject={
                 "memory_id": str(row.memory_id),
                 "memory_key": row.memory_key,
-                **audit_label.subject_field(row),
+                # A per-item decision's row, filed under its collection, names the item
+                # whose list admitted the caller: only a reader it admits is served it.
+                **audit_label.per_item_field(row, collection, namespace, item),
             },
         )
     from server.memory.app.instructions import instruction_refs_of

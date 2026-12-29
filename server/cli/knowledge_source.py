@@ -3945,10 +3945,37 @@ def _asked(body: Mapping[str, Any]) -> list[str]:
 _NO_QUOTA = (
     "and this namespace transcribes nothing until knowledge_stt_daily_audio_seconds is raised"
 )
+# The warning in place of the hours at a daily quota of 0 when no file was counted, as a
+# connected source's answer counts none.
+_NO_QUOTA_WARNING = (
+    "This namespace's daily quota is 0, so it transcribes nothing until "
+    "knowledge_stt_daily_audio_seconds is raised."
+)
 # Why a recording source's hours may be fewer: the meetings counted have no transcript file.
 _MEETING_TRANSCRIPTS = (
     "These hours count meetings without a transcript file; one the store has a meeting "
     "transcript for is written from it and not transcribed (transcripts: all)."
+)
+# The warning that the files a remote route with no price takes are not transcribed.
+_UNPRICED = (
+    "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so the files "
+    "routed to it are not transcribed: each of their jobs ends stt_unpriced. A platform admin "
+    "sets the price."
+)
+# The warning of the kinds no file of which is transcribed (`untranscribed`), by why.
+_UNTRANSCRIBED = {
+    "no_route": "{kinds} files are not transcribed: no transcriber on this deployment takes "
+    "them, so each is counted no_extractor. An operator adds a route for them "
+    "(document_extractors_json).",
+    "unpriced": "{kinds} files are not transcribed: the remote transcriber that takes them "
+    "has no price (knowledge_stt_price_per_minute_usd), so each of their jobs ends "
+    "stt_unpriced. A platform admin sets the price.",
+}
+# The warning on route `none` before every process transcribes a source's media, when the
+# answer names no kind (`untranscribed` empty).
+_ROLLOUT = (
+    "Not every Loom process on this deployment transcribes a source's audio and video yet, "
+    "so nothing is transcribed until every one runs the build that does."
 )
 # What an answer says of a source that transcribes when its projection could not be read.
 _UNREAD = (
@@ -3971,26 +3998,35 @@ def _transcription_lines(t: object) -> list[str]:
     the dashboard shows (`transcriptionLines`): the hours a window transcribes against the
     namespace's daily quota (for a Drive source that transcribes each file once, that it
     does), the first sync's (Drive) or backfill's (recording) hours, days and cost, and a
-    warning when the quota does not cover a window; in place of them one warning when no
-    transcriber, or no price, would take the media. "At least" in place of "about" for a
-    floor (`cut`), "about" for an estimate (`estimated`), else "at most" for a recording
-    source that keeps the store's own meeting transcripts (`meeting_transcripts`), with a
-    line saying why. [] for none."""
+    warning when the quota does not cover a window. In place of them one warning when no
+    transcriber takes the media (`none`), or not every process transcribes it yet (`none`
+    with `untranscribed` empty), or when a remote one with no price takes some of it and
+    the answer, a previous build's, has no `untranscribed`; before them one for each
+    reason a kind no file of which is transcribed is named for (`untranscribed`), and one
+    when a remote transcriber with no price takes some files though no kind is named for
+    it, these alone when no file was counted (`files_counted`). With no file counted at a
+    daily quota of 0, a warning that nothing is transcribed stands in place of the hours,
+    after those. "At least" in place of "about" for a floor (`cut`), "about" for an
+    estimate (`estimated`), else "at most" for a recording source that keeps the store's
+    own meeting transcripts (`meeting_transcripts`), with a line saying why. [] for none."""
     if not isinstance(t, dict):
         return []
     recording = t.get("backfill_days") is not None
     if t.get("route") == "none":
+        if t.get("untranscribed") == []:  # every kind is named when no route takes it
+            return [_ROLLOUT]
         item = "meeting without a transcript" if recording else "audio or video file"
         return [
             "No transcriber serves audio or video on this deployment, so nothing is "
             f"transcribed: each {item} is counted no_extractor. An operator enables one (the "
             "chart's transcriber.enabled, or audio and video routes in document_extractors_json)."
         ]
-    if t.get("route") == "unpriced":
-        return [
-            "The remote transcriber has no price (knowledge_stt_price_per_minute_usd), so "
-            "nothing is transcribed: each job ends stt_unpriced. A platform admin sets the price."
-        ]
+    if t.get("route") == "unpriced" and "untranscribed" not in t:
+        return [_UNPRICED]  # a previous build's hours count the files it never transcribes
+    warnings = _untranscribed_lines(t)
+    no_quota = t.get("backfill_days_at_quota") is None
+    if not t.get("files_counted") and (warnings or no_quota):
+        return [*warnings, *([_NO_QUOTA_WARNING] if no_quota else [])]
     if t.get("cut"):
         about = "at least"
     else:
@@ -3998,11 +4034,15 @@ def _transcription_lines(t: object) -> list[str]:
     window = _days(t.get("window_days"))
     quota = f"this namespace transcribes up to {_hours(t.get('daily_quota_hours'))} a day."
     if t.get("audio_hours_per_window") is None:
-        lines = [f"Each audio or video file is transcribed once, as it is new or changed; {quota}"]
+        lines = [
+            *warnings,
+            f"Each audio or video file is transcribed once, as it is new or changed; {quota}",
+        ]
     else:
         lines = [
+            *warnings,
             f"{about.capitalize()} {_hours(t.get('audio_hours_per_window'))} of audio to "
-            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'))}; {quota}"
+            f"transcribe every {window}{_cost(t.get('cost_usd_per_window'))}; {quota}",
         ]
     first = f"{about} {_hours(t.get('backfill_hours'))} of audio"
     if recording:
@@ -4029,6 +4069,20 @@ def _transcription_lines(t: object) -> list[str]:
         )
     if t.get("route") == "unread":
         lines.append("The transcriber could not be read just now, so its cost is not known.")
+    return lines
+
+
+def _untranscribed_lines(t: Mapping[str, Any]) -> list[str]:
+    """The warnings of a projection whose route is not `none` for the media it does not
+    transcribe: one for each reason `untranscribed` names kinds for, then `_UNPRICED` when
+    the route is `unpriced` and no kind is named `unpriced` (some of a kind's files)."""
+    named = [u for u in t.get("untranscribed") or [] if isinstance(u, dict)]
+    lines = []
+    for reason, line in _UNTRANSCRIBED.items():
+        if kinds := sorted(str(u.get("kind")) for u in named if u.get("reason") == reason):
+            lines.append(line.format(kinds=" and ".join(kinds).capitalize()))
+    if t.get("route") == "unpriced" and not any(u.get("reason") == "unpriced" for u in named):
+        lines.append(_UNPRICED)
     return lines
 
 

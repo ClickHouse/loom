@@ -656,6 +656,14 @@ def rows_of(text: str) -> dict[str, list[dict[str, Any]]]:
     }
 
 
+def same_columns(rows: Sequence[Mapping[str, Any]]) -> list[list[Mapping[str, Any]]]:
+    """`rows` in groups that share their columns, in order: one insert's rows do."""
+    groups: dict[tuple[str, ...], list[Mapping[str, Any]]] = {}
+    for r in rows:
+        groups.setdefault(tuple(sorted(r)), []).append(r)
+    return list(groups.values())
+
+
 def version_of(head: Mapping[str, Any]) -> tuple[bytes, int]:
     """The (doc_key, content_version) a head row names."""
     return bytes(head["doc_key"]), int(head["content_version"])
