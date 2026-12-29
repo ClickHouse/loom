@@ -1658,7 +1658,7 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   decision never merges into a decision of the whole namespace or of another list origin.
   It is joined to no decision of another scope by a link either (`link_scopes`): a link
   would name it to readers its list does not admit.
-- **Collisions.** A decision moved between the namespace and its mirror keeps its key. A
+- **Collisions.** A decision moved from the mirror into the namespace keeps its key. A
   new decision whose key the namespace's other store holds (the mirror for a decision of
   the whole namespace, the namespace for a per-item one) takes the key with `~s` and 8 hex
   of its scope's digest, from the extractor and from `decision.record` alike, so the
@@ -1682,11 +1682,12 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   decision there is compared as a stored row, never revised blind. A run that cannot
   read the keys stops before it keeps the window's candidates, and writes and retires
   nothing. A `~s` key in a `decision.record` answer tells its writer that the namespace's
-  other store holds a decision at the plain key. No path moves a decision between the
-  namespace and its mirror, and every key in a mirror carries its list origin's digest,
-  so no mirror holds a key of the whole namespace and no wire record is answered a `~s`
-  key. A path that moves decisions into a mirror must not let that answer tell a writer
-  what the mirror holds.
+  other store holds a decision at the plain key. Decisions move only from the mirror
+  into the namespace, with their keys ([path changes](#path-changes)), never into a
+  mirror, and every key in a mirror carries its list origin's digest, so no mirror holds
+  a key of the whole namespace and no wire record is answered a `~s` key. A path that
+  moves decisions into a mirror must not let that answer tell a writer what the mirror
+  holds.
 - **Labels.** The decision is written under the mining identity and labelled for the
   mirror (`labels.derive_label` with the mirror as its target), with no item entry and no
   item set: the leg answers no request. Who reads it is the current list of its item, at
@@ -1733,7 +1734,14 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   own verdict, which weighs refused decisions too, and admitted decisions answer a
   section whose home search abstained on their own calibration. Either read that fails to
   fold them in serves its own answer alone and names `item_decisions_dropped` in
-  `degraded`. A page of parked precedents serves none of them.
+  `degraded`. A page of parked precedents serves none of them. A deployment decision
+  stratum's precision sample draws them beside the namespace's own, from the mirror every
+  read folds in (`decision_mirror.item_mirror`), and lists them under the same admission
+  ([decision strata](../features/memory/decision-strata.md)); it admits them after each
+  origin's share is taken, so a refused one shortens its origin, and a draw whose lists
+  cannot be read is refused. One drawn counts in no stored figure of the stratum's
+  report, only in a report's answer to a caller its item's list admits (see Counts
+  below).
 - **Writes drawn from them.** Each decision a read serves is noted as a read of its
   governing item (`request_work.note_served_item`), as a read of the item's copy is: on
   `decision.precedents` once the answer is cut to its `top_k` (`Admission.note_served`),

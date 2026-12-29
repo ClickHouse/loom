@@ -2,8 +2,11 @@
 (`server.knowledge.app.decision_strata`): each origin's sampled decisions and which people
 fields each mined version states when it draws, which sampled decisions a reader's read
 returns when a reply names them, each sampled decision's standing review by a person once
-it is drawn, and the mined decisions that quote the documents it labelled: the
-namespace's own, and the per-item decisions of its mirror a caller's list admits."""
+it is drawn, and the mined decisions that quote the documents it labelled. The decisions
+mined from the namespace's per-item items, held in its live mirror
+(`decision_mirror.item_mirror`), are drawn, named and counted only for a caller the current
+list of the item each governs from admits (`decision_mirror.Admission`,
+`decision_mirror.counted_records`)."""
 
 from __future__ import annotations
 
@@ -252,6 +255,31 @@ async def served_decisions(
     } & asked
 
 
+async def served_item_decisions(
+    org: str, collection: str, refs: Iterable[tuple[str, str, str]]
+) -> set[tuple[str, str]]:
+    """The `(memory_key, memory_id)` pairs of `refs`, each `(mirror, memory_key,
+    memory_id)` a decision of `collection` first said in a per-item item of a mirror, that
+    the request reads in that mirror now: the collection's live mirror, whose admission
+    may admit the request (`decision_mirror.item_admission`, `Admission.opens`), served
+    there as `served_decisions` serves a row of the namespace, and admitted to the caller
+    by the current list of the item it governs from (`Admission.admit`). One whose mirror
+    is no longer the live one is not read there, nor one the mirror no longer stores, as
+    one moved into the collection. None, with no read of the mirror's rows, while the
+    request is admitted to no per-item decision; a check that fails admits none, and one
+    that raises fails the read."""
+    asked = set(refs)
+    if not asked:
+        return set()
+    admission = await decision_mirror.item_admission(org, collection)
+    if admission is None or not await admission.opens():
+        return set()
+    held = {(key, memory_id) for mirror, key, memory_id in asked if mirror == admission.mirror}
+    served = await served_decisions(org, admission.mirror, held)
+    admitted = await admission.admit(sorted({key for key, _ in served}))
+    return {(key, memory_id) for key, memory_id in served if key in admitted}
+
+
 async def reviews(org: str, refs: Iterable[_Ref]) -> dict[_Ref, Review]:
     """For each `(namespace, memory_id)` of `refs`, the decision's standing review by a
     person, whoever made it, folded from its review records and its attestation as every
@@ -329,4 +357,5 @@ __all__ = [
     "per_item_on_items",
     "reviews",
     "served_decisions",
+    "served_item_decisions",
 ]

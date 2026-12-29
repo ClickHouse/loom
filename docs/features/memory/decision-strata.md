@@ -52,7 +52,23 @@ list leaves out under its label
 withhold while its [assigned source](../knowledge.md#a-source-assigned-to-a-worker-subject)
 goes unverified, is not drawn, and neither is a mined decision first said in such a
 document; each origin's share is taken from the rest. A mined decision whose record the
-caller cannot read is left out after its share is taken, and its origin reads short.
+caller cannot read is left out after its share is taken, and its origin reads short. The
+precision sample also draws the decisions mined from the namespace's per-item documents,
+which its one live mirror holds
+([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)): one is
+drawn only when the current access list of the item it governs from admits the caller,
+and one the list refuses is left out after its share is taken. A drawn per-item decision
+counts in no precision figure until a person's review of it stands, which
+`decision.review` does not write for a decision stored in a mirror, and then only in a
+report's answer to a caller its item's list admits: the stored report counts no per-item
+item ([per-item items](#per-item-items)). A decision moved from the mirror into the
+namespace ([path changes](../../architecture/decision-lineage.md#path-changes)) is drawn
+and reviewed as the namespace's, and a standing review of it counts in
+`precision_reviewed`; while the move holds it in both, it is drawn once, as the
+namespace's. Its item still names the per-item copy it was first said in, which no reader
+is admitted to once its source is collection-wide, so it is listed to no one, counted in
+`hidden_items`, not claimed, and, as a per-item item, counted in no figure, the stored
+report's or any caller's.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the
@@ -89,8 +105,9 @@ and its state, never an item.
 - `draw` draws a new task by the rule. It is refused with 409 `task_open`, naming the
   open task, until that task is closed. A window that is empty or wider than 366 days is
   422 `window`; a source the namespace does not hold is 422 `unknown_source`. While
-  another draw of the namespace runs, a draw answers 503 `draw_busy`: retry after
-  `retry_after_s`.
+  another draw of the namespace runs, a draw answers 503 `draw_busy`, and while the access
+  lists that decide which per-item decisions the caller reads cannot be read, 503
+  `mirror_unread`, rather than a sample drawn without them: retry after `retry_after_s`.
 - `get` reads a task: the latest when `task_id` is `''` (the open one, else the newest
   closed one), with its stored [report](#the-report). With `include_items` it lists the
   sampled items, a page at a time. A namespace that never drew answers `state: "none"`.
@@ -126,7 +143,9 @@ memory id, the caller's label admits that row, and it is not a `high` row past i
 retention. Its item is hidden once that decision is purged or deleted, whichever writer's
 record holds the key, once the miner holds the key under a new memory id, whose review
 never counts for the item, while the row carries a removal the caller does not hold, and
-once a `high` row's retention has passed. The page's items the caller's read does not
+once a `high` row's retention has passed. A per-item decision is listed only while its
+mirror is still the namespace's live one and the current access list of the item it
+governs from admits the caller. The page's items the caller's read does not
 admit are counted in `hidden_items`.
 
 ## Labelling
@@ -319,11 +338,11 @@ count nothing an admin's access list could refuse.
 
 A per-item item still takes its place in its origin's share: a draw takes each origin's
 first `documents_per_origin` documents of the namespace and its live mirrors alike, and
-its first `precision_per_origin` decisions whatever document each was first said in, in
-one hash order. So the stored figures measure fewer items than `rule_text` states, by the
-per-item items drawn, and an origin whose drawn items are all per-item has no item in
-them and reads `too_few` there. Only a report's answer to an admin the items' lists admit
-measures them.
+its first `precision_per_origin` decisions whatever document each was first said in, the
+per-item decisions its live mirror holds included, in one hash order. So the stored
+figures measure fewer items than `rule_text` states, by the per-item items drawn, and an
+origin whose drawn items are all per-item has no item in them and reads `too_few` there.
+Only a report's answer to an admin the items' lists admit measures them.
 
 The answer to `report` adds, for its caller alone, the per-item items whose copy the
 caller's access list admits now, by the check a get of the copy runs, and the per-item
