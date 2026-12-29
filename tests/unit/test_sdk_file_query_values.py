@@ -747,3 +747,39 @@ def test_another_helper_cannot_restore_a_unique_receiver_choice(count: int) -> N
     public = _PUBLIC + bridge + "".join(api.replace("More", f"More{i}") for i in range(count))
     _check(_REPEATED + _CHECKED, public=public, answer=() if count else ("reading.go",))
     _check(public=public, answer=("reading.go",))
+
+
+@pytest.mark.parametrize("variant", ["stale", "elsewhere", "indirect", "unindexed"])
+def test_unknown_calls_to_a_second_helper_still_compete(variant: str) -> None:
+    bridge = _PUBLIC[_PUBLIC.index("func (b *Board) install") :].replace("install", "apply")
+    api = _SECOND.replace("install", "apply")
+    if variant == "indirect":
+        api = api.replace(
+            "return b.apply(field, scoreMode)", "mode := scoreMode; return b.apply(field, mode)"
+        )
+    if variant == "unindexed":
+        bridge = bridge.replace("apply", "forward")
+        api = api.replace("apply", "forward")
+    elsewhere = variant == "elsewhere"
+    options = dict(
+        public=_PUBLIC + bridge + ("" if elsewhere else api),
+        old="More" if variant == "stale" else "",
+        extra="package stats\n" + api if elsewhere else "",
+    )
+    _check(_REPEATED + _CHECKED, **options)
+    _check(answer=("reading.go",), **options)
+
+
+def test_another_registration_can_use_many_distinct_constant_modes() -> None:
+    internal = _INTERNAL + "".join(f"\nconst different{i} = {i + 3}\n" for i in range(64))
+    public = (
+        _PUBLIC
+        + "\nfunc batch(b *Board) {\n"
+        + "".join(f'    b.install("other", different{i})\n' for i in range(64))
+        + "}\n"
+    )
+    _check(_REPEATED + _CHECKED, internal=internal, public=public, answer=("reading.go",))
+    shadowed = public.replace(
+        "func batch(b *Board) {", "func batch(b *Board) {\n    different63 := scoreMode"
+    )
+    _check(_REPEATED + _CHECKED, internal=internal, public=shadowed)

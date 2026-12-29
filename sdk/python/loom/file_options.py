@@ -496,8 +496,9 @@ def _rebound(scope: Node | None, *names: str) -> bool:
     """Decline if a local declaration or assignment could change a tracked binding."""
     if not scope:
         return True
+    tracked = frozenset(names)
     for ident in _nodes(scope, "identifier", "type_identifier"):
-        if _text(ident) not in names or not (parent := ident.parent):
+        if _text(ident) not in tracked or not (parent := ident.parent):
             continue
         if ident in parent.children_by_field_name("name"):
             return True
