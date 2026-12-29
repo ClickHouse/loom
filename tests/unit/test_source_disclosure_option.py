@@ -302,6 +302,27 @@ def test_off_over_a_row_whose_other_control_does_not_decode_is_stored_with_the_r
     assert len(inserted) == 1 and steps == [FLEET, ("journal", "restrictive"), FLEET]
 
 
+# Fails when `off` over a row that does not decode reads the controls a second time for
+# the row it writes back: the row it carries is the one the change was judged on.
+def test_off_over_a_row_that_does_not_decode_reads_the_controls_once(
+    fake: _Store, steps: list[tuple[str, str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import source_controls as controls_store
+
+    inserted = _stored_row(fake, monkeypatch, {"recording_links": 7})
+    read = controls_store.read_controls
+    reads: list[Any] = []
+
+    async def counted(org: str, namespace: str, names: Any, **kw: Any) -> dict[str, Any]:
+        reads.append(names)
+        return await read(org, namespace, names, **kw)
+
+    monkeypatch.setattr(controls_store, "read_controls", counted)
+    _send(disclosure="off")
+    assert reads == [[NAME]]
+    assert [(r["disclosure"], r["recording_links"]) for r in inserted] == [("off", 7)]
+
+
 # Fails when allowing disclosure again is written over a row whose other control does not
 # decode: only `off` restricts whatever that control holds.
 def test_allowing_disclosure_over_a_row_that_does_not_decode_is_refused(

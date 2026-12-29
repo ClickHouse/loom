@@ -5,12 +5,14 @@ with nothing written, as its opt-out reaction and its disclosure option do. A re
 failed is answered as one the same call can pass after; a row that does not decode names
 the step its source takes, a retention save, or for a source that takes no retention the
 build that reads the row. The one row written over controls that do not decode turns
-disclosure off and carries every other column as stored (`disclosure_off_row`)."""
+disclosure off and carries every other column as stored (`disclosure_off_row`), also as
+ClickHouse stores and serves it."""
 
 from __future__ import annotations
 
 import asyncio
 import dataclasses
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,6 +24,7 @@ from server.knowledge.app import sources as app
 from server.knowledge.domain.source_controls import Controls, ControlsUnreadable
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import source_controls as controls_store
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.test_knowledge_sources import (
     ATTESTED,
     FOLDER,
@@ -204,3 +207,48 @@ def test_the_row_that_turns_disclosure_off_carries_every_other_column_as_stored(
     assert set(written) - controls_store._ROW_KEY <= selected
     with pytest.raises(KeyError):
         controls_store.disclosure_off_row(source, {"source_id": "x"}, actor="ada", version=5)
+
+
+# Fails when the write that turns disclosure off over a stored row that does not decode
+# sends a statement ClickHouse refuses, takes a version the next read does not serve, or
+# stores a column of the row other than as the controls read answered it.
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.source_controls  # the store's own statements, not the unit stubs
+async def test_off_over_a_stored_row_that_does_not_decode_reads_back_with_its_other_columns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kept = KeptCH(tmp_path, ddl("knowledge_source_controls"))
+    monkeypatch.setattr(controls_store, "_default_client", lambda: kept)
+    src = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name="design-decks",
+        kind="gdrive",
+        source_id="11111111-2222-4333-8444-555555555555",
+        config={"folder_ids": [FOLDER]},
+        kind_options=ATTESTED,
+        access=MIRRORED_ACCESS,
+    )
+    held = {
+        "recording_links": 7,
+        "secret_policy": "later-build",
+        "exclude_authors": ["answer_app", "a later build's author"],
+        "mining_json": '{"daily_budget_usd": 5}',
+    }
+    written = controls_store.controls_row(src, Controls(src.source_id), "", actor="ada", version=4)
+    await controls_store.insert_controls([{**written, **held}])
+    with pytest.raises(ControlsUnreadable) as unread:
+        await source_controls.stored_controls(src)
+    found = source_controls.undecoded_for_off(src, unread.value)
+    assert found is not None
+    option, before = found
+    await source_controls.write_disclosure_off(src, before, actor="human:ana@acme.com")
+    after = (await controls_store.read_controls(ORG, NS, [src.name]))[src.name]
+    stamp = {"disclosure", "updated_by", "updated_at", "version"}
+    assert {c: v for c, v in after.items() if c not in stamp} == {
+        c: v for c, v in before.items() if c not in stamp
+    }
+    assert {c: after[c] for c in held} == held
+    assert (option, before["disclosure"], after["disclosure"]) == ("declassify_role", "", "off")
+    assert (before["updated_by"], after["updated_by"]) == ("ada", "human:ana@acme.com")
+    assert int(after["version"]) > int(before["version"]) == 4

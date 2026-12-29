@@ -902,7 +902,7 @@ async def handle_knowledge_source_worker_assign(
         # writes nothing.
         mail = await _mail(plan, stored, sent, write=True)
         mined = await _mining_of(input, plan)
-        await _require_switch_writable(plan, mined)
+        merged = await _merged_switch(plan, mined.switch)
         held_mail = await _held_mail(plan, stored)
         plan, ack = await _acknowledged(
             plan, input, mail=mail.after or held_mail, held_mail=held_mail
@@ -927,7 +927,7 @@ async def handle_knowledge_source_worker_assign(
             await collection_wide_ack.resume(plan.held, plan.row)
         # Before the registry row: a controls row of a source id the registry never held
         # is read as no row.
-        switched = await _write_mining(plan, mined)
+        switched = await _write_mining(plan, mined, merged)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
         if plan.approves:
@@ -1092,10 +1092,15 @@ def _mining_gate(row: KnowledgeSource) -> int:
     return mining.DECISION_MINING_MIGRATION
 
 
-async def _write_mining(plan: _Plan, mined: _Mining) -> bool:
+async def _write_mining(
+    plan: _Plan,
+    mined: _Mining,
+    merged: tuple[controls_domain.StoredControls, dict[str, Any]] | None,
+) -> bool:
     """Store `mined` in the mining options of `plan`'s source under the sources lease, and
     whether that wrote: a new controls row of the defaults with its keys for a source the
-    assignment makes, else a later call's switch (`source_ops.write_mining`)."""
+    assignment makes, else `merged`, a later call's switch over the controls the call read
+    before its first write (`_merged_switch`)."""
     row = plan.row
     if mined.keys is not None:
         defaults = controls_domain.defaults(row.kind, row.source_id)
@@ -1104,17 +1109,27 @@ async def _write_mining(plan: _Plan, mined: _Mining) -> bool:
             row, (dataclasses.replace(defaults, mining_json=mining_json), "")
         )
         return True
-    return mined.switch is not None and await source_ops.write_mining(
-        row, None, mined.switch, lambda: _window_after(plan)
+    return await source_ops.write_mining(row, merged)
+
+
+async def _merged_switch(
+    plan: _Plan, switch: bool | None
+) -> tuple[controls_domain.StoredControls, dict[str, Any]] | None:
+    """The controls `plan`'s held source stores with a later call's `switch` merged into
+    their mining options (`source_ops.merged_mining`), judged as the source the call
+    leaves, under the window it is then kept under (`_window_after`); None for no switch
+    and for one the source holds. Controls this build cannot read refuse the call, with
+    the step the held source takes (`stored_as`): a refused switch leaves its access
+    stored. An assignment reads them here once, before its first write, and
+    `_write_mining`, which runs after the retirement an access change queues, stores this
+    answer: the sources lease the assignment holds keeps every other write of the row out
+    until then."""
+    held = plan.held
+    if switch is None or held is None:
+        return None
+    return await source_ops.merged_mining(
+        plan.row, None, switch, lambda: _window_after(plan), stored_as=held
     )
-
-
-async def _require_switch_writable(plan: _Plan, mined: _Mining) -> None:
-    """Refuse a later call's switch over controls this build cannot read
-    (`source_ops.merged_mining`) before the assignment's first write: `_write_mining` runs
-    after the retirement an access change queues."""
-    if mined.keys is None and mined.switch is not None:
-        await source_ops.merged_mining(plan.row, None, mined.switch)
 
 
 async def _held_mail(plan: _Plan, stored: CardRow | None) -> MailConfig | None:
@@ -1453,12 +1468,7 @@ async def handle_knowledge_source_worker_assign_preview(
     stored = await _owner_card(plan, {**owner, **sent})
     mail = await _mail(plan, stored, sent, write=False)
     card = catalog_admin.changes_card(stored, {**owner, **mail.changes})
-    later = _later_switch(input, plan)
-    switched = (
-        later is not None
-        and await source_ops.merged_mining(plan.row, None, later, lambda: _window_after(plan))
-        is not None
-    )
+    switched = await _merged_switch(plan, _later_switch(input, plan)) is not None
     # The held source's acknowledgement fields with the declaration sent made, and whether
     # its card names mail after the assignment: what the stored row then holds.
     carried = _carried(plan)
