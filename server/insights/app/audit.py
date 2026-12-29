@@ -412,8 +412,8 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     ontology_term = _term(input)
     _check_mirror_purges(input)
     checked = await _document_check(input)
-    # Database counts can reveal a sensitive read filtered out of the page.
-    # Decide from the caller's filters before reading any rows.
+    # Rows left out count in no part (private work); this keeps the header alike whether or
+    # not the page serves a sensitive read. Decided from the filters before any row is read.
     if (
         input.event_type in (None, "memory.sensitive_read")
         and input.resolver_memory_ids is None

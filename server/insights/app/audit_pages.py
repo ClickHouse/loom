@@ -61,12 +61,14 @@ WRITE_ROWS = 10_000  # not a setting: a read cap far above one request's rows
 # would end inside: each read takes at most what is left of that bound. Once it has read
 # SCAN_ROWS_MIN rows past its size it starts no further read after SCAN_S seconds, and
 # before that it reads on whatever the time. At either bound it answers the rows it serves
-# with a cursor at the last row it read. The batch sizes follow from the page's size
-# alone, so a page cut short tells how many rows it left out: the rows between the two
+# with a cursor at the last row it read; at the bound of its filter's item loads, at the
+# last row of the last batch it answers (`fill`). The batch sizes follow from the page's
+# size alone, so a page cut short tells how many rows it left out: the rows between the two
 # cursors are its size and SCAN_ROWS_MAX rows less one at the row bound, or at the time
-# bound one of the few totals its batches reach from SCAN_ROWS_MIN rows past its size on,
-# more only where a batch finished a write, and those it left out are that less the rows
-# it answers. It tells nothing of which rows they were.
+# bound, and at the item bound, one of the few totals its batches reach (from
+# SCAN_ROWS_MIN rows past its size on at the time bound), more only where a batch finished
+# a write, and those it left out are that less the rows it answers. It tells nothing of
+# which rows they were.
 READ_ROWS_MAX = 10_000  # not a setting: a scale bound on one read, as WRITE_ROWS
 SCAN_ROWS_MAX = 50_000  # not a setting: a page's scan, as `memory.app.filled_pages` bounds one
 SCAN_ROWS_MIN = 10_000  # not a setting: rows past its size a page reads whatever the time
@@ -117,7 +119,8 @@ async def decided[T](work: Coroutine[Any, Any, T]) -> T:
     does not depend on the rows the page reads past. It runs unseen (`unseen`). The label
     scopes it takes note nothing on the request's per-item entry or served sets
     (`per_item_scope.deciding`, `request_work.uncollected`), and each loads its items
-    within a bound of its own (`namespace_labels.item_loads_apart`); a mark of a read of a
+    within a bound of its own while the request's such loads allow it
+    (`namespace_labels.item_loads_apart`, where `fill` ends a page); a mark of a read of a
     mirror its checks make marks nothing (`request_work.mirror_marks_unnoted`), and a
     `degraded` entry they note is dropped (`degradations.scoped`); the platform grants that
     admit its checks are kept in a set that is dropped (`request_work.platform_access_held`),
@@ -199,7 +202,15 @@ async def fill[R, P](
     cursor that carries it is sealed. Below `SCAN_ROWS_MIN` the page reads on whatever the
     time. The batch sizes follow from `size` alone, so a page cut short tells how many
     rows it left out, to within the few totals its batches reach (the comment at
-    `SCAN_ROWS_MAX`), and nothing of which rows they were.
+    `SCAN_ROWS_MAX`), and nothing of which rows they were. A page ends too at the bound of
+    the item rows the label filter's scopes load for the request
+    (`label_scope.LABEL_ITEM_ROWS_APART_MAX`, `namespace_labels.item_loads_apart`): a batch
+    whose filter built a scope past it, in the request's own item memo, where the scopes of
+    rows it leaves out could refuse a set a served row carries, is not answered, and the
+    page ends where that batch starts. A first batch that did is answered as any read
+    within the request's bounds is, so a page always moves on, and the page ends after it.
+    Either way it ends between two batches, so its cursor stands where the scan bound's
+    could.
 
     Every batch runs as private work (`diagnostics.private_work`), counted in no
     `Server-Timing`, with the op alone in its `log_comment` (`ch.op_named`). `keep` and
@@ -207,13 +218,21 @@ async def fill[R, P](
     itself (`filled`), and leaves nothing on the request, which its caller notes with the
     page's rows once it has them."""
     found: list[R] = []
+    page: list[R] = []
+    loads = namespace_labels.apart_loads()
     # `past`: the rows read past the page's own size, the row the last read looked ahead to
     # included.
     n, past, started = size + 1, 1 - size, elapsed_s()
     while True:
         with private_work(), op_named():
             rows, more = await batch(before, n)
-        found += await keep(rows)
+        shared = loads.shared
+        kept = await keep(rows)
+        # A scope built past the bound of the request's item loads: no later batch is read.
+        spent = loads.shared > shared
+        if spent and past > 1 - size:
+            return page, before
+        found += kept
         past += len(rows)
         page, follows = cut(found)
         if follows:
@@ -222,7 +241,7 @@ async def fill[R, P](
             return page, None
         before = at(rows[-1])
         timed_out = past >= SCAN_ROWS_MIN and elapsed_s() - started >= SCAN_S
-        if past >= SCAN_ROWS_MAX or timed_out:
+        if past >= SCAN_ROWS_MAX or timed_out or spent:
             return page, before
         n = min(4 * n, READ_ROWS_MAX, SCAN_ROWS_MAX - past)
 

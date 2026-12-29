@@ -373,15 +373,16 @@ async def served(org: str, subjects: Sequence[str]) -> list[bool]:
 # served.
 _copies_check: Callable[[Sequence[str]], bool] | None = None
 
-# For the keys of the per-item decisions of a collection's mirror whose own check admits
-# the current request (`decision_mirror.admit`), the keyed hash of the address of the item
-# each governs from (`decision_mirror.item_hmac`), the keys' records read together (one
+# For the keys of the per-item decisions of a collection's mirror whose own check admits the
+# current request (`decision_mirror.admit`), the keyed hash of the address of the item each
+# governs from (`decision_mirror.item_hmac`), the keys' records read together (one
 # statement, its keys bound a slice at a time): what an entry's item is compared with. The
-# check marks the request as one that read a mirror once it admits a decision, and admits
-# none outside a request, where no answer can be marked. One that could not verify its
-# answer admits none and marks the answer the server's, since a row it leaves out may be
-# one the caller is served. The memory plane installs it at
-# boot (`install_decision_items`); without one no such row is served.
+# check marks the request as one that read a mirror once it admits a decision, but inside a
+# step that decides which rows an answer serves (`request_work.mirror_marks_unnoted`), where
+# the answer marks the rows it serves (`answered`), and admits none outside a request, where
+# no answer can be marked. One that could not verify its answer admits none and marks the
+# answer the server's, since a row it leaves out may be one the caller is served. The memory
+# plane installs it at boot (`install_decision_items`); without one no such row is served.
 DecisionItems = Callable[[str, str, str, Sequence[str]], Awaitable[Mapping[str, str]]]
 _decision_items: DecisionItems | None = None
 
@@ -407,15 +408,16 @@ async def _items_admitted(org: str, named: Sequence[NamedItem]) -> frozenset[Nam
     than the request's. The empty set for a request that does not serve the per-item rows
     its check admits (`per_item_scope.current`, `label_scope.request_mode`), for one a
     per-item decision of their collections is not read by (`_copies_check`), and outside a
-    request, where no answer can be marked (`answered`). The check runs
-    as private work, as a per-item decision's check does (`decision_mirror.admit`), so a
-    refusal adds nothing to the answer's `Server-Timing`, and notes nothing as served
-    (`request_work.uncollected`): a check serves no item, so the run's record takes none
-    from it. The request is marked as one that read a mirror once a decision is admitted.
-    The empty set, too, with no check installed, and none of a mirror whose check failed,
-    each mirror checked apart (`_mirror_admitted`). A decision purged or moved out of its
-    mirror, one that governs from another item now, and one a read of its collection no
-    longer folds in, are never admitted."""
+    request, where no answer can be marked (`answered`). The check runs as private work, as
+    a per-item decision's check does (`decision_mirror.admit`), so a refusal adds nothing to
+    the answer's `Server-Timing`, and notes nothing as served (`request_work.uncollected`):
+    a check serves no item, so the run's record takes none from it. The request is marked as
+    one that read a mirror once a decision is admitted, but inside `audit_pages.decided`
+    (`request_work.mirror_marks_unnoted`), where the answer marks the rows it serves
+    (`answered`). The empty set, too, with no check installed, and none of a mirror whose
+    check failed, each mirror checked apart (`_mirror_admitted`). A decision purged or moved
+    out of its mirror, one that governs from another item now, and one a read of its
+    collection no longer folds in, are never admitted."""
     decisions, copies = _decision_items, _copies_check
     scope = per_item_scope.current()
     if (

@@ -636,28 +636,39 @@ build answers 422 `CURSOR_INVALID`, after which the client starts the listing ag
 without a cursor. The cursor's length is the same whatever row it stands at and whatever
 filters it is bound to. A page reads at most 50,000 rows past its `limit`, more only to
 finish the write it ends inside. Once it has read 10,000 rows past its `limit`, it starts
-no further read after 2 seconds have passed; before that it reads on whatever the time.
-At either bound it answers the rows it holds, possibly none, with a `next_cursor` to read
-on. The size of each read follows from `limit` alone (the first asks for `limit` + 2 rows,
-each later one about four times the last, up to 10,000), so a short page with a cursor
-tells how many rows it left out: the rows between the two cursors number `limit` + 49,999
-at the row bound, or at the time bound one of the few totals its reads reach from
-`limit` + 9,999 on, more only where a read finished a write, and the rows left out are
-that number less the rows the page answers. It tells nothing of which rows they were.
-A page's reads and the label filter run as private work: no `Server-Timing` part counts
+no further read after 2 seconds have passed; before that it reads on whatever the time. A
+page ends too at the bound of the item rows its label filter loads for the request: the
+scope of each label target its rows name loads the items of its label sets within a bound
+of its own (20,000 item rows, and as many for a count) while the scopes the filter built
+for the request have loaded fewer than 40,000 in all, and within the request's own bounds
+after. A read whose filter built a scope past that bound is not answered and the page ends
+where that read starts, unless it is the page's first, which is answered within the
+request's own bounds and ends the page. Whether a page ends there depends on the label
+targets of every row it read, as the row bound depends on every row it read, and not on
+which of them it serves. At any of these bounds it answers the rows it holds, possibly
+none, with a `next_cursor` to read on. The size of each read follows from `limit` alone
+(the first asks for `limit` + 2 rows, each later one about four times the last, up to
+10,000), so a short page with a cursor tells how many rows it left out: the rows between
+the two cursors number `limit` + 49,999 at the row bound, or at the time bound one of the
+few totals its reads reach from `limit` + 9,999 on, at the item bound one of those totals
+from the first read on, more only where a read finished a write, and the rows left out are
+that number less the rows the page answers. It tells nothing of which rows they were. A
+page's reads and the label filter run as private work: no `Server-Timing` part counts
 them, so the ClickHouse statements, rows and bytes it shows are the same whether rows were
 left out or not, and `system.query_log` attributes them to the op alone (`audit.list`),
 with no request id in their `log_comment` or `query_id`. Their spans are not recorded, so
 `system.query_log` is where those reads are found. A failure the label filter meets is
 logged once the filter has run, and a check it could not verify marks the answer the
-server's, as one of a per-item decision whose collection's sources could not be read does,
-which serves none of that collection's rows. What the filter's label scopes and checks
-leave on the request is that of the rows the page answers: the scopes are noted for the
-run's record and for the per-item entry of a snapshot's reply, the answer is marked as one
-that read a mirror (which keeps the store parts out of its `Server-Timing`) only when a
-row it answers needs that mark, and a platform grant that admitted a check leaves its
-`namespace.platform_access` row only for the scope, item or per-item decision of a row the
-page answers. Each label scope the filter takes loads the items of its label sets within a
+server's. So does the check of a per-item decision whose collection's live mirror,
+decision records or sources could not be read, which serves none of the rows of reads of
+that mirror's per-item decisions; the collection's other rows are served as their labels
+decide. What the filter's label scopes and checks leave on the request is that of the rows
+the page answers: the scopes are noted for the run's record and for the per-item entry of
+a snapshot's reply, the answer is marked as one that read a mirror (which keeps the store
+parts out of its `Server-Timing`) only when a row it answers needs that mark, and a
+platform grant that admitted a check leaves its `namespace.platform_access` row only for
+the scope, item or per-item decision of a row the page answers. Within the bound of the
+filter's item loads, each label scope it takes loads the items of its label sets within a
 bound of its own, so a row it serves is not refused because the scopes of rows it left out
 loaded theirs first. A `degraded` entry the filter's checks note is dropped. One note
 still comes from the rows left out, and fails closed: a count of left-out rows that failed

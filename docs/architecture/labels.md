@@ -2247,19 +2247,26 @@ What the filter leaves on the request is that of the rows the page answers
 the run's record of its reads and a snapshot's per-item entry by the answer, and each
 loads its label sets' items within a bound of its own
 (`namespace_labels.item_loads_apart`), so a scope of a row the page serves loads its items
-whatever the scopes of the rows it leaves out loaded first. A mark of a read of a mirror
-its checks make marks nothing (`request_work.mirror_marks_unnoted`), and the answer marks
-what the rows it answers need (`LabelScope.per_item`, `LabelScope.own_only`). A `degraded`
-entry its checks note is dropped. A platform grant that admits a scope's gate or item
-checks is kept on the scope (`LabelScope.platform_access`), and by item for an item check
-(`ItemsChecked.platform`), and leaves its `namespace.platform_access` row each time a read
-takes the scope (`namespace_labels._note_taken`); one that admits the check of a per-item
-decision is kept for the request by the decision's mirror. The filter's own admissions are
-kept in a set it drops (`request_work.platform_access_held`), so it leaves no such row,
-and the answer leaves those of the scopes and decisions of the rows it answers. A count of
-left-out rows that failed while the filter took a scope still marks a snapshot's per-item
-entry as uncounted, whichever row the scope was taken for (`per_item_scope.deciding`): the
-count fails closed
+whatever the scopes of the rows it leaves out loaded first, while the scopes built so for
+the request have loaded fewer than `LABEL_ITEM_ROWS_APART_MAX` (40,000) item rows in all,
+those for a count included; a scope built after that loads within the request's own
+bounds. The page reads no batch past the one whose filter built such a scope, and answers
+that batch only when it is the page's first, so a page always moves on; otherwise it ends
+where that batch starts (`audit_pages.fill`). Either way its cursor stands between two
+batches, where the bound of its scan could put it, and whether it ends there depends on
+the label targets of every row it read, not on which of them it serves. A mark of a read
+of a mirror its checks make marks nothing (`request_work.mirror_marks_unnoted`), and the
+answer marks what the rows it answers need (`LabelScope.per_item`, `LabelScope.own_only`).
+A `degraded` entry its checks note is dropped. A platform grant that admits a scope's gate
+or item checks is kept on the scope (`LabelScope.platform_access`), and by item for an
+item check (`ItemsChecked.platform`), and leaves its `namespace.platform_access` row each
+time a read takes the scope (`namespace_labels._note_taken`); one that admits the check of
+a per-item decision is kept for the request by the decision's mirror. The filter's own
+admissions are kept in a set it drops (`request_work.platform_access_held`), so it leaves
+no such row, and the answer leaves those of the scopes and decisions of the rows it
+answers. A count of left-out rows that failed while the filter took a scope still marks a
+snapshot's per-item entry as uncounted, whichever row the scope was taken for
+(`per_item_scope.deciding`): the count fails closed
 ([reading the trail](../features/observability/audit.md#reading-the-trail)).
 
 ### The request ledger of labelled rows
@@ -2521,15 +2528,23 @@ counts its `item_count` once its load succeeds and one it loaded counts nothing,
 that does not fit is refused and `loom.labels.per_item_check_capped` counts its label
 sets, and the reply's per-item count names no number (`left_out: null`), since the rows it
 left out were checked by no one. A check for a count alone loads within a bound of its own
-of that size, so a request loads at most twice that many item rows in all. A set either
-kind of load loaded costs the other nothing, and a count in one scope of a request (a
-pack's section, a search's leg) never refuses the caller's own rows in another.
-The tasks of one request share those bounds and the memo, which is bound with the
-principal (`context.set_current_auth`): one loads and checks at a time, so two scopes
-built at once load and check each item once, and a principal bound another way, as a probe
-binds its viewer, gets a new memo on each call that is kept nowhere. The check itself
-reads under a `none` ceiling, so it never loads items again. The check runs before any
-statement, so no page, count or cut sees a refused row.
+of that size, so a request loads at most twice that many item rows for its reads. The
+filter that decides which audit rows a page serves builds each label scope with both
+bounds of its own (`namespace_labels.item_loads_apart`) while the scopes it built for the
+request have loaded fewer than `LABEL_ITEM_ROWS_APART_MAX` (40,000) item rows in all; the
+build that reaches that adds at most both bounds again, and a scope built after it loads
+within the request's own bounds, so a request that pages audit rows loads at most six
+times `LABEL_ITEM_ROWS_LOADED_MAX` (120,000) item rows, and its page ends at the first
+batch whose filter built a scope past that bound
+([audit rows of labelled rows](#audit-rows-of-labelled-rows)). A set either kind of load
+loaded costs the other nothing, and a count in one scope of a request (a pack's section, a
+search's leg) never refuses the caller's own rows in another. The tasks of one request
+share those bounds and the memo, which is bound with the principal
+(`context.set_current_auth`): one loads and checks at a time, so two scopes built at once
+load and check each item once, and a principal bound another way, as a probe binds its
+viewer, gets a new memo on each call that is kept nowhere. The check itself reads under a
+`none` ceiling, so it never loads items again. The check runs before any statement, so no
+page, count or cut sees a refused row.
 
 A read's `per_item` keyword (`per_item_scope.Rows`) says which of those rows it lets in:
 `admitted` (the default) every readable one, `none` none, and `own` only those the reader

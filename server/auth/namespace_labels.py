@@ -770,7 +770,7 @@ reach_memo: ContextVar[GateChecks | None] = ContextVar("loom_label_reach", defau
 # such a count.
 _asker_cut: ContextVar[frozenset[str] | None] = ContextVar("loom_label_asker_cut", default=None)
 # Set inside `item_loads_apart`: each scope the request builds there loads its items in an
-# item memo of its own (`_items_memo_apart`).
+# item memo of its own (`_items_memo_apart`), within the request's `ApartLoads`.
 _loads_apart: ContextVar[bool] = ContextVar("loom_label_item_loads_apart", default=False)
 
 
@@ -812,7 +812,8 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     (`request_work.note_admitted`), whose reply names their targets, on the open count
     the labelled rows the audience cut, and for the call the platform grants that admitted
     the checks its build made (`LabelScope.platform_access`, `_note_taken`). Inside
-    `item_loads_apart` a scope it builds loads its items within a bound of its own."""
+    `item_loads_apart` a scope it builds loads its items within a bound of its own while
+    the request's `ApartLoads` allow it, and within the request's bounds after."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -831,14 +832,23 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         return found
     # Each gate check below reads the configured code entries: derive them once per scope.
     # The platform grants that admit the build's checks are the scope's, noted with it.
+    # Inside `item_loads_apart`, its items load in a memo of its own while the request's
+    # `ApartLoads` allow it, and the rows they loaded are charged there.
+    loads = apart_loads() if _loads_apart.get() else None
+    apart = loads is not None and not loads.spent
     with (
         code_entries_once(),
         request_work.platform_access_held() as admitted,
-        _items_memo_apart() if _loads_apart.get() else nullcontext(),
+        _items_memo_apart() if apart else nullcontext(),
     ):
         found = await _scope(auth, org, targets, await _removals(org))
         if targets is not None:
             found = await _with_shadows(org, found)
+        if loads is not None and apart:
+            loaded = _memo()
+            loads.loaded += loaded.loaded + loaded.counted
+        elif loads is not None:
+            loads.shared += 1
     if admitted:
         found = replace(found, platform_access=frozenset(admitted))
     memo[key] = found
@@ -2032,15 +2042,40 @@ def _items_memo_apart() -> Iterator[None]:
         items_memo.reset(token)
 
 
+@dataclass
+class ApartLoads:
+    """The item rows the label scopes built apart for a request (`item_loads_apart`) loaded,
+    those for a count included (`loaded`), and the scopes built there once those reached
+    `LABEL_ITEM_ROWS_APART_MAX`, in the request's own item memo (`shared`)."""
+
+    loaded: int = 0
+    shared: int = 0
+
+    @property
+    def spent(self) -> bool:
+        """Whether the next scope built apart would be built in the request's item memo."""
+        return self.loaded >= label_scope.LABEL_ITEM_ROWS_APART_MAX
+
+
+def apart_loads() -> ApartLoads:
+    """The request's `ApartLoads` (`request_work.memo`); a new one outside a request."""
+    held: dict[str, ApartLoads] = request_work.memo("namespace_labels.apart_loads")
+    return held.setdefault("loads", ApartLoads())
+
+
 @contextmanager
 def item_loads_apart() -> Iterator[None]:
     """Inside the block, each label scope the request builds loads and checks its items in
     an item memo of its own (`_items_memo_apart`), with the whole of
-    `LABEL_ITEM_ROWS_LOADED_MAX`: for a step that takes the scopes of rows it may leave out
-    to decide which rows it serves (`audit_pages.decided`), so a scope of a row it serves
-    loads its items whatever the scopes of the rows it leaves out loaded first. Its scopes
-    are the request's (`scope_memo`), and a scope the request built before is taken as it
-    was."""
+    `LABEL_ITEM_ROWS_LOADED_MAX`, while the item rows the request's scopes built so loaded
+    stay below `LABEL_ITEM_ROWS_APART_MAX` (`apart_loads`); a scope built after that loads
+    its items in the request's memo, within its bounds, as any other read's. For a step
+    that takes the scopes of rows it may leave out to decide which rows it serves
+    (`audit_pages.decided`), so a scope of a row it serves loads its items whatever the
+    scopes of the rows it leaves out loaded first; an audit page ends before the read
+    whose scopes were built past the bound, or after the first (`audit_pages.fill`). Its
+    scopes are the request's (`scope_memo`), and a scope the request built before is taken
+    as it was."""
     token = _loads_apart.set(True)
     try:
         yield

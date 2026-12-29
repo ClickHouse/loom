@@ -40,9 +40,10 @@ from server.observability import degradations
 from server.operations.base import Role
 from server.transport.http import server_timing_header
 
-# Each page takes its targets' scopes in name order: H's before N's, N's before P's and S's.
+# Each page takes its targets' scopes in name order: F's before H's, those before N's, P's
+# and S's.
 ORG, N, P = "acme", "team", "web"
-H, S, W = "hr", "sales", "wiki"
+F, H, S, W = "finance", "hr", "sales", "wiki"
 LEGAL, VAULT, COL, COL2 = "legal", "vault", "col", "col2"
 M1, M2 = "acl-" + "a" * 24, "acl-" + "b" * 24
 X, Y = ItemRef(M1, "https://docs.example.com/x"), ItemRef(M2, "https://docs.example.com/y")
@@ -50,8 +51,8 @@ BOUND = label_scope.LABEL_ITEM_ROWS_LOADED_MAX
 # In N's shadow: 31 carries X and names legal, which the caller reaches; 32 names legal and
 # vault, which it does not reach, so a row labelled with it is left out; 33 carries Y, whose
 # collection a recall limit refuses. In P's shadow: 41 names legal alone. In H's: 51 names
-# legal and carries the whole bound of item rows, and 52 names legal and vault. In S's: 61
-# names legal and carries X. In W's: 71, as 31, carries X.
+# legal and carries the whole bound of item rows, and 52 names legal and vault; in F's, 81
+# and 82 as those. In S's: 61 names legal and carries X. In W's: 71, as 31, carries X.
 SETS = {
     f"{N}~derived": (
         ShadowSet(31, (f"{LEGAL}#0",), 101, 1),
@@ -63,10 +64,14 @@ SETS = {
         ShadowSet(51, (f"{LEGAL}#0",), 105, BOUND),
         ShadowSet(52, (f"{LEGAL}#0", f"{VAULT}#0")),
     ),
+    f"{F}~derived": (
+        ShadowSet(81, (f"{LEGAL}#0",), 108, BOUND),
+        ShadowSet(82, (f"{LEGAL}#0", f"{VAULT}#0")),
+    ),
     f"{S}~derived": (ShadowSet(61, (f"{LEGAL}#0",), 106, 1),),
     f"{W}~derived": (ShadowSet(71, (f"{LEGAL}#0",), 101, 1),),
 }
-ITEMS = {101: (X,), 103: (Y,), 105: (X,), 106: (X,)}
+ITEMS = {101: (X,), 103: (Y,), 105: (X,), 106: (X,), 108: (Y,)}
 OWNERS = {M1: COL, M2: COL2}
 # The item each per-item decision of a mirror governs from, whatever its key.
 GOVERNS = {M1: X, M2: Y}
@@ -248,9 +253,12 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Any:
     return w
 
 
-async def _page(w: Any, rows: Sequence[AuditRow], scope: PerItemScope = READ) -> Any:
-    """A page of two of `rows` as `audit.list` fills it, in an HTTP request of its own that
-    counted one statement of its own: what it served and what it left on the request."""
+async def _page(
+    w: Any, rows: Sequence[AuditRow], scope: PerItemScope = READ, before: Any = None
+) -> Any:
+    """A page of two of `rows` after `before` as `audit.list` fills it, in an HTTP request
+    of its own that counted one statement of its own: what it served, where the next page
+    starts and what it left on the request."""
     log = sorted(rows, key=audit_pages.position, reverse=True)
 
     async def read(*, before: Any, limit: int, write: Any = None) -> list[AuditRow]:
@@ -273,17 +281,19 @@ async def _page(w: Any, rows: Sequence[AuditRow], scope: PerItemScope = READ) ->
         try:
             with request_work.collect_served() as served, per_item_scope.bound(scope):
                 per_item_scope.note_left_out()
-                page, _ = await audit_pages.filled(
+                page, after = await audit_pages.filled(
                     ORG,
                     read,
                     partial(audit_pages.served, ORG),
                     audit_pages.first_writes(2),
-                    None,
+                    before,
                     size=2,
                 )
                 entry = per_item_scope.applied_entry()
             return SimpleNamespace(
                 rows=[r.request_id for r in page],
+                after=after,
+                apart=namespace_labels.apart_loads().loaded,
                 timing=server_timing_header(0, 0, narrowed=False),
                 marked=(bag.mirror_marked, request_work.http_mirror_marked(http)),
                 degraded=degradations.current(),
@@ -429,6 +439,58 @@ async def test_a_hidden_rows_item_loads_leave_a_served_rows_scope_its_bound(worl
         (["r0007", "r0004"], {f"{S}~derived": {61}}),
         (["r0007", "r0004"], {f"{S}~derived": {61}}),
     ]
+
+
+async def test_a_page_whose_filter_reaches_the_bound_of_its_item_loads_ends_and_the_next_goes_on(
+    world: Any,
+) -> None:
+    """The first batch of three rows holds a served row with no label and hidden rows of H
+    and F, whose scopes load the whole bound of item rows each: the request's scopes built
+    apart reach `LABEL_ITEM_ROWS_APART_MAX`. The second batch holds a served row of S,
+    whose scope would be built past it, in the request's own item memo, where the rows left
+    out could refuse its set. Fails when the page reads on and answers that row, loading
+    a scope apart for every target its rows name, or when it does not end where the second
+    batch starts, with a cursor the next page reads on from and serves S's row on."""
+    rows = (
+        _row(9, _label(H, 52)),
+        _row(8),
+        _row(7, _label(F, 82)),
+        _row(6, _label(S, 61)),
+        _row(5),
+        _row(4),
+    )
+    first = await _page(world, rows)
+    assert (first.rows, first.after, first.apart) == (
+        ["r0008"],
+        audit_pages.position(rows[2]),
+        2 * BOUND,
+    )
+    following = await _page(world, rows, before=first.after)
+    assert (following.rows, following.apart) == (["r0006", "r0005"], 1)
+
+
+async def test_a_first_batch_past_the_bound_of_its_item_loads_is_answered_and_ends_the_page(
+    world: Any,
+) -> None:
+    """The first batch holds hidden rows of H and F, whose scopes reach the bound of the
+    item rows the request's scopes built apart load, and a served row of S, whose scope is
+    then built in the request's own item memo. Fails when the page does not answer that
+    batch, which a page must to move on, or reads another batch past it."""
+    rows = (
+        _row(9, _label(H, 52)),
+        _row(8, _label(F, 82)),
+        _row(7, _label(S, 61)),
+        _row(6),
+        _row(5),
+    )
+    first = await _page(world, rows)
+    assert (first.rows, first.after, first.apart) == (
+        ["r0007"],
+        audit_pages.position(rows[2]),
+        2 * BOUND,
+    )
+    following = await _page(world, rows, before=first.after)
+    assert (following.rows, following.after) == (["r0006", "r0005"], None)
 
 
 async def test_a_mark_another_task_makes_while_a_page_decides_stands(world: Any) -> None:

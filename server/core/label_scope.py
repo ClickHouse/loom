@@ -1033,12 +1033,21 @@ def counts_items() -> bool:
 # marks the request's per-item count incomplete (`left_out: null`). Its loads for a count
 # alone charge a bound of their own of this size (`namespace_labels.ItemMemo.counted`), so
 # a count never refuses a read's own rows and a request loads at most twice this many item
-# rows. A set either kind loaded costs neither again: a read checks the items of a set a
-# count loaded without charging this bound.
+# rows for its reads. A set either kind loaded costs neither again: a read checks the items
+# of a set a count loaded without charging this bound.
 # A count whose scope is read apart from the request (`namespace_labels.scope_apart`)
-# has bounds of its own beside these.
+# has bounds of its own beside these, and so does each scope a step that decides which rows
+# it serves builds (`namespace_labels.item_loads_apart`), within `LABEL_ITEM_ROWS_APART_MAX`.
 # not a setting: a bound on the work one request does, far above what a reader holds
 LABEL_ITEM_ROWS_LOADED_MAX: Final = 20_000
+# The item rows the scopes an audit filter builds apart for one request load in all, those
+# for a count included (`namespace_labels.item_loads_apart`): as many as the two bounds
+# above let a request load for its own reads. A scope is built apart only while they total
+# less, so the build that reaches it adds at most both bounds again, and a scope built
+# after it loads within the request's own bounds: a request that pages audit rows loads at
+# most six times `LABEL_ITEM_ROWS_LOADED_MAX` item rows, a count read apart aside. Its page
+# reads no batch past the first whose filter built a scope past it (`audit_pages.fill`).
+LABEL_ITEM_ROWS_APART_MAX: Final = 2 * LABEL_ITEM_ROWS_LOADED_MAX
 # The most per-item rows the reads of a block let in (`per_item_ceiling`).
 _ceiling: ContextVar[Rows] = ContextVar("loom_per_item_ceiling", default=Rows.ADMITTED)
 
