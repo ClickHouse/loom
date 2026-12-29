@@ -16,8 +16,12 @@ same verdict or refusal.
 
 from __future__ import annotations
 
+import ast
+import inspect
+import re
 from collections import Counter
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -43,6 +47,7 @@ from server.memory.app import bulk_labels, bulk_rows, bulk_set, conflicts, set_c
 from server.memory.app import write as write_mod
 from server.memory.app.bulk_verdicts import BulkVerdictPlan
 from server.memory.domain.conflicts import ConflictPeer, ConflictResult
+from server.observability import metrics
 from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
 
 
@@ -490,3 +495,84 @@ async def test_an_append_and_a_batch_of_proposals_count_their_entries_once(
     clock = SimpleNamespace(mark=lambda _stage: None)
     await bulk_set._bulk_follow_ups(None, write, state, BulkVerdictPlan(), None, {}, [], clock)
     assert counted == ["created", "rejected"]
+
+
+_ROOT = Path(__file__).resolve().parents[2]
+_COUNTER = "loom.memory.writes"
+
+
+def _counted_outcomes() -> set[str]:
+    """Every outcome the write paths count, read from the code that decides it: the
+    boundary's map and its fallback, the outcome of a row memory.set stores, and the
+    batch path's outcome of each answer an entry can get."""
+    stored = {
+        set_commit._set_write_outcome(canonical, verdict, held)
+        for canonical in ("", "peer")
+        for verdict in ("clear", "conflict")
+        for held in (True, False)
+    }
+    answers = [("folded", 0, ""), ("k", 0, ""), ("k", 1, ""), ("k", 2, ""), ("k", 0, "merge")]
+    answers += [("k", 3, "duplicate"), ("k", 4, "conflict")]
+    answers += [("k", 0, verdict) for verdict in sorted(REFUSED)]
+    batch = bulk_rows.entry_outcomes(_answered(*answers, folded=("folded",)))
+    boundary = {*_mw._WRITE_OUTCOME_BY_ERROR_CODE.values(), _mw._WRITE_OUTCOME_UNMAPPED}
+    return stored | set(batch) | boundary
+
+
+def _literal_outcomes() -> set[str]:
+    """The outcomes the memory handlers hand the counter as a literal."""
+    found: set[str] = set()
+    for path in Path(set_commit.__file__).parent.rglob("*.py"):
+        source = path.read_text(encoding="utf-8")
+        if "count_write" in source:
+            found |= set(re.findall(r'(?<![.\w])count(?:_write)?\(\s*"([a-z_]+)"', source))
+    return found
+
+
+def _instrument_description(name: str) -> str:
+    """The description `observability/metrics` creates the instrument `name` with."""
+    tree = ast.parse(inspect.getsource(metrics._init_memory_instruments))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            given = {keyword.arg: keyword.value for keyword in node.keywords}
+            named = given.get("name")
+            if isinstance(named, ast.Constant) and named.value == name:
+                return str(ast.literal_eval(given["description"]))
+    raise AssertionError(f"observability/metrics creates no instrument {name}")
+
+
+def _listed_outcomes(where: str) -> list[str]:
+    """The outcomes one of the four lists of them names, in its order."""
+    if where == "deploy/hyperdx_dashboards.md":
+        table = (_ROOT / where).read_text(encoding="utf-8").split("\n| Outcome ", 1)[1]
+        return re.findall(r"^\| `([a-z_]+)`", table.split("\n\n", 1)[0], re.M)
+    if where == "docs/features/observability/telemetry.md":
+        rows = (_ROOT / where).read_text(encoding="utf-8").splitlines()
+        (row,) = [line for line in rows if line.startswith(f"| `{_COUNTER}`")]
+        return re.split(r",\s*", row.split("write outcomes: ", 1)[1].split(";", 1)[0])
+    if where == "the instrument description":
+        described = _instrument_description(_COUNTER)
+        return described[described.index("(") + 1 : described.rindex(")")].split("/")
+    enum = (set_commit.count_write.__doc__ or "").split("bounded enum:", 1)[1]
+    lines = [line for line in enum.split("Keep this list", 1)[0].splitlines() if line.strip()]
+    # Each line: the kind of outcome, its names between slashes, a note in brackets.
+    named = [re.sub(r"\(.*", "", line).split(None, 1)[1] for line in lines]
+    return [name.strip() for names in named for name in names.split("/")]
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "deploy/hyperdx_dashboards.md",
+        "docs/features/observability/telemetry.md",
+        "the instrument description",
+        "the docstring of count_write",
+    ],
+)
+def test_each_list_of_the_outcomes_names_what_the_code_counts(where: str) -> None:
+    """A dashboard filter is built from any of the four lists: each names every outcome
+    the write paths count, once, and no other, and no handler counts a literal outside
+    them."""
+    counted = _counted_outcomes()
+    assert _literal_outcomes() <= counted
+    assert sorted(_listed_outcomes(where)) == sorted(counted)
