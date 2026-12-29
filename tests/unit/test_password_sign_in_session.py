@@ -620,7 +620,7 @@ def test_every_path_spends_the_one_hourly_session_count_of_its_account(
     ]
     started = [0, 0, 0]
     for i in range(oauth._password_sessions_by_account.limit - 1):
-        assert paths[i % 3]()
+        assert paths[i % 3](), f"sign-in {i} on path {i % 3} was refused"
         started[i % 3] += 1
     message = _throttled(_sign_in(c, "eve@example.com"))["message"]
     assert message == "Too many sign-ins for this account or from this address; try again later."
