@@ -2367,7 +2367,9 @@ class LegalHoldError(LoomServerError):
     knowledge.source.held purge, which deletes the document's earlier versions).
     Nothing was written, for any document of the call, unless a move met a hold placed
     while it ran, under one document's claims: that document stays, and every other
-    document the call moved stays moved (`moved` names them). It names every held
+    document the call moved stays moved (`moved` names them). A knowledge.source.held
+    purge asks again before it deletes: refused there, its stored decision and the
+    rewritten head stand and no version is deleted. The refusal names every held
     document of the call (`held`, `held_count`) and their namespace (`namespace`, a
     move's destination for a deleted document there); a namespace admin's answer also
     names the holds (`hold_ids`), anyone else's, and that of a request narrowed to an
@@ -2384,10 +2386,11 @@ class HoldsUnreadableError(LoomServerError):
     """503 — the namespace's legal holds could not be read, so every document of it is held:
     nothing was changed, unless a move met it for one document, under its claims or when
     the erasures waiting on it could not be read: that document stays, and every other
-    document the call moved stays moved (`moved` names them). A source worker's commit
-    answers it too when a hold placed since its read kept a copy it reports gone; for
-    either cause, the copies past retention it already removed for good stay removed.
-    Retry after `retry_after_s`."""
+    document the call moved stays moved (`moved` names them). A knowledge.source.held
+    purge that meets it before its delete keeps its stored decision and the rewritten
+    head, and deletes no version. A source worker's commit answers it too when a hold
+    placed since its read kept a copy it reports gone; for either cause, the copies past
+    retention it already removed for good stay removed. Retry after `retry_after_s`."""
 
     code = "HOLDS_UNREADABLE"
     status_code = 503

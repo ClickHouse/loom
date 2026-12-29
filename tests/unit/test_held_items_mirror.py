@@ -6,7 +6,7 @@ as an unknown id does; a check that cannot run refuses and writes nothing. The l
 retains one proof of the copies it lists, once every page was read, and a release or a
 purge refused naming the copy (an unconfirmed one, and a purge of a document on legal
 hold) retains the copy's proof, so each is checked again before it is sent; a release or
-a purge that goes on to write and a list that lists no copy retain none."""
+a purge that is not refused and a list that lists no copy retain none."""
 
 from __future__ import annotations
 
@@ -395,5 +395,53 @@ async def test_a_purge_refused_by_a_legal_hold_keeps_the_proof_of_the_copy_its_r
         detail = json.loads(sent[-1]["body"])
         assert (sent[0]["status"], detail["code"]) == (423, "LEGAL_HOLD")
         assert (detail["namespace"], detail["held"]) == (MIRROR, [URI])
-    assert world.events("holds") == [(MIRROR, [URI], "delete")]
+    assert world.events("holds") == [("acme", MIRROR, [URI], "delete")]
     assert world.events("insert") == world.events("audit") == world.events("removal") == []
+
+
+@pytest.mark.parametrize("ended", [False, True])
+async def test_a_purge_refused_before_its_delete_keeps_the_proof_of_the_copy_its_refusal_names(
+    world: World, ended: bool
+) -> None:
+    """A purge reads the mirror's holds again after its rewrite. A hold that covers the
+    copy there refuses the call naming the copy's address, so the call retains the copy's
+    proof again: the refusal is sent while the caller may read the copy, and refused with
+    nothing sent once the copy's access list no longer admits the caller. The decision
+    and the masked head are stored and audited, and no version is deleted."""
+    world.plan = _proving(world)
+    held = row(1, namespace=MIRROR)
+    world.rows = {held["item_id"]: held}
+    world.heads = {URI: head(f"use {PLACEHOLDER} here")}
+    world.hold_after_rewrite = True
+    sent: list[dict[str, Any]] = []
+
+    async def serve(scope: Any, receive: Any, send: Any) -> None:
+        with pytest.raises(LegalHoldError) as refused:
+            await call(action="purge", item_id=held["item_id"], confirm=held["item_id"])
+        assert request_tail.retains_publication()
+        if ended:
+            world.readable.clear()
+        body = json.dumps(refused.value.to_detail())
+        await send({"type": "http.response.start", "status": 423, "headers": []})
+        await send({"type": "http.response.body", "body": body.encode()})
+
+    async def deliver(message: dict[str, Any]) -> None:
+        sent.append(message)
+
+    answer = request_tail.RequestTailMiddleware(serve)({"type": "http"}, None, deliver)
+    if ended:
+        with pytest.raises(request_tail.RequiredTailError):
+            await answer
+        assert sent == []
+    else:
+        await answer
+        detail = json.loads(sent[-1]["body"])
+        assert (sent[0]["status"], detail["code"]) == (423, "LEGAL_HOLD")
+        assert (detail["namespace"], detail["held"]) == (MIRROR, [URI])
+    # Both reads bind the mirror, where the row and the document live: the source's own
+    # namespace is `docs`.
+    assert world.events("holds") == [("acme", MIRROR, [URI], "delete")] * 2
+    ((decision,),) = world.events("insert")
+    assert decision["state"] == "purged" and len(world.events("upsert")) == 1
+    assert world.events("removal") == world.events("purge") == world.events("drop") == []
+    assert len(world.events("audit")) == 1

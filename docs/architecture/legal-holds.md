@@ -134,7 +134,10 @@ namespace's own documents alone.
 1. **The ops refuse up front.** `knowledge.delete`, `knowledge.bulk_delete`,
    `knowledge.move`, `knowledge.source.exclude` and a `knowledge.source.held` purge,
    which deletes a document's versions below its rewrite, call `assert_not_held` before
-   they write, and answer 423 `LEGAL_HOLD`. A bulk delete or a move with any held document
+   they write, and answer 423 `LEGAL_HOLD`. The purge calls it again after its rewrite,
+   right before it deletes: a hold that covers the document then answers the same 423, the
+   decision and the rewritten head stand, no version is deleted, and the same call sent
+   again after the release deletes them. A bulk delete or a move with any held document
    writes nothing, and its `detail.held` names every held address of the call, in the
    namespace `detail.namespace` names (a move's destination for a deleted document
    there). A namespace admin's refusal names the holds (`detail.hold_ids`); anyone
