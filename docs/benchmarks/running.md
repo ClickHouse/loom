@@ -2291,6 +2291,47 @@ fits they test. The rows, fits and verdicts are written to
 `bench/out/documents_ladder/<rung>.json` unless `--out` names another file, and a failed
 verdict exits 1.
 
+### Content scale ladder
+
+`bench/content_scale.py` measures the content shards' search path, which runs under the
+Postgres authority, at 10^6 documents on a stack of its own (rung `L`), fits each figure's
+growth and judges every gate of a rung against its pass and fail line. The hosted rungs
+`H1`, `H2` and `H3` (10^8, 10^9 and 10^10 documents) refuse to start without their
+services' endpoints and `--approve-spend`, and create nothing; their legs are not in the
+harness yet.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale rig --vectors real.npy \
+    --real-queries real-queries.npy --out bench/out/content_scale/rig.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung L \
+    --out bench/out/content_scale/l.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
+    --results bench/out/content_scale/l.json --results bench/out/content_scale/rig.json \
+    --model model.json
+```
+
+- `plan` prints the gates the rung judges on this build, the ones held back until the
+  build holds what they need, and the ones another harness reports. Free.
+- `rig` needs no server. At nested sizes of the held-out real vectors and of the
+  generator, it trains the IVF lists as the server's training does and records each
+  query's recall and rows scanned. It calibrates the generator below the held-out size
+  and checks that it predicts that size's figures within their intervals; a generator
+  that fails the check is never pooled with the real vectors. The fit shares one slope
+  across sources, each with its own level, and its interval comes from a bootstrap over
+  the queries. At the generator's largest size it holds 8.8 GB of int8 vectors.
+- `run` loads the corpus through the content writers onto the ClickHouse and Postgres in
+  its environment, which must be the ladder's own and migrated: it refuses a content
+  directory that holds another org. It waits for the term statistics to settle and
+  refreshes them, then computes the exact hybrid truth for each class and reader share
+  with the statistics the server keeps, which count namespace-wide documents alone; every
+  ladder document is access-listed. It runs each search warm, with the shards' file caches
+  dropped, and fully cold. Each search's bytes, CPU and object-store GETs come from
+  `system.query_log` under a tag of its own. A run takes hours and spends nothing.
+- `judge` merges the results files, reads the lines measured before the harness from the
+  model file (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A gate
+  whose section no file holds fails as not measured.
+
 ### Documents class run
 
 `bench/documents_scale_class.py` measures each vector search method's settings at a
