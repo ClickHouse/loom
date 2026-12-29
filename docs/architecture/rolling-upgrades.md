@@ -27175,12 +27175,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       such a put `unchanged`, so a copy N-1 kept is purged by N's next sweep and written
       again by the worker's next put. A copy N-1 writes carries no rolling stamp, as does
       one written before the source's terms bound its copies: N judges a suite pin of a
-      copy, and `loom decisions extract` of one, by the window of the source that wrote it
-      whatever its stamp, reading the active source a copy's address names, and puts a
-      copy whose source it does not find, a removed source's included, under the default
-      window.
-      N-1 reads no window for a worker-fed source and publishes such a pin and mines such
-      a copy, and its `loom decisions extract` refuses a copy stamped while its source's
+      copy, `loom decisions extract` of one and the decision mining worker's pass over one
+      by the window of the source that wrote it whatever its stamp, reading the active
+      source a copy's address names, and puts a copy whose source it does not find, a
+      removed source's included, under the default window.
+      N-1 reads no window for a worker-fed source and publishes such a pin and its mining
+      worker mines such a copy, and its `loom decisions extract` refuses a copy stamped while its source's
       terms bound its copies once they bind none, which N mines. N also counts such an
       unstamped copy as rolling while its source's terms bound its copies or once its
       source is removed, reading the source's window only where text derived from the

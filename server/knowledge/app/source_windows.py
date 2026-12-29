@@ -4,9 +4,9 @@ it: a native source's from its kind and options (`rolling.rolling_of`), and a so
 worker feeds (`is_assigned`) from its terms in force, its spec's declared contract
 tightened by its card's terms (`conformance.worker_terms`, `rolling.worker_window`). A
 caller that reads the window here never takes a worker-fed source as unbounded for want of
-its terms, and every caller splits the two kinds of source alike (`split`). The sync states
-and cards are decision reads at sequential consistency: a caller decides on the latest
-ones, whichever replica wrote them.
+its terms, and every caller splits the two kinds of source alike (`split`). The registry
+rows, sync states and cards are decision reads at sequential consistency: a caller decides
+on the latest ones, whichever replica wrote them.
 
 A copy's window (`resolve_rolling`) is read from the active source that wrote it: for a
 copy at an assigned source's addresses the source its address names, whose terms in force
@@ -124,16 +124,15 @@ async def _held(
     (`windows`). A name no active source holds, a removed source's id and an id whose
     name was assigned again since have no entry. A failed read raises."""
     by_name: dict[tuple[str, str], KnowledgeSource] = {}
-    for namespace, name in sorted(names):
-        if (src := await store.get_source(org, namespace, name)) is not None:
-            by_name[namespace, name] = src
-    # The latest row of each id, so a name assigned again since never decides; a removed
-    # one is dropped, as its blanked card would leave its window to its declared terms.
-    by_id = {
-        (s.namespace, s.source_id): s
-        for s in (await store.latest_by_id(org, sorted(ids)) if ids else [])
-        if s.active
-    }
+    with sequential_reads(), decision_reads():
+        for namespace, name in sorted(names):
+            if (src := await store.get_source(org, namespace, name)) is not None:
+                by_name[namespace, name] = src
+        # The latest row of each id, so a name assigned again since never decides; a
+        # removed one is dropped, as its blanked card would leave its window to its
+        # declared terms.
+        latest = await store.latest_by_id(org, sorted(ids)) if ids else []
+    by_id = {(s.namespace, s.source_id): s for s in latest if s.active}
     found = {s.source_id: s for s in (*by_name.values(), *by_id.values())}
     own = await windows(list(found.values())) if found else {}
     return (

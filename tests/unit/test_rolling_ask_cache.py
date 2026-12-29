@@ -359,6 +359,21 @@ async def test_a_copy_whose_writer_is_not_active_is_under_the_default_window(
 
 
 @pytest.mark.asyncio
+async def test_a_source_registered_in_another_namespace_never_decides_a_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the source a copy's address names is matched by its id alone: the id's
+    latest row is registered in another namespace, so it never wrote this copy and its
+    window, here none, never decides. The copy is under the default window."""
+    windows = _Windows(monkeypatch)
+    windows.registry = [dataclasses.replace(THREADS, namespace="other")]
+    copy = assigned_uri(THREADS.source_id, "conv-1")
+    found = await source_windows.resolve_rolling("o", {copy: ("ns", copy, WORKER_UNSTAMPED)})
+    assert found == {copy: Rolling(DEFAULT_DAYS, True)}
+    assert windows.sources == [[THREADS.source_id]] and windows.named == []
+
+
+@pytest.mark.asyncio
 async def test_a_removed_source_whose_card_was_blanked_leaves_its_copies_rolling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
