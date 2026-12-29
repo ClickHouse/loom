@@ -4126,7 +4126,11 @@ journalled as a widening one after, and a refused record leaves it on and is nam
 `degraded`. It is refused 503 `OVERLOADED` while a live process runs a build that does not
 read it. `knowledge.source.inspect` and `knowledge.source.list` answer it as `disclosure`,
 and as `off`, with `disclosure_unread` in `degraded`, when the source's controls cannot be
-read or store a value this build does not write.
+read or store a value this build does not write. A list carries the note once, for at
+least one of its mirrored sources: `knowledge.source.inspect` of a source says whether its
+`off` is the choice it stores. A change of the option over controls that cannot be read or
+do not decode is refused 409 `PRECONDITION_FAILED` (`retention_unreadable`) and writes
+nothing: a stored value this build does not write is changed by a build that reads it.
 
 #### A shared page store's paths
 
@@ -4525,7 +4529,8 @@ each bot's write cost after an admitted read and what lowers it, and `preview_sh
 what the confirm sends. Counts read the lists the source holds; `items` and its kin are null
 when a source holds more distinct lists, or its mirror more rows
 (`LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ`), than one dry run judges.
-`knowledge.source.inspect` shows the stored enrolments to the namespace's admins. A user
+`knowledge.source.inspect` shows the stored enrolments to the namespace's admins, and to
+nobody while sign-in is off, when the dashboard shows no **Answer in team channels**. A user
 erasure writes `<erased>` in place of the accountable person it erases, on every source of
 the org, and deletes the older versions of the registry's rows that still name them: the
 binding stays and admits nothing (`accountable_erased` in its dry run), and naming

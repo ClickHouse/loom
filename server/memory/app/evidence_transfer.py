@@ -18,8 +18,8 @@ sees them on the next search. Same row shapes as the extraction pipeline's
 own writers (`write_memory_chunks`, `_insert_session_summary`).
 Each exported item names the class of its text (`okf_evidence.evidence_class`), and the
 bundle carries no fence marker. An import ignores the class an item names: it stores every
-chunk under a source that reads as imported (`okf_evidence.imported_trace`), and writes a
-digest only where it repeats its source rows exactly (`summary_sources`)."""
+chunk as `imported`, under a source that reads as imported (`okf_evidence.imported_trace`),
+and writes a digest only where it repeats its source rows exactly (`summary_sources`)."""
 
 from __future__ import annotations
 
@@ -512,7 +512,9 @@ async def _without_forgotten[T](
 def _chunk_row(
     input: MemoryImportEvidenceInput, c: EvidenceChunk, user: str | None, model: str, now: datetime
 ) -> dict[str, Any]:
-    """The `loom.memory_chunks` row of an imported chunk, before its vector."""
+    """The `loom.memory_chunks` row of an imported chunk, before its vector. It stores the
+    class of copied evidence, so memory.ask judges it by its parent's read alone
+    (`probation.chunk_held_by_row`)."""
     return {
         "org": input.org,
         "namespace": input.namespace,
@@ -529,6 +531,7 @@ def _chunk_row(
         "line_start": int(c.line_start or 0),
         "line_end": int(c.line_end or 0),
         "source_url": imported_trace(c.source_url or input.source_trace),
+        "source_class": COPIED_EVIDENCE,
         "created_at": now,
         "tombstoned_at": None,
     }

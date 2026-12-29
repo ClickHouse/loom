@@ -157,8 +157,9 @@ _SKIP_OPS = {
     # namespace's daily model cost cap (and, with the assistant disabled, answers its
     # configuration refusal). Its isolation is the caller's `viewer` check before
     # anything runs, the answer set its gate and its delegation admit, under an audience
-    # too, and the answer token's reads after: test_answer_set_hides_unreadable_names
-    # and test_answer_set_audience_reads_no_mirror_or_private_collection probe it here.
+    # too, and the answer token's reads after: test_answer_set_hides_unreadable_names,
+    # test_answer_set_audience_reads_no_private_collection_and_marks_a_mirror and
+    # test_answer_audience_admission probe it here.
     "assistant.ask",
     # Writes: an ask posts a question in the caller's run namespace, an answer records a
     # decision. test_questions_of_another_tenant_answer_as_missing probes both as B.
@@ -28540,15 +28541,16 @@ def test_answer_set_hides_unreadable_names(control_plane_url, mint_test_token) -
                 assert not leaked, f"{surface} names {leaked}: {r.text[:400]}"
 
 
-def test_answer_set_audience_reads_no_mirror_or_private_collection(
+def test_answer_set_audience_reads_no_private_collection_and_marks_a_mirror(
     control_plane_url, mint_test_token, ch_client, worker_source_org
 ) -> None:
     """An answer for an audience reads only what the audience reads too. A collection only
     the asker reads, as a personal collection is, is left out and counted, and nothing of
-    it reaches the answer, its stream or its steps. A namespace with an active mirrored
-    source, asked for another person of it, is read on its plain plan: the answer is not
-    marked mirrored and holds no word of the copy only the asker's list names. Without the
-    audience the same asker reads both, the control."""
+    it reaches the answer, its stream or its steps. Without the audience the same asker
+    reads both, the control. A namespace with an active mirrored source, asked for another
+    person of it, is marked mirrored as an answer to the asker alone is, and echoes that
+    person; the offline provider reads nothing, so which copies such an answer reads is
+    `test_answer_audience_admission`'s case."""
     from tests.integration._audience_world import audience_world
     from tests.integration.fixtures.access import READER, Principal, leak_probe
 
@@ -28575,16 +28577,110 @@ def test_answer_set_audience_reads_no_mirror_or_private_collection(
     if _assistant_off(marked):
         pytest.skip("the assistant is off on this server")
     assert marked.status_code == 200 and marked.json()["mirrored"] is True, marked.text[:400]
-    plain = probe.read(READER, "assistant.ask", {**question, "audience": audience})
-    assert plain.status_code == 200, plain.text[:400]
-    out = plain.json()
+    for_other = probe.read(READER, "assistant.ask", {**question, "audience": audience})
+    assert for_other.status_code == 200, for_other.text[:400]
+    out = for_other.json()
     assert (out["mirrored"], out["audience"], out["namespaces_read"]) == (
-        False,
+        True,
         audience,
         [probe.namespace],
     ), out
-    leaked = [h for h in (probe.word, probe.title, probe.copy_uri) if h in plain.text]
+    leaked = [h for h in (probe.word, probe.title, probe.copy_uri) if h in for_other.text]
     assert not leaked, f"the answer for {audience} names {leaked}"
+
+
+@pytest.mark.slow
+async def test_answer_audience_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A bot an administrator enrolled on a mirrored source and bound to group G, of twelve
+    members, answers under G on the chat route, its model scripted: each tool call reads
+    at the answer's own gate under the answer's token. Declaring session protection, the
+    answer the bot asks as itself, and the one it asks acting for member M, each fetch the
+    copy whose list admits every member, the accountable person and M, and cite it
+    verified, and are sent nothing of the copies whose lists leave out a member or that
+    person. Acting for M, the same request declaring nothing, the bot under another group,
+    and a bot the source does not bind are each sent no copy's text and no count of one,
+    and cite nothing. Every one of these answers is marked mirrored: the mirror admission
+    runs under an audience as for the asker alone, and the read plan decides what the
+    audience reads."""
+    from server.settings import settings
+    from tests.integration import _scripted_answer_asgi as scripted
+    from tests.integration._document_search import post_op
+    from tests.integration._per_item_entry import withheld_count
+    from tests.integration._session_protection import HEADER, UNDECLARED
+    from tests.integration.fixtures.access import bot_exchange_token, sso_group
+    from tests.integration.test_audience_admission import ASKED, World, _world
+
+    def copies_named(answer: scripted.ScriptedAnswer, w: World) -> set[str]:
+        # A copy's title and text hold "<word> plan"; its address, which a fetch names,
+        # does not.
+        return {kind for kind, word in w.words.items() if f"{word} plan" in answer.wire}
+
+    async with scripted.served(monkeypatch) as client:
+        instances._fleet.clear()  # this process's fleet stand-in, not a cached read
+        try:
+            w = await _world(client)
+            # Both bots answer people through `X-Loom-On-Behalf-Of`.
+            monkeypatch.setattr(settings, "trusted_callers", f"sa:{w.bot},sa:{w.other}")
+            asker = w.members[0]
+            # A second group of two members, which reads the collection but which no
+            # binding names.
+            other = f"group:ops{uuid.uuid4().hex[:6]}"
+            await sso_group(w.org, other, w.members[:2])
+            grant = {"org": w.org, "namespace": w.docs, "subject": other, "role": "viewer"}
+            await post_op(client, "grants.create", grant, w.admin)
+            # The binding holds, its group within the member bounds and its evidence
+            # fresh (the explanation names `audience_too_small`, `audience_too_large` or
+            # `audience_stale` otherwise), and admits the copy `all` alone: its list names
+            # every member, the asker among them, and the accountable person. It is
+            # host-enforced: a bound conversation's members are the read plan's check, the
+            # same under an answer's token (tests/unit/test_audience_admission_read.py).
+            assert await w.explain(w.bot, "all") == {"reads": True, "codes": ["namespace_grant"]}
+            for kind in ("member_left_out", "lead_left_out"):
+                assert (await w.explain(w.bot, kind))["reads"] is False
+
+            uri = w.uris["all"]
+            reads = scripted.Turn(
+                calls=[("loom_search", {"query": ASKED}), ("loom_fetch", {"source_uri": uri})]
+            )
+
+            async def ask(
+                bot: str, audience: str, text: str, headers: dict[str, str] | None = None
+            ) -> scripted.ScriptedAnswer:
+                return await scripted.run_case(
+                    client,
+                    monkeypatch,
+                    bot_exchange_token(w.org, bot, [w.docs]),
+                    w.docs,
+                    [reads, text],
+                    question=f"When are {ASKED}?",
+                    namespaces=[],
+                    headers={"X-Loom-Audience": audience, **(headers or {HEADER: "v1"})},
+                )
+
+            acting = {"X-Loom-On-Behalf-Of": asker}
+            for headers in (None, {**acting, HEADER: "v1"}):
+                admitted = await ask(w.bot, w.group, f"They are in the plan [doc:{uri}].", headers)
+                assert admitted.events[0] == {"mirrored": True}, (headers, admitted.events[:2])
+                (fetched,) = admitted.results("loom_fetch")
+                assert fetched["found"] is True, (headers, fetched)
+                assert f"{w.words['all']} plan" in json.dumps(fetched), (headers, fetched)
+                (cited,) = admitted.checked["citations"]
+                assert (cited["kind"], cited["verified"]) == ("doc", True), (headers, cited)
+                assert copies_named(admitted, w) == {"all"}, headers
+
+            for bot, audience, headers in (
+                # Without the declaration the answer's token reads no mirror at all.
+                (w.bot, w.group, {**acting, **UNDECLARED}),
+                (w.bot, other, {**acting, HEADER: "v1"}),
+                (w.other, w.group, {**acting, HEADER: "v1"}),
+            ):
+                unread = await ask(bot, audience, "Nothing I read says.", headers)
+                assert unread.events[0] == {"mirrored": True}, (bot, audience)
+                assert copies_named(unread, w) == set(), (bot, audience)
+                assert withheld_count(unread.results("loom_search")) == 0, (bot, audience)
+                assert unread.checked["citations"] == [], (bot, audience)
+        finally:
+            instances._fleet.clear()
 
 
 # -- the content directory -----------------------------------------------------------------

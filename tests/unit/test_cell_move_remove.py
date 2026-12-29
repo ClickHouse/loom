@@ -129,7 +129,7 @@ async def test_removal_reads_the_target_before_every_batch_and_statement(monkeyp
     async def ch_found(store):
         return {n: SimpleNamespace(physical=n, projected=False) for n in ch_tables}
 
-    async def count(*_args, every):
+    async def count(*_args):
         return 1
 
     async def records(store, the):

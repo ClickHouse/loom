@@ -1586,7 +1586,9 @@ charts, its outcome is `no_answer`, its coverage counts `withheld.screen` and na
 nothing, and `loom.done` and the `assistant.ask` answer carry `screen_withheld` (`block`
 or `unavailable`). The chat app then tells the asker, in a private note, that the screen
 held the answer back. Health shows `outbound_screen_unavailable`, with what clears its
-reason, while a replica could not run the screen.
+reason, while a replica could not run the screen. The screen of a mirrored answer still
+runs and withholds, but sets no Health reason and ticks no `loom.outbound_screen.*`
+metric, since its reason can follow what the mirror holds.
 
 The org's admins keep the terms on the dashboard's **Guardrails** page, under **Outbound
 screen terms**, or from a terminal:

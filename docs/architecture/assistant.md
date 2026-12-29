@@ -139,9 +139,11 @@ Admission checks the caller's viewer role, narrowed reads, expiry, org model-cal
 switch, namespace budget share and concurrency. Org-wide callers and answer tokens
 or their descendants cannot start an answer. A viewer token is delegated from the
 asker's own subject, for the answer's set and lifetime, ending with the caller's
-session or revocation. No global service account authorizes a tool call. Either
-answer token, delegated or minted with auth off, carries the answer's traffic class, so
-its tool calls run in the class the answer was classed in.
+session or revocation. No global service account authorizes a tool call. An answer a
+trusted bot asks for a person (`X-Loom-On-Behalf-Of`) keeps that bot on its token as the
+signed `impersonated_by` claim, so each tool call names the bot and the person as the
+call it answers did. Either answer token, delegated or minted with auth off, carries the
+answer's traffic class, so its tool calls run in the class the answer was classed in.
 
 With auth off, a request without a token asks as the server's single user, in the
 org it names (the chat route's is the sign-up org). The user has no token to delegate
@@ -156,8 +158,10 @@ but it refuses a bearer it cannot check yet, and an answer token or one delegate
 one: served with no token, a tool call would read any namespace it names.
 
 The active mirrored-source registrations of every namespace of the answer's set mark the
-answer before budget, context or model work; an answer under a narrowed audience reads
-no mirror and is never marked. Marked responses send the marker first and use private
+answer before budget, context or model work, under an audience as for the asker alone.
+Under a narrowed audience each tool call's read plan admits only the copies an
+[audience admission](security.md#per-item-content-under-an-audience-bound-to-a-bot)
+admits for the bot that asks. Marked responses send the marker first and use private
 accounting. The delegated token retains session protection and the answer's fixed
 mirror-admission bit. Current source ACLs still decide each returned item. A source
 becoming active later cannot widen an unmarked answer. Unknown admission refuses.

@@ -7134,8 +7134,9 @@ settings:
   # the derived aggregate its searches compute (they still surface as hits), the chunks,
   # session digests, observations and shared-scope lifted facts that repeat one out of
   # the pool, and the raw conversation turns stored or queued as external, with the
-  # chunks of no live memory row that copy one, out of synthesis. Off = they are
-  # synthesized and counted like any other row. [live]
+  # chunks of a conversation whose row stores external or stores no class and copies
+  # one, out of synthesis. Off = they are synthesized and counted like any other row.
+  # [live]
   # memory_ask_exclude_unverified_external: true
 
   # Serve the earlier synthesized answer to the same question and shape, with no LLM
