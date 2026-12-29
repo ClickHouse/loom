@@ -57,6 +57,14 @@ async def _namespace(label: str) -> content_directory.Entry:
     return await directory_cases.place(unique_org(label), "docs", None)
 
 
+async def _in_key_step(org: str, namespace: str) -> content_directory.Entry:
+    """`namespace` of `org` placed and marked in a namespace erasure's key step."""
+    entry = await directory_cases.place(org, namespace, None)
+    async with content_directory.writing() as w:
+        await content_directory.begin_key_step(w, entry)
+    return entry
+
+
 def _write(
     entry: content_directory.Entry,
     uri: str,
@@ -154,10 +162,8 @@ async def test_a_namespace_step_drops_the_old_id_and_the_name_takes_writes_at_on
 async def test_a_placements_check_refuses_from_the_key_step_until_the_renumber(
     shards: Shards,
 ) -> None:
-    entry = await _namespace("ce-key-step")
+    entry = await _in_key_step(unique_org("ce-key-step"), "docs")
     org = entry.org
-    async with content_directory.writing() as w:
-        await content_directory.begin_key_step(w, entry)
     # The check a placement runs under the namespace's directory row.
     with pytest.raises(ErasureRunningError):
         await legal_holds._refuse_key_step(org, "docs")
@@ -169,13 +175,6 @@ async def test_a_placements_check_refuses_from_the_key_step_until_the_renumber(
     with pytest.raises(ShardRefused):
         async with content_directory.writing() as w:
             await content_directory.begin_key_step(w, entry)
-
-
-async def _in_key_step(org: str, namespace: str) -> None:
-    """`namespace` of `org` placed and marked in a namespace erasure's key step."""
-    entry = await directory_cases.place(org, namespace, None)
-    async with content_directory.writing() as w:
-        await content_directory.begin_key_step(w, entry)
 
 
 async def test_a_placements_check_refuses_while_a_shadow_or_mirror_is_in_its_key_step(
