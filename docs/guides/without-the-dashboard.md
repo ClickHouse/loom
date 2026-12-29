@@ -823,7 +823,7 @@ write access to the team. The team reviewer only needs access to the team.
    fact through review. Never make another key to evade a rejection.
 4. Before a similar task, search the team for the symptom and the affected system.
    Use `memory.for_file` for the paths being changed. During a trial, explicitly read
-   proposals, record the keys the agent used with `run.complete` and grade the run
+   proposals, record with `run.complete` the keys the agent used and grade the run
    from a known outcome. Normal recall keeps proposals out.
 
 For example, save the following as `investigation.json`. The agent writes a semantic
