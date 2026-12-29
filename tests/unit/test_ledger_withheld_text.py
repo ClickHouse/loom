@@ -626,29 +626,35 @@ _A_SOURCE = "a registered source's name in its namespace"
 _A_WORD = "a word from a set the handler checks: an option id, a source class, a projection"
 _A_TIME = "a date or a time"
 _ON_THE_SOURCE = (
-    "a part of the source's registration, kept on its registry row: the decisions a switch"
-    " moves are copied as they are stored, found by the source's name and id"
+    "a part of the source's registration, kept on its registry row or its card, and by a"
+    " preview nowhere: the decisions a switch moves are found by the source's name and id"
+    " and take none of these texts"
 )
 # The texts an assignment of a source to a worker takes.
-_ASSIGNED = (
-    "audience",
-    "collection_wide_ack",
-    "identity_kind",
-    "items[].id",
-    "mailbox_attestations[].address",
-    "mailbox_attestations[].owner",
-    "mailbox_attestations[].purpose",
-    "mailboxes",
-    "modes",
-    "name",
-    "owner_webhook",
-    "profile_digest",
-    "reader",
-    "ref",
-    "selection",
-    "terms.note",
-    "worker_subject",
-)
+_ASSIGNED = {
+    "audience": _A_SCOPE,
+    **dict.fromkeys(
+        (
+            "collection_wide_ack",
+            "identity_kind",
+            "items[].id",
+            "mailbox_attestations[].address",
+            "mailbox_attestations[].owner",
+            "mailbox_attestations[].purpose",
+            "mailboxes",
+            "modes",
+            "name",
+            "owner_webhook",
+            "profile_digest",
+            "reader",
+            "ref",
+            "selection",
+            "terms.note",
+            "worker_subject",
+        ),
+        _ON_THE_SOURCE,
+    ),
+}
 _A_REASON = "the caller's reason, which the audit row keeps as sent and no row holds"
 _STEP = (
     "the ids and options of the extraction steps, which no memory row or decision record"
@@ -717,8 +723,8 @@ _NOT_A_TEXT: dict[str, dict[str, str]] = {
         "survivor.name": _A_SOURCE,
         "survivor.namespace": _A_SCOPE,
     },
-    "knowledge.source.worker_assign": dict.fromkeys(_ASSIGNED, _ON_THE_SOURCE),
-    "knowledge.source.worker_assign_preview": dict.fromkeys(_ASSIGNED, _ON_THE_SOURCE),
+    "knowledge.source.worker_assign": _ASSIGNED,
+    "knowledge.source.worker_assign_preview": _ASSIGNED,
     "learnings.review": {"approver": _A_WHO, "candidate_id": _A_KEY},
     "memory.amend": {
         "memory_key": _A_KEY,

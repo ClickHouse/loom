@@ -141,8 +141,8 @@ _LABEL_HEADS = (
 )
 _MOVE = (
     "a decision's move between the stores of its collection, which copies every version, "
-    "record, search document and chunk of its key as stored, whoever may read them, and "
-    "serves none"
+    "record, search document and chunk of its key with its labels, whoever may read them, "
+    "and serves none"
 )
 _PER_ITEM_KEYS = (
     "the keys of the rules an instructions plan, which reads under a `none` per-item "
