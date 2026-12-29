@@ -861,7 +861,8 @@ async def test_a_preview_reads_the_text_of_the_items_it_samples_and_of_no_item_p
     them for the 201st alone, and the first 50 items kept are listed. Fails when it reads
     a text past the 200 it samples, asks for a text with no address, or counts another
     number as sampled."""
-    uris = [f"https://tracker.example.com/acme/{n}" for n in range(100, 321)]
+    # The sample answers these items in another order than that of their addresses.
+    uris = [f"https://tracker.example.com/acme/{n}" for n in range(320, 99, -1)]
     rows = [_ticket(u, "no URL", parent="40") for u in uris]
     moved = uris[1]
     # a read of the text of an item past the 201st fails in the stand-in
