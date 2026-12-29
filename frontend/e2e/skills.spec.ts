@@ -351,7 +351,7 @@ test("the mixed skill count leaves room for the search and filters in a long nam
   await expect(toolbar).toContainText("100 saved skills");
   await expect(toolbar).toContainText("3 built-in skills");
   await expect(load).toHaveCount(0);
-  for (const width of [375, 340, 320, 730, 940, 1024, 1280, 1440]) {
+  for (const width of [375, 340, 320, 730, 768, 782, 846, 940, 1024, 1280, 1440]) {
     await page.setViewportSize({ width, height: 850 });
     await expect(toolbar.locator("input")).toHaveAttribute(
       "placeholder",
@@ -366,7 +366,13 @@ test("the mixed skill count leaves room for the search and filters in a long nam
           toolbar.evaluate((el) => {
             const count = el.querySelector('[aria-live="polite"]')?.getBoundingClientRect();
             const controls = el.firstElementChild;
-            if (!count || !controls) return false;
+            const input = el.querySelector("input");
+            const ctx = document.createElement("canvas").getContext("2d");
+            if (!count || !controls || !input || !ctx) return false;
+            const style = getComputedStyle(input);
+            ctx.font = style.fontSize + " " + style.fontFamily;
+            const pixels = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            if (ctx.measureText(input.placeholder).width > pixels + 1) return false;
             const bar = el.getBoundingClientRect();
             const bounds = controls.getBoundingClientRect();
             if (bounds.top < bar.top - 1 || bounds.bottom > bar.bottom + 1) return false;

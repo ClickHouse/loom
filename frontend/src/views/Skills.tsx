@@ -624,9 +624,9 @@ function skillCount(shown: number, total: number, builtIn: number, more: boolean
   const saved = total - builtIn;
   if (!saved) return included;
   return (
-    <span className="flex flex-col items-end leading-tight @min-[480px]:flex-row @min-[480px]:gap-1">
+    <span className="flex flex-col items-end leading-tight @min-[544px]:flex-row @min-[544px]:gap-1">
       <span>{`${saved.toLocaleString()} saved ${saved === 1 ? "skill" : "skills"}`}</span>
-      <span aria-hidden="true" className="hidden @min-[480px]:inline">
+      <span aria-hidden="true" className="hidden @min-[544px]:inline">
         ·
       </span>
       <span>{included}</span>
