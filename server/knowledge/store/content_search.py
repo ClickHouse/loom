@@ -228,17 +228,15 @@ def _glossary_sql(
         f"AS score FROM ({counted}) WHERE NOT named OR holds_sought"
     )
     # Ascending by the negated score, then the key: best first, equal scores by key.
-    row = f"(-score, {_LEXICAL_KEY}, hidden, hidden_passage, named)"
+    carried = [*_LEXICAL_KEY.split(", "), "hidden", "hidden_passage", "named"]
+    row = f"(-score, {', '.join(carried)})"
     best = (
         f"SELECT arrayJoin(arrayConcat(groupArraySortedIf({{x_keep:UInt32}})({row}, NOT named), "
         f"groupArraySortedIf({{x_room:UInt32}})({row}, named))) AS r "
         f"FROM ({scored}) WHERE score > 0"
     )
-    return (
-        "SELECT r.2 AS ns_id, r.3 AS doc_key8, r.4 AS content_version, r.5 AS chunk, "
-        "r.6 AS group_index, r.7 AS hidden, r.8 AS hidden_passage, -r.1 AS score, "
-        f"r.9 AS named FROM ({best}) ORDER BY score DESC, {_LEXICAL_KEY}"
-    )
+    columns = ", ".join(f"r.{i} AS {c}" for i, c in enumerate(carried, start=2))
+    return f"SELECT {columns}, -r.1 AS score FROM ({best}) ORDER BY score DESC, {_LEXICAL_KEY}"
 
 
 def candidate_sql(

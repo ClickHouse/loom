@@ -4100,8 +4100,9 @@ class KnowledgeSettings(BaseModel):
     # the candidate statement's wall time is measured by thread count.
     content_candidate_threads: Annotated[int, LIVE] = Field(default=32, ge=1, le=256)
     # Candidates past the page a content search's head check reads in the same round, which
-    # replace in order the page's candidates it refuses
-    # (docs/architecture/content-shards.md#a-content-search).
+    # replace in order the page's candidates it refuses; also the glossary-only candidates
+    # past the page's quarter that completion and fusion keep, to replace those the page
+    # drops (docs/architecture/content-shards.md#a-content-search).
     content_page_margin: Annotated[int, LIVE] = Field(default=20, ge=0, le=1000)
     # Candidates of the fused list a refill round's head check reads, once the margin's
     # passing candidates run out.

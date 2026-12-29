@@ -493,9 +493,9 @@ class _Round:
     """What one pass of candidate statements found: each answering shard's answer and the
     namespaces of it its `placement` rows serve; the shards the cut-off left unanswered and
     those whose plan or statement failed; whether the cut-off passed an embed or a shard's
-    plan; whether the scope's term statistics were still read at the cut-off or failed,
-    either of which sent no shard the lexical leg; the namespaces left out; and whether a
-    namespace moved."""
+    plan; whether the scope's term statistics were still read at the cut-off, and the error
+    that failed them, either of which sent no shard the lexical leg; the namespaces left
+    out; and whether a namespace moved."""
 
     answers: dict[int, ShardAnswer] = field(default_factory=dict)
     served: dict[int, set[int]] = field(default_factory=dict)
@@ -503,7 +503,7 @@ class _Round:
     failed: set[int] = field(default_factory=set)
     cut: bool = False
     stats_late: bool = False
-    stats_failed: bool = False
+    stats_error: Exception | None = None
     left_out: set[str] = field(default_factory=set)
     moved: bool = False
 
@@ -626,6 +626,17 @@ async def _query_vectors(
     return {m: vector_codes.leg_query(v) for m, v in found.items() if v}, bool(late)
 
 
+async def _read_stats(
+    org_id: int, entries: Collection[Entry], terms: Sequence[int], until: float, *, max_age_s: float
+) -> ScopeStats:
+    """The scope's statistics of `terms` (`content_bm25.scope_stats`, joining a read younger
+    than `max_age_s`), read by the monotonic time `until`: TimeoutError past it. A read
+    still running then runs on and fills the cache."""
+    async with asyncio.timeout(max(until - time.monotonic(), 0.0)):
+        slices = content_bm25.slices(entries)
+        return await content_bm25.scope_stats(org_id, slices, terms, max_age_s=max_age_s)
+
+
 async def _term_stats(
     org_id: int,
     entries: Collection[Entry],
@@ -635,22 +646,19 @@ async def _term_stats(
     *,
     max_age_s: float,
 ) -> ScopeStats | None:
-    """The scope's term statistics (`content_bm25.scope_stats`, joining a read younger than
-    `max_age_s`) read by the monotonic time `until`. None for a query of no terms, whose
-    lexical leg reads nothing, and, noted in `found`, when the read failed or was still
-    running then: the lexical leg then has no plan, and each shard is sent its vector leg
-    alone. A read still running then runs on and fills the cache."""
+    """The scope's term statistics read by the monotonic time `until` (`_read_stats`). None
+    for a query of no terms, whose lexical leg reads nothing, and, noted in `found`, when
+    the read failed or was still running then: the lexical leg then has no plan, and each
+    shard is sent its vector leg alone."""
     if not terms:
         return None
     try:
-        async with asyncio.timeout(max(until - time.monotonic(), 0.0)):
-            slices = content_bm25.slices(entries)
-            return await content_bm25.scope_stats(org_id, slices, terms, max_age_s=max_age_s)
+        return await _read_stats(org_id, entries, terms, until, max_age_s=max_age_s)
     except TimeoutError:
         found.stats_late = True
     except Exception as e:  # noqa: BLE001 — the vector leg answers without the statistics
         log.info("content search: the term statistics were not read (%s)", type(e).__name__)
-        found.stats_failed = True
+        found.stats_error = e
     return None
 
 
@@ -667,21 +675,24 @@ async def _statistics(
 ) -> tuple[Synonyms | None, ScopeStats | None]:
     """The glossary leg's names and the scope's term statistics. The query's terms are read
     at once (`_term_stats`), beside the match, which settles beside the query's embeds
-    (`embedding`); the words the names add are read once it has. Names whose words are not
-    read by `until` are withheld (`Match.withhold`), and the lexical leg keeps the query's
-    terms."""
+    (`embedding`); the words the names add are read once it has. The names are withheld
+    (`Match.withhold`) when either read fails or is not done by `until`: the lexical leg
+    then keeps the query's terms, or has none."""
     reading = _term_stats(org_id, entries, terms, until, found, max_age_s=max_age_s)
     if match is None:
         return None, await reading
     stats, leg = await asyncio.gather(reading, content_glossary.settle(match, embedding, until))
-    words = [t for t in leg.terms() if t not in terms] if leg is not None else []
-    # A query read that failed or ran late leaves no lexical leg for the names to join.
-    if not words or (stats is None and terms):
+    if leg is None:
+        return None, stats
+    if stats is None and terms:
+        # No shard is sent a lexical leg for the names to join.
+        match.withhold(found.stats_error or TimeoutError())
+        return None, None
+    words = [t for t in leg.terms() if t not in terms]
+    if not words:
         return leg, stats
     try:
-        async with asyncio.timeout(max(until - time.monotonic(), 0.0)):
-            slices = content_bm25.slices(entries)
-            more = await content_bm25.scope_stats(org_id, slices, words, max_age_s=max_age_s)
+        more = await _read_stats(org_id, entries, words, until, max_age_s=max_age_s)
     except Exception as e:  # noqa: BLE001 — the query's own terms answer without the names
         match.withhold(e)
         return None, stats
@@ -1049,22 +1060,23 @@ async def _page(
 
 async def _hits(
     org: str,
-    page: _Page,
+    page: Sequence[Fused],
+    checked: Mapping[ChunkKey, _Checked],
     by_ns: Mapping[int, Entry],
     lost: _Lost,
     deadline: float,
     names: Sequence[str] = (),
 ) -> tuple[dict[ChunkKey, ContentHit], set[ChunkKey]]:
-    """The page's passages by key, in page order: one Postgres statement reads the source
-    keys their heads name, and each document key is unwrapped and its segments opened. A
-    candidate whose head holds no key or whose source key was deleted, both erased, is left
-    out. A key read the deadline cuts serves no passage, and says so in `lost`. A
-    glossary-only candidate is served with the first of the glossary leg's `names` its text
-    holds whole, and left out when it holds none: those come back apart, for the page to
-    refill."""
+    """The passages of `page`, whose heads and segments `checked` holds, by key, in page
+    order: one Postgres statement reads the source keys their heads name, and each document
+    key is unwrapped and its segments opened. A candidate whose head holds no key or whose
+    source key was deleted, both erased, is left out. A key read the deadline cuts serves no
+    passage, and says so in `lost`. A glossary-only candidate is served with the first of
+    the glossary leg's `names` its text holds whole, and left out when it holds none: those
+    come back apart, for the page to refill."""
     refs = set()
-    for f in page.page:
-        head = page.checked[f.key].head
+    for f in page:
+        head = checked[f.key].head
         if head["wrapped_key"]:
             refs.add((by_ns[f.key[0]].namespace, head["source_id"], int(head["key_no"])))
     if not refs:
@@ -1082,8 +1094,8 @@ async def _hits(
     prepared = [(n, Name.of(n)) for n in names]
     out: dict[ChunkKey, ContentHit] = {}
     unnamed: set[ChunkKey] = set()
-    for f in page.page:
-        c = page.checked[f.key]
+    for f in page:
+        c = checked[f.key]
         entry = by_ns[f.key[0]]
         source = keys.get((entry.namespace, c.head["source_id"], int(c.head["key_no"])))
         if not c.head["wrapped_key"] or source is None or not c.segments:
@@ -1152,7 +1164,7 @@ def _coverage(
     cut = found.cut or found.stats_late or rescoring_cut or lost.cut or glossary_cut
     if (found.late and not early) or cut:
         reason = "deadline"
-    elif found.failed or found.stats_failed or lost.failed or unembedded:
+    elif found.failed or found.stats_error is not None or lost.failed or unembedded:
         reason = "input_unavailable"
         named = sorted(unembedded) or None
     elif found.late:
@@ -1205,14 +1217,14 @@ async def _page_stage(
         )
 
     page = await fetch_page()
-    hits, unnamed = await _hits(org, page, by_ns, paging, scope.deadline, names)
+    hits, unnamed = await _hits(org, page.page, page.checked, by_ns, paging, scope.deadline, names)
     if unnamed:
         first = {f.key for f in page.page}
         for key in unnamed:
             del page.checked[key]
         page = await fetch_page(page)
-        added = _Page([f for f in page.page if f.key not in first], page.checked)
-        more, unnamed = await _hits(org, added, by_ns, paging, scope.deadline, names)
+        added = [f for f in page.page if f.key not in first]
+        more, unnamed = await _hits(org, added, page.checked, by_ns, paging, scope.deadline, names)
         hits |= more
         if unnamed:
             kept = [f for f in page.page if f.key not in unnamed]

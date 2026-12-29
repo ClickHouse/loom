@@ -1147,10 +1147,11 @@ block says `timed_out`, and the coverage's knowledge entry says the deadline cut
 The term statistics of the query's own words are read at once, as without the leg, so a slow
 embed or match never costs the lexical leg; the words the names add are read once the match
 has settled. Names whose words are not read by the cut-off are dropped the same way, and the
-block says `failed` when that read failed. The pass's own rules decide the block's status,
-its receipts and the other names (`glossary_search.decide`), so the two searches agree on
-what a query names. An answer whose scope resolved no namespace searched nothing and carries
-no block.
+block says `failed` when that read failed. The names are dropped the same way when the
+query's own statistics are not read, as no shard is then sent a lexical leg for them to
+join. The pass's own rules decide the block's status, its receipts and the other names
+(`glossary_search.decide`), so the two searches agree on what a query names. An answer whose
+scope resolved no namespace searched nothing and carries no block.
 
 Under `expanded`, the lexical leg of each shard's one candidate statement also looks for the
 first `content_glossary_names_max` of the other names, leaving out a name too short to index
@@ -1161,10 +1162,12 @@ passage that says another name twice scores as one that says the term twice. A n
 several words occurs as often as its rarest word, as a posting holds no positions. A name
 that shares a word with the term, such as "Phoenix" beside "Project Phoenix", adds nothing:
 the shared word already counts it, and without positions its occurrences inside the term
-cannot be told apart. Each of the term's words takes its document frequency plus each
-name's, and the names' words are read in the term statistics and the postings as the query's
-are (`content_glossary.summed`). Completion counts the names the same way from
-`chunk_terms`.
+cannot be told apart. Of two names where one holds every word of the other, such as
+"recurring revenue" inside "annual recurring revenue", only the shorter counts, as a passage
+that says the longer says the shorter too. Each of the term's words takes its document
+frequency plus each name's, and the names' words are read in the term statistics and the
+postings as the query's are (`content_glossary.summed`). Completion counts the names the
+same way from `chunk_terms`.
 
 A passage that holds none of the query's own words was found by the names alone; with no
 vector rank in fusion it is glossary-only. It must hold every word of a name the query does

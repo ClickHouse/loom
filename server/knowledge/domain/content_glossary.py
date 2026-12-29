@@ -76,11 +76,22 @@ def synonyms(
     scored = [t for t in plain if t not in held_words] + list(words)
     return Synonyms(
         words,
-        tuple(dict.fromkeys(names)),
+        tuple(_innermost(names)),
         tuple((n, name_terms(n)) for n in sought),
         plain,
         tuple(dict.fromkeys(scored)),
     )
+
+
+def _innermost(names: Sequence[tuple[int, ...]]) -> list[tuple[int, ...]]:
+    """`names` without one that holds every word of another, shorter ones first: a passage
+    that says "annual recurring revenue" says "recurring revenue" too, and postings hold no
+    positions to count the two apart."""
+    kept: list[tuple[int, ...]] = []
+    for name in sorted(names, key=len):
+        if not any(set(k) <= set(name) for k in kept):
+            kept.append(name)
+    return kept
 
 
 def summed(base: Summed, stats: ScopeStats, leg: Synonyms) -> Summed:

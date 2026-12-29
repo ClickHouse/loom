@@ -138,6 +138,30 @@ def test_a_name_that_shares_a_word_with_the_term_adds_nothing(kept: list[str], q
     assert leg.occurrences(lambda t: counts.get(t, 0)) == 0
 
 
+ARR, ANNUAL = postings.term_id("arr"), postings.term_id("annual")
+RECURRING = (postings.term_id("recurring"), postings.term_id("revenue"))
+
+
+@pytest.mark.parametrize("query", ["ARR growth", "annual recurring revenue growth"])
+def test_a_name_that_holds_another_names_words_adds_nothing(query: str) -> None:
+    """A passage that says "annual recurring revenue" says "recurring revenue" too: the
+    long form would count it twice, in its occurrences, in the term's document frequency
+    and in the statement's names. The shorter name alone counts it, once."""
+    kept = ["ARR", "annual recurring revenue", "recurring revenue"]
+    held = glossary_search.held_names(query, kept)
+    leg = leg_domain.synonyms(query, kept, held, glossary_search.other_names(kept, held))
+    assert leg is not None
+    assert leg.words == (ARR,) and leg.names == (RECURRING,)
+    counts = {ANNUAL: 1, RECURRING[0]: 1, RECURRING[1]: 1}
+    assert leg.occurrences(lambda t: counts.get(t, 0)) == 1
+    held_terms = {ARR: TermStats(2, ((0, 0, 2),))}
+    held_terms |= {t: TermStats(3, ((0, 0, 3),)) for t in (ANNUAL, *RECURRING)}
+    base = Summed(10, 10.0, {t: 9.0 for t in leg.terms()})
+    idfs = leg_domain.summed(base, ScopeStats(10, 100, held_terms), leg).idfs
+    assert idfs[ARR] == bm25.idf(2 + 3, 10)
+    assert leg_domain.statement_names(leg.names, leg.terms()) == [list(RECURRING)]
+
+
 def _stats() -> ScopeStats:
     """Five chunks, erasure in two, ledger in two, Quillfeather in one, none in two of them."""
     held = {t: TermStats(n, ((0, 0, n),)) for t, n in ((ERASURE, 2), (LEDGER, 2), (QUILL, 1))}
@@ -368,38 +392,50 @@ async def test_the_query_terms_statistics_wait_for_neither_the_embeds_nor_the_ma
     assert answer.glossary is not None and answer.glossary.status == "timed_out"
 
 
-@pytest.mark.parametrize("names_read", ["read", "failed", "late"])
+@pytest.mark.parametrize(
+    ("cut", "how"),
+    [(None, None), ("names", "failed"), ("names", "late"), ("query", "failed"), ("query", "late")],
+)
 async def test_the_names_words_are_read_apart_once_the_match_settles(
-    glossary: _Glossary, monkeypatch: pytest.MonkeyPatch, names_read: str
+    glossary: _Glossary, monkeypatch: pytest.MonkeyPatch, cut: str | None, how: str | None
 ) -> None:
     """The query's terms are read beside the match and the words the names add once it
-    settles. Names whose words are not read are withheld, `failed` or, past the cut-off,
-    `timed_out` with a deadline note, and the statement keeps the query's terms."""
+    settles. When either read fails or runs past the cut-off, the names are withheld:
+    `failed`, or `timed_out` with a deadline note. Without the names' words the statement
+    keeps the query's terms; without the query's own it has no lexical leg, and the names'
+    words are not read."""
     read: list[list[int]] = []
     fake = content_bm25.scope_stats
 
     async def scope_stats(org_id: int, scope: Any, terms: Sequence[int], **kw: Any) -> Any:
         read.append(list(terms))
-        if QUILL in terms and names_read == "failed":
-            raise BackendUnavailableError("the statistics failed")
-        if QUILL in terms and names_read == "late":
-            await asyncio.sleep(5)
+        if (QUILL if cut == "names" else ERASURE) in terms:
+            if how == "failed":
+                raise BackendUnavailableError("the statistics failed")
+            if how == "late":
+                await asyncio.sleep(5)
         return await fake(org_id, scope, terms, **kw)
 
     monkeypatch.setattr(content_bm25, "scope_stats", scope_stats)
     answer = await _search(glossary)
-    assert read == [[ERASURE, LEDGER], [QUILL]]
     params = glossary.statement()
-    assert params["x_terms"] == [ERASURE, LEDGER]
     assert answer.glossary is not None
-    if names_read == "read":
-        assert params["x_names"] == [[QUILL]] and answer.glossary.status == "expanded"
-        assert answer.coverage == []
+    if cut is None:
+        assert read == [[ERASURE, LEDGER], [QUILL]]
+        assert params["x_terms"] == [ERASURE, LEDGER] and params["x_names"] == [[QUILL]]
+        assert answer.glossary.status == "expanded" and answer.coverage == []
         return
     assert "x_names" not in params and glossary.withheld == ["glossary_withheld"]
-    status = "failed" if names_read == "failed" else "timed_out"
+    status = "failed" if how == "failed" else "timed_out"
     assert answer.glossary.status == status and answer.glossary.definitions == []
-    reasons = [] if names_read == "failed" else [("knowledge", "deadline")]
+    if cut == "names":
+        assert read == [[ERASURE, LEDGER], [QUILL]]
+        assert params["x_terms"] == [ERASURE, LEDGER]
+        reasons = [] if how == "failed" else [("knowledge", "deadline")]
+    else:
+        assert read == [[ERASURE, LEDGER]] and "x_terms" not in params
+        reason = "input_unavailable" if how == "failed" else "deadline"
+        reasons = [("knowledge", reason)]
     assert [(c.leg, c.reason) for c in answer.coverage] == reasons
 
 
