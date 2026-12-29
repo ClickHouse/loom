@@ -859,8 +859,33 @@ def needs_wrapper_order(query: str, paths: Iterable[str]) -> bool:
     )
 
 
+_OUTPUT_UNIT = r"(?:log|record|output|event|message)"
+_FIELD_OUTPUT = re.compile(rf"\b(?P<format>[a-z]+) (?P<unit>{_OUTPUT_UNIT})s?\b")
+_CUSTOM_FIELD = r"(?:custom|extra|user|user-provided|supplied|provided|existing|original)"
+_STANDARD_FIELD = r"(?:built[- ]in|standard|reserved|default|actual)"
+_FIELD_CONFLICT = r"(?:collides|clashes|conflicts)"
+_FIELD_MOVE = re.compile(
+    rf"where (?:are (?:the )?(?:collisions|clashes|conflicts) with (?:the )?{_STANDARD_FIELD} "
+    rf"([a-z]+)(?: field)?|is (?:the )?{_CUSTOM_FIELD} (?:([a-z]+) )?(?:field|value)) "
+    r"(?:renamed|moved(?: aside)?|prefixed|relocated)"
+)
+
+
+def needs_field_transfer(query: str, paths: Iterable[str]) -> bool:
+    """Two locations for a collision need the same key, even when names match."""
+    text = query.lower()
+    return bool(
+        len(text) <= 256
+        and "field" in text
+        and _FIELD_OUTPUT.search(text)
+        and len(re.findall(r"\bwhere\b", text)) == 2
+        and (_FIELD_MOVE.search(text) or re.search(rf"\b{_FIELD_CONFLICT}\b", text))
+        and any(path.endswith(".go") for path in paths)
+    )
+
+
 def _choices(query: str, rows: list[Any], files: dict[str, str]) -> tuple[str, ...] | None:
-    if needs_wrapper_order(query, files):
+    if needs_wrapper_order(query, files) or needs_field_transfer(query, files):
         return None
     anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)

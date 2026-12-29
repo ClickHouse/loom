@@ -737,9 +737,10 @@ to confirm which settings apply at runtime.
 
 For flat output, you can ask where a conflicting value moves and where
 the writer reuses its key. Name the format and field in the report.
-An abbreviated key can match a field when a method on the record assigns
-a parameter with that abbreviation directly to the field on the record
-or a copy. Competing assignments to other fields rule out that match.
+An abbreviated key can match a field when just one method on the record
+uses that abbreviation as a parameter name. The method must assign the
+parameter directly to the field on the record or a copy. Other uses of
+the parameter rule out that match.
 
 A Go question such as “Where does the worker catch and report shutdown
 callback panics?” can identify the file that protects each callback.
