@@ -82,8 +82,8 @@ class Feed(Protocol):
         ...
 
 
-# Applies a page's changes, told whether the page may wait for a read that a later try may
-# pass: whether the writer acknowledged every head row they need.
+# Applies a page's changes, told whether the page may wait for a list read answered with a
+# 5xx: whether the writer acknowledged every head row they need.
 Apply = Callable[[Page, bool], Awaitable[bool]]
 
 
@@ -104,19 +104,19 @@ async def drain(
     key: FeedKey, feed: Feed, apply: Apply, *, out_of_time: Callable[[], bool]
 ) -> Drained:
     """Drain `key`'s feed a page at a time while `out_of_time` says there is time: each page
-    applied (`apply`, told whether it may wait for a read that a later try may pass) and
-    then the row moved on to its cursor and upstream time in one statement
-    (`store.advance`), so the row never names a position past a change whose head row was
-    not acknowledged. Stops at the first page that leaves the feed at its end (a drained
-    time), at one not acknowledged (`Drained.held`), and at a gap, which it records."""
+    applied (`apply`, told whether it may wait for a list read answered with a 5xx) and then
+    the row moved on to its cursor and upstream time in one statement (`store.advance`), so
+    the row never names a position past a change whose head row was not acknowledged. Stops
+    at the first page that leaves the feed at its end (a drained time), at one not
+    acknowledged (`Drained.held`), and at a gap, which it records."""
     row = await store.read(key)
     if row is None or not row.cursor or row.gap_at is not None:
         return Drained(unlisted=True)
-    # A page waits for a read that a later try may pass only while the feed is drained to
+    # A page waits for a list read answered with a 5xx only while the feed is drained to
     # within half the bound, so a file whose read keeps failing cannot hold the feed back
     # until the source's evidence lapses.
     bound_s = int(settings.knowledge_source_acl_stale_seconds)
-    wait = fresh(row.drained_to, datetime.now(UTC), bound_s // 2)
+    may_wait = fresh(row.drained_to, datetime.now(UTC), bound_s // 2)
     out = Drained()
     cursor = row.cursor
     while not out_of_time():
@@ -126,7 +126,7 @@ async def drain(
             await store.record_gap(key, datetime.now(UTC))
             out.gap = True
             return out
-        if not await apply(page, wait):
+        if not await apply(page, may_wait):
             out.held = True
             return out
         moved = await store.advance(
@@ -253,10 +253,10 @@ async def apply_drive(
     """Apply a Drive page to the copies of mirrored source `src` in content namespace
     `entry`, through the mirror turn's `reads`: each changed file's copy that has a head
     takes the file's list (`_list_of`, which adds a file it read no list for to `listless`
-    and raises for a failed read only while the page `may_wait`), as a head row for its live
-    content version with the list's access group, unless its head has that group already.
-    Whether the writer acknowledged every head row: a refusal, a lost lease
-    (`OutcomeUnknown`) or a writer not ready answers False, and the caller moves nothing."""
+    and raises for a read that ends the page), as a head row for its live content version
+    with the list's access group, unless its head has that group already. Whether the
+    writer acknowledged every head row: a refusal, a lost lease (`OutcomeUnknown`) or a
+    writer not ready answers False, and the caller moves nothing."""
     files = _changed_files(page.changes)
     if not files:
         return True
@@ -346,30 +346,44 @@ async def _list_of(
 ) -> access_list.AccessList:
     """A changed file's list as the mirror turn reads it: from the permissions the change
     list gave with the file or, where Drive leaves them out (a shared drive's file, one the
-    account may not share), from a read of them now. `unread` for a file removed or in the
-    trash. A rate limit or a refused credential raises, and so does a read that a later try
-    may pass (no answer, a 5xx) while the page `may_wait`: the drain reads the page again
-    next turn. Every other read that gives no list (a 404 or 403, another 4xx, a redirect, a
-    body that is not JSON, or a read a later try may pass once the page may wait no longer)
-    leaves the file with no list (`unread`, or a connected source's owner alone) until a
-    later read of its list, and `listless` gathers it: one such file stops no other, and one
-    whose read keeps failing does not stop the feed."""
+    account may not share), from a read of them now (`_permissions`). `unread` for a file
+    removed or in the trash. A file whose read gives no list reads as one with none
+    (`unread`, or a connected source's owner alone) until a later read of its list, and
+    `listless` gathers it: one such file stops no other, and one whose read keeps failing
+    does not stop the feed."""
     if change.file is None:
         return access_list.UNREAD
     if "permissions" in change.file:
         return reads.access_of(src, change.file["permissions"])
-    try:
-        permissions = await gdrive.file_permissions(token, change.file_id)
-    except (gdrive.RateLimited, gdrive.CredentialRefused):
-        raise
-    except gdrive.VendorError as e:
-        if may_wait and (isinstance(e, Unreachable) or e.status >= 500):
-            raise
-        permissions = None
+    permissions = await _permissions(token, change.file_id, reads.pace_s, may_wait=may_wait)
     if permissions is None:
         listless.add(change.file_id)
     await asyncio.sleep(reads.pace_s)
     return reads.access_of(src, permissions)
+
+
+async def _permissions(
+    token: Credential, file_id: str, pace_s: float, *, may_wait: bool
+) -> list[dict[str, Any]] | None:
+    """A file's permissions read now; None when the store gives no list (a 404 or 403,
+    another 4xx, a redirect, a body that is not JSON). A rate limit, a refused credential or
+    a read with no answer raises, and the drain reads the page again next turn: no answer is
+    the store's state, not the file's, so it ends the page at once whatever the feed's age.
+    A 5xx raises too while the page `may_wait`; past that it is asked once more after the
+    pace, and a second 5xx gives no list."""
+    for attempt in range(2):
+        if attempt:
+            await asyncio.sleep(pace_s)
+        try:
+            return await gdrive.file_permissions(token, file_id)
+        except (gdrive.RateLimited, gdrive.CredentialRefused, Unreachable):
+            raise
+        except gdrive.VendorError as e:
+            if e.status < 500:
+                return None
+            if may_wait:
+                raise
+    return None
 
 
 # -- the mirror turn ------------------------------------------------------------------------

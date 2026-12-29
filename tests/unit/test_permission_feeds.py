@@ -350,9 +350,9 @@ def _drained_ago(stored: _Store, minutes: float) -> None:
     stored.row = replace(stored.row, drained_to=datetime.now(UTC) - timedelta(minutes=minutes))
 
 
-@pytest.mark.parametrize(("minutes", "wait"), [(10, True), (29, True), (31, False), (50, False)])
+@pytest.mark.parametrize(("minutes", "waits"), [(10, True), (29, True), (31, False), (50, False)])
 async def test_a_page_may_wait_for_a_read_only_within_half_the_bound(
-    stored: _Store, minutes: float, wait: bool
+    stored: _Store, minutes: float, waits: bool
 ) -> None:
     _drained_ago(stored, minutes)
     told: list[bool] = []
@@ -362,7 +362,7 @@ async def test_a_page_may_wait_for_a_read_only_within_half_the_bound(
         return True
 
     await app.drain(KEY, _Feed({"c1": app.Page(("a",), "c2", NOW)}), apply, out_of_time=_time(5))
-    assert told == [wait]
+    assert told == [waits]
 
 
 # -- Drive's change list --------------------------------------------------------------------
@@ -681,6 +681,7 @@ def _applies(writer: _Writer, listless: set[str]) -> app.Apply:
         (REFUSED, 10),
         (REFUSED, 50),
         (NO_ANSWER, 10),
+        (NO_ANSWER, 50),  # no answer is the store's state, not the file's
         (UNAVAILABLE, 10),
     ],
 )
@@ -691,7 +692,8 @@ async def test_a_rate_limit_a_refused_credential_or_a_failed_read_stops_the_page
     fault: Exception,
     minutes: float,
 ) -> None:
-    monkeypatch.setattr(gdrive, "file_permissions", AsyncMock(side_effect=fault))
+    read = AsyncMock(side_effect=fault)
+    monkeypatch.setattr(gdrive, "file_permissions", read)
     writer.heads = {doc_address(ADDRESS): _head(b"old-group")}
     _drained_ago(stored, minutes)
     before = stored.row
@@ -699,14 +701,40 @@ async def test_a_rate_limit_a_refused_credential_or_a_failed_read_stops_the_page
     # The page is not applied and the row stays where it was: the next turn reads it again.
     with pytest.raises(type(fault)):
         await app.drain(KEY, _Feed({"c1": PAGE}), _applies(writer, set()), out_of_time=_time(5))
-    assert stored.row == before and writer.submitted == []
+    assert stored.row == before and writer.submitted == [] and read.await_count == 1
 
 
-@pytest.mark.parametrize("fault", [NO_ANSWER, UNAVAILABLE])
-async def test_past_half_the_bound_a_failed_read_fails_closed_and_the_page_goes_on(
-    monkeypatch: pytest.MonkeyPatch, stored: _Store, writer: _Writer, fault: Exception
+async def test_no_answer_ends_a_page_at_its_first_read_past_half_the_bound(
+    monkeypatch: pytest.MonkeyPatch, stored: _Store, writer: _Writer
 ) -> None:
-    monkeypatch.setattr(gdrive, "file_permissions", AsyncMock(side_effect=fault))
+    ids = [str(n) * 20 for n in range(10)]
+    page = app.Page(tuple({"fileId": i, "file": {"id": i}} for i in ids), "c2", NOW)
+    addresses = {f"{ADDRESS}/{n}": i for n, i in enumerate(ids)}
+
+    async def every_address(src: Any, files: Any, reads: Any) -> dict[str, str]:
+        return addresses
+
+    async def every_head(entry: Any, found: Any) -> dict[bytes, cb.StoredHead]:
+        return {doc_address(a): _head(b"old-group") for a in found}
+
+    monkeypatch.setattr(app, "_addresses", every_address)
+    monkeypatch.setattr(app, "_live_heads", every_head)
+    read = AsyncMock(side_effect=NO_ANSWER)
+    monkeypatch.setattr(gdrive, "file_permissions", read)
+    _drained_ago(stored, 50)
+    before = stored.row
+
+    # A stalled endpoint costs the page one read's timeout, not one per file.
+    with pytest.raises(Unreachable):
+        await app.drain(KEY, _Feed({"c1": page}), _applies(writer, set()), out_of_time=_time(5))
+    assert read.await_count == 1 and stored.row == before and writer.submitted == []
+
+
+async def test_past_half_the_bound_a_second_5xx_fails_closed_and_the_page_goes_on(
+    monkeypatch: pytest.MonkeyPatch, stored: _Store, writer: _Writer
+) -> None:
+    read = AsyncMock(side_effect=[UNAVAILABLE, UNAVAILABLE])
+    monkeypatch.setattr(gdrive, "file_permissions", read)
     writer.heads = {doc_address(ADDRESS): _head(b"old-group")}
     _drained_ago(stored, 40)
     listless: set[str] = set()
@@ -718,8 +746,34 @@ async def test_past_half_the_bound_a_failed_read_fails_closed_and_the_page_goes_
     # The copy admits nobody, the file is counted for the turn's note, and the row moves on.
     ((entry,),) = writer.submitted
     assert entry.group == groups.list_group(8, UUID(FEED_SID), UNREAD)
-    assert listless == {"f" * 20} and found.pages == 1
+    assert listless == {"f" * 20} and found.pages == 1 and read.await_count == 2
     assert stored.row is not None and stored.row.cursor == "c2"
+
+
+async def test_past_half_the_bound_a_5xx_is_asked_once_more_after_the_pace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    anyone = [{"type": "anyone", "role": "reader"}]
+    read = AsyncMock(side_effect=[UNAVAILABLE, anyone])
+    monkeypatch.setattr(gdrive, "file_permissions", read)
+    slept: list[float] = []
+
+    async def sleep(s: float) -> None:
+        slept.append(s)
+
+    monkeypatch.setattr(app.asyncio, "sleep", sleep)
+    seen: list[Any] = []
+
+    def access_of(src: Any, permissions: Any) -> AccessList:
+        seen.append(permissions)
+        return BOBS
+
+    reads = replace(READS, access_of=access_of, pace_s=0.25)
+    listless: set[str] = set()
+    found = await app._list_of(_drive(), "tok", _change(), reads, listless, may_wait=False)
+    # The second answer is the file's list: one blip does not darken it for a cycle.
+    assert found == BOBS and seen == [anyone] and listless == set()
+    assert read.await_count == 2 and slept == [0.25, 0.25]
 
 
 async def test_a_removed_file_reads_unread_with_no_read(monkeypatch: pytest.MonkeyPatch) -> None:
