@@ -10,8 +10,8 @@ name: lite
 # clean binary-only install on each supported platform and Python, started through the
 # SDK, a memory and a document through it; the cell every run has then runs ci.yml's
 # `no-network` check with the network fenced off) -> publish, in release.yml: it calls
-# this workflow at its tag, `pypi-lite` publishes both wheels of a final once the release
-# is out. Then `npm-lite` publishes the npx launcher and `pypi` the Python SDK that runs
+# this workflow at its tag. On a final, `pypi-server` and then `pypi-lite` publish the
+# wheels. Then `npm-lite` publishes the npx launcher and `pypi` the Python SDK that runs
 # that Lite.
 #
 # The smoke runs the whole server on chDB, so a change anywhere in what the server
@@ -197,7 +197,7 @@ jobs:
           name: lite-dist
           path: dist/
           if-no-files-found: error
-          # In a release run, as long as the run can be re-run: pypi-lite reads it.
+          # In a release run, as long as the run can be re-run: both PyPI jobs read it.
           retention-days: ${{ inputs.dry_run && 1 || inputs.release && 30 || 7 }}
 
   scan:

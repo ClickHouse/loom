@@ -721,8 +721,8 @@ runs `scripts/gates/no_network_smoke.py` against the installed Lite with the net
 fenced off ([what CI checks](../operations/run-with-no-network.md#what-ci-checks)). The
 workflow also packs the npx launcher and checks that it can invoke the Lite command from
 the built wheels on each platform. The release workflow calls it at the tag (`lite`). On
-a final release, `pypi-lite` publishes both wheels before `npm-lite` publishes the
-tested tarball. The Lite workflow runs on a pull request that touches anything the
+a final release, `pypi-server` publishes the server wheel, `pypi-lite` publishes the
+Lite wheel that pins it and `npm-lite` publishes the tested tarball. The Lite workflow runs on a pull request that touches anything the
 server wheel ships, the Python SDK the smoke drives or a script the smoke runs
 (`scripts/gates/lite_*.py`, `scripts/gates/no_network_*`), on every cell when Lite's own
 files change and on one cell (Linux x86_64, Python 3.12) otherwise, and on every cell on

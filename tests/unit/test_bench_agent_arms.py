@@ -70,6 +70,7 @@ from bench.agent_arms import (
 )
 from bench.agent_loop import BUDGET_MESSAGE, TOOL_SEARCH, LoopLimits, ToolOutcome, run_loop
 from bench.record_claude_code_request import PREVIEW_TEXTS, StubServer
+from server import __version__ as server_version
 from server.core.errors import PastTimeUnsupportedError
 from server.llm import traits
 from server.memory.app.past_time import instants_of
@@ -896,7 +897,11 @@ class _RecordedLoom:
     def __init__(self) -> None:
         self.replies: dict[str, deque[Any]] = defaultdict(deque)
         for call in FIXTURE["hook_calls"]:
-            self.replies[call["op"]].append(call["response"])
+            response = call["response"]
+            if call["op"] == "health":
+                # Replay with a matching server. The plugin tests cover the upgrade warning.
+                response = {**response, "version": server_version}
+            self.replies[call["op"]].append(response)
         self.ops: list[str] = []
         self.lock = threading.Lock()
 

@@ -58,34 +58,75 @@ def test_windows_service_installs_only_hashed_wheels() -> None:
         if "pip install" in line
     ]
     assert {"--user", "--require-hashes", "--only-binary=:all:", "--no-deps"} <= set(install)
-    # The test's requirements travel with the wheels but must stay out of the release.
-    requirements = install[install.index("-r") + 1]
-    assert any(
-        line.startswith("rm ") and requirements in line.split()
-        for step in _jobs("release.yml")["pypi-lite"]["steps"]
-        for line in step.get("run", "").splitlines()
-    )
+    assert install[install.index("-r") + 1] == "dist/windows-service.txt"
 
 
 def test_a_final_release_publishes_both_wheels_after_the_release_is_out() -> None:
     jobs = _jobs("release.yml")
     assert jobs["lite"]["uses"] == "./.github/workflows/lite.yml"
-    # A dry run keeps its files a day and runs apart from the tag's real run.
-    assert jobs["lite"]["with"] == {"release": True, "dry_run": "${{ inputs.dry_run == true }}"}
-    publish = jobs["pypi-lite"]
-    assert publish["environment"]["name"] == "pypi-lite"
-    assert publish["permissions"] == {"id-token": "write"}
-    assert publish["needs"] == ["version", "release-check", "lite"]
+    assert jobs["lite"]["with"] == {
+        "release": True,
+        "final": "${{ !inputs.dry_run && needs.version.outputs.prerelease != 'true' }}",
+        "dry_run": "${{ inputs.dry_run == true }}",
+    }
+    server = jobs["pypi-server"]
+    assert server["needs"] == ["version", "release-check", "lite"]
     for condition in (
         "needs.release-check.result == 'success'",
         "needs.lite.result == 'success'",
         "needs.version.outputs.prerelease != 'true'",
     ):
-        assert condition in publish["if"]
-    assert any(
-        str(step.get("uses", "")).startswith("pypa/gh-action-pypi-publish@")
-        for step in publish["steps"]
+        assert condition in server["if"]
+    assert "pypi-server" in jobs["pypi-lite"]["needs"]
+    assert "needs.pypi-server.result == 'success'" in jobs["pypi-lite"]["if"]
+
+
+@pytest.mark.parametrize(
+    ("job", "project", "environment"),
+    [
+        ("pypi-server", "server", "pypi-lite"),
+        ("pypi-lite", "lite", "pypi-lite-package"),
+    ],
+)
+def test_each_pending_publisher_gets_only_its_own_tested_wheel(
+    tmp_path: Path, job: str, project: str, environment: str
+) -> None:
+    publish = _jobs("release.yml")[job]
+    assert publish["environment"]["name"] == environment
+    assert publish["permissions"] == {"id-token": "write"}
+    download, select, upload = publish["steps"]
+    assert download["with"]["name"] == "lite-dist"
+    assert upload["uses"].startswith("pypa/gh-action-pypi-publish@")
+    assert upload["with"]["skip-existing"] is True
+    assert select["env"]["VERSION"] == "${{ needs.version.outputs.version }}"
+    dist = tmp_path / download["with"]["path"]
+    dist.mkdir()
+    for filename in ("lite-requirements.txt", "windows-service.txt", "other.whl"):
+        (dist / filename).touch()
+    for name in ("server", "lite"):
+        (dist / f"clickhouse_loom_{name}-1.5.0-py3-none-any.whl").write_text(name)
+    subprocess.run(
+        ["bash", "-eu", "-c", select["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "VERSION": "1.5.0"},
+        check=True,
     )
+    (wheel,) = (tmp_path / upload["with"]["packages-dir"]).iterdir()
+    assert wheel.name == f"clickhouse_loom_{project}-1.5.0-py3-none-any.whl"
+    assert wheel.read_text() == project
+
+
+def test_missing_lite_wheel_stops_the_server_upload(tmp_path: Path) -> None:
+    download, select, _ = _jobs("release.yml")["pypi-server"]["steps"]
+    dist = tmp_path / download["with"]["path"]
+    dist.mkdir()
+    (dist / "clickhouse_loom_server-1.5.0-py3-none-any.whl").touch()
+    result = subprocess.run(
+        ["bash", "-eu", "-c", select["run"]],
+        cwd=tmp_path,
+        env={**os.environ, "VERSION": "1.5.0"},
+    )
+    assert result.returncode != 0
 
 
 def test_npm_publishes_the_smoked_launcher_after_its_python_package() -> None:

@@ -77,7 +77,16 @@ def run(
 
 
 BUILD = {"version", "preflight", "clickhouse", "build", "verify", "rust-package", "lite"}
-REGISTRIES = {"pypi", "pypi-lite", "npm", "npm-lite", "npm-n8n", "mcp-registry", "crates-io"}
+REGISTRIES = {
+    "pypi",
+    "pypi-server",
+    "pypi-lite",
+    "npm",
+    "npm-lite",
+    "npm-n8n",
+    "mcp-registry",
+    "crates-io",
+}
 RELEASE = {"github-release", "sign-files", "attach-signatures"}
 OUTSIDE = {"release-check", "sdk-check"}
 PUBLISH = RELEASE | REGISTRIES | OUTSIDE
@@ -183,9 +192,11 @@ def test_a_final_requires_a_tested_lite_before_publication(
     assert not ran & (PUBLISH | {"docker-tag"})
 
 
-def test_a_failed_lite_upload_holds_both_clients_that_install_it() -> None:
-    ran = run(event="push", dry_run=None, published=False, fail=frozenset({"pypi-lite"}))
-    assert "pypi-lite" in ran
+@pytest.mark.parametrize("failed", ["pypi-server", "pypi-lite"])
+def test_a_failed_lite_upload_holds_both_clients_that_install_it(failed: str) -> None:
+    ran = run(event="push", dry_run=None, published=False, fail=frozenset({failed}))
+    assert "pypi-server" in ran
+    assert ("pypi-lite" in ran) == (failed == "pypi-lite")
     assert not ran & {"pypi", "sdk-check", "npm-lite"}
 
 
@@ -225,7 +236,7 @@ def test_a_candidates_sdk_does_not_wait_on_lite() -> None:
     ran = run(
         event="push", dry_run=None, published=False, prerelease=True, fail=frozenset({"lite"})
     )
-    assert "pypi" in ran and not ran & {"pypi-lite", "npm-lite"}
+    assert "pypi" in ran and not ran & {"pypi-server", "pypi-lite", "npm-lite"}
 
 
 def test_a_failed_outside_check_blocks_registry_publication() -> None:

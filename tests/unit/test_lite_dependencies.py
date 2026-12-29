@@ -324,8 +324,17 @@ def test_a_final_requires_lite_before_it_publishes_images_or_packages() -> None:
         value = job.get("needs", [])
         return [value] if isinstance(value, str) else list(value)
 
-    waiting = {name for name, job in jobs.items() if {"lite", "pypi-lite"} & set(needs(job))}
-    assert waiting == {"docker-tag", "github-release", "pypi-lite", "npm-lite", "pypi"}
+    waiting = {
+        name for name, job in jobs.items() if {"lite", "pypi-server", "pypi-lite"} & set(needs(job))
+    }
+    assert waiting == {
+        "docker-tag",
+        "github-release",
+        "pypi-server",
+        "pypi-lite",
+        "npm-lite",
+        "pypi",
+    }
 
 
 @pytest.mark.parametrize("minor", [12, 13])
