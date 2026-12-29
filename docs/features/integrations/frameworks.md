@@ -1748,9 +1748,9 @@ memory in the agent's namespace already says, with case and punctuation ignored,
 be judged a merge
 ([how a write is judged](../memory/conflicts-and-refusal.md#how-a-write-is-judged)):
 Loom then stores no row for the new key, so a `get` of that key returns nothing and
-the earlier memory keeps the value. Under a run, a value that a memory of another run
-or of no run already holds is stored, as a duplicate of it. A `put(..., index=False)`
-is compared with no memory.
+the earlier memory keeps the value. Under a run, the same match with a memory of
+another run or of no run is judged a duplicate instead: the row is stored, as a
+duplicate of it. A `put(..., index=False)` is compared with no memory.
 
 `LoomStore(agent, tags=[...], search_top_k_cap=50)` also stamps extra tags on every
 write and caps the rows one ranked search asks for. A ranked search ranks the bound
