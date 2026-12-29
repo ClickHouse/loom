@@ -263,9 +263,9 @@ def test_a_list_and_an_inspect_answer_the_option_a_mirrored_source_stores(
     body = KnowledgeSourceInspectInput(org=ORG, namespace=NS, name=NAME)
     assert asyncio.run(app.handle_knowledge_source_inspect(body)).disclosure == "off"
     # For the mirrored source alone, each read sends one statement for its mining view and
-    # one for the option, which the inspect reads sequentially.
-    view = ([NAME], False)
-    assert [read for read in asked if NAME in read[0]] == [view, view, view, ([NAME], True)]
+    # one for the option. An inspect sends both sequentially.
+    plain, sequential = ([NAME], False), ([NAME], True)
+    assert [read for read in asked if NAME in read[0]] == [plain, plain, sequential, sequential]
     # A row of an earlier source of the name is not this source's option.
     stale = {NAME: {"source_id": "other", "disclosure": "off"}}
 

@@ -3041,13 +3041,15 @@ async def handle_knowledge_source_inspect(
         registration = await _worker_registration(src, viewer, states.get(src.name), resources=True)
         lists = await exclusion_store.read(src.org, src.namespace, [src.name])
         excluded = _exclusions(src, lists.get(src.name))
-        views, mining_raw = await _governed(
-            src.org,
-            src.namespace,
-            [src],
-            states if _inspect_reads_state(src, details) else None,
-            op="knowledge.source.inspect",
-        )
+        # A replica behind an update of the controls would answer the options before it.
+        with sequential_reads():
+            views, mining_raw = await _governed(
+                src.org,
+                src.namespace,
+                [src],
+                states if _inspect_reads_state(src, details) else None,
+                op="knowledge.source.inspect",
+            )
         seen = await source_items_view.read(
             src.org,
             src.namespace,
