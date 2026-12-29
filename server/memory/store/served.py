@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Any
 
-from server.core import label_scope
+from server.core import label_scope, naming
 from server.core.ch_writes import async_insert_settings
 from server.core.datetimes import naive_utc_now
 from server.core.label_scope import LabelScope
@@ -63,7 +63,8 @@ async def record_served(
 
 # A key's served rows per agent, over its live rows inside the reader's scope (an event
 # lands on the newest copy inside the scope of the read that served it). Keyed on
-# (org, namespace, memory_id) for the few ids of the key.
+# (org, namespace, memory_id) for the few ids of the key: the ledger holds no label
+# column, so it takes the condition's names alone, the target and its readable shadow.
 _BY_AGENT_SQL = """
     SELECT agent,
            sum(served) AS n,
@@ -71,7 +72,7 @@ _BY_AGENT_SQL = """
            max(last_at) AS last_at
     FROM loom.memory_served_daily
     WHERE org = {org:String}
-      AND namespace = {ns:String}
+      AND /*key*/
       AND memory_id IN (
           SELECT memory_id FROM loom.memory FINAL
           WHERE org = {org:String} AND /*label*/
@@ -90,15 +91,19 @@ async def served_by_agent(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """Agent reads that returned a key, one row per agent: `n` all time, `n_30d`,
-    `last_at`, over the key's live rows inside `scope` (the reader's)."""
+    `last_at`, over the key's live rows inside `scope` (the reader's) that the request's
+    label condition admits. `namespace` is the stored row's, its target's or that target's
+    shadow: the key is read under the target's condition, as `by_key_sql` reads it, since a
+    condition with a shadow as its target holds none of that shadow's label sets and
+    would read every row of it."""
     from server.core.repo_base import _default_client
 
     ch = ch or _default_client()
     # `day` is the UTC date record_served wrote; the 30-day cutoff is bound in it too.
     since = naive_utc_now().date() - timedelta(days=30)
-    params: dict[str, Any] = {"org": org, "ns": namespace, "key": memory_key, "since": since}
+    params: dict[str, Any] = {"org": org, "key": memory_key, "since": since}
     sql = _BY_AGENT_SQL.replace("{scope}", scope_and(scope, params))
-    sql = await label_scope.filled(sql, params, org=org, targets=[namespace])
+    sql = await label_scope.filled(sql, params, org=org, targets=[naming.target_of(namespace)])
     return await ch.query_all(sql, params=params)
 
 

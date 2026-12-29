@@ -1,5 +1,6 @@
 """The served reads on clickhouse-local against the production tables: where a read lands,
-which rows of a key memory.get counts, and the window memory.health reads."""
+which rows of a key memory.get counts, under the request's label condition too, and the
+window memory.health reads."""
 
 from __future__ import annotations
 
@@ -10,7 +11,10 @@ from typing import Any
 
 import pytest
 
+from server.core import label_scope
 from server.core.datetimes import naive_utc_now
+from server.core.label_scope import LabelScope
+from server.core.naming import is_reserved_name, shadow_of
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.store import served
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -73,6 +77,88 @@ def test_the_key_counts_every_live_row_and_a_narrowed_reader_its_own(ch: KeptCH)
     assert _by_agent(ch) == [("mine", 1), ("wide", 2)]
     # u1 sees its own agent's read, never what landed on u2's copy
     assert _by_agent(ch, OWN_U1) == [("mine", 1)]
+
+
+S1 = "00000000-0000-0000-0000-0000000000b1"
+S2 = "00000000-0000-0000-0000-0000000000b2"
+# The label set of the shadow copy the request reads, and of the one it does not.
+READ_SET, HIDDEN_SET = 7, 8
+
+
+@pytest.fixture
+def labelled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
+    """Key `k` of namespace `n` and two copies of it in the shadow, each copy read once by
+    its own agent: one of a label set the request reads, one of a set it does not. The
+    request's scope reads that set in the shadow of each target, as the loader builds it:
+    a reserved name, a shadow among them, has no shadow of its own."""
+    db = KeptCH(tmp_path, ddl("memory"), ddl("memory_served_daily"))
+    today = naive_utc_now().date().isoformat()
+
+    def memory(namespace: str, agent: str, mid: str, label_set_id: int) -> str:
+        return (
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            " memory_id, value, version, updated_at, label_set_id) VALUES"
+            f" ('o', '{namespace}', '{agent}', '-', '-', 'k', '{mid}', 'v', 1,"
+            f" '2026-01-01 00:00:00', {label_set_id})"
+        )
+
+    def read(namespace: str, mid: str, agent: str, n: int) -> str:
+        return (
+            "INSERT INTO loom.memory_served_daily (org, namespace, memory_id, agent, day,"
+            f" served, last_at) VALUES ('o', '{namespace}', '{mid}', '{agent}', '{today}',"
+            f" {n}, '{today} 12:00:00')"
+        )
+
+    db.create(
+        memory("n", "w", M1, 0),
+        memory(shadow_of("n"), "a", S1, READ_SET),
+        memory(shadow_of("n"), "b", S2, HIDDEN_SET),
+        read("n", M1, "own", 1),
+        read(shadow_of("n"), S1, "readable", 2),
+        read(shadow_of("n"), S2, "hidden", 5),
+    )
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        readable = [t for t in targets or () if not is_reserved_name(t)]
+        return LabelScope(targets=targets, shadows={shadow_of(t): (READ_SET,) for t in readable})
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    return db
+
+
+def _labelled_by_agent(db: KeptCH, namespace: str) -> list[tuple[str, int]]:
+    rows = asyncio.run(served.served_by_agent("o", namespace, "k", ch=db))  # type: ignore[arg-type]
+    return sorted((r["agent"], int(r["n"])) for r in rows)
+
+
+def test_a_labelled_rows_breakdown_counts_only_the_copies_its_labels_admit(
+    labelled: KeptCH,
+) -> None:
+    """Fails when memory.get of a row stored in the shadow counts the reads of a shadow
+    copy whose label set the request does not read: its agent and count would say the
+    hidden row exists. The key's rows are those of the target's condition, the target's
+    own copy and the readable shadow copy, whichever of them the read resolved."""
+    assert _labelled_by_agent(labelled, shadow_of("n")) == [("own", 1), ("readable", 2)]
+
+
+def test_a_target_rows_breakdown_counts_its_readable_shadow_copy_as_the_worklist_does(
+    labelled: KeptCH,
+) -> None:
+    """Fails when memory.get of the target's own row leaves out the reads of the key's
+    readable shadow copy, which the worklist's served order counts (`by_key_sql`), or
+    counts the hidden copy's."""
+    assert _labelled_by_agent(labelled, "n") == [("own", 1), ("readable", 2)]
+
+    async def by_key() -> list[dict[str, Any]]:
+        params: dict[str, Any] = {
+            "org": "o",
+            "since": naive_utc_now().date() - timedelta(days=30),
+        }
+        scope = await label_scope.scope("o", ["n"])
+        return await labelled.query_all(served.by_key_sql(scope, params, ""), params)
+
+    (key,) = asyncio.run(by_key())
+    assert (key["memory_key"], int(key["served"]), int(key["agents"])) == ("k", 3, 2)
 
 
 def _health_rows(db: KeptCH, since: date, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
