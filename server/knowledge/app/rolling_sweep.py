@@ -56,7 +56,7 @@ from typing import Any, Final
 from server.auth import machines
 from server.code.app.index.pass_budget import PassBudget
 from server.core import instances, leases
-from server.core.ch import get_client, query_tag, sequential_reads
+from server.core.ch import decision_reads, get_client, query_tag, sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.vectors.index.domain import PURGE_DUE_BY
 from server.knowledge.app import (
@@ -172,7 +172,8 @@ async def run_once(*, stop_at: float, reads: PassReads) -> Tally:
         # nothing more.
         found += [s for s in active if is_assigned(s)]
         keyed = [(s, _state_key(s)) for s in await _homed(found) if has_home(s)]
-        states = await store.read_states_across({key: s.source_id for s, key in keyed})
+        with decision_reads():
+            states = await store.read_states_across({key: s.source_id for s, key in keyed})
         details = [(s, json_object(states.get(key, {}).get("detail", ""))) for s, key in keyed]
         windows = await _windows(details)
         now = utc_now()
@@ -897,13 +898,12 @@ async def _stamp_due(
     return not still and spent == ranges  # every range dropped
 
 
-def _began(detail: Mapping[str, Any], written_until: datetime) -> datetime | None:
+def _began(detail: Mapping[str, Any], until: datetime) -> datetime | None:
     """When the read of every edge in the window began (`rolling.TERMS_READ_AT_KEY`); None
-    for none, or for one an older process may have written after (`written_until`): its
-    cascade may have kept a stamped decision, or it may have mined a copy and recorded no
-    range."""
+    for none, or for one an older process may have written after (`until`): its cascade
+    may have kept a stamped decision, or it may have mined a copy and recorded no range."""
     began = parse_iso_aware(detail.get(rolling.TERMS_READ_AT_KEY))
-    return None if began is None or written_until > began else began
+    return None if began is None or until > began else began
 
 
 def _whole(
@@ -964,9 +964,11 @@ def _position(stored: object) -> tuple[str, str] | None:
 
 
 async def _read_state(src: KnowledgeSource) -> dict[str, Any]:
-    """The source's sync state's detail, with its maps (`_state_key`)."""
+    """The source's sync state's detail, with its maps (`_state_key`): a sequential
+    decision read, since it decides the source's window and what the sweep removes and
+    stamps."""
     org, ns, key = _state_key(src)
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         states = await store.read_states(org, ns, {key: src.source_id}, maps=True)
     return json_object((states.get(key) or {}).get("detail", ""))
 

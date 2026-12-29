@@ -53,6 +53,7 @@ from server.auth import (
     identity_index,
     jit,
     local_orgs,
+    machines,
     namespace_labels,
     namespace_rows,
     org_claims,
@@ -185,6 +186,7 @@ from server.knowledge.app import (
     recording_summaries,
     restore_reconcile,
     revocation_purge,
+    rolling_sweep,
     source_access,
     source_locate,
     source_search,
@@ -3116,6 +3118,20 @@ async def _audience_read_lists(client: _SettingsRecorder) -> None:
         )
 
 
+async def _rolling_pass_states(client: _SettingsRecorder) -> None:
+    """The rolling leg's read, once a pass, of its sources' sync states, which decide each
+    one's window and whether it is swept (`rolling_sweep.run_once`). The fleet gate and the
+    removed sources are stood in, and the pass starts past its deadline, so it sweeps
+    nothing."""
+    reads: Any = SimpleNamespace(active_sources=AsyncMock(return_value=[_ASSIGNED]))
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rolling_sweep, "get_client", lambda: client)
+        patch.setattr(machines, "fleet_at", AsyncMock(return_value=True))
+        patch.setattr(source_store, "removed_sources", AsyncMock(return_value=[]))
+        await rolling_sweep.run_once(stop_at=0.0, reads=reads)
+    assert len(client.sent) == 1
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -4800,6 +4816,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         lambda c: source_windows.fed_windows("acme", [(_ASSIGNED, {})])
     ),
     "sources' windows": _sequential(lambda c: source_windows.windows([_ASSIGNED])),
+    # The rolling leg's reads of a source's sync state, which decide its window, whether it
+    # is swept and what the sweep removes and stamps: the pass's read of them all, and each
+    # sweep's read again under its leases, at sequential consistency.
+    "rolling pass's sync states": _rolling_pass_states,
+    "rolling sweep's sync state": _sequential(lambda c: rolling_sweep._read_state(_ASSIGNED)),
     # A declassification's confirm widens exactly the rows its selection reads, and a
     # reviewed confirm settles the writes these read.
     "declassify selection": lambda c: declassify_store.select(
