@@ -140,10 +140,10 @@ _pinned: list[_Pin] = []
 _TRANSIT_S = 15.0
 # Past the server bound: the clock reading's own error and a commit's tail.
 _RELEASE_MARGIN_S = 5.0
-# (server clock in epoch seconds, time.monotonic()) at the last measure: the
+# (server clock in epoch seconds, time.monotonic()) at the measure kept: the
 # server's clock advances with the monotonic one, so a host clock step moves nothing.
 _server_anchor: tuple[float, float] | None = None
-_skew_at = -math.inf
+_skew_due = -math.inf  # when (monotonic) the clock is measured again
 _SKEW_REFRESH_S = 60.0
 # A clock reading slower than this is measured again this much later (`_measure_skew`).
 # not a setting: it stays below `_TRANSIT_S`, past which a late reading refuses every send.
@@ -389,11 +389,12 @@ def note_send(query_id: str, deadline: float = 0.0, max_s: float = 0.0) -> None:
 
 
 async def _measure_skew(ch: Any) -> None:
-    """A server-clock lower bound: its sampled stamp precedes receipt of the reply, by as
-    long as a stalled event loop took to read it. With a bound more than `_TRANSIT_S` behind
-    the server refuses every carried send, so of a slow reading and the last one the later
-    clock stays, and the next one comes `_SLOW_SAMPLE_S` later."""
-    global _server_anchor, _skew_at
+    """Measure the server's clock: a lower bound while that clock does not step back, since
+    the stamp precedes the receipt of the reply, by as long as a stalled event loop took to
+    read it. With a bound more than `_TRANSIT_S` behind the server refuses every carried
+    send, so of a slow reading and the one kept the later clock stays, and the next reading
+    comes `_SLOW_SAMPLE_S` later."""
+    global _server_anchor, _skew_due
     sent = time.monotonic()
     row = await ch.query_one("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
     back = time.monotonic()
@@ -403,11 +404,11 @@ async def _measure_skew(ch: Any) -> None:
     slow = back - sent > _SLOW_SAMPLE_S
     if not slow or known is None or server_s > known:
         _server_anchor = (server_s, back)
-    _skew_at = back - _SKEW_REFRESH_S + _SLOW_SAMPLE_S if slow else back
+    _skew_due = back + (_SLOW_SAMPLE_S if slow else _SKEW_REFRESH_S)
 
 
 def server_now() -> float | None:
-    """The server's clock (epoch seconds) as last measured; None before that."""
+    """The server's clock (epoch seconds) by the measure kept; None before the first."""
     if _server_anchor is None:
         return None
     server_s, mono = _server_anchor
@@ -486,8 +487,8 @@ def lease_writes_end() -> float | None:
 
 
 async def _refresh_skew(ch: Any) -> None:
-    if time.monotonic() - _skew_at > _SKEW_REFRESH_S:
-        with contextlib.suppress(Exception):  # the last measure stays
+    if time.monotonic() > _skew_due:
+        with contextlib.suppress(Exception):  # the measure kept stays
             await _measure_skew(ch)
 
 
@@ -887,11 +888,11 @@ async def carry_unknown_columns(
 
 
 def reset_for_tests() -> None:
-    global _watcher, _gen, _published, _read_ok, _watch_ch, _SETTLING, _server_anchor, _skew_at
+    global _watcher, _gen, _published, _read_ok, _watch_ch, _SETTLING, _server_anchor, _skew_due
     if _watcher is not None:
         _watcher.cancel()
     _watcher = _watch_ch = _SETTLING = None
-    _server_anchor, _skew_at = None, -math.inf
+    _server_anchor, _skew_due = None, -math.inf
     _pinned.clear()
     for t in _TABLES.values():
         t.stored = None
