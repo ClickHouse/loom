@@ -128,6 +128,23 @@ async def test_lowercase_field_and_a_plain_return() -> None:
         (_ORDER, "self.sku = sku", "self.record = sku"),
         (_ORDER, "render(sku.strip())", "render(sku.strip())\n        sku = sku.lower()"),
         (_ORDER, "render(sku.strip())", "render('fixed')"),
+        (
+            _ORDER,
+            "sku = render(sku.strip())",
+            "saved, sample = sku, 'fixed'\n        sku = render(sample)",
+        ),
+        (
+            _ORDER,
+            "sku = render(sku.strip())",
+            "saved, sku = sku, 'fixed'\n        sku = render(sku)",
+        ),
+        (_FORMAT, 'return " ".join(parts)', 'parts[:] = [code]\n    return " ".join(parts)'),
+        (_FORMAT, 'return " ".join(parts)', 'parts.clear()\n    return " ".join(parts)'),
+        (
+            _FORMAT,
+            "parts[i] = products[part]",
+            "parts[i] = products[part]\n            parts[i] = part",
+        ),
         (_ORDER, "render(sku.strip())", "render(str(1))"),
         (_ORDER, "sku = render(sku.strip())", "sample = 'fixed'\n        sku = render(sample)"),
         (_ORDER, "sku = render", "sku = 'fixed'\n        sku = render"),

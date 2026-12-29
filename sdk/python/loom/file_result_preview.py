@@ -58,13 +58,21 @@ def _flow(steps: list[ast.stmt], live: set[str]) -> set[str]:
                 isinstance(h.body[-1], ast.Raise) for h in handlers
             ):
                 live = _flow(body, live)
-            case ast.Assign([target], value):
-                items = target.elts if isinstance(target, ast.Tuple) else [target]
-                keys = {v.id for v in items if isinstance(v, ast.Name)}
-                depends = _uses(value, live)
-                live -= keys
-                if depends and len(keys) == len(items):
+            case ast.Assign([ast.Name(key)], value):
+                if _uses(value, live):
+                    live.add(key)
+                else:
+                    live.discard(key)
+            case ast.Assign([ast.Tuple(items)], ast.Call() as value) if all(
+                isinstance(item, ast.Name) for item in items
+            ):
+                # A decoder can supply several components in one call. A
+                # literal tuple may instead mix the input with fixed values.
+                keys = {item.id for item in items if isinstance(item, ast.Name)}
+                if _uses(value, live):
                     live.update(keys)
+                else:
+                    live -= keys
             case ast.Expr() | ast.Return() | ast.Raise():
                 pass
             case _:
@@ -165,6 +173,44 @@ def _returns(fn: ast.FunctionDef, helper: str, left: set[str]) -> bool:
     return False
 
 
+def _final_writes(loop: ast.For, result: str) -> bool:
+    # Each update must be a final guarded assignment in the loop. A
+    # later write or a bulk replacement could erase the selection.
+    indices = {n.id for n in ast.walk(loop.target) if isinstance(n, ast.Name)}
+    endings = {loop.body[-1]}
+    pending = list(endings)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.If):
+            for body in (node.body, node.orelse):
+                if body:
+                    endings.add(body[-1])
+                    pending.append(body[-1])
+    writes = {
+        end.targets[0] for end in endings if isinstance(end, ast.Assign) and len(end.targets) == 1
+    }
+    for step in ast.walk(loop):
+        if (
+            isinstance(step, ast.Attribute)
+            and isinstance(step.value, ast.Name)
+            and step.value.id == result
+        ):
+            return False
+        if (
+            isinstance(step, ast.Subscript)
+            and isinstance(step.value, ast.Name)
+            and step.value.id == result
+            and not isinstance(step.ctx, ast.Load)
+        ):
+            if (
+                not isinstance(step.slice, ast.Name)
+                or step.slice.id not in indices
+                or step not in writes
+            ):
+                return False
+    return True
+
+
 def _decision(fn: ast.FunctionDef, words: set[str], second: str) -> bool:
     # Require both an object and an action. An error message can refer to
     # the right item even when the user asks for a different transformation.
@@ -185,19 +231,22 @@ def _decision(fn: ast.FunctionDef, words: set[str], second: str) -> bool:
     if not words:
         return False
     # The conditional write must change a value used by the final return.
-    match fn.body[-1]:
-        case ast.Return(ast.Call(_, [ast.Name(result)], [])):
-            pass
+    match _body(fn):
+        case [
+            ast.Assign([ast.Name(collection)], ast.Call() as value),
+            ast.For(orelse=[]) as loop,
+            ast.Return(ast.Call(_, [ast.Name(result)], [])),
+        ]:
+            if (
+                result != collection
+                or not _uses(value, {param})
+                or _bindings(fn, namespace_only=True)[result] != 1
+                or not _uses(loop.iter, {result})
+            ):
+                return False
         case _:
             return False
-    if _bindings(fn, namespace_only=True)[result] != 1 or not any(
-        isinstance(step, ast.Assign)
-        and len(step.targets) == 1
-        and isinstance(step.targets[0], ast.Name)
-        and step.targets[0].id == result
-        and _uses(step.value, {param})
-        for step in fn.body[:-1]
-    ):
+    if not _final_writes(loop, result):
         return False
     branch = supported = False
     for node in ast.walk(fn):
