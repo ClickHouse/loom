@@ -494,7 +494,7 @@ async def _publish(org: str, namespace: str, offset: int) -> tuple[int, int]:
     rule = policy.promotion
     if not rule or not await gates.mode_on(org, namespace):
         return 0, 0
-    keys, next_offset = await store.publication_keys(
+    page, next_offset = await store.publication_keys(
         org,
         namespace,
         prefix=rule.key_prefix,
@@ -502,10 +502,10 @@ async def _publish(org: str, namespace: str, offset: int) -> tuple[int, int]:
         limit=settings.memory_proposals_scan_cap,
         offset=offset,
     )
-    if not keys:
+    if not page:
         return 0, 0
     pass_context.check_stop()
-    decided = await proposals.apply_policy(org, namespace, keys, publication_only=True)
+    decided = await proposals.apply_policy(org, namespace, publication_page=page)
     return len(decided), next_offset
 
 

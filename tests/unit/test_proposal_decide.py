@@ -1030,7 +1030,9 @@ async def test_an_unread_rule_refuses_the_proposers_batch(
 
 
 @needs_clickhouse
-@pytest.mark.parametrize("case", ["usual", "regraded", "scheduled", "bounded", "ambiguous"])
+@pytest.mark.parametrize(
+    "case", ["usual", "regraded", "scheduled", "bounded", "ambiguous", "untagged"]
+)
 async def test_graded_copy_is_published_once_across_member_keys(
     bench: _Bench, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -1042,15 +1044,16 @@ async def test_graded_copy_is_published_once_across_member_keys(
     from server.memory.app import team_promotion as team
     from server.memory.domain.delete_marks import copy_rule_trace
 
+    single = case in ("ambiguous", "untagged")
     policy = pp.ProposalPolicy(
         promotion=pp.TeamPromotion(
-            key_prefix="tips/", topic="lesson", min_contributors=1 if case == "ambiguous" else 2
+            key_prefix="tips/", topic="lesson", min_contributors=1 if single else 2
         )
     )
     keys = ["tips/a", "tips/b", "tips/c", "tips/d"]
     consent = set()
     for n, key in enumerate(keys, 1):
-        if case == "ambiguous" and n in (2, 4):
+        if single and n in (2, 4):
             continue
         origin = copy_rule_trace(f"member-{n}", 1)
         consent.add((origin, f"notes-{n}", f"member-{n}"))
@@ -1087,26 +1090,34 @@ async def test_graded_copy_is_published_once_across_member_keys(
     monkeypatch.setattr(team, "_consents", AsyncMock(return_value=consent))
     # A harm report on the second group must leave the first group eligible.
     monkeypatch.setattr(team.usage, "usage_totals", AsyncMock(return_value={_id(4): (0, 1, 0)}))
-    if case in ("scheduled", "bounded", "ambiguous"):
+    if single or case in ("scheduled", "bounded"):
         monkeypatch.setattr(team.settings, "memory_proposals_scan_cap", 2)
     if case == "ambiguous":
         # Another identity holds a pending proposal on the second key.
         await bench.seed(_row(5, keys[2], "An unrelated proposal."))
         assert await p.apply_policy(
-            "o", "n", [keys[0], keys[2]], publication_only=True, ch=bench.ch
+            "o", "n", publication_page={keys[0]: 1, keys[2]: 1}, ch=bench.ch
         ) == [(keys[0], "accept", grades[keys[0]])]
         heads = await bench.table()
         assert heads[(keys[0], _id(1))][0] == "active"
         for n in (3, 5):
             assert heads[(keys[2], _id(n))] == ("proposed", 1)
         return
-    if case == "scheduled":
+    if case in ("scheduled", "untagged"):
         from server.core import ch
         from server.memory.workers import curator as worker
 
         monkeypatch.setattr(ch, "get_client", lambda: bench.ch)
         monkeypatch.setattr(worker.store, "_default_client", lambda: bench.ch)
         monkeypatch.setattr(worker.gates, "mode_on", AsyncMock(return_value=True))
+        if case == "untagged":
+            # An identical untagged copy holds its own group without using the other slot.
+            await bench.seed(_row(5, "tips/z", "Check replica lag before the rollout."))
+            assert await worker._publish("o", "n", 0) == (1, 0)
+            assert await worker._publish("o", "n", 0) == (0, 0)
+            assert bench.mirrored == [keys[2]]
+            assert (await bench.table())[(keys[0], _id(1))] == ("proposed", 1)
+            return
         # The newer pair has a harm report. The next pass reaches the older pair.
         published, offset = await worker._publish("o", "n", 0)
         assert published == 0 and offset == 1
@@ -1131,7 +1142,7 @@ async def test_graded_copy_is_published_once_across_member_keys(
 
 
 @needs_clickhouse
-@pytest.mark.parametrize("status", ["proposed", "active", "rejected"])
+@pytest.mark.parametrize("status", ["proposed", "active", "rejected", "collision"])
 async def test_publication_rechecks_identical_copies_under_the_claim(
     bench: _Bench, monkeypatch: pytest.MonkeyPatch, status: str
 ) -> None:
@@ -1152,6 +1163,9 @@ async def test_publication_rechecks_identical_copies_under_the_claim(
     monkeypatch.setattr(team, "_supported", AsyncMock(return_value={first.memory_id}))
     async with team.publication("o", "n", selected, bench.ch) as guards:
         assert guards == {}
-    await bench.seed(_row(2, "tips/a", value, status=status))
+    if status == "collision":
+        await bench.seed(_row(2, "tips/b", "Different text.", user="member"))
+    else:
+        await bench.seed(_row(2, "tips/a", value, status=status))
     async with team.publication("o", "n", selected, bench.ch) as guards:
         assert guards is None

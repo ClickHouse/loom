@@ -799,8 +799,8 @@ async def publication_keys(
     limit: int,
     offset: int,
     ch: _CHClient | None = None,
-) -> tuple[list[str], int]:
-    """Page by identical text. Reserve room for all contributors to each selected key."""
+) -> tuple[dict[str, int], int]:
+    """Return each first key's reservation in the page and the next group offset."""
     params: dict[str, Any] = {
         "org": org,
         "prefix": prefix,
@@ -827,15 +827,15 @@ async def publication_keys(
         targets=[namespace],
     )
     rows = await (ch or _default_client()).query_all(sql, params=params)
-    keys: list[str] = []
+    page: dict[str, int] = {}
     remaining = limit
-    for row in rows:
+    for index, row in enumerate(rows):
         size = int(row["members"])
         if size > remaining:
-            return sorted(set(keys)), offset + len(keys)
+            return page, offset + index
         remaining -= size
-        keys.append(str(row["first_key"]))
-    return sorted(set(keys)), 0
+        page[str(row["first_key"])] = size
+    return page, 0
 
 
 async def opinion_rows(

@@ -84,6 +84,8 @@ async def candidates(
     heads: list[dict[str, Any]],
     ready: set[str],
     ch: Any,
+    *,
+    page: dict[str, int] | None = None,
 ) -> dict[str, list[Any]]:
     """One canonical key per identical fact. Every supporting copy must qualify.
 
@@ -104,7 +106,12 @@ async def candidates(
         # A grade can name several groups. Admit whole groups up to the read budget.
         keys: list[str] = []
         for members in sorted(groups.values()):
-            if members and members[0] in by_key and len(keys) + len(members) <= cap:
+            if not members or members[0] not in by_key:
+                continue
+            # An untagged sibling holds its own group without displacing the next.
+            if page is not None and page.get(members[0]) != len(members):
+                continue
+            if len(keys) + len(members) <= cap:
                 keys.extend(members)
         if not keys:
             return {}
@@ -161,6 +168,14 @@ async def publication(
                 yield None
                 return
             rows = [r for group in groups.values() for r in group]
+            # A different text under the same key is invisible to the hash lookup.
+            ids = {r.memory_key: str(r.memory_id) for r in rows}
+            current = await memory.pending_heads_by_keys(
+                org, namespace, sorted(ids), cap=len(ids), unambiguous_only=True, ch=ch
+            )
+            if {h["memory_key"]: str(h["memory_id"]) for h in current} != ids:
+                yield None
+                return
             supported = await _supported(org, namespace, rows, ch)
         if any(r.memory_id not in supported for r in rows):
             yield None

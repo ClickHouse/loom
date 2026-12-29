@@ -1170,12 +1170,20 @@ async def _retire_replaced(org: str, namespace: str, kept: list[tuple[Any, list[
 
 
 async def apply_policy(
-    org: str, namespace: str, keys: list[str], *, ch: Any = None, publication_only: bool = False
+    org: str,
+    namespace: str,
+    keys: list[str] | None = None,
+    *,
+    ch: Any = None,
+    publication_page: dict[str, int] | None = None,
 ) -> list[tuple[str, Decision, GradedCounts]]:
-    """Apply rejection and publication independently after a grade. Ambiguous
-    keys, missing evidence and changed texts stay on trial."""
+    """Apply rejection and publication after a grade. A scheduled page checks
+    publication alone, within the number of copies reserved for each group."""
     import server.memory.store as memory_repo
 
+    publication_only = publication_page is not None
+    if publication_page is not None:
+        keys = sorted(publication_page)
     if ch is None:
         from server.core.ch import get_client
 
@@ -1249,7 +1257,9 @@ async def apply_policy(
             and c.passes >= max(rule.min_passes, policy.min_passes)
             and not c.fails
         }
-        copies = await team_promotion.candidates(org, namespace, rule, heads, ready, ch)
+        copies = await team_promotion.candidates(
+            org, namespace, rule, heads, ready, ch, page=publication_page
+        )
         if copies:
             results = await decide(
                 org,

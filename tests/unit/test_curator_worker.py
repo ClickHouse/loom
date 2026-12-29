@@ -2228,7 +2228,7 @@ async def test_later_member_contribution_gets_another_publication_check(
     policy = ProposalPolicy(promotion=TeamPromotion(topic="lesson", key_prefix="tips/"))
     monkeypatch.setattr(worker.proposals, "policy_for", AsyncMock(return_value=policy))
     monkeypatch.setattr(gates, "mode_on", AsyncMock(return_value=True))
-    scan = AsyncMock(return_value=(["tips/runbook"], 8))
+    scan = AsyncMock(return_value=({"tips/runbook": 1}, 8))
     monkeypatch.setattr(store, "publication_keys", scan)
     decide = AsyncMock(return_value=[("tips/runbook", "accept", {})])
     monkeypatch.setattr(worker.proposals, "apply_policy", decide)
@@ -2241,7 +2241,7 @@ async def test_later_member_contribution_gets_another_publication_check(
         limit=settings.memory_proposals_scan_cap,
         offset=7,
     )
-    decide.assert_awaited_once_with("o", "team", ["tips/runbook"], publication_only=True)
+    decide.assert_awaited_once_with("o", "team", publication_page={"tips/runbook": 1})
 
 
 @needs_clickhouse
@@ -2272,4 +2272,4 @@ async def test_publication_filters_before_the_scan_cap(
     decide = AsyncMock(return_value=[("tips/a", "accept", {})])
     monkeypatch.setattr(worker.proposals, "apply_policy", decide)
     assert await worker._publish("o", "team", 0) == (1, 0)
-    decide.assert_awaited_once_with("o", "team", ["tips/a", "tips/b"], publication_only=True)
+    decide.assert_awaited_once_with("o", "team", publication_page={"tips/a": 1, "tips/b": 1})
