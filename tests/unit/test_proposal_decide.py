@@ -440,7 +440,9 @@ async def test_the_owner_policy_leaves_a_shared_key_to_a_person(
         _row(3, "shared", "failed for another", user="u2", version=2),
     )
     rejected = await p.apply_policy("o", "n", ["lone", "shared"], ch=bench.ch)
-    assert [(key, decision) for key, decision, _ in rejected] == [("lone", "reject")]
+    assert [(d.memory_key, d.decision, d.row.memory_id) for d in rejected] == [
+        ("lone", "reject", _id(1))
+    ]
     table = await bench.table()
     assert table[("lone", _id(1))][0] == "rejected"
     assert table[("shared", _id(2))] == ("proposed", 1)
@@ -457,6 +459,94 @@ async def test_the_owner_policy_leaves_a_shared_key_to_a_person(
     )
     assert (left.decided, left.code) == (False, "ambiguous")
     assert left.reason == "several pending proposals of this key match"
+
+
+# A removal entry the proposal on trial carries: a grader who does not hold it is not
+# served the row.
+_REMOVAL = "finance#0:default_label"
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("case", ["hidden", "admitted", "unreadable", "unverified"])
+async def test_a_grade_names_only_the_decided_proposals_its_caller_reads(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The owner policy rejects a proposal its graded runs used, whose row carries a
+    removal entry. The rejection is the namespace's: it is written and audited whatever
+    the grader reads. `run.grade`'s answer names it only to a grader whose label scope
+    admits the row (`admitted`), never to one who does not hold the entry (`hidden`), and
+    not when the grader's label scope cannot be read once the decision landed
+    (`unreadable`) or rests on a grant check that could not be verified (`unverified`),
+    which marks the request unverified. Fails when the answer names a decision on a row
+    the grader is not served."""
+    from server.auth import fail_closed
+    from server.core import label_scope, request_work
+    from server.core.errors import OverloadedError
+    from server.core.label_scope import LabelScope
+    from server.tasks.api.models_run import RunGradeInput
+    from server.tasks.app import run as run_handlers
+    from server.tasks.store import runs as runs_store
+
+    policy = pp.ProposalPolicy(mode="auto", reject_after_fails=2)
+
+    async def auto(*_a: Any, **_k: Any) -> pp.ProposalPolicy:
+        return policy
+
+    async def failed(*_a: Any, **_k: Any) -> dict[str, p.GradedCounts]:
+        return {"trial": p.GradedCounts(fails=2)}
+
+    monkeypatch.setattr(p, "policy_for", auto)
+    monkeypatch.setattr(p, "graded_counts", failed)
+    no_text_history(monkeypatch)
+    trial = _row(1, "trial", "a fact on trial")
+    await bench.ch.execute(
+        f"INSERT INTO loom.memory ({_COLUMNS}, reach_removed) VALUES {trial[:-1]}, ['{_REMOVAL}'])"
+    )
+
+    async def grader_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        hiding = LabelScope(targets=targets, unheld={t: (_REMOVAL,) for t in targets or ()})
+        if bench.audits and case == "unreadable":
+            raise OverloadedError("the grants could not be read")
+        if bench.audits and case == "unverified":
+            fail_closed.note_answered_unverified()
+            return hiding
+        return hiding if case == "hidden" else LabelScope(targets=targets)
+
+    monkeypatch.setattr(label_scope, "_loader", grader_scope)
+    run = {c: "" for c in runs_store.RUN_COLUMNS} | {
+        "org": "o",
+        "namespace": "n",
+        "run_id": "r1",
+        "status": "completed",
+        "memories_used": ["trial"],
+        "graded_at": None,
+        "completed_at": None,
+        "started_at": None,
+    }
+    written: list[dict[str, Any]] = []
+
+    async def to_grade(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [run]
+
+    async def insert_runs(_ch: Any, rows: list[dict[str, Any]]) -> None:
+        written.extend(rows)
+
+    monkeypatch.setattr(runs_store, "runs_to_grade", to_grade)
+    monkeypatch.setattr(runs_store, "insert_runs", insert_runs)
+    monkeypatch.setattr(run_handlers, "get_client", lambda: bench.ch)
+    request_work.begin()
+    out = await run_handlers.handle_run_grade(
+        RunGradeInput(org="o", namespace="n", run_id="r1", grade="fail", source="ci")
+    )
+    assert [r["grade"] for r in written] == ["fail"]
+    assert (await bench.table())[("trial", _id(1))][0] == "rejected"
+    assert [(a["memory_key"], a["event"]) for a in bench.audits[0]] == [
+        ("trial", "memory.proposal_reject")
+    ]
+    assert out.memories_counted == 1
+    named = [(d.memory_key, d.decision, d.passes, d.fails) for d in out.proposals_decided]
+    assert named == ([("trial", "reject", 0, 2)] if case == "admitted" else [])
+    assert fail_closed.answered_unverified() is (case in ("unreadable", "unverified"))
 
 
 @needs_clickhouse
@@ -1095,9 +1185,12 @@ async def test_graded_copy_is_published_once_across_member_keys(
     if case == "ambiguous":
         # Another identity holds a pending proposal on the second key.
         await bench.seed(_row(5, keys[2], "An unrelated proposal."))
-        assert await p.apply_policy(
+        published = await p.apply_policy(
             "o", "n", publication_page={keys[0]: 1, keys[2]: 1}, ch=bench.ch
-        ) == [(keys[0], "accept", grades[keys[0]])]
+        )
+        assert [(d.memory_key, d.decision, d.counts) for d in published] == [
+            (keys[0], "accept", grades[keys[0]])
+        ]
         heads = await bench.table()
         assert heads[(keys[0], _id(1))][0] == "active"
         for n in (3, 5):
@@ -1132,7 +1225,10 @@ async def test_graded_copy_is_published_once_across_member_keys(
         assert reads[1] == {keys[0]: reads[0][keys[0]]}
         assert (await bench.table())[(keys[0], _id(1))] == ("proposed", 1)
         return
-    assert decisions == [(keys[0], "accept", grades[keys[0]])]
+    # The accepted row is the group's first copy, which the answer of a grade judges.
+    assert [(d.memory_key, d.decision, d.counts, d.row.memory_id) for d in decisions] == [
+        (keys[0], "accept", grades[keys[0]], _id(1))
+    ]
     assert await p.apply_policy("o", "n", keys, ch=bench.ch) == []
     heads = await bench.table()
     assert heads[(keys[0], _id(1))][0] == "active"

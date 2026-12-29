@@ -25,15 +25,16 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Any, Final, Literal, get_args
+from typing import TYPE_CHECKING, Any, Final, Literal, get_args
 
-from server.auth.fail_closed import note_answered_unverified
+from server.auth.fail_closed import note_answered_unverified, noting_unverified
 from server.code.app.coding_session_reach import session_reach
 from server.code.domain.clients import PLUGIN_HOOK_CLIENTS
-from server.core import org_registry, turn_labels
+from server.core import label_scope, org_registry, turn_labels
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import UNIX_EPOCH, iso_utc_ms, to_naive_utc, to_naive_utc_second
 from server.core.datetimes import naive_utc_now as _now
+from server.core.diagnostics import private_work
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
@@ -120,6 +121,9 @@ from server.tasks.domain.states import RunStatus
 from server.tasks.store import run_state
 from server.tasks.store import runs as runs_store
 from server.tasks.store.rows import RunLedgerRow
+
+if TYPE_CHECKING:
+    from server.memory.app.proposals import PolicyDecision
 
 log = logging.getLogger(__name__)
 
@@ -1963,7 +1967,7 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
         to_write.append(row)
     if to_write:
         await runs_store.insert_runs(ch, to_write)
-    decided: list[Any] = []
+    decided: list[PolicyDecision] = []
     # Reapply the policy even on an unchanged grade so a newly enabled rule can act.
     if counted:
         try:
@@ -1978,11 +1982,42 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
         skipped_active=skipped_active,
         unchanged=unchanged,
         memories_counted=len(counted),
-        proposals_decided=[
-            RunGradeProposal(memory_key=k, decision=d, passes=c.passes, fails=c.fails)
-            for k, d, c in decided
-        ],
+        proposals_decided=await _decisions_served(input.org, input.namespace, decided),
     )
+
+
+async def _decisions_served(
+    org: str, namespace: str, decided: Sequence[PolicyDecision]
+) -> list[RunGradeProposal]:
+    """The decisions of `decided` whose row the caller's label scope admits
+    (`label_scope.admits`). The namespace's rules decide for the namespace whatever the
+    grader reads (`proposals.apply_policy`), and any writer grades, so a decision on a row
+    the caller is not served is left out, with its key and counts. The scope is resolved
+    as private work: the judging adds nothing to the request's counted work, whether or
+    not a decided row is hidden. A scope that cannot be read leaves out every decision,
+    and one that rests on a grant check that could not be verified leaves out the rows it
+    hides; either marks the request unverified."""
+    if not decided:
+        return []
+    label: label_scope.LabelScope | None = None
+    try:
+        with private_work():
+            label, unverified = await noting_unverified(label_scope.scope(org, [namespace]))
+    except Exception as e:  # noqa: BLE001 — the grade landed; an unread label scope names none
+        log.warning("run.grade: label scope of %s unread: %s", namespace, e)
+        unverified = True
+    if unverified:
+        note_answered_unverified()
+    return [
+        RunGradeProposal(
+            memory_key=d.memory_key,
+            decision=d.decision,
+            passes=d.counts.passes,
+            fails=d.counts.fails,
+        )
+        for d in decided
+        if label is not None and d.row is not None and label_scope.admits(d.row, label)
+    ]
 
 
 async def fill_summary_from_brief(

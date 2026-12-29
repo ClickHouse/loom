@@ -36,7 +36,7 @@ import time
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from fastapi import HTTPException
 
@@ -329,6 +329,19 @@ class DecideResult:
     # The references an accepted row keeps to the documents it cites, as stored.
     references: list[dict[str, Any]] = field(default_factory=list)
     version_text: str = ""  # the version written by this decision
+    # The whole row decided, as read for the decision, whose label columns its decided
+    # version carries; None when nothing was decided.
+    row: Any = field(default=None, repr=False, compare=False)
+
+
+class PolicyDecision(NamedTuple):
+    """A proposal the namespace's rules decided (`apply_policy`): its key, the decision,
+    the graded counts it was decided on, and the row decided (`DecideResult.row`)."""
+
+    memory_key: str
+    decision: Literal["accept", "reject"]
+    counts: GradedCounts
+    row: Any
 
 
 def _undecided(
@@ -508,6 +521,7 @@ async def decide(
                 self_accepted=kind == SELF_ACCEPTED,
                 references=_references(row, decision),
                 version_text=str(to_write[-1]["version"]),
+                row=row,
             )
         )
     async with team_promotion.publication(
@@ -1176,9 +1190,11 @@ async def apply_policy(
     *,
     ch: Any = None,
     publication_page: dict[str, int] | None = None,
-) -> list[tuple[str, Decision, GradedCounts]]:
+) -> list[PolicyDecision]:
     """Apply rejection and publication after a grade. A scheduled page checks
-    publication alone, within the number of copies reserved for each group."""
+    publication alone, within the number of copies reserved for each group. The rules
+    decide for the namespace, whatever its caller reads: each decision names its row,
+    by which a caller's answer is narrowed to what it is served."""
     import server.memory.store as memory_repo
 
     publication_only = publication_page is not None
@@ -1220,7 +1236,7 @@ async def apply_policy(
         and policy.mode == "auto"
         and policy_verdict(policy, counts.get(key, GradedCounts())) == "reject"
     ]
-    decisions: list[tuple[str, Decision, GradedCounts]] = []
+    decisions: list[PolicyDecision] = []
     if rejected:
         results = await decide(
             org,
@@ -1234,7 +1250,9 @@ async def apply_policy(
             ch=ch,
         )
         decisions.extend(
-            (r.memory_key, "reject", counts[r.memory_key]) for r in results if r.decided
+            PolicyDecision(r.memory_key, "reject", counts[r.memory_key], r.row)
+            for r in results
+            if r.decided
         )
     if rule := policy.promotion:
         # A key can appear in a run before the first copy ever existed. Only
@@ -1277,6 +1295,8 @@ async def apply_policy(
                 ch=ch,
             )
             decisions.extend(
-                (r.memory_key, "accept", counts[r.memory_key]) for r in results if r.decided
+                PolicyDecision(r.memory_key, "accept", counts[r.memory_key], r.row)
+                for r in results
+                if r.decided
             )
     return decisions

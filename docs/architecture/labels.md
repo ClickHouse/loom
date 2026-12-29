@@ -788,6 +788,15 @@ carries no removal entry the row does not (`record_kinds.assesses`), so every re
 row can read the experiment its status names, and the write answers only the status of
 rows its caller may read.
 
+The owner's proposal rules decide for the namespace too: `proposals.apply_policy` reads the
+pending rows of the graded keys and their groups with no label condition, so what a grader
+may read changes no rejection or publication. `run.grade` takes any writer, and its
+`proposals_decided` names only the decisions whose row the grader's scope admits
+(`admits` on each decided row), with no key or count of the others. The scope is resolved
+as private work, so the judging adds nothing to the request's counted work. A scope that
+cannot be read names no decision, and one that rests on a grant check that could not be
+verified leaves out the rows it hides; either marks the request unverified.
+
 A memory search computes the scope of each namespace it reads once
 (`retrieval.label.labelled`, held as `SearchQuery.label`), and every leg renders that one
 scope: `search_sql.names_sql` where the leg resolves versions, `search_sql.names_key_sql`
