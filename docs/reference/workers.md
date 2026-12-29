@@ -260,8 +260,7 @@ The entries a deferred extraction did not write are not on its queue row. The
 the count and the keys: a pinned key, a locked key, a text a required regression suite
 holds, and a key that holds a fact where the namespace requires independent review
 ([under the review rule](../features/memory/extraction.md#under-the-review-rule)). The
-counter `loom.memory.writes` counts the pinned, the locked and the review-rule skips
-under the outcome `rejected`.
+counter `loom.memory.writes` counts each of these skips under the outcome `rejected`.
 
 ## Reading the table
 
