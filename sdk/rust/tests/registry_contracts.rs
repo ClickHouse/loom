@@ -13379,9 +13379,19 @@ fn decision_review() {
         "decision.review:as_admin"
     );
     assert_eq!(
+        encoded["review_rule"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "decision.review:review_rule"
+    );
+    assert_eq!(
         encoded["stored_people"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "decision.review:stored_people"
+    );
+    assert_eq!(
+        encoded["dry_run"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.review:dry_run"
     );
 }
 #[test]
@@ -13403,6 +13413,16 @@ fn decision_review_queue() {
         encoded["older_total"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "decision.review_queue:older_total"
+    );
+    assert_eq!(
+        encoded["no_reviewer_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "decision.review_queue:no_reviewer_count"
+    );
+    assert_eq!(
+        encoded["no_reviewer_capped"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "decision.review_queue:no_reviewer_capped"
     );
     assert_eq!(
         encoded["next_cursor"],

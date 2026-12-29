@@ -155,6 +155,19 @@ def calls(computed: Calls, monkeypatch: pytest.MonkeyPatch) -> Calls:
     return computed
 
 
+@pytest.fixture
+def invalid_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The entry keyed `invalid` has a body its write alone refuses before the write."""
+    body_of = bulk_labels._alone_body
+
+    def alone_body(input: Any, entry: Any, label: Any, **options: bool) -> Any:
+        if entry.memory_key == "invalid":
+            MemorySetInput.model_validate({"org": "acme"})
+        return body_of(input, entry, label, **options)
+
+    monkeypatch.setattr(bulk_labels, "_alone_body", alone_body)
+
+
 def _input(*entries: dict[str, Any]) -> MemoryBulkSetInput:
     return MemoryBulkSetInput(org="acme", namespace="c", agent="a", entries=list(entries))
 
@@ -682,23 +695,14 @@ async def test_an_import_dry_run_answers_a_write_alone_as_the_real_run_does(
     assert len(importing) == 1  # the real run's link alone
 
 
-async def test_any_other_4xx_of_a_write_alone_answers_its_entry(
-    calls: Calls, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.usefixtures("invalid_body")
+async def test_any_other_4xx_of_a_write_alone_answers_its_entry(calls: Calls) -> None:
     """Fails when a refusal of a labelled entry's own write that the batch answers for the
     whole call (a quota, an invalid field) fails the call after the other entries were
     stored, or when a 5xx is answered on the entry."""
     calls.raises = {
         "over-quota": QuotaExceededError("memories", 10, 10, 1, "2026-01-01T00:00:00+00:00")
     }
-    body_of = bulk_labels._alone_body
-
-    def alone_body(input: Any, entry: Any, label: Any, **options: bool) -> Any:
-        if entry.memory_key == "invalid":
-            MemorySetInput.model_validate({"org": "acme"})
-        return body_of(input, entry, label, **options)
-
-    monkeypatch.setattr(bulk_labels, "_alone_body", alone_body)
     out, _ = await bulk_labels.write_labelled(
         _input(
             {"memory_key": "plain", "value": "one"},
@@ -781,6 +785,7 @@ async def test_each_entry_to_write_alone_past_the_bound_is_refused_on_its_own(
     assert found[-2] == R1 and out.labels_applied == labels.ALONE_MAX + 1
 
 
+@pytest.mark.usefixtures("invalid_body")
 @pytest.mark.parametrize("dry_run", [False, True], ids=["write", "dry run"])
 async def test_an_entry_refused_before_a_write_counts_rejected_once(
     calls: Calls, monkeypatch: pytest.MonkeyPatch, dry_run: bool
@@ -793,19 +798,12 @@ async def test_an_entry_refused_before_a_write_counts_rejected_once(
     counted: list[str] = []
     monkeypatch.setattr(metrics, "record_memory_write", lambda *, outcome: counted.append(outcome))
     monkeypatch.setattr(labels, "ALONE_MAX", 3)
-    body_of = bulk_labels._alone_body
-
-    def alone_body(input: Any, entry: Any, label: Any, **options: bool) -> Any:
-        if entry.memory_key == "invalid":
-            MemorySetInput.model_validate({"org": "acme"})
-        return body_of(input, entry, label, **options)
 
     async def file_under_person(_ctx: Any, label: LabelSet, body: Any) -> LabelSet:
         if body.memory_key == "for_another":
             raise ValidationError(labels.PERSON_ENTRY_USER_TEXT, reason="person_entry_user")
         return label
 
-    monkeypatch.setattr(bulk_labels, "_alone_body", alone_body)
     monkeypatch.setattr(labels, "file_under_person", file_under_person)
     out, _ = await bulk_labels.write_labelled(
         _input(

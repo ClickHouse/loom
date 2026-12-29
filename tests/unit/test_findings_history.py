@@ -376,6 +376,27 @@ async def test_a_writer_gets_no_stored_count_of_the_namespaces_waiting_correctio
 
 
 @needs_clickhouse
+async def test_a_viewer_gets_no_stored_count_of_decisions_whose_owner_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a viewer, whom the worklist counts only the private decisions they review
+    and none of the namespace's own, is answered the stored count of the decisions whose
+    owner left in any field, or when `not_shown` does not name the key; and when a writer,
+    who counts the namespace's own decisions as the stored count does, or an admin does
+    not get the count."""
+    key, proposals = f"worklist.{worklist.DECISION_OWNER_INACTIVE}", "worklist.proposal"
+    rows = [_stored(0, {key: 3, proposals: 1})]
+    out = await _read(monkeypatch, rows, role="viewer")
+    assert out.not_shown == [key]
+    assert key not in out.model_dump_json(exclude={"not_shown"})
+    assert out.days[0].counts == {proposals: 1}
+
+    for role in ("writer", "admin"):
+        shown = await _read(monkeypatch, rows, role=role)
+        assert shown.not_shown == [] and shown.days[0].counts == {key: 3, proposals: 1}, role
+
+
+@needs_clickhouse
 async def test_a_day_whose_only_skipped_rule_is_not_shown_is_complete_for_the_caller(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

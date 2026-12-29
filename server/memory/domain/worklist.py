@@ -68,6 +68,10 @@ DECISION_OWNER_INACTIVE = "decision_owner_inactive"
 # The kind of a collection's per-item decisions no list admits anyone to
 # (`server.memory.app.decision_orphans`): one entry a collection, its count on the entry.
 DECISION_ORPHANED = "decision_orphaned"
+# The kind of a collection's per-item decisions whose owner the list of their item no
+# longer admits (`server.memory.app.decision_review_rights`): one entry a collection, its
+# count on the entry, listed to the decisions' reviewers.
+DECISION_OWNER_UNADMITTED = "decision_owner_unadmitted"
 # The kind of the rows stored as a duplicate of another live row.
 DUPLICATE = "duplicate"
 # The kind of the candidates a seeder proposed for promotion, but the curator's drafted
@@ -312,8 +316,9 @@ KINDS: tuple[Kind, ...] = (
             "the collection's other sources when its source stopped being read by the whole "
             "collection. A writer of the namespace confirms it, corrects it, marks it wrong or "
             "accepts or declines its revision, and a person who took part in the item it "
-            "was mined from confirms it with read access. The count can hold a decision a "
-            "review settled moments ago."
+            "was mined from confirms it with read access. A private decision counts only "
+            "for the people its item's list admits, and for no one while none of them may "
+            "review it. The count can hold a decision a review settled moments ago."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.
@@ -326,17 +331,21 @@ KINDS: tuple[Kind, ...] = (
             "Open decisions whose owner's account was deactivated or removed wait for a new "
             "owner: one entry per person and namespace, with the count, whatever the "
             "decisions' dates, naming the oldest of them. A writer of the namespace reviews "
-            "each one with decision.review. A decision stops counting once its own row "
-            "names another owner, or once it is superseded, rejected, deleted, expired or "
-            "past its stated validity, or its outcome is known; a decision of the same key "
-            "another writer records is a row of its own and leaves it counted."
+            "each one with decision.review, and a private decision is listed and reviewed "
+            "only by the people its item's list admits who write the namespace or took "
+            "part in the item. A decision stops counting once its own row names another "
+            "owner, or once it is superseded, rejected, deleted, expired or past its "
+            "stated validity, or its outcome is known; a decision of the same key another "
+            "writer records is a row of its own and leaves it counted."
         ),
         settle_op="decision.review",
         # Above the op's viewer role, which admits a participant for its own conversations.
         settle_role="writer",
         row=False,
-        # Listed to the role that settles it: a reader below it is not shown who left.
-        listing_role="writer",
+        # A person who took part in a private decision's item settles it with read access;
+        # the lister names to anyone else only the decisions they review, and to a reader
+        # who reviews none, no one who left.
+        listing_role="viewer",
     ),
     Kind(
         kind=DECISION_ORPHANED,
@@ -350,6 +359,21 @@ KINDS: tuple[Kind, ...] = (
         settle_role="admin",
         row=False,
         listing_role="admin",
+    ),
+    Kind(
+        kind=DECISION_OWNER_UNADMITTED,
+        reason=(
+            "Private decisions whose owner can no longer read them through their item's "
+            "list wait for a new owner. A reviewer the list admits sets one with "
+            "decision.review correct. One entry per namespace with the count, whatever the "
+            "decisions' dates, a floor under state capped once its read stops at the mirror's "
+            "bound; it names no person or decision."
+        ),
+        settle_op="decision.review",
+        settle_role="writer",
+        row=False,
+        # A person who took part in a private decision's item settles it with read access.
+        listing_role="viewer",
     ),
     Kind(
         kind="proposal",
@@ -698,11 +722,17 @@ KINDS: tuple[Kind, ...] = (
 # The kinds that count a caller below admin less than an admin: only its own corrections
 # and questions, no drafted definition among the learnings, as `learnings.list` shows
 # none below admin, only the labelled outputs whose declassify role it holds, and only the
-# memories kept for it among those whose items left. A stored
-# count is an admin's read, so `finding_history.shown_worklist` shows it to an admin alone.
+# memories kept for it among those whose items left. A stored count is an admin's read, so
+# `finding_history.shown_worklist` shows it to an admin alone.
 NARROWED_BELOW_ADMIN: frozenset[str] = frozenset(
     {"correction", LABEL_ITEM_GONE, LABELLED_OUTPUT, LEARNING, "question"}
 )
+
+# The kinds that count a caller below writer less than a writer: none of the namespace's
+# own decisions whose owner left, only the private ones the caller reviews. A stored count
+# holds the namespace's own decisions alone, as a writer counts them, so
+# `finding_history.shown_worklist` shows it from writer up.
+NARROWED_BELOW_WRITER: frozenset[str] = frozenset({DECISION_OWNER_INACTIVE})
 
 # What the served count holds, said once on every answer.
 SERVED_COVERS = (
@@ -916,10 +946,13 @@ class Entry:
     # with the marks publishing it clears; None to another reader and on other kinds.
     open_drafts: tuple[OpenDraft, ...] | None = None
     # Under `ENTITY_SUGGESTION`, the kind's open suggestions; under
-    # `DECISION_OWNER_INACTIVE`, the person's open decisions; under `KEPT_PERSON_INACTIVE`,
-    # on the person's first entry, the rows kept for the person; under `DECISION_ORPHANED`,
-    # the collection's orphaned decisions, a floor when `state` is `capped`; None under every
-    # other kind and on the person's other entries.
+    # `DECISION_OWNER_INACTIVE`, the person's open decisions, a floor when the kind is
+    # capped; under `KEPT_PERSON_INACTIVE`, on the person's first entry, the rows kept for
+    # the person; under `DECISION_ORPHANED`, the collection's orphaned decisions, a floor
+    # when `state` is `capped`; under `DECISION_OWNER_UNADMITTED`, the collection's
+    # per-item decisions the caller reviews whose owner their item's list no longer
+    # admits, a floor when `state` is `capped`; None under every other kind and on the
+    # person's other entries.
     open_count: int | None = None
 
 
@@ -945,9 +978,14 @@ class Caller:
     subject: str
 
 
+def holds(caller: Caller, role: str) -> bool:
+    """Whether the caller's role reaches `role`, one of `LISTING_ROLES`."""
+    return LISTING_ROLES.index(caller.role) >= LISTING_ROLES.index(role)
+
+
 def may_list(kind: Kind, caller: Caller) -> bool:
     """Whether the caller's role reaches the kind's listing role."""
-    return LISTING_ROLES.index(caller.role) >= LISTING_ROLES.index(kind.listing_role)
+    return holds(caller, kind.listing_role)
 
 
 @dataclass(frozen=True)

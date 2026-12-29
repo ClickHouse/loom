@@ -1236,6 +1236,26 @@ PARTITION BY ns_id % 64
 ORDER BY (org_id, ns_id, model, list, doc_key, content_version, chunk)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
 
+CREATE TABLE vector_codes_org
+(
+    `org_id` UInt64,
+    `ns_id` UInt64,
+    `model` LowCardinality(String),
+    `list` UInt32,
+    `doc_key` FixedString(16),
+    `content_version` UInt64,
+    `chunk` UInt32,
+    `code` Array(UInt64),
+    `group_index` UInt32,
+    `summed` UInt8 DEFAULT 0,
+    `ins_time` DateTime64(3) DEFAULT now64(3),
+    INDEX version content_version TYPE set(0) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(ins_time)
+PARTITION BY list % 64
+ORDER BY (org_id, model, list, ns_id, doc_key, content_version, chunk, summed)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000, primary_key_lazy_load = 0, max_bytes_to_merge_at_max_space_in_pool = 4294967296, number_of_free_entries_in_pool_to_lower_max_size_of_merge = {free_entries_to_lower_merges};
+
 CREATE TABLE vectors
 (
     `org_id` UInt64,

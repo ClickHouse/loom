@@ -1636,7 +1636,9 @@ an owner or decision maker no person confirmed
 open decisions whose owner's account was deactivated or removed
 ([below](#decisions-whose-owner-left-in-the-worklist)), the `decision_orphaned` kind a
 collection's per-item decisions that no one can read
-([below](#orphaned-decisions-in-the-worklist)), the `learning` kind the
+([below](#orphaned-decisions-in-the-worklist)), the `decision_owner_unadmitted` kind
+the per-item decisions whose owner can no longer read them
+([below](#decisions-whose-owner-lost-access-in-the-worklist)), the `learning` kind the
 candidates a seeder proposed that wait for an admin's review
 ([below](#learnings-in-the-worklist)), the `definition_dispute` kind the names whose
 definitions disagree ([below](#disputed-definitions-in-the-worklist)), the
@@ -1703,15 +1705,15 @@ name something a replaced or set-aside decision was about
 every answer keeps it: conflicts, disputed definitions, memories contradicted by users,
 misleading memories, changed evidence, changed upstreams, entity suggestions, stale document
 sections, possibly stale terms, reports, answer reports, stale verifications, reviews,
-decisions that wait for review, decisions whose owner left, orphaned decisions, proposals,
-link suggestions, change requests, duplicates, learnings, drafted answers, proposed live
-operations, skill drafts, document drafts, suite drafts, extractor audits, channels
-waiting for their notice, channels a propose item offered, observed sources where people
-wait, bindings that need an accountable person, sources due an acknowledgement, sources
-due a declaration, questions, corrections, labelled outputs, publication requests,
-declined publications, memories whose items left, memories kept for people who left, then
-memories that name something of a replaced decision, so what is served wrong comes first,
-then what waits unserved, then what may only need a look.
+decisions that wait for review, decisions whose owner left, orphaned decisions, decisions
+whose owner lost access, proposals, link suggestions, change requests, duplicates,
+learnings, drafted answers, proposed live operations, skill drafts, document drafts, suite
+drafts, extractor audits, channels waiting for their notice, channels a propose item
+offered, observed sources where people wait, bindings that need an accountable person,
+sources due an acknowledgement, sources due a declaration, questions, corrections, labelled
+outputs, publication requests, declined publications, memories whose items left, memories
+kept for people who left, then memories that name something of a replaced decision, so what
+is served wrong comes first, then what waits unserved, then what may only need a look.
 The conflict total counts conflicted rows, and the kind's `open_conflicts` counts the open
 conflicts as `conflicts.list` counts them: two conflicted rows that name each other are
 one, and a conflicted row that none names back is one on its own. Under every other kind
@@ -1760,10 +1762,10 @@ read failed is named there with `cause: unavailable` and the error's `code`, the
 response's `degraded` list names it too, and the other kinds answer. A kind in
 `not_listed` has no total: nothing in the answer says
 whether anything of it waits. Every kind above is listed to every viewer, except
-`decision_owner_inactive`, `skill_draft`, `document_draft` and `correction`, which are
-listed to a writer, and `entity_suggestion`, `stale_term`, `report`, `answer_report`,
-`decision_orphaned`, `duplicate`, `curator_draft`, `live_operation`, `suite_draft`,
-`extractor_audit_due`, `channel_pending_notice`, `channel_proposed`, `observed_waiting`,
+`skill_draft`, `document_draft` and `correction`, which are listed to a writer, and
+`entity_suggestion`, `stale_term`, `report`, `answer_report`, `decision_orphaned`,
+`duplicate`, `curator_draft`, `live_operation`, `suite_draft`, `extractor_audit_due`,
+`channel_pending_notice`, `channel_proposed`, `observed_waiting`,
 `accountable_person_needed`, `kept_person_inactive`, `acknowledgement_due` and
 `declaration_due`, which are listed to an admin.
 
@@ -1886,15 +1888,18 @@ version's. An entry carries no quote and no outcome.
 
 `total` counts every decision that waits in the 30 days, whoever took part in its item: it
 is the op's `total` with no filter, before the op's reads drop from its page a decision a
-review settled moments ago, so it can hold such a decision. The kind is listed to every
-viewer and matches no caller's items, so every caller is answered the same. The
-dashboard's Decisions tab opens on the decisions the caller took part in, owns or
-confirmed when any wait, and once none of those is left says how many others wait. A
-writer confirms a decision, corrects it, marks it wrong, or accepts or declines its
-revision (`settle_op: decision.review`, `settle_role: writer`), and a person who took part
-in the item confirms it with read access. While a replica runs a build that reads no
-review record, the kind is in `not_listed` with `cause: unavailable` and `OVERLOADED`, as
-the op answers.
+review settled moments ago, so it can hold such a decision. A collection's per-item
+decisions count only for a caller their item's list admits, and for no one while none of
+the people it admits may review them; they count among the newest 1,000 of them, and past
+that the kind is `capped` and its total a floor once one of them counted. The kind is
+listed to every viewer and matches no caller's items, so every caller is answered the same
+but for those per-item decisions. The dashboard's Decisions tab opens on the decisions the
+caller took part in, owns or confirmed when any wait, and once none of those is left says
+how many others wait. A writer confirms a decision, corrects it, marks it wrong, or
+accepts or declines its revision (`settle_op: decision.review`, `settle_role: writer`),
+and a person who took part in the item confirms it with read access. While a replica runs
+a build that reads no review record, the kind is in `not_listed` with `cause: unavailable`
+and `OVERLOADED`, as the op answers.
 
 #### Decisions whose owner left in the worklist
 
@@ -1915,19 +1920,26 @@ label of such an entry is fenced
 ([provenance](provenance.md#copied-text-reaching-a-model)). An entry whose owner a writer
 or a person signed in named, on a decision written in Loom, carries no `source_class`,
 and neither does one whose record quotes no owner. Of the other kinds, only
-`entity_suggestion`, `kept_person_inactive` and `decision_orphaned` carry `open_count`.
+`entity_suggestion`, `kept_person_inactive`, `decision_orphaned` and
+`decision_owner_unadmitted` carry `open_count`.
 `loom worklist` names
 `loom review list --kind owner_inactive`, which lists every open decision whose owner
 left. The dashboard's Decisions tab lists each entry above its rows ("Dana Lee left. 3
 open decisions they own need a new owner.") with **Show decisions whose owner left**,
 which filters the tab to them. The kind's `total` counts the entries, one per person, and
 `capped` says that the directory held more deactivated people than one read takes
-(10,000). Only a linked owner counts: an owner stored as a name alone carries no person
-key ([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
+(10,000), or that more than 1,000 of their open per-item decisions wait, of which the
+newest 1,000 are counted: each count is then a floor. Only a linked owner counts: an
+owner stored as a name alone carries no person key
+([linked people](tasks-and-decisions.md#who-decided-who-owns-it)).
 
-The kind is listed to a writer of the namespace, the role that settles it, so a reader
-below it is not shown who left, and it counts only the decisions the caller's labels let
-it read. A writer reviews each decision with `decision.review` (`settle_role: writer`),
+The kind counts a namespace's own decisions for a writer of the namespace, the role that
+settles them, so a reader below it is not shown who left them, and only the decisions the
+caller's labels let it read. It also counts, for any reader, the collection's per-item
+decisions that reader reviews: those the item's list admits them to, as a writer of the
+collection or as a person who took part in the item
+([reviewing per-item decisions](tasks-and-decisions.md#reviewing-per-item-decisions)).
+A writer reviews each decision with `decision.review` (`settle_role: writer`),
 whose `correct` sets the new owner; `decision.review_queue` with `kind: owner_inactive`,
 and `loom review list --kind owner_inactive`, list the decisions themselves. A decision
 stops counting once its own row names another owner, as when a correction or the writer
@@ -1961,6 +1973,28 @@ The kind is listed to the collection's admins, the role that settles it
 `loom review purge-orphaned` or **Delete…** on the Decisions tab's line ("3 decisions
 can't be served to anyone: the item each came from is no longer listed."); a decision
 whose item is listed again is served again and leaves the count.
+
+#### Decisions whose owner lost access in the worklist
+
+The `decision_owner_unadmitted` kind lists a collection's open per-item decisions whose
+owner the list of their item no longer admits, counted for the caller over the decisions
+they review
+([reviewing per-item decisions](tasks-and-decisions.md#reviewing-per-item-decisions)). It
+answers one entry for the collection, and none while there are none: `target_kind`
+`memory`, `label` `Decisions whose owner lost access`, `target_key` and `ref` empty,
+since the entry names no person and no decision, `state` `open` (or `capped`, below), in
+`open_count` the number of them, and in `waiting_since` the oldest one's said time. An
+owner who left is counted by `decision_owner_inactive` instead, and an owner whose item
+cannot be judged by neither. The entry counts among the newest 1,000 of the collection's
+open per-item decisions; when more are open, `state` is `capped` and `open_count` is a
+floor, and `decision.review_queue` with `kind: owner_unadmitted` pages through every one.
+
+The kind is listed to a reader of the collection (`settle_op: decision.review`,
+`settle_role: writer`), since a person who took part in the item reviews it below writer.
+`loom worklist` names `loom review list --kind owner_unadmitted`, and the Decisions tab
+shows the entry as "2 private decisions have an owner who can no longer read them." with
+**Show decisions**. A decision stops counting once a reviewer sets or clears its owner,
+or once the list admits its owner again.
 
 #### Disputed definitions in the worklist
 
@@ -2830,15 +2864,15 @@ days, ending today (30 by default, 90 at most), newest first:
 loom call namespace.findings_history namespace=<ns> days:=30
 ```
 
-| Field            | Holds                                                                                                                                                                                                                                                                   |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                                                                             |
-| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                                                                          |
-| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                                                                       |
-| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window.                                                        |
-| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                                                                             |
-| `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, and `learning`, `question` and `correction` below admin, whose stored count is an admin's. Their counts are in no other field, and a day that skipped only such kinds is `complete`. |
-| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                                                                               |
+| Field            | Holds                                                                                                                                                                                                                                                                                                                                                                     |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                                                                                                                                                                               |
+| `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                                                                                                                                                                            |
+| `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                                                                                                                                                                         |
+| `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window.                                                                                                                                                          |
+| `rule_changed`   | Per day, the keys whose rule version differs from the previous stored day's: the two counts do not compare, and the key is never in `rose`.                                                                                                                                                                                                                               |
+| `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, `learning`, `question` and `correction` below admin, whose stored count is an admin's, and `decision_owner_inactive` below writer, which counts none of the namespace's own decisions there. Their counts are in no other field, and a day that skipped only such kinds is `complete`. |
+| `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                                                                                                                                                                                 |
 
 The dashboard's audit card shows the stored days of the last 30 days as a table,
 **Over time**, or of the last 90 when its **Over time** select says so

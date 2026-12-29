@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  declaresRights,
   addedNotMined,
   addedPerItem,
   minesPerItem,
@@ -3423,5 +3424,15 @@ describe("unfurl", () => {
       active: true,
     };
     expect(unfurlLine(view)).toBe("a.example.com · 1 link per item, 5 s, 2,000 characters per page");
+  });
+});
+
+// Fails when a source running a mapped spec, which the server takes no declaration from,
+// is asked to declare its upstream's rights, or any other worker source is not.
+describe("declaresRights", () => {
+  it("is false for a mapped spec's reader alone", () => {
+    expect(declaresRights("mcp_mapped")).toBe(false);
+    expect(declaresRights(" http_mapped ")).toBe(false);
+    for (const reader of ["table", "push", "wiki_pages", ""]) expect(declaresRights(reader)).toBe(true);
   });
 });

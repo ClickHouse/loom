@@ -958,7 +958,12 @@ nothing.
   `reviewed`, and `""` clears it. `category` and `scenario` must stay as they are (422
   `key_change`: a new key is a new decision, recorded with `decision.record`); a
   correction that changes nothing answers 422 `no_change`; `fields` with another action
-  answers 422 `fields`.
+  answers 422 `fields`. With `dry_run: true` the correction is checked and not made: it
+  takes no review lease, runs the review's checks, whether its text may be stored
+  ([labels](../../architecture/labels.md#decisions-and-user-corrections)) and what it
+  changes, and answers the decision as it stands with `dry_run: true`, storing and
+  recording nothing. The blacklist and the new version's other checks run on the save
+  alone. `dry_run` with another action answers 422 `dry_run`.
 - `action=accept` with `proposed_revision_id` makes the decision's pending proposed
   revision its current version, said when its statement was, and records a `correct` that
   confirms it; `action=decline` with `proposed_revision_id` drops the revision and writes
@@ -1025,19 +1030,20 @@ or `roles_unread` in `degraded`. The actions are decided on the source that spea
 decision, so a failed read of a later document its quote names offers none and names
 `decision_trust: item_facts_unread`.
 
-A review runs under the decision's review lease and decides on the head it reads there:
-two reviews of one decision are ordered, and a review whose decision changed while it
-waited answers 409. A correction whose decision was deleted, before or during its write,
-answers the 404 of a decision that is not there (`no decision with that id`); one whose
-writer has no live record with the decision still there answers 404 `the decision has no
-live record to correct; read it again`; one whose decision changed otherwise answers the
-same 409. Both 404s carry the `memory_id`. A repeat writes no record and finishes any
-write an earlier attempt left undone. A mark always beats a later write by the decision
-extractor; any other write after a review's record (a person's edit, another path's
-reject) wins over it. The audit row (`decision.review`) names the decision, the action,
-the record, whether the caller took part, and for a withdraw whether it reopened the
-decision as an admin, and for an accept or a decline the `proposed_revision_id`; never the
-reason, the note, a field's text or the decision's hashes, which the review's record
+Every review but a correction's dry run runs under the decision's review lease and
+decides on the head it reads there: two reviews of one decision are ordered, and a review
+whose decision changed while it waited answers 409. A correction whose decision was
+deleted, before or during its write, answers the 404 of a decision that is not there
+(`no decision with that id`); one whose writer has no live record with the decision still
+there answers 404 `the decision has no live record to correct; read it again`; one whose
+decision changed otherwise answers the same 409. Both 404s carry the `memory_id`. A
+repeat writes no record and finishes any write an earlier attempt left undone. A mark
+always beats a later write by the decision extractor; any other write after a review's
+record (a person's edit, another path's reject) wins over it. The audit row
+(`decision.review`) names the decision, the action, the record, whether the caller took
+part, and for a withdraw whether it reopened the decision as an admin, for an accept or a
+decline the `proposed_revision_id`, and for a correction's dry run `dry_run: true`; never
+the reason, the note, a field's text or the decision's hashes, which the review's record
 keeps.
 
 | Surface        | Confirm, correct, mark wrong or withdraw                                                                                                                                                                                                                              |

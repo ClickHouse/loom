@@ -4229,7 +4229,10 @@ keys](#content-keys)). Every connection sets `synchronous_commit = on`. At boot 
 | `synchronous` (default) | refuses to start                  | warns (commits wait for one)        |
 | `local`                 | warns                             | warns                               |
 
-The server's own `synchronous_commit` default does not matter: Loom's sessions set it.
+The server's own `synchronous_commit` default does not matter: Loom's sessions set it. Nor
+does its `timezone`: every session starts with `TimeZone` set to `UTC`, so a bound of N days
+in a Postgres statement is the N times 24 hours a ClickHouse statement of Loom counts
+([Postgres operations](../operations/postgres.md#what-the-boot-checks)).
 
 |                               | ClickHouse Managed Postgres                   | Self-hosted Postgres                                                                                                               |
 | ----------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
