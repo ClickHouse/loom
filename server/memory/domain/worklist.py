@@ -548,7 +548,8 @@ KINDS: tuple[Kind, ...] = (
             "deadline the entry names and is then withheld: it serves, syncs and mines "
             "nothing new until a person admin of the namespace acknowledges it over HTTP, "
             "with knowledge.source.update dry_run and then collection_wide_ack, or Renew on "
-            "its card."
+            "its card. The entry's waiting_since is when the source was registered, not "
+            "when it fell due."
         ),
         settle_op="knowledge.source.update",
         settle_role="admin",
@@ -562,7 +563,8 @@ KINDS: tuple[Kind, ...] = (
             "declared whether its upstream restricts items per reader. It serves until the "
             "deadline the entry names and is then withheld: it serves, syncs and mines "
             "nothing new until a person admin of the namespace declares upstream_rights "
-            "over HTTP, with knowledge.source.update or in its Edit assignment."
+            "over HTTP, with knowledge.source.update or in its Edit assignment. The entry's "
+            "waiting_since is when the source was registered, not when it fell due."
         ),
         settle_op="knowledge.source.update",
         settle_role="admin",

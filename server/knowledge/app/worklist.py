@@ -511,6 +511,8 @@ async def _due_sources(
             if exposure.needs_declaration(src) != (kind == DECLARATION_DUE):
                 continue
             due = exposure.due_at(src.ack_due_at) if src.ack_due_at else None
+            # The row keeps no time it fell due, so the entry waits since the registration,
+            # as the kind's reason says.
             since = to_naive_utc(src.created_at or utc_now())
             rows.append((to_naive_utc(due) if due else datetime.max, src.name, state, since))
     rows.sort()

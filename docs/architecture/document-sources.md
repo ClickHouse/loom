@@ -1060,9 +1060,13 @@ value: a source stored due before every live process kept acknowledgements holds
 until the first pass of the always-on retirement worker after that stamps it at now plus
 `knowledge_collection_wide_ack_grace_days`, under one cluster lease and the source's
 sources lease, rereading the row first, so two replicas' passes store one deadline and a
-second pass changes nothing. A pass its budget cuts leaves its place in the worker's
-stored cursor, beside the queue's and the copy age scan's, and the next pass reads on
-from it. The withhold read above also reads a namespace's native
+second pass changes nothing. Every source a pass reads moves its place past it, stamped,
+not due or of an org the registry refuses alike, and a pass checks its budget only once
+it has moved past one, so every pass moves on however slow its reads. A pass its budget
+cuts leaves its place in the worker's stored cursor, beside the queue's and the copy age
+scan's, and the next pass reads on from it. Every pass then counts the sources due soon
+and those withheld within a share of its own, however far its stamps went. The withhold
+read above also reads a namespace's native
 sources holding a deadline, kept and shared with the cards and failing the same way, and
 each request compares the deadline with its clock: a native source past it is left out by
 its `source:` tag, and a source assigned to a worker by its copy addresses, read from the

@@ -324,8 +324,9 @@ from server.tracker.domain.scope import ReadScope
 from tests.unit import speaker_world as sw
 
 OFF = {"use_query_condition_cache": 0}
-# Kept before the unit suite's stand-in replaces it for every read of withheld sources.
+# Kept before the unit suite's stand-ins replace them for every read of withheld sources.
 _WITHHOLDING_CARDS = catalog_store.withholding_cards
+_ACK_DUE_IN = copy_freshness.store.ack_due_in
 
 
 def test_decision_settings_is_a_new_dict_on_every_call() -> None:
@@ -2270,10 +2271,12 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
 
 
 async def _withheld_sources(client: _SettingsRecorder) -> None:
-    """The withhold cards of a namespace, which decide whether a native source's documents
-    are left out of every read."""
+    """The withhold cards of a namespace and its native sources past their
+    acknowledgement's deadline, which decide whether a native source's documents are left
+    out of every read."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(catalog_store, "withholding_cards", _WITHHOLDING_CARDS)
+        patch.setattr(copy_freshness.store, "ack_due_in", _ACK_DUE_IN)
         await copy_freshness._read_withholding("acme", ["team"], client)
 
 

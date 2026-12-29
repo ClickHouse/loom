@@ -2530,7 +2530,7 @@ in a `source_withheld` coverage note. A person admin settles it over HTTP
 (`settle_op: knowledge.source.update`, `settle_role: admin`): Renew on the source's card,
 or `knowledge.source.update` with `dry_run` and then `collection_wide_ack`, acknowledges
 it; a declaration in the source's Edit assignment, or `upstream_rights` on the update,
-declares it. The source serves again at once.
+declares it. The source serves again within 30 seconds.
 
 #### Questions in the worklist
 

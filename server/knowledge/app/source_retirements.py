@@ -21,7 +21,8 @@ memberships, people and directory aliases serve until a pass retires them, withi
 Then, once every live process keeps acknowledgements, it stamps the grace deadline on
 each source read collection-wide that is due an acknowledgement or a declaration with
 none yet (`collection_wide_ack.stamp_due`), within `STAMP_SECONDS`, from where the last
-pass's stamps stopped, and counts the sources due soon and those withheld.
+pass's stamps stopped, and counts the sources due soon and those withheld, within a share
+of its own, on every pass.
 """
 
 from __future__ import annotations
@@ -150,7 +151,8 @@ _Place = tuple[str, str, str]
 
 def _after() -> tuple[tuple[str, str], _Place, _Place]:
     """The queue's position, the copy age scan's and the grace deadline stamps', as
-    `_cursor` wrote them. A cursor that names no scan and stamp positions, or one that
+    `_cursor` wrote them. A cursor that names the scan's position alone, as a build that
+    keeps no stamp position writes it, starts the stamps over; one that names neither, or
     does not parse, starts both over."""
     raw = pass_context.resume_cursor()
     if not raw:
@@ -164,8 +166,10 @@ def _after() -> tuple[tuple[str, str], _Place, _Place]:
         named = json.loads(mark + rest) if mark else None
     except ValueError:
         named = None
-    if isinstance(named, list) and len(named) == 6 and all(isinstance(v, str) for v in named):
-        scan_at, stamp_at = (named[0], named[1], named[2]), (named[3], named[4], named[5])
+    if isinstance(named, list) and len(named) in (3, 6) and all(isinstance(v, str) for v in named):
+        scan_at = (named[0], named[1], named[2])
+        if len(named) == 6:
+            stamp_at = (named[3], named[4], named[5])
     return (value[0], org_cursor), scan_at, stamp_at
 
 
@@ -251,11 +255,12 @@ async def _retire_orphaned(started: float, found: Expired) -> bool:
 async def _stamp_due(found: Expired, after: _Place) -> tuple[bool, _Place]:
     """Stamp the grace deadline on the sources due with none, within `STAMP_SECONDS`, from
     `after`, once every live process keeps acknowledgements, and count the sources due
-    soon and those withheld into `found`. Answers whether the stamps ran to the end, False
-    when the budget cut them, so the pass is not idle, and where the next pass's stamps
-    read on. Before the mark, and while the fleet cannot be read, it stamps and counts
-    nothing: every due source then serves. A failed read is noted and the rest of the pass
-    runs."""
+    soon and those withheld into `found` within the count's own share
+    (`collection_wide_ack.COUNT_SECONDS`), however far the stamps went. Answers whether
+    the stamps ran to the end, False when the budget cut them, so the pass is not idle,
+    and where the next pass's stamps read on. Before the mark, and while the fleet cannot
+    be read, it stamps and counts nothing: every due source then serves. A failed read is
+    noted and the rest of the pass runs."""
     try:
         with query_tag(collection_wide_ack.STAMP_TAG):
             if not await machines.fleet_at(get_client(), COLLECTION_WIDE_ACK_MIGRATION):

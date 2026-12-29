@@ -113,7 +113,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: "A source read by every reader of its namespace is near or past its acknowledgement deadline"
-              description: "The retirement pass found sources read by every reader of their namespace that are due an acknowledgement or an upstream_rights declaration within knowledge_collection_wide_ack_alert_days of their deadline, or past it, which serve nothing until a person acknowledges or declares. The worklist's acknowledgement_due entries name each source to its namespace admins."
+              description: "The retirement pass found sources read by every reader of their namespace that are due an acknowledgement or an upstream_rights declaration within knowledge_collection_wide_ack_alert_days of their deadline, or past it, which serve nothing until a person acknowledges or declares. The worklist's acknowledgement_due and declaration_due entries name each source to its namespace admins."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomcollectionwideackdue
   - name: no source due within the alert window fires nothing
     interval: 15m

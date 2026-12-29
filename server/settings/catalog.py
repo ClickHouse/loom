@@ -4505,12 +4505,8 @@ class KnowledgeSettings(BaseModel):
     # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
     # is separate: it stays on for each provider whose connect_*_client_id is set.
     knowledge_source_self_service_enabled: Annotated[bool, LIVE] = True
-    # Days a source read by every reader of its namespace keeps serving while it is due an
-    # acknowledgement or an `upstream_rights` declaration, from the deadline the
-    # knowledge_source_retire worker stamps on it once every live process keeps
-    # acknowledgements, so a source stored due before the upgrade serves this long after
-    # it. Past its deadline the source serves, syncs and mines nothing new until a person
-    # acknowledges or declares; deletions still apply. A change applies to later stamps.
+    # Days a source due an acknowledgement or a declaration serves after the retirement pass
+    # stamps its deadline; past it the source is withheld. A change applies to later stamps.
     knowledge_collection_wide_ack_grace_days: Annotated[int, LIVE] = Field(default=14, ge=0, le=90)
     # Days before a source's acknowledgement deadline that LoomCollectionWideAckDue fires.
     knowledge_collection_wide_ack_alert_days: Annotated[int, LIVE] = Field(default=3, ge=1, le=30)

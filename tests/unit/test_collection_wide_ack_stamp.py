@@ -254,12 +254,67 @@ def test_a_cut_pass_goes_on_where_it_stopped(monkeypatch: pytest.MonkeyPatch) ->
     )
     registry.rows[("acme", "docs", "s9")] = _native("s9")
     first = _pass(_Spent(0.0, 1.0))
-    assert first.cut and first.stamped == 1 and first.after == ("acme", "docs", "s0")
+    assert first.cut and first.stamped == 1 and first.after == ("acme", "docs", "s2")
     read = len(registry.pages)
     second = _pass(after=first.after)
     assert registry.pages[read] == (False, first.after)
     assert second.stamped == 1 and not second.cut and second.after == START
     assert [r.name for r in registry.written] == ["a0", "s9"]
+
+
+@dataclass
+class _SlowReads(PassBudget):
+    """A budget a page read spends whole: each read outlasts the stamps' share."""
+
+    read: bool = False
+
+    def exhausted(self) -> bool:
+        return self.read
+
+
+def test_a_pass_whose_page_read_outlasts_its_budget_still_moves_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass whose page read alone outlasts its budget ends where it started,
+    so no source past that page is ever stamped: a source not due, and one of an org the
+    registry refuses, moves the cursor past it, and every pass gets past one namespace
+    before its budget can cut it."""
+
+    def chat(namespace: str) -> KnowledgeSource:
+        return replace(_native("chat", kind="slack"), namespace=namespace)
+
+    registry = _Registry(
+        monkeypatch,
+        [
+            *(chat(f"n{n}") for n in range(3)),
+            replace(_native("wiki"), namespace="n9"),
+            _native("wiki", org="held"),
+        ],
+    )
+    registry.refused = ["held"]
+    budget = _SlowReads(0.0, 1.0)
+    page = registry._page
+
+    async def slow(**kw: Any) -> list[KnowledgeSource]:
+        budget.read = True
+        return await page(**kw)
+
+    monkeypatch.setattr(cwa.store, "collection_wide_page", slow)
+    ends: list[tuple[bool, Place]] = []
+    after = START
+    for _ in range(5):
+        budget.read = False
+        result = _pass(budget, after=after)
+        ends.append((result.cut, result.after))
+        after = result.after
+    assert ends == [
+        (True, ("acme", "n0", "chat")),
+        (True, ("acme", "n1", "chat")),
+        (True, ("acme", "n2", "chat")),
+        (True, ("acme", "n9", "wiki")),
+        (False, START),
+    ]
+    assert [(r.org, r.namespace, r.name) for r in registry.written] == [("acme", "n9", "wiki")]
 
 
 def test_a_failed_stamp_is_counted_and_the_others_go_on(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -281,7 +336,9 @@ def test_the_pass_counts_the_sources_due_soon_and_withheld(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when a source past its deadline is not counted withheld, one within the alert
-    days not counted due soon, or one further off, or of a refused org, counted."""
+    days not counted due soon, or one further off, or of a refused org, counted, or when
+    a pass whose stamps the budget cut counts nothing, so the alert's counter is added
+    only on the pass that ends a round of the registry."""
 
     def at(days: float) -> str:
         return (utc_now() + timedelta(days=days)).isoformat()
@@ -293,11 +350,14 @@ def test_the_pass_counts_the_sources_due_soon_and_withheld(
             _native("near", ack_due_at=at(2)),
             _native("far", ack_due_at=at(10)),
             _native("held", org="paused", ack_due_at=at(-1)),
+            *(replace(_native("chat", kind="slack"), namespace=f"n{n}") for n in range(2)),
         ],
     )
     registry.refused = ["paused"]
     result = _pass()
-    assert (result.withheld, result.due_soon) == (1, 1)
+    assert (result.cut, result.withheld, result.due_soon) == (False, 1, 1)
+    cut = _pass(_SlowReads(0.0, 1.0, read=True))
+    assert (cut.cut, cut.withheld, cut.due_soon) == (True, 1, 1)
 
 
 def test_the_retirement_pass_stamps_only_once_the_fleet_keeps_acknowledgements(
@@ -335,8 +395,9 @@ def test_the_retirement_pass_stamps_only_once_the_fleet_keeps_acknowledgements(
 
 def test_the_stamps_place_is_kept_in_the_workers_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when the place a cut stamp pass reached is not stored beside the queue's and
-    the scan's, so a restart or another replica's pass reads every source again, or when
-    a cursor that names no such place does not start the stamps over."""
+    the scan's, so a restart or another replica's pass reads every source again, when a
+    cursor that names no such place does not start the stamps over, or when one that
+    names the scan's place alone loses it."""
     queue_at, scan_at, stamp_at = ("k", "F" * 64), ("A" * 64, "n", "s"), ("acme", "docs", "b")
     cursor = [source_retirements._cursor(queue_at, scan_at, stamp_at)]
     monkeypatch.setattr(source_retirements.pass_context, "resume_cursor", lambda: cursor[0])
@@ -346,6 +407,8 @@ def test_the_stamps_place_is_kept_in_the_workers_cursor(monkeypatch: pytest.Monk
     for written in (json.dumps(list(queue_at)), json.dumps([*queue_at[:1], "F" * 64 + '["a"]'])):
         cursor[0] = written
         assert source_retirements._after() == (queue_at, START, START)
+    cursor[0] = json.dumps([queue_at[0], queue_at[1] + json.dumps(list(scan_at))])
+    assert source_retirements._after() == (queue_at, scan_at, START)
     assert source_retirements._cursor(("", ""), START, START) == json.dumps(["", ""])
 
 

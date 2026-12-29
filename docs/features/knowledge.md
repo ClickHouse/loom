@@ -4200,9 +4200,9 @@ runs the build that keeps acknowledgements, an add or assignment without a valid
 declaration is stored due with no deadline ([the grace
 period](#the-grace-period-of-a-due-source)), and refused for nobody, except that a shared
 `notion` add that names no path is still refused 422 `permission_path_missing`. While the
-versions the live processes run cannot be read, a person's add or assignment without them
-is refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and nothing is
-written.
+versions the live processes run cannot be read, an add or assignment without them, from
+any caller, is refused with a retryable 503 `BACKEND_UNAVAILABLE` (`fleet_unread`), and
+nothing is written; a person's with the valid hash and the declaration it needs is not.
 
 `access_rule` of a collection-wide source a person acknowledged carries `acknowledged_at`
 and `reader_count`, and the Library's Who reads column reads "Collection-wide · 12 readers
@@ -4289,7 +4289,8 @@ From its deadline the source is withheld: every read leaves its documents out wi
 counting them, a search of its collection names it in `coverage.source_withheld` by its
 name and collection alone, its sync fetches nothing new and no decision is mined from it,
 while its deletions still apply. The card shows a banner. Renew, or a declaration of
-`none`, serves it again at once. `knowledge.source.worker_assign` takes
+`none`, serves it again within 30 seconds, as each process keeps what it read of a
+namespace's sources that long. `knowledge.source.worker_assign` takes
 `upstream_rights: per_item` from any caller, and a `none` the source does not hold
 already only from a person over HTTP, since it lets every reader of the collection read
 the source with no acknowledgement: MCP refuses the field (`OP_NOT_ON_MCP`), and any

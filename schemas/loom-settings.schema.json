@@ -4613,7 +4613,7 @@
           "maximum": 90,
           "minimum": 0,
           "type": "integer",
-          "description": "Days a source read by every reader of its namespace keeps serving while it is due an acknowledgement or an `upstream_rights` declaration, from the deadline the knowledge_source_retire worker stamps on it once every live process keeps acknowledgements, so a source stored due before the upgrade serves this long after it. Past its deadline the source serves, syncs and mines nothing new until a person acknowledges or declares; deletions still apply. A change applies to later stamps."
+          "description": "Days a source due an acknowledgement or a declaration serves after the retirement pass stamps its deadline; past it the source is withheld. A change applies to later stamps."
         },
         "knowledge_composite_max_parts": {
           "default": 16,

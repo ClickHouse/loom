@@ -3096,9 +3096,10 @@ after every live process kept acknowledgements. The counter
 `loom.knowledge.collection_wide_ack.due` says so: each pass adds the sources it found,
 by `state` (`due_soon` or `withheld`), with no org, namespace or source.
 
-First step: as a namespace admin, `loom worklist --kind acknowledgement_due` names each
-due source, its state and its deadline; Library → Sources shows the same banner on the
-source's card.
+First step: as a namespace admin, `loom worklist --kind acknowledgement_due` and
+`loom worklist --kind declaration_due` name each due source, its state and its deadline;
+a source assigned to a worker that has not declared its upstream's rights is listed under
+`declaration_due` alone. Library → Sources shows the same banner on the source's card.
 
 Then, for each source, a person who administers its namespace, signed in over HTTP:
 
@@ -3111,7 +3112,8 @@ Then, for each source, a person who administers its namespace, signed in over HT
 - Or narrows who reads it: a mirrored or per-item path, when the source offers one, needs
   no acknowledgement.
 
-The source serves again at once; its next turn syncs what it missed.
+The source serves again within 30 seconds, as each process keeps what it read of a
+namespace's sources that long; its next turn syncs what it missed.
 
 ## LoomAnswerQualityShift
 
