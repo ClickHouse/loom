@@ -292,9 +292,6 @@ class _BulkWriteState:
     # before the entry loop, and the entries the skip gate left out for it, in order.
     checks_held: dict[tuple[str, str], ChecksHeld] = field(default_factory=dict)
     skipped_checks_required: list[ChecksHeld] = field(default_factory=list)
-    # Write outcomes for `loom.memory.writes`: created / updated.
-    n_created: int = 0
-    n_updated: int = 0
     # The write's clock: a row's expiry is settled against it at build and at replay.
     now_utc: datetime = field(default_factory=lambda: datetime.now(UTC))
     # Keys of a step built without a vector whose labels the replay changed: its row lands
@@ -1065,9 +1062,8 @@ def write_step_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             StepOutcome.PROTECTED,
             StepOutcome.LOCKED,
         ):
-            # It was built and counted as a write of a key the batch had already seen.
+            # The replay keeps the row it built out: its result names none.
             res.version, res.memory_id = 0, ""
-            state.n_updated -= 1
         if step.outcome in (StepOutcome.UNCHANGED, StepOutcome.RELABEL):
             # The same bytes again: a restatement, whether or not it changes a label.
             _note_restatement(state, str(row["memory_id"]))
@@ -1087,6 +1083,52 @@ def write_step_results(state: _BulkWriteState, plan: BulkVerdictPlan) -> None:
             state.skipped_locked.append(res.memory_key)
         elif step.outcome is StepOutcome.COPY:
             _copy_verdict(state, plan, step)
+
+
+# The `loom.memory.writes` outcome of an entry a refusal left out, by its verdict. Any
+# other refusal is `rejected`, as memory.set counts one whose code it maps to no outcome.
+_REFUSAL_OUTCOMES: dict[str, str] = {
+    BLACKLISTED: "blacklisted",
+    UNCHECKED: "blacklisted",
+    PROTECTED: "protected",
+}
+# The outcome of an entry by its conflict verdict. Under any other verdict an entry that
+# wrote a row is `created` or `updated`.
+_VERDICT_OUTCOMES: dict[str, str] = {
+    "merge": "merged",
+    "duplicate": "duplicate",
+    "conflict": "conflicted",
+}
+
+
+def entry_outcomes(state: _BulkWriteState) -> list[str]:
+    """The `loom.memory.writes` outcome of each entry, in order, read from its result once
+    the verdicts are settled: what memory.set counts for the same refusal or verdict
+    (`set_commit.count_write`). An entry that wrote no row and met neither is
+    `deduplicated`, a new key folded into another row of its bytes, or `unchanged`, a
+    restatement of what its key holds."""
+    outcomes: list[str] = []
+    written: set[str] = set()  # the keys an earlier entry of the batch wrote a row of
+    for res in state.results:
+        key, verdict = res.memory_key, res.conflict_verdict
+        if verdict in REFUSED:
+            outcome = _REFUSAL_OUTCOMES.get(verdict, "rejected")
+        elif verdict in _VERDICT_OUTCOMES:
+            outcome = _VERDICT_OUTCOMES[verdict]
+        elif res.version:
+            # A row over one an earlier entry of the batch wrote is a new version too:
+            # `created` would show creation volume for a corpus that re-extracts its keys.
+            outcome = "updated" if key in state.existing_ids or key in written else "created"
+        elif key in state.identity_duplicates and key not in written:
+            # Folded into another row of its bytes (`_bulk_skip_gate`), as only an entry of
+            # a key the batch built no row of is: once one landed, the entry restates it.
+            outcome = "deduplicated"
+        else:
+            outcome = "unchanged"
+        if res.version:
+            written.add(key)
+        outcomes.append(outcome)
+    return outcomes
 
 
 def advise_branches(state: _BulkWriteState, entries: Sequence[_BulkSetEntry]) -> None:
@@ -1337,18 +1379,6 @@ async def _bulk_build_rows(
             "updated_at": now_utc.replace(tzinfo=None),
         }
         memory_row = _full_version_row(state, memory_row, now_utc.replace(tzinfo=None))
-        # created vs updated, decided per row rather than labelling the whole batch
-        # "created". Only byte-identical restatements are diverted by the skip-gate above; an
-        # entry whose key already exists with DIFFERENT content is inserted as a new version,
-        # and calling that "created" would make the panel show healthy creation volume for a
-        # corpus re-extracting the same keys: the same false signal the counter exists to
-        # remove, with the opposite sign. `existing_ids` is the same lookup the pin and
-        # skip-gate checks use.
-        if entry.memory_key in state.existing_ids or entry.memory_key in state.built:
-            # A key an earlier entry of this batch built is a new version, not a creation.
-            state.n_updated += 1
-        else:
-            state.n_created += 1
         result = _BulkSetResult(
             memory_key=entry.memory_key, version=version, memory_id=str(memory_row["memory_id"])
         )

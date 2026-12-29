@@ -6517,6 +6517,13 @@ be equal: Loom Lite passes its directory's signing root as the sealing root when
 set, and `make bootstrap` and `loom up` set an auth-off `.env`'s signing root as its
 sealing root when the `.env` predates one.
 
+During a [stopped ClickHouse upgrade from 1.4](../operations/upgrades.md#clickhouse-docker-deployments-on-14),
+`loom secrets reseal --from-1-4` can read values the 1.4 server sealed with its
+signing root. Only the import task gets that reader. It checks live processes and
+the recorded signing root before it writes, seals only under a distinct destination
+root and checks the result again with the import reader removed. No server receives
+that reader.
+
 - **Key manager.** `LOOM_SEALING_KMS_COMMAND` is a JSON array, the argv of a command that
   reads the wrapped `LOOM_SEALING_KMS_KEY` on stdin and writes the root (at least 32
   bytes) on stdout. Each process runs it once at boot, a `loom` command before it opens
