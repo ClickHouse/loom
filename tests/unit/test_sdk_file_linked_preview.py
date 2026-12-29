@@ -434,3 +434,89 @@ async def test_catalog_and_text_can_share_the_same_uncommitted_change() -> None:
     assert not choice.candidate_lines(
         _COMPARE, sources=catalog, texts=edited, expected_commit=_HEAD
     )
+
+
+_TEST_QUERY = "A parcel has an extra handling charge. Where is that charge added if the parcel has a weight and a monetary amount?"
+
+
+def _test_hit(path: str) -> dict[str, Any]:
+    return dict(_row(_ORIGIN), path=path)
+
+
+async def test_only_tests_in_the_preview_can_support_a_local_comparison() -> None:
+    choice = await _choice(_TEST_QUERY, results=[_test_hit("tests/test_submit.py")])
+    assert choice.shortlist == ()
+    assert not choice.preview_lines(
+        _TEST_QUERY, namespace="code-a", sources=_FILES, expected_commit=_HEAD
+    )
+    candidates = choice.candidate_lines(
+        _TEST_QUERY, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
+    )
+    assert candidates and candidates[0][0] == _ORIGIN
+    assert all(p in _FILES for p, _ in candidates)
+    assert not choice.shortlist
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"results": [_test_hit("tests/test_unknown.py")]},
+        {"results": [_test_hit("tests/test_submit.rs")]},
+        {"results": [_test_hit("tests/test_submit.py"), _test_hit("notes/run.md")]},
+        {"results": [dict(_test_hit("tests/test_submit.py"), tier="overlay")]},
+        {"results": [dict(_test_hit("tests/test_submit.py"), namespace="elsewhere")]},
+        {"results": [_test_hit("tests/test_submit.py"), _test_hit("tests/repeat.js")]},
+        {"results": [dict(_test_hit("tests/test_submit.py"), next="code.read")]},
+        {"results": [_test_hit("tests/test_submit.py")], "truncated": True},
+    ],
+)
+async def test_no_unverified_or_cross_language_test_hints(extra: dict[str, Any]) -> None:
+    choice = await _choice(_TEST_QUERY, **extra)
+    assert not choice.candidate_lines(
+        _TEST_QUERY, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
+    )
+
+
+async def test_repeated_stem_in_another_package_is_not_a_witness() -> None:
+    files = {**_FILES, "other/submit.py": "def unrelated():\n    return 5\n"}
+    choice = await _choice(_TEST_QUERY, results=[_test_hit("tests/test_submit.py")])
+    assert not choice.candidate_lines(
+        _TEST_QUERY, sources=_catalog(text=files), texts=files, expected_commit=_HEAD
+    )
+
+
+async def test_script_test_can_point_to_a_typed_implementation() -> None:
+    files = {
+        "src/submit.ts": (
+            "function submit(parcel: Parcel) {\n"
+            "  const charge = parcel.handlingCharge;\n"
+            "  if (parcel.weight) return charge + parcel.weight;\n"
+            "  return charge;\n}\n"
+        ),
+        "src/collect.ts": "function collect(amount: number) { return Math.round(amount); }\n",
+        "src/spare.ts": "function spare() { return 42; }\n",
+    }
+    choice = await _choice(_TEST_QUERY, results=[_test_hit("__tests__/submit.js")])
+    candidates = choice.candidate_lines(
+        _TEST_QUERY, sources=_catalog(linked=False, text=files), texts=files, expected_commit=_HEAD
+    )
+    assert candidates and candidates[0][0] == "src/submit.ts"
+    assert not choice.shortlist
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"src/other.py": "def unrelated():\n    return 7\n"},
+        {"src/collect.ts": "function tariff(amount: number) { return Math.round(amount); }\n"},
+    ],
+)
+async def test_ineligible_files_never_fill_or_block_the_last_slot(extra: dict[str, str]) -> None:
+    choice = await _choice(_TEST_QUERY, results=[_test_hit("tests/test_submit.py")])
+    candidates = choice.candidate_lines(
+        _TEST_QUERY,
+        sources=_catalog(text=_FILES | extra),
+        texts=_FILES,
+        expected_commit=_HEAD,
+    )
+    assert [p for p, _ in candidates] == [_ORIGIN, _TARGET]

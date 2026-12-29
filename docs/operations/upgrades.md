@@ -149,6 +149,11 @@ loom migrate                       # apply pending migrations
 loom migrate --target N            # apply through file number N only
 ```
 
+A boot with no file pending sets none of the table settings `loom migrate` sets after the
+files. On self-hosted replicas run `loom migrate` once after an upgrade that brings no file,
+so the tables of sequential quorum inserts keep their empty parts
+([code 289](./troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)).
+
 `make migrate`, `make migrate-status` and `make migrate-dry` run the same module from a
 checkout.
 

@@ -1360,7 +1360,7 @@ async def _current_answer(
         if row is not None and row.namespace == input.namespace:  # a mirrored copy is held by none
             await legal_holds.fill_document_rows(input.org, [output], namespace=row.namespace)
         if row is not None:  # from where the row is stored: a copy's mirror, a shadow
-            await item_labels.label_answer(input.org, output, row.namespace)
+            await item_labels.label_answer(input.org, output, row.namespace, row.source_uri)
         output._projection = keep  # before the graph and the page are measured
         output = await _fit_answer(input, row, output)
         # After the page, which it reads: `true` is shorter than `false`, so it still fits.
@@ -1468,7 +1468,9 @@ async def _graph_alone(
         namespace=input.namespace,
         source_class=walk.seeds[0].source_class,
     )
-    await item_labels.label_answer(input.org, output, walk.seeds[0].namespace)
+    stored = walk.seeds[0]._stored_at
+    assert stored is not None  # an entity address is read elsewhere (`handle_knowledge_get`)
+    await item_labels.label_answer(input.org, output, *stored)
     output._projection = keep
     item_links_read.note_walk(output, walk, input)
     room = graph_room(output, input)

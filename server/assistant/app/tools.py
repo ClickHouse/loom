@@ -779,20 +779,23 @@ class Tools:
             arguments = {**arguments, _LIVE_DEADLINE: _live_deadline_ms(left_ms)}
 
         # The tool's cost and its waits on model providers are the answer's too.
-        async def requested() -> tuple[LabelledReply, CostWatch, endpoint_posture.Quotes, set[str]]:
+        async def requested() -> tuple[
+            LabelledReply, CostWatch, endpoint_posture.Quotes, set[str], set[tuple[str, str]]
+        ]:
             with (
                 watch_costs() as watch,
                 request_work.watch_provider_waits(),
                 endpoint_posture.watch_quotes() as quoted,
                 audience_label.watch_refined_labelled() as refined,
+                audience_label.watch_admitted_items() as admitted,
                 # The call's reads count the audience's cut into the answer's, never into
                 # the result the model reads.
                 coverage_tally.carrying(self.audience_cut),
             ):
                 answered = await self._request(p.tool, arguments)
-            return answered, watch, quoted, refined
+            return answered, watch, quoted, refined, admitted
 
-        (reply, ifc), watch, quoted, refined = await _isolated(requested())
+        (reply, ifc), watch, quoted, refined, admitted = await _isolated(requested())
         if watch.unknown:
             raise AssistantUpstreamError(
                 "an assistant tool used an unpriced model", reason="tool_failed"
@@ -821,7 +824,7 @@ class Tools:
                 self.seen[sent_key(record.op, record.arguments)] = Sent(record.call_id, p.search)
             p.ended = True
             return _refused(record, "recoverable", refusal)
-        withheld = await self._withheld(p.tool, reply, ifc, refined)
+        withheld = await self._withheld(p.tool, reply, ifc, refined, admitted)
         if withheld:
             # Nothing of it reaches the model: no content, quote, page or call to read on.
             result: dict[str, Any] = withheld_result(withheld)
@@ -869,11 +872,13 @@ class Tools:
         reply: dict[str, Any],
         ifc: dict[str, Any] | None,
         refined: AbstractSet[str],
+        admitted: AbstractSet[tuple[str, str]],
     ) -> int:
         """How many items of `tool`'s structured `reply`, labelled `ifc`, the answer's
         destination may not read (`sink.withheld_items`), `refined` naming the namespaces
-        whose `labelled` label its read refined for the destination; 0 for an answer to its
-        asker alone, which checks nothing."""
+        whose `labelled` label its read refined for the destination and `admitted` the
+        items it served from a per-item copy it admitted for it; 0 for an answer to its asker
+        alone, which checks nothing."""
         if not self.narrowed:
             return 0
         op = self.operations[tool]
@@ -885,6 +890,7 @@ class Tools:
             self.destination,
             content_op=op.returns_content,
             refined=refined,
+            admitted=admitted,
         )
         return found.withheld
 

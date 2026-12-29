@@ -27035,7 +27035,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_org_directory_pg.py` check N's side; the mixed-version gate
       does not check this rule.
 
-1071. **What an MCP reply fences of a conflict row's people, a review record's two texts,
+1071. **The replicated tables that take sequential quorum inserts keep their empty parts**
+      (no migration, no stored form): N's `loom migrate`, and a boot of N that applies
+      migration files, sets `remove_empty_parts = 0` on them after the files
+      (`server/core/schema/quorum_parts.py`). N-1 runs no such step and reads and writes the
+      tables as before. A rollback leaves the setting, which N-1 serves with and which needs
+      no step. N restores a backup taken with or without the setting. `RESTORE` under N-1
+      refuses one taken with it. `tests/unit/test_quorum_parts.py` and
+      `tests/integration/test_quorum_parts_replicas.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1072. **What an MCP reply fences of a conflict row's people, a review record's two texts,
       a listing's row that names no class, a table's row and a mapping's keys in a field
       fenced whole** (no migration, no setting, no wire field; `UNCLASSED_PEOPLE_UNDER`,
       `UNTRUSTED_ANY_CLASS_FIELDS_UNDER`, `STORED_CLASS_UNDER`, `_fenced_table` and

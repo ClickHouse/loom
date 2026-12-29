@@ -846,6 +846,36 @@ def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
     )
 
 
+def _doctor_empty_parts_check(settings: Any) -> tuple[str, str, str]:
+    """The `remove_empty_parts` doctor line: WARN naming each replicated table of
+    sequential quorum inserts that `loom migrate` has still to set it on
+    (`server/core/schema/quorum_parts.py`): a boot with no pending file does not."""
+    from server.core.schema import quorum_parts
+
+    try:
+        rows = _doctor_ch_query(
+            settings,
+            quorum_parts.KEEPING_SQL + " FORMAT JSONEachRow",
+            {"db": database(), "tables": list(quorum_parts.TABLES)},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("remove_empty_parts", WARN, f"could not read system.tables: {e}")
+    lacking = quorum_parts.lacking((r["name"], r["engine_full"]) for r in rows)
+    if not lacking:
+        detail = (
+            "no table `loom migrate` sets it on lacks it (it leaves out a loom.namespaces "
+            "partitioned by org)"
+        )
+        return ("remove_empty_parts", PASS, detail)
+    return (
+        "remove_empty_parts",
+        WARN,
+        f"{', '.join(lacking)}: `loom migrate` has still to set `remove_empty_parts = 0`, last "
+        "of the settings. On a table without it, a delete that empties the last part of a "
+        "quorum insert makes every sequentially consistent read fail with code 289.",
+    )
+
+
 def _doctor_restore_backlog_check(settings: Any) -> tuple[str, str, str]:
     """The `restore_backlog` doctor line: WARN while `loom.restore_backlog`, the scratch
     table of a reconcile after a ClickHouse restore, is left: the run stopped before its
@@ -1437,6 +1467,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "replica_consistency",
                     "run_reads_durability",
                     "block_number_columns",
+                    "remove_empty_parts",
                     "restore_backlog",
                     "org_layer_name",
                     "repo_audience_config",
@@ -1465,6 +1496,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_replica_consistency_check(settings),
         _doctor_run_reads_durability_check(settings),
         _doctor_block_columns_check(settings),
+        _doctor_empty_parts_check(settings),
         _doctor_restore_backlog_check(settings),
         _doctor_org_layer_name_check(settings),
         _doctor_repo_audience_check(settings),
