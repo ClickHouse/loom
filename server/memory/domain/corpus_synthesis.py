@@ -68,14 +68,14 @@ def citable(source_uri: str) -> bool:
     """Whether an address can stand in a citation as stored: text a citation's source
     can hold (`_SOURCE`), every character of it one a reader sees. A blank, a comma, a
     semicolon or a bracket ends a citation's source, and so does a character whose
-    compatibility form (NFKC) is one of them, as a client that normalizes text reads it:
-    a full-width comma or bracket, the Greek question mark. A character that prints
-    nothing (a control, format, private-use or unassigned one, which `str.isprintable`
-    refuses, and one of `_UNSEEN`) is lost when the citation is read or copied, and the
-    address then names another document. A joiner is a format character, so an address
-    spelled with one is refused too; a combining mark is seen and stays, composed or
-    not. An item's index or range is its last `#` field, so `[guide#3#0]` names chunk 0
-    of the address `guide#3`."""
+    compatibility form (NFKC) holds one of them, as a client that normalizes text reads
+    it: a full-width comma or bracket, the Greek question mark, a spacing accent. A
+    character that prints nothing (a control, format, private-use or unassigned one,
+    which `str.isprintable` refuses, and one of `_UNSEEN`) is lost when the citation is
+    read or copied, and the address then names another document. A joiner is a format
+    character, so an address spelled with one is refused too; a combining mark is seen
+    and stays, composed or not. An item's index or range is its last `#` field, so
+    `[guide#3#0]` names chunk 0 of the address `guide#3`."""
     return (
         _SOURCE_TEXT.fullmatch(unicodedata.normalize("NFKC", source_uri)) is not None
         and source_uri.isprintable()
@@ -359,7 +359,9 @@ def printed_chunks(chunks: Sequence[CorpusChunk]) -> dict[tuple[str, int], tuple
     label, so a citation of that form cannot say which document it names. A citation of
     an address that cannot stand in one could only be served in its printed form, and a
     document can be stored at that text. Either citation is read as naming a chunk the
-    passes did not read, and never as naming one document's text by another's address."""
+    passes did not read, and never as naming one document's text by another's address.
+    The handler passes every chunk of the call, and keeps of the answer the chunks its
+    windows read: the chunks a cut read leaves decide nothing again."""
     cite = cited_addresses({c.source_uri: c.printed for c in chunks})
     return {(c.printed, c.idx): (c.source_uri, c.idx) for c in chunks if c.source_uri in cite}
 

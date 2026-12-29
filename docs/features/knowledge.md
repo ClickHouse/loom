@@ -9862,9 +9862,10 @@ Search finds a passage; three other reads cover the rest of the work with a long
   listed, so a kept list can be narrower than the one the model wrote; a list none of
   whose items names a chunk read is removed and listed whole. A window holds documents
   whose citations are kept or documents whose citations are not, never both, so the list
-  a window is cited by is kept whole or removed whole. A chunk's text is data in its
-  window's prompt: it stands between markers that carry the chunk's label, and each note
-  is data in the prompt that folds it
+  a window is cited by is kept whole or removed whole. Which documents those are is
+  decided over every document of the call, whether or not `max_windows` cuts the read. A
+  chunk's text is data in its window's prompt: it stands between markers that carry the
+  chunk's label, and each note is data in the prompt that folds it
   ([prompt safety](../architecture/security.md#prompt-safety)). `window_chars` counts
   each chunk with its markers, and the notes of one fold the same way. The label is the
   document's address as the model reads it, then `#` and the chunk's index: a character

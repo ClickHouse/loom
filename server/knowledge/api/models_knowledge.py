@@ -1974,7 +1974,7 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # stored, the index after the last `#`, and the calculation as `[knowledge.query#1]`;
     # empty when it abstained. An index can be a range, and `[guide#3#0]` cites chunk 0 of
     # `guide#3`. No citation is kept of an address that cannot stand in one: one that holds
-    # a blank, `,`, `;`, `[` or `]` or a character whose compatibility form is one (a
+    # a blank, `,`, `;`, `[` or `]` or a character whose compatibility form holds one (a
     # full-width comma), or a character a reader does not see (such as a control or format
     # character, a joiner among them, a variation selector or a letter that renders
     # blank). `cited_chunks` names each chunk by its address as stored.
@@ -1997,7 +1997,7 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     # came from.
     cited_chunks: list[_CitedChunk] = Field(default_factory=list)
     # Citations removed from `answer`: of a chunk the passes did not read, an address two of
-    # the documents read print alike, an address that holds a blank, `,`, `;`, `[`, `]` or a
+    # the documents named print alike, an address that holds a blank, `,`, `;`, `[`, `]` or a
     # character a reader does not see, or a calculation not run. An address whose
     # compatibility form holds one of those characters counts as holding it. Each as the
     # model wrote it, which is text and no address to open; of a list that keeps some of

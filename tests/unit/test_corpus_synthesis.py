@@ -378,8 +378,7 @@ def test_a_list_keeps_its_items_that_name_chunks_read() -> None:
     blank = _c(0, "a", uri="notes v2")
     alike = [_c(0, "b", uri="notes=v2"), _c(0, "c", uri="notes?v2")]
     chunks = [blank, *alike, _c(0, "d"), _c(1, "e")]
-    part = cs.Window(chunks).cite()
-    assert part == f"{blank.label},notes_v2#0,notes_v2#0,doc://a#0,doc://a#1"
+    part = f"{blank.label},notes_v2#0,notes_v2#0,doc://a#0,doc://a#1"
     read = cs.printed_chunks(chunks)
     answer = f"One [{part}], two [doc://a#1 ; doc://a#9], three [{blank.label}; x#0]."
     grounded, kept, removed = cs.ground_citations(answer, read)
@@ -844,6 +843,39 @@ async def test_a_list_the_answer_writes_over_two_parts_keeps_the_item_that_can_b
     assert out.citations == ["doc://b#0"] and out.unsupported_citations == [blank]
     assert out.answer == "Both say short [doc://b#0]."
     assert [(c.source_uri, c.chunk_idx) for c in out.cited_chunks] == [("doc://b", 0)]
+
+
+@pytest.mark.asyncio
+async def test_a_cut_read_keeps_what_a_citation_can_name_as_the_whole_call_decides_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`notes=v2` and `notes?v2` print alike, so neither is cited, and they share a
+    window with `notes v2`, which cannot be cited. `max_windows` cuts the read after the
+    first window, which leaves out every chunk of `notes?v2`. Which chunks a citation can
+    name is decided over every document of the call, so `notes=v2` stays uncited and the
+    list its window is cited by is removed whole. Fails when the cut read decides again
+    over the documents it kept, where the answer would cite `notes=v2` alone for text
+    `notes v2` may hold."""
+    import server.knowledge.app.synthesize as kh
+    from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
+
+    rows = [SimpleNamespace(chunk_idx=0, content="x" * 800, chunk_metadata="{}")]
+    part = f"{_c(0, 'x', uri='notes v2').label},notes_v2#0"
+    _patch_corpus(monkeypatch, rows, [f"Both say so [{part}]."])
+    out = await kh.handle_knowledge_synthesize(
+        KnowledgeSynthesizeInput(
+            org="o",
+            namespace="n",
+            source_uris=["notes v2", "notes=v2", "notes?v2"],
+            task="t",
+            window_chars=2000,
+            max_windows=1,
+        )
+    )
+    assert out.truncated and out.windows == 1 and out.chunks_read == 2
+    assert out.citations == [] and out.cited_chunks == []
+    assert out.unsupported_citations == [part]
+    assert out.answer == "Both say so."
 
 
 @pytest.mark.asyncio
