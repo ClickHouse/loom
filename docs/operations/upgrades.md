@@ -1902,8 +1902,10 @@ replica of the previous build reads no switch: it serves every public grant, and
 a new one, which opens nothing on this build while the switch is off. The switch takes
 effect everywhere once no such replica serves. Before upgrading, the second statement in
 [the reserved subject `public`](#the-reserved-subject-public) lists the collections
-granted to `public`. Once the new build serves, an org that relies on its public grants
-reads how many collections and repositories hold one, and turns the switch on:
+granted to `public`, and `code.repos` lists each repository's `audience_grants`, where a
+repository that names `public` opens nothing either until the switch is on. Once the new
+build serves, an org that relies on its public grants reads how many collections and
+repositories hold one, and turns the switch on:
 
 ```bash
 loom call org.public_grants org=<org>

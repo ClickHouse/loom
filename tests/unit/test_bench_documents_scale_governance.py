@@ -771,7 +771,8 @@ def test_a_public_grant_turns_the_org_s_switch_on_only_when_it_is_off(on: bool) 
     gov.grant_public(api, "col-a", "rid-1")  # type: ignore[arg-type]
     sent = [op for op, _ in api.sent]
     assert sent[0] == "org.public_grants"
-    assert ("org.set_public_grants" in sent) is not on
+    turned = [body for op, body in api.sent if op == "org.set_public_grants"]
+    assert turned == ([] if on else [{"org": gov.ds.ORG, "enabled": True, "reason": "benchmark"}])
     assert sent[-2:] == ["grants.create", "grants.create"]
 
 
