@@ -329,3 +329,26 @@ def test_normalizing_each_score_cannot_break_a_tie_at_the_link(peak: float) -> N
     edge = _call(_A, _B, sha256(b"helper").digest())
     left[1] = replace(left[1], windows={0: peak, 8: 4}, supported=frozenset({8}))
     assert not select(whole, left, right, whole, _TERMS, _links(edge))
+
+
+def test_two_isolated_terms_do_not_rule_out_a_caller_matching_the_report() -> None:
+    whole = _rank(10, 4, 1)
+    left, right = _rank(10, 0, 0), _rank(10, 0, 0)
+    left[0] = replace(left[0], local=1)
+    right[0] = replace(right[0], local=1, windows={5: 10}, supported=frozenset({5}))
+    caller = _links(_call(_B, _A, _SHARED))
+    outgoing = _links(_call(_A, _B, _SHARED))
+    assert not select(whole, left, right, whole, _TERMS, caller)
+    assert select(whole, left, right, whole, _TERMS, outgoing) == (_A,)
+    assert select(whole, left, right, _rank(9, 0, 2), _TERMS, caller) == (_A,)
+    right[0] = replace(right[0], windows={0: 8, 5: 10}, supported=frozenset({0, 5}))
+    assert select(whole, left, right, whole, _TERMS, caller) == (_A,)
+
+
+def test_the_caller_need_not_be_the_first_file_in_a_tie() -> None:
+    whole = _rank(10, 4, 4)
+    left, right = _rank(10, 0, 0), _rank(10, 0, 0)
+    left[0] = replace(left[0], local=1)
+    right[0] = replace(right[0], local=1, windows={3: 10}, supported=frozenset({3}))
+    edges = _links(_call(_A, _B, _SHARED), _call(_C, _A, _SHARED))
+    assert not select(whole, left, right, whole, _TERMS, edges)

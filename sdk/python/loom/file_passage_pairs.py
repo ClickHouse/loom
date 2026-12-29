@@ -316,6 +316,20 @@ def _choose(
         and min(lead.first, lead.second) >= 0.4
         and min(lead.left.local, lead.right.local) > 0
     ):
+        # A caller that explains the symptom may supply one of the actions.
+        # Two isolated code words in its target cannot settle both.
+        if (
+            lead.left.local == lead.right.local == 1
+            and lead.left.supported.isdisjoint(lead.right.supported)
+            and any(
+                peer.file.context > 0
+                and (edge := peer.edge) is not None
+                and edge.kind == "typed"
+                and (edge.b if edge.from_left else edge.a) == lead.whole.path
+                for peer in ranked
+            )
+        ):
+            return ()
         return (lead.whole.path,)
     return ()
 
