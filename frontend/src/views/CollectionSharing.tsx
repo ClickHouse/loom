@@ -502,14 +502,13 @@ export function useCollectionSharing({
 
 function Line({ children, busy = false }: { children: ReactNode; busy?: boolean }) {
   return (
-    // Its words wrap in its own column, so the figures beside it keep their line. A read
-    // again keeps them, marked busy.
+    // Reserve room for the audience so the session invitation wraps before it crowds out the names.
     // biome-ignore lint/a11y/useSemanticElements: a named group of words, not form controls, so not a fieldset
     <div
       role="group"
       aria-label="Who can see it"
       aria-busy={busy || undefined}
-      className="flex min-w-0 flex-1 sm:basis-64 items-center gap-1.5"
+      className="flex min-w-0 flex-1 basis-40 sm:basis-64 items-center gap-1.5"
     >
       {children}
     </div>

@@ -96,6 +96,46 @@ test.describe("phone header", () => {
     });
   });
 
+  test("a source date and chunk count wrap before they hide the filename", async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 812 });
+    await installApi(page, { knowledgeRows: 1 });
+    await page.route("**/v1/knowledge.list", (r) =>
+      r.fulfill({
+        json: {
+          total: 1,
+          next_cursor: null,
+          rows: [
+            {
+              title: "Team handbook",
+              source_uri: "docs/guide.md",
+              original_filename: "guide.md",
+              description: "Guide for the team",
+              tags: [],
+              chunk_count: 6,
+              has_blob: true,
+              superseded: false,
+              ingested_at: "2026-09-19T00:00:00Z",
+              source_modified_at: "2024-09-19T00:00:00Z",
+            },
+          ],
+        },
+      }),
+    );
+    await page.goto("/documents");
+    const row = page.locator("main [data-doc-row]").first();
+    await expect(row.getByText(/Source date/)).toBeVisible();
+    const file = row.getByText("guide.md", { exact: true });
+    const fits = () =>
+      file.evaluate((el) => el.getBoundingClientRect().right <= el.parentElement!.getBoundingClientRect().right);
+    expect(await fits()).toBe(true);
+    await page.setViewportSize({ width: 390, height: 812 });
+    await page.getByRole("button", { name: "View", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: "Most chunks" }).click();
+    await expect(row.getByText("6 chunks", { exact: true })).toBeVisible();
+    expect(await fits()).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  });
+
   for (const width of [320, 375, 430]) {
     test(`the first document and source controls are reachable at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 812 });

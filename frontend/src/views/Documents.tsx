@@ -4145,7 +4145,7 @@ const DocRow = memo(function DocRow({
               </span>
             )}
           </span>
-          {/* On a phone, the date shares the filename line. */}
+          {/* A long date wraps before it crowds out the filename on a phone. */}
           <span
             title={showChunkCount ? undefined : chunks}
             className="ml-auto text-xs text-text-muted tabular sm:shrink-0 max-sm:order-last"
@@ -4164,7 +4164,7 @@ const DocRow = memo(function DocRow({
             )}
           </span>
           {(file || r.description) && (
-            <span className="min-w-0 flex-1 truncate text-xs text-text-muted sm:basis-full sm:text-sm">
+            <span className="min-w-0 flex-1 basis-24 truncate text-xs text-text-muted sm:basis-full sm:text-sm">
               {file && <span className="text-xs">{file}</span>}
               {file && r.description ? <span className="hidden sm:inline"> · {r.description}</span> : r.description}
             </span>
