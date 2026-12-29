@@ -809,9 +809,9 @@ of the person's kept sets alone. A write stored in the shadow alone moves it for
 of that write and for no one else, so a `known_version` poll lists the write for a caller
 who may read it and answers `unchanged` to one who may not. The statement takes no `FINAL`:
 it serves no row, and each version is tested on its own label columns. The list's remembered
-counts key on the watermark, on the namespace's newest version, which a newer shadow row the
-request reads keeps out of the watermark, and on the newest version of the whole shadow,
-since a revision that adds an entry the caller does not hold takes the row out of its list.
+counts key on the two versions the watermark is the later of, since it names the later one
+alone, and on the newest version of the whole shadow, since a revision that adds an entry
+the caller does not hold takes the row out of its list.
 
 The watermark names a newest version, so a `known_version` poll can be answered `unchanged`
 after a change that leaves that version where it was; a list sent without `known_version` is
@@ -822,7 +822,11 @@ from its writer's clock before it is stored (`rows.next_version`), so one can be
 under a version below one the watermark already names, and leaves the watermark as it was. A
 grant change, a removal entry that lapses, a change to an item's list, and a hard delete by
 an erasure or the retention window write no version: each can change what a caller lists and
-leave its watermark where it was.
+leave its watermark where it was. A `total` or `today` the list remembers can be served
+after a write stored under a version below the newest its key holds for it (the namespace's
+for a row of the namespace, the newest the request reads of the shadow for a shadow row it
+reads, the whole shadow's for any other shadow row), or after such a hard delete, for the
+rest of its UTC day at most.
 
 The agent list skips `FINAL` while the condition names the namespaces alone, which every
 version of a row matches alike; once it reads a label column (`LabelScope.reads_labels`)

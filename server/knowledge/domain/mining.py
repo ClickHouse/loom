@@ -5,12 +5,13 @@ A source mines when it is eligible and its switch is on. Eligible: an active sou
 documents Loom stores: one shown to every reader of its namespace, native
 (`sources.served`) or assigned to a worker subject (a mapped, table or push source
 included), or a per-item source (`mines_per_item`), whose copies live in the namespace's
-mirror, each read by the people its own list admits, and not rolling, since a decision
-would outlive a rolling source's copy there. A per-item document's decisions live in the
-mirror too and are read only by the people the list of the item they were mined from
-admits. A person's connected account is never mined: its person connected it for their
-own reads. A source this build serves keeps its switch in its row's `mine_decisions`, and
-a rolling one also needs an admin's act that turned mining on for it
+mirror, each read by the people its own list admits, while no window bounds them
+(`refusal`, `window_refuses`). A per-item document's decisions live in the mirror too and
+are read only by the people the list of the item they were mined from admits; those mined
+there before a window bounded the copies are stamped by the governance pass's rolling leg
+and purged with the window. A person's connected account is never mined: its person
+connected it for their own reads. A source this build serves keeps its switch in its row's
+`mine_decisions`, and a rolling one also needs an admin's act that turned mining on for it
 (`mining_enabled_at`): a stored switch alone never mines a rolling source, whose
 decisions, confirmed or not, are purged with its window. An assigned or per-item source
 keeps its switch in `mine_decisions` of its controls row's mining options: every
@@ -96,13 +97,10 @@ MACHINE_FORMATS: Final = frozenset({SUMMARY_FORMAT})
 CONNECTED_NOT_MINED: Final = "A person's connected account is never mined for decisions."
 NOT_STORED: Final = "Decisions are mined only from a source whose documents Loom stores."
 ROLLING_NOT_MINED: Final = (
-    "A per-item rolling Drive source's copies are derived again within its rolling_days "
-    "window and a decision in its namespace's mirror would outlive them, so its documents "
-    "are not mined."
+    "A per-item rolling Drive source is not mined while its rolling_days window bounds its copies."
 )
 WINDOWED_NOT_MINED: Final = (
-    "A per-item source whose terms bound how long its copies are kept would leave "
-    "decisions in its namespace's mirror that outlive them, so its documents are not mined."
+    "A per-item source is not mined while its terms bound how long its copies are kept."
 )
 # A document that waits at its revision (its chunks are not searchable yet, its channel's
 # notice is pending, or its own label cannot be stored or read yet) is chosen again after
@@ -192,9 +190,10 @@ def switch_of(src: KnowledgeSource, mining_json: str, *, windowed: bool = False)
 
 def window_refuses(src: KnowledgeSource) -> bool:
     """Whether a window over the copies of `src` keeps its documents from ever being mined:
-    a per-item source a worker feeds, whose decisions would live in its namespace's
-    mirror, where the window's purge removes none of them (`WINDOWED_NOT_MINED`). Its
-    window is the caller's read (`source_windows.window`)."""
+    a per-item source a worker feeds, whose decisions live in its namespace's mirror
+    (`WINDOWED_NOT_MINED`). Those it mined there before the window are stamped by the
+    governance pass's rolling leg and purged with it. Its window is the caller's read
+    (`source_windows.window`)."""
     return is_assigned(src) and mines_per_item(src)
 
 

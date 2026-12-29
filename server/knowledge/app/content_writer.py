@@ -68,6 +68,7 @@ from server.core import (
     ch,
     content_directory,
     content_placement,
+    embed_controls,
     leases,
     pg,
     rmt_carry,
@@ -91,7 +92,7 @@ from server.knowledge.domain.legal_holds import (
     hold_from_row,
 )
 from server.knowledge.store import access_groups as group_store
-from server.knowledge.store import batch_logs, shard_writes, source_keys
+from server.knowledge.store import batch_logs, content_metering, shard_writes, source_keys
 from server.knowledge.store import content_vectors as vector_store
 from server.knowledge.store import vector_codes as code_store
 from server.knowledge.store.content_postings import mark_recount
@@ -1091,6 +1092,8 @@ async def _plan(
     landed = cb.landing(vectors, heads, b.entry.models, written)
     kept = [v for v, k in zip(vectors, landed, strict=True) if k]
     built.rows["vectors"] += [_vector_row(b, v) for v in kept]
+    built.unembedded.subtract(v.model for v in kept)
+    built.rows["metering"] += _metering(b, built.unembedded)
     again = vector_lists.recoded(written, heads)
     await _code(b, shard, built, again, vector_lists.group_of(written, heads))
     erasure = bool(todo) and all(e.erasure for e in todo)
@@ -1136,6 +1139,20 @@ async def _training_check(b: Bucket, shard: ch.ContentShardClient, shard_id: int
         await vector_training.run(trainer)
         if not b.training_again:
             return
+
+
+def _metering(b: Bucket, unembedded: Mapping[str, int]) -> list[dict[str, Any]]:
+    """The batch's `metering` rows of its namespace's count of chunks without a vector, one a
+    model whose count it moves: a signed delta
+    (docs/architecture/content-shards.md#unembedded-chunks)."""
+    e = b.entry
+    return [
+        content_metering.count_row(
+            e.org_id, e.ns_id, e.org, e.namespace, vector_store.unembedded_metric(model), n
+        )
+        for model, n in sorted(unembedded.items())
+        if n
+    ]
 
 
 def _vector_row(b: Bucket, v: Embedded) -> dict[str, Any]:
@@ -1317,12 +1334,16 @@ class _Built:
     coded: list[content_vectors.ToCode] = field(default_factory=list)
     # The markers of the deleted versions it restores, sent before every other row.
     restoring: list[dict[str, Any]] = field(default_factory=list)
+    # By model, the chunks it inserts without a vector less the returned vectors it inserts:
+    # its delta to the namespace's `metering` count of chunks without one (`_metering`).
+    unembedded: Counter[str] = field(default_factory=Counter)
 
     def add(self, other: _Built) -> None:
         for table, found in other.rows.items():
             self.rows[table] += found
         self.counts.update(other.counts)
         self.recount |= other.recount
+        self.unembedded.update(other.unembedded)
 
     def logged(self) -> dict[str, list[dict[str, Any]]]:
         """Its rows as its batch log carries them: every `term_df` row with its delta's
@@ -1543,7 +1564,7 @@ async def _new_version(
     doc = content_seal.new_document_key()
     ident = {**b.ids(), "doc_key": e.doc_key, "content_version": cv}
     who = {**b.names(), **_who(e)}
-    sealed = segments.seal(e.segments, doc, org_id, ns_id, e.doc_key, cv)
+    sealed = segments.seal(e.segments, doc, org_id, ns_id, e.doc_key, cv, e.contexts)
     built.rows["segments"] += [{**ident, **who, **r} for r in sealed]
     _index(b, built, e, cv, e.group, indexes[e.group.id], f"write:{version}")
     live = _live(own)
@@ -1574,13 +1595,19 @@ async def _new_version(
             for model in models
         )
     )
+    queued = _embeds(b, e)
+    # One time for every model's row of a chunk, which the queue's key holds side by side,
+    # in milliseconds as the column holds it; a retry or a replay inserts the same rows.
+    now = datetime.now(UTC).replace(tzinfo=None)
+    at = {"ins_time": now.replace(microsecond=now.microsecond // 1000 * 1000)}
     for model, reused in zip(models, reused_by_model, strict=True):
         built.rows["vectors"] += [r for r in reused if r is not None]
-        built.rows["embed_queue"] += [
-            {**ident, **who, "chunk": c.chunk, "model": model}
-            for c, r in zip(chunks, reused, strict=True)
-            if r is None
-        ]
+        unembedded = [c for c, r in zip(chunks, reused, strict=True) if r is None]
+        built.unembedded[model] += len(unembedded)
+        if queued:
+            built.rows["embed_queue"] += [
+                {**ident, **who, "chunk": c.chunk, "model": model, **at} for c in unembedded
+            ]
     for table, carried in e.rows.items():
         filled = {c: ident[c] for c in cb.CARRIED[table]}
         built.rows[table] += [{**r, **b.ids(), **b.names(), **filled} for r in carried]
@@ -1605,6 +1632,13 @@ async def _new_version(
         built.rows["heads"].append(_moved(b, live, version, "superseded"))
         built.recount = True
     return built
+
+
+def _embeds(b: Bucket, e: Entry) -> bool:
+    """Whether `e`'s chunks are within its org's embedding cap, so they are queued for a
+    vector; outside it they stay lexical and are never sent to the embedder."""
+    now = datetime.now(UTC)
+    return embed_controls.of(b.entry.org).embeds(e.changed_at or now, e.source_id, now)
 
 
 def _moved(

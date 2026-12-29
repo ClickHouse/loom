@@ -653,7 +653,8 @@ EVENT_USER_FORMS = (
 # A ledger row of a call made with a token whose `subject` is one of `naming`, or carried
 # for them: its `subject` is a spelling that names the user and nobody else (`naming`),
 # in any letter case. An end user's subject, `user:<id>`, is matched apart, by the id:
-# no subject that starts with `user:` is matched by the list.
+# no subject that starts with `user:` is matched by the list. The newest-call row of
+# such a subject is matched by the same term.
 EVENT_SUBJECT_USER = (
     f"(NOT startsWith(subject, '{USER}') AND has({{naming:Array(String)}}, lowerUTF8(subject)))"
 )

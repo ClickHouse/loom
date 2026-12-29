@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import cached_property
 from math import sqrt
 from typing import NamedTuple
 
@@ -140,7 +143,86 @@ def _ambiguous(survey: _Survey, edge: Link, links: Links, words: set[bytes]) -> 
     )
 
 
-def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> LinkedPair | None:
+def _in_code(doc: terms.Document, spans: tuple[tuple[int, int], ...], words: set[bytes]) -> bool:
+    ends = doc.layout.ends
+    for start, stop in spans:
+        if start >= len(ends):
+            continue
+        # A passage covers its starting section and the next one.
+        lo = ends[start - 1] if start else 0
+        hi = ends[min(stop, len(ends) - 1)]
+        for word in words:
+            positions = doc.positions.get(word, ())
+            for i in range(bisect_left(positions, lo), bisect_left(positions, hi)):
+                if doc.layout.code[positions[i]] == 1:
+                    return True
+    return False
+
+
+def _mentions(doc: terms.Document, words: set[bytes]) -> bool:
+    return any(doc.layout.code[i] == 1 for word in words for i in doc.positions.get(word, ()))
+
+
+def _previewed_call(
+    sources: SourceCatalog,
+    edge: Link,
+    symbol: str,
+    caller: terms.Document,
+    a: set[bytes],
+    b: set[bytes],
+) -> bool:
+    # A preview can identify the exact operation. Its only caller file must
+    # contain a verified call from a declaration naming the same operand.
+    operands = edge.terms - a - b
+    if (
+        edge.kind != "typed"
+        or not operands
+        or not any(
+            helper & edge.terms and _mentions(caller, other - edge.terms)
+            for helper, other in ((a, b), (b, a))
+        )
+    ):
+        return False
+    name = symbol.rpartition(".")[2]
+    rows = sources.catalog._owners.get(name, ())
+    if (
+        len(rows) != 1
+        or rows[0].qualified.replace("::", ".") != symbol
+        or _digest(name) != edge.symbol
+        or not file_declaration_evidence._supported(sources, rows[0])
+        or file_passage_pairs.competing_caller(
+            edge, (d.path for d in sources._passage_docs), sources._passage_links
+        )
+    ):
+        return False
+    callers = [e.caller for e in sources.catalog._links if e.target is rows[0]]
+    return {c.path for c in callers} == {edge.a if edge.from_left else edge.b} and any(
+        file_declaration_evidence._supported(sources, c)
+        and edge.symbol in sources._declaration_sites[c.qualified].sole_calls
+        and operands <= terms.terms(c.name, _digest)
+        for c in callers
+    )
+
+
+@dataclass(frozen=True, eq=False, repr=False)
+class Assessment:
+    """Share work only while inspecting one validated preview."""
+
+    query: str
+    sources: SourceCatalog
+    preview: dict[str, str]
+
+    @cached_property
+    def matches(self) -> list[passages.Match]:
+        return terms.ranked(self.sources._passage_docs, (self.query,), _digest)
+
+    @cached_property
+    def pair(self) -> LinkedPair | None:
+        return _pair(self)
+
+
+def _pair(request: Assessment) -> LinkedPair | None:
+    query, sources, preview = request.query, request.sources, request.preview
     parts = _questions(query)
     if not parts or not sources._passage_links or _file_match(query, preview):
         return None
@@ -155,7 +237,11 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
         return LinkedPair(caller, target, "indexed_call")
     plans = []
     for part in (query, *parts):
-        matches = terms.ranked(sources._passage_docs, (part,), _digest)
+        matches = (
+            request.matches
+            if part == query
+            else terms.ranked(sources._passage_docs, (part,), _digest)
+        )
         if not matches or matches[0].score <= 0:
             return None
         plans.append(_Ranks({m.path: m for m in matches}, matches[0].score))
@@ -187,15 +273,41 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
     if not ranked:
         return None
     top, pair, edge = ranked[0]
-    action_words = terms.terms(parts[0], _digest) | terms.terms(parts[1], _digest)
-    if _ambiguous(survey, edge, sources._passage_links, action_words):
+    first, second = (terms.terms(part, _digest) for part in parts)
+    if _ambiguous(survey, edge, sources._passage_links, first | second):
         return None
     if len(ranked) > 1 and ranked[1][0] >= top:
         return None
-    if pair.basis == "unique_name" and not (
-        (pair.caller in preview and pair.target in preview) or top >= 1
-    ):
-        return None
+    if pair.basis == "unique_name":
+        if (pair.caller not in preview or pair.target not in preview) and top < 1:
+            return None
+        # An unverified call spelling cannot add a weaker target when
+        # neither question points to it more strongly than to the caller.
+        origin, destination = survey.support(pair.caller), survey.support(pair.target)
+        if (
+            destination.whole < origin.whole
+            and destination.first <= origin.first
+            and destination.second <= origin.second
+        ):
+            return None
     if not _locations(query, (pair.caller, pair.target)):
         return None
+    if pair.caller not in preview:
+        # Every caller repeats the helper's name. Look for independent evidence
+        # on opposite sides, or both actions in code at the exact helper's caller.
+        docs = {d.path: d for d in sources._passage_docs}
+        call, definition = (edge.left, edge.right) if edge.from_left else (edge.right, edge.left)
+        report = terms.terms(query.partition(parts[0])[0], _digest)
+        a, b = first - second - report, second - first - report
+        nearby = any(
+            _in_code(docs[pair.caller], call, left - edge.terms)
+            and _in_code(docs[pair.target], definition, right)
+            for left, right in ((a, b), (b, a))
+        )
+        if not nearby and (
+            not survey.first.files[pair.caller].local
+            or not survey.second.files[pair.caller].local
+            or not _previewed_call(sources, edge, preview[pair.target], docs[pair.caller], a, b)
+        ):
+            return None
     return pair

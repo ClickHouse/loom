@@ -157,6 +157,12 @@ class AdminRoutes:
             "POST", "/v1/admin/consumers", json=body or {}
         )
 
+    async def content_embedding_set(self, body: dict[str, Any] | None = None) -> Any:
+        """`POST /v1/admin/content_embedding.set` (platform_admin). Set or clear an org's content embedding controls on every server process."""
+        return await self._agent.transport.request_json(
+            "POST", "/v1/admin/content_embedding.set", json=body or {}
+        )
+
     async def events_tail(self, body: dict[str, Any] | None = None) -> Any:
         """`POST /v1/admin/events.tail` (platform_admin). Recent rows from `loom.agent_events` for live debugging, of the orgs and namespaces the caller may read."""
         return await self._agent.transport.request_json(

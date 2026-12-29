@@ -3120,6 +3120,105 @@ def test_a_merged_source_holds_no_derived_memory() -> None:
     ]
 
 
+def test_the_gate_loads_no_dotenv_and_leaves_the_null_device_to_git(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.gates import deployment_moves
+    from server.core.env_file import env_file_path
+
+    monkeypatch.setenv("LOOM_ENV_FILE", "operator.env")
+    env = deployment_moves._base_env("source")
+    monkeypatch.setenv("LOOM_ENV_FILE", env["LOOM_ENV_FILE"])
+    assert env_file_path() is None
+
+
+def test_only_clickhouse_consolidation_can_run_entirely_from_the_checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import subprocess
+
+    from scripts.gates import deployment_moves as gate
+
+    for stage in ["all", "ladder", "consolidate-pg"]:
+        with pytest.raises(SystemExit) as refused:
+            gate.main(["--base", "current", "--stage", stage])
+        assert refused.value.code == 2
+
+    ran: list[str] = []
+    monkeypatch.setattr(gate, "latest_release", lambda: pytest.fail("asked for a release"))
+    monkeypatch.setattr(gate, "consolidate", lambda stores, work, base: ran.append(base))
+    monkeypatch.setattr(
+        gate.subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess(a, 0, b"")
+    )
+    assert gate.main(["--base", "current", "--stage", "consolidate", "--work", str(tmp_path)]) == 0
+    assert ran == ["current"]
+
+
+def test_taking_the_source_originals_away_keeps_the_journal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts.gates import deployment_moves as gate
+
+    journal = "team/files-governance-journal/seq/1"
+    stored = {"team/files/doc", journal, "team/files-offloads/blob"}
+
+    def objects(endpoint: str, bucket: str, prefix: str) -> list[str]:
+        return [k for k in stored if k.startswith(prefix)]
+
+    def delete(**kwargs: Any) -> None:
+        stored.difference_update(row["Key"] for row in kwargs["Delete"]["Objects"])
+
+    monkeypatch.setattr(gate, "objects_under", objects)
+    monkeypatch.setattr(gate, "_s3", lambda endpoint: SimpleNamespace(delete_objects=delete))
+    assert gate.drop_objects("store", "bucket", "team/files") == 1
+    assert gate.drop_objects("store", "bucket", "team/files-offloads/") == 1
+    assert stored == {journal}
+
+
+def test_a_failed_poll_keeps_the_source_until_the_servers_stop() -> None:
+    from scripts.gates import deployment_moves as gate
+
+    closed: list[str] = []
+    stores = gate.Stores(keep=False)
+    with stores.source() as done:
+        done._stack.callback(closed.append, "done")
+    assert closed == ["done"]
+    with pytest.raises(gate.GateFailed), stores.source() as busy:
+        busy._stack.callback(closed.append, "busy")
+        raise gate.GateFailed("poll failed")
+    assert closed == ["done"]
+    stores.close()
+    assert closed == ["done", "busy"]
+
+
+def test_the_gate_retries_the_status_read_without_starting_another_absorb(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from scripts.gates import deployment_moves as gate
+
+    central = gate.Deployment.clickhouse("central", tmp_path, 8123)
+    submits: list[str] = []
+    reads: list[str] = []
+
+    def submit(url: str, token: str, op: str, body: Any) -> dict[str, str]:
+        submits.append(op)
+        return {"id": "one", "status": "running"}
+
+    def read(api: Any, op: str, body: Any) -> dict[str, Any]:
+        assert op == "instance.transfer.get"
+        reads.append(body["transfer_id"])
+        if len(reads) == 1:
+            raise deployment_scenario.ApiError(op, 503, "overloaded")
+        return {"id": "one", "status": "done", "result": {"landed": True}}
+
+    monkeypatch.setattr(gate, "_call", submit)
+    monkeypatch.setattr(deployment_scenario.Api, "call", read)
+    monkeypatch.setattr(gate.time, "sleep", lambda _: None)
+    assert gate._absorb_api(central, {}, apply=True)["status"] == "done"
+    assert submits == ["instance.absorb"]
+    assert reads == ["one", "one"]
+
+
 def test_the_gate_seeds_each_namespace_on_a_token_of_its_own(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
