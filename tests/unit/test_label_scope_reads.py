@@ -762,6 +762,17 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _SOURCE,
     ),
+    "server.knowledge.store.documents:held_items": (
+        "a consolidation's count of the items a registration holds: it serves no row, and "
+        "goes to an org admin who administers the registration's collection "
+        "(`consolidate._require_admin`)"
+    ),
+    "server.knowledge.store.documents:item_addresses": (
+        "a consolidation's pages of a retiring registration's stored addresses, which the "
+        "re-point and the retirement map whatever a reader may see: the dry run names one "
+        "only where the item check admits the caller or the caller administers its "
+        "collection (`consolidate._name`), and counts the rest"
+    ),
     "server.knowledge.store.documents:shared_items": (
         "a sync turn's count of the items two registrations of one upstream both hold: it "
         "serves no row, `knowledge.source.inspect` names the other registration only where "
