@@ -540,7 +540,7 @@ async def test_a_connected_add_refreshes_the_catalogue_index_of_its_namespace(
 
 def _transcriber(monkeypatch: pytest.MonkeyPatch, backend: str | None) -> None:
     """Every replica transcribes a source's media, through a route of `backend` for each
-    format (None: no route takes any), with no price set; the owner's file is audio."""
+    format (None: no route takes any), with no price set."""
 
     async def fleet_state(_migration: int) -> bool:
         return True
@@ -594,10 +594,14 @@ _MEDIA_CASES = pytest.mark.parametrize(
 
 @_MEDIA_CASES
 async def test_a_connected_dry_run_flags_media_this_deployment_does_not_transcribe(
-    world, monkeypatch: pytest.MonkeyPatch, include: list[str], backend: str | None, route: str
+    world,
+    monkeypatch: pytest.MonkeyPatch,
+    include: list[str],
+    backend: str | None,
+    route: str | None,
 ) -> None:
-    """Fails when a connected Drive source naming audio or video is not told that this
-    deployment transcribes none of it, when its answer counts or lists more of the owner's
+    """Fails when a connected Drive source naming audio or video is not told a route that
+    leaves it untranscribed, when its answer counts or lists more of the owner's
     account than the probe read, or when a source naming no media is answered one."""
     state, _ = world
     _transcriber(monkeypatch, backend)
@@ -624,10 +628,14 @@ async def test_a_connected_add_that_stores_answers_no_transcription(
 
 @_MEDIA_CASES
 async def test_the_owners_check_flags_media_this_deployment_does_not_transcribe(
-    world, monkeypatch: pytest.MonkeyPatch, include: list[str], backend: str | None, route: str
+    world,
+    monkeypatch: pytest.MonkeyPatch,
+    include: list[str],
+    backend: str | None,
+    route: str | None,
 ) -> None:
     """Fails when the owner's check of a connected Drive source naming audio or video is
-    not told that this deployment transcribes none of it, or counts what their account
+    not told a route that leaves it untranscribed, or counts what their account
     lists."""
     state, bag = world
     assert state.source is not None

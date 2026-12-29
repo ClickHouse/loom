@@ -1350,8 +1350,9 @@ class KnowledgeSourceTranscription(BaseModel):
     bounded by the probe's time: hours of audio, the namespace's daily quota, and the
     first sync's or backfill's hours, days and cost. A floor when `cut` is set, an
     estimate when `estimated` is set without `cut`, and a ceiling when
-    `meeting_transcripts` alone is; it never blocks an add. A connected source's counts
-    nothing: its route alone, when that transcribes nothing."""
+    `meeting_transcripts` alone is; it never blocks an add. A connected source's projection
+    counts nothing: it names only a route of none (no transcriber takes its media) or
+    unpriced (a remote one with no price takes some of them, which are not transcribed)."""
 
     audio_hours_per_window: float | None = Field(
         default=None,
@@ -1434,11 +1435,10 @@ class KnowledgeSourceTranscription(BaseModel):
 _TRANSCRIPTION = (
     "projection of what transcribing the source's audio and video takes, for a Drive source "
     "including audio or video or a recording source with transcribe: the hours a window "
-    "transcribes, the daily quota and what the first sync or backfill takes. A connected "
-    "source, whose probe answers no count of what its owner's account lists, is answered only "
-    "a route that transcribes nothing (none or unpriced), with no file counted and 0 hours, "
-    "and null on any other route; null for any other source and when transcription_unread is "
-    "set."
+    "transcribes, the daily quota and what the first sync or backfill takes; null for any "
+    "other source and when transcription_unread is set. For a connected source, set only on "
+    "its owner's dry run or check when the route is none or unpriced, with nothing counted; "
+    "null otherwise."
 )
 _TRANSCRIPTION_UNREAD = (
     "the source transcribes audio or video but its projection could not be read (a listing "

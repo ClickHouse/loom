@@ -2976,7 +2976,8 @@ can read:
   the owner or as crawled people; which items were checked goes only to a connected
   source's owner and a platform admin. Of a connected Drive source's audio and video,
   its add's dry run and its owner's check answer only the transcription `route`, when
-  this deployment transcribes none of them (`none`, `unpriced`), with nothing counted
+  it is `none` (no transcriber takes them) or `unpriced` (the files a remote route with
+  no price takes are not transcribed), with nothing counted
   ([transcribed audio and video](../features/knowledge.md#transcribed-audio-and-video)).
 - To anyone else, a mirrored source's probe, status and `sync_now` answer only
   source-level codes, whether the credential and its scopes work and `owner_inactive`,

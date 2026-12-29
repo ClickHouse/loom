@@ -238,7 +238,7 @@ describe("connected account to document source", () => {
   );
 
   // Fails when a connected Drive source naming audio is not shown the lines shared mode
-  // shows of the dry run's transcription, its warning that nothing is transcribed included.
+  // shows of the dry run's transcription, the route's warning included.
   it.each(["none", "unpriced"] as const)(
     "shows the dry run's transcription lines for audio when the route is %s",
     async (route) => {

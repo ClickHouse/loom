@@ -7295,8 +7295,9 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   would without it. A connected source's probe lists as its owner and answers no count
   of what it lists ([access follows the source](../architecture/document-sources.md#access-follows-the-source)),
   so its media are never counted: its dry run and its owner's check answer `transcription`
-  only when `route` is `none` or `unpriced`, with no file counted and 0 hours, and none
-  on any other route. An administrator's check of another person's connected source
+  only when `route` is `none` (no transcriber takes them) or `unpriced` (the files a
+  remote route with no price takes are not transcribed), with no file counted and 0
+  hours, and none on any other route. An administrator's check of another person's connected source
   answers none.
   `loom knowledge source add --dry-run` prints it as sentences on standard error after
   the answer, `loom knowledge source check` after its text, and the dashboard under the

@@ -266,12 +266,7 @@ async def check(source: KnowledgeSource) -> KnowledgeSourceCheckOutput:
 async def _transcription(
     source: KnowledgeSource, found: source_probes.Probe
 ) -> KnowledgeSourceTranscription | None:
-    """What a dry run or the owner's check of `source` says of transcribing its media,
-    after the probe that `found` them. The probe lists as the owner and so answers no count
-    of what it lists (docs/architecture/document-sources.md#access-follows-the-source):
-    only the route, when this deployment transcribes none of the media
-    (`media_projection.unserved`); None for a source that transcribes nothing, and for one
-    whose route transcribes."""
+    """`media_projection.unserved` for a source that transcribes; None for any other."""
     if not media_sources.transcribes(source):
         return None
     return await media_projection.unserved(source, found)

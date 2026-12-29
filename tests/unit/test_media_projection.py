@@ -644,7 +644,7 @@ def _unserved(src: KnowledgeSource, *, left_s: float = 30.0) -> KnowledgeSourceT
         ("local", 0.006, None, None),  # the replicas cannot be read
     ],
 )
-def test_a_source_that_lists_as_its_owner_is_told_only_a_route_that_transcribes_nothing(
+def test_a_source_that_lists_as_its_owner_is_told_only_a_route_that_leaves_media_untranscribed(
     drive: Drive,
     routed: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
@@ -654,7 +654,7 @@ def test_a_source_that_lists_as_its_owner_is_told_only_a_route_that_transcribes_
     route: str | None,
 ) -> None:
     """Fails when a connected source's answer lists or counts what its owner's account
-    holds, or says nothing when this deployment transcribes none of its media."""
+    holds, or says nothing when no transcriber, or only an unpriced one, takes its media."""
     routed.update(backend=backend, gate=gate)
     monkeypatch.setattr(settings, "knowledge_stt_price_per_minute_usd", price)
     drive.files = [_video("v1", HOUR_MS)]
