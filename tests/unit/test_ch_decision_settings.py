@@ -178,6 +178,7 @@ from server.knowledge.app import (
     audience_admission,
     copy_freshness,
     decision_strata,
+    document_state,
     findings,
     hold_release,
     item_check,
@@ -3211,6 +3212,44 @@ async def _rolling_stamp(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 4
 
 
+# A rolling sweep's budget with time left, and an address of its source.
+_OPEN_BUDGET: Any = SimpleNamespace(exhausted=lambda: False)
+_ROLLED = "https://example.com/a"
+
+
+async def _rolling_retired_heads(client: _SettingsRecorder) -> None:
+    """The rolling sweep's read of the heads of the addresses its stale chunks hold with no
+    live copy (`rolling_sweep._retired_heads`): a deleted head it misses keeps that retired
+    copy past the window. The recorder answers no head, so no removal is read."""
+    found = await rolling_sweep._retired_heads(
+        "acme", "docs", [_ROLLED], _OPEN_BUDGET, rolling_sweep.Tally()
+    )
+    assert found == [] and len(client.sent) == 1
+
+
+async def _rolling_retired_removals(client: _SettingsRecorder) -> None:
+    """The rolling sweep's read of the removals of the addresses whose head is deleted
+    (`rolling_sweep._retired_heads`), which leaves those a privacy removal took to its own
+    purge. The head read is stood in with a deleted head."""
+    gone = document_state.HeadFacts(1, True, None, "-", "d1", 1, {}, ())
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(document_state, "head_facts", AsyncMock(return_value={_ROLLED: gone}))
+        found = await rolling_sweep._retired_heads(
+            "acme", "docs", [_ROLLED], _OPEN_BUDGET, rolling_sweep.Tally()
+        )
+    assert found == [_ROLLED] and len(client.sent) == 1
+
+
+async def _rolling_version_heads(client: _SettingsRecorder) -> None:
+    """The rolling sweep's read of the heads of the live copies whose versions below are
+    past the window (`rolling_sweep._purge_versions`): the head's revision is the floor
+    the purge removes below. The recorder answers no head, so nothing is purged."""
+    await rolling_sweep._purge_versions(
+        _ASSIGNED, "docs", "tag", [_ROLLED], EMPTY, _OPEN_BUDGET, rolling_sweep.Tally()
+    )
+    assert len(client.sent) == 1
+
+
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
@@ -4910,6 +4949,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "rolling pass's mirrors": _rolling_homes,
     "rolling leg's heartbeats": _rolling_heartbeats,
     "rolling stamp's edges": _rolling_stamp,
+    # The sweep's reads that pick the copies it removes: the heads and removals of retired
+    # addresses, the heads its version purge reads its floors from, and the addresses a
+    # hold deferred, which it leaves to the hold's release.
+    "rolling sweep's retired heads": _rolling_retired_heads,
+    "rolling sweep's retired removals": _rolling_retired_removals,
+    "rolling sweep's version heads": _rolling_version_heads,
+    "rolling sweep's deferred copies": lambda c: rolling_sweep._deferred(_ASSIGNED, "docs"),
     # A declassification's confirm widens exactly the rows its selection reads, and a
     # reviewed confirm settles the writes these read.
     "declassify selection": lambda c: declassify_store.select(
@@ -4948,6 +4994,7 @@ _STOOD_IN: dict[str, pytest.MarkDecorator | tuple[pytest.MarkDecorator, ...]] = 
     "worker-fed source's card terms": pytest.mark.source_controls,
     "worker-fed sources' cards": pytest.mark.source_controls,
     "sources' windows": pytest.mark.source_controls,
+    "rolling sweep's deferred copies": pytest.mark.legal_holds,
 }
 
 

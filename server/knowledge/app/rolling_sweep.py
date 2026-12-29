@@ -363,11 +363,7 @@ async def _sweep(src: KnowledgeSource, budget: PassBudget, out: Tally, beats: _H
     changes: dict[str, Any] = {**keys, rolling.MAX_AGE_KEY: max_age, rolling.EXPIRED_KEY: expired}
     try:
         retired, versions = await _stale(src, ns, tag, clock, own, set(expire), budget, out)
-        waiting = (
-            await document_removals.deferred_uris(src.org, ns, source_name=src.name)
-            if (expire or retired) and not out.behind
-            else set()
-        )
+        waiting = await _deferred(src, ns) if (expire or retired) and not out.behind else set()
         # A document a hold already keeps has its record: the hold's release finishes it.
         live_due = [u for u in expire if u not in waiting]
         retired_due = [u for u in retired if u not in waiting]
@@ -507,20 +503,30 @@ async def _stale(
     return await _retired_heads(src.org, ns, retired, budget, out), versions
 
 
+async def _deferred(src: KnowledgeSource, ns: str) -> set[str]:
+    """The source's addresses in `ns` a legal hold deferred, whose removal the hold's
+    release finishes: a decision read, since it decides which due copies the sweep leaves
+    to that release."""
+    with decision_reads():
+        return await document_removals.deferred_uris(src.org, ns, source_name=src.name)
+
+
 async def _retired_heads(
     org: str, ns: str, uris: Sequence[str], budget: PassBudget, out: Tally
 ) -> list[str]:
     """Those of `uris` whose head is deleted and whose newest removal is no privacy one,
-    read until the deadline."""
+    read until the deadline: decision reads, since they pick the retired copies removed."""
     found: list[str] = []
     for part in batched(uris, document_removals.MAX_ADDRESSES):
         if _cut(budget, out):
             break
-        heads = await document_state.head_facts(org, ns, part)
+        with decision_reads():
+            heads = await document_state.head_facts(org, ns, part)
         deleted = [u for u in part if (h := heads.get(u)) is not None and h.deleted]
         if not deleted:
             continue
-        records = await document_removals.removed_records_of(org, ns, deleted)
+        with decision_reads():
+            records = await document_removals.removed_records_of(org, ns, deleted)
         found += [u for u in deleted if not (r := records.get(u)) or r[0].kind != "privacy"]
     return found
 
@@ -582,7 +588,8 @@ async def _purge_versions(
     for part in batched(uris, document_purge.MAX_ADDRESSES):
         if _cut(budget, out):
             return
-        heads = await document_state.head_facts(src.org, ns, part)
+        with decision_reads():  # the heads decide which versions are purged
+            heads = await document_state.head_facts(src.org, ns, part)
         below = {u: h.revision for u, h in heads.items() if not h.deleted and h.revision > 1}
         held_here = {u for u in below if held.covers(src.name, u)}
         out.deferred += len(held_here)
