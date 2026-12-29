@@ -560,6 +560,26 @@ it, and a read for the audience `public` serves it
 ([reading for an audience](../architecture/sharing.md#reading-for-an-audience)). The
 grant opens that collection alone, never a collection under it, and only to read.
 
+Public grants serve only while the org's public grants are on, and they are off for an
+org until an org admin turns them on (`org.set_public_grants`, or **Guardrails** on the
+dashboard). While they are off, a grant to `public` is refused with 403
+`AUTH_INSUFFICIENT`, `reason: "public_grants_off"`, and every public grant the org already
+holds, on a collection or in a repository's audience grants, stays stored and opens
+nothing: no caller reads through it and a read for the audience `public` serves none of
+it. Turning them on serves those grants again, and turning them off withholds them again
+on every replica within `LOOM_ACL_WATERMARK_POLL_SECONDS`. A switch that cannot be read
+counts as off for reads, and a grant asked while it cannot be read is refused with 503.
+`org.public_grants` answers the switch (`enabled`, with `reason`, `updated_by` and
+`updated_at`) and how many collections and repositories hold a grant to `public`
+(`collections`, `repositories`, null when not counted), whether the switch serves them or
+not. An org admin reads and turns off the switch; turning it on takes an org admin on a
+token their principal uses themselves, or a platform admin, as a public grant does.
+
+```bash
+loom call org.public_grants org=acme
+loom call org.set_public_grants org=acme enabled=true reason="partner handbook"
+```
+
 An admin of the collection who is also an org admin grants it, on a shared collection that
 is not restricted, as `viewer`. An admin of the collection who is not an org admin is
 refused with 403 `reason: "public_grant_admin"`, and anyone who is not an admin of the
@@ -567,9 +587,10 @@ collection is answered as for a collection that does not exist, an org admin wit
 grant there too: it grants itself admin there first. A restricted collection is
 refused with 422 `reason: "public_grant_restricted"`, any role but `viewer` with 422
 `reason: "public_grant_role"`, and a grant that lists `field_classes` with 422
-`reason: "public_grant_field_classes"`: the public reads no field class unmasked. Until
-every live replica reads public grants, the call answers 503 `OVERLOADED` with
-`reason: "rollout_incomplete"`.
+`reason: "public_grant_field_classes"`: the public reads no field class unmasked. An admin
+the checks above admit is refused with `public_grants_off` while the org's public grants
+are off, so the refusal tells no one else the switch. Until every live replica reads
+public grants, the call answers 503 `OVERLOADED` with `reason: "rollout_incomplete"`.
 
 The grant takes two calls. The first, with `dry_run: true` or without `preview_sha256`,
 grants nothing: it answers `granted: false` and a `preview` of what the grant opens and
@@ -612,9 +633,13 @@ covers the removal entries of places the caller reads, and a reader could test a
 place against it. A rotation of the root secret refuses the confirm of a dry run made
 before it with `preview_required`.
 
-On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) offers
-**Grant readable outside the org…** to an admin of the collection who is also an org admin,
-and to a platform admin; anyone else sees it disabled, with the reason. While the dialog
+On the dashboard, a collection's **Share** in [Documents](dashboard.md#documents) shows
+**Grant readable outside the org…** while the org's public grants are on, to whoever reads
+that switch, an org admin or a platform admin. It is offered to an admin of the collection
+who is also an org admin, and to a platform admin; an org admin who is not the collection's
+admin sees it disabled, with the reason. While the switch is off, or cannot be read, the
+control is not shown, and `public` typed in the add field says that public grants are off
+for the org and that an org admin turns them on in Guardrails. While the dialog
 has read only part of a long grants list, it is disabled for everyone, saying so, since a
 grant to the public among the unread ones would be granted again. It runs the dry run and
 shows its counts: the items with no removal entry and the rows that become readable outside

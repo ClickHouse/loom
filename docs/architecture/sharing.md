@@ -234,14 +234,46 @@ member takes effect within the consistency window below.
 
 ### Public grants
 
+A grant to `public` serves only while its org's public grants are on
+(`server/core/public_grants.py`): one row per org in `loom.org_public_grants`, set by
+`org.set_public_grants`, and an org with no row is off. The switch is read in two places,
+which every reader of a public grant goes through: `grant_cache.grant_map` answers the
+public principal an empty map while it is off, and `repo_audience.granted_namespaces`
+drops `public` from the grants it is asked for. So no caller's principals, audience read,
+label lapse rule or ceiling reads a stored public grant while it is off, and turning it on
+serves every one again. Each process keeps the switch as a grant-cache org value of its own
+kind (`PUBLIC_GRANTS`), dropped where it changes and within
+`LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere, as a grant change is, and under the Postgres
+authority a change bumps the org's policy as a grant does, since a write's labels read the
+public's grants. The read is a decision read of the stored row; one that fails counts as
+off and is not kept. The listings, counts and journal records that read grants as stored
+(`grants.list`, `sharing.reach_map`, a repository's `audience_grants`) still show a public
+grant while the switch is off: they say what is stored, which the switch serves again, and
+an admin's edit of a repository's list keeps the `public` it holds rather than dropping it.
+`org.public_grants` counts those grants through `grant_cache.held_map` and
+`repo_audience.public_namespaces`, which read past the switch and decide no access.
+
+The switch is off by default because a public grant is the one grant that reaches people
+outside the org: an org decides once, as an org, that its content may leave it before any
+collection admin can make it do so. Turning it on takes the authority a public grant
+takes (`authz.org_wide_admin`); turning it off only narrows, so any org admin may. While it
+is off the grants are withheld rather than deleted: turning it off is then a reversible
+stop that loses no admin's decision, a deletion would need its own erasure and journal
+path, and turning it back on restores exactly the grants that were made, each with its own
+dry run and audit rows. Builds before the switch serve every public grant whatever it
+says; an org's switch takes effect once no such build is live.
+
 `grants.create` of `public` is its own path (`server/identity/app/public_grant.py`). It is
 refused unless the collection is shared and not restricted, the role is `viewer`, the
 grant lists no field class (one would unmask its fields to anyone), and the caller is an
 admin of the collection and an org admin (`authz.org_wide_admin`). The op's gate admits an
 org admin on every shared collection, so the handler asks the gate again for the admin
 role without the access administration flag, before it reads the classification: an org
-admin with no admin grant there is answered as for a missing collection. Then, until every
-live replica runs the audience migration, it
+admin with no admin grant there is answered as for a missing collection. Past those checks,
+and past the org-admin check, it refuses with 403 `public_grants_off` while the org's
+public grants are off, read from the stored row (`public_grants.require_on`; a read that
+fails refuses with 503), so a caller the checks before it refuse is not told the switch.
+Then, until every live replica runs the audience migration, it
 refuses with 503 `OVERLOADED`, `reason: "rollout_incomplete"`, and a 30-second retry
 (`machines.require_fleet`), so no older build serves a child of the collection under
 `public`. A dry run counts what the grant opens and what stays withheld, over what the
@@ -299,10 +331,11 @@ so a reply posted to a channel draws on nothing a member of the channel could no
 | `user:<handle>`, `user:<email>` | That person's reach: their direct grants, the collections they, their groups, `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name one of their groups or `public` |
 | `group:<id>`                    | The collections the group, `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name the group or `public`                                                              |
 | `everyone`                      | The collections `everyone` and `public` read, the org-readable repositories, and the repositories whose audience grants name `public`                                                                                      |
-| `public`                        | The collections `public` reads, and the repositories whose audience grants name `public`                                                                                                                                   |
+| `public`                        | The collections `public` reads, and the repositories whose audience grants name `public`, while the org's public grants are on; nothing while they are off                                                                 |
 
-An org-readable repository counts for an audience only while neither its entry nor its
-directory row restricts it, as the gate decides. A restricted one reaches a person
+Every row counts a grant to `public` only while the org's public grants are on
+([public grants](#public-grants)). An org-readable repository counts for an audience only
+while neither its entry nor its directory row restricts it, as the gate decides. A restricted one reaches a person
 audience through that person's direct grant on it, or through its audience grants naming
 one of their groups, and a group audience through its audience grants naming that
 group; it never reaches `public`. A repository branch that takes its trunk's readers is

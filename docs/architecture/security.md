@@ -992,8 +992,8 @@ namespace that follows the org's default), nor `extraction_policy.set` and
 `extraction_policy.clear` (every extraction model call of the org runs under the rules as
 the operator's text, so text an agent read must not become them), nor
 `org.set_model_calls` (on sends the org's data to a model, and off drops queued extraction
-work past `LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS`): `loom_op` and the tool name answer
-`OP_NOT_ON_MCP`. The reads of what an org trusts are hidden with their writes, since they
+work past `LOOM_MODEL_CALLS_OFF_MAX_WAIT_DAYS`), nor `org.set_public_grants` (on serves
+every grant of the org to `public`): `loom_op` and the tool name answer `OP_NOT_ON_MCP`. The reads of what an org trusts are hidden with their writes, since they
 answer its identity provider, its admin group, the claims a token must carry and the
 source whose directory it trusts (`org.identity_source`), which no agent's step needs. So
 are `admin.users` (every account's contact email, admin flags and aliases) and the repair
@@ -1002,7 +1002,8 @@ whose rows carry other namespaces' keys and payloads). `blacklist.add` stays on 
 namespace's pattern, and a call with `scope` `org` or `global` answers `OP_NOT_ON_MCP`
 naming the field (`Operation.person_fields`): such a pattern refuses writes, and its sweep
 tombstones rows, in namespaces the session does not work in. `org.retention`,
-`org.model_calls` and `extraction_policy.get` stay callable: each reads one setting.
+`org.model_calls`, `org.public_grants` and `extraction_policy.get` stay callable: each
+reads one setting.
 `delegation.admin_consent.list` stays callable too: it lists the org's group consents cut
 to the admin's view, and granting or ending one is hidden. The cost is that an org
 admin's agent shows nothing of the org's sign-in connection, issuers, domains, identity
@@ -3477,6 +3478,16 @@ it back on or unlocking it, never from switching it off. Offboarding is manual: 
 platform admin switches the org off locked, and the org's cached query vectors expire after
 30 days. Changes to one org's switch are serialized, so an org admin's write never carries
 an old lock state over a new one.
+
+**An org's public grants switched off** (`server/core/public_grants.py`). A grant to
+`public` serves only while the org's switch (`org.set_public_grants`,
+`loom.org_public_grants`) is on, and an org with no row is off. While it is off the public
+principal's grant map holds nothing and no repository is served to `public`, so no read,
+label rule or audience reads through a stored public grant, and a new one is refused 403
+`public_grants_off`. Each process keeps the switch as a grant-cache value, dropped where it
+changes and within `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere; a switch that cannot be
+read counts as off and is never kept. Turning it on takes the authority a public grant
+takes (`authz.org_wide_admin`); any org admin turns it off.
 
 **Unauthenticated routes.** Sign-up and password sign-in are rate-limited
 (`server/auth/attempts.py`) per client address (the connection's peer, which uvicorn

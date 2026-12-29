@@ -1504,7 +1504,10 @@ the org-readable repositories. Any other repository is served under an audience 
 its `audience_grants` names it: `group:<id>` for that group and for each of its members,
 and `public` for every audience, since what anyone may read, a group, the whole org and
 each person may read too. `everyone`
-is not a grant, and `public` is never served from a restricted repository.
+is not a grant, and `public` is never served from a restricted repository. `public` serves
+only while the org's public grants are on
+([public grants](../namespaces-and-sharing.md#public-grants)): while they are off, a
+stored `public` stays in the list and serves no one, and adding it is refused.
 
 The grants are set on the trunk, and a branch that takes its trunk's readers reads its
 trunk's. A branch that keeps its own readers has grants of its own, and is listed in
@@ -1537,6 +1540,7 @@ The refusals:
 | 422 `audience_grants_inherited`                                 | the call names a branch that takes its trunk's readers: set the trunk's                                                                             |
 | 422 `public_grant_restricted`                                   | `public` on a restricted repository                                                                                                                 |
 | 403 `AUTH_INSUFFICIENT`                                         | a group added to a restricted repository by anyone but an org admin who holds a direct admin grant on it; `public` added by anyone but an org admin |
+| 403 `AUTH_INSUFFICIENT`, reason `public_grants_off`             | `public` added while the org's public grants are off                                                                                                |
 | 409 `PRECONDITION_FAILED`, reason `audience_grants_entry_owned` | an operator entry sets the repository's `audience_grants`; `entry` names it                                                                         |
 | 409 `PRECONDITION_FAILED`, reason `preview_changed`             | the confirm's `preview_sha256` is not the hash of the dry run taken again                                                                           |
 
