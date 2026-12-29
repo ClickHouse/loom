@@ -3,8 +3,10 @@ newest version of each call site. Its key filters run as PREWHERE ahead of FINAL
 the tombstone, confidence and revision checks after it, so a site whose newest version
 fails one of them stays out while an older version that passes sits in another part.
 
-Each insert below is a part of its own. A background merge that runs before the read
-leaves only the newest versions, which the read must answer the same way."""
+Each insert below is a part of its own. A background merge that joins two of them
+before the reads end leaves only the newest versions, which the reads must answer the
+same way; the case then checks the answers and skips, since the order of the filters
+and FINAL went untested."""
 
 from __future__ import annotations
 
@@ -31,15 +33,16 @@ OLD, NEW = "a" * 40, "b" * 40
 HUB, TWO = "t-hub", "t-two"
 # Sorts right after HUB, so its rows share HUB's granule: read by key, not returned.
 NEIGHBOUR = "t-hub-x"
+ROWS_WRITTEN = 16  # the three inserts of `_write`
 
 
 @asynccontextmanager
-async def _repo() -> AsyncIterator[CodeRepo]:
+async def _client() -> AsyncIterator[CHClient]:
     client = CHClient()
     with query_tag("integration.code_incoming_edges_final"):
         try:
             await client.connect()
-            yield CodeRepo(client)
+            yield client
         finally:
             await client.disconnect()
 
@@ -147,7 +150,8 @@ def _plain(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 async def test_the_newest_version_of_each_site_answers_the_incoming_read() -> None:
     org = unique_org("incoming-final")
-    async with _repo() as repo:
+    async with _client() as client:
+        repo = CodeRepo(client)
         await _write(repo, org)
 
         async def read(ids: list[str], **options: Any) -> list[dict[str, Any]]:
@@ -169,3 +173,12 @@ async def test_the_newest_version_of_each_site_answers_the_incoming_read() -> No
         # g's first version was at OLD; its newest is at NEW.
         assert await read([HUB, TWO], caller_revision=OLD) == [A, D, H, E]
         assert await read([HUB], caller_revision=NEW) == [G]
+
+        # Merging two of the three parts drops a superseded version, so all 16 rows
+        # still there after the reads mean every read saw every version.
+        row = await client.query_one(
+            "SELECT count() AS n FROM loom.code_edges WHERE org = {org:String}", {"org": org}
+        )
+        left = int(row["n"]) if row else 0
+        if left < ROWS_WRITTEN:
+            pytest.skip(f"a merge left {left} of {ROWS_WRITTEN} rows before the reads ended")
