@@ -960,6 +960,49 @@ def test_an_entry_its_policy_refuses_ends_the_batch_as_its_put_answers(
     assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
 
 
+@pytest.mark.parametrize("screen", ["refused", "failed"])
+def test_a_card_unread_after_the_screen_ended_the_batch_keeps_the_screens_answer(
+    world: ops._World,
+    lane: ops._Library,
+    monkeypatch: pytest.MonkeyPatch,
+    reads: list[list[str]],
+    screen: str,
+) -> None:
+    """Fails when a step after the screen answers the entry the screen already answered:
+    with the first entry refused by the source's policy, or the screen failed, no entry is
+    left to decide, and a card read that fails would replace that entry's code with its
+    own."""
+    src = world.assign()
+    claim = ops._claim().claim
+    cards: list[str] = []
+
+    async def card_unread(*_: Any) -> Any:
+        cards.append(src.source_id)
+        raise BackendUnavailableError("the card did not answer")
+
+    async def refusing(s: Any) -> Controls:
+        return Controls(s.source_id, secret_policy="refuse")
+
+    async def screen_down(*_: Any, **__: Any) -> Any:
+        raise ProviderUnavailableError("the screen did not answer")
+
+    monkeypatch.setattr(turns, "rederive_before", card_unread)
+    if screen == "refused":
+        monkeypatch.setattr(turns.source_controls, "controls_of", refusing)
+        answered = ("VALIDATION_FAILED", "secret_refused")
+    else:
+        monkeypatch.setattr(screening, "screen_until_refused", screen_down)
+        answered = ("PROVIDER_UNAVAILABLE", "")
+    turns._turn_controls.clear()
+    try:
+        answer = _batch(claim, _entry("page-1", f"key {CLOUD}"), _entry("page-2"))
+    finally:
+        turns._turn_controls.clear()
+    assert _statuses(answer) == ["failed", "not_attempted"]
+    assert (answer.results[0].error_code, answer.results[0].reason) == answered
+    assert cards == [] and lane.copies(src.source_id) == []
+
+
 def _erased_among(monkeypatch: pytest.MonkeyPatch, found: Any) -> list[list[str]]:
     """`speaker_entries.erased_whole_among` answering the entries of `found` that erased
     any of the addresses, or raising `found`; the address hashes of each read."""

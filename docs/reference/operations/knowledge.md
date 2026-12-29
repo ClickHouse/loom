@@ -3449,6 +3449,7 @@ Draw, read, report on or close a namespace's measurement task of mined decisions
 | `by_source` | `dict[str, SourceFigures]` | The latest report's decision precision and recall per source. |
 | `below_gate` | `list[str]` | The origins with a figure below the gate in the latest report. |
 | `reported_at` | `datetime \| None` | When the latest report was computed (UTC); null before the first. |
+| `per_item_counted` | `int` | On a `report` answer: the per-item items and decisions your access list admits that its figures count. |
 | `public_default_origins` | `list[str]` | The origins Loom ships decision mining on for, whose public stratum passed the gate. |
 
 ## `knowledge.suites.dismiss_drafts`

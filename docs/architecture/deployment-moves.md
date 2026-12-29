@@ -450,10 +450,16 @@ instead of replacing:
   admins' decisions they hold. An open suggestion is written again once its records are; a
   decided pair keeps its person keys under the source's key, which no erasure step reads:
   a user erasure finds the pairs its user wrote or revoked by name.
-  Values derived from the org's name (person tags, personal collection names, suppression
-  hashes, `audit_log.row_hash`) stay valid because the org keeps its name; renaming an org
-  on the way in would have to recompute each of them, so a rename goes through
-  `loom instance merge`.
+  A ClickHouse CLI absorb with `--org A --as-org B` reads and fences A but claims,
+  checks, copies and announces B. The record key ends in `*=A=B` so a pass cannot
+  change that mapping. Both names must be DNS labels. Staging takes the whole org
+  per table because a partition key can depend on the org. The copy rewrites
+  object paths, revocation keys and queued extraction requests, rebuilds address
+  keys, and verifies each audit hash under A before computing the hash under B.
+  Each pass refuses records whose protections depend on the original name, including
+  person tags, personal collection names and suppression hashes. The
+  [operator guide](../operations/consolidation.md#keep-both-histories-when-org-names-match)
+  describes the checks.
 - **Passes and the cutover.** Each attached partition is recorded in `move_partitions`
   under the absorb's id with the source's part set and a digest of the run's orgs. The id
   is `*` for a run that brings every org the source holds, whether it names them or not,

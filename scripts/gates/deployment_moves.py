@@ -622,7 +622,7 @@ def verify_code(url: str, token: str, code: dict[str, Any]) -> None:
     if got.get("total") != n:
         raise GateFailed(f"code.files on {org}/{CODE_NS}: {got.get('total')} files, {n} indexed")
     for k in sorted({0, n // 2, n - 1}):
-        name = f"handler_{org}_{k}"
+        name = f"handler_{code.get('source_org', org)}_{k}"
         found = _call(url, token, "code.symbol", {**base, "name": name})
         if f"src/pkg_{k // 20}/mod_{k}.py" not in json.dumps(found):
             raise GateFailed(f"code.symbol {name} on {org}/{CODE_NS}: {json.dumps(found)[:400]}")
@@ -1045,12 +1045,15 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
     codes: dict[str, dict[str, Any]] = {}
     expected: dict[str, Path] = {}
     pw = {"LOOM_ABSORB_CH_PASSWORD": CH_PASSWORD}
-    later = {"org": "globex", "namespace": "team", "agent": "agent-g", "memory_key": "after-live"}
+    # The central team already holds this exact key with two revisions.
+    later = {"org": "globex", "namespace": "team", "agent": "agent-c", "memory_key": "fact-c-0"}
     hooli = work / "exp-h.json"
     # Retire each source before starting the next. The central server stays up for all
     # three transfers and must serve every org after its source stores are gone.
     for org, tag in (("globex", "g"), ("initech", "i")):
         on_base = org == "initech" and base != "current"
+        # The first team calls its org what the central deployment calls its own.
+        source_org = ORG if org == "globex" else org
         with stores.source() as source:
             ch = source.clickhouse(org, release_clickhouse(base) if on_base else CH_IMAGE)
             d = Deployment.clickhouse(org, work, ch)
@@ -1061,17 +1064,18 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
             exp = work / f"exp-{tag}.json"
             seed(
                 d.url,
-                functools.partial(mint, secret, org=org),
+                functools.partial(mint, secret, org=source_org),
                 "--org",
-                org,
+                source_org,
                 "--tag",
                 tag,
                 out=exp,
                 require_label=not on_base,
             )
-            codes[org] = seed_code(d, org, work, tree if on_base else ROOT)
+            code = seed_code(d, source_org, work, tree if on_base else ROOT)
+            codes[org] = {**code, "org": org, "source_org": source_org}
             expected[org] = exp
-            sli_history_seed(ch, org)
+            sli_history_seed(ch, source_org)
             url = f"http://loom@127.0.0.1:{ch}/loom"
             key_file = work / f"{org}.key"
             key_file.write_text(sealing_root(secret))
@@ -1108,15 +1112,24 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
                 )
                 sli_history_seed(ch, "hooli")
             started = time.monotonic()
+            selected = [*absorb, "--org", source_org]
             if org == "globex":
-                print(central.loom(*absorb, "--live", extra=pw)[-1500:])  # the plan
-                print(central.loom(*absorb, "--live", "--apply", extra=pw)[-1500:])
+                selected += ["--as-org", org]
+                print(central.loom(*selected, "--live", extra=pw)[-1500:])
+                print(central.loom(*selected, "--live", "--apply", extra=pw)[-1500:])
+                refused(
+                    functools.partial(
+                        central.loom, *absorb, "--org", source_org, "--live", extra=pw
+                    ),
+                    f"--org {source_org} --as-org {org}",
+                    "a retry that omitted the rename",
+                )
                 # Written after the pass: the last pass brings what changed since. A fresh
                 # token has read nothing, so the write declares content from outside Loom.
-                late = {**later, "value": "landed late", "labels": []}
-                _call(d.url, mint(secret, org=org), "memory.set", late)
+                late = {**later, "org": source_org, "value": "landed late", "labels": []}
+                _call(d.url, mint(secret, org=source_org), "memory.set", late)
             d.stop()
-            print(central.loom(*absorb, "--org", org, "--apply", extra=pw)[-2500:])
+            print(central.loom(*selected, "--apply", extra=pw)[-2500:])
             print(f"absorbed {org} in {time.monotonic() - started:.0f} s")
             if org == "initech":
                 _partly_absorbed(d, secret, hooli)
@@ -1159,13 +1172,14 @@ def consolidate(stores: Stores, work: Path, base: str) -> None:
         scenario("verify", central.url, mint(CENTRAL_SECRET), "--expect", str(own))
         for org, exp in expected.items():
             token = mint(CENTRAL_SECRET, org=org)
-            scenario("verify", central.url, token, "--expect", str(exp))
+            rename = ["--rename", f"{ORG}={org}"] if org == "globex" else []
+            scenario("verify", central.url, token, "--expect", str(exp), *rename)
             verify_code(central.url, token, codes[org])
         scenario("verify", central.url, mint(CENTRAL_SECRET, org="hooli"), "--expect", str(hooli))
         got = _call(central.url, mint(CENTRAL_SECRET, org="globex"), "memory.get", later)
         if "landed late" not in json.dumps(got):
             raise GateFailed(f"the write after the live pass did not land: {got}")
-        print("✓ a write made after the live pass landed with the last pass")
+        print("✓ the late write landed under its new org and the central key kept its history")
         for org in ("globex", "initech", "hooli"):
             sli_history_verify(central_ch, org)
 
@@ -1414,9 +1428,9 @@ def _released_absorbed(d: Deployment, secret: str) -> None:
     try:
         r = httpx.post(
             f"{d.url}/v1/memory.list",
-            json={"org": "globex", "namespace": "team", "agent": "agent-g", "limit": 1},
+            json={"org": ORG, "namespace": "team", "agent": "agent-g", "limit": 1},
             timeout=60,
-            headers={"Authorization": f"Bearer {mint(secret, org='globex')}"},
+            headers={"Authorization": f"Bearer {mint(secret, org=ORG)}"},
         )
     finally:
         d.stop()

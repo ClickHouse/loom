@@ -1220,18 +1220,20 @@ async def removed_sources(
 ) -> list[KnowledgeSource]:
     """The removed sources of a kind in `kinds`: each name whose latest row is inactive,
     by its kind as `_source` merges it from the two kind columns, in (org, namespace, name)
-    order. One statement over the registry."""
+    order. One statement over the registry. A decision statement: it picks which removed
+    sources the rolling leg sweeps."""
     if not kinds:
         return []
     if pg.enabled():
         found = await pg_sources.removed_of_kinds(kinds)
     else:
-        found = await (ch or _default_client()).query_all(
-            f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
-            f"WHERE NOT active AND {MERGED_KIND} IN {{kinds:Array(String)}} "
-            "ORDER BY org, namespace, name",
-            params={"kinds": list(kinds)},
-        )
+        with decision_reads():
+            found = await (ch or _default_client()).query_all(
+                f"SELECT {_COLUMNS} FROM {TABLE} FINAL "
+                f"WHERE NOT active AND {MERGED_KIND} IN {{kinds:Array(String)}} "
+                "ORDER BY org, namespace, name",
+                params={"kinds": list(kinds)},
+            )
     return [src for r in found if (src := _source(r)).kind in kinds]
 
 
