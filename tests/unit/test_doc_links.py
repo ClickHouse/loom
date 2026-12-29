@@ -1,8 +1,8 @@
 """Every relative link in the Markdown docs resolves, anchors included.
 
-Covers the repo-root docs, docs/, the integration and SDK READMEs and the agent skills,
-rules and subagents under .claude/. External URLs are not fetched. An anchor is checked
-against the GitHub slugs of the target's headings. A page under docs/ writes no
+Covers the repo-root docs, docs/, deploy/, the integration and SDK READMEs and the agent
+skills, rules and subagents under .claude/. External URLs are not fetched. An anchor is
+checked against the GitHub slugs of the target's headings. A page under docs/ writes no
 placeholder or comparison as a bare `<`, which the docs site reads as an element.
 """
 
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS = sorted(
     {
         *ROOT.glob("*.md"),
-        *(ROOT / p for p in tracked("docs") if p.endswith(".md")),
+        *(ROOT / p for p in tracked("docs", "deploy") if p.endswith(".md")),
         *(ROOT / "integrations").glob("*/README.md"),
         ROOT / "integrations" / "README.md",
         *(ROOT / "sdk").glob("*/README.md"),
