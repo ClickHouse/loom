@@ -484,6 +484,33 @@ async def test_a_fenced_plan_counts_the_markers_around_a_row_s_people(
     assert units.reply_chars(payload) + len(prompt_fence.UNTRUSTED_NOTE) + 1 <= 12_000
 
 
+@pytest.mark.parametrize("fmt", ["objects", "table"])
+async def test_a_fenced_plan_counts_the_markers_around_a_column_its_key_scopes(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles, fmt: str
+) -> None:
+    """A call whose rows name a copied class and hold a column the fence reads as text only
+    under `rows` (`excerpt`): the fence wraps it in rows of objects and in a table's, where
+    the class every row shares is lifted into `constants`. Over MCP the planner adds those
+    markers to each row's size, so the call keeps fewer rows than it does unfenced and the
+    reply fits its budget as it is sent. Fails when a row's excerpt is sent unfenced, or
+    when the fenced reply is over the budget."""
+    from server.memory.domain import prompt_fence
+
+    typed = (("id", "UInt64"), ("excerpt", "String"), ("source_class", "String"))
+    engine.results["notes"] = [
+        [1000 + i, f"Refunds {i} " + "x" * 40, "external"] for i in range(900)
+    ]
+    serve(monkeypatch, engine, [ch_operation("notes", columns=typed, params=())])
+    assert prompt_fence.may_fence_rows([name for name, _ in typed], [])
+    plain = await _ask(_call("notes", format=fmt), chars=12_000)
+    out = await _ask(_call("notes", format=fmt), chars=12_000, fenced=True)
+    [c], [unfenced] = out.calls, plain.calls
+    assert c.truncated and 0 < c.row_count < unfenced.row_count
+    payload, count = prompt_fence.fence_untrusted(out.model_dump(mode="json"), "0" * 8)
+    assert count == c.row_count
+    assert units.reply_chars(payload) + len(prompt_fence.UNTRUSTED_NOTE) + 1 <= 12_000
+
+
 async def test_fence_sizes_keep_the_unfenced_size_of_a_row_no_reply_can_hold() -> None:
     """A row is fenced to be measured only while the rows before it and it fit the budget
     unfenced, and the first always, whose size a refusal names: each such row adds what its

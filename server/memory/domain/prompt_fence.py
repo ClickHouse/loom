@@ -45,7 +45,7 @@ import hmac
 import re
 import secrets
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.memory.domain import decision_schema
 from server.memory.domain.provenance import fenced_class, names_class, names_copied
@@ -294,6 +294,12 @@ RECORD_LIST_FIELDS: Final = frozenset({"facets"})
 # fields, a field that holds an object of plain values split into one `<field>.<key>`
 # column per key, and the cells every item shares under `constants`.
 _TABLE_CELLS: Final = ("rows", "constants")
+# The keys whose rules a table's rows are read by, as the items they stand for
+# (`_items_key`): the one a `live.query` call holds its rows under, and the list of hits
+# a shaped search reply writes its table in place of (the last part of each path of
+# `reply_shaping.HIT_LISTS`).
+_ROWS_KEY: Final = "rows"
+_HITS_KEY: Final = "results"
 # The fields fenced on a record of any class: the entity names a memory search hit was
 # reached through (`via_path`) or matched by (`entity_via`). They come from the entity
 # graph and the namespace's identity, which other memories' text wrote, any of which may
@@ -532,12 +538,12 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     ),
     "code": frozenset({"suggestion"}),
     "code_moved": frozenset({"suggestion"}),
-    # a review's two texts on a copied record inside a writer's own JSON, where no field is
-    # fenced on any class; `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` holds them for a served one
-    "reviews": frozenset({"before", "after"}),
     "decisions_quoting": frozenset({"outcome"}),
     "decisions_naming": frozenset({"outcome"}),
     "answer": frozenset({"label", "note", "answered_by"}),
+    # a review's two texts on a copied record inside a writer's own JSON, where no field is
+    # fenced on any class; `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` holds them for a served one
+    "reviews": frozenset({"before", "after"}),
     # the start of a copied memory's text a briefing's anchor shows (`BriefEvidence`)
     "evidence": frozenset({"excerpt"}),
     # the start of a copied memory's value an inspection's newest row shows (`InspectRow`)
@@ -695,7 +701,10 @@ STORED_PEOPLE_UNDER: Final = frozenset({"stored_people"})
 # copied decision's cannot be told from a written one's. An `owner` column of another
 # row held there (a dataset's sample row, a query's result row) is fenced by the same
 # rule when its row holds a basis or those fields, and is not when the row names neither
-# a basis nor a memory.
+# a basis nor a memory. A `live.query` call writes its rows there as objects or as a
+# table, and the two forms are fenced alike as the call writes them (`_row_labels`); a
+# lean reply then leaves an empty field out of an object and keeps its cell in a table's
+# row, which is the stricter of the two.
 UNCLASSED_PEOPLE_UNDER: Final[Mapping[str, frozenset[str]]] = {"rows": frozenset({"memory_key"})}
 # The keys whose records name the class their memory row stores, '' for a row that stores
 # none (`DecisionTrustOptional.names_stored_class`), each with the fields that tell such
@@ -710,7 +719,8 @@ UNCLASSED_PEOPLE_UNDER: Final[Mapping[str, frozenset[str]]] = {"rows": frozenset
 # `memory.inspect` counts its rows (`by_source_class`). No other typed record holds
 # those fields under these keys (`tests/unit/test_untrusted_fence.py`); an untyped one
 # that does (JSON in a cell of a query's result) is read as such a row, which adds
-# markers and removes none.
+# markers and removes none: a field fenced whole fences every string that the fence
+# fences where it reads the field's value record by record (`_fenced_text`).
 STORED_CLASS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "newest": frozenset({"memory_id", "version"}),
     "items": frozenset({"kind", "memory_id"}),
@@ -801,7 +811,8 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     no basis on such a row (`UNCLASSED_PEOPLE_UNDER`). The `label` of an untrusted
     worklist entry whose kind quotes text there is fenced (`QUOTED_LABEL_KINDS`). A list
     of records under a field of `RECORD_LIST_FIELDS` is fenced record by record. A table
-    of items is fenced as the items its rows stand for (`_fenced_table`). The fields of
+    of items is fenced as the items its rows stand for, each row as the same item
+    written as an object under the key that serves it (`_fenced_table`). The fields of
     `UNTRUSTED_ANY_CLASS_FIELDS`, on a record under a key of
     `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, and on a record under a pair of
     keys of `UNTRUSTED_ANY_CLASS_FIELDS_HELD_UNDER` its fields there, are fenced on a
@@ -814,14 +825,17 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
 
 def may_fence_rows(names: Collection[str], rows: Iterable[Sequence[Any]]) -> bool:
     """Whether `fence_untrusted` can fence a cell of `rows`, items with the fields `names`
-    in that order, held under no untrusted record and written as objects or as a table: a
-    field names the item's class, is fenced on an item of any class
-    (`_any_class_label`) or is one the fence reads by what the item holds beside it
-    (`_sourced`: a decision's people field, a record conflict's value), or a cell holds a
-    record or a list, which can name any of them. False when fencing them changes
-    nothing."""
+    in that order, held under `rows` in no untrusted record and written as objects or as a
+    table: a field names the item's class, without which no field fenced only on an
+    untrusted item is (its text fields, those its key and the answer's entry scope, a
+    quoted label); or is fenced there on an item of any class (`_any_class_under`, and a
+    table's split column, `_any_class_label`); or is one the fence reads by what the item
+    holds beside it (`_sourced`: a decision's people field, a record conflict's value);
+    or a cell holds a record or a list, which can name any of them. False when fencing
+    them changes nothing."""
+    any_class = _any_class_under(_ROWS_KEY, "")
     if "source_class" in names or any(
-        _any_class_label(name) or _may_be_sourced(name) for name in names
+        name in any_class or _any_class_label(name) or _may_be_sourced(name) for name in names
     ):
         return True
     return any(isinstance(cell, Mapping | list | tuple) for row in rows for cell in row)
@@ -846,35 +860,20 @@ def _fence(
     table. `schema`: the schema of the record that holds `value` (`_schema_of`), None where
     no record row names one."""
     if isinstance(value, Mapping):
-        read_by = _class_of(value, under, own)
-        untrusted = _untrusted_class(read_by, untrusted)
-        scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
-        if names_class(read_by):
-            scoped |= UNTRUSTED_FIELDS_UNDER.get("", frozenset())
-        kind = value.get("kind")
-        if isinstance(kind, str) and kind in QUOTED_LABEL_KINDS:
-            scoped |= _QUOTED_LABEL
-        any_class = frozenset() if own else _any_class_under(under, above)
-        unfenced = UNFENCED_FIELDS_UNDER.get(under, frozenset())
+        read = _reading(value, under, above, untrusted, own)
+        untrusted = read.untrusted
         columns = None if own else _table_columns(value)
         changed: dict[Any, Any] = {}
         count = 0
         if columns is not None:
-            changed, count = _fenced_table(value, columns, nonce, untrusted)
+            changed, count = _fenced_table(value, columns, nonce, untrusted, under)
         for key, item in value.items():
-            if key in unfenced or (columns is not None and key in _TABLE_CELLS):
+            if key in read.unfenced or (columns is not None and key in _TABLE_CELLS):
                 continue
-            if untrusted and key in RECORD_LIST_FIELDS and _records(item):
-                new, n = _fence(
-                    item, nonce, untrusted, str(key), above=under, own=own, schema=schema
-                )
-            elif untrusted and (key in UNTRUSTED_TEXT_FIELDS or key in scoped):
-                new, n = _fenced_text(item, str(key), nonce)
-            elif key in any_class or (
-                not own and _sourced(value, key, under, scoped, schema=schema)
-            ):
+            if _reads_text(value, key, item, read, own, schema):
                 new, n = _fenced_text(item, str(key), nonce)
             elif isinstance(item, Mapping | list | tuple):
+                # a list of records under a field of `RECORD_LIST_FIELDS` among them
                 held = own or (not untrusted and key in UNTRUSTED_KEYED_FIELDS)
                 named = _schema_of(value, key, schema)
                 new, n = _fence(
@@ -897,6 +896,63 @@ def _fence(
                 count += n
         return (value if out is None else out), count
     return value, 0
+
+
+class _Reading(NamedTuple):
+    """How the fence reads the fields of one record (`_reading`)."""
+
+    under: str  # the key the record is held under
+    untrusted: bool  # whether its text is read as copied
+    scoped: frozenset[str]  # the fields fenced as text on it when it is untrusted
+    any_class: frozenset[str]  # the fields fenced on it whatever its class
+    unfenced: frozenset[str]  # the fields left as they are
+
+
+def _reading(
+    record: Mapping[Any, Any], under: str, above: str, untrusted: bool, own: bool
+) -> _Reading:
+    """How the fence reads `record`, held under `under`, itself held under `above`, in a
+    record that is `untrusted` or not: untrusted by the class it is read by (`_class_of`,
+    `_untrusted_class`); the fields its key scopes (`UNTRUSTED_FIELDS_UNDER`), with the
+    answer's ('') on a record that names a class and the `label` of an entry whose kind
+    quotes text there (`QUOTED_LABEL_KINDS`); the fields fenced on any class
+    (`_any_class_under`), none in JSON its writer shaped (`own`); and the fields its key
+    leaves as they are (`UNFENCED_FIELDS_UNDER`). A record written as an object and the
+    item a table's row stands for (`_row_labels`) are read by this one rule, so the two
+    forms fence the same fields."""
+    read_by = _class_of(record, under, own)
+    scoped = UNTRUSTED_FIELDS_UNDER.get(under, frozenset())
+    if names_class(read_by):
+        scoped |= UNTRUSTED_FIELDS_UNDER.get("", frozenset())
+    kind = record.get("kind")
+    if isinstance(kind, str) and kind in QUOTED_LABEL_KINDS:
+        scoped |= _QUOTED_LABEL
+    return _Reading(
+        under,
+        _untrusted_class(read_by, untrusted),
+        scoped,
+        frozenset() if own else _any_class_under(under, above),
+        UNFENCED_FIELDS_UNDER.get(under, frozenset()),
+    )
+
+
+def _reads_text(
+    record: Mapping[Any, Any], key: Any, item: Any, read: _Reading, own: bool, schema: str | None
+) -> bool:
+    """Whether the field `key` of `record`, which holds `item`, is fenced whole as text
+    (`_fenced_text`) under the reading `read` of the record, in a record of `schema`
+    (`_schema_of`): on an untrusted record a field of `UNTRUSTED_TEXT_FIELDS` or one its
+    reading scopes, but not a list of records under a field of `RECORD_LIST_FIELDS`, which
+    is fenced record by record; on a record of any class a field fenced on any class, and
+    outside JSON its writer shaped (`own`) a person a source may have given (`_sourced`)."""
+    if read.untrusted:
+        if key in RECORD_LIST_FIELDS and _records(item):
+            return False
+        if key in UNTRUSTED_TEXT_FIELDS or key in read.scoped:
+            return True
+    return key in read.any_class or (
+        not own and _sourced(record, key, read.under, read.scoped, schema=schema)
+    )
 
 
 def _sourced(
@@ -1008,39 +1064,38 @@ def _table_columns(value: Mapping[Any, Any]) -> list[str] | None:
 
 
 def _fenced_table(
-    table: Mapping[Any, Any], columns: list[str], nonce: str, untrusted: bool
+    table: Mapping[Any, Any], columns: list[str], nonce: str, untrusted: bool, under: str
 ) -> tuple[dict[str, Any], int]:
-    """The `rows` and `constants` of `table` that change when each row is fenced as the
-    item it stands for (`_fenced_cells`), and how many strings were fenced. A row is
-    untrusted by its `source_class` cell, else by the one `constants` holds, else as the
-    table is, a cell or constant of `unknown` naming none (`_untrusted_class`); the
-    constants, which every row shares, are untrusted when a row is. A decision's people
-    field a source may have given, and either value of a decision record's conflict over
-    one, is fenced as on the item, read under the key that serves it as an object
-    (`_items_key`, `_sourced_cells`): in a row where it holds, and in `constants` where it
-    holds in any row."""
+    """The `rows` and `constants` of `table`, held under `under`, that change when each row
+    is fenced as the item it stands for, and how many strings were fenced. The item is the
+    row's cells by column beside the constants every row shares, read as the same item
+    written as an object under the key the rows stand for (`_items_key`, `_row_labels`): it
+    is untrusted by its `source_class` cell, else by the one `constants` holds, else as the
+    table is, a cell or constant of `unknown` naming none (`_untrusted_class`), and each
+    cell is fenced where the object's field is (`_fenced_cells`). A constant is fenced
+    where the item of any row fences it, under the label the first such row gives it, and
+    the constants of a table that holds no row as an item of their own."""
     rows: list[Any] = table["rows"]
     held = table.get("constants")
     shared: Mapping[Any, Any] = held if isinstance(held, Mapping) else {}
+    key = _items_key(table)
     at = columns.index("source_class") if "source_class" in columns else len(columns)
     by_table = _untrusted_class(shared.get("source_class"), untrusted)
-    marks = [_untrusted_class(row[at] if at < len(row) else None, by_table) for row in rows]
-    may = any(_may_be_sourced(name) for name in (*columns, *shared))
-    under = _items_key(table)
-    sourced = [_sourced_cells(columns, row, shared, under) if may else frozenset() for row in rows]
+    read = [_row_labels(columns, row, shared, at, key, under, by_table) for row in rows]
     fenced = [
-        _fenced_cells(columns, row, nonce, mark, by_source)
-        for row, mark, by_source in zip(rows, marks, sourced, strict=True)
+        _fenced_cells(columns, row, nonce, mark, labels, key)
+        for row, (mark, labels) in zip(rows, read, strict=True)
     ]
     count = sum(n for _, n in fenced)
     changed: dict[str, Any] = {"rows": [row for row, _ in fenced]} if count else {}
     if shared:
+        read = read or [_row_labels([], [], shared, 0, key, under, by_table)]
+        labels: dict[Any, str] = {}
+        for _, by_row in reversed(read):
+            labels.update(by_row)
         names = [str(name) for name in shared]
-        mark = any(marks) if rows else by_table
-        held_by = frozenset[str]().union(*sourced)
-        if may and not rows:
-            held_by = _sourced_cells([], [], shared, under)
-        cells, n = _fenced_cells(names, list(shared.values()), nonce, mark, held_by)
+        mark = any(mark for mark, _ in read)
+        cells, n = _fenced_cells(names, list(shared.values()), nonce, mark, labels, key)
         if n:
             changed["constants"] = dict(zip(shared, cells, strict=True))
             count += n
@@ -1055,25 +1110,77 @@ def _may_be_sourced(name: str) -> bool:
 
 def _items_key(table: Mapping[Any, Any]) -> str:
     """The key that serves, as objects, the items the rows of `table` stand for
-    (`_table_columns`), by whose rules a person in a row is read (`_sourced`): `rows` for a
+    (`_table_columns`), by whose rules a row is read (`_reading`, `_sourced`): `rows` for a
     table that names each column with its type, which a `live.query` call writes of the
-    rows its `objects` format serves there, and '' for a table whose columns are names
-    alone, which takes the place of a search's hits (`results`), a list none of those
-    rules names."""
+    rows its `objects` format serves there, and `results` for a table whose columns are
+    names alone, which a shaped search reply writes in place of that list of hits, in the
+    record that held the list (`_HITS_KEY`)."""
     typed = any(not isinstance(name, str) for name in table["columns"])
-    return "rows" if typed else ""
+    return _ROWS_KEY if typed else _HITS_KEY
 
 
-def _sourced_cells(
-    columns: Sequence[str], row: Sequence[Any], shared: Mapping[Any, Any], under: str
-) -> frozenset[str]:
-    """The columns of a table's row, and the constants beside it, that hold a decision's
-    people field a source may have given or a value of a decision record's conflict over
-    one, read on the item the row stands for as it is served under `under` (`_sourced`,
-    `_items_key`): a row of a `live.query` call's table is fenced as the same row
-    written as an object under `rows` is, and a row of a table of hits as the hit is."""
+def _row_labels(
+    columns: Sequence[str],
+    row: Sequence[Any],
+    shared: Mapping[Any, Any],
+    at: int,
+    key: str,
+    above: str,
+    untrusted: bool,
+) -> tuple[bool, dict[Any, str]]:
+    """Whether the item a table's row stands for is untrusted, and the label of each of
+    its cells, and of the constants beside it, that is fenced whole. The item is read as
+    the fence reads it written as an object held under `key`, itself held under `above`,
+    in a record that is `untrusted` or not (`_reading`): a cell is fenced where that
+    object's field is (`_reads_text`), under the field's name, so a row of a `live.query`
+    call's table is fenced as the same row written as an object under `rows` is, and a
+    row of a table of hits as the hit under `results` is, a `<field>.<key>` cell there as
+    the key of the object under that field (`_split_labels`). A null cell is a field that
+    holds null, so a row is fenced no less than an object that leaves the field out. A
+    cell that reading leaves is fenced where its column's name alone names text
+    (`_named_label`). A name `columns` holds twice is read by its last cell, and the
+    class by its first, the cell at `at`."""
     item = {**shared, **dict(zip(columns, row, strict=False))}
-    return frozenset(name for name in item if _sourced(item, name, under, ()))
+    if at < len(row):
+        item["source_class"] = row[at]
+    read = _reading(item, key, above, untrusted, False)
+    labels: dict[Any, str] = {}
+    for name, cell in item.items():
+        if name in read.unfenced:
+            continue
+        if _reads_text(item, name, cell, read, False, None):
+            labels[name] = str(name)
+        elif isinstance(name, str) and (label := _named_label(name, read.untrusted)):
+            labels[name] = label
+    if key == _HITS_KEY:
+        labels.update(_split_labels(item, read))
+    return read.untrusted, labels
+
+
+def _split_labels(item: Mapping[Any, Any], read: _Reading) -> dict[str, str]:
+    """The label of each `<field>.<key>` cell of `item` that is fenced whole, `item` a hit
+    read under `read` whose table split an object of plain values into one column per key:
+    the field's name where the hit's field is fenced whole, else the key where the object,
+    read as the record the hit holds under the field, fences it."""
+    records: dict[str, dict[str, Any]] = {}
+    for name, cell in item.items():
+        field, dot, key = name.partition(".") if isinstance(name, str) else ("", "", "")
+        if dot and field not in read.unfenced:
+            records.setdefault(field, {})[key] = cell
+    labels: dict[str, str] = {}
+    for field, record in records.items():
+        if _reads_text(item, field, record, read, False, None):
+            labels.update((f"{field}.{key}", field) for key in record)
+            continue
+        own = not read.untrusted and field in UNTRUSTED_KEYED_FIELDS
+        inner = _reading(record, field, read.under, read.untrusted, own)
+        schema = _schema_of(item, field, None)
+        labels.update(
+            (f"{field}.{key}", key)
+            for key, cell in record.items()
+            if key not in inner.unfenced and _reads_text(record, key, cell, inner, own, schema)
+        )
+    return labels
 
 
 def _fenced_cells(
@@ -1081,25 +1188,22 @@ def _fenced_cells(
     cells: Sequence[Any],
     nonce: str,
     untrusted: bool,
-    sourced: Collection[str] = (),
+    labels: Mapping[Any, str],
+    above: str,
 ) -> tuple[Sequence[Any], int]:
     """`cells`, one item's values under the column `names`, fenced as the item's fields
-    are: the cell of a text column (`_text_label`) when the item is untrusted, under the
-    label its field takes in the item, the cell of a column fenced on an item of any class
-    (`_any_class_label`) or of a people field a source may have given (`sourced`) whatever
-    the item's class, a record or a list in any other as held under its column (`_fence`,
+    are: a cell `labels` names whole, under its label (`_row_labels`), and a record or a
+    list in any other as the item, held under `above`, holds it under its column (`_fence`,
     as a trusted item's own JSON under a column of `UNTRUSTED_KEYED_FIELDS`); and how many
     strings were fenced."""
     out: list[Any] | None = None
     count = 0
     for i, (name, cell) in enumerate(zip(names, cells, strict=False)):
-        if untrusted and (label := _text_label(name)) is not None:
-            new, n = _fenced_text(cell, label, nonce)
-        elif label := _any_class_label(name) or (name if name in sourced else ""):
+        if label := labels.get(name):
             new, n = _fenced_text(cell, label, nonce)
         elif isinstance(cell, Mapping | list | tuple):
             own = not untrusted and name.partition(".")[0] in UNTRUSTED_KEYED_FIELDS
-            new, n = _fence(cell, nonce, untrusted, name, own=own)
+            new, n = _fence(cell, nonce, untrusted, name, above=above, own=own)
         else:
             continue
         if n:
@@ -1107,6 +1211,22 @@ def _fenced_cells(
             out[i] = new
             count += n
     return (cells if out is None else out), count
+
+
+def _named_label(name: str, untrusted: bool) -> str | None:
+    """The label a table's column is fenced under by its name alone, where the reading of
+    the row's item (`_row_labels`) does not fence its cell: on an untrusted item that of a
+    column of text (`_text_label`), and on an item of any class that of a column fenced on
+    any class (`_any_class_label`). It fences the cells only a column's name tells: one
+    under a `<field>.<key>` name in a `live.query` table, whose object form holds that
+    name as one field's; a list of records under a field of `RECORD_LIST_FIELDS`, which
+    a cell holds fenced whole; and in a table of hits a split key that the object under
+    its field leaves as written (a field `UNFENCED_FIELDS_UNDER` names there, or the
+    text of an object that names a class of Loom's own on a copied hit). None for any
+    other column: the item's reading fences every other field a name alone would."""
+    if "." not in name and name not in RECORD_LIST_FIELDS:
+        return None
+    return (_text_label(name) if untrusted else None) or _any_class_label(name) or None
 
 
 def _text_label(name: str) -> str | None:
@@ -1142,36 +1262,58 @@ def _untrusted_class(source_class: Any, default: bool) -> bool:
     return names_copied(source_class, unnamed=default)
 
 
-def _fenced_text(value: Any, label: str, nonce: str) -> tuple[Any, int]:
+def _fenced_text(value: Any, label: str, nonce: str, keyed: bool | None = None) -> tuple[Any, int]:
     """An untrusted item's text field: a string that is not blank fenced under `label`, the
     field's name (`fence_data`, or as written for `UNTRUSTED_EXACT_FIELDS`); each string of
-    a list or mapping under the field the same way, so the field keeps its shape, and under
-    a field of `UNTRUSTED_KEYED_FIELDS` each key of a mapping too; and how many strings were
-    fenced. Any other value is kept. Two keys that read the same once their links are text
-    keep the later value."""
+    a list or mapping under the field the same way, so the field keeps its shape; each key
+    of a mapping whose keys its writer chose (`keyed`, by default a mapping under a field
+    of `UNTRUSTED_KEYED_FIELDS`), and inside any field each key of a mapping held, at any
+    depth, under a key that names such a field (`_names_keyed`) or in the rows of a table
+    one of whose columns does (`_keyed_table`); and how many strings were fenced. So a
+    field fenced whole fences every string, keys among them, that the fence fences where
+    it reads the field's value record by record. Any other value is kept. Two keys that
+    read the same once their links are text keep the later value."""
     if isinstance(value, str):
         if not value.strip():
             return value, 0
         if label in UNTRUSTED_EXACT_FIELDS:
             return fence_block("data", label, value, nonce), 1
         return fence_data(label, value, nonce), 1
-    if isinstance(value, Mapping):
+    if keyed is None:
         keyed = label in UNTRUSTED_KEYED_FIELDS
+    if isinstance(value, Mapping):
+        in_rows = not keyed and _keyed_table(value)
         out: dict[Any, Any] = {}
         count = 0
         for key, item in value.items():
             new_key, n_key = (
                 _fenced_text(key, label, nonce) if keyed and isinstance(key, str) else (key, 0)
             )
-            new, n = _fenced_text(item, label, nonce)
+            below = keyed or _names_keyed(key) or (in_rows and key == _ROWS_KEY)
+            new, n = _fenced_text(item, label, nonce, below)
             out[new_key] = new
             count += n_key + n
         return (out if count else value), count
     if isinstance(value, list | tuple):
-        parts = [_fenced_text(v, label, nonce) for v in value]
+        parts = [_fenced_text(v, label, nonce, keyed) for v in value]
         count = sum(n for _, n in parts)
         return ([v for v, _ in parts] if count else value), count
     return value, 0
+
+
+def _names_keyed(name: Any) -> bool:
+    """Whether `name`, a mapping's key or a table's column, names a field of
+    `UNTRUSTED_KEYED_FIELDS`: the field itself, or a `<field>.<key>` name with one among
+    its parts, by which a table labels a split column's cell (`_text_label`)."""
+    return isinstance(name, str) and not UNTRUSTED_KEYED_FIELDS.isdisjoint(name.split("."))
+
+
+def _keyed_table(value: Mapping[Any, Any]) -> bool:
+    """Whether `value` is a table (`_table_columns`) one of whose columns names a field of
+    `UNTRUSTED_KEYED_FIELDS` (`_names_keyed`), whose rows can hold that field's mapping in
+    a cell."""
+    names = _table_columns(value)
+    return names is not None and any(_names_keyed(name) for name in names)
 
 
 def fence_parts(block: str) -> tuple[str, str, str]:
