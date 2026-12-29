@@ -104,10 +104,12 @@ async def admitted_hits(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
 
 
 async def _admitted(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
-    """`admitted_hits` for a request that may be served a mirrored copy: the home
-    namespace's live mirror read, then its decisions ranked and admitted, each noted as read
-    from the item it governs from (`decision_mirror.Admission.note_served`), as a search
-    notes each copy it ranks for its page."""
+    """`admitted_hits` for a non-empty query: none, with no read, for a request served no
+    mirrored copy, and with one read for a namespace with no live mirror
+    (`decision_mirror.item_admission`); else the home namespace's live mirror read, then
+    its decisions ranked and admitted, each noted as read from the item it governs from
+    (`decision_mirror.Admission.note_served`), as a search notes each copy it ranks for
+    its page."""
     collection = mem_input.namespace
     admission = await decision_mirror.item_admission(mem_input.org, collection)
     if admission is None:

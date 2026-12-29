@@ -603,7 +603,7 @@ def drawn(
         org: str, namespace: str, mirrors: list[str], **kw: Any
     ) -> list[dict]:
         seen["mined"] = ((namespace, mirrors), kw)
-        decided = {namespace, kw.get("item_mirror") or namespace}
+        stores = {namespace, kw.get("item_mirror") or namespace}
         rows = [
             {
                 "origin": "meeting",
@@ -636,7 +636,7 @@ def drawn(
                 "source_name": "wiki",
             },
         ]
-        return [r for r in rows if r["namespace"] in decided]
+        return [r for r in rows if r["namespace"] in stores]
 
     async def people_stated(org: str, refs: list[tuple[str, str]]) -> dict:
         # The caller's read returns no record of `decision:hidden`.
@@ -1044,11 +1044,11 @@ async def test_the_candidate_read_takes_the_live_mirror_beside_the_namespace() -
     """Fails when the candidate read is not asked for the live mirror's decisions beside
     the namespace's, which leaves out every per-item decision, or is asked for a mirror's
     when it is given none. What the statement draws is `test_decision_strata_sql`'s."""
-    asked: list[tuple[str, dict[str, Any]]] = []
+    asked: list[dict[str, Any]] = []
 
     class Client:
         async def query_all(self, sql: str, params: Any, **_: Any) -> list[dict[str, Any]]:
-            asked.append((sql, dict(params)))
+            asked.append(dict(params))
             return []
 
     kw: dict[str, Any] = {
@@ -1062,7 +1062,7 @@ async def test_the_candidate_read_takes_the_live_mirror_beside_the_namespace() -
     }
     await sample_store.mined_candidates("acme", "policies", [MIRROR], item_mirror=MIRROR, **kw)
     await sample_store.mined_candidates("acme", "policies", [MIRROR], **kw)
-    assert [params["stores"] for _, params in asked] == [["policies", MIRROR], ["policies"]]
+    assert [params["stores"] for params in asked] == [["policies", MIRROR], ["policies"]]
 
 
 async def test_the_people_a_record_states_are_read_for_each_record_the_caller_reads(

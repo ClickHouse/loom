@@ -176,7 +176,7 @@ async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
     """Draw a new task by `input.rule` and answer it as `get` does. 409 `task_open` while
     a task is open, 503 `draw_busy` while another draw of the namespace holds its claim,
     and 503 `mirror_unread` while the lists that decide which per-item decisions the
-    caller reads cannot be read (`_decided`)."""
+    caller reads cannot be read (`_require_decided`)."""
     await require_fleet()
     org, namespace = input.org, input.namespace
     claim = "decision-strata:" + json.dumps([org, namespace])
@@ -364,7 +364,7 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
         admitted = await admission.admit(
             [r["memory_key"] for r in found if r["namespace"] == mirror]
         )
-        await _decided(admission)
+        await _require_decided(admission)
         found = [r for r in found if r["namespace"] != mirror or r["memory_key"] in admitted]
     stated = await decision_sample.people_stated(
         out.org, [(r["namespace"], r["memory_key"]) for r in found]
@@ -394,15 +394,15 @@ async def _draw_admission(org: str, namespace: str) -> decision_mirror.Admission
     (`decision_mirror.item_admission`): None, and the mirror is not read, for a request
     that may be served no mirrored copy or whose per-item scope admits none, as for a
     namespace with no live mirror or several. Refused while the lists that decide it
-    cannot be read (`_decided`)."""
+    cannot be read (`_require_decided`)."""
     admission = await decision_mirror.item_admission(org, namespace)
     if admission is None:
         return None
-    await _decided(admission)
+    await _require_decided(admission)
     return admission if await admission.opens() else None
 
 
-async def _decided(admission: decision_mirror.Admission) -> None:
+async def _require_decided(admission: decision_mirror.Admission) -> None:
     """503 `mirror_unread` while `admission` cannot decide who its lists admit
     (`Admission.undecided`): drawn without its decisions, their share would go to the
     namespace's own and the same seed would draw other items from the same data."""
