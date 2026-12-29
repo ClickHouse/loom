@@ -30,7 +30,7 @@ def _questions(query: str) -> tuple[str, str] | None:
         or not query.endswith("?")
         or query.count("?") > 2
         or any(c in query for c in ("/", "\\", "=", "\x60"))
-        or passages.restricted_report(query)
+        or re.search(r"\b(?:single|same|one|1) (?:[\w-]+ ){0,2}(?:files?|paths?)\b", query, re.I)
         or passages._SEARCH_SCOPE.search(query)
         or _OTHER_INTENT.search(query)
         or _OTHER_OWNER.search(query)
@@ -43,13 +43,19 @@ def _questions(query: str) -> tuple[str, str] | None:
     if len(asks) != 2:
         return None
     first, second = asks
+    if not passages._observed(query[: first.start(1)].strip(" ,.;")):
+        return None
     if not re.search(
         r"\b(?:and|plus|then|also)\b|[?;]", query[second.start() : second.start(1)], re.I
     ):
         return None
     left, right = query[first.start(1) : second.start()], query[second.start(1) : -1]
     if min(len(left.split()), len(right.split())) < 3 or any(
-        passages._SCOPE.search(ask) or passages._LIMITED.search(ask) for ask in (left, right)
+        passages._SCOPE.search(ask)
+        or passages._LIMITED.search(ask)
+        or passages._DIFFERENT_REQUEST.search(ask)
+        or passages._DIRECTIVE.search(ask)
+        for ask in (left, right)
     ):
         return None
     return left, right

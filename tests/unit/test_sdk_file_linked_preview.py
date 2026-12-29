@@ -175,6 +175,11 @@ async def test_an_answer_or_a_different_question_cannot_seed_another_pair() -> N
     [
         "Where does checkout add the parcel weight and handling charge?",
         _QUERY.replace("A parcel", "Only search one file. A parcel"),
+        "Please return a single file. " + _QUERY,
+        "Give me just one path. " + _QUERY,
+        "Inspect a single file. " + _QUERY,
+        "I need both in the same file. " + _QUERY,
+        _QUERY[:-1] + " in one file?",
         _QUERY.replace("Where does", "Which single file shows where"),
         _QUERY.replace("A parcel", "A parcel in src/submit.py"),
         _QUERY[:-1] + ", but skip collect.py?",
