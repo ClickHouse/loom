@@ -22,6 +22,7 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 `unknown_key`, `missing_key`, `out_of_bounds`, `invalid_value`, `unknown_adapter`,
 `help_pointer_form`, `email_domains_empty`, `canary_is_person`, `delegation_needs_key`,
 `delegation_return_url_required`, `delegation_state_key_required`,
+`delegation_needs_sources_command`,
 `audience_names_person`, `audience_map_not_group`, `audience_map_duplicate`,
 `owner_contact_required`, `personal_namespace`, `marks_not_distinct`,
 `history_messages_over_cap`, `command_word_space`, `command_word_duplicate`,

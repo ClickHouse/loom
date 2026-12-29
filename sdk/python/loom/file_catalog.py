@@ -9,7 +9,13 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
-from loom import file_class_handlers, file_class_operands, file_encoders, file_path_builders
+from loom import (
+    file_class_handlers,
+    file_class_operands,
+    file_encoders,
+    file_factory_defaults,
+    file_path_builders,
+)
 from loom.file_annotations import names_annotation
 from loom.file_behaviors import _available
 from loom.file_callback_recovery import needs_recovery
@@ -548,6 +554,7 @@ class FileCatalog:
             or reports_tie(query, self._owners)
             or names_boundary(query)
             or needs_condition(self, query)
+            or file_factory_defaults.paths(self, query) is not None
         ):
             return ()
         anchors = _ordered_anchors(query)

@@ -445,6 +445,22 @@ def test_delegation_is_refused_by_its_code_and_path(
     assert "example.com" not in str(error)
 
 
+def test_delegation_needs_the_sources_command_and_the_word_alone_may_be_off(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    """The sources command is the way to a fresh consent link within the consent line's
+    interval, so delegation with the command off is refused; with delegation off the word
+    may be empty."""
+    url = "https://chat.example.com/delegation/callback"
+    on = keyed(files, enabled=True, return_url=url, state_key_file=files["token"])
+    off_word = {"commands": {"sources": ""}}
+    error = refused(tmp_path, {**on, "ui": off_word})
+    assert (error.code, error.path) == ("delegation_needs_sources_command", "ui.commands.sources")
+    assert load(write(tmp_path, {**valid(files), "ui": off_word})).ui.commands.sources == ""
+    renamed = {"commands": {"sources": "fuentes"}}
+    assert load(write(tmp_path, {**on, "ui": renamed})).ui.commands.sources == "fuentes"
+
+
 @pytest.mark.parametrize("days", [1, 90])
 def test_the_prompt_interval_loads_at_its_bounds(
     tmp_path: Path, files: dict[str, str], days: int

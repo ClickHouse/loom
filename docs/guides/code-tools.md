@@ -470,6 +470,16 @@ property that passes the jobs to `Bundle`, then the file that defines
 job and that the exception handler adds failures to the same list
 passed to the exception raised after the loop.
 
+A nested function can still leave a clear path across an imported call.
+For example, “A column has an alias in a nested record. How does Mapper
+pick the key and which helper splits the slashes?” The client checks that
+the caller passes the chosen key and the returned dictionary to the
+helper. The helper must split on the requested separator and assign the
+value at the end of the path. The client can also follow a generator
+into a context manager or a cached buffer into a loop that sets the
+slice width for a zero size. These checks need the call link and both
+Python sources. If two calls fit, use live search.
+
 A literal in a report can identify a default and its use. For example,
 “I set `ORDER_TRACE=1`. Where is the environment setting read, and how
 does the caller use the result when the audit flag is omitted?” With
@@ -681,6 +691,13 @@ can the suffix `~pilot` skip the regular expression?” asks for two
 locations. The client checks the import, insertion at index zero, literal
 exception and guarded pattern match. Inspect both files to confirm how
 the application uses the check.
+
+When a factory chooses a default, include the existing setting and the
+flag that enables the change. For example, “I enabled compression with
+a format already set. During archive creation, which condition decides
+whether the format gets changed to ZIP?” For Python, the client checks
+that the factory tests the field and the flag together before writing
+the constant to the returned object.
 
 For a Python class that maps format names to converters, you can ask
 “A Parcel record uses kilogram weights. Which converter rejects null

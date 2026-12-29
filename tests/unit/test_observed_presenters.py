@@ -71,6 +71,10 @@ class World:
     """What the op reads, and the rows it wrote."""
 
     person_session: bool = True
+    # The person the caller reads observed copies as (`reader_subject`); '' for nobody.
+    reads_as: str = PERSON
+    # The persons each presenter row read named.
+    rows_for: list[list[str]] = dataclasses.field(default_factory=list)
     sources: list[domain.KnowledgeSource] = dataclasses.field(default_factory=lambda: [WIKI])
     role: Role | None | Exception = Role.VIEWER
     account: ConnectedAccount | None = dataclasses.field(
@@ -101,6 +105,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     auth = SimpleNamespace(org=ORG, subject=PERSON)
     monkeypatch.setattr(app, "current_auth", lambda: auth)
     monkeypatch.setattr(app, "is_primary_session", lambda _auth: w.person_session)
+    monkeypatch.setattr(app, "reader_subject", lambda _auth: w.reads_as)
 
     async def _own_subject(_auth: Any) -> tuple[str, str]:
         return ORG, PERSON
@@ -124,6 +129,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def _own_rows(
         org: str, source_ids: Any, persons: Any, **_: Any
     ) -> dict[str, store.PresenterRow]:
+        w.rows_for.append(list(persons))
         return {sid: row for sid, row in w.rows.items() if sid in source_ids}
 
     async def _joined(org: str, source_id: str, *, besides: str, **_: Any) -> int:
@@ -549,12 +555,27 @@ def test_the_list_orders_the_sources_by_namespace_then_name(world: World) -> Non
     ]
 
 
-def test_the_list_reads_no_state_for_a_caller_who_is_not_a_person_s_session(
+def test_the_list_reads_no_state_for_a_caller_who_reads_as_no_person(
     world: World,
 ) -> None:
+    """An acting-for call reads observed copies as nobody, so it is told no state."""
+    world.rows[SID] = _row(state="presenting")
+    world.reads_as = ""
+    assert [p.presenter_state for p in _list().presentable] == [""]
+    assert world.rows_for == []
+
+
+def test_the_list_reads_the_state_of_the_person_a_consented_bot_reads_as(
+    world: World,
+) -> None:
+    """Fails when only a person's own session is told their state: a bot's token under
+    their consent reads their observed copies by their presenter rows, so it is told
+    the same state those reads use."""
     world.rows[SID] = _row(state="presenting")
     world.person_session = False
-    assert [p.presenter_state for p in _list().presentable] == [""]
+    world.reads_as = "delegator@example.com"
+    assert [p.presenter_state for p in _list().presentable] == ["presenting"]
+    assert world.rows_for == [["delegator@example.com"]]
 
 
 def test_a_state_this_build_does_not_know_reads_as_none() -> None:

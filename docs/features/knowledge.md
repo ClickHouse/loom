@@ -4432,8 +4432,12 @@ their account and who reads what it stores. `knowledge.source.list` with
 `presentable: true` answers `presentable`, the active observed sources on every
 collection the caller reads, each with `id`, `name`, `kind`, `namespace`, the caller's
 `presenter_state` (`presenting`, `waiting`, `stopped`, or `''` when they never presented)
-and the current `notice_version`, and `presenter_notice`, the notice's text. Each entry
-also answers the caller's `single_presenter_opt_in` and whether the source offers it
+and the current `notice_version`, and `presenter_notice`, the notice's text. The state is
+that of the person the call reads observed copies as: their own session, a token that
+reads as its creator, or a bot's token under their consent, so a chat app reading under a
+person's consent learns which sources they present to. An acting-for call, or any other,
+reads every state as `''`. Each entry also answers the caller's
+`single_presenter_opt_in` and whether the source offers it
 (`single_presenter_offered`), and while they present, their `first_listing_state`
 (`in_progress`, `complete` or `failed`; `''` while they wait or after they stop). While
 they present with a complete listing it answers `readable_from`, when that listing
