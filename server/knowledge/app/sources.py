@@ -6867,12 +6867,15 @@ async def merged_mining(
     read the same way."""
     from server.knowledge.app import source_controls  # it imports this module
 
-    async def read_window() -> rolling.Rolling | None:
-        return await (window() if window is not None else _stored_window(src))
+    read: list[rolling.Rolling | None] = []  # the window, read at most once
 
-    if switch and domain.is_assigned(src) and mining.mines_per_item(src):
-        if await read_window() is not None:
-            mining.refuse(mining.WINDOWED_NOT_MINED, switch)
+    async def read_window() -> rolling.Rolling | None:
+        if not read:
+            read.append(await (window() if window is not None else _stored_window(src)))
+        return read[0]
+
+    if switch and mining.window_refuses(src) and await read_window() is not None:
+        mining.refuse(mining.WINDOWED_NOT_MINED, switch)
     stored = await source_controls.stored_controls(src)
     raw = stored.controls.mining_json
     before = controls_domain.mining_options(raw)

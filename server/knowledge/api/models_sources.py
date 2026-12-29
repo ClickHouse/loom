@@ -4636,10 +4636,12 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         "mirrored or observed source, whose decisions only the people each item's list admits "
         "read. A person's connected account is never mined. Default unchanged; false stops "
         "mining from the next document and leaves the decisions already mined; true is "
-        "refused (BAD_CONFIG) for a person's connected account and a mirrored or observed "
-        "rolling gdrive source. A native rolling gdrive source is mined only once true is "
-        "sent for it, with a rolling_days window of at least 4 days: its decisions, confirmed "
-        "or not, and the rows derived from them are purged with the window. For a source "
+        "refused (BAD_CONFIG) for a person's connected account, a mirrored or observed "
+        "rolling gdrive source, and a mirrored source assigned to a worker whose terms in "
+        "force bound how long its copies are kept. A native rolling gdrive source is mined "
+        "only once true is sent for it, with a rolling_days window of at least 4 days: its "
+        "decisions, confirmed or not, and the rows derived from them are purged with the "
+        "window. For a source "
         "assigned to a worker, or a mirrored or observed one, it is sent with no other change "
         "but `mining`, by a namespace admin, and answers 503 rollout_incomplete until every "
         "Loom process mines it.",
@@ -6193,7 +6195,10 @@ class WorkerAssignFields(BaseModel):
         None,
         description="Whether decisions are mined from the copies; null on the first "
         "assignment takes the default for the source's origin, reported in `applied`, and on "
-        "a later change keeps the stored value.",
+        "a later change keeps the stored value. true is refused (BAD_CONFIG, the preview "
+        "too) for a mirrored source whose terms in force bound how long its copies are kept, "
+        "whose decisions would outlive them in the namespace's mirror; send null to keep the "
+        "stored value on such a source.",
     )
     collection_wide_ack: str | None = Field(
         default=None,

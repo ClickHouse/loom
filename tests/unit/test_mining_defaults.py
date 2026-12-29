@@ -487,6 +487,30 @@ def test_a_switch_on_sent_while_a_window_holds_the_default_off_is_the_admin_s(
     assert asyncio.run(assigned._window_after(plan)) == rolling.Rolling(7, True, worker_fed=True)
 
 
+def test_a_mirrored_assignment_under_bounded_terms_refuses_mining_before_any_write(
+    registry: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `mine_decisions: true` on an assignment that leaves a source mirrored
+    under terms that bound its copies is taken, or refused only after the call wrote: its
+    decisions would live in the namespace's mirror, where the window's purge removes none
+    of them. The preview refuses it the same way."""
+    kept = _assigned_controls(monkeypatch, registry)
+    week = {"storage": "bounded", "bounded_days": 7}
+    assert _refusal(access="mirrored", mine_decisions=True, terms=week) == (422, "BAD_CONFIG")
+    assert registry.rows == {} and kept["inserted"] == []
+    # Once a namespace source's worker declared such terms, a call that narrows it to
+    # mirrored and turns mining on is refused before the switch retires any copy.
+    assert _assign().created is True
+    declared = {CONTRACT_KEY: {"digest": DIGEST, "contract": {"terms": week}}}
+    registry.states["notes"] = {"state_value": "", "detail": json.dumps(declared)}
+    held = registry.rows["notes"]
+    with pytest.raises(BadConfigError) as refused:
+        _preview(generation=2, access="mirrored", mine_decisions=True)
+    assert str(refused.value) == mining.WINDOWED_NOT_MINED
+    assert _refusal(generation=2, access="mirrored", mine_decisions=True) == (422, "BAD_CONFIG")
+    assert registry.rows["notes"] == held and kept["written"] == []
+
+
 def test_a_first_assignment_of_a_listed_origin_mines(
     registry: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

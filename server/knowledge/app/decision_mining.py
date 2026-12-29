@@ -58,7 +58,8 @@ scope asked to compare again (`compare_keys`, `decision_lineage_write.ask_compar
 mined again at its revision, comparing them as decisions that run no link from it yet.
 Once it is mined, a key stays only for a decision the run left on the document without
 comparing it (`ExtractReport.asked_left`), for the document's next mining. A rolling
-source mines only once an admin turned mining on for it (`mining.switch_of`): before its
+source mines only once an admin turned mining on for it, a per-item source a worker
+feeds never under a window (`mining.switch_of`): before its
 copies are mined, each one's revision and derivation time is recorded in its sync state,
 which the governance pass stamps the decisions by before the copy's window ends, and a
 copy whose decisions would come due too soon waits for its next derivation
@@ -463,13 +464,14 @@ async def mining_sources(
     controls read for all of them, since a native source's options are in its controls
     too. A controls row that does not decode reads as no mining option: an assigned source
     does not mine, a native one mines with the deployment's quiet period and budget. An
-    assigned source whose switch no admin set mines only while no window bounds its copies
-    (`mining.window_holds`): the windows of those are read once, a read that fails failing
-    the org's pass. A source withheld for an acknowledgement or a declaration past its
-    deadline (`collection_wide_ack.withheld`) mines nothing until a person acknowledges or
-    declares. Then the uploads of each of the namespaces `uploads`, with the deployment's
-    quiet period and budget. A per-item source names its namespace's mirror, where its
-    documents live; one whose namespace has no mirror holds no document and is left out."""
+    assigned source whose switch no admin set, and a per-item one whatever its switch,
+    mines only while no window bounds its copies (`mining.window_holds`): the windows of
+    those are read once, a read that fails failing the org's pass. A source withheld for
+    an acknowledgement or a declaration past its deadline (`collection_wide_ack.withheld`)
+    mines nothing until a person acknowledges or declares. Then the uploads of each of the
+    namespaces `uploads`, with the deployment's quiet period and budget. A per-item source
+    names its namespace's mirror, where its documents live; one whose namespace has no
+    mirror holds no document and is left out."""
     rows = await controls_store.read_controls_across(org, [(s.namespace, s.name) for s in eligible])
     found, held = [], []
     # A per-item source's documents live in its namespace's mirror; one with none holds none.
@@ -1184,6 +1186,10 @@ async def _mine_source(
 
                 # A read that fails fails the turn, which mines nothing.
                 window = (await source_windows.windows([src]))[src.source_id]
+                # A window that bounded the copies since the pass read it keeps a per-item
+                # source from being mined (`mining.window_refuses`).
+                if window is not None and mining.window_refuses(src):
+                    return
                 if window is not None and await _stamp_wanted(src):
                     return  # the lease goes to the decision step; the rows are chosen again
                 budget = await TurnBudget.open(

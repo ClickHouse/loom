@@ -179,8 +179,8 @@ def switch_of(src: KnowledgeSource, mining_json: str, *, windowed: bool = False)
     for a rolling one only once an admin turned mining on for it (`mining_enabled_at`); an
     assigned or a per-item source, its controls option (`mining_json`, as stored; off when
     absent or unreadable), never the row option a mirrored source was stored with, and for
-    an assigned source under a window (`windowed`) only once an admin set it
-    (`window_holds`). Off for any other source."""
+    an assigned source under a window (`windowed`) only once an admin set it, a per-item
+    one never (`window_holds`). Off for any other source."""
     if served(src):
         return src.mine_decisions and (
             rolling.rolling_of(src) is None or bool(src.mining_enabled_at)
@@ -190,18 +190,25 @@ def switch_of(src: KnowledgeSource, mining_json: str, *, windowed: bool = False)
     return False
 
 
+def window_refuses(src: KnowledgeSource) -> bool:
+    """Whether a window over the copies of `src` keeps its documents from ever being mined:
+    a per-item source a worker feeds, whose decisions would live in its namespace's
+    mirror, where the window's purge removes none of them (`WINDOWED_NOT_MINED`). Its
+    window is the caller's read (`source_windows.window`)."""
+    return is_assigned(src) and mines_per_item(src)
+
+
 def window_holds(src: KnowledgeSource, mining_json: str) -> bool:
     """Whether a window over the copies of `src` holds its switch off: an assigned source
     whose stored switch no admin set (`mining_defaults.SET_BY_ADMIN`), its origin's
-    default included, since the decisions it mines are removed with the window; and a
-    per-item assigned source whatever its switch, since its decisions live in the mirror,
-    where the window's purge removes none of them (`WINDOWED_NOT_MINED`). A native
-    rolling source mines only once an admin turned mining on for it (`switch_of`). Its
-    window, from its terms in force, is the caller's read (`source_windows.window`)."""
+    default included, since the decisions it mines are removed with the window; and one
+    the window refuses whatever its switch (`window_refuses`). A native rolling source
+    mines only once an admin turned mining on for it (`switch_of`). Its window, from its
+    terms in force, is the caller's read (`source_windows.window`)."""
     if not is_assigned(src):
         return False
     reason = mining_defaults.stored_reason(mining_options(mining_json))
-    return mines_per_item(src) or reason != mining_defaults.SET_BY_ADMIN
+    return window_refuses(src) or reason != mining_defaults.SET_BY_ADMIN
 
 
 def mines(src: KnowledgeSource, mining_json: str, *, windowed: bool = False) -> bool:

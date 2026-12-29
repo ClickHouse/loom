@@ -26823,12 +26823,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       source under a window only on a switch an admin set, and a mirrored one not at all,
       refusing its switch on (`mining.WINDOWED_NOT_MINED`), since its decisions live in
       the mirror, which the window's purge does not reach; N-1 reads no window when it
-      mines, so during the roll it mines such a source on its origin's default and records
+      mines, so during the roll it mines a namespace one on its origin's default and records
       no copy range for it, and N's next sweep stamps those decisions due at once, since
       no range keeps them: model calls spent on decisions N removes. A switch on that N-1
       takes over that default writes nothing, so N mines the source only once an admin
-      sends it to N. N-1 also mines a mirrored one on its switch, into the mirror, and N's
-      sweep stamps none of those decisions, since it reads no decision in a mirror. The
+      sends it to N. N-1 also mines a mirrored one on its switch, into the mirror; N's
+      sweep stamps no decision in a mirror, so those, like a mirrored source's decisions
+      mined before a window bounded its copies, are left to the decision cascade, which
+      retires each as its copies leave every read or hands it to an item of the list that
+      still cites it. The
       answer fields `mail_terms_line`, `external_senders_effective`,
       the `applied` of `knowledge.source.update`, which names the stamp of a card edit
       that adds a mailbox and which N-1 leaves out, and, on list and inspect, the stored

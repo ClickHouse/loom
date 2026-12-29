@@ -6065,8 +6065,10 @@ included, mines nothing and reads off with reason `rolling`, until an admin sets
 `mine_decisions: true` on `knowledge.source.update` or on a later assignment sets it, also
 when its default stored it on. A mirrored one under such a window mines nothing whatever
 its switch, its mining view says why in `not_mined`, and turning it on is refused
-(`BAD_CONFIG`): its decisions live in the namespace's mirror, where the window's purge
-removes none of them. The setting is live (`loom settings set
+(`BAD_CONFIG`), at an assignment and its preview too: its decisions live in the
+namespace's mirror, where the window's purge removes none of them. Decisions it mined
+before a window bounded its copies are left to the decision cascade, which retires each as
+its copies leave every read. The setting is live (`loom settings set
 knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
 source.
 

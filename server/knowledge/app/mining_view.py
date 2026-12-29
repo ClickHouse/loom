@@ -49,14 +49,6 @@ from server.observability import degradations
 from server.settings import settings
 
 
-def _windowed_refusal(src: KnowledgeSource, windowed: bool) -> str:
-    """Why a per-item assigned source under a window (`windowed`) is never mined, as its
-    switch on is refused (`mining.WINDOWED_NOT_MINED`); '' for any other source."""
-    if windowed and is_assigned(src) and mining.mines_per_item(src):
-        return mining.WINDOWED_NOT_MINED
-    return ""
-
-
 async def views(
     org: str,
     sources: Sequence[tuple[KnowledgeSource, str]],
@@ -85,7 +77,8 @@ async def views(
     minable: list[tuple[KnowledgeSource, str]] = []
     windowed = {name for name, window in windows.items() if window is not None}
     for src, raw in sources:
-        if why := mining.refusal(src) or _windowed_refusal(src, src.name in windowed):
+        windowed_out = src.name in windowed and mining.window_refuses(src)
+        if why := mining.refusal(src) or (mining.WINDOWED_NOT_MINED if windowed_out else ""):
             out[src.name] = KnowledgeSourceMiningView(not_mined=why)
         else:
             minable.append((src, raw))

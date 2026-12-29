@@ -996,6 +996,15 @@ def _require_minable(input: WorkerAssignFields, plan: _Plan) -> None:
     mining.refuse(mining.refusal(plan.row), input.mine_decisions)
 
 
+async def _refuse_windowed(input: WorkerAssignFields, plan: _Plan) -> None:
+    """Refuse `mine_decisions: true` for a source a window keeps from ever being mined once
+    the assignment is made (`mining.window_refuses`, under `_window_after`), with
+    `mining.WINDOWED_NOT_MINED`: checked before any write, at the preview too."""
+    if input.mine_decisions and mining.window_refuses(plan.row):
+        if await _window_after(plan) is not None:
+            mining.refuse(mining.WINDOWED_NOT_MINED, input.mine_decisions)
+
+
 def _later_switch(input: WorkerAssignFields, plan: _Plan) -> bool | None:
     """The switch a later call sends to a source that may mine; None for the call that
     makes the source, a call that sends none, and a source whose documents are never
@@ -1030,6 +1039,7 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
     none, and a switch on for a per-item one whose terms bound its copies is refused
     (`mining.WINDOWED_NOT_MINED`); a default it stores is held off (`mining.window_holds`)."""
     _require_minable(input, plan)
+    await _refuse_windowed(input, plan)
     sent = input.mine_decisions
     gate = _mining_gate(plan.row)
     if not plan.created or mining.refusal(plan.row):
@@ -1038,8 +1048,6 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
             await machines.require_fleet(ch.get_client(), gate)
         return _Mining(switch=later)
     origin = mining_defaults.source_origin(plan.row.kind, input.shape)
-    if sent and mining.mines_per_item(plan.row) and await _window_after(plan) is not None:
-        mining.refuse(mining.WINDOWED_NOT_MINED, sent)
     if sent is not None:
         await machines.require_fleet(ch.get_client(), gate)
     elif not await instances.fleet_at_cached(gate):
@@ -1359,6 +1367,7 @@ async def handle_knowledge_source_worker_assign_preview(
     owner = await source_push_turns.card_fields(input)
     plan = await _planned(request)
     _require_minable(input, plan)
+    await _refuse_windowed(input, plan)
     stored = await _owner_card(plan, {**owner, **sent})
     mail = await _mail(plan, stored, sent, write=False)
     card = catalog_admin.changes_card(stored, {**owner, **mail.changes})
