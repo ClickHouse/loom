@@ -612,8 +612,8 @@ class Admission:
     # (HeadMoved). A redaction advances the namespace's generation, so one that lands
     # after the commit judged makes its guarded write judge again.
     sources: Sequence[tuple[str, int]] = ()
-    # The sources must still be their keys' live heads (a merge's), not old revisions.
-    live_sources: bool = False
+    # A merge needs each source to match what it read, even if two versions tie.
+    live_source_matches: Callable[[MemoryRow], bool] | None = None
     # The head each live copy among the rows was read from. One deleted since is told before
     # the review rule and before a refused value: the rule would judge the copy as a new
     # row, and its deletion may refuse the copied value too (`memory.delete`), and either
@@ -1315,7 +1315,7 @@ async def _refuse_moved_sources(
     conn: Any, scopes: Sequence[tuple[str, str]], admission: Admission | None
 ) -> None:
     """Refuse a copy of a revision a redaction scrubbed after the copy read it, or, with
-    `live_sources`, one no longer its key's live head (deleted or rewritten since). It
+    `live_source_matches`, one that no longer matches its key's live head. It
     reads after the commit judged its generation, which a redaction and a commit advance,
     so one that commits later makes the commit's guarded write judge again."""
     if admission is None or not admission.sources:
@@ -1324,22 +1324,41 @@ async def _refuse_moved_sources(
     [(org, namespace)] = scopes  # a copy commits within its one namespace
     # A redaction writes a `memory_redactions` row for each version it scrubs, kept for
     # the journal's horizon, which the copy's read is well within.
-    moved = await conn.fetchval(
-        "WITH s(memory_id, version) AS (SELECT * FROM unnest($3::uuid[], $4::bigint[])) "
-        "SELECT EXISTS (SELECT 1 FROM loom.memory_redactions x JOIN s "
-        "ON x.memory_id = s.memory_id AND x.version = s.version "
-        "WHERE x.org = $1 AND x.namespace = $2) "
-        "OR ($5 AND EXISTS (SELECT 1 FROM s WHERE NOT EXISTS ("
-        "SELECT 1 FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = $2 "
-        "AND c.memory_id = s.memory_id AND c.version = s.version "
-        "AND c.row->>'tombstoned_at' IS NULL)))",
+    ids = [UUID(mid) for mid, _v in sources]
+    versions = [int(v) for _mid, v in sources]
+    requested = "unnest($3::uuid[], $4::bigint[]) AS s(memory_id, version)"
+    redacted = (
+        "EXISTS (SELECT 1 FROM loom.memory_redactions x "
+        "WHERE x.org = $1 AND x.namespace = $2 "
+        "AND x.memory_id = s.memory_id AND x.version = s.version)"
+    )
+    matches = admission.live_source_matches
+    if matches is None:
+        if await conn.fetchval(
+            f"SELECT EXISTS (SELECT 1 FROM {requested} WHERE {redacted})",
+            org,
+            namespace,
+            ids,
+            versions,
+        ):
+            raise HeadMoved()
+        return
+
+    # Two writes can share a version. Check the live row that this commit sees
+    # against the same source the merge read, even at a key it won't replace.
+    heads = await conn.fetch(
+        f"SELECT {HEAD_COLUMNS} FROM {requested} "
+        "JOIN loom.memory_current c ON c.memory_id = s.memory_id AND c.version = s.version "
+        "WHERE c.org = $1 AND c.namespace = $2 AND c.row->>'tombstoned_at' IS NULL "
+        f"AND NOT {redacted}",
         org,
         namespace,
-        [UUID(mid) for mid, _v in sources],
-        [int(v) for _mid, v in sources],
-        admission.live_sources,
+        ids,
+        versions,
     )
-    if moved:
+    if {(r["memory_id"], r["version"]) for r in heads} != set(zip(ids, versions, strict=True)):
+        raise HeadMoved()
+    if any(not matches(_hydrate(decode_head(r))) for r in heads):
         raise HeadMoved()
 
 

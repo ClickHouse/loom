@@ -26379,16 +26379,17 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       refusal reads, so an offer can hold fewer than the source has to give. N-1's
       `live_promotion` pass over the source proposes no draft for its shape: while the
       shape is among the 20 with the most runs of the shapes past the thresholds that hold
-      a record a spec may copy and have no draft and no operation, it holds one of those
-      20 places at each pass. A code-only release leaves the workers with N-1's leader
-      until it stops (rule 6); N's pass proposes the shape by the rule of any other. N-1's
-      `learnings.list` serves a draft N proposed for such a shape with no hash to approve
-      it by, and N-1's `learnings.review` refuses its promotion with a 422 and withdraws
-      the pending spec an earlier approval of that draft set, with the reason `NO_RECORD`.
-      After a rollback such a draft stays pending until N serves again or an admin rejects
-      it. No stored row changes, so a rollback needs no step.
-      `tests/unit/test_live_proven_keep.py` and `tests/unit/test_live_proven_record.py`
-      check N's side, and the mixed-version gate does not check this rule.
+      a record a spec may copy and have no draft and no operation, it is read again at
+      each pass and, where more than 20 of those shapes exist, keeps another out. A
+      code-only release leaves the workers with N-1's leader until it stops (rule 6); N's
+      pass proposes the shape by the rule of any other. N-1's `learnings.list` serves a
+      draft N proposed for such a shape with no hash to approve it by, and N-1's
+      `learnings.review` refuses its promotion with a 422 and withdraws the pending spec
+      an earlier approval of that draft set, with the reason `NO_RECORD`. After a rollback
+      such a draft stays pending until N serves again or an admin rejects it. No stored
+      row changes, so a rollback needs no step. `tests/unit/test_live_proven_keep.py` and
+      `tests/unit/test_live_proven_record.py` check N's side, and the mixed-version gate
+      does not check this rule.
 
 1053. **A source's audience admission** (`517_audience_admission_gate.sql`,
       statement-free; `audience_admission.AUDIENCE_ADMISSION_MIGRATION`). A source read per
@@ -26545,7 +26546,21 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       removal timestamp, and the mixed-version gate checks that the stored entities are
       at N's version while both builds answer `insights.query`.
 
-1058. **`knowledge.synthesize` fences each chunk and each note its prompts quote, a fence
+1058. **`profile.render` takes `format` as `xml` or `markdown`** (no migration; a wire
+      field narrowed to its two words, and nothing stored changes form): N's input model
+      declares the two words, so N refuses a call that names another format before its
+      handler runs, with 422 `VALIDATION_FAILED` naming `format`, and the request ledger
+      row of that call holds no `format` entry. N-1 refuses the same call, once its
+      gates admit it, in its handler with 422 `INVALID_FORMAT`, a code N does not
+      answer, and fills the row's `args` by its own rule. A client that reads the code
+      of this refusal reads either while both builds serve; a call that names `xml`,
+      `markdown` or no format is answered alike by both. Neither build rewrites a row. A
+      rollback needs no step.
+      `tests/unit/test_profile_ops.py`, `tests/unit/test_event_args.py` and
+      `tests/unit/test_unchecked_namespace_admission.py` check N; the mixed-version gate
+      does not check this rule.
+
+1059. **`knowledge.synthesize` fences each chunk and each note its prompts quote, a fence
       rewrites every text shaped like a marker, and `memory.ask` fences the request's
       recent turns and the answer its consistency check audits** (no migration; no wire
       field added or removed; no stored row changes shape). In a map prompt of
