@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from typing import Any
 
 from server.memory.api.models_search import _MemorySearchHit
@@ -43,7 +44,9 @@ def _drop_excluded_keys(ctx: SearchContext) -> None:
         return
     before = len(ctx.all_hits)
     ctx.all_hits = [h for h in ctx.all_hits if str(getattr(h, "memory_key", "") or "") not in excl]
-    ctx.actual_work["excluded_keys_dropped"] = before - len(ctx.all_hits)
+    ctx.actual_work["excluded_keys_dropped"] = (
+        int(ctx.actual_work.get("excluded_keys_dropped", 0)) + before - len(ctx.all_hits)
+    )
 
 
 def collapse_rows(hits: list[_MemorySearchHit], namespace: str) -> list[_MemorySearchHit]:
@@ -83,11 +86,28 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     cap (`keep_one_hint`), so no earlier drop takes the hint it kept. On the whole fused
     pool, so a dropped row leaves no hole in top_k and a parked page's tail is as clean as
     the first page. When asked, the facts the found ones replaced join the pool first and
-    take their places once their successors are named (`replaced`); when not, the live fact
-    behind a replaced one that the query names joins it (`promoted`) and has its place kept
-    where the window is cut (`seat_promoted`)."""
-    promoted = await promote_successors(ctx)  # with the next, before every trim
-    brought = await bring_replaced(ctx)  # first, so every trim below judges these rows too
+    take their places once their successors are named (`replaced`). Otherwise only the
+    facts left after filtering can answer for a name. Any additional successors pass
+    through the same filters."""
+    brought = await bring_replaced(ctx)
+    await _trim_pool(ctx, brought)
+    added = await promote_successors(ctx)
+    if added:
+        # Share the work counters, but do not read the original rows a second time.
+        extra = replace(ctx, all_hits=added)
+        await _trim_pool(extra, [], prior=ctx.all_hits)
+        ctx.all_hits = collapse_rows(ctx.all_hits + extra.all_hits, ctx.input.namespace)
+    if getattr(ctx.input, "quality_filter", False):
+        ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
+    cap_promoted(ctx, added)
+
+
+async def _trim_pool(
+    ctx: SearchContext,
+    brought: list[_MemorySearchHit],
+    *,
+    prior: list[_MemorySearchHit] | None = None,
+) -> None:
     _drop_excluded_keys(ctx)
     pooled = len(ctx.all_hits)
     ctx.all_hits = collapse_rows(ctx.all_hits, ctx.input.namespace)
@@ -96,11 +116,17 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     if getattr(ctx.input, "quality_filter", False):
         from server.memory.domain.fact_quality import drop_junk_and_restatements
 
-        ctx.all_hits, _dropped = drop_junk_and_restatements(
-            ctx.all_hits, settled_only=ctx.input._serve_line is not None
+        kept, dropped = drop_junk_and_restatements(
+            (prior or []) + ctx.all_hits, settled_only=ctx.input._serve_line is not None
         )
-        if _dropped:
-            ctx.actual_work["quality_dropped"] = _dropped
+        if prior:
+            earlier = {id(h) for h in prior}
+            kept = [h for h in kept if id(h) not in earlier]
+        ctx.all_hits = kept
+        if dropped:
+            counts = ctx.actual_work.setdefault("quality_dropped", {})
+            for reason, count in dropped.items():
+                counts[reason] = counts.get(reason, 0) + count
     await hide_pool_duplicates(ctx)
     # Summaries, predecessors and duplicate replacements entered after ranking.
     ctx.all_hits = _apply_min_body_chars(ctx.all_hits, ctx.input)
@@ -132,10 +158,9 @@ async def _drop_excluded_and_duplicates(ctx: SearchContext) -> None:
     pooled = len(ctx.all_hits)
     await annotate_hits(ctx.input, ctx.all_hits)
     if pooled != len(ctx.all_hits):
-        ctx.actual_work["code_removed_dropped"] = pooled - len(ctx.all_hits)
-    if getattr(ctx.input, "quality_filter", False):
-        ctx.all_hits = keep_one_hint(ctx.all_hits, ctx.actual_work)
-    cap_promoted(ctx, promoted)  # after every trim, so a dropped one gives its place to the next
+        ctx.actual_work["code_removed_dropped"] = (
+            ctx.actual_work.get("code_removed_dropped", 0) + pooled - len(ctx.all_hits)
+        )
 
 
 def _ledger_key_axis(ctx: Any, input: Any, settings_obj: Any) -> None:

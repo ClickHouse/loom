@@ -27,7 +27,6 @@ from server.memory.app.search.context import SearchContext, reached_namespaces
 from server.memory.app.search.knobs import tag_demoted
 from server.memory.app.search.replaced import _clears_chosen_floor, _is_fact, _replaced_hit
 from server.memory.app.search.sql import superseded_naming_sql
-from server.memory.app.search.tiers import _apply_min_body_chars
 from server.memory.app.search.vector_legs import _search_query_for
 from server.memory.app.served_duplicates import _canonicals, _matching_canonicals, _substitute
 from server.memory.app.served_superseded import hide_superseded, speaks_for
@@ -198,8 +197,8 @@ def _seated(found: _Found, home: str) -> _MemorySearchHit:
 
 
 def _join(ctx: SearchContext, found: list[_Found]) -> list[_MemorySearchHit]:
-    """Name the replaced key on each live fact the pool holds, add the others behind every
-    row and return those. The trims can drop some, so `cap_promoted` bounds them later; the
+    """Name the replaced key on each live fact the pool holds, return the others ranked
+    behind every pooled row. The trims can drop some, so `cap_promoted` bounds them later; the
     page keeps places for them where it is cut (`seat_promoted`), since the trims in between
     score the pool again."""
     input, home = ctx.input, str(ctx.input.namespace)
@@ -238,7 +237,6 @@ def _join(ctx: SearchContext, found: list[_Found]) -> list[_MemorySearchHit]:
             hit.matched_via_superseded = old.memory_key
             hit._superseded_names = f.match.names
         pooled[key] = copies
-    ctx.all_hits += added
     return added
 
 
@@ -285,16 +283,13 @@ async def recheck_promoted(input: MemorySearchInput, hits: Sequence[_MemorySearc
 
 
 async def promote_successors(ctx: SearchContext) -> list[_MemorySearchHit]:
-    """Bring to the pool the live facts whose replaced versions use a name of the query that
-    no fact of the pool mentions, and return the ones the pool did not hold. A row the
-    caller excludes or the body filter drops answers for no name. A query with no such name
-    costs no statement. A failed read leaves the pool as it was and says so in `degraded`."""
+    """Mark pooled successors and return additional ones for names absent from the
+    filtered pool. A query with no such name costs no statement. A failed read leaves
+    the pool as it was and says so in `degraded`."""
     input = ctx.input
     if not _asked(input):
         return []
-    excluded = set(input.exclude_keys)
-    served = [h for h in ctx.all_hits if h.memory_key not in excluded]
-    asked = unmentioned(input.query, _apply_min_body_chars(served, input))
+    asked = unmentioned(input.query, ctx.all_hits)
     if not asked:
         return []
     try:

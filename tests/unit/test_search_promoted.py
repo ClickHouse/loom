@@ -378,7 +378,23 @@ async def test_a_row_that_leaves_the_pool_does_not_answer_for_the_name(
 ) -> None:
     hit = _hit("REDIS_URL", 0.9).model_copy(update={"content_excerpt": "REDIS_URL"})
     fields = {"exclude_keys": ["REDIS_URL"]} if dropped == "excluded" else {"min_body_chars": 20}
-    assert await _served(_search(hit, **fields)) == ["new"]
+    ctx = _search(hit, **fields)
+    assert await _served(ctx) == ["new"]
+    if dropped == "excluded":
+        assert ctx.actual_work["excluded_keys_dropped"] == 1
+
+
+async def test_a_fact_outside_the_window_cannot_answer_for_the_name(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def dates(keys: list[IdentityKey]) -> dict[IdentityKey, Any]:
+        return {k: (None, datetime(2026, 3, 20 if k[5] == "x" else 2)) for k in keys}
+
+    monkeypatch.setattr(date_window, "row_dates", dates)
+    hit = _hit("x", 0.9).model_copy(update={"content_excerpt": "REDIS_URL"})
+    ctx = _search(hit, until="2026-03-10T00:00:00Z")
+    assert await _served(ctx) == ["new"]
+    assert ctx.actual_work["date_window_dropped"] == 1
 
 
 async def test_a_successor_a_trim_drops_gives_its_place_to_the_next(store: _Store) -> None:
