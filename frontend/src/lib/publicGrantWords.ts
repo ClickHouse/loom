@@ -8,6 +8,9 @@ import { fmtCount } from "./format";
 export const PUBLIC_SUBJECT = "public";
 /** A public grant as a members list, the sharing header and an audience grants list name it. */
 export const PUBLIC_LABEL = "Public: readable outside the org";
+/** A public grant in a collection's sharing header when the org's switch was not read: the caller
+ *  is no org admin, who is not told the switch, or the read failed. */
+export const PUBLIC_LABEL_IF_ON = `${PUBLIC_LABEL} while the org's public grants are on`;
 /** The control that adds a public grant: a dry run, then its confirm. */
 export const PUBLIC_GRANT_ACTION = "Grant readable outside the org…";
 /** The dry run's confirm step. */

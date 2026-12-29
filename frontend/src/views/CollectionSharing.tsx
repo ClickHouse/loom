@@ -10,7 +10,7 @@ import { andList, fmtCount, fmtInt } from "../lib/format";
 import { grantSpellings, mySpellings, namesMe } from "../lib/grantSubject";
 import { isAgentSubject, subjectLabel } from "../lib/subjectLabel";
 import { allGrants, type GrantsAt } from "../lib/grantPages";
-import { PUBLIC_LABEL, PUBLIC_OFF_HEADER, PUBLIC_SUBJECT } from "../lib/publicGrantWords";
+import { PUBLIC_LABEL, PUBLIC_LABEL_IF_ON, PUBLIC_OFF_HEADER, PUBLIC_SUBJECT } from "../lib/publicGrantWords";
 import { hasOrgAdminClaim } from "../lib/role";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useAbortableEffect } from "../lib/hooks";
@@ -18,7 +18,7 @@ import { useStore } from "../lib/state";
 import { Skeleton } from "../components/Skeleton";
 import { LoadingSkeleton } from "../components/ui";
 import { type InheritedAccess, MembersDialog } from "../flows/MembersDialog";
-import { usePublicGrantsSwitch } from "../flows/PublicGrant";
+import { type PublicSwitch, usePublicGrantsSwitch } from "../flows/PublicGrant";
 import { collectionPath, type HiddenPart, hiddenWhat } from "./LibraryHierarchy";
 import { focusViewHeading } from "../lib/place";
 
@@ -44,8 +44,11 @@ export interface WhoCanSee {
  *  `above`: a parent missing from the list, in words, whose grants reach it unseen.
  *  `empty`: it holds no documents yet. A read cut short counts "or more", and a parent
  *  whose grants could not be read is named as one; neither concludes "Only you" or that no
- *  one else can see it. `publicOff`: the org's public grants are off, so a grant to the
- *  public on it reads nothing, and the line says so beside who does read it. */
+ *  one else can see it. `publicSwitch`: the org's public grants switch as read
+ *  (`usePublicGrantsSwitch`). `on` names a grant to the public on it readable outside the
+ *  org; `off` names who does read it, beside a note that the grant serves nothing; null (not
+ *  read: the caller is no org admin, who is not told the switch, or the read is out) and
+ *  `unread` name it readable outside the org while the org's public grants are on. */
 export function whoCanSee({
   grants,
   me,
@@ -53,7 +56,7 @@ export function whoCanSee({
   titleOf,
   above = null,
   empty = false,
-  publicOff = false,
+  publicSwitch = null,
 }: {
   grants: ReadAt[];
   me: string;
@@ -61,7 +64,7 @@ export function whoCanSee({
   titleOf: (namespace: string) => string;
   above?: string | null;
   empty?: boolean;
-  publicOff?: boolean;
+  publicSwitch?: PublicSwitch | null;
 }): WhoCanSee {
   // Each person once, under any of their spellings, by where their access is given nearest
   // to the collection; the person reading is "".
@@ -101,6 +104,7 @@ export function whoCanSee({
   const ownNs = grants[0]?.namespace ?? "";
   // A grant to the public opens its own collection alone, never one under it, and nothing
   // while the org's public grants are off.
+  const publicOff = publicSwitch === "off";
   const offNote = publicOff && from.get(PUBLIC_SUBJECT) === ownNs ? PUBLIC_OFF_HEADER : "";
   if (from.get(PUBLIC_SUBJECT) !== ownNs || publicOff) from.delete(PUBLIC_SUBJECT);
   const fromTitles = [...new Set([...from.values()].filter((ns) => ns !== ownNs))].map(titleOf);
@@ -109,7 +113,9 @@ export function whoCanSee({
   const inheritedFrom = fromTitles.length > 0 ? `Inherited from ${andList(fromTitles)}` : "";
   const tail = [inheritedFrom, ...unseen.map((u) => u.text), offNote];
   const shared = empty ? "Anything added here is shared with them" : "";
-  if (others.includes(PUBLIC_SUBJECT)) return { who: PUBLIC_LABEL, how: shared, onlyYou: false };
+  if (others.includes(PUBLIC_SUBJECT)) {
+    return { who: publicSwitch === "on" ? PUBLIC_LABEL : PUBLIC_LABEL_IF_ON, how: shared, onlyYou: false };
+  }
   if (others.includes("everyone")) {
     // Only where the grant to everyone comes from: nothing when it is on the collection itself.
     const at = from.get("everyone");
@@ -301,7 +307,7 @@ export function useAudience({
   // collection granted to the public, never for a child's preview, which inherits no such grant.
   const holdsPublic =
     !inheritedOnly && !!read?.[0]?.rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active");
-  const publicOff = usePublicGrantsSwitch(org, holdsPublic && hasOrgAdminClaim(whoami)) === "off";
+  const publicSwitch = usePublicGrantsSwitch(org, holdsPublic && hasOrgAdminClaim(whoami));
   const words =
     collection && !readsNoGrants && read
       ? whoCanSee({
@@ -313,7 +319,7 @@ export function useAudience({
           titleOf,
           above: hiddenWords,
           empty,
-          publicOff,
+          publicSwitch,
         })
       : null;
 

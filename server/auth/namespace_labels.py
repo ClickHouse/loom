@@ -46,10 +46,14 @@ public, its collection tree, its org-readable code and the label state (`primiti
 read as its own cache keeps it, so a revoke, a move or a setting change hides the rows in
 place within a grant poll.
 
-A change that would lapse removals is previewed before it is made (`lapse_preview`,
-`newly_lapsing`): the entries whose rule holds now and would not after it, with their
-estimated rows, per target the caller reads; the hash its confirm checks covers those
-entries, with the ones a count cleared, which still lapse (`lapse_entries`).
+The dry run of a grant, audience or default label change that would lapse removals previews
+them (`lapse_preview`, `newly_lapsing`): the entries whose rule holds now and would not
+after it, with their estimated rows, per target the caller reads; the hash its confirm
+checks covers those entries, with the ones a count cleared, which still lapse
+(`lapse_entries`). The org's public grants switch (`org.set_public_grants`) has no dry run:
+turning it off lapses every `public` entry of the places its public grants reach, turning it
+on the `everyone` and `org_readable` entries of each target the public then reaches, and the
+dashboard's confirm warns instead.
 
 A labelled write waits for every live build to serve a labelled row only through the label
 predicate (`label_writes_ready`), and a write whose label drops a namespace for every reader
@@ -795,9 +799,9 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     hold, and the label sets of each target's shadow the request may read
     (`_with_shadows`). A request with no caller (a worker, auth off) has no reader to hide
     a row from and reads the plain filter. A read of the removals that fails hides every
-    row that carries one (`_removals`); a grant that cannot be read raises, and the request
-    fails, as when the org's public grants switch cannot be read (`primitives`). Each
-    read that takes the scope notes the shadows it lets in on the running read
+    row that carries one (`_removals`); a grant that cannot be read raises, and the
+    request fails, as when the org's public grants switch cannot be read (`primitives`).
+    Each read that takes the scope notes the shadows it lets in on the running read
     (`request_work.note_admitted`), whose reply names their targets, and on the open count
     the labelled rows the audience cut (`_note_taken`)."""
     from server.auth import context

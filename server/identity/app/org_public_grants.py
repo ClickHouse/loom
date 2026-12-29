@@ -53,7 +53,7 @@ async def handle_org_set_public_grants(input: OrgSetPublicGrantsInput) -> OrgPub
 
 
 async def handle_org_public_grants(input: OrgPublicGrantsInput) -> OrgPublicGrantsOutput:
-    """The org's current setting, off when it was never set, and how many of its
+    """The org's public grants switch, off when it was never set, and how many of its
     collections and repositories hold a stored grant to `public`. A collection counts with
     a stored live grant to `public`, a repository with stored audience grants that name
     it, whether or not either would serve."""

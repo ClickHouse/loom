@@ -9,9 +9,9 @@
  * from readers outside the org, then its confirm with the dry run's hash, offered by
  * `publicGrantAllowed`. To a caller who reads the org's public grants switch it is disabled
  * while the switch is off, which also notes a stored `public` as serving nothing, and not
- * offered while the switch is read or when its read failed. A save or a confirm
- * that another change had moved the list under names what it put back or took away. A list
- * the deployment's repository configuration sets is read-only.
+ * offered while the switch is read or when its read failed. A save or a confirm that
+ * another change had moved the list under names what it put back or took away. A list the
+ * deployment's repository configuration sets is read-only.
  * A server a release behind refuses the call, and the card says it was not applied. After
  * any refusal, a confirm's and its dry run's included, the card reads the repositories
  * again, as one can rest on a list another change moved.

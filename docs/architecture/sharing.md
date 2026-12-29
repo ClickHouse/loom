@@ -304,23 +304,23 @@ grant lists no field class (one would unmask its fields to anyone), and the call
 admin of the collection and an org admin (`authz.org_wide_admin`). The op's gate admits an
 org admin on every shared collection, so the handler asks the gate again for the admin
 role without the access administration flag, before it reads the classification: an org
-admin with no admin grant there is answered as for a missing collection. Past every one of
-those checks it refuses with 403 `public_grants_off` while the org's
-public grants are off, read from the stored row (`public_grants.require_on`; a read that
-fails refuses with 503), so a caller the checks before it refuse is not told the switch.
-Then, until every live replica runs the audience migration, it
-refuses with 503 `OVERLOADED`, `reason: "rollout_incomplete"`, and a 30-second retry
-(`machines.require_fleet`), so no older build serves a child of the collection under
-`public`. A dry run counts what the grant opens and what stays withheld, over what the
-caller reads, and writes what every reader may be told of it in an audit row of its own
-(`grants.public_preview`), waited for. The confirm sends back the dry run's hash, which
-covers the collection's live grants, its label settings and the removal entries the grant
-would lapse (`namespace_labels.lapse_entries`), never a count: the hash computed again
-must match (else 409 `preview_changed`), and the caller's own record with that hash must
-exist from the last day (else 409 `preview_required`). A dry run hashes before it counts,
-so a change that lands while it counts makes the confirm's hash differ and the person
-never confirms counts the hash does not stand for; one read of the entries the grant
-lapses gives the hash its entries and the counts their places. A confirm first finds its
+admin with no admin grant there is answered as for a missing collection. Past every one
+of those checks it refuses with 403 `public_grants_off` while the org's public grants
+are off, read from the stored row (`public_grants.require_on`; a read that fails refuses
+with 503), so a caller the checks before it refuse is not told the switch. Then, until
+every live replica runs the audience migration, it refuses with 503 `OVERLOADED`,
+`reason: "rollout_incomplete"`, and a 30-second retry (`machines.require_fleet`), so no
+older build serves a child of the collection under `public`. A dry run counts what the
+grant opens and what stays withheld, over what the caller reads, and writes what every
+reader may be told of it in an audit row of its own (`grants.public_preview`), waited
+for. The confirm sends back the dry run's hash, which covers the collection's live
+grants, its label settings and the removal entries the grant would lapse
+(`namespace_labels.lapse_entries`), never a count: the hash computed again must match
+(else 409 `preview_changed`), and the caller's own record with that hash must exist from
+the last day (else 409 `preview_required`). A dry run hashes before it counts, so a
+change that lands while it counts makes the confirm's hash differ and the person never
+confirms counts the hash does not stand for; one read of the entries the grant lapses
+gives the hash its entries and the counts their places. A confirm first finds its
 caller's record, which never changes once written, and counts, since a count of a large
 collection could outlast the claim's bound; then under the collection's account claim it
 reads the directory row's classification as stored, past the process's snapshot (else 422

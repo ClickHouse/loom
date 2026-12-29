@@ -120,6 +120,7 @@ async def granted_namespaces(org: str, grants: Collection[str]) -> frozenset[str
     return await _granted(org, wanted, rows) if wanted else frozenset()
 
 
+# A function of its own as the unit tests' seam: they replace the match and keep the switch.
 async def _granted(org: str, wanted: frozenset[str], rows: Mapping[str, Stored]) -> frozenset[str]:
     """`granted_namespaces` of `wanted` among `rows`, the org's stored rows, whatever the
     public-grant switch says."""
