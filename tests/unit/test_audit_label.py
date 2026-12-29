@@ -754,16 +754,19 @@ async def test_a_per_item_read_is_served_only_where_every_item_it_names_is_admit
     assert asked == [(ORG, (TARGET,))]
 
 
-@pytest.mark.parametrize("check", ["unverified", "fails", "none_installed"])
+@pytest.mark.parametrize("check", ["unverified", "fails", "none_installed", "no_copies_check"])
 async def test_a_per_item_read_whose_item_cannot_be_checked_is_served_to_nobody(
     monkeypatch: pytest.MonkeyPatch, audit_read: request_work.RequestWork, check: str
 ) -> None:
-    """Fails when a check that could not verify its answer, one that fails, or no check at
-    all serves the audit row of a per-item read, or fails the page's ordinary rows."""
+    """Fails when a check that could not verify its answer, one that fails, no item check
+    at all, or no check of whether the request reads per-item decisions serves the audit
+    row of a per-item read, or fails the page's ordinary rows."""
     _scope(monkeypatch, READS_EVERY_SET)
-    _lists(monkeypatch, None, fails=check == "fails")
+    _lists(monkeypatch, None if check != "no_copies_check" else {ITEM}, fails=check == "fails")
     if check == "none_installed":
         monkeypatch.setattr(label_scope, "_item_check", None)
+    if check == "no_copies_check":
+        monkeypatch.setattr(audit_label, "_copies_check", None)
     assert await audit_label.served(ORG, [PER_ITEM_READ, ORDINARY_READ]) == [False, True]
     assert not request_work.mirror_marked()
 

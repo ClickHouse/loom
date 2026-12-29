@@ -18,8 +18,9 @@ required regression suites a memory commit asks, the content tables and writer t
 governance journal's guard and governed writes read, the reader of the orgs past their
 deletion's Postgres batches the release leg levels the legal hold record with, the
 live sources' cards the knowledge catalogue lists, the check a label's per-item
-entries are read through, and the recorder of the addresses a provisioning write
-names, which a mail source's guard reads.
+entries are read through, whether a request reads per-item decisions at all, which the
+audit rows of their reads follow, and the recorder of the addresses a provisioning
+write names, which a mail source's guard reads.
 Every process entry point calls `wire()` once before it serves: server/main.py
 at import, the worker and the CLI before they run, the test suites from their
 conftest.
