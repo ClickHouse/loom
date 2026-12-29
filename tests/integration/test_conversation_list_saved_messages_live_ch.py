@@ -1,6 +1,6 @@
 """conversation.list_saved_messages against live ClickHouse: one user's saved
-messages, newest first, paged by an opaque cursor, without other users' or
-withdrawn ones.
+messages, newest first, paged by an opaque cursor, without other users',
+withdrawn ones or turns outside the caller's session reach.
 
 Skips cleanly when LOOM_CH_HOST is unset. Each test writes under its own
 namespace.
@@ -126,6 +126,60 @@ async def test_a_user_bounded_scope_lists_nothing_of_another_user(namespace: str
     await _save(namespace, "u-1", "c-1", "m-1")
     with read_filters_bound(None, ReadFilters(scope="own_user", user_id="u-2", session_id=None)):
         assert (await _list(namespace, "u-1")).rows == []
+
+
+@pytest.mark.asyncio
+async def test_lists_and_reports_only_the_saved_turns_in_the_callers_reach(
+    ch: Any, namespace: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A signed-in token in a namespace that is not its own and records no conversations
+    reads only its own sessions. Of one user's four saved turns the listing pages over
+    the two the token wrote, and the status reports those two: the turn another writer
+    wrote and the turn with no writer, saved between them, take no place on a page."""
+    from server.knowledge.api.models_conversations import ConversationSavedStatusInput
+    from server.knowledge.app.conversations import handle_conversation_saved_status
+    from tests.unit.session_reach_fakes import reader_of
+
+    org = unique_org("saved-reach")
+    saved = datetime(2026, 1, 3)
+    with reader_of(monkeypatch, org, namespace, recording=False) as me:
+        writers = {"m-1": me, "m-2": "", "m-3": "human:other@example.com", "m-4": me}
+        await ch.insert(
+            "loom.conversations",
+            [
+                {
+                    "org": org,
+                    "namespace": namespace,
+                    "agent": "itest-client",
+                    "user_id": "u-1",
+                    "thread_id": "c-1",
+                    "msg_id": mid,
+                    "role": "assistant",
+                    "content": mid,
+                    "is_saved": True,
+                    "writer": writer,
+                    "ts": datetime(2026, 1, 1),
+                    "saved_at": saved + timedelta(minutes=n),
+                }
+                for n, (mid, writer) in enumerate(writers.items())
+            ],
+        )
+        first = await _list(namespace, "u-1", org=org, limit=1)
+        second = await _list(namespace, "u-1", org=org, limit=1, cursor=first.next_cursor)
+        status = await handle_conversation_saved_status(
+            ConversationSavedStatusInput(
+                org=org,
+                namespace=namespace,
+                agent="itest-client",
+                user_id="u-1",
+                conversation_id="c-1",
+                message_ids=list(writers),
+            )
+        )
+    assert [r.message_id for r in first.rows] == ["m-4"]
+    assert [r.message_id for r in second.rows] == ["m-1"]
+    assert second.next_cursor is None
+    assert status.saved == ["m-1", "m-4"]
 
 
 @pytest.mark.asyncio

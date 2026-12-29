@@ -33,7 +33,12 @@ from server.knowledge.app.item_links_read import (
     node_links,
 )
 from server.knowledge.domain.access_list import AccessList
-from server.knowledge.domain.addresses import canonical, decision_address, key
+from server.knowledge.domain.addresses import (
+    canonical,
+    decision_address,
+    key,
+    parse_decision_address,
+)
 from server.knowledge.domain.item_links import (
     LINEAGE_ASSERTER,
     LinkPosition,
@@ -396,6 +401,81 @@ async def test_a_decision_marked_wrong_shows_no_link_and_a_high_one_no_outcome(
         node = next(n for n in graph["nodes"] if n["address"] == high)
         assert (node["kind"], node["title"], node["state"]) == ("decision", "", "live")
         assert "column store" not in json.dumps(graph)
+
+
+_PER_ITEM_MIRROR = "acl-0123456789abcdef01234567"
+
+
+def _per_item_decisions(monkeypatch: pytest.MonkeyPatch, stored: str, shown: str) -> None:
+    """The decision at `stored` in the mirror of `pub` is a per-item decision its item's
+    list admits the reader to, shown under `pub` at `shown`; no other decision resolves."""
+    from server.memory.app.decision_ends import DecisionEnd
+
+    async def resolve(
+        org: str, namespaces: Any, addresses: Any, *, mirrors: Any = None
+    ) -> dict[str, DecisionEnd | None]:
+        admitted = (mirrors or {}).get(_PER_ITEM_MIRROR) in namespaces
+        end = DecisionEnd(
+            _PER_ITEM_MIRROR,
+            "Use the column store",
+            "derived",
+            shown="pub",
+            shown_address=shown,
+            access="per_item",
+        )
+        return {
+            a: end if a == stored and admitted else None
+            for a in addresses
+            if parse_decision_address(a) is not None
+        }
+
+    monkeypatch.setattr(item_links_read.decision_ends, "resolve", resolve)
+
+
+async def test_a_per_item_decision_is_shown_at_its_collections_address_and_never_its_mirrors(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A per-item decision's `decided_in` link is stored in the collection's mirror at the
+    mirror's address of the decision. Fails when its node or its edge names the mirror, or
+    its node does not show the collection and `access: per_item`."""
+    world.mirror_sources[(_PER_ITEM_MIRROR, SID)] = "pub"
+    stored = decision_address(_PER_ITEM_MIRROR, "db-choice")
+    shown = decision_address("pub", "db-choice")
+    _per_item_decisions(monkeypatch, stored, shown)
+    world.link(stored, SEED, stored, ns=_PER_ITEM_MIRROR, relation="decided_in",
+               asserter=LINEAGE_ASSERTER)  # fmt: skip
+
+    for authority in ("all", "strong"):
+        graph = await world.get(SEED, authority=authority)
+        assert targets(graph) == [shown]
+        node = next(n for n in graph["nodes"] if n["address"] == shown)
+        assert (node["kind"], node["namespace"], node["access"]) == ("decision", "pub", "per_item")
+        assert _PER_ITEM_MIRROR not in json.dumps(graph)
+
+
+async def test_a_per_item_decision_node_is_linked_by_its_stored_address(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a walk that reaches a per-item decision reads its links at the address its
+    node shows alone, where no link is stored, and not at the mirror's address its links
+    name."""
+    from server.knowledge.app.item_links_read import SeedRef
+
+    async def no_aliases(org: str, named: Any) -> dict[Any, list[str]]:
+        return {}
+
+    monkeypatch.setattr(store, "owned_alias_addresses", no_aliases)
+    stored = decision_address(_PER_ITEM_MIRROR, "db-choice")
+    shown = decision_address("pub", "db-choice")
+    per_item, plain = await item_links_read.with_keys(
+        ORG,
+        [
+            SeedRef(_PER_ITEM_MIRROR, stored, shown, "pub", ()),
+            SeedRef("pub", shown, shown, "pub", ()),
+        ],
+    )
+    assert per_item.keys == (key(ORG, shown), key(ORG, stored))
+    assert plain.keys == (key(ORG, shown),)
 
 
 async def test_a_link_is_served_only_to_a_reader_of_its_owner_and_both_ends(

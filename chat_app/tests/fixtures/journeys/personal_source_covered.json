@@ -1,0 +1,15 @@
+{
+  "op": "knowledge.source.inspect",
+  "answer": {
+    "name": "my-drive",
+    "kind": "gdrive",
+    "covered": 12,
+    "overlaps": [
+      {
+        "namespace": "handbook",
+        "name": "shared-drive",
+        "items": 12
+      }
+    ]
+  }
+}

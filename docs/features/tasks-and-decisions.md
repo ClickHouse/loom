@@ -699,10 +699,16 @@ the other row reads), read from the decisions' records in one statement per name
 stored, `decision_maker` included; a read of the records that fails leaves them all out and names
 `decision_trust: people_unread` in `degraded`, and a read that serves a decision without `origin`, since it could not
 work it out ([where a decision came from](#where-a-decision-came-from)), serves it without them too. A `fields`
-whitelist that names none of them reads no record for them, `search.query`'s included, and one that names only them
-reads no lineage. One that keeps `owner` or `decision_maker` keeps its basis beside it, which the prompt fence reads to
-tell a name a source gave from one a writer gave. A decision the
-extractor recorded names no decision maker unless a quote of its conversation says who decided
+whitelist that names none of them reads no record for them, and one that names only them reads no lineage; a search
+reads them for every decision hit, and `search.query`'s `fields` leave them out of the answer alone. One that keeps
+`owner` or `decision_maker` keeps its basis beside it, which the prompt fence reads to tell a name a source gave from
+one a writer gave. A row whose read reads them names in `source_class` the copied class their record is read by
+(`imported` or `external`), as a decision row does, where a copy wrote that record under a row written in Loom, so the
+fence reads a name the record's writer sent as copied text. It names that class also where the record names no one or
+`search.query`'s `fields` leave them out of the answer, and a row whose read reads none of them names its own class
+([provenance](provenance.md#copied-text-reaching-a-model)). A `conflicts.list` row names no class of its decision, so
+the fence reads its people as copied text, beside any basis and with none. A decision the extractor recorded names no
+decision maker unless a quote of its conversation says who decided
 ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
@@ -1148,6 +1154,48 @@ loom review list --namespace eng --key decision:redis --all-dates
 loom review list --namespace eng --marked-wrong
 ```
 
+### Per-item decisions and orphaned decisions
+
+A decision mined from a source whose items each have their own access list (a mirrored or observed source) is a per-item
+decision: only the people the list of the item it governs from admits read it. A read of the collection serves it with
+`access: per_item` and the collection's name, and answers a caller the list does not admit as for a decision that does
+not exist: `memory.get` by key, `memory.get_by_id`, `memory.history`, `memory.timeline`, the `decided_in` links of
+`knowledge.get`, `decision.precedents`, `search.query` and, with `include_per_item: true` and a `mirror_cursor`,
+`memory.list`. A recency list of the present folds them in newest first beside the collection's own rows: it first
+reads twice its `limit` of them (1,000 at most) a page, from `mirror_cursor` (`""` on a first page, then the
+`next_mirror_cursor` of the page before, which reads back only for you and the same filters); a page whose read of them
+came back full and holds one you are admitted to stops before the collection's rows older than the last one read, so it
+can hold fewer entries than `limit` with `truncated` true. A page whose read holds none you are admitted to reads on, up
+to 1,000 a page; a decision you are admitted to behind more than 1,000 you are not comes on a later page after older
+collection rows, or not at all once the collection's rows end first, and a narrower filter reaches it. A list that
+sends `include_per_item: true` with no `mirror_cursor` folds none in, and names `mirror_cursor` in `applied` (reason
+`per_item_not_folded`) in a collection with per-item sources. A list without `include_per_item` leaves them out and
+counts in `applied` those of the same first read that you are admitted to. `memory.timeline` merges in the admitted
+decisions among the first twice its `top_k` of them in its order (1,000 at most), and never leaves out a collection
+event for them, so an admitted decision past that read is not served; a narrower `since` or `until` reaches it. A
+`decided_in` link names such a decision at the collection's address, `decision:<collection>/<key>`. The dashboard's
+memory drawer of such a decision shows **Visible to the item's list only**.
+
+A per-item decision is orphaned once no item of its list is left to govern it, since the item it came from is no
+longer listed: no list admits anyone, so it is served to nobody. A collection's admins see one `decision_orphaned`
+entry in `namespace.worklist` with the count of them in `open_count` (a floor past 10,000, with `state` `capped`),
+naming no decision, and in the Review queue's **Decisions** tab a line with **Delete…**. A decision whose item is
+listed again is served again and leaves the count.
+
+`decision.purge_orphaned` deletes them, after a dry run. A call without `preview_sha256` counts the collection's
+orphaned decisions, at most the first 10,000 by memory id (`capped` past it), and answers the hash of that set,
+deleting nothing. A call with that hash hands the set to the decision cascade: each decision's lineage edges are
+marked, their quotes emptied at once, and the cascade's next pass deletes every version and copy of each one across
+its passes, so `queued` says how many it took; one whose lineage changed since the read stays for the next call. A
+set that changed since the dry run is refused 409 `PRECONDITION_FAILED` with reason `preview_changed`, and on a
+deployment where no decision cascade runs (`decision_cascade_enabled` off, or under Loom Lite no background workers)
+every call, the dry run first, is refused with reason `cascade_off`.
+
+```bash
+loom review purge-orphaned --namespace eng
+loom review purge-orphaned --namespace eng --sha256 <preview_sha256> --apply
+```
+
 ### Unconfirmed decisions are leads
 
 A meeting, chat, email or issue decision that no person confirmed at its current content is a lead to
@@ -1167,9 +1215,11 @@ reads.
   (`(undecided, unconfirmed meeting)`) and before a scope
   (`(unconfirmed chat, this session only)`). An out-of-date, contradicted or
   upstream-changed label takes its place, as it does an undecided one. A confirmed or
-  corrected decision, and a recorded or document decision, prints none. A decision takes
-  the origin of the source that speaks for it, so a meeting decision restated later in a
-  document prints none.
+  corrected decision, and a recorded or document decision, prints none. A document
+  decision no person confirmed carries the reason `discussion_unconfirmed` in its
+  `use_guidance`, and `[use: …]` on a `loom_search` line, with no label. A decision
+  takes the origin of the source that speaks for it, so a meeting decision restated
+  later in a document prints none.
 - **Source gone.** A decision a person kept after its document was removed carries the
   bracket label `source_gone=true`: its quote can no longer be checked.
 - **The legend.** A block that prints one of these labels opens with one sentence on each,
@@ -1434,20 +1484,24 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   document passed the removals on, from a document unchanged since, gains them when this command runs on that
   document. When the label names a namespace (the document's own label does, or the document is outside the namespace
   the rows go to and not every reader there reads its namespace), nothing is mined and the run exits 1 before any
-  model call, since a decision is stored only where every reader of its namespace may read it. Nor is a document of an
-  access mirror mined. A decision that would carry removals also waits until every live build keeps them on its
-  record, and a document written again while the run read it waits for the next run, which reads the new revision and
-  its label: the run exits 1 before any model call and says what it waits for. A candidate whose found decisions'
-  label cannot be derived or kept yet is left for the next run, which the run reports on its line and by exit 2. So is
-  the link of a candidate to a decision of a link scope whose label cannot be derived or kept yet: the candidate is
-  written, or left as it is, and the next run compares it again.
+  model call, since a decision is stored only where every reader of its namespace may read it. A document of an access
+  mirror is mined into the mirror, where only the people its item's current list admits read its decisions
+  ([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)); the run exits 1 for one sent with
+  `--repo` or `--into`, for one run before every live server reads a decision in a mirror, and for a copy of a source
+  that may not mine, such as a person's connected account, or that no active source keeps in its namespace's live
+  mirror. A decision that would carry removals also waits until every live build keeps them on its record, and a
+  document written again while the run read it waits for the next run, which reads the new revision and its label: the
+  run exits 1 before any model call and says what it waits for. A candidate whose found decisions' label cannot be
+  derived or kept yet is left for the next run, which the run reports on its line and by exit 2. So is the link of a
+  candidate to a decision of a link scope whose label cannot be derived or kept yet: the candidate is written, or left
+  as it is, and the next run compares it again.
 
 - **Windows**: the document's live chunks for the current embedding model, grouped by section, at most `--window-chars`
   per call (default `LOOM_MEMORY_DECISION_EXTRACT_WINDOW_CHARS`, 24,000): a document that fits is read whole, so a
   reason the document gives in another section than the choice (a problem statement, a measurement, a list of missing
   cases) is read with it. The default keeps a dense design document's reply, about as many tokens as the window, inside
   the read's output cap (`decision_extract` in `LOOM_LLM_MAX_TOKENS_OVERRIDES`); a reply cut at the cap loses its
-  window, and the dropped line says to lower `--window-chars` (the sync reads the setting) or raise the cap. A document
+  window, and the dropped line says to lower `--window-chars` (the decision mining worker reads the setting) or raise the cap. A document
   chunked under another embedding model has no chunks: the command says to run `loom rechunk` first, or to ingest an
   uploaded file's original again, since `loom rechunk` skips it, and writes nothing.
   A `--source-uri` with no live document exits 1 and writes nothing. The prompt lists the category and scenario of up to
@@ -1638,7 +1692,7 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   be read, or a text served with passages hidden from the run, leaves the quotes without turns. The run reads the extractor's rows of a document
   through those edges, pairing an edge with a row only when the edge names the row's `memory_id`. A failed edge write,
   or one that found the stored edge changed since the run read it, is reported apart from the refusals and leaves the
-  row written: it does not change the exit code, and the sync does not mine the document again for it. A row in the namespace the rows go to that cites the document with no edge of
+  row written: it does not change the exit code, and the decision mining worker does not mine the document again for it. A row in the namespace the rows go to that cites the document with no edge of
   its own (one an older build mined, or one whose edge write failed) gets the edge the `decision_cascade` worker would
   write before the run reads its rows, so the run revises or retires it as its own; a dry run, which writes no edge,
   stops with an error where that edge would be written. Such a row in another namespace a run may write them to gets
@@ -1672,14 +1726,16 @@ loom decisions extract --org O --namespace NS --source-uri URI --repo OWNER/NAME
   with no API key set, or no provider configured at all. `LOOM_LLM_PROVIDER=fake` set explicitly runs on it on purpose.
   A run whose every window's model call failed or came back unreadable, or answered nothing and failed when read
   again, reads nothing and retires nothing. The command exits 1 when it could not run on the document (no document, a
-  document of an access mirror, a label under **Labels** above that names a namespace, cannot be computed, or cannot be
-  stored or read yet, the document written again while the run read it, no chunks, no usable model, a refusal under
+  document of an access mirror sent with `--repo` or `--into`, one run before every live server reads a decision in a
+  mirror, a copy of a source that may not mine, such as a person's connected account, or that no active source keeps
+  in its namespace's live mirror, a label under **Labels** above that names a namespace, cannot be computed, or cannot
+  be stored or read yet, the document written again while the run read it, no chunks, no usable model, a refusal under
   **Repository** above, the extractor's own rows unreadable before any model call, or in a dry run without their
-  lineage edge yet, no window read), 2 when a write, or a read it needed, was refused or failed (a dry run's reads
-  count too, and so does a window or a support check the model could not answer readably while others were read), or
-  a candidate waits for the label of the decisions its placement or its link scopes' search found, or for the decision
-  it would be placed onto while that decision's remaining sources state it again after a privacy removal, else 0; a race
-  or an unwritten lineage edge does not change the exit code.
+  lineage edge yet, the keys its decisions stand at unreadable, no window read), 2 when a write, or a read it needed, was
+  refused or failed (a dry run's reads count too, and so does a window or a support check the model could not answer
+  readably while others were read), or a candidate waits for the label of the decisions its placement or its link
+  scopes' search found, or for the decision it would be placed onto while that decision's remaining sources state it
+  again after a privacy removal, else 0; a race or an unwritten lineage edge does not change the exit code.
 
 The quotes ground the claims: the record keeps the decision in the model's words and cites the document's section,
 and the row's lineage edge keeps the quotes ([decision lineage](../architecture/decision-lineage.md)). An extracted
@@ -2281,13 +2337,14 @@ A rule is `effect` + `actions` + `condition`:
 Each leaf takes `within` (`30s`, `15m`, `1h`, `7d`; capped by `LOOM_POLICY_MAX_WINDOW_SECONDS`), `operation`, and
 `key`: `agent` (default), `session` or `user` (`breadth_within` defaults to `actor`, the verified token subject). The
 compiler pins the caller, so a rule never reads another principal's events. `args_equal` compares event arguments to
-a literal or to `$args.<field>` of the current call. A `$args.<field>` that names a field the ledger withholds or an
-argument named for a SHA-256 ([ledger arguments](../architecture/security.md#secrets)) is unresolved, and its leaf
-counts as false (`skipped: args reference unresolved`), so under `not` it counts as true: a `require` rule over the
-leaf denies, a `forbid` rule over it never fires, and a `forbid` rule over `not` of it denies every call. The ledger row
-of a call that touched a labelled row, or, in an org that may hold one, of a keyed call refused before its key's store
-answered whether it would (a check of its arguments, a rate tier, the bot's cost, the admission, the history policy, a
-resend while the first send runs, a store that does not answer), withholds its arguments and says so (`args_withheld`;
+a literal or to `$args.<field>` of the current call. A `$args.<field>` that names a field the ledger withholds, an
+argument named for a SHA-256 ([ledger arguments](../architecture/security.md#secrets)) or the `rerank` of a call that
+names a reranker in a form the ledger does not hold is unresolved, and its leaf counts as false
+(`skipped: args reference unresolved`), so under `not` it counts as true: a `require` rule over the leaf denies, a
+`forbid` rule over it never fires, and a `forbid` rule over `not` of it denies every call. The ledger row of a call that
+touched a labelled row, or, in an org that may hold one, of a keyed call refused before its key's store answered whether
+it would (a check of its arguments, a rate tier, the bot's cost, the admission, the history policy, a resend while the
+first send runs, a store that does not answer), withholds its arguments and says so (`args_withheld`;
 [the request ledger of labelled rows](../architecture/labels.md#the-request-ledger-of-labelled-rows)), and a leaf whose
 `args_equal` resolves cannot tell whether such a call, among those that meet its `success` condition, is one it asks
 about, unless the row keeps every argument the leaf compares: a withheld row keeps closed labels such as `hook_event`,
@@ -2504,6 +2561,17 @@ process recounts a namespace's live rows), in [configuration: auth](../reference
   namespaces' rows. A count that keeps failing, such as one that hits its deadline on a large namespace, is retried by
   the next gated call, so the process counts back to back until one succeeds. A count is aged from its start, so with a
   TTL under half of how long the count takes, every gated call waits for a recount.
+
+## Where to use it
+
+Where a person or a program reaches each operation of this page that is not served the same way everywhere: the
+dashboard, the command line and MCP. HTTP and the five SDKs serve every operation.
+
+- `decision.purge_orphaned`
+  ([reference](../reference/operations/decision.md#decisionpurge_orphaned)): in the dashboard, Review queue →
+  Decisions → **Delete…** on the orphaned decisions' line, which makes the dry run first; `loom review purge-orphaned`
+  without `--sha256`, then with the hash it prints and `--apply`; `loom call decision.purge_orphaned`. Not served over
+  MCP: deleting decisions is a person's decision.
 
 ## Related
 

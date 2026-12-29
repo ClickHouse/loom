@@ -566,6 +566,10 @@ NARROW_SAFE_OPS: dict[str, str] = {
         "scope; it links no category, since a link has no user axis and "
         "memory.assign_category is refused to such a token"
     ),
+    "memory.import_evidence": (
+        "a write: chunks and digests land as the pinned user, and digest source proof "
+        "reads only that user's rows"
+    ),
     "memory.set_from_messages": (
         "a write: the facts it extracted from the caller's messages; a bot rule it "
         "files is a learnings candidate, never a memory: for the token's signed agent "
@@ -681,6 +685,10 @@ NARROW_REFUSED_OPS = frozenset(
         # A finding belongs to the record's user; a token bounded to one user confirms no
         # other's.
         "knowledge.links.confirm",
+        # A present or a stop is a person's own act, taken only from their primary sign-in
+        # session (`sessions.is_primary_session`); no sign-in session is minted with a read
+        # scope or a user pin.
+        "knowledge.source.presenter_set",
     }
 )
 

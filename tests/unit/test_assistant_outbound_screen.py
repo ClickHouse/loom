@@ -15,13 +15,15 @@ screened while the titles of the charts the answer left out are masked, a chart 
 counts is no phone number, a masked snippet is cut to its wire bound, a citation's quote
 is masked with its other text, the answer's record keeps only the citations the screened
 answer carries, a screen that cannot run withholds, and a text a correction turn voided
-is never released. The same answer to its asker alone streams unscreened."""
+is never released. A marked answer is screened alike and leaves no metric or Health
+reason. The same answer to its asker alone streams unscreened."""
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Mapping, Sequence
 from typing import Any, Literal, get_args, get_origin
+from unittest.mock import Mock
 
 import pytest
 from pydantic import BaseModel
@@ -37,6 +39,7 @@ from server.knowledge.app import outbound_screen
 from server.knowledge.domain.screen import build_terms, term_id
 from server.observability import metrics
 from server.observability.event_args import request_work_columns
+from server.settings import settings
 from tests.unit import _decision_reads as decision_reads
 from tests.unit._assistant_script import (
     NAMESPACE,
@@ -679,6 +682,50 @@ def test_a_screen_that_cannot_run_withholds(monkeypatch: pytest.MonkeyPatch) -> 
     assert answer.screen_withheld == "unavailable"
     assert _done(events)["screen_withheld"] == "unavailable"
     assert answer.coverage is not None and answer.coverage.withheld.get("screen") == 1
+
+
+def test_a_mirrored_answer_for_a_group_is_screened_and_leaves_no_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A marked answer's text is written from mirrored copies: its screen still runs, a
+    blocking term withholding it and a text past the screen's bound withholding it too,
+    but neither ticks a `loom.outbound_screen.*` metric nor leaves a reason Health shows,
+    each of which could follow what the mirror holds. The same answer unmarked does both,
+    the control."""
+    ticks: list[tuple[str, Any]] = []
+    for name in ("_outbound_screen_verdicts", "_outbound_screen_unavailable"):
+        counter = Mock(add=lambda _n, *, attributes, name=name: ticks.append((name, attributes)))
+        monkeypatch.setattr(metrics, name, counter)
+    _terms(monkeypatch, "block")
+
+    def ticket(mirrored: bool) -> runtime.Ticket:
+        return runtime.Ticket(
+            ORG,
+            NAMESPACE,
+            "answer-token",
+            1,
+            "viewer",
+            AnswerSet(NAMESPACE, (NAMESPACE,), audience=GROUP),
+            mirrored,
+            reader_digest="reader",
+            answer_reach=reach.Reach(org=ORG, audience=reach.parse_audience(GROUP)),
+        )
+
+    # Each answer sets the bound: a setting one answer sets holds for the next.
+    bound = settings.outbound_screen_max_chars
+    blocked, events = _answer(monkeypatch, ticket=ticket(True), outbound_screen_max_chars=bound)
+    assert events[0] == {"mirrored": True} and blocked.screen_withheld == "block"
+    long, _ = _answer(monkeypatch, ticket=ticket(True), outbound_screen_max_chars=8)
+    assert long.screen_withheld == "unavailable"
+    assert ticks == [] and outbound_screen.recent_unavailable() == ""
+
+    _answer(monkeypatch, ticket=ticket(False), outbound_screen_max_chars=bound)
+    _answer(monkeypatch, ticket=ticket(False), outbound_screen_max_chars=8)
+    assert [name for name, _ in ticks] == [
+        "_outbound_screen_verdicts",
+        "_outbound_screen_unavailable",
+    ]
+    assert outbound_screen.recent_unavailable() == "too_long"
 
 
 def test_an_answer_to_its_asker_alone_is_not_screened(monkeypatch: pytest.MonkeyPatch) -> None:

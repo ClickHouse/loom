@@ -300,7 +300,11 @@ class CollectionDocumentRulesSetOutput(BaseModel):
 
 
 class CollectionListInput(ReplyResume, PerItemInput, AudienceInput):
-    """List the collections the caller can read, by name."""
+    """Find document collections and their namespaces for knowledge.list.
+
+    Use the same namespace with knowledge.source.list to check connections.
+
+    Titles can repeat. Each row gives your role and its parent collection, if any."""
 
     org: str
     limit: int = Field(default=500, ge=1, le=10_000, description="Collections per page.")

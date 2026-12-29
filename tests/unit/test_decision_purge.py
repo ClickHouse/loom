@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Collection, Iterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -440,6 +440,74 @@ async def test_keys_of_another_identity_are_purged_without_lineage(world: _World
     assert not {"edges", "set_edge_state", "focus_resting"} & set(world.log)
     assert world.edge_writes == [] and world.focused == []
     assert {step[1] for step in world.identities if step[0] == "incarnations"} == {shared}
+
+
+async def test_a_purge_under_the_callers_leases_deletes_only_the_heads_it_read(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a purge whose caller read the keys' heads under their review leases (a
+    decision move) prunes the names of a key whose head moved past the version the caller
+    read, or deletes it, which would lose a write the caller never copied; reads that head
+    only outside the fence that holds the key's writes back; erases the links under a
+    lease it takes again, rather than under those the caller names, or drops the links
+    others hold to a decision the caller moved rather than naming it where it moved; or
+    refuses a key whose head is gone already, as a call after its deletes finds it."""
+    erased: list[tuple[Collection[str], str | None]] = []
+
+    async def erase_purged(
+        org: str,
+        ns: str,
+        keys: list[str],
+        ids: dict[str, str],
+        *,
+        leased: Collection[str],
+        moved_to: str | None,
+    ) -> list[str]:
+        erased.append((leased, moved_to))
+        return list(keys)
+
+    monkeypatch.setattr(app.decision_lineage_links, "erase_purged", erase_purged)
+    ident = (ORG, "team", EXTRACTOR_AGENT, "-", "-", "decision:a")
+    world.heads = {ident: _head("m-a")}
+    world.names = {"decision:a": ["ana ruiz"]}
+    args: dict[str, Any] = {
+        "identity": store.EXTRACTOR,
+        "lineage": True,
+        "cause": "moved",
+        "pass_id": "p",
+        "vectors": "now",
+        "leased": {"m-a"},
+        "moved_to": "docs",
+    }
+    keys = [_key("team", "decision:a")]
+    with pytest.raises(app.HeadsMoved) as moved:
+        await app.purge_keys(ORG, keys, **args, held_at={"decision:a": 6})
+    assert moved.value.keys == ("decision:a",)
+    assert world.prunes == [] and world.fences == [] and erased == []
+
+    # A write lands while the group waits for its fence.
+    fake = app.lease_writes.fenced_many
+
+    @contextlib.asynccontextmanager
+    async def written_meanwhile(names: list[str], **kw: Any) -> AsyncIterator[Any]:
+        world.heads = {ident: SimpleNamespace(**(vars(_head("m-a")) | {"version": 8}))}
+        async with fake(names, **kw) as uncertain:
+            yield uncertain
+
+    world.log.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(app.lease_writes, "fenced_many", written_meanwhile)
+        with pytest.raises(app.HeadsMoved):
+            await app.purge_keys(ORG, keys, **args, held_at={"decision:a": 7})
+    assert "heads@fence" in world.log
+    assert not [step for step in world.log if step.startswith(("pg@", "rows@", "heads_delete"))]
+    assert erased == []
+    world.log.clear()
+    world.heads = {ident: _head("m-a")}
+    assert await app.purge_keys(ORG, keys, **args, held_at={"decision:a": 7}) == keys
+    assert "pg@fence" in world.log and erased == [({"m-a"}, "docs")]
+    world.heads = {}
+    assert await app.purge_keys(ORG, keys, **args, held_at={"decision:a": 7}) == keys
 
 
 async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _World) -> None:
@@ -1022,7 +1090,16 @@ async def test_a_key_whose_lineage_links_are_not_erased_stays_unconfirmed(
     row each key held before its deletes, which names the lease they are erased under."""
     asked: list[tuple[list[str], dict[str, str]]] = []
 
-    async def erase_purged(org: str, ns: str, keys: list[str], ids: dict[str, str]) -> list[str]:
+    async def erase_purged(
+        org: str,
+        ns: str,
+        keys: list[str],
+        ids: dict[str, str],
+        *,
+        leased: Collection[str],
+        moved_to: str | None,
+    ) -> list[str]:
+        assert not leased and moved_to is None
         asked.append((list(keys), dict(ids)))
         return [k for k in keys if k != "decision:b"]
 

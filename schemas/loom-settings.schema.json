@@ -586,6 +586,16 @@
           "type": "number",
           "description": "Seconds between each replica's re-read of the shared calibration (loom.embedder_calibration), so every replica serves the same gates."
         },
+        "capacity_class": {
+          "default": "",
+          "enum": [
+            "",
+            "10m",
+            "100m"
+          ],
+          "type": "string",
+          "description": "The capacity class a class run admitted this deployment to ('' for none), judged on Loom's own database. SLOs outside it read not_admitted; past 80% of it an incident names the next run."
+        },
         "capacity_observation_timeout_s": {
           "default": 3.0,
           "exclusiveMinimum": 0,
@@ -797,7 +807,7 @@
           "default": "default",
           "pattern": "^[A-Za-z0-9_.-]*$",
           "type": "string",
-          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold."
+          "description": "The cluster `clusterAllReplicas` reads on every node (`default` on ClickHouse Cloud): a stopped Loom process's queries, and the replicas that must each hold a document vector index's graphs before a search reads them. A content search kills a hedge's losing statement on every replica of its content warehouse's cluster of this name. A server without it answers for itself; '' reads only the connected server. A ClickHouse of more than one replica sets it to the cluster that holds `loom.chunk_vectors`: under a name the server does not know the gate checks only the server each read reaches, and a cluster with a replica that does not answer leaves every graph cold."
         },
         "ch_database": {
           "default": "loom",
@@ -2204,12 +2214,12 @@
         "code_reconcile_enabled": {
           "default": true,
           "type": "boolean",
-          "description": "Content-based reconciliation (code/app/index/reconcile.py): each interval, compare every path's chunk commit with the branch head and re-ingest up to `code_reconcile_heal_per_pass` stale paths."
+          "description": "Content-based reconciliation (code/app/index/reconcile.py): each interval, list the paths at the branch head with no row or an older one, and ingest up to `code_reconcile_heal_per_pass` of them, the paths with no row first."
         },
         "code_reconcile_heal_per_pass": {
           "default": 200,
           "type": "integer",
-          "description": "Stale paths re-ingested per run; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
+          "description": "Missing and stale paths ingested per run, the missing ones first; also the rows a retirement scan reads a page and the refused paths a pass retires, with reconciliation on or off."
         },
         "code_reconcile_interval_seconds": {
           "default": 3600,
@@ -3159,6 +3169,12 @@
           "type": "integer",
           "description": "A code-index tier failing this many passes in a row is a `code_tier_failing` health problem (warn); fewer is a transient failure the next pass retries."
         },
+        "code_tier_far_behind_commits": {
+          "default": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "An entry whose code-index tier is not failing but trails the fetched tip by more than this many commits counts in the `code_tier_far_behind` health problem (warn)."
+        },
         "code_trace_log_enabled": {
           "default": true,
           "type": "boolean",
@@ -3241,6 +3257,124 @@
           "type": "integer",
           "description": "Clusters merged concurrently by memory.consolidate; 1 = sequential."
         },
+        "content_backup_concurrency": {
+          "default": 2,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Backups of content shards one service of a warehouse Loom backs up runs at once: a look starts none for a shard while this many others run there, so a warehouse's shards do not all back up in the same hour beside its inserts and merges. A shard whose due backup waits or starts more than two hours after it fell due is reported. Read at each look; the default is an estimate."
+        },
+        "content_backup_destination": {
+          "default": "",
+          "type": "string",
+          "description": "The object store prefix the shards of content warehouses that no ClickHouse Cloud service backs up are backed up to (docs/architecture/content-shards.md#backups), as ClickHouse's S3() takes it: https://<bucket>.s3.<region>.amazonaws.com/<prefix>, or http(s)://<host>/<bucket>/<prefix> for another S3 API store. Each shard's service writes there with the static keys its `<s3>` configuration holds for the endpoint, or with its own credentials (environment, instance role) where Loom's ClickHouse user has `s3_allow_server_credentials_in_user_queries`; without either it refuses every backup. Loom lists and deletes the backups with boto3's credentials (the `aws` extra). A deployment with such a warehouse refuses to start without it."
+        },
+        "content_backup_hours": {
+          "default": 24,
+          "maximum": 168,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Hours between a content shard's backups: Loom's of a shard, and the most a ClickHouse Cloud warehouse's backup period may be. A shard whose newest complete backup started more than twice this long ago is reported."
+        },
+        "content_backup_window_days": {
+          "default": 7,
+          "maximum": 8,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days back any of which a content shard's restore can reach: Loom takes a full backup each this many days and increments between, and keeps each chain until the next full one is this old; a ClickHouse Cloud warehouse's backup retention must cover it and a backup period. The batch logs a restore replays are kept 9 days, so this window, content_backup_hours and 3 hours must fit in 9 days."
+        },
+        "content_candidate_threads": {
+          "default": 32,
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Threads a content search's candidate statement runs on, half a 62-vCPU search replica's (docs/architecture/content-shards.md#a-content-search). An estimate until the candidate statement's wall time is measured by thread count."
+        },
+        "content_cloud_api_url": {
+          "default": "https://api.clickhouse.cloud",
+          "type": "string",
+          "description": "The ClickHouse Cloud API, which the backup configuration of each content warehouse's Cloud service is read from."
+        },
+        "content_cloud_organization": {
+          "default": "",
+          "type": "string",
+          "description": "The ClickHouse Cloud organization that holds the content warehouses' services."
+        },
+        "content_codes_merge_share": {
+          "default": 0.0025,
+          "exclusiveMaximum": 1,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Share of a `vector_codes` partition's rows outside its largest part past which the forced merge merges the partition into one part."
+        },
+        "content_compaction_group_page": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Access groups of a namespace one compaction run records as unreferenced, and deletes with their members once a run a day later finds them unreferenced still (docs/architecture/content-shards.md#access-groups). Read at each run; the default is an estimate."
+        },
+        "content_compaction_part_batch": {
+          "default": 64,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Parts of a table one compaction statement rewrites without the rows its patch parts mask, each statement applied before the next, since a rewrite of a whole table runs at the merge pool's pace. Read at each table; the default is an estimate."
+        },
+        "content_compaction_pass_seconds": {
+          "default": 7200,
+          "maximum": 86400,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds one compaction pass of content shards may run (docs/architecture/content-shards.md#the-compaction-pass); a shard it leaves midway is compacted again by the next pass."
+        },
+        "content_embed_budget_read_seconds": {
+          "default": 60.0,
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "type": "number",
+          "description": "Seconds the drain keeps its read of the tokens an org with a daily embedding budget was sent today, beside the tokens it sent since: each process draining one of the org's shards may send what was left at its read, so P of them may pass the budget by P - 1 times that, plus a batch each."
+        },
+        "content_embed_drain_batch_chunks": {
+          "default": 1000,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most chunks one drain batch sends to the embedder, whose keys it unwraps in one statement."
+        },
+        "content_embed_drain_interval_seconds": {
+          "default": 10,
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Seconds between passes of the embedding drain, which sends each content shard's queued chunks to the content embedder and steps the namespaces that change model (docs/architecture/content-shards.md#the-embedding-drain)."
+        },
+        "content_embed_drain_lease_ttl_seconds": {
+          "default": 30,
+          "maximum": 300,
+          "minimum": 6,
+          "type": "integer",
+          "description": "Seconds a shard's embedding drain lease, and the lease of the model switches' steps, live past their last renewal."
+        },
+        "content_embed_drain_pass_seconds": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 30,
+          "type": "integer",
+          "description": "Seconds one embedding drain pass may run: each shard's turn takes an even share of what is left."
+        },
+        "content_embed_drain_quantum_tokens": {
+          "default": 8192,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Tokens a round of the drain's round-robin gives each org with queued chunks, times its weight (`/v1/admin/content_embedding.set`): with a chunk, the most an org takes ahead of its share."
+        },
+        "content_embed_drain_read_chunks": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Queued chunks a shard's drain reads ahead: its round-robin runs over as many orgs as this holds a batch of, reads each an even share at a time, at least a batch, and moves on to the next orgs once it picked this many."
+        },
         "content_embedding_base_url": {
           "default": "",
           "type": "string",
@@ -3276,11 +3410,214 @@
           "type": "string",
           "description": "Content namespaces' embedding provider under the Postgres authority (docs/architecture/content-shards.md#the-content-embedder): \"\" is the embedding provider, cut to content_embedding_model's prefix; \"compatible\" is the OpenAI-compatible endpoint at content_embedding_base_url serving that model."
         },
+        "content_erasure_page_versions": {
+          "default": 1000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Document versions a user erasure reads from a content shard at a time (docs/architecture/content-shards.md#erasure): each namespace's part of a page goes to its writers as one batch per writer bucket, with a head row per version. Read at each page; the default is an estimate."
+        },
+        "content_exhaustive_rows": {
+          "default": 1100000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Code rows a namespace's slice of a shard holds under a model before it is trained into IVF lists, read at each batch; a search scans every code row of a slice at or below it and probes the lists of a larger one, read at each search (docs/architecture/content-shards.md#training). Its rule: the largest count whose exhaustive scan answers within the vector leg's scoped p99 with recall@10 of at least 0.995. The default is an estimate of it."
+        },
+        "content_glossary_names_max": {
+          "default": 8,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The most of a matched definition's other names a content search's lexical leg looks for, the first in the definition's order: each reads its words' postings ranges on every shard in scope."
+        },
+        "content_hedge_min_samples": {
+          "default": 20,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Answers of one shard and statement kind a process must have timed before it hedges that kind on that shard, and times of one stage of a content search's class before an earlier stage sets aside its p99: below it the process has no percentile to go by (docs/architecture/content-shards.md#hedging)."
+        },
+        "content_hedge_window": {
+          "default": 200,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "The recent answers of one shard and statement kind a process keeps for their percentiles, and the recent times of one stage of a content search's class: a hedge waits out the answers' p95, and a stage's cut-off sets aside each later stage's p99."
+        },
+        "content_list_min_rows": {
+          "default": 32,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Fewest sample vectors a trained list keeps: a training merges a smaller list into its nearest, so no centre is one chunk's vector."
+        },
+        "content_list_rows": {
+          "default": 355,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Code rows a slice's IVF list holds at its training: a training gives the slice its rows over this many lists, fewer when its sample cannot hold them."
+        },
+        "content_masking_interval_seconds": {
+          "default": 3600,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between masking passes, each of which deletes from every content shard the rows of the versions whose heads ended them since its last run and every row of a dropped namespace (docs/architecture/content-shards.md#the-masking-pass)."
+        },
+        "content_masking_pass_seconds": {
+          "default": 3000,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds one masking pass may run over every shard; a shard it does not reach, or leaves midway, is masked again by the next pass."
+        },
         "content_model_switches": {
           "default": 4,
           "minimum": 1,
           "type": "integer",
           "description": "Content namespaces of the cell that change embedding model at once (docs/architecture/content-shards.md#a-change-of-model): each holds both models' vectors and codes on its shards until its switch ends."
+        },
+        "content_page_margin": {
+          "default": 20,
+          "maximum": 1000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Candidates past the page a content search's head check reads in the same round, which replace in order the page's candidates it refuses; also the glossary-only candidates past the page's quarter that completion and fusion keep, to replace those the page drops (docs/architecture/content-shards.md#a-content-search)."
+        },
+        "content_probe_table": {
+          "default": "{\"lists\": [[64, 21], [128, 31], [256, 53], [512, 85], [1023, 123]], \"slope\": 0.75, \"shares\": [[1, 1.0], [0.3, 1.08], [0.1, 1.26], [0.01, 1.7], [0.001, 4.0]], \"slices\": [[1, 1.0], [3, 0.89], [6, 0.85], [12, 0.81]], \"coarse\": 64}",
+          "type": "string",
+          "description": "JSON: the IVF lists a search probes in a slice (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a lone slice read whole, interpolated in log space and grown at `slope` past its ends; `shares` and `slices`: [x, factor] on them by the caller's readable share and by the slices in scope, held at their ends; `coarse`: the coarse lists probed. Measured at shares down to 0.1; the factors below it are estimates."
+        },
+        "content_recall_floor": {
+          "default": 0.95,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "Recall@10 below which the daily recall check raises a slice's probes."
+        },
+        "content_recall_min_samples": {
+          "default": 20,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Fewest samples a slice's window holds before the recall check judges it: 20 samples of 10 results put a recall of 0.95 within about 0.015 at one standard error. At about 10 samples a shard a day, a window of content_recall_window_days holds about 300 a shard, so a slice with under about 1/15 of its shard's sampled probing searches is not judged and keeps the probe table's probes; the daily pass counts those slices as `unjudged`."
+        },
+        "content_recall_pending": {
+          "default": 32,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Most samples a process holds in memory for the recall check while their exact top 10 waits; a slice sampled past it is not checked."
+        },
+        "content_recall_probe_growth": {
+          "default": 1.5,
+          "exclusiveMinimum": 1,
+          "type": "number",
+          "description": "How many times its samples' mean probes a slice below content_recall_floor is raised to; an estimate until the recall measurements set it."
+        },
+        "content_recall_sample_share": {
+          "default": 5e-05,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of content searches a process samples for the recall check, chosen by request id (docs/architecture/content-shards.md#the-recall-check). The default samples about 10 searches a shard a day at the design's search rate, about 2x10^5 shard statements a shard a day. A sampled search samples each slice it probed, so a slice gathers samples in proportion to its share of its shard's searches that probe."
+        },
+        "content_recall_truth_rows": {
+          "default": 200000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Rows of a slice the recall check ranks for a sample's exact top 10. Its statement holds that many rows at once: this bounds its memory, not its scan, which reads the whole slice. A sample with fewer than 10 readable rows among them is not counted: at the default, one whose caller reads under about 5x10^-5 of the slice."
+        },
+        "content_recall_truth_seconds": {
+          "default": 3600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds the recall check's exact top 10 may run, its scan of the slice. The default covers a slice of about 10^9 rows of 1,024 dimensions read from the cache on 4 threads, about 2.5 s a million rows; reads from object storage are slower. A sample past it is not counted."
+        },
+        "content_recall_truth_threads": {
+          "default": 4,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Threads the recall check's exact top 10 runs on, a few of a search replica's cores, so the searches beside it keep the rest."
+        },
+        "content_recall_window_days": {
+          "default": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days of samples the daily recall check reads a slice's recall from, those since the slice's last training or raise."
+        },
+        "content_refill_heads": {
+          "default": 40,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Candidates of the fused list a refill round's head check reads, once the margin's passing candidates run out."
+        },
+        "content_refill_rounds": {
+          "default": 3,
+          "maximum": 10,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Most refill rounds a content search runs; a page still short after them is served short and says so in its coverage."
+        },
+        "content_relist_page_rows": {
+          "default": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Code rows a training's re-list, a centre recompute and a coverage check read at a time, with their int8 vectors."
+        },
+        "content_rescore_limit": {
+          "default": 2000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most vector candidates a search rescores; a shard returns at most this many."
+        },
+        "content_rescore_margin": {
+          "default": 4.0,
+          "minimum": 0,
+          "type": "number",
+          "description": "Residual standard deviations of the code score's fit to the int8 score that the best unrescored candidate is given: rescoring stops once that estimate is less than the 10th rescored score. A calibration of the codes' error against int8."
+        },
+        "content_rescore_round": {
+          "default": 200,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Vector candidates a search rescores by their int8 vectors at a time, after the union of the shards' candidates."
+        },
+        "content_retrain_growth": {
+          "default": 2.0,
+          "exclusiveMinimum": 1,
+          "type": "number",
+          "description": "How many times its rows at training a trained slice holds before it is trained again, which bounds the rows a search scans to that many times the trained size."
+        },
+        "content_search_glossary": {
+          "default": true,
+          "type": "boolean",
+          "description": "Whether a content search runs the glossary leg when its request sends no `glossary` (docs/architecture/content-shards.md#the-glossary-leg): on, each one scores a matched governed definition's other names as its term's words in its lexical leg; off, only a request that sends `glossary: true` does. On: on a measured corpus the leg raised alias recall@10 from 0.15 to 0.39 and kept canonical recall@10 (0.79 to 0.82)."
+        },
+        "content_shared_read_budgets": {
+          "default": 4.0,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "number",
+          "description": "How many of its class's budgets old a plan or term statistics read another content search started may be for a search to join it; an older one may have stalled, so the search sends its own (docs/architecture/content-shards.md#a-content-search)."
+        },
+        "content_stage_floor_share": {
+          "default": 0.5,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "The least share of the time left that a content search's stage keeps once it starts, whatever the later stages' p99s set aside: those come only from stages that ran, so without it a slow spell would leave a stage no time and its times would never fall (docs/architecture/content-shards.md#a-content-search). A stage keeps this share alone while a later stage is not timed yet, so it is above 0. An estimate until each stage's share of the deadline is measured."
+        },
+        "content_training_check_seconds": {
+          "default": 600.0,
+          "exclusiveMinimum": 0,
+          "type": "number",
+          "description": "Seconds between a slice's training checks, each started by a batch of its namespace's lowest writer bucket on the shard, or at the end of this window for a batch inside it: a check counts the slice's code rows."
+        },
+        "content_training_sample_rows": {
+          "default": 1048576,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Most vectors a training's sample holds, as int8 values in memory: 1 GiB at 1,024 dimensions. A training gives a slice at most one list per 76 of them. A server's processes run one sample and k-means at a time, which hold the sample and about half as much again: keep that within the memory a pod spares beside its web processes."
         },
         "content_writer_batch_seconds": {
           "default": 10.0,
@@ -4386,6 +4723,20 @@
           "type": "integer",
           "description": "Restricted items a kept row's label may carry; past it the write is refused (per_item_label_over_limit). Read at write time only."
         },
+        "knowledge_audience_admission_max_members": {
+          "default": 50,
+          "maximum": 500,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Most members such a group may resolve to; under a larger one, or one whose members cannot all be read, the bot reads no per-item item of the source. Below the fewest, no group qualifies. A runtime override is journalled: raising it widens."
+        },
+        "knowledge_audience_admission_min_members": {
+          "default": 2,
+          "maximum": 500,
+          "minimum": 2,
+          "type": "integer",
+          "description": "Fewest members a group audience bound to a bot enrolled on a source may resolve to (`audience_admission` on knowledge.source.update): under a smaller group the bot reads no per-item item of the source. A runtime override is journalled: lowering it widens."
+        },
         "knowledge_bm25_capped_blocks_max": {
           "default": 10000,
           "maximum": 1000000,
@@ -4442,6 +4793,20 @@
           "minimum": 100000,
           "type": "integer",
           "description": "Rows a draft's citation check may read in one namespace to find the documents a bare link names; past it, a link that is no document's address reads `over_budget`."
+        },
+        "knowledge_collection_wide_ack_alert_days": {
+          "default": 3,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days before a source's acknowledgement deadline that LoomCollectionWideAckDue fires."
+        },
+        "knowledge_collection_wide_ack_grace_days": {
+          "default": 14,
+          "maximum": 90,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Days a source due an acknowledgement or a declaration serves after the retirement pass stamps its deadline; past it the source is withheld. A change applies to later stamps."
         },
         "knowledge_composite_max_parts": {
           "default": 16,
@@ -4511,33 +4876,96 @@
           "type": "number",
           "description": "Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s)."
         },
-        "knowledge_content_lexical_candidates": {
-          "default": 200,
+        "knowledge_content_fusion_depth": {
+          "default": 100,
           "maximum": 10000,
           "minimum": 1,
           "type": "integer",
-          "description": "Chunk versions the lexical leg on a content shard keeps, its best by BM25 (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "How many of each leg's best a content search fuses by reciprocal rank, whatever the number of rescoring rounds (docs/architecture/content-shards.md#a-content-search)."
+        },
+        "knowledge_content_grep_candidates": {
+          "default": 1000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Documents grep's narrowing statement finds on one content shard before the pages read their text; a grep that reads past them narrows again from the last (docs/architecture/content-shards.md#get-list-and-grep). Not measured."
+        },
+        "knowledge_content_grep_page_chars": {
+          "default": 16777216,
+          "maximum": 1073741824,
+          "minimum": 1024,
+          "type": "integer",
+          "description": "Characters of text one page of a content grep holds, all shards together: a page keeps its documents in key order while their text, sized before any is read, fits, and at least its first (docs/architecture/content-shards.md#get-list-and-grep). Not measured."
+        },
+        "knowledge_content_grep_page_documents": {
+          "default": 64,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Documents one page of a content grep sizes on each shard, or candidates of its narrowing, before it reads the text of those that fit the page (docs/architecture/content-shards.md#get-list-and-grep). Not measured."
+        },
+        "knowledge_content_lexical_completion_more_namespaces": {
+          "default": 1600,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "C for a search that spans more than one content namespace (docs/architecture/content-shards.md#a-content-search). An estimate until its lexical recall is measured across five namespaces."
+        },
+        "knowledge_content_lexical_completion_one_namespace": {
+          "default": 800,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "C for a search of one content namespace: the lexical candidates each shard's candidate statement returns, its best by BM25 over the postings it read, and those the search completes from `chunk_terms` (docs/architecture/content-shards.md#a-content-search). An estimate until its lexical recall is measured on labelled retrieval sets."
+        },
+        "knowledge_content_lexical_cut_ranges": {
+          "default": 64,
+          "maximum": 128,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Key ranges of reads cut at a level one shard's candidate statement holds, whose planning time grows with them: past them, cut reads of one term on the shard share a range, read to their deepest cut-off, with the same candidates and more rows read; a query of more cut terms than this keeps a range a term. 64 keep eight namespaces of eight cut terms a range each; up to 128, a statement of both legs and five query terms over 240 namespaces holds the server's default parse limits (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_df_share_cap": {
+          "default": 0.1,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "The share of a search scope's chunks above which a query term draws no lexical candidates on content shards: the leg reads none of its postings, and its IDF stays in the scope's statistics (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_lexical_postings_per_term": {
-          "default": 1024,
+          "default": 16384,
           "maximum": 1000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Postings the lexical leg on a content shard reads of a query term in a namespace, heaviest first: about this many, up to twice as many (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "Postings the lexical leg over content shards reads of a query term in each namespace of the search scope, before the read margin: the planner sets each namespace's level and key cut-off of the term from that namespace's term statistics alone, and every shard that holds the namespace reads its part of them; a list of at most the read margin times this many is read whole (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_read_margin": {
+          "default": 2.0,
+          "maximum": 16,
+          "minimum": 1,
+          "type": "number",
+          "description": "The times LOOM_KNOWLEDGE_CONTENT_LEXICAL_POSTINGS_PER_TERM the lexical leg's planner aims a term's read in a namespace at, so the read covers the namespace's best postings of the term though the counts between two kept levels are estimated (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_lexical_widen_below_share": {
           "default": 0.3,
           "exclusiveMinimum": 0,
           "maximum": 1,
           "type": "number",
-          "description": "The share of a content namespace a caller can read below which its lexical leg reads more postings a term: this share over the caller's times as many, at most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "The share of a namespace a caller can read below which the lexical leg reads more postings of a term in that namespace: this share over the caller's times as many, at most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times (docs/architecture/content-shards.md#the-lexical-leg)."
         },
         "knowledge_content_lexical_widen_max": {
           "default": 8.0,
           "maximum": 64,
           "minimum": 1,
           "type": "number",
-          "description": "The most times a narrow caller's lexical leg on a content shard widens its read (docs/architecture/content-shards.md#the-lexical-leg)."
+          "description": "The largest factor by which the lexical leg widens its read of a term in a namespace for a caller who can read little of the namespace (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_list_scan_heads": {
+          "default": 5000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Heads one `knowledge.list` statement reads on a content shard, in key order from its cursor, before it answers: a page whose heads the caller cannot read answers short, with a cursor (docs/architecture/content-shards.md#get-list-and-grep). Not measured."
         },
         "knowledge_content_recount_behind_interval_seconds": {
           "default": 600,
@@ -4556,7 +4984,7 @@
           "maximum": 86400,
           "minimum": 900,
           "type": "integer",
-          "description": "Seconds one recount pass may run. A step's statements get half of what is left after the settle wait, and a term read in slices is read within one step: at about 2M postings a second, the default's 1,650 s read the corpus postings of a namespace of some 3 billion chunks (docs/architecture/content-shards.md#the-daily-recount)."
+          "description": "Seconds one recount pass may run. A step's statements get half of what is left after the settle wait, and a term read in slices is read within one step: at about 2M postings a second, the default's 1,650 s read the corpus postings of a namespace of some 3 billion chunks. A pass with less than twice LOOM_CH_TIMEOUT_READ_S left after the settle wait reads nothing and notes a failure (docs/architecture/content-shards.md#the-daily-recount)."
         },
         "knowledge_content_recount_range_postings": {
           "default": 50000000,
@@ -4570,6 +4998,32 @@
           "maximum": 600,
           "type": "number",
           "description": "Seconds the recount waits after a step's reads before it writes their corrections: longer than a content writer's batch takes from its first row insert until its head insert is acknowledged. A step is read again later when a document's head changed since this long before its first read, and the keys such a document holds are held back until then. At most 600, so the wait fits in a pass (LOOM_KNOWLEDGE_CONTENT_RECOUNT_PASS_SECONDS, at least 900) (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_term_stats_behind_interval_seconds": {
+          "default": 60,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Seconds before the next term statistics refresh pass when a pass ran out of time with hours left to copy (docs/architecture/content-shards.md#term-statistics)."
+        },
+        "knowledge_content_term_stats_interval_seconds": {
+          "default": 3600,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds between passes of the refresh that copies the term counts content shards changed into the cell's term statistics, which the lexical leg plans from (docs/architecture/content-shards.md#term-statistics)."
+        },
+        "knowledge_content_term_stats_pass_seconds": {
+          "default": 1800,
+          "maximum": 86400,
+          "minimum": 60,
+          "type": "integer",
+          "description": "Seconds one term statistics refresh pass may run. Each shard's turn takes an even share of what is left, so a large hour is copied over several passes and no shard waits for another's backlog (docs/architecture/content-shards.md#term-statistics)."
+        },
+        "knowledge_content_term_stats_settle_s": {
+          "default": 300.0,
+          "exclusiveMinimum": 0,
+          "maximum": 3600,
+          "type": "number",
+          "description": "Seconds after an hour ends before the term statistics refresh reads the counts changed in it: longer than a content writer's count insert takes, so none still adds to the hour (docs/architecture/content-shards.md#term-statistics)."
         },
         "knowledge_corrections_scan_cap": {
           "default": 20000,
@@ -5114,7 +5568,7 @@
           "maximum": 100,
           "minimum": 1,
           "type": "integer",
-          "description": "The smallest page a source's listing asks for after a page failed with a server error or no answer, or, in a source worker's mapped listing, an answer too large to read; at this size a failing page is asked again at the same size."
+          "description": "The smallest page a source's listing asks for after a page failed (a server error or no answer; in a GitHub listing also a body that is not JSON; in a source worker's mapped listing also an answer too large to read); at this size a failing page is asked again at the same size."
         },
         "knowledge_query_history_enabled": {
           "default": false,
@@ -5474,7 +5928,7 @@
           "default": 5000000,
           "minimum": 1,
           "type": "integer",
-          "description": "Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past it that mirror's counts answer null and the dry run's hash still confirms."
+          "description": "Rows of loom.documents one reads_as or audience admission dry run may read to count a mirror's copies; past it that mirror's counts, or each binding's, answer null and the dry run's hash still confirms."
         },
         "knowledge_source_retire_documents_per_pass": {
           "default": 40,
@@ -5524,7 +5978,7 @@
         "knowledge_source_sync_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "The knowledge_source_sync worker: pulls each registered document source's changed files into its namespace's documents. Off by default: it needs each source's credential, spends embedding calls on every changed document and model calls mining it for decisions."
+          "description": "The knowledge_source_sync worker: pulls each registered document source's changed files into its namespace's documents. Off by default: it needs each source's credential and spends embedding calls on every changed document. The setting also switches on the decision_mining worker, which spends model calls mining the synced documents, and the uploads of each namespace whose mine_uploads is on, for decisions."
         },
         "knowledge_source_sync_full_interval_seconds": {
           "default": 86400,
@@ -5549,7 +6003,7 @@
           "default": 900,
           "minimum": 60,
           "type": "integer",
-          "description": "Seconds between sync passes while there are sources. Also the hold: a turn a sync request started that wrote and retired nothing keeps a change notification from starting the source's next turn for this long."
+          "description": "Seconds between sync passes while there are sources. Also the hold: a turn a sync request started that wrote and retired nothing keeps a change notification from starting the source's next turn for this long. A github source lists each selected board at every turn of a pass, and at a turn a hint or a sync request starts once the board's last listing is this old; board listings share the installation's GraphQL budget with its comment and pull request reads."
         },
         "knowledge_source_sync_max_file_bytes": {
           "default": 67108864,
@@ -6447,13 +6901,13 @@
           "default": 8000,
           "minimum": 1,
           "type": "integer",
-          "description": "Total source-text characters deep evidence may open across all memories of one ask."
+          "description": "Characters of the source-turn block deep evidence adds to one ask's prompt across all memories; a turn counts with its date, keys, role and fence markers."
         },
         "memory_ask_deep_evidence_max_chars_per_memory": {
           "default": 2500,
           "minimum": 1,
           "type": "integer",
-          "description": "Source-text characters deep evidence may open per memory, so a window-linked memory cannot expand into its whole conversation."
+          "description": "Characters of the source-turn block one memory's turns may take, each counted with its date, keys, role and fence markers, so no memory expands into its whole conversation."
         },
         "memory_ask_deep_evidence_max_memories": {
           "default": 5,
@@ -6503,7 +6957,7 @@
         "memory_ask_exclude_unverified_external": {
           "default": true,
           "type": "boolean",
-          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool, and the raw conversation turns stored or queued as external, with the chunks of no live memory row that copy one, out of synthesis. Off = they are synthesized and counted like any other row."
+          "description": "memory.ask keeps declared-external, unattested rows out of the synthesis pool and the derived aggregate its searches compute (they still surface as hits), the chunks, session digests, observations and shared-scope lifted facts that repeat one out of the pool, and the raw conversation turns stored or queued as external, with the chunks of a conversation whose row stores external or stores no class and copies one, out of synthesis. Off = they are synthesized and counted like any other row."
         },
         "memory_ask_facet_completion_max": {
           "default": 60,
@@ -6549,7 +7003,7 @@
           "default": 6000,
           "minimum": 100,
           "type": "integer",
-          "description": "Characters of the whole knowledge block; the lowest-ranked passages go first."
+          "description": "Characters of the knowledge block under its heading, each passage counted with its head and fence markers; a passage larger than that is left out, then the lowest-ranked go first."
         },
         "memory_ask_knowledge_passage_max_chars": {
           "default": 800,
@@ -6571,7 +7025,7 @@
         "memory_ask_llm_cache_default": {
           "default": true,
           "type": "boolean",
-          "description": "Exact-prompt LLM response cache for every memory.ask synthesis-path call, keyed by sha256(org, system, user, max_tokens, response_format) per model in loom.llm_response_cache; a miss writes fire-and-forget. The evidence is in the key, so a changed memory misses. `memory_ask_llm_cache_namespaces` scopes the default; a per-request llm_cache wins (benches measuring synthesis send false)."
+          "description": "Exact-prompt LLM response cache for the memory.ask synthesis-path calls, keyed by sha256(org, system, user, max_tokens, response_format) per model in loom.llm_response_cache; a miss writes fire-and-forget. A call whose prompt holds text no memory key names (a session turn that joined the pool as a hit or is read beside the window, a source passage, the request's recent turns, a run's notes), and the consistency judge of an ask that sent such a prompt, skip the cache. The evidence is in the key, so a changed memory misses. `memory_ask_llm_cache_namespaces` scopes the default; a per-request llm_cache wins (benches measuring synthesis send false)."
         },
         "memory_ask_llm_cache_namespaces": {
           "default": "",
@@ -6618,7 +7072,7 @@
         "memory_ask_precedents": {
           "default": false,
           "type": "boolean",
-          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks neither reuses nor stores one, nor does an ask that shows source passages or one for an audience that narrows the read, and an ask that read a raw session turn stores none. A per-request precedents field overrides."
+          "description": "Serve the earlier synthesized answer to the same question and shape, with no LLM call, when the synthesis window is byte-identical (same keys, same content_sha256 per key); otherwise synthesize and store. An ask whose prompt holds its run's working-memory blocks or the request's recent turns neither reuses nor stores one, nor does an ask that shows source passages or one for an audience that narrows the read, and an ask that read a raw session turn stores none. A per-request precedents field overrides."
         },
         "memory_ask_precedents_fast_max_age_hours": {
           "default": 1,
@@ -6638,7 +7092,7 @@
         "memory_ask_premise_check": {
           "default": false,
           "type": "boolean",
-          "description": "When the window holds a pinned or human-verified memory, one judge call asks whether the question presupposes something it contradicts; if so the synthesizer holds the trusted fact and corrects the premise (premise_conflict / premise_note on the wire). One read per ask; an LLM call only with trusted rows in the window."
+          "description": "When the window holds a pinned or human-verified memory, one judge call asks whether the question presupposes something it contradicts; if so the synthesizer holds the trusted fact and corrects the premise (premise_conflict / premise_note on the wire). One read per ask; an LLM call only with trusted rows in the window. A trusted row the window shows as its source passage (`bodies: \"source\"`) is not checked, and neither is a raw session turn that joined the window as a hit."
         },
         "memory_ask_recency_weight": {
           "default": 0.2,
@@ -6649,7 +7103,7 @@
           "default": 12000,
           "minimum": 100,
           "type": "integer",
-          "description": "Characters of the whole recent-turns block; the oldest turns go first."
+          "description": "Characters of the turns in the recent-turns block, each turn counted with its head and fence markers; the oldest turns go first."
         },
         "memory_ask_recent_max_turns": {
           "default": 40,
@@ -9403,7 +9857,7 @@
         "restricted_audit_inline": {
           "default": true,
           "type": "boolean",
-          "description": "Wait for the `namespace.restricted_access` audit row of each admitted restricted read before answering; false writes it beside the answer, lost if the process dies first."
+          "description": "Wait for the `namespace.restricted_access` audit row of each admitted restricted read, and the `namespace.platform_access` row of each namespace a platform grant admitted, before answering; false writes them beside the answer, lost if the process dies first."
         },
         "restricted_serve": {
           "default": true,
@@ -9824,7 +10278,7 @@
         "serves_traffic": {
           "default": true,
           "type": "boolean",
-          "description": "False for a process no load balancer routes to (a workers-only container): its instance row does not count as a replica."
+          "description": "False for a process no load balancer routes to (a workers-only container): its instance row does not count as a replica, and its pools keep no tenant reserve (tenant_pool_reserve)."
         },
         "session_brief_llm": {
           "default": true,
@@ -10096,7 +10550,7 @@
           "maximum": 0.5,
           "minimum": 0.0,
           "type": "number",
-          "description": "Share of each per-process pool (request and held slots, body bytes, uploads, ClickHouse slots) that only orgs holding at most an eighth of that share may take; a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none."
+          "description": "Share of each per-process pool (request and held slots, body bytes, uploads, ClickHouse and document bucket slots, and the pools listed with them in docs/architecture/failure-and-recovery.md) that only orgs holding at most an eighth of that share may take; a Postgres web process adds 2 such connections beside pg_pool_max_size. A process with serves_traffic false keeps none. 0 = none."
         },
         "tiering_agent_events_warm_days": {
           "default": 0,

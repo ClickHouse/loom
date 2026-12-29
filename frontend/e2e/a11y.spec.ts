@@ -184,6 +184,46 @@ test("the Decisions tab's edit, accept and decline dialogs", async ({ page }) =>
   expect(await violations(page)).toEqual([]);
 });
 
+// The Decisions tab's Delete dialog for a collection's orphaned decisions, after its count.
+test("the Decisions tab's Delete dialog for orphaned decisions", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await installApi(page);
+  await page.route("**/v1/decision.review_queue", (r) => r.fulfill({ json: queuePage([]) }));
+  const kinds = [{ kind: "decision_orphaned", total: 1, settle_role: "admin" }];
+  await page.route("**/v1/namespace.worklist", (r) =>
+    r.fulfill({
+      json: r.request().postDataJSON().count_only
+        ? { kinds }
+        : {
+            kinds,
+            entries: [
+              {
+                kind: "decision_orphaned",
+                target_kind: "memory",
+                target_key: "",
+                agent: "-",
+                ref: "",
+                revision: null,
+                state: "open",
+                label: "Orphaned decisions",
+                waiting_since: "2026-12-01 00:00:00",
+                open_count: 3,
+              },
+            ],
+          },
+    }),
+  );
+  await page.route("**/v1/decision.purge_orphaned", (r) =>
+    r.fulfill({ json: { count: 3, capped: false, preview_sha256: "a".repeat(64), queued: 0 } }),
+  );
+  await page.goto("/admin/review_queue?tab=meetings_chat");
+  await page.getByRole("button", { name: "Delete…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Delete orphaned decisions" });
+  await expect(dialog.getByText("Delete 3 decisions that no one can read? This cannot be undone.")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Delete", exact: true })).toBeVisible();
+  expect(await violations(page)).toEqual([]);
+});
+
 // Publish to <namespace>… on a row whose label view offers it: the preview the server filled,
 // and the Disclosures list of Labelled outputs.
 for (const width of [1400, 375]) {
@@ -1704,6 +1744,39 @@ for (const width of [1400, 375]) {
       const dialog = page.getByRole("dialog", { name: "design-docs" });
       await expect(dialog.getByRole("heading", { name: "Jobs", exact: true })).toBeVisible();
       expect(await violations(page)).toEqual([]);
+    });
+
+    test("a rolling source's question before its decision mining turns on", async ({ page }) => {
+      await installApi(page, { knowledgeRows: 4, knowledgeSources: sources });
+      const mining = {
+        mine_decisions: false,
+        origin: "document",
+        default_reason: "rolling",
+        select: [],
+        exclude: [],
+        daily_budget_usd: 25,
+        daily_budget_default: true,
+        spent_today_usd: 0,
+        queued: 0,
+        pending: 0,
+        discovering: false,
+        quiet_period_s: 0,
+        quiet_period_default: true,
+        rolling: true,
+      };
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [], mining } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      const details = page.getByRole("dialog", { name: "design-docs" });
+      await details.getByRole("switch", { name: "Mine decisions from these documents" }).click();
+      const question = page.getByRole("dialog", { name: "Turn on decision mining?" });
+      await settled(question);
+      await expect(question.getByRole("button", { name: "Cancel" })).toBeFocused();
+      expect(await violations(page)).toEqual([]);
+      await question.getByRole("button", { name: "Cancel" }).click();
+      await expect(question).toBeHidden();
     });
 
     test("a source's Edit card dialog", async ({ page }) => {

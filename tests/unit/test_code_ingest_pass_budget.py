@@ -31,6 +31,7 @@ from server.code.app.index.round_reads import RoundReads, rounds
 from server.core.ch import sequential_reads_active
 from server.settings import settings
 from server.workers import pass_context, status_store
+from tests.unit.claims_fake import held_leases
 from tests.unit.code_fixtures import repo_config
 
 
@@ -84,8 +85,11 @@ def _wire_run(
     cost: float = 0.0,
 ) -> list[str]:
     """`_run` over fakes: `_run_repo` returns the plan named per namespace
-    and advances the clock by `cost`; the legs record their order."""
+    and advances the clock by `cost`; the legs record their order. Each entry's refresh
+    lease is free."""
     import server.code.app.index.repo_registry as rr
+
+    held_leases(monkeypatch)
 
     order: list[str] = []
 
@@ -150,10 +154,10 @@ def test_every_entrys_commits_run_before_any_bootstrap_slice_before_any_walk(
         "commits:code-b",
         "commits:code-c",
         "bootstrap:code-b",
-        "walk:code-a",
-        "walk:code-c",
-        "post:code-a",
         "post:code-b",
+        "walk:code-a",
+        "post:code-a",
+        "walk:code-c",
         "post:code-c",
     ]
     assert result.partial is False and result.resume == ""
@@ -1005,10 +1009,10 @@ def test_entries_with_queued_dependents_drain_before_any_walk_each_in_an_equal_s
         "drain:code-a",
         "drain:code-c",
         "walk:code-a",
-        "walk:code-b",
-        "walk:code-c",
         "post:code-a",
+        "walk:code-b",
         "post:code-b",
+        "walk:code-c",
         "post:code-c",
     ]
     # the walk counts as a third turn: a third of the 675 s for the first, then half of the

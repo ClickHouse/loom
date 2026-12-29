@@ -59,11 +59,15 @@ from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app.worklist import (
+    accountable_people_needed,
+    acknowledgements_due,
     channels_proposed,
     channels_waiting,
     corrections_waiting,
+    declarations_due,
     document_drafts_waiting,
     extractors_due,
+    observed_waiting,
     open_reports,
     stale_sections,
     suite_drafts_waiting,
@@ -75,6 +79,7 @@ from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import (
     capture_review,
     change_requests,
+    decision_orphans,
     decision_owners,
     definition_disputes,
     items_gone,
@@ -98,14 +103,19 @@ from server.memory.domain.definitions import (
     LIVE_OPERATION_DRAFT_KIND,
     PRIVATE_CANDIDATE_KINDS,
 )
+from server.memory.domain.provenance import copied_of
 from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    ACCOUNTABLE_PERSON_NEEDED,
+    ACKNOWLEDGEMENT_DUE,
     ANSWER_REPORT,
     CHANGE_REQUEST,
     CHANNEL_PENDING_NOTICE,
     CHANNEL_PROPOSED,
+    DECISION_ORPHANED,
     DECISION_OWNER_INACTIVE,
+    DECLARATION_DUE,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
     ENTITY_SUGGESTION,
@@ -119,6 +129,7 @@ from server.memory.domain.worklist import (
     LINK_SUGGESTION,
     MISLEADING_MEMORY,
     NAMES_REPLACED,
+    OBSERVED_WAITING,
     PUBLICATION_DECLINED,
     PUBLICATION_REQUESTED,
     RUNS_EXAMINED,
@@ -236,7 +247,10 @@ async def _definition_disputes(
     both stand, in the order `memory.definitions.disputes` keeps. The read is the op's
     own, whole whatever the limit, and a read that left definitions or names uncompared
     makes the count a floor. An entry names the dispute's names and its state, and waits since
-    its newest definition was written; it holds nothing of a definition."""
+    its newest definition was written; it holds nothing else of a definition. Its label
+    joins names those definitions hold, so the entry names the strictest copied class
+    among them (`provenance.copied_of`), by which a reader fences the label; none when
+    each definition was written in Loom."""
     # The caller's own revision is compared, as the op compares it.
     with own_write_reads():
         read = await definition_disputes.disputes(org, namespace, None)
@@ -259,6 +273,7 @@ async def _definition_disputes(
                 state=d.state,
                 label=label,
                 waiting_since=version_time(max(c.version for c in d.claims)),
+                source_class=copied_of(*(c.source_class for c in d.claims)) or None,
             )
         )
     return len(waits), read.capped or bool(read.unread_names), entries
@@ -432,13 +447,17 @@ async def _discussion_decisions(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    ACCOUNTABLE_PERSON_NEEDED: accountable_people_needed,
+    ACKNOWLEDGEMENT_DUE: acknowledgements_due,
     ANSWER_REPORT: answer_reports_waiting,
     CHANGE_REQUEST: change_requests.waiting_for_worklist,
     CHANNEL_PENDING_NOTICE: channels_waiting,
     CHANNEL_PROPOSED: channels_proposed,
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
+    DECISION_ORPHANED: decision_orphans.orphaned_waiting,
     DECISION_OWNER_INACTIVE: decision_owners.owners_inactive,
+    DECLARATION_DUE: declarations_due,
     "definition_dispute": _definition_disputes,
     DISCUSSION_DECISION: _discussion_decisions,
     DOCUMENT_DRAFT: document_drafts_waiting,
@@ -449,6 +468,7 @@ LISTERS: dict[str, Lister] = {
     LINK_SUGGESTION: link_suggestions.waiting_for_worklist,
     LIVE_OPERATION_DRAFT_KIND: _operation_drafts,
     MISLEADING_MEMORY: misleading_memories,
+    OBSERVED_WAITING: observed_waiting,
     "question": open_questions_for,
     "report": open_reports,
     "review": _reviews,
@@ -478,16 +498,21 @@ LISTERS: dict[str, Lister] = {
 # `KEPT_PERSON_INACTIVE` answers a bot's token nothing.
 ANY_CALLER: frozenset[str] = frozenset(
     {
+        ACCOUNTABLE_PERSON_NEEDED,
+        ACKNOWLEDGEMENT_DUE,
         ANSWER_REPORT,
         CHANNEL_PENDING_NOTICE,
         CHANNEL_PROPOSED,
         CURATOR_DRAFT_KIND,
+        DECISION_ORPHANED,
+        DECLARATION_DUE,
         "definition_dispute",
         DISCUSSION_DECISION,
         DOCUMENT_DRAFT,
         ENTITY_SUGGESTION,
         EXTRACTOR_AUDIT_DUE,
         LIVE_OPERATION_DRAFT_KIND,
+        OBSERVED_WAITING,
         "report",
         "review",
         "skill_draft",

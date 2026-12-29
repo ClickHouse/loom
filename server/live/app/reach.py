@@ -5,13 +5,14 @@ namespace or an operation's audience, checked at serve time for every leg.
 no live code assembles a digest of its own, so a later cache entry or stored page bound
 to it never crosses principals. A grant is never folded into it; `admits` reads the
 caller's role on each namespace through `authz.row_reach`, once per namespace and role
-for the request. Under a request cut to an audience (`narrowed`), a namespace the audience
-does not read is refused as one the caller cannot read; `row_reach` applies the same rule
-in the gate, and the audience's set is read first only to skip the grant read. An
-operation that names an audience of its own is refused there too (`audience_admits`), so
-every call, close match, handle page and search leg of such a request reads only what the
-audience reads: what lets the gate serve `live.query` for an audience
-(`read_scope.AUDIENCE_SCOPED_OPS`).
+for the request. Under a request cut to an audience (`narrowed`), `admits` refuses a
+namespace the audience does not read with no grant read, a bot's working namespace too,
+which the gate admits. `cut_for_audience` asks the whole gate for the caller alone whether
+the caller reads such a namespace, and a call there answers `skipped: audience` when it
+does and `not_found` when it does not. Such a request also refuses an operation that names
+an audience of its own (`audience_admits`), so every call, close match, handle page and
+search leg of it reads only what the audience reads, which lets the gate serve
+`live.query` for an audience (`read_scope.AUDIENCE_SCOPED_OPS`).
 
 `mode`, `person`, `acting_bot` and `delegation_id` are the bound request's
 (`reach.current()`): whom a `connected` or `obo` leg may run as (`view`,
@@ -75,6 +76,8 @@ class LiveReach:
     _reads: dict[tuple[str, Role], asyncio.Task[bool | None]] = field(
         default_factory=dict, repr=False
     )
+    # One read per namespace `admits` refused, of whether the audience alone cut it.
+    _cuts: dict[str, asyncio.Task[bool]] = field(default_factory=dict, repr=False)
     _view: asyncio.Task[ReachView | None] | None = field(default=None, repr=False)
 
     def list_reader(self) -> tuple[str, str]:
@@ -97,14 +100,43 @@ class LiveReach:
 
     async def _read(self, namespace: str, role: Role) -> bool | None:
         try:
-            # Outside the audience `row_reach` answers False too; read from the request's
-            # set of the audience's namespaces, that answer costs no grant read.
+            # Outside the audience the namespace is refused with no grant read, a bot's
+            # working namespace too, which the gate admits: `cut_for_audience` tells a
+            # namespace the caller reads from one it does not.
             if self.narrowed and not await self._audience_reads(namespace):
                 return False
             return await authz.row_reach(self.org, namespace, role)
         except Exception as e:  # noqa: BLE001 — an unreadable reach refuses the leg, never serves it
             log.warning("live reach unreadable: %s", type(e).__name__)
             return None
+
+    async def cut_for_audience(self, namespace: str) -> bool:
+        """Whether the request's audience, and not the caller, keeps `namespace` from the
+        read: `admits` refused it under a narrowing audience, and the whole gate
+        (`authz.row_reach`) admits it for the caller alone (`reach.caller_only`). Such a
+        namespace is noted withheld (`reach.note_withheld`), so the request's
+        `loom.read.audience` tick reads `withheld`, not `served`. Read once per namespace
+        for the request, as `admits` is; a check that raises answers False."""
+        if not self.narrowed or await self.admits(namespace) is not False:
+            return False
+        read = self._cuts.get(namespace)
+        if read is None:
+            read = self._cuts[namespace] = asyncio.create_task(self._read_cut(namespace))
+        return await asyncio.shield(read)
+
+    async def _read_cut(self, namespace: str) -> bool:
+        try:
+            with auth_reach.caller_only(auth_reach.current()):
+                reads = await authz.row_reach(self.org, namespace, Role.VIEWER)
+        except Exception as e:  # noqa: BLE001 — an unread cut answers as a namespace the caller cannot read
+            log.warning("live reach: the audience's cut unreadable: %s", type(e).__name__)
+            return False
+        if not reads:
+            return False
+        # One the narrowed gate noted for its default label keeps that reason.
+        if namespace not in auth_reach.withheld_namespaces():
+            auth_reach.note_withheld(namespace)
+        return True
 
     async def view(self) -> ReachView | None:
         """Whom the request reads as, for `identity_for`: the person, whether this is

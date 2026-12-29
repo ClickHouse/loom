@@ -335,6 +335,10 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.link_audit_labels",  # its own predicate: a sample, by either namespace
         "loom.run_reads",  # read back only by run key: no read serves it to the name's owner
         "loom.label_item_sets",  # its own predicate: a label's items, by their mirror
+        # beside loom.knowledge_source_presenters rows, ordered by source and presenter
+        "loom.knowledge_presenter_listing",
+        # its own predicate: a mirror's presenter sets, by their mirror
+        "loom.knowledge_presenter_sets",
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 
@@ -361,6 +365,8 @@ def test_every_table_the_lookup_reads_is_ordered_by_org_and_namespace() -> None:
         "loom.code_run_links": "org, repo_id",
         # a row per state of each request a person of the org opened to publish a kept row
         "loom.publication_requests": "org, request_id",
+        # a row per person who presents their account to an observed source of the org
+        "loom.knowledge_source_presenters": "org, source_id",
     }
     projected = {
         "loom.sso_links": "org, namespace",

@@ -469,6 +469,12 @@ WHERE platform = $1 AND workspace = $2 AND requester = $3 AND kind = $4 AND targ
   AND sent_at > $6::timestamptz - make_interval(secs => $7)
 """
 
+_RELEASE_PROMPT = """
+DELETE FROM chat_prompts
+WHERE platform = $1 AND workspace = $2 AND requester = $3 AND kind = $4 AND target = $5
+  AND sent_at = $6
+"""
+
 _DUE = """
 SELECT count(*) AS turns,
        coalesce(extract(epoch FROM now() - min(next_attempt_at)), 0)::float8 AS oldest
@@ -929,6 +935,20 @@ class PostgresStore:
         line = (platform, workspace, requester, kind, target, now, interval.total_seconds())
         async with self._conn() as conn:
             return await conn.fetchval(_CLAIM_PROMPT, *line) is not None
+
+    async def release_prompt(
+        self,
+        platform: str,
+        workspace: str,
+        requester: str,
+        kind: str,
+        target: str,
+        sent_at: datetime,
+    ) -> None:
+        async with self._conn() as conn:
+            await conn.execute(
+                _RELEASE_PROMPT, platform, workspace, requester, kind, target, sent_at
+            )
 
     async def prompt_live(
         self,

@@ -23,6 +23,7 @@ _FRAMEWORK_NAMES = (
     "n8n",
     "LangGraph",
     "Strands Agents",
+    "Semantic Kernel",
 )
 _NAMES = {
     "docs/features/integrations/frameworks.md": _FRAMEWORK_NAMES,

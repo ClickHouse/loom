@@ -260,8 +260,7 @@ The entries a deferred extraction did not write are not on its queue row. The
 the count and the keys: a pinned key, a locked key, a text a required regression suite
 holds, and a key that holds a fact where the namespace requires independent review
 ([under the review rule](../features/memory/extraction.md#under-the-review-rule)). The
-counter `loom.memory.writes` counts the pinned, the locked and the review-rule skips
-under the outcome `rejected`.
+counter `loom.memory.writes` counts each of these skips under the outcome `rejected`.
 
 ## Reading the table
 
@@ -336,8 +335,14 @@ adding its row.
 | `code_summary` | Weekly LLM file/module summary cards for code.map orientation. | `LOOM_CODE_SUMMARY_ENABLED`; needs a server-side LLM | False | `LOOM_CODE_SUMMARY_INTERVAL_SECONDS` | 604800 |
 | `code_vector_index` | Build, verify and drop the code vector index (chunks and file cards) of each namespace whose code method is `hnsw`. | always on |  | fixed | 60 |
 | `conflict_resolver` | Judge the writes the conflict check marked, one LLM call per row, up to `memory_conflict_resolver_concurrency` at once, and act on the verdicts (`memory.app.conflict_resolver`). | `LOOM_MEMORY_CONFLICT_RESOLVER_ENABLED`; needs a server-side LLM | True | `LOOM_MEMORY_CONFLICT_RESOLVER_INTERVAL_SECONDS` | 10.0 |
+| `content_backups` | The hourly look at the content shards Loom backs up (`server.knowledge.app.content_backups`). | always on under the Postgres memory authority |  | fixed | 3600 |
+| `content_compaction` | The compaction pass on content shards (`server.erasure.app.content_compaction`). | `LOOM_ERASURE_RECLAIM_ENABLED` under the Postgres memory authority | True | fixed | 600 |
+| `content_embed_drain` | The embedding drain: each pass sends the content shards' queued chunks to the content embedder and returns their vectors to their namespaces' writers (`server.knowledge.app.embed_drain`), after… | always on under the Postgres memory authority |  | `LOOM_CONTENT_EMBED_DRAIN_INTERVAL_SECONDS` | 10 |
 | `content_key_retire` | content_key_retire — retires the content key wraps that key deletes made owed, so the keys an erasure, a purge or a document's key drop deleted cannot be unwrapped (storage-authority.md, "Content… | always on under the Postgres memory authority |  | fixed | 10 |
+| `content_masking` | The hourly masking pass on content shards (`server.erasure.app.content_masking`). | always on under the Postgres memory authority |  | `LOOM_CONTENT_MASKING_INTERVAL_SECONDS` | 3600 |
+| `content_recall` | The daily recall check of content vector search (`server.knowledge.app.recall_check`): it raises the probes of each slice whose sampled recall@10 fell below the floor. | always on under the Postgres memory authority |  | fixed | 86400 |
 | `content_recount` | The daily recount of the term counts of content namespaces marked after a retried or lost count write (`server.knowledge.app.content_recount`). | always on under the Postgres memory authority |  | `LOOM_KNOWLEDGE_CONTENT_RECOUNT_INTERVAL_SECONDS` | 86400 |
+| `content_term_stats` | The hourly refresh of the cell's term statistics from the term counts content shards changed (`server.knowledge.app.content_term_stats`). | always on under the Postgres memory authority |  | `LOOM_KNOWLEDGE_CONTENT_TERM_STATS_INTERVAL_SECONDS` | 3600 |
 | `context_offload_gc` | Deletes the context offload objects no head names, once a day old, under the Postgres authority. | `LOOM_DOCUMENT_BLOB_GC_ENABLED` under the Postgres memory authority | True | `LOOM_DOCUMENT_BLOB_GC_INTERVAL_SECONDS` | 3600 |
 | `conversation_embed_repair` | Conversation embedding repair: embed the recent turns left without a vector. | `LOOM_CONVERSATION_EMBED_REPAIR_ENABLED` | True | `LOOM_CONVERSATION_EMBED_REPAIR_INTERVAL_SECONDS` | 60 |
 | `conversation_titler` | Conversation-titler worker. | `LOOM_CONVERSATION_TITLER_ENABLED`; needs a server-side LLM | True | `LOOM_CONVERSATION_TITLER_INTERVAL_SECONDS` | 1800 |
@@ -382,7 +387,7 @@ adding its row.
 | `knowledge_source_probes` | Probe each document source whose last turn failed or whose upstream API is turned off, on the one probe schedule (`server.knowledge.app.scheduled_probes`). | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | fixed | 60 |
 | `knowledge_source_push` | Renew bounded Drive channel sets; ordinary source polling remains independent. | `LOOM_KNOWLEDGE_SOURCE_PUSH_ENABLED` | False | `LOOM_KNOWLEDGE_SOURCE_PUSH_INTERVAL_SECONDS` | 300 |
 | `knowledge_source_requests` | Starts the sync turn of each document source a sync request waits on (`server.knowledge.app.source_requests`). | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | fixed | 60 |
-| `knowledge_source_retire` | Finish queued source deletions, and queue the copies of an assigned source nobody verified within the copy age bound, even when source syncing or authentication is off. | always on |  | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | 900 |
+| `knowledge_source_retire` | Finish queued source deletions, queue the copies nobody verified within the copy age bound, and stamp acknowledgement grace deadlines, even when source syncing or authentication is off. | always on |  | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | 900 |
 | `knowledge_source_sync` | Pulls each registered document source's changed files into its namespace's documents (`server.knowledge.app.source_sync`). | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | 900 |
 | `knowledge_store_check` | Ask Zoom about the stored transcripts of recording sources whose store check runs or which follow the store, even when nobody watches the dialog. | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | fixed | 300 |
 | `knowledge_transcribe` | Runs the transcribe stage of audio and video jobs (`ingest_run._transcribe`), beside the ingest queue: a call can take hours, and the ingest worker's one-job pass must not wait on it. | `LOOM_KNOWLEDGE_TRANSCRIBE_ENABLED` | True | `LOOM_KNOWLEDGE_TRANSCRIBE_INTERVAL_SECONDS` | 5 |

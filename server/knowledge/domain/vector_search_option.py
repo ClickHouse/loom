@@ -10,8 +10,8 @@ documents scope reads while its graph cannot serve (`fallback`), or both. A scop
 conversations; memory's are `private` and `shared`, and its status lists `chunks` beside
 them, which follows them and no set writes (`READ_ONLY`). Documents, memory and
 conversations also take `derived`, the namespace's derived shadow, whose rows a reader
-reads by their label set: it takes a scan alone (`derived_refusal`), and memory's follows
-the memory scan of its fact statement, which no set writes (`READ_ONLY`).
+reads by their label set: it takes no graph (`derived_refusal`), and the documents and
+memory scopes take clusters trained within their label sets besides a scan.
 
 Every sentence a surface prints as it arrives names methods in plain words
 (`METHOD_WORDS`) and durations in one unit (`duration_text`), so no server text carries
@@ -33,6 +33,7 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final, Literal, NamedTuple
 
+from server.core.numbers import percent
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import (
     CHUNKS_SCOPE,
@@ -157,40 +158,32 @@ MIRROR_FIXED: Final = f"{_MIRROR_READ}; this scope has no method to set."
 NO_MIRROR: Final = "This namespace has no mirrored sources, so it has no mirror scope."
 
 # The scope of a namespace's derived shadow: the rows written from reads of other
-# namespaces, each read only by a reader its label set admits. Its rows are scanned, a
-# document shadow's through the coded copy by the reader's label sets as key ranges: a
-# graph would rank them before that per-reader predicate, and no build clusters them. A
-# memory search ranks a shadow's memories in the statement that ranks the namespace's,
-# by its own scan, so memory's takes no set.
+# namespaces, each read only by a reader its label set admits. A document shadow's rows
+# are read through the coded copy by the reader's label sets as key ranges, scanned or
+# through clusters trained within each label set: a graph would rank them before that
+# per-reader predicate. A memory shadow's are read so too, through its memories' coded
+# copy, beside the namespace's index, or scanned in the statement that ranks the
+# namespace's.
 REASON_LABEL_PREDICATE: Final = "label_predicate"
 REASON_NO_DERIVED_SCOPE: Final = "no_derived_scope"
 LABEL_PREDICATE: Final = (
     "A derived shadow takes no graph: its rows are read through a per-reader label "
-    "predicate, which a graph cannot apply. Use an exact or compressed scan "
-    "(docs/architecture/vector-index-methods.md)."
-)
-DERIVED_UNCLUSTERED: Final = (
-    "A derived shadow takes no IVF in this release: no build clusters its rows, so it is "
-    "read by an exact or compressed scan."
+    "predicate, which a graph cannot apply. Use an exact or compressed scan, or IVF on "
+    "documents or memory (docs/architecture/vector-index-methods.md)."
 )
 NO_DERIVED_SCOPE: Final = (
     "The {cls} class has no derived shadow: only documents, memory and conversations "
     "are written to a derived shadow."
 )
-REASON_MEMORY_SCAN: Final = "memory_scan"
-MEMORY_SHADOW_FIXED: Final = (
-    "A derived shadow's memories are ranked by the memory scan, in the statement that "
-    "ranks the namespace's own; this scope has no method to set."
-)
 DERIVED_NO_FALLBACK: Final = (
-    "A derived shadow takes no graph, so it has no fallback to set: its rows are always "
-    "read by an exact or compressed scan."
+    "A derived shadow takes no graph, so it has no fallback to set: its rows are read by "
+    "an exact or compressed scan, or through clusters within its label sets."
 )
 # The methods a derived shadow's scope does not take, each with the reason and the
-# sentence a set of it is refused with.
+# sentence a set of it is refused with. A class that serves no `ivf` refuses it on the
+# scope as on any other (`unavailable`).
 DERIVED_REFUSALS: Final[Mapping[str, tuple[str, str]]] = {
     vi.HNSW: (REASON_LABEL_PREDICATE, LABEL_PREDICATE),
-    vi.IVF: ("method_unavailable", DERIVED_UNCLUSTERED),
 }
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
 PARTS_UNREAD: Final = "The active parts of the vector index tables could not be read."
@@ -240,6 +233,11 @@ REASON_WARMING: Final = "warming"
 # An `ivf` scope read as one cluster, with `{rows}` the rows it waits for: the status
 # names the setting beside them, a dry run's warning carries it apart.
 ONE_CLUSTER: Final = "Read as one cluster until it holds {rows}; it clusters then on its own."
+# A derived shadow's `ivf` scope with no label set to cluster: a set clusters on its own
+# rows alone, so the threshold is each set's, not the shadow's.
+SHADOW_ONE_CLUSTER: Final = (
+    "Each label set is read whole until it holds {rows}; a set clusters then on its own."
+)
 # The start of a failed `ivf` build's sentence for its unapplied deletes.
 _DELETES_LEFT: Final = (
     "ClickHouse left the deletes of the rows the build moved into their clusters "
@@ -356,12 +354,6 @@ DETAIL: Final[Mapping[str, str]] = {
     "unknown_method": ("The stored method is one this release does not know; {serving} serves."),
     "state_unread": "The method could not be read; {serving} serves.",
     REASON_MIRROR_REMEDY: f"{_MIRROR_READ}; they take no other method in this release.",
-    REASON_MEMORY_SCAN: (
-        "Ranked by the memory scan, in the statement that ranks the namespace's own "
-        "memories. That statement reads the compressed codes first only while "
-        "vector_search_quantized_codes is on, the memory default is not an exact scan and "
-        "the memory table holds no patch parts; otherwise it reads at full precision."
-    ),
 }
 # Why an `ivf` build failed, by the reason its `build` row names, then what its searches
 # read meanwhile (`{read}`, `ivf_read`).
@@ -452,11 +444,6 @@ def whole(value: float) -> int:
     return math.floor(value + 0.5)
 
 
-def percent(share: float) -> int:
-    """A share as a whole percent, halves rounded up as the dashboard rounds them."""
-    return whole(share * 100)
-
-
 def binding_text(binding: str, share: float, method: str, filtered: float | None) -> str:
     """What `share` is a share of, in `BINDING_TEXT`'s words."""
     return BINDING_TEXT[binding].format(
@@ -468,8 +455,7 @@ def no_recommendation(scope: str, pending_build: str | None, graph_refused: str 
     """The sentence a report of `scope` with no recommended method ends with, whose
     configured method still to serve is in phase `pending_build`, and whose graph or
     clusters that would help are refused for `graph_refused` (None for none). A scope no
-    set writes (`READ_ONLY`), a mirror or memory's `chunks`, names why it has none; a
-    `derived` scope, which only memory's leaves unset, takes the other sentences."""
+    set writes (`READ_ONLY`), a mirror or memory's `chunks`, names why it has none."""
     if scope in _READ_ONLY_SCOPES:
         return NO_RECOMMENDATION[scope]
     key = pending_build or graph_refused or "other"
@@ -507,6 +493,8 @@ HELD_FOR_SLOT: Final = (
     "The build's graphs fit the vector index memory budget, and it waits for a free slot "
     "under {limit} to build them or check their recall; {serving} serves until it is ready."
 )
+# `one_cluster` of a derived shadow's scope (`SHADOW_ONE_CLUSTER`).
+SHADOW_ONE_CLUSTER_DETAIL: Final = SHADOW_ONE_CLUSTER.format(rows="{rows} rows ({setting})")
 _SLOT_SETTINGS: Final = frozenset({VECTOR_BUILDS_SETTING, VECTOR_ORG_BUILDS_SETTING})
 _METHOD_KEYS: Final = ("serving", "configured", "default")
 # A build held before it is placed: every index table it could take is at the part
@@ -537,25 +525,27 @@ class _Facts(dict[str, Any]):
         return ""
 
 
-def ivf_read(generation: int) -> str:
+def ivf_read(generation: int, *, label_sets: bool = False) -> str:
     """What the searches of an `ivf` scope read: the clusters of its serving generation,
-    or at generation 0 its coded copy as one cluster."""
-    return (
-        f"the clusters of generation {generation:,}"
-        if generation
-        else "its coded copy as one cluster"
-    )
+    or at generation 0 its coded copy as one cluster, or with `label_sets`, a derived
+    shadow's, each label set a reader holds whole."""
+    if generation:
+        return f"the clusters of generation {generation:,}"
+    return "each label set they hold whole" if label_sets else "its coded copy as one cluster"
 
 
 def detail(reason: str, **facts: Any) -> str:
     """The sentence of `reason` formatted with the scope's `facts`, each method through
     METHOD_WORDS; '' for no reason, or one with no sentence. A failed `ivf` build's
-    sentence (`read` given) also says what its searches read, and a build held for the
-    part budget (`half_limit` true) names the tables' limit when the setting is not what
-    holds it."""
+    sentence (`read` given) also says what its searches read, a build held for the part
+    budget (`half_limit` true) names the tables' limit when the setting is not what holds
+    it, and `one_cluster` of the scope `derived` (`scope` given) names the rows each
+    label set waits for."""
     limit = str(facts.get("limit") or "")
     if reason in IVF_FAILED and facts.get("read"):
         template = IVF_FAILED[reason]
+    elif reason == REASON_ONE_CLUSTER and facts.get("scope") == DERIVED_SCOPE:
+        template = SHADOW_ONE_CLUSTER_DETAIL
     elif reason == vi.QUEUED and not limit:
         template = QUEUED_FOR_PASS
     elif reason == vi.HELD and not limit:
@@ -583,12 +573,10 @@ class ReadOnly(NamedTuple):
 READ_ONLY: Final[Mapping[tuple[VectorClass, str], ReadOnly]] = {
     ("memory", CHUNKS_SCOPE): ReadOnly(REASON_FOLLOWS_MEMORY, CHUNKS_NOT_SETTABLE),
     ("documents", MIRROR_SCOPE): ReadOnly(REASON_MIRROR_REMEDY, MIRROR_FIXED),
-    ("memory", DERIVED_SCOPE): ReadOnly(REASON_MEMORY_SCAN, MEMORY_SHADOW_FIXED),
 }
 # Their scope names, each read-only in the one class that takes it, which a report names
-# in a recommendation's place (`NO_RECOMMENDATION`). Not memory's `derived`: documents
-# and conversations take a set of their `derived` scope.
-_READ_ONLY_SCOPES: Final = frozenset(scope for _, scope in READ_ONLY) - {DERIVED_SCOPE}
+# in a recommendation's place (`NO_RECOMMENDATION`).
+_READ_ONLY_SCOPES: Final = frozenset(scope for _, scope in READ_ONLY)
 
 
 def valid_scope(cls: VectorClass, scope: str) -> bool:
@@ -623,9 +611,8 @@ def fallback_refusal(cls: VectorClass, scope: str) -> str | None:
 def derived_refusal(cls: VectorClass, requested: str | None) -> tuple[str, str] | None:
     """The `reason` and the sentence a set of the scope `derived` to `requested` is
     refused with: `no_derived_scope` for a class no derived shadow holds rows of,
-    `label_predicate` for a graph, `method_unavailable` for clusters; None for a scan,
-    `brute_force` or `default`, which is the scope's scan, and for no method, each of
-    which memory's scope then refuses as read-only (`READ_ONLY`)."""
+    `label_predicate` for a graph; None for a scan, clusters, `brute_force` or
+    `default`, which is the scope's scan, and for no method."""
     if cls not in SHADOWED_CLASSES:
         return REASON_NO_DERIVED_SCOPE, NO_DERIVED_SCOPE.format(cls=cls)
     return DERIVED_REFUSALS.get(requested) if requested else None

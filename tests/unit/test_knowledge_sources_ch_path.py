@@ -118,6 +118,13 @@ CALLS: dict[str, Call] = {
     "erase_worker_owner": lambda ch: sources.erase_worker_owner(ORG, NS, "sub", before=None, ch=ch),
     "holds_assigned": lambda ch: sources.holds_assigned(ORG, NS, ch=ch),
     "assigned_in": lambda ch: sources.assigned_in(ORG, [NS], limit=5, ch=ch),
+    "ack_due_in": lambda ch: sources.ack_due_in(ORG, [NS], limit=5, ch=ch),
+    "collection_wide_page": lambda ch: sources.collection_wide_page(
+        stamped=False, after=(ORG, NS, "docs"), limit=5, ch=ch
+    ),
+    "collection_wide_page_stamped": lambda ch: sources.collection_wide_page(
+        stamped=True, after=("", "", ""), limit=5, ch=ch
+    ),
     "assigned_to": lambda ch: sources.assigned_to(ORG, NS, "w", limit=5, ch=ch),
     "assigned_across": lambda ch: sources.assigned_across(ORG, "w", ch=ch),
     "assigned_sources_page": lambda ch: sources.assigned_sources_page(("", "", ""), ch=ch),
@@ -168,6 +175,9 @@ CALLS: dict[str, Call] = {
     "active_sources": lambda ch: source_access.active_sources(ORG, [NS], ch=ch),
     "active_sources_workers": lambda ch: source_access.active_sources(
         ORG, [NS], workers=True, ch=ch
+    ),
+    "active_sources_observed": lambda ch: source_access.active_sources(
+        ORG, [NS], observed=True, ch=ch
     ),
     "connected_source_residue": lambda ch: census.connected_source_residue(
         ORG, NS, "sub", "gdrive", ch=ch
@@ -242,8 +252,10 @@ def _clickhouse_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sources, "naive_utc_now_seconds", lambda: AT)
 
 
-# `assigned_in` runs as itself, not as the stand-in other unit tests read it through.
+# `assigned_in` and `ack_due_in` run as themselves, not as the stand-ins other unit tests
+# read them through.
 @pytest.mark.copy_stamps
+@pytest.mark.ack_due
 def test_each_function_sends_the_recorded_statements_and_no_postgres_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

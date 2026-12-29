@@ -105,11 +105,13 @@ def world(monkeypatch):
             session_protection=False,
             answer_mirrors=False,
             traffic_class=None,
+            impersonated_by="",
         ):
             w.delegated["minted"] = (subject, consumer)
             w.delegated["live_accounts"] = live_accounts
             w.delegated["answer_mirrors"] = answer_mirrors
             w.delegated["traffic_class"] = traffic_class
+            w.delegated["impersonated_by"] = impersonated_by
             w.minted = self
             return "answer-token"
 
@@ -143,7 +145,7 @@ def world(monkeypatch):
     monkeypatch.setattr(runtime, "_place", lambda *_: "namespace")
     monkeypatch.setattr(customer, "switched_off", switched)
     monkeypatch.setattr(runtime, "operation_over_share", share)
-    monkeypatch.setattr(runtime.source_access, "has_active_mirrored_sources", mirrored)
+    monkeypatch.setattr(runtime.source_access, "has_active_per_item_sources", mirrored)
     monkeypatch.setattr(runtime, "delegate", delegate)
     monkeypatch.setattr(runtime, "_running", {})
     monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
@@ -167,7 +169,9 @@ def _caller(**kw: Any) -> AuthInfo:
 
 async def _token(auth: AuthInfo, org: str, namespace: str) -> str:
     """The answer token of an answer that reads `namespace` alone."""
-    token, _ = await runtime.answer_token(auth, org, (namespace,), [namespace])
+    token, _ = await runtime.answer_token(
+        auth, org, (namespace,), [namespace], jti=runtime.answer_jti()
+    )
     return token
 
 
@@ -230,6 +234,8 @@ def test_the_answer_token_is_viewer_on_the_namespace_for_one_answer(world: _Worl
         "live_accounts": False,
         "answer_mirrors": False,
         "traffic_class": None,
+        # alice asks as herself: no bot's call for her.
+        "impersonated_by": "",
     }
 
 
@@ -301,7 +307,9 @@ def test_the_single_users_answer_token_is_viewer_on_exactly_the_set(
 
     you = AuthInfo("you", ORG, ("*",), (Role.ADMIN,), False)
     candidates = (NS, "docs-public", "no-such-namespace")
-    token, answer_set = asyncio.run(runtime.answer_token(you, ORG, candidates, [NS, "docs-public"]))
+    token, answer_set = asyncio.run(
+        runtime.answer_token(you, ORG, candidates, [NS, "docs-public"], jti=runtime.answer_jti())
+    )
     answer = verify_token(token)
     assert set(answer.ns_roles) == {(NS, "viewer"), ("docs-public", "viewer")}
     assert answer.namespaces == (NS, "docs-public") and not answer.aud_principal

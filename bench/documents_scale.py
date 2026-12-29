@@ -94,7 +94,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import accumulate
@@ -307,8 +307,8 @@ CHUNK_COLUMNS = {
     "reach_removed": "CAST([] AS Array(String))",
 }
 # Each loom.chunk_ivf column the loader writes, as the chunk's own column: a search reads
-# a namespace's vectors from its copy rows, which a write stores first. `set_id`, `cid`
-# and `band` take their defaults, the fresh tier.
+# a namespace's vectors from its copy rows, which a write stores first. `cid` and `band`
+# take their defaults, the fresh tier; `insert_rows` adds `set_id`.
 COPY_COLUMNS = (
     "org",
     "namespace",
@@ -415,16 +415,18 @@ def insert_rows(
     rows: str,
     *,
     source_class: str = "asserted",
-    chunk_columns: dict[str, str] | None = None,
-    document_columns: dict[str, str] | None = None,
+    chunk_columns: Mapping[str, str] | None = None,
+    document_columns: Mapping[str, str] | None = None,
 ) -> None:
     """The chunk of each row `rows` selects (the columns of `_rows_sql`), its copy row
     first, and the document of each live first chunk, into `namespace`, as a write
     stores them: a chunk of a namespace whose vector is in its copy row
-    (`vector_copy.drops_vector`) stores none of its own. `chunk_columns` and
+    (`vector_copy.drops_vector`) stores none of its own, and a copy row of a derived
+    shadow takes its chunk's label set as its set (`copy_set_id`). `chunk_columns` and
     `document_columns` replace or add columns of `CHUNK_COLUMNS` and `DOCUMENT_COLUMNS`.
     A drawn vector is drawn again for each statement, so an access mirror's chunk and
     copy row hold the same vector only when it is a corpus's."""
+    from server.core.vectors.index.domain import copy_set_id_sql
     from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
     from server.knowledge.domain.vector_copy import drops_vector
 
@@ -432,6 +434,7 @@ def insert_rows(
     settings = {"max_insert_threads": 2, "max_threads": 4}
     chunk = {**CHUNK_COLUMNS, **(chunk_columns or {})}
     copy = {c: chunk[c] for c in COPY_COLUMNS}
+    copy["set_id"] = copy_set_id_sql("{ns:String}", label=chunk["label_set_id"], other="0")
     if drops_vector(namespace):
         chunk["embedding"] = EMPTY_VECTOR_SQL
     for table, columns, where in (
@@ -471,25 +474,47 @@ def load_documents(
     batch: int = 5_000,
     corpus: CorpusSpec | None = None,
     narrow: Sequence[int] = (),
+    first: int = 0,
+    uri_prefix: str = "",
+    chunk_columns: Mapping[str, str] | None = None,
+    document_columns: Mapping[str, str] | None = None,
 ) -> None:
-    """`docs` documents of `CHUNKS_PER_DOC` chunks into `namespace`: each live chunk and
-    document row and, with `versions` above 1, the retired versions' chunks and their
-    supersession rows. `largest`: the documents of `src00/` (every one when None);
-    `narrow`: those of each next source (`_rows_sql`). `corpus`: chunk `n` takes corpus
-    row `n`'s text and vector."""
-    big = docs if largest is None else largest
-    over = corpus_chunk_columns(corpus) if corpus else None
-    for first in range(0, docs, batch):
+    """Documents `first` to `first + docs - 1` of `CHUNKS_PER_DOC` chunks into
+    `namespace`: each live chunk and document row and, with `versions` above 1, the
+    retired versions' chunks and their supersession rows. `largest`: the documents of
+    `src00/` (every one when None); `narrow`: those of each next source (`_rows_sql`).
+    `corpus`: chunk `n` takes corpus row `n`'s text and vector. `uri_prefix`: document
+    `d` is at `<uri_prefix>doc<d>` instead. `chunk_columns` and `document_columns` set or
+    replace columns as `insert_rows` takes them, as SQL over the loader's row: its
+    document `d`, chunk `c`, chunk number `n` and `text`. The supersession rows are those
+    of documents 0 to `docs - 1` of `src00/`, so retired versions refuse `first` and
+    `uri_prefix`."""
+    if versions > 1 and (first or uri_prefix):
+        raise ValueError("retired versions are loaded from document 0 of src00/ only")
+    big = first + docs if largest is None else largest
+    chunks = {**(corpus_chunk_columns(corpus) if corpus else {}), **(chunk_columns or {})}
+    prefix = uri_prefix.replace("\\", "\\\\").replace("'", "\\'")
+    last = first + docs
+    for start in range(first, last, batch):
         rows = _rows_sql(
-            first,
-            min(batch, docs - first),
+            start,
+            min(batch, last - start),
             big,
             versions,
             corpus.numbered if corpus else "",
             narrow,
         )
-        insert_rows(ch, namespace, rows, source_class=source_class, chunk_columns=over)
-        print(f"  {namespace}: {min(docs, first + batch):,}/{docs:,} documents", flush=True)
+        if uri_prefix:
+            rows = f"SELECT * REPLACE (concat('{prefix}doc', toString(d)) AS uri) FROM ({rows})"
+        insert_rows(
+            ch,
+            namespace,
+            rows,
+            source_class=source_class,
+            chunk_columns=chunks,
+            document_columns=document_columns,
+        )
+        print(f"  {namespace}: {min(last, start + batch):,}/{last:,} documents", flush=True)
     if versions > 1:
         load_supersessions(ch, namespace, docs, versions - 1)
 
@@ -851,12 +876,14 @@ def run_case(
 
 
 def free_server(base_url: str, corpus: CorpusSpec | None = None) -> dict[str, Any]:
-    """The build and embedder of the server under test. Without `corpus` its embedder
-    must be the fake one the random vectors are loaded for, so the run calls no provider.
-    With `corpus` it must be the corpus's model at the corpus's width: the server embeds
-    the held-out query texts, and a fake embedder would rank nothing the corpus holds."""
+    """The build, version and embedder of the server under test. Without `corpus` its
+    embedder must be the fake one the random vectors are loaded for, so the run calls no
+    provider. With `corpus` it must be the corpus's model at the corpus's width: the
+    server embeds the held-out query texts, and a fake embedder would rank nothing the
+    corpus holds."""
     health = httpx.get(f"{base_url}/v1/health", timeout=30).json()
     model, dims = health.get("embedding_model"), health.get("embedding_dim_configured")
+    served = {"build": health.get("build_commit"), "version": health.get("version")}
     if corpus is None:
         # The fake embedder takes its width from LOOM_EMBEDDING_DIM, not from its name.
         if (model, dims) != (EMBED_MODEL, EMBED_DIM):
@@ -864,14 +891,14 @@ def free_server(base_url: str, corpus: CorpusSpec | None = None) -> dict[str, An
                 f"the server embeds with {model!r} at {dims} dimensions: start it with "
                 f"LOOM_EMBEDDING_MODEL={EMBED_MODEL} and LOOM_EMBEDDING_DIM={EMBED_DIM}"
             )
-        return {"build": health.get("build_commit"), "embedding_model": EMBED_MODEL}
+        return {**served, "embedding_model": EMBED_MODEL}
     if health.get("fake_embedding") or (model, dims) != (corpus.model, corpus.dims):
         raise SystemExit(
             f"the server embeds with {model!r} at {dims} dimensions"
             f"{' (a fake embedder)' if health.get('fake_embedding') else ''}; corpus "
             f"{corpus.name} holds {corpus.model!r} at {corpus.dims}"
         )
-    return {"build": health.get("build_commit"), "embedding_model": model, "embedding_dim": dims}
+    return {**served, "embedding_model": model, "embedding_dim": dims}
 
 
 def auth_on(base_url: str) -> bool:

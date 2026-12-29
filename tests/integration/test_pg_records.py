@@ -5,9 +5,11 @@ field rows under their keys' record locks and marks itself once; a user erasure 
 shared job takes the user's record and its half of a conflict; a redaction and the
 decision purge delete heads and scrub the jobs' copies under the record lock, waiting out
 a send in flight but not a job its writer ended; the record locks go in one order
-whatever the order given; the residue census counts heads and field rows; and a finding's
+whatever the order given; the residue census counts heads and field rows; a finding's
 record read judges each head by its writer's memory row at the key and serves no head past
-its end, a kind's excepted."""
+its end, a kind's excepted, to a links read or a confirmation, while its record write's
+read finds an ended one; and the probe of whether a namespace holds a decision counts its
+decision heads alone, of any writer."""
 
 from __future__ import annotations
 
@@ -26,6 +28,8 @@ import pytest
 from server.core import ch, jobs, label_scope, pg
 from server.core.label_scope import LabelScope
 from server.erasure.store import steps_pg
+from server.knowledge.app import findings
+from server.knowledge.domain.findings import FindingRef, finding_address
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.store import pg_records
 from server.memory.workers import pg_delivery
@@ -510,6 +514,21 @@ async def test_a_derived_purge_deletes_the_writers_heads_of_every_schema(stores:
     assert [r["rid"] for r in left] == [theirs]
 
 
+async def test_the_decision_probe_counts_only_the_namespace_s_decision_heads(
+    stores: str,
+) -> None:
+    """Fails when the probe of whether a namespace holds a decision (`any_head`, which the
+    per-item reads ask of a mirror) counts a head of another schema or another namespace,
+    or misses a decision head of a writer other than the extractor."""
+    org = unique_org("records")
+    assert not await pg_records.any_head(org, NS, "decision")
+    await _head(org, "vendor:acme")
+    await _head(org, "decision:a", namespace="other", schema_name="decision")
+    assert not await pg_records.any_head(org, NS, "decision")
+    await _head(org, "decision:a", schema_name="decision")
+    assert await pg_records.any_head(org, NS, "decision")
+
+
 async def _granted_while_waiting(pid: int, taking: asyncio.Task[None]) -> int:
     """How many advisory locks the session `pid` holds once it waits for another."""
     for _ in range(200):
@@ -616,3 +635,39 @@ async def test_a_finding_s_record_read_serves_no_head_past_its_end_but_a_kind_s(
 
     assert sorted(h["rid"] for h in served) == sorted([held, kind])
     assert sorted(h["rid"] for h in written) == sorted([held, ended, kind])
+
+
+async def test_a_links_read_and_a_confirmation_find_no_finding_past_its_end(
+    stores: str,
+) -> None:
+    """The finding plane's reads of a record on Postgres, through
+    `records.scoped_record_rows`: a links read (`resolve_records`) resolves no finding whose
+    record's `valid_to` has passed and the confirmation's read finds none, so it answers as
+    for a missing one, while the record write's read still finds it.
+    Fails when `scoped_record_rows` serves an ended head to a read, or none to a write."""
+    org = unique_org("records")
+    held = await _head(org, "k-held", schema_name="finding")
+    ended = await _head(org, "k-ended", schema_name="finding")
+    await pg.execute(
+        "UPDATE loom.records SET valid_to = now() - interval '1 day' "
+        "WHERE org = $1 AND memory_key = 'k-ended'",
+        org,
+    )
+    held_ref = FindingRef(NS, "finding", "k-held")
+    ended_ref = FindingRef(NS, "finding", "k-ended")
+    addresses = [finding_address(*held_ref), finding_address(*ended_ref)]
+
+    resolved = await findings.resolve_records(org, [NS], addresses)
+    confirmed = await findings._head(org, held_ref)
+    confirmed_ended = await findings._head(org, ended_ref)
+    written = await findings._head(org, ended_ref, for_write=True)
+
+    # No schema is registered: the node is titled `<schema>/<key>`, and a head that stores
+    # no class is served as copied text.
+    assert resolved == {
+        addresses[0]: findings.RecordNode(NS, "finding/k-held", "imported"),
+        addresses[1]: None,
+    }
+    assert confirmed is not None and confirmed.record_id == held
+    assert confirmed_ended is None
+    assert written is not None and written.record_id == ended

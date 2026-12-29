@@ -108,9 +108,12 @@ async def serve_parked_chunks(
     # Each hit's alternates are read with it, each under its own index below 0.
     copies = [(alt, ref) for _, ref in refs for alt in ref.get("alternates") or ()]
     every = [*refs, *((-1 - k, alt) for k, (alt, _) in enumerate(copies))]
-    # A copy is read as the hit that lists it: a glossary passage's copies came from its pass.
-    named = {i for i, ref in refs if _named(ref)}
-    named |= {-1 - k for k, (_, owner) in enumerate(copies) if _named(owner)}
+    extra = {i for i, ref in refs if _extra_pass(ref)}
+    # A direct hit can list a linked copy. Read copies at their parked versions
+    # under the same access and document filters, without requiring the query words.
+    extra |= {
+        -1 - k for k, (_, owner) in enumerate(copies) if input.link_graph or _extra_pass(owner)
+    }
     readable = await readable_subset(
         input.org, input.namespace, sorted({str(ref.get("ns") or "") for _, ref in every})
     )
@@ -123,9 +126,8 @@ async def serve_parked_chunks(
     searched = [(i, r) for i, r in own if r["ns"] != repo_namespace]
     if searched:
         input = await _compiled(input, searched)
-    reads = [_own_chunks(input, model, [(i, r) for i, r in searched if i not in named])]
-    if passed := [(i, r) for i, r in searched if i in named]:
-        # The glossary's pass wants any of the names' words, not every word of the query.
+    reads = [_own_chunks(input, model, [(i, r) for i, r in searched if i not in extra])]
+    if passed := [(i, r) for i, r in searched if i in extra]:
         reads.append(_own_chunks(input.model_copy(update={"match": "any"}), model, passed))
     if repo:
         reads.append(_own_chunks(repo_input(input, repo_namespace), model, repo))
@@ -216,9 +218,9 @@ def _matched(ref: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(str(m) for m in ref.get("matched_by") or ())
 
 
-def _named(ref: Mapping[str, Any]) -> bool:
-    """Whether the parked chunk is a passage the glossary added to its search."""
-    return bool(ref.get("glossary_name"))
+def _extra_pass(ref: Mapping[str, Any]) -> bool:
+    """Neither glossary nor linked passages need every word of the query."""
+    return bool(ref.get("glossary_name")) or ref.get("link_score") is not None
 
 
 def _as_served(hit: _SearchHit, ref: Mapping[str, Any], *, recent: bool) -> None:
@@ -229,6 +231,7 @@ def _as_served(hit: _SearchHit, ref: Mapping[str, Any], *, recent: bool) -> None
     of a hit a search ordered by date served unscored."""
     hit.ranked_by = ref.get("ranked_by")
     hit.siblings_folded = int(ref.get("siblings_folded") or 0)
+    hit.link_score = ref.get("link_score")
     hit.glossary_name = str(ref.get("glossary_name") or "")
     if recent:
         hit.source = UNSCORED_SOURCE

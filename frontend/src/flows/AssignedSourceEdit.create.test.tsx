@@ -36,7 +36,7 @@ const UNSERVED =
 const SAVED_NOTHING = "Nothing was saved.";
 
 /** What the filled form sends: trimmed values, the ids as `{ id }`, the default limit. */
-const BODY = {
+const BASE = {
   ...NS,
   name: "notes",
   worker_subject: "sa:fleet:scout",
@@ -50,6 +50,10 @@ const BODY = {
   max_documents: 2000,
   paused: false,
 };
+const NO_RIGHTS = "Every item is meant for the whole namespace";
+const PER_ITEM = "Some items are only for some people";
+/** A source read by everyone in the namespace declares its provider's permissions too. */
+const BODY = { ...BASE, upstream_rights: "none" };
 
 const previewed = (over: Record<string, unknown> = {}) => ({
   name: "notes",
@@ -160,6 +164,7 @@ function fill() {
   type(number("Generation"), "3");
   type(text("Profile digest"), ` ${DIGEST} `);
   type(text("Items"), "page-1\npage-2");
+  fireEvent.click(screen.getByRole("radio", { name: NO_RIGHTS }));
 }
 
 async function review() {
@@ -224,6 +229,7 @@ describe("assigning a source to a worker subject from Add a source", () => {
       screen.getByRole("radiogroup", { name: "Selection" }),
       text("Items"),
       screen.getByRole("radiogroup", { name: "Who reads" }),
+      screen.getByRole("radiogroup", { name: "The provider's item permissions" }),
       number("Document limit"),
       screen.getByRole("checkbox", { name: "Start paused" }),
     ];
@@ -308,6 +314,7 @@ describe("assigning a source to a worker subject from Add a source", () => {
     expect(screen.getByRole("radio", { name: "One container, listed on every pass" })).toBeChecked();
     expect(text("Items")).toHaveValue("*");
     expect(screen.getByRole("checkbox", { name: "Rows are produced from Loom reads" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("radio", { name: NO_RIGHTS }));
     await review();
     expect(sent(PREVIEW).at(-1)).toMatchObject({
       reader: "push",
@@ -897,14 +904,14 @@ describe("assigning a source to a worker subject from Add a source", () => {
       expect(describedBy(trust)).toBe("Limits show when you review");
       type(trust, "2");
       await review();
-      expect(sent(PREVIEW)).toEqual([{ ...BODY, access: "mirrored", permission_lag_bound_s: 7200 }]);
+      expect(sent(PREVIEW)).toEqual([{ ...BASE, access: "mirrored", permission_lag_bound_s: 7200 }]);
       expect(describedBy(trust)).toBe(
         "Between 10 minutes and 168 hours, the cap a platform admin sets for this deployment; 24 hours when left empty",
       );
       await userEvent.click(screen.getByRole("radio", { name: "Minutes" }));
       expect(describedBy(trust)).toBe("Limits show when you review");
       await review();
-      expect(sent(PREVIEW).at(-1)).toEqual({ ...BODY, access: "mirrored", permission_lag_bound_s: 120 });
+      expect(sent(PREVIEW).at(-1)).toEqual({ ...BASE, access: "mirrored", permission_lag_bound_s: 120 });
     });
 
     // Fails when the server's refusal of the bound shows away from its field, or the
@@ -934,6 +941,158 @@ describe("assigning a source to a worker subject from Add a source", () => {
       expect(screen.getAllByText(words)).toHaveLength(1);
       expect(alerts().filter((a) => a.includes(words))).toEqual([]);
       expect(await axeViolations(document.body)).toEqual([]);
+    });
+  });
+
+  describe("the provider's permissions and the acknowledgement", () => {
+    const ACK = "I acknowledge that every reader of this repository reads these copies";
+    const ACK_HASH = "d4".repeat(32);
+    const asked = (over: Record<string, unknown> = {}) =>
+      previewed({
+        paths: [{ access: "namespace", needs_ack: true, word: "" }],
+        exposure: {
+          roots: [{ id: "page-1", title: "", kind: "container" }],
+          more_roots: 0,
+          other: 0,
+          counted: 0,
+          complete: true,
+        },
+        reader_count: 12,
+        ack_hash: ACK_HASH,
+        ...over,
+      });
+
+    // Fails when a source every reader of the namespace reads is reviewed without a
+    // declaration of its provider's permissions, which a person's assignment is refused
+    // without, or a mirrored source sends one.
+    it("a source read by everyone declares its provider's permissions, and a mirrored one does not", async () => {
+      serve({ preview: () => previewed(), lists: "enforced" });
+      open();
+      await choose();
+      fill();
+      const group = screen.getByRole("radiogroup", { name: "The provider's item permissions" });
+      expect(describedBy(group)).toBe(
+        "Every reader of this namespace reads every copy. Say whether the provider lets only some people open some items.",
+      );
+      await review();
+      expect(sent(PREVIEW)).toEqual([BODY]);
+      fireEvent.click(screen.getByRole("radio", { name: PER_ITEM }));
+      await review();
+      expect(sent(PREVIEW).at(-1)).toEqual({ ...BASE, upstream_rights: "per_item" });
+      await waitFor(() =>
+        expect(screen.getByRole("radio", { name: "Only the people each document's list names" })).not.toHaveAttribute(
+          "aria-disabled",
+          "true",
+        ),
+      );
+      await userEvent.click(screen.getByRole("radio", { name: "Only the people each document's list names" }));
+      expect(screen.queryByRole("radiogroup", { name: "The provider's item permissions" })).toBeNull();
+      await review();
+      expect(sent(PREVIEW).at(-1)).toEqual({ ...BASE, access: "mirrored" });
+    });
+
+    // Fails when Review is offered before the declaration is made.
+    it("Review waits for the declaration", async () => {
+      serve({ preview: () => previewed() });
+      open();
+      await choose();
+      type(nameField(), "notes");
+      type(text("Worker subject"), "sa:fleet:scout");
+      type(text("Reader"), "wiki_pages");
+      type(text("Connection reference"), "conn-7");
+      type(number("Generation"), "3");
+      type(text("Profile digest"), DIGEST);
+      type(text("Items"), "page-1");
+      expect(reviewButton()).toBeDisabled();
+      fireEvent.click(screen.getByRole("radio", { name: PER_ITEM }));
+      await waitFor(() => expect(reviewButton()).toBeEnabled());
+    });
+
+    // Fails when a review that asks for the acknowledgement lets Save go before the box is
+    // ticked, the save leaves out the review's hash, or a change after the review keeps
+    // the box ticked for the new one.
+    it("a review that asks for the acknowledgement saves its hash once the box is ticked", async () => {
+      const { onOpenChange } = await reviewed({ preview: () => asked(), assign: () => assigned() });
+      expect(
+        screen.getByText(
+          "Every reader of this repository reads every copy, though the provider could restrict items per person: 12 readers now.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByText("page-1")).toBeInTheDocument();
+      expect(saveButton()).toBeDisabled();
+      fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+      await waitFor(() => expect(saveButton()).toBeEnabled());
+      // Another request is reviewed again, and its box starts clear.
+      type(number("Document limit"), "20");
+      expect(screen.queryByRole("checkbox", { name: ACK })).toBeNull();
+      await review();
+      expect(screen.getByRole("checkbox", { name: ACK })).not.toBeChecked();
+      expect(saveButton()).toBeDisabled();
+      fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+      await waitFor(() => expect(saveButton()).toBeEnabled());
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toEqual([{ ...BODY, max_documents: 20, collection_wide_ack: ACK_HASH }]);
+    });
+
+    // Fails when a mirrored source, whose review may still answer the hash of its
+    // collection-wide offer, asks for an acknowledgement the server never stores for it.
+    it("a mirrored source asks for no acknowledgement and sends no hash", async () => {
+      serve({ preview: () => asked(), assign: () => assigned(), lists: "enforced" });
+      const { onOpenChange } = open();
+      await choose();
+      fill();
+      const lists = screen.getByRole("radio", { name: "Only the people each document's list names" });
+      await waitFor(() => expect(lists).not.toHaveAttribute("aria-disabled", "true"));
+      await userEvent.click(lists);
+      await review();
+      expect(sent(PREVIEW).at(-1)).toEqual({ ...BASE, access: "mirrored" });
+      expect(screen.queryByRole("checkbox", { name: ACK })).toBeNull();
+      await waitFor(() => expect(saveButton()).toBeEnabled());
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+      expect(sent(ASSIGN)).toEqual([{ ...BASE, access: "mirrored" }]);
+    });
+
+    // Fails when a save refused because what the source exposes or its readers moved since
+    // the review keeps that review, whose hash the server would refuse again.
+    it("a save refused as changed since the review drops the review", async () => {
+      await reviewed({
+        preview: () => asked(),
+        assign: () => {
+          throw refusal(409, "PRECONDITION_FAILED", "the preview changed", { reason: "preview_changed" });
+        },
+      });
+      fireEvent.click(screen.getByRole("checkbox", { name: ACK }));
+      await waitFor(() => expect(saveButton()).toBeEnabled());
+      fireEvent.click(saveButton());
+      await waitFor(() =>
+        expect(alerts()).toEqual([
+          "What the source exposes, or who reads it, changed since the review. Review again. Nothing was saved.",
+        ]),
+      );
+      expect(screen.queryByRole("checkbox", { name: ACK })).toBeNull();
+      expect(saveButton()).toBeDisabled();
+      await waitFor(() => expect(reviewButton()).toHaveFocus());
+    });
+
+    // Fails when a server's refusal of an assignment without a declaration is not worded,
+    // or loses what was typed.
+    it("a save refused for a missing declaration says so and keeps the input", async () => {
+      const words =
+        "upstream_rights: declare whether this source's upstream restricts items per reader (`per_item`) or not (`none`) before every reader of the namespace reads its copies";
+      const { onOpenChange } = await reviewed({
+        assign: () => {
+          throw refusal(422, "VALIDATION_FAILED", words, { reason: "upstream_rights_missing" });
+        },
+      });
+      fireEvent.click(saveButton());
+      await waitFor(() => expect(alerts()).toHaveLength(1));
+      expect(alerts()[0]).toContain("upstream_rights");
+      expect(alerts()[0].endsWith(` ${SAVED_NOTHING}`)).toBe(true);
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(screen.getByRole("radio", { name: NO_RIGHTS })).toBeChecked();
+      expect(sent(ASSIGN)).toEqual([BODY]);
     });
   });
 });

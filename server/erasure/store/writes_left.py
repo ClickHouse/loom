@@ -4,7 +4,7 @@ filed under another one, usually `-`. A deleted (tombstoned) memory counts: its 
 its versions keep the text until an erasure deletes them.
 
 A row is the person's when its writer (`actor`), its kind prefix stripped and lower-cased,
-is one of the user's spellings (`predicates.names_user`), or when it is a token the person
+is one of the user's spellings (`trust.names_user`), or when it is a token the person
 made, directly or below a token of theirs, revoked or expired ones included: a person
 leaving revokes every token they made before their erasure runs. Under ClickHouse-only the
 tokens are read inside the statement from `loom.service_accounts`, which shares the memory's
@@ -26,12 +26,12 @@ from typing import Any
 
 from server.core import pg
 from server.core.pg_registry import folded, folded_or_wide
-from server.core.principals import USER
+from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, USER
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.exports import Shown
 from server.erasure.store.pg_spellings import HEAD_WRITER, like_pattern, lowers_to
-from server.erasure.store.predicates import names_user, pg_names_user
-from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, principal_subject
+from server.erasure.store.predicates import pg_names_user
+from server.memory.domain.trust import names_user, principal_subject
 
 # The `process:` actor of every token in the org made by one of the spellings, directly or
 # below a token of theirs (`service_accounts._MADE_BY`, lower-cased).

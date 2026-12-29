@@ -4,7 +4,9 @@ every command, flag, operation, field and SDK method the page names exists, and 
 worklist sample is what `loom worklist` prints. Every page under `docs/features/`,
 `docs/guides/`, `docs/operations/` and `docs/architecture/` is read for its commands,
 flags, operations and fields too, and a feature page names the commands of the view or
-the operations it describes. Each check reads a page and returns its faults, so the last
+the operations it describes. The namespaces page's worklist section introduces every
+kind, holds one item a kind in its sentence on their order, and names the kinds listed
+to a writer and to an admin. Each check reads a page and returns its faults, so the last
 case can hand it a wrong line."""
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from tests.unit.cli_commands import command_words, console_faults, page_text
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/guides/without-the-dashboard.md"
+NAMESPACES = ROOT / "docs/features/namespaces-and-sharing.md"
 SIDEBAR = ROOT / "frontend/src/layout/Sidebar.tsx"
 TREE = json.loads((ROOT / "tests/unit/snapshots/cli_tree.json").read_text(encoding="utf-8"))
 HEADING = "## Dashboard view → command and SDK call"
@@ -144,6 +147,17 @@ _KIND_HEAD = re.compile(
     r"(\w+): (at least )?(\d+) waiting"
     r"(?: (?:on (?:at least )?(\d+) (?:changed upstreams?|decisions?)|in (\d+) conflicts?))?"
     r", settled by .*"
+)
+
+# The kinds a page gives in the worklist's order, between the sentence's colon and the
+# reason for the order, in the page's text with each run of whitespace read as one space.
+_KIND_ORDER = re.compile(
+    r"The order of kinds is fixed and every answer keeps it: (.*?), so what is served"
+)
+# The kinds a page names as listed to a writer and to an admin, read the same way.
+_KIND_LISTING = re.compile(
+    r"Every kind above is listed to every viewer, except (.*?), which are listed to a "
+    r"writer, and (.*?), which are listed to an admin\."
 )
 
 # The command families with no dashboard view, each with the reason.
@@ -376,6 +390,43 @@ def _worklist_sample(page: Path) -> str:
     return re.split(r"\n(?:\$ |```)", printed, maxsplit=1)[0]
 
 
+def kind_order_faults(page: Path) -> list[str]:
+    """How the page's sentence on the order of worklist kinds differs from the kinds the
+    server declares: it holds one item a kind, so a kind with no item there is a fault.
+    The items are counted, not compared with the kinds' names."""
+    listed = _KIND_ORDER.search(" ".join(page.read_text(encoding="utf-8").split()))
+    if not listed:
+        return ["the page has no sentence on the order of kinds"]
+    items = re.split(r", (?:then )?", listed[1])
+    if len(items) != len(KINDS):
+        return [f"the order sentence holds {len(items)} items for {len(KINDS)} kinds: {items}"]
+    return []
+
+
+def kind_intro_faults(page: Path) -> list[str]:
+    """The kinds the page's worklist section does not name before its sentence on their
+    order, where it says what each kind lists."""
+    intro = section(page, "### The worklist").split("The order of kinds is fixed", 1)[0]
+    named = set(code_spans(intro))
+    missing = [kind.kind for kind in KINDS if kind.kind not in named]
+    return [f"the worklist section introduces no {missing}"] if missing else []
+
+
+def kind_listing_faults(page: Path) -> list[str]:
+    """How the page's sentence on who each kind is listed to differs from the kinds'
+    `listing_role`: it names the kinds listed to a writer and those listed to an admin,
+    and a kind it names for neither is listed to every viewer."""
+    found = _KIND_LISTING.search(" ".join(page.read_text(encoding="utf-8").split()))
+    if not found:
+        return ["the page has no sentence on who each kind is listed to"]
+    faults = []
+    for role, named in (("writer", found[1]), ("admin", found[2])):
+        declared = {kind.kind for kind in KINDS if kind.listing_role == role}
+        if differ := sorted(declared ^ set(code_spans(named))):
+            faults.append(f"the kinds the page lists to a {role} differ in {differ}")
+    return faults
+
+
 def worklist_faults(page: Path) -> list[str]:
     """How the page's worklist sample differs from what `loom worklist` prints for an
     answer that holds every kind as it is declared, with the sample's own counts: 0 for
@@ -491,6 +542,18 @@ def test_the_worklist_sample_reads_as_the_command_prints_it() -> None:
     assert not worklist_faults(GUIDE)
 
 
+def test_the_namespaces_page_orders_as_many_kinds_as_the_worklist_has() -> None:
+    assert not kind_order_faults(NAMESPACES)
+
+
+def test_the_namespaces_page_introduces_every_worklist_kind() -> None:
+    assert not kind_intro_faults(NAMESPACES)
+
+
+def test_the_namespaces_page_names_the_role_each_kind_is_listed_to() -> None:
+    assert not kind_listing_faults(NAMESPACES)
+
+
 @pytest.mark.parametrize(("page", "commands"), VIEW_COMMANDS.items(), ids=VIEW_COMMANDS)
 def test_each_feature_page_names_the_commands_of_its_view(
     page: str, commands: tuple[str, ...]
@@ -574,6 +637,38 @@ def _idle_kinds_miscounted() -> str:
     )
 
 
+def _kind_order_one_short() -> str:
+    """A sentence on the order of kinds, wrapped as a page wraps it, with one item fewer
+    than the kinds."""
+    items = [f"kind {n}" for n in range(1, len(KINDS))]
+    listed = ",\n".join(items[:-1]) + f", then {items[-1]}"
+    return (
+        "The order of kinds is fixed and\nevery answer keeps it: "
+        f"{listed}, so what\nis served wrong comes first.\n"
+    )
+
+
+def _kind_intro_one_short() -> str:
+    """A worklist section that names every kind but the last before its sentence on
+    their order."""
+    named = ", ".join(f"`{kind.kind}`" for kind in KINDS[:-1])
+    return f"\n### The worklist\n\nThe kinds are {named}. The order of kinds is fixed.\n"
+
+
+def _kind_listing_one_short() -> str:
+    """The sentence on who each kind is listed to, with one of the kinds listed to an
+    admin left out."""
+    writer, admin = (
+        ", ".join(f"`{kind.kind}`" for kind in KINDS if kind.listing_role == role)
+        for role in ("writer", "admin")
+    )
+    return (
+        "Every kind above is listed to every viewer, except\n"
+        f"{writer}, which are listed to a writer, and\n"
+        f"{admin.split(', ', 1)[1]}, which are listed to\nan admin.\n"
+    )
+
+
 def test_a_kind_with_no_header_is_read_as_none_waiting(tmp_path: Path) -> None:
     page = tmp_path / "page.md"
     page.write_text(_worklist_sample_of(KINDS, idle=KINDS[-1].kind), encoding="utf-8")
@@ -623,6 +718,9 @@ def test_the_counts_beside_a_kinds_total_are_read_back(tmp_path: Path) -> None:
         (worklist_faults, lambda: _worklist_sample_of(KINDS[:-1])),
         (worklist_faults, lambda: _worklist_sample_of(KINDS, {KINDS[0].kind: "It waits."})),
         (worklist_faults, _idle_kinds_miscounted),
+        (kind_order_faults, _kind_order_one_short),
+        (kind_intro_faults, _kind_intro_one_short),
+        (kind_listing_faults, _kind_listing_one_short),
         (functools.partial(view_command_faults, commands=("loom suites",)), "`loom suite list`"),
     ],
 )

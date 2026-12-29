@@ -45,8 +45,9 @@ VERSIONS = (
 # A line of `P`'s text, and what each answer is asked.
 PRICE = "The price list."
 QUESTION = "Who owns the price list?"
-# A chunk citation of a synthesis prompt: `[source#idx]`.
-CHUNK = re.compile(r"\[([^\s\[\],;]+#\d+)\]")
+# A chunk as a synthesis prompt names it: the label of a chunk's opening marker in a map
+# prompt, and a `[source#idx]` citation in the notes a reduce prompt holds.
+CHUNK = re.compile(r"(?:<<memory |\[)([^\s\[\],;]+#\d+)(?: [0-9a-f]{8}>>|\])")
 
 
 @pytest_asyncio.fixture

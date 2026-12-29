@@ -17,14 +17,14 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Set
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Sequence, Set
 from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from contextvars import Context, ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC
 from importlib.metadata import PackageNotFoundError, version
 from types import FrameType
-from typing import Any, Final, Protocol, cast
+from typing import Any, BinaryIO, Final, Protocol, cast
 
 import clickhouse_connect
 from clickhouse_connect import common as driver_common
@@ -69,6 +69,7 @@ from server.core.ch_statement_text import capture_statement, statement_digest, s
 from server.core.ch_target import ch_secure, connection_kwargs
 from server.core.ch_writes import dedup_settings, insert_dedup_token
 from server.core.datetimes import as_utc_instant
+from server.core.error_summary import error_summary
 from server.core.errors import (
     BackendTimeoutError,
     BackendUnavailableError,
@@ -76,7 +77,9 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
-from server.core.slots import acquire_slot
+from server.core.provider_process import client_name
+from server.core.repo_base import _CHClient
+from server.core.slots import acquire_slot, enter_slot
 from server.core.sql_comments import LEADING_COMMENTS
 from server.core.sql_literal import sql_string
 from server.core.tenant_pool import TenantPool, current_key, no_reserve, share_reserve
@@ -544,12 +547,13 @@ def decision_reads() -> Iterator[None]:
 
 
 # The writes of a governance removal (`governance_journal.removal`). Each insert is a quorum
-# insert: acknowledged once a majority of the table's replicas hold it. Its wait ends past
-# Keeper's default session timeout (30 s), by when a replica that died without a clean
-# shutdown has lost its `is_active` node; a quorum the replicas cannot form is retried once
-# with the active ones (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT,
-# TIMEOUT_EXCEEDED), the same block under the same deduplication token. Parallel quorum
-# inserts, so concurrent removals into one table do not refuse each other.
+# insert: acknowledged once a majority of the table's replicas hold it, where the table has
+# more than one (`removal_quorum`). Its wait ends past Keeper's default session timeout
+# (30 s), by when a replica that died without a clean shutdown has lost its `is_active` node;
+# a quorum the replicas cannot form is retried once with the active ones
+# (`QUORUM_RETRY_CODES`: TOO_FEW_LIVE_REPLICAS, UNKNOWN_STATUS_OF_INSERT, TIMEOUT_EXCEEDED),
+# the same block under the same deduplication token. Parallel quorum inserts, so concurrent
+# removals into one table do not refuse each other.
 # not a setting: it must outlast Keeper's session timeout, which `is_active` follows
 QUORUM_TIMEOUT_MS: Final = 35_000
 QUORUM_SETTINGS: Final[dict[str, Any]] = {
@@ -569,6 +573,41 @@ _MUTATION_RE = re.compile(
     + r"|DELETE\s+FROM\s+(\S+))",
     re.IGNORECASE,
 )
+TOTAL_REPLICAS = (
+    "SELECT max(total_replicas) AS n FROM system.replicas "
+    "WHERE database = {db:String} AND table = {table:String}"
+)
+
+
+# table -> when its last failed-count warning was logged (`time.monotonic()`).
+_UNCOUNTED_WARNED: dict[str, float] = {}
+
+
+async def removal_quorum(ch: _CHClient, table: str) -> dict[str, Any]:
+    """The quorum settings of a removal's insert into `table`, by the replicas
+    `system.replicas` counts of it: a stopped one included, none for a table that is not
+    replicated. On one replica, as after a lost one is dropped, `'auto'` can wait for a second
+    acknowledgement until its timeout, so the quorum is 1. A count that fails keeps
+    `'auto'`, the stricter of the two. Unlike `ch_writes.quorum_insert_settings`, this is
+    for parallel quorum inserts: it promises nothing to a sequentially consistent read, and
+    does not look in Keeper for an earlier quorum's state."""
+    db, name = split_table(table)
+    try:
+        row = await ch.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
+    except Exception as e:  # noqa: BLE001 — a removal must not fail for the count alone
+        now = time.monotonic()
+        if now - _UNCOUNTED_WARNED.get(table, -60.0) >= 60.0:
+            _UNCOUNTED_WARNED[table] = now
+            log.warning(
+                "%s: replicas not counted, removals sent with an automatic quorum: %s",
+                table,
+                error_summary(e),
+            )
+        return QUORUM_SETTINGS
+    alone = row is not None and row["n"] == 1
+    return {**QUORUM_SETTINGS, "insert_quorum": 1} if alone else QUORUM_SETTINGS
+
+
 _ACTIVE_REPLICAS = (
     "SELECT max(active_replicas) AS n FROM system.replicas "
     "WHERE database = {db:String} AND table = {table:String}"
@@ -579,8 +618,8 @@ _INACTIVE_WARNED: dict[str, float] = {}
 
 @contextmanager
 def quorum_writes() -> Iterator[None]:
-    """Every insert in this block is a quorum insert, and a mutation every active replica
-    applied answers as done while a replica is down."""
+    """Every insert in this block is a quorum insert (`removal_quorum`), and a mutation
+    every active replica applied answers as done while a replica is down."""
     token = quorum_writes_var.set(True)
     try:
         yield
@@ -623,6 +662,19 @@ def _written_rows(result: Any) -> int:
         return int(summary.get("written_rows") or 0)
     except (TypeError, ValueError):
         return 0
+
+
+# not a setting: the size of each read of a copied block, which runs off the event loop
+_BLOCK_READ = 1 << 20
+
+
+async def _from_start(block: BinaryIO) -> AsyncIterator[bytes]:
+    """`block` from its start, a chunk at a time. The driver closes a file it is handed once
+    the request ends, so an attempt sends this instead and the file stays open for the
+    next attempt."""
+    await asyncio.to_thread(block.seek, 0)
+    while chunk := await asyncio.to_thread(block.read, _BLOCK_READ):
+        yield chunk
 
 
 # Every statement belongs to a class with its own deadline.
@@ -884,8 +936,15 @@ _cache_sql_scans()
 
 # The driver releases whose own resend of a batch is read and run by a test through the
 # real driver: `_GuardedBatch` counts a resend only as those make it. On any other release
-# a resend could go unseen, so no refused batch counts and its write keeps its fences.
+# a resend could go unseen, so no refused batch counts and its write keeps its fences, and a
+# held job counts each insert as one that may have been sent twice (`_sent_once`).
 _RESEND_COVERED_DRIVERS = ("1.14.0",)
+
+
+def _sent_once(resent: int) -> bool:
+    """Whether the driver is known to have sent a guarded batch once, having sent it again
+    `resent` times that this process could count."""
+    return not resent and _DRIVER_RELEASE in _RESEND_COVERED_DRIVERS
 
 
 def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
@@ -893,7 +952,7 @@ def _count_refusal(answer: BaseException, table: str, resent: int) -> None:
     which the driver had sent again `resent` times: counted as having written nothing
     only when ClickHouse refused it before the statement ran and the driver had not sent
     the batch again. After a resend, the answer says nothing of the sends before it."""
-    if resent or _DRIVER_RELEASE not in _RESEND_COVERED_DRIVERS:
+    if not _sent_once(resent):
         return
     if refused_before_it_ran(answer, insert_into=qualify(table)):
         _count_nothing_written()
@@ -1750,7 +1809,9 @@ async def _make_driver(
         log.warning(
             "clickhouse-connect %s is not a release whose resend of a batch is counted "
             "(%s): a memory write on the ClickHouse authority that ClickHouse refuses keeps "
-            "its fences until they expire",
+            "its fences until they expire, and on the Postgres authority a purge, an "
+            "erasure, a redaction or a demote waits out the sends of the shared rows and "
+            "records just written",
             _DRIVER_RELEASE or "of an unknown release",
             ", ".join(_RESEND_COVERED_DRIVERS),
         )
@@ -2437,17 +2498,6 @@ class CHClient:
         await self._guard_schema("raw_bytes", sql, "read")
         return bytes(await self._with_retry("raw_bytes", _q, cls="read"))
 
-    async def _acquire_stream_slot(self, key: str) -> None:
-        """One of the `STREAM_SLOTS` for `key`, waited for up to `ch_pool_wait_ms` (0: until
-        one is free), or 503 OVERLOADED. A method of its own: inside `raw_stream` the name
-        `settings` is the statement's."""
-        wait_ms = int(settings.ch_pool_wait_ms)
-        if not await self._stream_slots.enter(wait_ms / 1000.0 if wait_ms > 0 else None, key):
-            raise OverloadedError(
-                "every streaming read of this process is busy; retry shortly",
-                retry_after_s=_POOL_RETRY_AFTER_S,
-            )
-
     @asynccontextmanager
     async def raw_stream(
         self,
@@ -2455,6 +2505,7 @@ class CHClient:
         params: dict[str, Any] | None = None,
         *,
         settings: dict[str, Any] | None = None,
+        external_data: ExternalData | None = None,
     ) -> AsyncIterator[AsyncIterator[bytes]]:
         """A SELECT's output as raw byte chunks (`FORMAT RawBLOB` for one String value), for
         a body too large to buffer. Opening is retried like any read; the stream holds one
@@ -2462,7 +2513,8 @@ class CHClient:
         how long that takes. The slot counts against the tenant key the stream is opened
         under (`current_key`): a request's org where its tenant slot or its route set one,
         else `-`. A stream counts on no scan slot, because it stays open while the rows it
-        yields are checked. `settings` are this statement's own ClickHouse settings."""
+        yields are checked. `settings` are this statement's own ClickHouse settings;
+        `external_data` sends tables in the request's body (`query_all`)."""
 
         if session := _coordination_session.get():
             session.closed = True
@@ -2470,6 +2522,7 @@ class CHClient:
         bound = driver_params(params)  # refused before the schema guard and the stream slot
         settings = await _guard_statement(sql, None, settings)
         held: list[int] = []  # the generation whose client opened the stream
+        tables: dict[str, Any] = {} if external_data is None else {"external_data": external_data}
 
         async def _open() -> Any:
             # The client and generation this attempt runs on, taken together; the
@@ -2479,6 +2532,7 @@ class CHClient:
                 sql,
                 parameters=bound,
                 settings=self._statement_settings(sql, settings, cls="read"),
+                **tables,
                 **_reader_auth(),
             )
             # Held before `_bounded` drops its count, so the client is never
@@ -2490,7 +2544,7 @@ class CHClient:
         self._ensure_state()
         await self._guard_schema("raw_stream", sql, "read")
         key = current_key()
-        await self._acquire_stream_slot(key)
+        await enter_slot(self._stream_slots, key, "streaming read")
         try:
             stream = await self._retry_ladder("raw_stream", _open, cls="read")
             async with stream:
@@ -2614,13 +2668,13 @@ class CHClient:
         they are never projected away when cached or live schema is behind. Each attempt
         starts only before the request's write deadline (`write_deadline`) and once the
         block's check passes (`checked_attempts`). Inside `quorum_writes()` the batch is a
-        quorum insert (`QUORUM_SETTINGS`) unless `settings` names its own quorum. An insert
+        quorum insert (`removal_quorum`) unless `settings` names its own quorum. An insert
         that names its own quorum raises its quorum error (`QUORUM_RETRY_CODES`) without a
         second attempt."""
         if not rows:
             return
         # A write counts on no search's scan slots, and neither do the reads it sends for
-        # itself: its column types, carried versions, a quorum retry's replica count.
+        # itself: its column types, carried versions, a quorum insert's replica counts.
         account_token = scan_slots.ACCOUNT.set(None)
         try:
             await self._insert(table, rows, settings, frozenset(required_columns))
@@ -2672,6 +2726,34 @@ class CHClient:
         await unconfirmed.mark_direct(table, landed)
         if refused:
             raise OrgRowsRefused(table, refused)
+
+    async def insert_native(
+        self, table: str, columns: Sequence[str], block: BinaryIO, *, token: str
+    ) -> int:
+        """Insert rows another ClickHouse sent as `FORMAT Native` into `table`, a physical
+        name, as they stand: no stamps, markers or governance journal, which the rows
+        already carry. `block` is a file, sent from its start by every attempt
+        (`_from_start`), under `token` with deduplication on (`dedup_settings`), so a
+        retry after a lost answer lands the block once. Returns the rows written."""
+        if not token:
+            raise ValueError("a copied block needs its own insert_deduplication_token")
+        sql = f"INSERT INTO {table}"
+        wanted = dedup_settings(token, {"async_insert": 0})
+        settings = await _guard_statement(sql, table, wanted) or {}
+
+        async def _q() -> int:
+            _check_attempt()
+            summary = await self._statement_client().raw_insert(
+                table,
+                column_names=list(columns),
+                insert_block=_from_start(block),
+                settings=statement_settings(sql, settings, cls="write"),
+                fmt="Native",
+            )
+            note_result_summary(summary)
+            return _written_rows(summary)
+
+        return int(await self._with_retry("insert_native", _q, cls="write"))
 
     async def _insert_by_org(
         self,
@@ -2749,11 +2831,13 @@ class CHClient:
         stored: frozenset[str] | None,
         settings: dict[str, Any],
         deadline: float,
+        handed: list[_GuardedBatch],
     ) -> Any:
         """A carried or leased batch, sent as `_fenced_statement` in place of the
         driver's plain INSERT (the first block carries the statement). chDB has no
         request body for `input()` to read, so on Lite the chDB client stages the rows
-        and selects them under the same guard (`AsyncChdbClient.fenced_insert`)."""
+        and selects them under the same guard (`AsyncChdbClient.fenced_insert`). The batch
+        handed to the driver is added to `handed`: it counts the driver's resends of it."""
         try:
             ctx = await self.client.create_insert_context(
                 table, columns, column_type_names=type_names, settings=settings
@@ -2786,6 +2870,7 @@ class CHClient:
         ctx.next_block = fenced  # type: ignore[method-assign]
         ctx.data = data
         ctx.__class__ = _GuardedBatch  # once the data is set: from here a reset is a resend
+        handed.append(cast(_GuardedBatch, ctx))
         try:
             return await self.client.data_insert(ctx)
         except Exception as e:
@@ -2804,7 +2889,7 @@ class CHClient:
         named_quorum = "insert_quorum" in (settings or {})
         quorum = quorum_writes_var.get() and not named_quorum
         if quorum:
-            settings = {**(settings or {}), **QUORUM_SETTINGS}
+            settings = {**(settings or {}), **await removal_quorum(self, table)}
         columns = list(rows[0].keys())
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
@@ -2896,15 +2981,22 @@ class CHClient:
                 rmt_carry.note_send(
                     str(fenced["query_id"]), deadline, float(fenced["max_execution_time"])
                 )
+                handed: list[_GuardedBatch] = []
                 try:
                     res = await self._fenced_insert(
-                        table, data, columns, type_names, stored, fenced, deadline
+                        table, data, columns, type_names, stored, fenced, deadline, handed
                     )
-                    rmt_carry.note_ended(str(fenced["query_id"]))
+                    rmt_carry.note_ended(
+                        str(fenced["query_id"]),
+                        resent=not all(_sent_once(b.resent) for b in handed),
+                    )
                 except Exception as e:
                     if error_code(e) not in (None, *_NOT_ENDED_CODES):
                         # The server's own error for this query: it is over.
-                        rmt_carry.note_ended(str(fenced["query_id"]))
+                        rmt_carry.note_ended(
+                            str(fenced["query_id"]),
+                            resent=not all(_sent_once(b.resent) for b in handed),
+                        )
 
                     late = late_send(e, f"rmt carry: a write to {table}")
                     if late is not None:
@@ -3094,7 +3186,9 @@ _PROJECTION_WARNED: set[tuple[str, str]] = set()
 
 
 class ExternalCHClient(CHClient):
-    """The statement wrapper for an operator's separately owned record database."""
+    """The statement wrapper for an operator's separately owned record database, or another
+    cell's ClickHouse (`loom cell move`). Its statements carry this process's participant
+    tag as the deployment's do, so a process that takes over another's work can end them."""
 
     def __init__(
         self,
@@ -3116,6 +3210,7 @@ class ExternalCHClient(CHClient):
             database=database,
             username=username,
             password=password,
+            client_name=client_name(),
         )
         self._slots = TenantPool(lambda: 2)
         # no brief reads a record database: its two slots take no share
@@ -3219,6 +3314,40 @@ class AnalystCHClient(CHClient):
 _SHARD_UNREACHABLE = "a content shard's ClickHouse service did not answer; retry shortly"
 # What every statement on a content shard sends: what it reads decides what a read serves.
 _SHARD_SETTINGS: Final = {**decision_settings(), "select_sequential_consistency": 1}
+# What a delete on a content table of compact parts (`heads`, `vectors`, `chunk_terms`)
+# sends: it writes a patch part, never a rewrite of the parts it deletes from, and fails
+# rather than fall back to one (docs/architecture/content-shards.md#partitions-and-parts).
+SHARD_PATCH_DELETE: Final = {"lightweight_delete_mode": "lightweight_update_force"}
+# What a read by key of a content table on object storage adds: 64 KiB cache segments and
+# reads, one read task a key, and the I/O pool's streams, so a miss reads only its keys'
+# blocks (docs/architecture/content-shards.md#statements). A scan keeps the defaults.
+SHARD_KEYED_READ: Final = {
+    "filesystem_cache_boundary_alignment": 65536,
+    "filesystem_cache_prefer_bigger_buffer_size": 0,
+    "max_read_buffer_size_remote_fs": 65536,
+    "remote_read_min_bytes_for_seek": 65536,
+    "merge_tree_min_bytes_per_task_for_remote_reading": 1,
+    "merge_tree_min_read_task_size": 1,
+    "filesystem_prefetch_min_bytes_for_single_read_task": 1,
+    "filesystem_prefetch_step_marks": 1,
+    "allow_asynchronous_read_from_io_pool_for_merge_tree": 1,
+    "max_streams_for_merge_tree_reading": 256,
+}
+# The server's defaults of the same settings, which a scan inside a statement that reads by
+# key sets again in its own subquery's `SETTINGS`, so its reads take long ranges in few
+# requests while the statement's keyed reads keep `SHARD_KEYED_READ`.
+SHARD_SCAN_READ: Final = {
+    "filesystem_cache_boundary_alignment": 0,
+    "filesystem_cache_prefer_bigger_buffer_size": 1,
+    "max_read_buffer_size_remote_fs": 0,
+    "remote_read_min_bytes_for_seek": 4194304,
+    "merge_tree_min_bytes_per_task_for_remote_reading": 2097152,
+    "merge_tree_min_read_task_size": 8,
+    "filesystem_prefetch_min_bytes_for_single_read_task": 2097152,
+    "filesystem_prefetch_step_marks": 0,
+    "allow_asynchronous_read_from_io_pool_for_merge_tree": 0,
+    "max_streams_for_merge_tree_reading": 0,
+}
 
 
 class ContentShardClient(CHClient):

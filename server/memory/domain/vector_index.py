@@ -24,10 +24,11 @@ from typing import Any, Final, Literal
 from server.core.vectors.index.classes import (
     CHUNKS_SCOPE,
     CLASS_INDEXES,
+    DERIVED_SCOPE,
     MEMORY_SCOPES,
     VectorClass,
 )
-from server.core.vectors.index.domain import IndexSpec, IndexState, candidate_count
+from server.core.vectors.index.domain import IndexSpec, IndexState, candidate_count, scope_prefix
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.memory_types import excluded_from_unfiltered_search
 from server.memory.domain.temporal_sql import served_statuses
@@ -63,6 +64,11 @@ MEMORY_INDEX: Final = IndexSpec(
     scopes=MEMORY_SCOPES,
     scope_class="memory",
     scopes_migration=SCOPE_BUILD_MIGRATION,
+    # A derived shadow's `ivf` build, under its target (`methods.MEMORY_SHADOW_BUILD_SLOT`),
+    # a build unit of its own there whose purge requests a shadow's writers send
+    # (`IndexSpec.shadow_unit`).
+    side_builds=(scope_prefix("build", "memory") + DERIVED_SCOPE,),
+    shadow_slots=f"memory/{DERIVED_SCOPE}",
 )
 
 # The migration that creates the chunk index table and its staging table. A process below

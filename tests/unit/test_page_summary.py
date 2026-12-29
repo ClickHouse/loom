@@ -51,7 +51,10 @@ def test_a_long_link_target_does_not_push_the_cut_inside_the_link(tmp_path: Path
         ("one two three", 10, "one two…"),  # the slice ends inside "three"
         ("one two three four", 14, "one two three…"),  # the slice ends on a whole word
         ("one two three, four", 14, "one two three…"),  # a word that ends at a comma fits
+        ("one two three four", 13, "one two…"),  # a word that ends at the limit has no room
+        ("one two three. four", 14, "one two…"),  # a full stop after a word does not end it
         ("abcdefghij", 5, "abcd…"),  # a first word longer than the limit is cut
+        ("abcdefghij klm", 10, "abcdefghi…"),  # so is a first word that ends at the limit
         ("one two/ three", 10, "one two…"),  # a trailing slash goes with the cut
         ("see the `alpha beta` flag", 18, "see the…"),  # the slice ends inside a code span
         ("limit (`reason: too_many`) reached", 20, "limit…"),  # the span's bracket goes too

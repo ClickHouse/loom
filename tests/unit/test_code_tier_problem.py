@@ -1,7 +1,8 @@
 """A code-index tier that keeps failing is one `code_tier_failing` health problem, fed
 from a per-process snapshot of the tier-health records (never a ClickHouse read in the
 probe): warn past the pass or hour threshold, error when also far behind, with the
-tier, kind, since, lag and fix."""
+tier, kind, since, lag and fix. A tier with no failing record that trails its branch is one
+`code_tier_far_behind` warning, from the lags the same snapshot keeps, counted by tier."""
 
 from __future__ import annotations
 
@@ -112,6 +113,8 @@ class _Store:
     def __init__(self, rows: list[dict[str, Any]], states: dict[tuple[str, str], Any]) -> None:
         self.rows, self.states = rows, states
         self.fail = False
+        self.lags_fail = False  # the lag read alone fails
+        self.lag_reads: list[list[tuple[str, str]] | None] = []  # each lag read's pairs
 
     async def tier_records(self, prefix: str) -> list[dict[str, Any]]:
         """What the statement returns: each record that holds a value, with a failing
@@ -136,6 +139,24 @@ class _Store:
 
     async def all_state_many(self, pairs: list[tuple[str, str]]) -> dict[tuple[str, str], Any]:
         return {p: self.states.get(p, {}) for p in pairs}
+
+    async def state_rows_for_keys(
+        self, keys: list[str], pairs: list[tuple[str, str]] | None = None
+    ) -> tuple[dict[str, Any], int]:
+        """What the statement returns: key -> entry -> row, from the states and the
+        records, of every entry (the read names none)."""
+        if self.fail or self.lags_fail:
+            raise RuntimeError("clickhouse down")
+        self.lag_reads.append(pairs)
+        out: dict[str, dict[tuple[str, str], Any]] = {k: {} for k in keys}
+        for entry, state in self.states.items():
+            for key, row in state.items():
+                if key in out:
+                    out[key][entry] = row
+        for r in self.rows:
+            if r["state_key"] in out:
+                out[r["state_key"]][(r["org"], r["namespace"])] = {"value": r["state_value"]}
+        return out, 0
 
 
 def _row(ns: str, tier: str, health: tier_health.TierHealth) -> dict[str, Any]:
@@ -187,6 +208,165 @@ async def test_the_snapshot_holds_the_failing_tiers_with_their_lag_and_keeps_it_
     assert recorder._FAILING == snap
     rows = recorder.problem_rows(T0 + timedelta(hours=2))
     assert rows is not None and rows[0]["severity"] == "error" and rows[0]["kind"] == "credential"
+
+
+def _configure(monkeypatch: pytest.MonkeyPatch, store: _Store, entries: list[str]) -> None:
+    """`refresh_failing` over `store`, with `entries` configured and none restricted."""
+
+    async def restricted_set(org: str) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr("server.code.store.index.CodeRepo", lambda ch=None: store)
+    monkeypatch.setattr(
+        "server.code.domain.index.repos.configured_repos", lambda: [_Cfg(ns) for ns in entries]
+    )
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification.restricted_set", restricted_set
+    )
+    monkeypatch.setattr("server.code.app.index.repo_registry.registry_read", lambda: True)
+
+
+def _lagging(ingest: int, clang: int, *, fetched: datetime | None = None) -> dict[str, Any]:
+    """An entry's state whose ingest pass counted these lags against `TIP`."""
+    from server.code.domain.index.tier_lags import TierLags
+
+    state = _state(fetched=fetched)
+    lags = TierLags(TIP, {"git_head": (HEAD, ingest), "scip_commit": (SCIP, clang)})
+    state["tier_lags"] = {"value": lags.to_json()}
+    return state
+
+
+@pytest.mark.asyncio
+async def test_the_snapshot_keeps_the_lags_of_the_tiers_that_are_not_failing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The snapshot keeps, per tier, the known lags above 0 of the configured entries that
+    run it with no failing record on its watermark: a failing tier is `code_tier_failing`'s,
+    an unknown lag counts nowhere, and a compiler tier counts only on an entry that holds
+    its record. The read names no entry, so thousands of entries never pass what one
+    parameter carries. A failed lag read keeps the last lags while the failing tiers are
+    read again."""
+    monkeypatch.setattr(recorder, "enabled_tiers", lambda: frozenset({"fetch", "ingest", "clang"}))
+    stale = datetime.now(UTC) - timedelta(seconds=max_age_s() + 60)
+    store = _Store(
+        [
+            _row("code-a", "clang", _failing(4)),  # failing: code_tier_failing's
+            _row("code-b", "clang", tier_health.recovered("clang", T0)),
+            _row("code-e", "clang", tier_health.recovered("clang", T0)),
+        ],
+        {
+            ("o", "code-a"): _lagging(7, 413),
+            ("o", "code-b"): _lagging(0, 413),  # ingest at the tip
+            ("o", "code-c"): _lagging(150, 413),  # runs no clang
+            ("o", "code-d"): _lagging(150, 413, fetched=stale),  # lags unknown
+            ("o", "code-e"): _lagging(100, 100),
+            ("o", "code-z"): _lagging(900, 0),  # not configured here
+        },
+    )
+    _configure(monkeypatch, store, ["code-a", "code-b", "code-c", "code-d", "code-e"])
+    assert recorder.passing_lags() is None  # not read yet: unknown, not healthy
+    await recorder.refresh_failing()
+    lags = {"ingest": (7, 150, 100), "clang": (413, 100)}
+    assert recorder.passing_lags() == lags
+    assert store.lag_reads == [None]
+    store.rows.append(_row("code-b", "ingest", _failing(4)))
+    store.lags_fail = True
+    await recorder.refresh_failing()
+    assert {(f.namespace, f.health.tier) for f in recorder._FAILING or ()} == {
+        ("code-a", "clang"),
+        ("code-b", "ingest"),
+    }
+    assert recorder.passing_lags() == lags
+
+
+@pytest.mark.asyncio
+async def test_a_tier_that_shares_a_failing_tiers_watermark_is_not_counted_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`clang` and `clang_full` count one watermark: while `clang_full` fails, its lag is
+    `code_tier_failing`'s, and `clang` does not count it again."""
+    tiers = frozenset({"fetch", "ingest", "clang", "clang_full"})
+    monkeypatch.setattr(recorder, "enabled_tiers", lambda: tiers)
+    full = tier_health.failed(None, "clang_full", NO_TOKEN, T0)
+    store = _Store(
+        [
+            _row("code-a", "clang", tier_health.recovered("clang", T0)),
+            _row("code-a", "clang_full", full),
+        ],
+        {("o", "code-a"): _lagging(150, 413)},
+    )
+    _configure(monkeypatch, store, ["code-a"])
+    await recorder.refresh_failing()
+    assert recorder.passing_lags() == {"ingest": (150,)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("intel", "tiers", "entries"),
+    [
+        (False, frozenset({"fetch", "ingest", "clang"}), ["code-a"]),
+        (True, frozenset({"clang"}), ["code-a"]),  # the ingest worker is off
+        (True, frozenset({"fetch", "ingest", "clang"}), []),
+    ],
+    ids=["code intelligence off", "ingest worker off", "no entries"],
+)
+async def test_nothing_to_count_reads_no_lag_and_keeps_none(
+    monkeypatch: pytest.MonkeyPatch, intel: bool, tiers: frozenset[str], entries: list[str]
+) -> None:
+    """With code intelligence off, the ingest worker off (no pass counts lags on a
+    schedule) or no configured entry, no lag is read and none is kept."""
+    monkeypatch.setattr(settings, "code_intel_enabled", intel)
+    monkeypatch.setattr(recorder, "enabled_tiers", lambda: tiers)
+    store = _Store([], {("o", "code-a"): _lagging(150, 413)})
+    _configure(monkeypatch, store, entries)
+    await recorder.refresh_failing()
+    assert recorder.passing_lags() == {} and store.lag_reads == []
+
+
+def _behind_problem(lags: dict[str, tuple[int, ...]] | None) -> list[Any]:
+    st = HealthState(code_tier_passing_lags=lags)
+    return [p for p in collect_problems(settings, st) if p.code == "code_tier_far_behind"]
+
+
+def test_the_tiers_far_behind_are_one_code_tier_far_behind_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lag above `code_tier_far_behind_commits` counts, one at it does not, and the
+    threshold is read each time the problems are."""
+    lags = {"ingest": (150, 101, 100, 7), "clang": (413,), "python": (3,)}
+    monkeypatch.setattr(settings, "code_tier_far_behind_commits", 100)
+    (problem,) = _behind_problem(lags)
+    assert problem.severity == "warn"
+    assert problem.message.startswith(
+        "3 code-index tiers trail the fetched branch tip by more than 100 commits without "
+        "failing (clang 1, ingest 2)"
+    )
+    assert "LOOM_CODE_INGEST_MAX_PASS_SECONDS" in problem.fix
+    monkeypatch.setattr(settings, "code_tier_far_behind_commits", 120)
+    (raised,) = _behind_problem(lags)
+    assert raised.message.startswith(
+        "2 code-index tiers trail the fetched branch tip by more than 120 commits without "
+        "failing (clang 1, ingest 1)"
+    )
+    (one,) = _behind_problem({"ingest": (121,)})
+    assert one.message.startswith("1 code-index tier trails")
+    assert _behind_problem({"ingest": (120,)}) == [] and _behind_problem(None) == []
+
+
+def test_the_doctor_counts_the_tiers_behind_from_its_tier_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.cli import doctor
+
+    monkeypatch.setattr(settings, "code_tier_far_behind_commits", 100)
+    monkeypatch.setattr(doctor, "_doctor_tier_failures", lambda: ())
+    monkeypatch.setattr(recorder, "_BEHIND", {"ingest": (150,)})
+    lines = doctor._problem_checks(doctor._doctor_problems())
+    (line,) = [line for line in lines if line[0] == "problem:code_tier_far_behind"]
+    assert line[1] == "WARN" and "1 code-index tier trails" in line[2]
+    monkeypatch.setattr(doctor, "_doctor_tier_failures", lambda: None)  # no tier read
+    lines = doctor._problem_checks(doctor._doctor_problems())
+    assert not [line for line in lines if line[0] == "problem:code_tier_far_behind"]
 
 
 @pytest.mark.asyncio

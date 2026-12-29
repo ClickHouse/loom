@@ -12,7 +12,11 @@ budget's pause runs, which coverage and the card do not read; a connected source
 its owner's account connection's, shows on no row. A live page is the org's `broker.leg_states`, the
 registrations with a leg in the last day or a breaker change in the last week, kept to the
 registrations that stand (`registrations.rows`), the scope and the active namespaces, and
-paged in memory: live registrations are bounded per org. A budget read that fails reads
+paged in memory: live registrations are bounded per org. A duplicates page is the
+registrations of each upstream tenant that more than one active registration holding its
+own credential reads (`source_covering.duplicates`), kept to the scope and the active
+namespaces and paged in memory the same way; each row names the other registrations of its
+tenant the scope admits and counts the rest. A budget read that fails reads
 null, with a degraded note when a row of the page would have shown a rate; a live read
 that fails reads empty with a degraded note. Neither fails the page; a failed state read
 fails it, since no state can be shown without it. A synced row also answers what the
@@ -53,13 +57,16 @@ from server.core.error_summary import error_summary
 from server.core.errors import AuthInsufficientError
 from server.core.read_envelope import NextCall
 from server.knowledge.api.models_source_health import (
+    CopiesRead,
+    OrgDuplicateOther,
+    OrgDuplicateRow,
     OrgLiveRow,
     OrgSourceRow,
     OrgSourceTotals,
     SourceListOrgInput,
     SourceListOrgOutput,
 )
-from server.knowledge.app import source_passes, sources, sync_health
+from server.knowledge.app import source_covering, source_passes, sources, sync_health
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.sync_health import success_age_s
 from server.knowledge.store import sources as store
@@ -121,6 +128,8 @@ async def handle_knowledge_source_list_org(input: SourceListOrgInput) -> SourceL
         after = (str(namespace), str(name))
     if input.rows == "live":
         out, last = await _live_page(input.org, scope, after, input.page_size)
+    elif input.rows == "duplicates":
+        out, last = await _duplicates_page(input.org, scope, after, input.page_size)
     elif input.cursor:
         out, last = await _synced_page(input, scope, after)
     else:
@@ -374,6 +383,60 @@ async def _live_page(
     out = SourceListOrgOutput(live=rows[:size])
     last = out.live[-1] if len(rows) > size else None
     return out, ((last.namespace, last.name) if last is not None else None)
+
+
+async def _duplicates_page(
+    org: str, scope: context.OrgScopeFilter, after: tuple[str, str], size: int
+) -> _Page:
+    """`size` registrations at most past `after` of the tenants more than one registration
+    reads, in the active namespaces `scope` admits, by namespace and name."""
+    tenants = await source_covering.duplicates(org)
+    names = sorted({s.namespace for regs in tenants.values() for s in regs})
+    if not names:
+        return SourceListOrgOutput(), None
+    kept, inactive = cast(
+        tuple[list[str], set[tuple[str, str]]],
+        await gather_or_cancel(
+            context.admitted(scope, names), store.inactive_namespaces([(org, ns) for ns in names])
+        ),
+    )
+    shown = set(kept) - {ns for _, ns in inactive}
+    rows = sorted(
+        (
+            _duplicate_row(src, regs, shown)
+            for regs in tenants.values()
+            for src in regs
+            if src.namespace in shown and (src.namespace, src.name) > after
+        ),
+        key=lambda r: (r.namespace, r.name),
+    )
+    out = SourceListOrgOutput(duplicates=rows[:size])
+    last = out.duplicates[-1] if len(rows) > size else None
+    return out, ((last.namespace, last.name) if last is not None else None)
+
+
+def _duplicate_row(
+    src: domain.KnowledgeSource, regs: list[domain.KnowledgeSource], shown: set[str]
+) -> OrgDuplicateRow:
+    """`src`'s row, with the other registrations of its tenant (`regs`) in `shown` named,
+    each with its reason, and the rest counted."""
+    others = [r for r in regs if r.source_id != src.source_id]
+    named = [r for r in others if r.namespace in shown]
+    return OrgDuplicateRow(
+        namespace=src.namespace,
+        name=src.name,
+        kind=domain.wire_kind(src),
+        tenant=src.tenant_key,
+        access=cast(CopiesRead, src.access),
+        duplicate_reason=src.duplicate_reason,
+        others=[
+            OrgDuplicateOther(
+                namespace=r.namespace, name=r.name, duplicate_reason=r.duplicate_reason
+            )
+            for r in named
+        ],
+        hidden=len(others) - len(named),
+    )
 
 
 async def _standing(org: str, namespaces: list[str]) -> set[str] | Exception:

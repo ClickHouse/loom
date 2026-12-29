@@ -1,0 +1,659 @@
+"""Per-item decisions as a reader of their collection reads them
+(docs/architecture/decision-lineage.md, Per-item decisions).
+
+A decision mined from a per-item item lives in the collection's mirror, which opens to no
+token. A read of the collection folds it in only for a caller the current list of the item
+it governs from admits, for the request's audience, decided by the collection's per-item
+read plan (`source_access.prepare`), and serves it under the collection's name with
+`access: per_item`, never the mirror's. A refused decision answers as missing and is never
+counted. Only a caller's own read under no audience reads one
+(`source_access.serves_copies`), and each decision served is noted as a read of its
+governing item (`request_work.note_served_item`), so what its reader writes from it
+reaches only the people that item's list admits.
+
+`decision.precedents` and `search.query` judge through an `Admission`, whose plan is
+prepared once for the read. Admission comes before the read's limit: the mirror's ranking
+is widened until enough decisions are admitted or it runs out (`first_admitted`), with no
+ranking read while the plan admits none or the mirror holds no decision record
+(`Admission.holds_decisions`), as when no source of the collection mined its items. A
+read that folds them in and fails serves its own answer alone, noted
+`item_decisions_dropped` (`DROPPED`).
+
+The collection's other reads check through `admit`. A listing reads the collection's page,
+then a bounded leg of the mirror's decisions in the same order (`read_leg`: `leg_size`
+rows from the request's mirror position), admits the leg in one batched check, and merges
+the two by the listing's order before its limit (`fold`). A leg that came back full and
+holds a decision the caller is admitted to bounds a paged listing: no collection row older
+than the leg's last row is served. A leg of refused decisions alone sets no bound and no
+`more`, so a caller admitted to none gets the page of a collection without them. A page
+that takes every row of such a leg, or that would end the listing short of it, reads it on
+(`reads_on`, `read_on`), since a row past it may place on the page or follow it, at least
+quadrupling it each time up to `MIRROR_FETCH_MAX` rows a page, in three reads on at most,
+never a scan. A caller whose read plan binds no source reads no leg, and a leg under a
+plan whose read failed raises (`read_leg`) rather than answer an empty one.
+
+A per-item decision is served with the words of its governing item alone, the one document
+its check admitted: its outcome quote and check flags only when the quote was read said
+there, and a source's title, speaker, link and place in a recording only for a source
+there (`said_in_item`, `withhold_words`).
+
+Every read made for that check runs as private work (`diagnostics.private_work`), its
+statements counted nowhere, so an answer that serves no per-item decision, its
+`Server-Timing` included, is the same whether refused decisions match the read or not: the
+request is marked as one that read a mirror only once a decision is admitted.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from typing import Any, Final, Protocol
+
+from server.core import per_item_scope, request_work
+from server.core.ch import get_client
+from server.core.diagnostics import private_work
+from server.core.errors import BackendUnavailableError
+from server.core.naming import is_mirror_name
+from server.knowledge.app import mirrors, source_access, source_documents
+from server.knowledge.app.source_access import ReadPlan
+from server.memory.api.models_search import SEARCH_TOP_K_MAX
+from server.memory.app import decision_gates
+from server.memory.app.decisions import parse_record_json
+from server.memory.domain.decision_schema import ITEM_KEY_HEX, is_decision_key
+from server.memory.domain.decision_scope import scope_value
+from server.memory.domain.lineage import citation_prefix
+from server.memory.store import DecisionRecord, active_decision_records, any_decision_record
+from server.operations.base import Role
+
+# The `access` a per-item decision is served with.
+PER_ITEM: Final = "per_item"
+# The degradation a read notes when its per-item pass did not answer.
+DROPPED: Final = "item_decisions_dropped"
+# How far the mirror's ranking is widened, each round, while too few of its decisions are
+# admitted, and the widest it reads: the wire bound of a memory search.
+POOL_GROWTH: Final = 4
+POOL_MAX: Final = SEARCH_TOP_K_MAX
+# not a setting: the most mirror rows one page of a listing reads, whatever its limit
+MIRROR_FETCH_MAX: Final = 1_000
+# not a setting: the fewest mirror rows a read on reads (`read_on_size`), so a page of a
+# small limit reaches `MIRROR_FETCH_MAX` in three reads on at most
+READ_ON_MIN: Final = 64
+# A per-item decision's key carries its list origin's digest after the namespace key.
+_ITEM_KEY: Final = re.compile(rf"~[0-9a-f]{{{ITEM_KEY_HEX}}}(?:~|$)")
+
+
+class _Keyed(Protocol):
+    @property
+    def memory_key(self) -> str: ...
+
+
+async def item_mirrors(org: str, collections: Iterable[str]) -> dict[str, str]:
+    """Each of `collections` whose per-item decisions a read folds in -> its one live
+    mirror, in one read, once every live server reads a decision there through its item's
+    list; none for a collection with no mirror or several, before then, and for a mirror
+    itself."""
+    names = [c for c in collections if not is_mirror_name(c)]
+    if not names or not await decision_gates.per_item_ready():
+        return {}
+    return await mirrors.single_live_mirrors(org, names)
+
+
+async def item_mirror(org: str, collection: str) -> str:
+    """The mirror whose per-item decisions a read of `collection` folds in: its one live
+    mirror (`mirrors.single_live_mirror`, kept for seconds, as most collections have none),
+    once every live server reads a decision there through its item's list; '' with none or
+    several, before then, and for a mirror itself."""
+    if is_mirror_name(collection) or not await decision_gates.per_item_ready():
+        return ""
+    return await mirrors.single_live_mirror(org, collection)
+
+
+def governing_item(record: Mapping[str, Any]) -> str:
+    """The address in the mirror of the item a per-item decision is read through: its
+    record's `origin_item`. '' for a decision of the whole namespace and for an orphaned
+    one, whose items are all gone: no reader is admitted to either."""
+    return str(record.get("origin_item") or "") if scope_value(record) else ""
+
+
+def served_address(stored: str) -> str:
+    """The address a reader of the collection names a copy by: its address in the mirror
+    before the last `#`, which names the copy's source (`sources.mirror_uri`)."""
+    return stored.rpartition("#")[0]
+
+
+def served_citation(resource_id: str, mirror: str, collection: str, item: str) -> str:
+    """A per-item decision's citation as a reader of `collection` reads it: a section of
+    its governing `item` cited in the collection under the item's served address, and ''
+    for a citation of any other document, which the caller was not checked for."""
+    prefix = citation_prefix(mirror, item)
+    if not item or not resource_id.startswith(prefix):
+        return ""
+    return citation_prefix(collection, served_address(item)) + resource_id.removeprefix(prefix)
+
+
+def said_in_item(address: tuple[str, str] | None, mirror: str, item: str) -> bool:
+    """Whether words a per-item decision's source quotes, said in the document at `address`
+    (its namespace and address; None where it was not read), were said in `item`, the item
+    of `mirror` it governs from: the one document its check admitted the caller to. Only
+    those are served with it: its outcome quote and the check flags that carry its words
+    and its recording's times, a source's title, speaker, link and place in a recording,
+    and a proposed revision's source title, link and text."""
+    return bool(item) and address == (mirror, item)
+
+
+def withhold_words(model: Any) -> None:
+    """Clear the outcome quote and the check flags `model` serves for a per-item decision
+    whose quote was not read said in its governing item (`said_in_item`), as a listing's
+    row, whose read reads no quoted document."""
+    if getattr(model, "quote", None) is not None:
+        model.quote = None
+    if getattr(model, "check_flags", None):
+        model.check_flags = []
+
+
+class Admission:
+    """Who reads the per-item decisions of `collection` held in `mirror`, for one read: the
+    collection's per-item read plan, prepared once and kept for the read, and the keys
+    judged so far, each with its active record and governing item. Every check fails
+    closed: once one fails, the read admits none, those admitted by an earlier check
+    included."""
+
+    def __init__(self, org: str, collection: str, mirror: str) -> None:
+        self.org, self.collection, self.mirror = org, collection, mirror
+        self._plan: ReadPlan | None = None
+        self._judged: set[str] = set()
+        self._records: dict[str, DecisionRecord] = {}
+        self._items: dict[str, str] = {}
+        self._admitted: set[str] = set()
+
+    def item(self, key: str) -> str:
+        """The governing item of the judged decision at `key`; '' for none."""
+        return self._items.get(key, "")
+
+    def records(self, keys: Iterable[str]) -> list[DecisionRecord]:
+        """The active records `admit` read of the judged decisions among `keys`."""
+        return [r for k in keys if (r := self._records.get(k)) is not None]
+
+    async def opens(self) -> bool:
+        """Whether the read may still admit a decision: the plan, prepared at the first
+        call whatever the mirror's ranking finds, serves the request mirrored copies
+        (`marked`), and none of its reads failed or went unread. Preparing it marks the
+        answer `mirrored`: a mark made only once a decision matched would tell a caller no
+        list admits that one did. False for an audience and a request of no per-item scope.
+        A service token's plan opens as any caller's, and its check admits only a decision
+        whose item's list is open to anyone or, for a bot, admits what its mappings
+        name."""
+        return _opens(await self._prepared())
+
+    async def holds_decisions(self) -> bool:
+        """Whether the mirror holds a decision record at all, in one read: `admit` admits
+        no key without an active record, so a mirror no decision was mined into is never
+        ranked."""
+        return await any_decision_record(self.org, self.mirror, ch=get_client())
+
+    async def admit(self, keys: Sequence[str]) -> set[str]:
+        """The keys of `keys` whose decision in the mirror the caller may read: its active
+        record's governing item's copy the caller's access list admits now, for the
+        request's audience, from metadata alone (no text is read), the records of keys not
+        judged yet read in one statement. None, with no read, while the read admits none
+        (`opens`), and none once a check of the read failed."""
+        plan = await self._prepared()
+        if not _opens(plan):
+            return set()
+        fresh = sorted({k for k in keys if k not in self._judged})
+        if fresh:
+            rows = await active_decision_records(self.org, self.mirror, fresh, ch=get_client())
+            self._judged.update(fresh)
+            asked: dict[str, str] = {}
+            for r in rows:
+                if item := governing_item(parse_record_json(r.record_json)):
+                    asked[r.memory_key], self._records[r.memory_key] = item, r
+            self._items |= asked
+            if asked:
+                self._admitted |= await _open_keys(plan, self.collection, self.mirror, asked)
+        return {k for k in keys if k in self._admitted} if _opens(plan) else set()
+
+    def note_served(self, keys: Iterable[str]) -> None:
+        """Note the governing item of each admitted decision among `keys`, those the read
+        serves, as a mirrored document the read serves (`request_work.note_served_item`),
+        as a read of the item's copy notes it: a write the reader draws from the decision
+        is then attributed to that item, and stored only for the people its list admits.
+        The item alone: noted as a namespace, the mirror would stand in place of the
+        namespaces the answer names in the run's record of a read of several
+        (`run_reads.served_names`)."""
+        for key in keys:
+            if key in self._admitted:
+                request_work.note_served_item(self.mirror, self._items[key])
+
+    async def _prepared(self) -> ReadPlan:
+        """The collection's per-item read plan, prepared at the first call."""
+        if self._plan is None:
+            self._plan = await source_access.prepare(self.org, [self.collection])
+        return self._plan
+
+
+async def _open_keys(
+    plan: ReadPlan, collection: str, mirror: str, items: Mapping[str, str]
+) -> set[str]:
+    """The keys of `items` (key -> its governing item in `mirror`) whose item's copy `plan`
+    admits, from metadata alone. A read that fails during the check leaves `plan` unread
+    (`_unread`), and its caller then admits none."""
+    copies = sorted({(mirror, item) for item in items.values()})
+    found = await source_documents.admitted_copies(plan, collection, copies)
+    opened = {
+        str(a.document["source_uri"]) for a in found if str(a.document["namespace"]) == mirror
+    }
+    return {key for key, item in items.items() if item in opened}
+
+
+def _opens(plan: ReadPlan) -> bool:
+    """Whether `plan` may admit a copy: it serves mirrored copies, and no read failed."""
+    return plan.marked and not _unread(plan)
+
+
+async def first_admitted[H: _Keyed](
+    admission: Admission, rank: Callable[[int], Awaitable[Sequence[H]]], want: int
+) -> list[H]:
+    """The first `want` of the hits `rank(pool)` ranks in the mirror (at most `pool`, one
+    per key, best first) that `admission` admits, admitted before the limit: the pool
+    starts at `want` and grows POOL_GROWTH-fold, up to POOL_MAX, while fewer are admitted
+    and the ranking filled it. None, with no ranking read, while the read admits none
+    (`Admission.opens`) or the mirror holds no decision (`Admission.holds_decisions`), read
+    once the plan is prepared, so the plan's `mirrored` mark tells no caller whether the
+    mirror holds one."""
+    pool = min(want, POOL_MAX)
+    kept: list[H] = []
+    if not (await admission.opens() and await admission.holds_decisions()):
+        return kept
+    while await admission.opens():
+        hits = await rank(pool)
+        admitted = await admission.admit([h.memory_key for h in hits])
+        kept = [h for h in hits if h.memory_key in admitted]
+        if len(kept) >= want or len(hits) < pool or pool >= POOL_MAX:
+            break
+        pool = min(pool * POOL_GROWTH, POOL_MAX)
+    return kept[:want]
+
+
+async def admit(
+    org: str,
+    collection: str,
+    mirror: str,
+    records: Mapping[str, Mapping[str, Any]],
+    *,
+    counting: bool = False,
+) -> set[str]:
+    """The keys of `records` (key -> its active record in `mirror`, the live mirror of
+    `collection`) whose governing item's copy the caller's access list admits now, for the
+    request's audience, from metadata alone: no text is read. None for a request the plan
+    serves no copy (an audience, a request of no per-item scope), and none when the plan's
+    read failed, as every mirror read fails closed.
+
+    The check itself marks nothing (`PerItemScope.checks_rows`) and its reads are counted
+    nowhere (`_plan`): the request is marked as one that read a mirror
+    (`request_work.mark_mirrored`) only once a key is admitted, so a refused or orphaned
+    decision leaves the answer as a key nobody holds leaves it.
+    `counting`: the check of a read that serves none of them and counts those admitted,
+    made whatever the request's per-item scope serves and marking nothing
+    (`per_item_scope.checking_rows`)."""
+    items = _items(records)
+    if not items:
+        return set()
+    plan = await _plan(org, collection, counting=counting)
+    if plan is None or _unread(plan) or not plan.sources:
+        return set()
+    return await _admitted(plan, collection, mirror, items, counting=counting) or set()
+
+
+def _items(records: Mapping[str, Mapping[str, Any]]) -> dict[str, str]:
+    """{key: its governing item} for each of `records` read through an item."""
+    return {key: item for key, record in records.items() if (item := governing_item(record))}
+
+
+async def _plan(org: str, collection: str, *, counting: bool) -> ReadPlan | None:
+    """The collection's per-item read plan for a check that marks nothing: of a read that
+    counts the decisions it admits (`counting`), whatever the request's per-item scope
+    serves, else of one that serves them, under a scope that serves per-item content.
+    None when the scope serves none, and for any read but the caller's own under no
+    audience (`source_access.serves_copies`): a bot's read under a group audience, served
+    copies through its bindings, reads no per-item decision. A plan that binds no source
+    admits no decision, nor does one whose read failed (`_unread`). Its reads are private
+    work, as the check's own are."""
+    if counting:
+        checking = per_item_scope.checking_rows(serves=False)
+    elif (scope := per_item_scope.current()).items is per_item_scope.Items.ADMITTED:
+        checking = per_item_scope.bound(replace(scope, checks_rows=True))
+    else:
+        return None
+    with checking, private_work():
+        if not source_access.serves_copies([collection]):
+            return None
+        return await source_access.prepare(org, [collection])
+
+
+def _unread(plan: ReadPlan) -> bool:
+    """Whether a read of `plan` failed, so it admits nothing and a count under it was never
+    taken."""
+    return plan.failed or plan.unread
+
+
+async def _admitted(
+    plan: ReadPlan, collection: str, mirror: str, items: Mapping[str, str], *, counting: bool
+) -> set[str] | None:
+    """The keys of `items` (key -> its governing item in `mirror`) whose copy `plan`
+    admits; None when the plan's read failed during the check, which admits none. A check
+    that serves them marks the request once one is admitted, and serves none outside a
+    request, where no answer can be marked; one that counts marks nothing. Each key a check
+    that serves them admits is noted as a read of its governing item
+    (`request_work.note_served_item`), as `Admission.note_served` notes it, so what the
+    reader writes from it reaches only the people that item's list admits; a listing notes
+    those of its leg before its page is cut, as a search notes the copies it ranked."""
+    keys = await _open_keys(plan, collection, mirror, items)
+    if _unread(plan):
+        return None
+    if counting:
+        return keys
+    if not (keys and request_work.mark_mirrored()):
+        return set()
+    for key in keys:
+        request_work.note_served_item(mirror, items[key])
+    return keys
+
+
+def leg_size(limit: int) -> int:
+    """The mirror rows one page of a listing of `limit` reads."""
+    return min(2 * limit, MIRROR_FETCH_MAX)
+
+
+def read_on_size(read: int) -> int:
+    """The mirror rows a read on past `read` rows reads: three times as many, at least
+    `READ_ON_MIN`, `MIRROR_FETCH_MAX` in all. Each read on at least quadruples the rows
+    read, so three reach the cap from any leg."""
+    return min(max(3 * read, READ_ON_MIN), MIRROR_FETCH_MAX - read)
+
+
+def is_item_key(memory_key: str) -> bool:
+    """Whether `memory_key` is a per-item decision's key: a decision key with a list
+    origin's digest."""
+    return is_decision_key(memory_key) and _ITEM_KEY.search(memory_key) is not None
+
+
+async def admitted_keys(
+    org: str, collection: str, mirror: str, keys: Sequence[str], *, counting: bool = False
+) -> set[str]:
+    """Of `keys`, the per-item decisions of `mirror` whose active record the caller is
+    admitted to (`admit`, with `counting`), their records read in one statement."""
+    records = await _records(org, mirror, keys)
+    return await admit(org, collection, mirror, records, counting=counting)
+
+
+async def _records(org: str, mirror: str, keys: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """{key: its active record} for each of `keys` that is a decision of `mirror`, read in
+    one statement as private work; none read for no key."""
+    wanted = sorted(set(keys))
+    if not wanted:
+        return {}
+    with private_work():
+        held = await active_decision_records(org, mirror, wanted, ch=get_client())
+    return {r.memory_key: parse_record_json(r.record_json) for r in held}
+
+
+@dataclass(frozen=True)
+class Leg[R]:
+    """A bounded read of a collection's mirror in a listing's order (`read_leg`): its rows,
+    whether more follow them, the keys of the per-item decisions among them the caller is
+    admitted to, and the plan that checked them, which a read past them reuses (`read_on`)."""
+
+    rows: Sequence[R] = ()
+    full: bool = False
+    admitted: frozenset[str] = frozenset()
+    plan: ReadPlan | None = field(default=None, repr=False, compare=False)
+
+
+def _unread_leg() -> BackendUnavailableError:
+    """The error of a leg whose plan's read failed: a listing would serve, or count, a leg
+    it did not check."""
+    return BackendUnavailableError(
+        "the access check of the collection's per-item decisions failed; resend the call"
+    )
+
+
+async def read_leg[R](
+    org: str,
+    collection: str,
+    mirror: str,
+    limit: int,
+    read: Callable[[int], Awaitable[Sequence[R]]],
+    key_of: Callable[[R], str],
+    *,
+    counting: bool = False,
+) -> Leg[R]:
+    """The leg of a listing of `limit` over `mirror`, the live mirror of `collection`: at
+    most `leg_size(limit)` of its decisions by `read(n)`, which reads at most `n` of them in
+    the listing's order (one past the leg, to tell a full read), and the keys (`key_of`) of
+    those the caller is admitted to, checked in one batch under one plan (`admit`, with
+    `counting`). A caller whose plan binds no source, or that has none (a request cut to an
+    audience, a scope that serves no per-item content), reads nothing: it is admitted none,
+    so its answer is the same whatever the mirror holds. Raises BackendUnavailableError
+    when the plan's read failed, before the check or during it, so no caller mistakes an
+    unchecked leg for one that admits nothing."""
+    plan = await _plan(org, collection, counting=counting)
+    if plan is not None and _unread(plan):
+        raise _unread_leg()
+    if plan is None or not plan.sources:
+        return Leg()
+    return await _read_past(
+        org, collection, mirror, plan, Leg(), read, key_of, size=leg_size(limit), counting=counting
+    )
+
+
+async def read_on[R](
+    org: str,
+    collection: str,
+    mirror: str,
+    read: Callable[[int], Awaitable[Sequence[R]]],
+    key_of: Callable[[R], str],
+    leg: Leg[R],
+) -> Leg[R]:
+    """`leg`, the leg of a listing that folds them in and that `reads_on` says to read on,
+    with `read_on_size` more rows by `read(n)`, which reads past `leg`'s rows, checked under
+    the plan that checked `leg`: a page reads on three times at most before it finds an
+    admitted row, the mirror's end or `MIRROR_FETCH_MAX`."""
+    assert leg.plan is not None  # `reads_on` reads on only a leg read under a plan
+    size = read_on_size(len(leg.rows))
+    return await _read_past(org, collection, mirror, leg.plan, leg, read, key_of, size=size)
+
+
+async def _read_past[R](
+    org: str,
+    collection: str,
+    mirror: str,
+    plan: ReadPlan,
+    leg: Leg[R],
+    read: Callable[[int], Awaitable[Sequence[R]]],
+    key_of: Callable[[R], str],
+    *,
+    size: int,
+    counting: bool = False,
+) -> Leg[R]:
+    """`leg` and at most `size` more rows by `read(n)`, one past them telling a full read,
+    with the keys of those the caller is admitted to, checked under `plan` (`admit`, with
+    `counting`). The rows and their records are read as private work."""
+    with private_work():
+        rows = await read(size + 1)
+    full, rows = len(rows) > size, rows[:size]
+    items = _items(await _records(org, mirror, [k for r in rows if (k := key_of(r))]))
+    admitted = (
+        await _admitted(plan, collection, mirror, items, counting=counting) if items else set()
+    )
+    if admitted is None:
+        raise _unread_leg()
+    return Leg([*leg.rows, *rows], full, leg.admitted | admitted, plan)
+
+
+async def by_key(org: str, collection: str, memory_key: str) -> tuple[str, str] | None:
+    """(mirror, item): the mirror of `collection` whose per-item decision at `memory_key`
+    the caller is admitted to, and the item it governs from, which its citation may name
+    (`served_citation`); None for a request whose scope serves no per-item content, a key
+    of no per-item decision, a collection with no live mirror read through its items, and
+    a refused or orphaned decision. `memory.get` and `memory.history` ask once the
+    collection holds no row at the key: a kept decision a widening moved into the collection
+    keeps its key there (`decision_moves`)."""
+    if per_item_scope.current().items is not per_item_scope.Items.ADMITTED:
+        return None
+    if not is_item_key(memory_key):
+        return None
+    mirror = await item_mirror(org, collection)
+    if not mirror:
+        return None
+    item = await admitted_item(org, collection, mirror, memory_key)
+    return (mirror, item) if item else None
+
+
+async def admitted_item(org: str, collection: str, mirror: str, memory_key: str) -> str:
+    """The item of `mirror` the per-item decision at `memory_key` governs from, when the
+    caller is admitted to it (`admit`); '' for any other key, its record read in one
+    statement as private work."""
+    records = await _records(org, mirror, [memory_key])
+    if memory_key not in await admit(org, collection, mirror, records):
+        return ""
+    return governing_item(records[memory_key])
+
+
+async def collection_of_id(org: str, memory_id: str) -> tuple[str, str] | None:
+    """(collection, mirror) for an id whose live head is a per-item decision in the
+    collection's live mirror: the collection the caller reads as a viewer, as any id's
+    holder is reached (`id_namespace.one_reached_holder`: a soft-deleted collection, or
+    an unverified verdict, refuses), and the mirror read through its items. The id's
+    holders are those the request's `namespace_for_id` of it read
+    (`id_namespace.read_holders`). None for any other id, and for every refusal, so a
+    caller answers as for an id no namespace holds. Its reads are private work, as the
+    caller's read of the row in the mirror is until it admits the row (`admitted_keys`):
+    an id no namespace holds reads none of them."""
+    from server.memory.app.id_namespace import one_reached_holder, read_holders
+
+    with private_work():
+        for mirror in [n for n in await read_holders(org, memory_id) if is_mirror_name(n)]:
+            collection = await mirrors.home_of(org, mirror)
+            if collection == mirror or await item_mirror(org, collection) != mirror:
+                continue
+            if await one_reached_holder(org, [collection], Role.VIEWER):
+                return collection, mirror
+    return None
+
+
+@dataclass(frozen=True)
+class Folded[R]:
+    """One page of a listing with the collection's per-item decisions folded in: the rows
+    served in the listing's order, of which `per_item` came from the mirror (each the
+    row's index in `rows`), how many rows of each leg the page read (the next page's
+    positions advance by them, the refused mirror rows included), and whether a later page
+    may serve more: a collection row, an admitted mirror row, or the rows past a leg that
+    bounded the page."""
+
+    rows: list[R]
+    per_item: frozenset[int]
+    collection_read: int
+    mirror_read: int
+    more: bool
+
+
+def fold[R](
+    collection_rows: Sequence[R],
+    mirror_rows: Sequence[R],
+    mirror_full: bool,
+    admitted: Callable[[R], bool],
+    limit: int,
+    at: Callable[[R], datetime],
+) -> Folded[R]:
+    """Merge a page of the collection (`collection_rows`, newest first, read one past
+    `limit` so a row left over says more follow) with a leg of its mirror read in the same
+    order (`mirror_rows`, `mirror_full` when the leg stopped at its size), serving the
+    mirror rows `admitted` passes, newest first by `at`, a collection row first on a tie,
+    at most `limit`. A full leg that holds an admitted row bounds the page: a collection
+    row older than the leg's last row is not served, since an unread mirror row may come
+    first, so the page is short and both positions advance by what was read.
+
+    Neither the page nor `more` depends on a refused row: a full leg of refused rows alone
+    sets no bound, and a refused row left over says nothing follows, so a caller admitted
+    to none gets the page of a collection without them, whatever its limit. A page that
+    took every row of such a leg, or that ends the listing short of it, reads on past it
+    before it is served (`reads_on`); an admitted row past `MIRROR_FETCH_MAX` refused ones
+    comes on a later page, after collection rows older than it, or on none once the
+    collection's rows end first."""
+    served = [admitted(r) for r in mirror_rows]
+    # Newest first. The sort is stable, so on a tie a collection row comes first and each
+    # leg keeps its own order.
+    merged = sorted(
+        [(at(r), 0, i, r) for i, r in enumerate(collection_rows)]
+        + [(at(r), 1, j, r) for j, r in enumerate(mirror_rows)],
+        key=lambda t: t[0],
+        reverse=True,
+    )
+    boundary = at(mirror_rows[-1]) if mirror_full and any(served) else None
+    rows: list[R] = []
+    per_item: set[int] = set()
+    read = [0, 0]
+    for when, leg, index, row in merged:
+        if len(rows) == limit:
+            break
+        if leg == 0 and boundary is not None and when < boundary:
+            break
+        read[leg] += 1
+        if leg == 0:
+            rows.append(row)
+        elif served[index]:
+            per_item.add(len(rows))
+            rows.append(row)
+    more = read[0] < len(collection_rows) or boundary is not None or any(served[read[1] :])
+    return Folded(rows, frozenset(per_item), read[0], read[1], more)
+
+
+def reads_on(leg: Leg[Any], folded: Folded[Any]) -> bool:
+    """Whether a page that folded `leg` in reads the mirror on past it before it is served
+    (`read_on`): the leg was read under a plan, came back full and admits none, and the
+    page took every row of it, so a row past it may place on the page, or the page says
+    no more follow, so an admitted row past it would come on no page; never past
+    `MIRROR_FETCH_MAX` rows a page."""
+    took_all = folded.mirror_read == len(leg.rows)
+    return (
+        leg.plan is not None
+        and leg.full
+        and not leg.admitted
+        and (took_all or not folded.more)
+        and len(leg.rows) < MIRROR_FETCH_MAX
+    )
+
+
+__all__ = [
+    "DROPPED",
+    "MIRROR_FETCH_MAX",
+    "PER_ITEM",
+    "POOL_MAX",
+    "READ_ON_MIN",
+    "Admission",
+    "Folded",
+    "Leg",
+    "admit",
+    "admitted_item",
+    "admitted_keys",
+    "by_key",
+    "collection_of_id",
+    "first_admitted",
+    "fold",
+    "governing_item",
+    "is_item_key",
+    "item_mirror",
+    "item_mirrors",
+    "leg_size",
+    "read_leg",
+    "read_on",
+    "read_on_size",
+    "reads_on",
+    "said_in_item",
+    "served_address",
+    "served_citation",
+    "withhold_words",
+]

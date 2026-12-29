@@ -1,16 +1,17 @@
 """Lease rows against Postgres, on a database of the test's own (LOOM_PG_DSN): of takers
 racing for a free name one wins; a take refused by a live row draws no token and locks
-nothing; a taker after the expiry gets the name with a larger token while the first
-holder's renewal and release find nothing of theirs; the holder reads see a live row
-only; the rows of a prefix renewed within a window are read, expired ones too, and a
-presence take keeps the join time of a row renewed within its window; a takeover that
-asked `may_take_over` replaces only the expired row it read; a wave lands every name or
-none, and its release deletes only its own rows; the refusal fences and the ordered take
-hold rows; a release by holder name deletes only that holder's row; two processes
-contending for a lease, a claim or the provider configuration lock hold it one after the
-other, and a fresh database holds that lock once its migrations applied; the sweep
-deletes a dead holder's row; and the restore step empties the table and moves the token
-sequence above every token drawn before the restore (server/core/leases.py, `RowLease`)."""
+nothing, and a write fence it refuses names the row and its holder; a taker after the
+expiry gets the name with a larger token while the first holder's renewal and release
+find nothing of theirs; the holder reads see a live row only; the rows of a prefix
+renewed within a window are read, expired ones too, and a presence take keeps the join
+time of a row renewed within its window; a takeover that asked `may_take_over` replaces
+only the expired row it read; a wave lands every name or none, and its release deletes
+only its own rows; the refusal fences and the ordered take hold rows; a release by holder
+name deletes only that holder's row; two processes contending for a lease, a claim or the
+provider configuration lock hold it one after the other, and a fresh database holds that
+lock once its migrations applied; the sweep deletes a dead holder's row; and the restore
+step empties the table and moves the token sequence above every token drawn before the
+restore (server/core/leases.py, `RowLease`)."""
 
 from __future__ import annotations
 
@@ -23,10 +24,11 @@ from typing import Any
 
 import pytest
 
-from server.core import leases, pg
+from server.core import lease_writes, leases, pg
 from server.core.schema import pg_migrate
 from server.insights.store import provider_lock
 from server.settings import settings
+from server.transport._common import _busy_lease
 from tests.integration._pg_database import create_database, drop_database, own_database
 
 pytestmark = pytest.mark.asyncio
@@ -75,6 +77,28 @@ async def test_a_take_refused_by_a_live_row_draws_no_token_and_locks_nothing(dsn
     assert await pg.fetchval("SELECT last_value FROM loom.lease_tokens") == drawn
     # no transaction locked the row: its xmax is still the insert's 0
     assert await pg.fetchval("SELECT xmax::text FROM loom.leases WHERE name = 'busy'") == "0"
+    await held.release()
+
+
+async def test_a_write_fence_refused_by_a_live_row_names_the_row_and_its_holder(
+    dsn: str,
+) -> None:
+    held = await leases.take("fenced", ttl_s=30, holder="holder")
+    assert held is not None
+    drawn = await pg.fetchval("SELECT last_value FROM loom.lease_tokens")
+    with pytest.raises(lease_writes.FenceUnavailableError) as busy:
+        async with lease_writes.fenced("fenced"):
+            pytest.fail("a busy row was admitted")
+    with pytest.raises(lease_writes.FenceUnavailableError) as waited:
+        async with lease_writes.fenced_many(["fenced"], wait_s=0.5):
+            pytest.fail("a busy row was admitted")
+    assert (busy.value.kind, waited.value.kind) == ("busy", "admission_deadline")
+    for refused in (busy.value, waited.value):
+        lease = _busy_lease(refused)
+        assert lease is not None and (lease.name, lease.holder) == ("fenced", "holder")
+    assert await pg.fetchval("SELECT last_value FROM loom.lease_tokens") == drawn
+    assert await pg.fetchval("SELECT xmax::text FROM loom.leases WHERE name = 'fenced'") == "0"
+    assert (await _row("fenced"))["holder"] == "holder"
     await held.release()
 
 

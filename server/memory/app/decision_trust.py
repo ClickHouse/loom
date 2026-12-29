@@ -45,6 +45,7 @@ from pydantic import BaseModel
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
 from server.core.datetimes import as_aware_utc
+from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
 from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
@@ -87,7 +88,7 @@ from server.memory.domain.lineage import (
     parse_citation,
     pick_cited,
 )
-from server.memory.domain.provenance import copied_of
+from server.memory.domain.provenance import copied_of, copied_with, fenced_class
 from server.memory.domain.quote_turns import (
     flag_quote,
     precision_of,
@@ -218,6 +219,10 @@ class TrustFields:
     # reader.
     people: People | None = None
     people_addresses: PeopleAddresses | None = None
+    # The class the active record `people` was read from stores: '' for a record that
+    # stores none, and where no record was read. A row that carries the people names the
+    # copied class the record is read by (`apply_trust`).
+    people_class: str = ""
     # The decision's sources folded past the lineage cap: its live and kept folded edges.
     lineage_folded: int = 0
     # A read of the people fields alone (`_people_only`): only they are set on a model.
@@ -229,6 +234,8 @@ class TrustFields:
     # records went unread, and its pending proposed revision.
     review_kinds: list[str] | None = None
     proposed_revision: ProposedRevisionOut | None = None
+    # Where `proposed_revision` was stated: its document's namespace and address.
+    revision_source: DocAddress | None = None
 
     def offer_nothing(self) -> None:
         """No review action, for a read that could not decide which the caller may take."""
@@ -266,7 +273,7 @@ def took_part(caller: str, ids: CallerIds, origin: str, facts: ItemFacts | None)
     person keys among the keys of its participants and its speaker; a name never
     matches."""
     item = _item_facts(origin, facts)
-    if item is None or not caller.startswith(trust.HUMAN_PREFIX):
+    if item is None or not caller.startswith(HUMAN_PREFIX):
         return False
     return not item.participant_emails.isdisjoint(ids.spellings) or not (
         item.participant_keys.isdisjoint(ids.keys)
@@ -504,7 +511,8 @@ def declared_trust_fields(*models: type[BaseModel]) -> frozenset[str]:
 def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> None:
     """Set each trust field `model` declares from `t`, a row's computed fields or a decision
     row that carries them, and the people fields when `t` read or carries them; nothing
-    when `t` is None."""
+    when `t` is None. A model that takes its people from an active record names the class
+    that record is read by (`_name_people_class`)."""
     if t is None:
         return
     if not isinstance(t, TrustFields) or not t.people_only:
@@ -519,6 +527,40 @@ def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> N
         people, addresses = t, None
     if people is not None and isinstance(model, (DecisionPeopleFields, DecisionTrustOptional)):
         model.set_people(people, addresses)
+        if isinstance(t, TrustFields):
+            _name_people_class(model, t.people_class)
+
+
+def class_with_people(named: str, record_class: str) -> str:
+    """The class a memory row that names `named` names once it carries the people of its
+    decision's active record, which stores `record_class`: the copied class of the two
+    (`provenance.copied_with`), as a decision read names it (`decision.read_class`), and
+    `named` where that is none or the record stores no class, which is read by its row's."""
+    return (copied_with(record_class, named) if record_class else "") or named
+
+
+def _name_people_class(model: BaseModel, record_class: str) -> None:
+    """Name on `model`, a memory row of any type whose people were read from its decision's
+    active record, one that names no one included, the class that record is read by, as
+    a decision read names it (`decision.read_class`): the copied class of `record_class`,
+    the class the record stores, and of the class the row names, where there is one
+    (`class_with_people`). The fence then reads the people as text copied from outside
+    Loom, with the row's text beside them. A record that stores no class is read by its
+    row's, which the model names already, and a model that names no class is left as it
+    is: the fence reads a pack guidance entry's people on any class
+    (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`) and a conflict row's too, beside
+    any basis and with none (`prompt_fence.UNCLASSED_PEOPLE_UNDER`). A model that names
+    the class its row stores, '' for a row that stores none
+    (`DecisionTrustOptional.names_stored_class`), has the record's class joined to the
+    one that row is read by (`fenced_class`), by which the fence reads the row with no
+    record too (`prompt_fence.STORED_CLASS_UNDER`)."""
+    named = getattr(model, "source_class", None)
+    if not record_class or not isinstance(named, str):
+        return
+    stored = getattr(type(model), "names_stored_class", False)
+    read_by = class_with_people(fenced_class(named) if stored else named, record_class)
+    if read_by != named:
+        setattr(model, "source_class", read_by)  # noqa: B010 — the field is the model's, not BaseModel's
 
 
 def quote_out(
@@ -977,7 +1019,7 @@ async def caller_ids(org: str, actor: str) -> CallerIds:
     cannot be read: the handle alone would refuse a participant. An entity key that
     cannot load keys none and notes `decision_people: person_unread`, so the caller is
     matched by their spellings alone."""
-    if not actor.startswith(trust.HUMAN_PREFIX):
+    if not actor.startswith(HUMAN_PREFIX):
         return CallerIds()
     tied, known = await auth_aliases.verified_tie(org, trust.subject_of(actor))
     spellings = tuple(auth_aliases.lowered(tied))
@@ -1106,6 +1148,7 @@ async def trust_fields(
             out[mid].lead = people_lead(held.people)
             if people_wanted:
                 out[mid].people, out[mid].people_addresses = records.people[mid]
+                out[mid].people_class = held.source_class
     # Each mined decision's facts of the document its speaking edge quotes, else of the one
     # it cites, for whether the caller took part; absent where they could not be read.
     row_docs = (
@@ -1194,6 +1237,7 @@ async def _people_only(
         out[mid] = t = TrustFields(origin="", people_only=True)
         if mid in records.people:
             t.people, t.people_addresses = records.people[mid]
+            t.people_class = records.held[mid].source_class
     return out
 
 
@@ -1412,8 +1456,9 @@ async def _set_revisions(
         mid = str(_field(r, "memory_id"))
         p = held.get(mid)
         if p is not None:
-            doc = docs.get((p.doc_namespace, p.source_uri))
-            out[mid].proposed_revision = revision_out(p, active.get(mid), doc)
+            stated = (p.doc_namespace, p.source_uri)
+            out[mid].proposed_revision = revision_out(p, active.get(mid), docs.get(stated))
+            out[mid].revision_source = stated
 
 
 async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:
@@ -1669,8 +1714,8 @@ class ReviewTexts(NamedTuple):
     """What a decision's review records name by content hash: the decision's statement
     text at each (`texts`), and the class of each version copied from outside Loom, or
     `imported` for one that names no class (`copied`, `provenance.copied_of`), which a
-    record of a decision rewritten in Loom since names, so its texts are fenced as that
-    version's."""
+    record of a decision rewritten in Loom since names. The fence wraps a record's two
+    texts whatever class it names (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`)."""
 
     texts: dict[str, str | None]
     copied: dict[str, str]
@@ -2065,6 +2110,7 @@ __all__ = [
     "cited_doc",
     "cited_documents",
     "cited_facts",
+    "class_with_people",
     "decision_guidance",
     "declared_trust_fields",
     "edge_versions",

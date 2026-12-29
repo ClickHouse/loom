@@ -8,20 +8,25 @@ key read, read by id and history leave it out. Each statement of its list, searc
 retrieval and report over memory rows tests `reach_removed`, and so does one of its key
 read's and its history's; its read by id tests it in the server, on the head the id
 resolution fetched. A reader who holds the removed namespace, and an org with no removal
-entry, read the plain namespace filter; no reader holds an entry that names an erased
-namespace, and an org whose removal entries cannot all be read hides every row that
-carries one, from every reader (docs/architecture/labels.md). A document set of
-`insights.query` holds the document for the reader who holds the removed namespace alone.
+entry, read the plain namespace filter, under which a memory's list, search and retrieval
+select the label columns of the rows they serve and test none, and its report names
+none; no reader holds an entry that names an erased namespace, and an org whose removal
+entries cannot all be read hides every row that carries one, from every reader
+(docs/architecture/labels.md). A document set of `insights.query` holds the document for
+the reader who holds the removed namespace alone.
 The reads of a conversation turn, a record (now or at a world time), a session brief, a
 skill, a report, a working-memory block, a namespace snapshot, the evidence export and the
 run manifest leave such a row out too, and their statements over the labelled table test
 `reach_removed`; under the plain filter none of those statements names a label column,
-but for the reads that select whole rows (the snapshot and the report queue), which test
-none. A record whose writer's memory row takes the entry after the record was written is
-left out of the record reads too. The reads of the rows a hypothesis's status is derived
-from select their removals under the plain filter too, and test none. A hidden version of
-a memory reads as absent where it decides: a read at a past record time, the history and
-the change feed never serve the version before it.
+but for the reads that select the label columns whatever their scope (the snapshot and
+the report queue read whole rows; a working-memory render and the evidence export note
+each served row's label for the run's record), which test none. A record whose writer's
+memory row takes the entry after the record was written is left out of the record reads
+too. The reads of the rows a hypothesis's status is derived from select their removals
+under the plain filter too, and test none. A hidden version of a memory reads as absent
+where it decides: a read at a past record time, the history and the change feed never
+serve the version before it, and the history of a key whose head is hidden lists none of
+its versions.
 
 Seeds the label columns and the removal entries straight to the store: no op writes them
 yet. A server process adopts the entries within one grant cache TTL. Skips without
@@ -207,11 +212,19 @@ def _labelled(ch_client: Any, calls: dict[str, httpx.Response]) -> dict[str, lis
     return out
 
 
+# The keyed head read (`documents._read`) as the query log holds it, its parameters written
+# out: the newest rows of the named sources of one namespace, by the names alone.
+_KEYED_HEADS = re.compile(
+    r"FROM loom\.documents FINAL WHERE \(org = '[^']*'\) AND \(namespace = '[^']*'\)"
+    r" AND \(source_uri IN "
+)
+
+
 def _unconditioned(s: Statement) -> bool:
     """A statement that reads every row by design: the keyed head read writes share, to
-    whose row the reader applies the condition, or a corpus statistic, which serves no
-    row."""
-    keyed = "namespace = {ns:String}" in s.query and "source_uri IN {uris:Array(String)}" in s.query
+    whose row the reader applies the condition (`label_scope.admits`), or a corpus
+    statistic, which serves no row."""
+    keyed = _KEYED_HEADS.search(s.query) is not None
     return keyed or "avgdl" in s.query or "rankable_chunks" in s.query
 
 
@@ -382,6 +395,10 @@ def test_an_org_whose_removals_cannot_all_be_read_hides_every_row_that_carries_o
 # The memory tables a memory read serves rows from.
 _MEMORY = frozenset({"loom.memory", "loom.memory_embeddings", "loom.memory_chunks"})
 _WHO = {"agent": "bot", "user_id": "u1"}
+# What a bot's write of content from outside Loom declares: no label. A server that requires
+# sign-in refuses a bot's write that declares nothing after its run read nothing (422
+# `derivation_required`).
+_OUTSIDE: dict[str, Any] = {"labels": []}
 # Past the row's own excerpt, so memory.set writes the value's chunks too.
 _LONG = " ".join(f"The quarterly plan names goal {i} for the team." for i in range(40))
 _RETIRED = "plan_retired"
@@ -396,6 +413,14 @@ _NAMES_ONLY = (
     # (`key_match_precheck_sql`). The arm's own read of the rows tests the removals.
     "SELECT 1 AS any_key FROM ",
 )
+
+
+def _writers(mint_test_token: Any, org: str, *namespaces: str) -> dict[str, str]:
+    """A writer token of its own for each of `namespaces`: the server refuses `labels: []`
+    from a token whose run read another namespace than the one it writes (422
+    `derivation_required`, the token's run by `labels.token_run_key`), and a token that
+    wrote a namespace has read it."""
+    return {ns: mint_test_token(org=org, namespaces=[ns], roles=["writer"]) for ns in namespaces}
 
 
 def _seed_version(ch_client: Any, org: str, ns: str, key: str, entry: str, *, gone: bool) -> int:
@@ -516,13 +541,29 @@ def _untested(selects: dict[str, list[str]], test: re.Pattern[str]) -> dict[str,
     return {op: queries for op, queries in out.items() if queries}
 
 
+# The reads whose statements select the label columns of the rows they serve, whatever
+# their scope: a list page's card columns say what label each row carries
+# (`reads._LIST_CARD_COLUMNS`), and the legs and lookups of a search and of an ask read
+# them with each row for the run's record (`request_work.note_served_row`). A report
+# counts rows and selects none.
+_SERVES_LABELS = frozenset({"memory.list", "memory.search", "memory.ask"})
+
+
 def _tested(selects: dict[str, list[str]]) -> dict[str, list[str]]:
-    """Per call, the statements that read a label column."""
-    return {
-        op: [q[:160] for q in queries if "reach_removed" in q]
+    """Per call, its statements that name a label column under the plain filter: one that
+    tests it or selects the heads' removals for the server to test and, for a read that
+    serves no row's label (one not in `_SERVES_LABELS`), one that selects it."""
+    out = {
+        op: [
+            q[:160]
+            for q in queries
+            if _conditioned(q)
+            or _SELECTS_REMOVALS in q
+            or (op not in _SERVES_LABELS and _LABEL_COLUMN.search(q))
+        ]
         for op, queries in selects.items()
-        if any("reach_removed" in q for q in queries)
     }
+    return {op: queries for op, queries in out.items() if queries}
 
 
 @pytest.mark.slow
@@ -541,7 +582,7 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
     _erase(ch_client, org, erased)
     _removals(ch_client, org, target, removed)
     _removals(ch_client, org, other, erased)
-    writer = mint_test_token(org=org, namespaces=[target, other], roles=["writer"])
+    writers = _writers(mint_test_token, org, target, other)
     for ns, key, value in (
         (target, _KEY, _LONG),
         (target, _RETIRED, "The retired plan named one goal."),
@@ -549,9 +590,9 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
     ):
         ok(
             control_plane_url,
-            writer,
+            writers[ns],
             "memory.set",
-            {"org": org, "namespace": ns, **_WHO, "memory_key": key, "value": value},
+            {"org": org, "namespace": ns, **_WHO, **_OUTSIDE, "memory_key": key, "value": value},
         )
     # The label columns are seeded on the written rows: a row written after the seed
     # would not carry them.
@@ -616,7 +657,14 @@ def test_a_lapsed_removal_hides_the_memory_from_a_reader_who_does_not_hold_it(
         control_plane_url,
         other_writer,
         "memory.set",
-        {"org": other_org, "namespace": target, **_WHO, "memory_key": _KEY, "value": _LONG},
+        {
+            "org": other_org,
+            "namespace": target,
+            **_WHO,
+            **_OUTSIDE,
+            "memory_key": _KEY,
+            "value": _LONG,
+        },
     )
     calls = _memory_calls(control_plane_url, other_writer, other_org, target)
     assert _KEY in _keys(calls)["memory.list"]
@@ -685,7 +733,7 @@ def _versions(calls: dict[str, httpx.Response]) -> list[int]:
 
 def _set(base: str, token: str, org: str, ns: str, key: str) -> str:
     """Write the memory and answer its id."""
-    body = {"org": org, "namespace": ns, **_WHO, "memory_key": key, "value": _TEXT}
+    body = {"org": org, "namespace": ns, **_WHO, **_OUTSIDE, "memory_key": key, "value": _TEXT}
     return str(ok(base, token, "memory.set", body)["memory_id"])
 
 
@@ -714,10 +762,11 @@ def test_a_lapsed_removal_hides_the_memory_from_its_keyed_and_id_reads(
     version is a tombstone carrying it over a live version without it. The entries are
     written before any read, so the org's first summary read holds them.
 
-    A key read and an id read answer as for a missing row, and a history leaves out each
-    version that carries the entry: a hidden tombstone hides its key, and the version
-    under it does not answer for it. The key read and the history test the removals where
-    versions are resolved; the id read finds no namespace for the id, since its resolution
+    A key read and an id read answer as for a missing row, and the history lists no
+    version of a key whose head carries the entry (docs/architecture/labels.md, "A hidden
+    head drops its key"): a hidden tombstone hides its key, and the version under it does
+    not answer for it. The key read and the history test the removals where versions are
+    resolved; the id read finds no namespace for the id, since its resolution
     leaves out the head the scope does not admit, and reads no row by it. A reader who
     holds the removed namespace, and an org with no removal entry, read under the plain
     filter, and the id resolution selects no label column for them. An unread summary
@@ -751,16 +800,17 @@ def test_a_lapsed_removal_hides_the_memory_from_its_keyed_and_id_reads(
     )
     _adopted_everywhere(removed_at)
     calls = _keyed_calls(control_plane_url, lacking, org, target, ids[_KEY])
-    assert _finds(calls) == set() and head not in _versions(calls)
+    # The history reads each key's head under the whole condition (`past_time._HEADS_LEG_SQL`),
+    # so it serves no version of a key whose head is hidden.
+    assert _finds(calls) == set() and _versions(calls) == []
     selects = _selects(ch_client, calls)
     for op in ("memory.get", "memory.history"):
         assert any(_REMOVALS_TERM.search(q) for q in selects[op]), (op, selects[op])
     assert _resolved_in_the_server(selects["memory.get_by_id"]), selects["memory.get_by_id"]
-    # The tombstone hides its key: the live version under it answers neither read, and
-    # the history lists that version alone.
+    # The tombstone hides its key as a live head does: the live version under it answers
+    # neither read, and the history lists no version of the key.
     retired = _keyed_calls(control_plane_url, lacking, org, target, ids[_RETIRED], _RETIRED)
-    listed = _versions(retired)
-    assert _finds(retired) == set() and listed and max(listed) < tomb, listed
+    assert _finds(retired) == set() and _versions(retired) == []
 
     # A reader who holds the removed namespace reads the memory and the tombstone in the
     # key's history, under the plain filter.
@@ -1030,9 +1080,40 @@ def _write_record(base: str, token: str, org: str, target: str) -> str:
             "schema_name": _SCHEMA["name"],
             "memory_key": _KEY,
             "fields": {"owner": {"value": "ana"}},
+            **_OUTSIDE,
         },
     )
     return str(written["record_id"])
+
+
+def _write_turn(base: str, token: str, org: str, target: str) -> None:
+    """Append the turn of `_THREAD` as `token`, an admin's, in a namespace that records
+    conversations: one whose switch nobody set stores no turn (`conversation.set_logging`)."""
+    at = {"org": org, "namespace": target}
+    ok(base, token, "conversation.set_logging", {**at, "enabled": True})
+    turn = {**at, "agent": "bot", "thread_id": _THREAD, "role": "user", "content": _TEXT}
+    stored = ok(base, token, "conversation.append", turn)
+    assert stored["stored"], stored
+
+
+def _write_skill(base: str, token: str, org: str, target: str) -> None:
+    """Save the skill as `token` and publish its draft as another administrator of the
+    namespace: a draft is served to no reader until it is published, and its saver
+    publishes no draft of their own (`skill.decide`)."""
+    from server.auth.jwt import mint_token
+
+    at = {"org": org, "namespace": target}
+    saved = ok(base, token, "skill.save", {**at, "files": folder(_SKILL, description=_TEXT)})
+    reviewer = mint_token(
+        subject="label-lapse-reviewer",
+        org=org,
+        namespaces=[target],
+        roles=["admin"],
+        ttl_seconds=600,
+        is_service_account=False,
+    )
+    approved = {"revision": saved["revision"], "approved_sha256": saved["content_sha256"]}
+    ok(base, reviewer, "skill.decide", {**at, "name": _SKILL, "decision": "publish", **approved})
 
 
 @dataclass(frozen=True)
@@ -1040,9 +1121,10 @@ class _Plane:
     """One labelled table: a write of its row, a seed of the entry on that row, and the read
     op that serves it. `tested` says a statement of the read tests the removals; a read
     that names the rows by the names alone applies the condition to the rows it fetched.
-    `whole_rows` says the read selects every column of a row, the label columns among
-    them, whatever its scope, so under the plain filter it tests them and names them
-    nowhere else."""
+    `selects_labels` says the read selects the label columns of its rows whatever its
+    scope: it reads every column of a row, or it notes each row it serves with the row's
+    label for the run's record (`request_work.note_served_row`). Under the plain filter
+    such a read selects them and tests none."""
 
     table: str
     write: Callable[[str, str, str, str], object]  # (base, token, org, namespace)
@@ -1052,25 +1134,13 @@ class _Plane:
     served: Callable[[dict[str, Any]], bool]
     role: str = "viewer"
     tested: bool = True
-    whole_rows: bool = False
+    selects_labels: bool = False
 
 
 _PLANES = {
     "conversation": _Plane(
         "loom.conversations",
-        lambda base, token, org, ns: ok(
-            base,
-            token,
-            "conversation.append",
-            {
-                "org": org,
-                "namespace": ns,
-                "agent": "bot",
-                "thread_id": _THREAD,
-                "role": "user",
-                "content": _TEXT,
-            },
-        ),
+        _write_turn,
         _rewritten("loom.conversations"),
         "conversation.get",
         {"agent": "bot", "thread_id": _THREAD, "include_messages": True},
@@ -1117,12 +1187,7 @@ _PLANES = {
     ),
     "skill": _Plane(
         "loom.skills",
-        lambda base, token, org, ns: ok(
-            base,
-            token,
-            "skill.save",
-            {"org": org, "namespace": ns, "files": folder(_SKILL, description=_TEXT)},
-        ),
+        _write_skill,
         _rewritten("loom.skills"),
         "skill.list",
         {"namespace_scope": "this", "kind": "team", "state": "all"},
@@ -1151,7 +1216,7 @@ _PLANES = {
         {},
         lambda out: bool(out["reports"]),
         # The queue reads every column of a report but its search reference.
-        whole_rows=True,
+        selects_labels=True,
     ),
     "working_memory": _Plane(
         "loom.working_memory",
@@ -1159,12 +1224,15 @@ _PLANES = {
             base,
             token,
             "working_memory.set",
-            {"org": org, "namespace": ns, "agent": "bot", "content": _TEXT},
+            {"org": org, "namespace": ns, "agent": "bot", "content": _TEXT, **_OUTSIDE},
         ),
         _versioned("loom.working_memory"),
         "working_memory.render",
         {"agent": "bot"},
         lambda out: out["block_count"] > 0,
+        # A render reads each block's label columns: the run's record takes them of the
+        # blocks it answers (`scratchpad.note_served_blocks`).
+        selects_labels=True,
     ),
     "snapshot": _Plane(
         "loom.memory",
@@ -1175,7 +1243,7 @@ _PLANES = {
         lambda out: any(m["memory_key"] == _KEY for m in out["memories"]),
         role="admin",
         # A snapshot copies each row whole, so a restore keeps a hidden row hidden.
-        whole_rows=True,
+        selects_labels=True,
     ),
     "evidence_export": _Plane(
         "loom.memory_chunks",
@@ -1194,6 +1262,9 @@ _PLANES = {
         "memory.export_evidence",
         {"kind": "chunks"},
         lambda out: any(c["content"] == _TEXT for c in out["chunks"]),
+        # An export reads each chunk's label columns: the run's record takes them of the
+        # chunks it serves (`read_receipts.note_served_rows`).
+        selects_labels=True,
     ),
     "run_manifest": _Plane(
         "loom.memory",
@@ -1241,13 +1312,14 @@ def _carried(
     }
 
 
-def _labelled_plain(stmts: list[Statement], *, whole_rows: bool) -> list[str]:
+def _labelled_plain(stmts: list[Statement], *, selects_labels: bool) -> list[str]:
     """The statements of a read under the plain filter that name a label column: one that
-    tests it, or, unless the read selects whole rows, one that selects it."""
+    tests it, or, unless the read selects the label columns whatever its scope
+    (`_Plane.selects_labels`), one that selects it."""
     return [
         s.query[:200]
         for s in stmts
-        if _conditioned(s.query) or (not whole_rows and _LABEL_COLUMN.search(s.query))
+        if _conditioned(s.query) or (not selects_labels and _LABEL_COLUMN.search(s.query))
     ]
 
 
@@ -1259,8 +1331,8 @@ def test_a_lapsed_removal_hides_the_row_of_each_labelled_table(
     """The read leaves the row out for a reader who does not hold the removed namespace, and
     one of its statements over the table tests the removals (`tested`); a reader who holds
     it, and a reader of another org with the same names and no removal entry, read the row
-    under the plain filter, whose statements over the table name no label column
-    (`_labelled_plain`)."""
+    under the plain filter, whose statements over the table test no label column and
+    select one only for a read that selects them whatever its scope (`_labelled_plain`)."""
     _skip_under_postgres(control_plane_url)
     p = _PLANES[plane]
     label = plane.replace("_", "-")
@@ -1296,7 +1368,7 @@ def test_a_lapsed_removal_hides_the_row_of_each_labelled_table(
     calls = read(holding)
     assert p.served(calls[p.op].json()), plane
     stmts = _over(ch_client, calls, frozenset({p.table}))[p.op]
-    assert not _labelled_plain(stmts, whole_rows=p.whole_rows), plane
+    assert not _labelled_plain(stmts, selects_labels=p.selects_labels), plane
 
     other = unique_org(f"label-plain-{label}")
     p.write(
@@ -1310,7 +1382,7 @@ def test_a_lapsed_removal_hides_the_row_of_each_labelled_table(
         lambda: served(plain, other), max_wait=30.0, description=f"the other org's {plane} row"
     )
     stmts = _over(ch_client, read(plain, other), frozenset({p.table}))[p.op]
-    assert stmts and not _labelled_plain(stmts, whole_rows=p.whole_rows), plane
+    assert stmts and not _labelled_plain(stmts, selects_labels=p.selects_labels), plane
 
 
 def _record_reads(base: str, token: str, org: str, ns: str, record_id: str) -> dict[str, bool]:
@@ -1373,9 +1445,13 @@ def test_a_lapsed_removal_its_writers_row_takes_after_the_record_hides_the_recor
 
 
 # The read of the rows a hypothesis's status is derived from (`reads.kind_heads`), which
-# selects each row's removals whatever the caller reads: whether an experiment counts for a
-# hypothesis compares the entries both carry.
-_KIND_HEADS = re.compile(r"AS head_value,\s*reach_removed\s+FROM loom\.memory FINAL")
+# selects each row's label columns whatever the caller reads: whether an experiment counts
+# for a hypothesis compares the removals both carry, and a row the request is served is
+# noted with its label for the request's audit row (`audit_label.note`).
+_KIND_HEADS = re.compile(
+    r"AS head_value,\s*reach_removed,\s*source_class,\s*namespace,\s*input_namespaces,"
+    r"\s*label_set_id\s+FROM loom\.memory FINAL"
+)
 
 
 @pytest.mark.slow
@@ -1383,8 +1459,8 @@ def test_the_kind_heads_select_their_removals_and_test_none_under_the_plain_filt
     control_plane_url: str, mint_test_token: Any, ch_client: Any
 ) -> None:
     """In an org with no removal entry, each op that reads the rows a hypothesis's status is
-    derived from selects their removals in that read's select list alone, and none of its
-    statements over memory rows tests a label column."""
+    derived from selects their removals and label set in that read's select list alone, and
+    none of its statements over memory rows tests a label column."""
     _skip_under_postgres(control_plane_url)
     org, ns = unique_org("label-plain-kinds"), f"k-{uuid.uuid4().hex[:6]}"
     token = mint_test_token(org=org, namespaces=[ns], roles=["admin"])
@@ -1418,7 +1494,8 @@ def test_the_kind_heads_select_their_removals_and_test_none_under_the_plain_filt
         assert heads, op
         for query in heads:
             listed, _, rest = query.partition("FROM loom.memory FINAL")
-            assert _LABEL_COLUMN.findall(listed) == ["reach_removed"], (op, query[:300])
+            columns = _LABEL_COLUMN.findall(listed)
+            assert columns == ["reach_removed", "label_set_id"], (op, query[:300])
             assert not _LABEL_COLUMN.search(rest), (op, query[:300])
         assert not [s.query[:200] for s in stmts if _conditioned(s.query)], op
 
@@ -1457,9 +1534,9 @@ def test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads(
     asyncio.run(
         _pg(dsn, (_PG_REMOVAL, (org, target, removed)), (_PG_REMOVAL, (org, other, erased)))
     )
-    writer = mint_test_token(org=org, namespaces=[target, other], roles=["writer"])
+    writers = _writers(mint_test_token, org, target, other)
     ids = {
-        key: _set(control_plane_url, writer, org, ns, key)
+        key: _set(control_plane_url, writers[ns], org, ns, key)
         for ns, key in ((target, _KEY), (other, _ERASED))
     }
     lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
@@ -1497,12 +1574,14 @@ def test_a_lapsed_removal_hides_the_authoritys_head_from_its_keyed_and_id_reads(
     # An unread summary (more entries than one read takes) hides the head from the reader
     # who holds the entry too.
     asyncio.run(_pg(dsn, (_PG_PADDING, (org, target, f"pad-{tag}-", _REMOVALS_MAX + 1))))
+    padded_at = time.monotonic()
 
     wait_until(
         lambda: not _found_by_key(control_plane_url, holding, org, target),
         max_wait=_ADOPTED_S,
         description="the summary unread",
     )
+    _adopted_everywhere(padded_at)
     assert _finds(_keyed_calls(control_plane_url, holding, org, target, ids[_KEY])) == set()
 
 
@@ -1518,7 +1597,7 @@ def test_a_lapsed_removal_hides_the_authoritys_working_memory_block(
     target, removed = f"t-{tag}", f"r-{tag}"
     at = {"org": org, "namespace": target, "agent": "bot"}
     writer = mint_test_token(org=org, namespaces=[target], roles=["writer"])
-    ok(control_plane_url, writer, "working_memory.set", {**at, "content": _TEXT})
+    ok(control_plane_url, writer, "working_memory.set", {**at, "content": _TEXT, **_OUTSIDE})
     lacking = mint_test_token(org=org, namespaces=[target], roles=["viewer"])
     holding = mint_test_token(org=org, namespaces=[target, removed], roles=["viewer"])
     assert _found(post(control_plane_url, lacking, "working_memory.get", at))

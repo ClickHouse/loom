@@ -24,6 +24,7 @@ import pytest
 from server.core.field_classes import Declaration
 from server.observability import degradations
 from server.settings import settings
+from server.tracker.app import registry_sources
 from server.tracker.domain import store_loom
 from server.tracker.domain.errors import TrackerUnavailable
 from server.tracker.domain.sources import DbSource
@@ -296,25 +297,21 @@ async def test_a_binding_another_process_registered_is_read_as_one(
     see it as a binding on Loom's store, whose similar items are Loom's search's, with no
     read of the tracker's own."""
     from server.tracker.api.models import TrackerSimilarInput
-    from server.tracker.app import registry_sources
     from server.tracker.app.similar import handle_tracker_similar
     from server.tracker.app.source import tracker_source
 
     tl.bind(monkeypatch, tl.loom_row(spec=SPEC))
     tl.reach(monkeypatch, {"team": True})
     registry_sources.reset_for_tests()  # registered by another process: not seen here yet
-
-    class _Refreshing(tl.LoomGate):
-        async def refresh_sources(self) -> None:
-            registry_sources.reset_for_tests([tl.loom_row(spec=SPEC)])
-
-    gate = tl.install(monkeypatch, _Refreshing())
+    gate = _Registering(finds_at=1)
+    tl.install(monkeypatch, gate)
     _searching(monkeypatch)
     try:
         out = await handle_tracker_similar(
             TrackerSimilarInput(org=tl.ORG, namespace=tl.NAMESPACE, text="widget crash")
         )
         assert out.legs == {"search": "empty"}
+        assert gate.look_ups == 1
         assert gate.statements == [] and gate.edge_calls == []
         registry_sources.reset_for_tests()
         assert await tracker_source(tl.ORG, tl.NAMESPACE).reads_loom()
@@ -353,6 +350,21 @@ def _changed_since(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
     if "since" not in params:
         return []
     return [{"source_id": REF, "title": "widget hangs", "body": "on save", "updated_at": PASSED_AT}]
+
+
+@dataclass
+class _Registering(tl.LoomGate):
+    """A gate whose registry another process writes: each refresh is counted in `look_ups`,
+    and from refresh `finds_at` on (never while it is 0) this process's snapshot holds the
+    binding on Loom's store."""
+
+    finds_at: int = 0
+    look_ups: int = 0
+
+    async def refresh_sources(self) -> None:
+        self.look_ups += 1
+        if self.finds_at and self.look_ups >= self.finds_at:
+            registry_sources.reset_for_tests([tl.loom_row(spec=SPEC)])
 
 
 class _Index:
@@ -434,12 +446,14 @@ class _VectorWorld:
         """Each call of the index, each text embedded, each cursor read, each row written."""
         return [*self.index.calls, *self.embedder.texts, *self.cursor.reads, *self.index.inserted]
 
-    async def check(self, issue_number: int = 0) -> dict[str, Any]:
+    async def check(self, issue_number: int = 0, *, related_prs: bool = True) -> dict[str, Any]:
         """The duplicate check of `DRAFT`, filed as the item `issue_number` when one is
         given, with its clock readings left out: each leg's `ms`, and the values of
         `query.timings_ms`, whose keys stay, where the reply's `query` holds them. The
         request's notes are kept in `notes`. Every background catch-up is awaited first, so
-        the calls kept are all the calls made."""
+        the calls kept are all the calls made. `related_prs` off leaves the related change
+        request search out: a check addresses a namespace the snapshot lacks as a code
+        namespace, and that search then runs over it."""
         from server.tracker.api.models import TrackerDuplicateCheckInput
         from server.tracker.app import dupcheck
         from server.tracker.app import similar as tsim
@@ -447,7 +461,11 @@ class _VectorWorld:
         degradations.begin()
         out = await dupcheck.handle_tracker_duplicate_check(
             TrackerDuplicateCheckInput(
-                org=tl.ORG, namespace=tl.NAMESPACE, issue_number=issue_number, **DRAFT
+                org=tl.ORG,
+                namespace=tl.NAMESPACE,
+                issue_number=issue_number,
+                related_prs=related_prs,
+                **DRAFT,
             )
         )
         await asyncio.gather(*tsim._BACKGROUND)
@@ -743,6 +761,43 @@ async def test_a_duplicate_check_the_binding_refuses_answers_as_a_tracker_that_c
     assert world.reached() == [] and world.fits == []
     assert world.gate.statements == [] and world.gate.scopes == []
     assert world.notes == notes
+
+
+@pytest.mark.parametrize(
+    ("finds_at", "views"),
+    [
+        pytest.param(0, {"team": True}, id="registered_nowhere"),
+        pytest.param(2, {"team": True}, id="registered_after_the_look_up"),
+        pytest.param(
+            2,
+            {"team": None},
+            id="registered_after_the_look_up_under_a_grant_that_could_not_be_verified",
+        ),
+    ],
+)
+async def test_a_duplicate_check_binds_its_source_once_and_answers_the_refusal_of_that_bind(
+    monkeypatch: pytest.MonkeyPatch, finds_at: int, views: dict[str, bool | None]
+) -> None:
+    """A duplicate check of a namespace its source's look-up does not find answers as for a
+    tracker that cannot serve, every leg down as not configured, after that one look-up,
+    also where a binding of the namespace is registered after it. For that answer no fit is
+    read, its tracker source sends no statement, no scope is built, nothing is embedded and
+    no row or cursor of the index is read or written."""
+    world = _vector_world(monkeypatch, views=views, rows=INDEXED, cursor=PASSED_AT)
+    registry_sources.reset_for_tests()  # this process's snapshot lacks the namespace
+    gate = _Registering(respond=_changed_since, finds_at=finds_at)
+    world.gate = tl.install(monkeypatch, gate)
+    try:
+        reply = await world.check(related_prs=False)
+    finally:
+        registry_sources.reset_for_tests()
+    assert reply == _unavailable(
+        "unconfigured", "the tracker namespace is not configured to serve this read"
+    )
+    assert gate.look_ups == 1
+    assert world.reached() == [] and world.fits == []
+    assert gate.statements == [] and gate.scopes == []
+    assert world.notes == []
 
 
 async def test_a_duplicate_check_over_a_read_scope_that_cannot_be_read_answers_under_the_failed_read(

@@ -10,7 +10,10 @@ process runs the decision mining worker (DECISION_MINING_MIGRATION), before whic
 process mines in its sync pass and none of them is kept. A chat source's channels waiting
 for the notice that names mining are taken from its answer's channels, read from the same
 sync state. A source whose documents are never mined is served why, its other fields left
-at their zero values.
+at their zero values; a source under a window says so (`rolling`), since its decisions
+are removed with the window, and its switch reads on only once an admin turned it on
+(`mining.switch_of`): a worker-fed source's window is its terms in force, which the
+caller reads (`source_windows.window`).
 """
 
 from __future__ import annotations
@@ -29,13 +32,19 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app.mining_budget import utc_day
 from server.knowledge.app.source_notices import notice_sha256
-from server.knowledge.domain import mining, mining_defaults
+from server.knowledge.domain import mining, mining_defaults, rolling
 from server.knowledge.domain.mail_guard import SHAPE as EMAIL_SHAPE
 from server.knowledge.domain.slack import MINING_PENDING_NOTICE
-from server.knowledge.domain.source_controls import MiningOptions, mining_options
+from server.knowledge.domain.source_controls import (
+    MiningOptions,
+    mining_json_of,
+    mining_options,
+    mining_switch,
+)
 from server.knowledge.domain.sources import KnowledgeSource, is_assigned
 from server.knowledge.store import decision_mining as mining_store
 from server.knowledge.store import mining_spend
+from server.knowledge.store import source_controls as controls_store
 from server.observability import degradations
 from server.settings import settings
 
@@ -48,6 +57,7 @@ async def views(
     mail: Collection[str] | None,
     waiting: Mapping[str, KnowledgeSourceMiningNotice],
     *,
+    windows: Mapping[str, rolling.Rolling | None],
     op: str,
 ) -> dict[str, KnowledgeSourceMiningView]:
     """source name -> its view, for each of `sources` (a source with its stored mining
@@ -58,14 +68,17 @@ async def views(
     cards hold mail fields (None when the cards were unread: an assigned source's origin,
     which its card's shape decides, and the default reason that names it are then left
     empty), and `waiting`, by source name, its channels waiting for the notice that names
-    mining (`pending_notice`). A failed read is noted for `op`."""
+    mining (`pending_notice`), and `windows`, by source name, the window each source is
+    under (`source_windows.window`). A failed read is noted for `op`."""
     # It imports the sources module, which imports this one.
     from server.knowledge.app.decision_mining import backfilling
 
     out: dict[str, KnowledgeSourceMiningView] = {}
     minable: list[tuple[KnowledgeSource, str]] = []
+    windowed = {name for name, window in windows.items() if window is not None}
     for src, raw in sources:
-        if why := mining.refusal(src):
+        windowed_out = src.name in windowed and mining.window_refuses(src)
+        if why := mining.refusal(src) or (mining.WINDOWED_NOT_MINED if windowed_out else ""):
             out[src.name] = KnowledgeSourceMiningView(not_mined=why)
         else:
             minable.append((src, raw))
@@ -73,7 +86,9 @@ async def views(
         return out
     spent: Mapping[str, float] = {}
     starting: set[str] = set()
-    if counts is not None and (on := [s for s, raw in minable if mining.mines(s, raw)]):
+    if counts is not None and (
+        on := [s for s, raw in minable if mining.mines(s, raw, windowed=s.name in windowed)]
+    ):
         spent, starting = await asyncio.gather(
             _or_empty(
                 mining_spend.for_day(
@@ -88,7 +103,8 @@ async def views(
         sid = src.source_id
         stored = mining_options(raw)
         options = MiningOptions.of(stored)
-        switch = mining.switch_of(src, raw)
+        is_rolling = src.name in windowed
+        switch = mining.switch_of(src, raw, windowed=is_rolling)
         c = (counts or {}).get(sid) or mining_store.Counts()
         shown = names.get(src.name, {})
         origin = reason = ""
@@ -96,7 +112,13 @@ async def views(
         if mail is not None or not is_assigned(src):
             shape = EMAIL_SHAPE if mail and sid in mail else None
             origin = mining_defaults.source_origin(src.kind, shape)
-            reason = mining_defaults.shown_reason(mining_defaults.stored_reason(stored), switch)
+            reason = mining_defaults.stored_reason(stored)
+            # A rolling source's switch stored on that no admin turned on is off for being
+            # rolling, whatever default stored it.
+            stored_on = mining_switch(raw) if is_assigned(src) else src.mine_decisions
+            if is_rolling and stored_on and not switch:
+                reason = mining_defaults.ROLLING
+            reason = mining_defaults.shown_reason(reason, switch, rolling=is_rolling)
         out[src.name] = KnowledgeSourceMiningView(
             mine_decisions=switch,
             origin=origin,
@@ -124,6 +146,7 @@ async def views(
             quiet_period_s=options.quiet_s(settings.knowledge_mining_quiet_period_seconds),
             quiet_period_default=options.quiet_period_s is None,
             pending_notice=waiting.get(src.name),
+            rolling=is_rolling,
         )
     return out
 
@@ -142,6 +165,24 @@ def pending_notice(
     )
 
 
+async def stored_options(
+    org: str, namespace: str, sources: Sequence[KnowledgeSource], *, op: str
+) -> dict[str, str]:
+    """source name -> its stored mining options (`Controls.mining_json`), for each of
+    `sources` whose switch is in its controls (`mining.switch_in_controls`), read from
+    their controls rows in one statement: the switch `mining.mines` reads. A source whose
+    row is absent or unreadable has none, and so has every one when the read fails, which
+    is noted for `op`: their switch reads off."""
+    held = [s for s in sources if mining.switch_in_controls(s)]
+    if not held:
+        return {}
+    names = [s.name for s in held]
+    rows = await _or_empty(controls_store.read_controls(org, namespace, names), {}, op)
+    return {
+        s.name: mining_json_of(rows.get(s.name), kind=s.kind, source_id=s.source_id) for s in held
+    }
+
+
 async def _or_empty[T](read: Awaitable[T], empty: T, op: str) -> T:
     """`read`'s answer, or `empty` when it fails, noted for `op`."""
     try:
@@ -151,4 +192,4 @@ async def _or_empty[T](read: Awaitable[T], empty: T, op: str) -> T:
         return empty
 
 
-__all__ = ["pending_notice", "views"]
+__all__ = ["pending_notice", "stored_options", "views"]

@@ -8,7 +8,8 @@ time:
 - `models` names the serving model first, which searches embed with (`serving_model`),
   and while the namespace switches the model it switches to. The writer queues each chunk
   it writes under both (`queued_models`), and `advance` queues every live chunk that has
-  no vector under the second.
+  a vector under the first, or is queued for one, and has none under the second: a chunk
+  outside its org's embedding cap, which has neither, is never queued.
 - `retired` names the models whose space is being deleted: the old serving model after a
   flip, or a model a boot abandoned. `advance` deletes them once a read of the row confirms
   it still retires them, then clears them.
@@ -26,18 +27,27 @@ to repeat or to run twice at once. The `metering` counts of chunks without a vec
 writes are approximate: the next exact read narrows a drift, and at the flip only the step
 whose compare-and-set wins writes the new model's count. ClickHouse-only and Lite have no
 content namespace and read nothing here.
+
+Each pass of the embedding drain steps every switching row of the cell (`step_all`), under
+one lease, so a namespace with no writes still takes its steps: its backfill is queued,
+and it flips and frees its place among the switches once the drain filled its new space.
 """
 
 from __future__ import annotations
 
 import logging
+from typing import Final
 
-from server.core import ch, content_directory, governance_journal, pg
+from server.core import ch, content_directory, governance_journal, leases, org_registry, pg
 from server.core.content_directory import Entry, NamespaceNotPlaced
 from server.knowledge.store import content_vectors as store
 from server.settings import settings
+from server.workers import pass_context
 
 log = logging.getLogger(__name__)
+
+STEP_LEASE = "content-model-switch"
+LEASE_KINDS: Final = (STEP_LEASE,)
 
 
 def serving_model(entry: Entry) -> str:
@@ -106,7 +116,7 @@ async def _covered(entry: Entry) -> tuple[bool, list[_Delta]]:
     for client in clients:
         found = await store.backfill(client, entry.org_id, entry.ns_id, serving, model)
         if found.unqueued:
-            await store.requeue(client, entry.org_id, entry.ns_id, model)
+            await store.requeue(client, entry.org_id, entry.ns_id, serving, model)
         deltas += [
             (client, serving, found.unserved - found.counted_unserved),
             (client, model, found.unembedded - found.counted_unembedded),
@@ -183,3 +193,31 @@ async def advance(entry: Entry) -> Entry:
     await _count(entry, [(c, m, n) for c, m, n in deltas if m == model])
     log.info("content model switch: a namespace now serves its new model")
     return await _retire(flipped)
+
+
+async def step_all() -> int:
+    """Under the steps' lease, take the next step of each switching namespace of the cell,
+    one at a time (`advance`), skipping the orgs that take no work. A step that fails, its
+    shard unreachable say, is noted on the pass and the others go on. The namespaces
+    stepped; 0 while another process holds the lease."""
+    refused = await org_registry.work_refused()
+    if refused is None:
+        return 0
+    try:
+        async with leases.cluster_lease(
+            STEP_LEASE, ttl_s=settings.content_embed_drain_lease_ttl_seconds
+        ):
+            stepped = 0
+            for entry in await content_directory.switching():
+                pass_context.check_stop()
+                if not org_registry.takes_work(entry.org, refused):
+                    continue
+                try:
+                    await advance(entry)
+                except Exception as e:  # noqa: BLE001 — one namespace's step must not stop the others
+                    pass_context.note_failure(e, "content model switch")
+                    continue
+                stepped += 1
+            return stepped
+    except leases.LeaseBusy:
+        return 0

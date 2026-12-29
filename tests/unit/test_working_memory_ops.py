@@ -26,6 +26,7 @@ from server.memory.api.models_working_memory import (
 from server.memory.app import working_memory as wm_handlers
 from server.memory.domain.labels import LabelSet
 from server.settings import settings
+from server.transport._common import _busy_lease
 
 # The label of a write that read nothing restricted.
 UNLABELLED = LabelSet((), (), "person", "person")
@@ -542,6 +543,9 @@ async def test_a_contended_block_is_refused_after_the_lease_wait(
 
     assert asyncio.get_running_loop().time() - started < 0.8
     assert (refused.value.kind, refused.value.fence) == ("admission_deadline", _FENCE)
+    # The op.refused line names the lease and its holder.
+    busy = _busy_lease(refused.value)
+    assert busy is not None and (busy.name, busy.holder) == (_LEASE, "another-writer")
     assert refused.value.extra["outcome_unknown"] is False
     # Refused before any write, so the same call may be sent again, append included.
     assert refused.value.extra["retryable"] is True

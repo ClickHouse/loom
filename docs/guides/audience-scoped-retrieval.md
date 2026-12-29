@@ -91,10 +91,12 @@ without naming them. Each repository's maintainers choose the audiences it is se
 ([audience grants](../features/code-index/repositories.md#audience-grants)).
 
 A live read (`live.query`, `loom_query` over MCP) runs a call only in a namespace both
-the person and the audience read: a call to an operation in any other, or to one its spec
-keeps to a role or a subject, answers `not_found`, as an operation that does not exist
-does, and runs nothing. A call to a source that reads a person's account answers `skipped`
-with reason `audience`, and its leg keeps the answer incomplete
+the person and the audience read. A call in a namespace the person reads and the audience
+does not, or to a source that reads a person's account, answers `skipped` with reason
+`audience` and runs nothing. Its leg keeps the answer incomplete, so
+`coverage.asker_note` tells the asker ([choosing an audience](#choosing-an-audience)). A
+call in a namespace the person cannot read, or to an operation its spec keeps to a role or
+a subject, answers `not_found`, as an operation that does not exist does
 ([live queries](../features/live-queries.md#read-for-an-audience)).
 
 The answer echoes the audience it was served for (`audience`): the spelling sent,
@@ -268,10 +270,27 @@ the op's `audience` field, the chat route's `loom.audience`, the `X-Loom-Audienc
 header or the token's claim. The answer reads only the namespaces of its set that the
 audience reads too. A namespace the request names outside the audience is left out,
 counted in `namespaces_unread_count` with every other name left out, and never named.
-Under an audience that narrows the read, the answer reads no mirrored document, no
-personal collection and no one user's rows, and offers its model no tool the audience's
-gate refuses. Each answer echoes `audience`, `namespaces_read` and
+Under an audience that narrows the read, the answer reads no personal collection and no
+one user's rows, reads a mirrored document only where an
+[audience admission](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)
+admits it for the bot that asks, and offers its model no tool the audience's gate refuses.
+An answer whose set holds a namespace with an active mirrored source carries
+`mirrored: true` under an audience too. Each answer echoes `audience`, `namespaces_read` and
 `namespaces_unread_count` ([answer sets](../architecture/answer-sets.md#audiences)).
+
+A namespace of the answer's candidates, named or from the default set, that the asker
+reads and the audience does not is still searched apart for the answer's coverage, never
+for its model: the documents and memories in it that would have ranked onto a search's
+page are counted under `coverage.withheld.audience`, and a ready live source with an
+approved spec in it marks the `live` leg skipped for the audience, or partly searched
+where a search's live section searched it whole, unless the request sent `live: false`;
+a `live` leg in any other state keeps its own. So `coverage.asker_note` tells the asker,
+and only the asker, that sources were left out; an asker whose extra namespaces hold
+nothing the audience lacks, or nothing that matched, gets no note. A live source is the
+exception: it is not read for the asker, so a ready live source in such a namespace
+marks the `live` leg whether or not it held a match. The text, its citations and every
+tool result the model reads stay as they are, and nothing names the namespace
+([what the audience cut](../architecture/answer-sets.md#what-the-audience-cut)).
 
 With `outbound_screen_enabled`, an answer whose audience reaches past its asker is
 screened before its first byte leaves, and withheld, with `screen_withheld` set, when the

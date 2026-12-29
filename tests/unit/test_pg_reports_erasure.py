@@ -3,7 +3,10 @@
 its pages (each a transaction that bounds its lock wait, takes the org's report lock alone,
 reads a page of its scope and keeps the leading rows up to ERASE_PAGE_BYTES), what a user's
 page does to each report, and how the census, the in-use check and the failover guard find
-a user's reports by the names they hold. What the statements do to rows is in
+a user's reports by the names they hold. A page that holds reports whose keys name the user
+while none of their names does fails the step with a reason that counts them and names
+none, which the ledger keeps whole; the server log names them in one line within the bound
+on listed names. What the statements do to rows is in
 tests/integration/test_pg_reports_erasure.py."""
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from typing import Any
@@ -18,8 +22,14 @@ from typing import Any
 import pytest
 
 from server.core import authority_copy, pg
-from server.erasure.app import saga_steps
-from server.erasure.store import org_scope, steps_pg
+from server.core.errors import BackendUnavailableError
+from server.erasure.app import saga, saga_steps
+from server.erasure.domain.failure_reason import (
+    ABANDONED_REASON_PREFIX,
+    LAST_REASON_SEP,
+    shown_reason,
+)
+from server.erasure.store import mutations, org_scope, steps_pg
 from server.knowledge.domain import reports as rules
 from server.settings import settings
 from tests.unit._pg_counts import counting, on_a_bitmap_read
@@ -28,6 +38,8 @@ STEP = "pg_reports.delete"
 DECLINED = rules.resolution_action_text("declined", "", "not a meeting of yours")
 EXCLUDED = rules.resolution_action_text("excluded", "", "")
 LOCK = f"SELECT pg_advisory_xact_lock({pg.REPORTS_LOCK_KEY})"
+# The bytes of the longest list of names a line holds, as `quoted_name` bounds one name.
+LISTED_BYTES = 2_046
 
 
 @pytest.mark.parametrize("steps", [saga_steps.USER_STEPS, saga_steps.NAMESPACE_STEPS])
@@ -298,14 +310,104 @@ def test_a_user_page_keeps_its_leading_rows_and_reads_the_rest_next(
     assert mark == [("MARK", ("o",))]
 
 
-def test_a_row_whose_keys_name_the_user_while_its_names_do_not_fails_the_step(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Such a row would match every page: the step fails closed rather than loop."""
-    conn = _Conn([[_report("stale", reporter="other")]])
+def _failure(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, page: list[dict[str, Any]]
+) -> tuple[BackendUnavailableError, list[str], _Conn]:
+    """What a user's run over `page` fails with as a step of the erasure `e1`, the lines
+    it logs and the connection it ran on."""
+    conn = _Conn([page])
     _run(monkeypatch, conn)
-    with pytest.raises(RuntimeError, match="ns/stale"):
+    with (
+        caplog.at_level(logging.WARNING, logger=steps_pg.log.name),
+        mutations.saga_scope("e1"),
+        pytest.raises(BackendUnavailableError) as failed,
+    ):
         asyncio.run(steps_pg.delete_pg_reports_by_user("o", ["u1"]))
+    lines = [r.getMessage() for r in caplog.records if r.name == steps_pg.log.name]
+    return failed.value, lines, conn
+
+
+def test_a_row_whose_keys_name_the_user_while_its_names_do_not_fails_the_step(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Such a row would match every page: the step fails closed rather than loop, before
+    the page writes a row. Fails too when the reason names the report or its namespace,
+    when the ledger keeps the error's kind alone, or when the server log's one line does
+    not name the erasure, the org and the report by its namespace and id, quoted."""
+    page = [_report("filed", reporter="u1"), _report("stale", reporter="other")]
+    failed, lines, conn = _failure(monkeypatch, caplog, page)
+    assert failed.message == (
+        "1 report of a page holds person_keys that name the user while none of its names "
+        "does; the server log names it"
+    )
+    assert str(saga_steps.ErasureStepError(STEP, failed)) == (
+        f"{STEP}: BACKEND_UNAVAILABLE: {failed.message}"
+    )
+    assert lines == [
+        "erasure e1: in org 'o' 1 report of a page holds person_keys that name the user "
+        "while none of its names does: 'ns'/'stale'"
+    ]
+    # The page's read alone: no delete, no clear and no mark.
+    [tx] = conn.transactions
+    assert [sql for sql, _ in _planned(tx)] == [steps_pg._REPORTS_USER_PAGE]
+
+
+def test_the_failed_step_s_reason_counts_such_rows_and_reaches_its_reader_whole(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the reason of a page that holds several such reports names one of them
+    or a namespace, or when the ledger cuts the reason, alone or as an abandoned saga's
+    last. Fails too when the server log's one line leaves one of them out or lists them
+    in another order than by namespace and id."""
+    page = [
+        _report("stale-b", namespace="payroll", reporter="other"),
+        _report("stale-a", namespace="payroll", reporter="other"),
+        _report("stale-a", namespace="legal", reporter="other"),
+    ]
+    failed, lines, _ = _failure(monkeypatch, caplog, page)
+    assert failed.message == (
+        "3 reports of a page hold person_keys that name the user while none of their names "
+        "does; the server log names as many of them as one line holds"
+    )
+    assert "'" not in failed.message  # no quoted name
+    assert not [word for word in ("payroll", "legal", "stale") if word in failed.message]
+    step_failed = saga_steps.ErasureStepError(STEP, failed)
+    reason = str(step_failed)
+    assert reason == f"{STEP}: BACKEND_UNAVAILABLE: {failed.message}"
+    abandoned = f"{ABANDONED_REASON_PREFIX}5) exceeded{LAST_REASON_SEP}{reason}"
+    assert shown_reason(reason) == reason and shown_reason(abandoned) == abandoned
+    assert len(abandoned) <= 512  # what a checkpoint keeps of a reason
+    # A failure of the moment: one warning and no traceback, and the attempt counts.
+    assert isinstance(failed, saga._TRANSIENT_FAILURES)
+    assert not saga._gives_back_attempt(step_failed)
+    assert lines == [
+        "erasure e1: in org 'o' 3 reports of a page hold person_keys that name the user "
+        "while none of their names does: 'legal'/'stale-a', 'payroll'/'stale-a', "
+        "'payroll'/'stale-b'"
+    ]
+
+
+def test_the_line_names_the_leading_rows_and_counts_the_rest(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Fails when the line that names such reports grows with their number: it names the
+    leading ones, each whole, within the bound on listed names, and says how many more
+    there are. Fails too when the reason grows with them."""
+    page = [_report(f"stale-{i:03d}", reporter="other") for i in range(300)]
+    failed, [line], _ = _failure(monkeypatch, caplog, page)
+    assert failed.message.startswith("300 reports of a page hold ")
+    assert len(failed.message) < 150
+    head, _, listed = line.partition(" names does: ")
+    assert head == (
+        "erasure e1: in org 'o' 300 reports of a page hold person_keys that name the user "
+        "while none of their"
+    )
+    names, _, more = listed.rpartition(" and ")
+    shown = names.split(", ")
+    assert shown == [f"'ns'/'stale-{i:03d}'" for i in range(len(shown))]
+    assert more == f"{300 - len(shown)} more"
+    following = f"'ns'/'stale-{len(shown):03d}'"
+    assert len(names.encode()) <= LISTED_BYTES < len(f"{names}, {following}".encode())
 
 
 def test_a_user_with_no_spelling_postgres_can_store_sends_nothing(

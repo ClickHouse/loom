@@ -224,7 +224,7 @@ def test_the_namespace_sources_keep_the_pass_s_own_budget_after_the_mirrors(
 
     async def _seen(src: Any, run: Any, result: Any, **kw: Any) -> Any:
         budgets[src.name] = run.budget
-        deadlines[src.name] = source_sync._pass_end(run)
+        deadlines[src.name] = source_sync.pass_end(run)
         return await real(src, run, result, **kw)
 
     monkeypatch.setattr(source_sync, "_sync_one", _seen)

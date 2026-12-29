@@ -554,7 +554,9 @@ def bisect_op(embedder, sent, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespac
     async def readable(org: str, code_ns: str, *, hides_answer: bool = True) -> list[str]:
         return [world.bound, *world.linked]
 
-    async def no_fix(org: str, tracker_ns: str, number: int, *, repo: Any = None) -> None:
+    async def no_fix(
+        source: Any, org: str, tracker_ns: str, number: int, *, repo: Any = None
+    ) -> None:
         return None
 
     class _Tracker(BisectSource):

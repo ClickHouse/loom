@@ -67,6 +67,7 @@ class _World:
             reader=None,
             discovery_reader=None,
             discovery_keys=lambda: ["anyone", "owner"],
+            discovery_tags=lambda: [],
             failed=False,
             unread=False,
         )

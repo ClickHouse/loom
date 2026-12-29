@@ -9,7 +9,18 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from loom import (
+    file_class_handlers,
+    file_class_operands,
+    file_composition,
+    file_dispatch,
+    file_encoders,
+    file_factory_defaults,
+    file_field_writes,
+    file_path_builders,
+)
 from loom.file_annotations import names_annotation
+from loom.file_behaviors import _available
 from loom.file_callback_recovery import needs_recovery
 from loom.file_class_questions import request as class_question
 from loom.file_conflicts import diagnostic_names
@@ -39,6 +50,7 @@ from loom.file_selection import (
     _complete,
     _is_package_reference,
     _locations,
+    _missing_action,
     _ordered_anchors,
     class_request,
     definition_reference,
@@ -340,6 +352,22 @@ class FileCatalog:
         """All required implementation paths, or () if the listing cannot take sources."""
         return source_paths(self._modules) if len(self._modules) <= _FILES else ()
 
+    def _before_source(self, query: str) -> tuple[str, ...]:
+        # A name match cannot verify the requested operations.
+        if file_encoders.paths(self, query) is not None:
+            return ()
+        if file_path_builders.needs_join(self, query):
+            return ()
+        paths = self.shortlist(query, expected_commit=self.commit)
+        if paths:
+            command = source_command(query, self._owners)
+            if file_class_operands.needs_verification(self, command) or (
+                file_class_handlers.needs_verification(self, command)
+                and _available(self) is not None
+            ):
+                return ()
+        return paths
+
     def source_paths_for(self, query: str, *, expected_commit: str) -> tuple[str, ...]:
         """Return source paths for a possible local lookup or live preview check.
 
@@ -349,7 +377,7 @@ class FileCatalog:
         if type(query) is not str or expected_commit != self.commit:
             return ()
         query = query.strip()
-        if not query or len(query) > 256 or self.shortlist(query, expected_commit=expected_commit):
+        if not query or len(query) > 256 or self._before_source(query):
             return ()
         paths = self.source_paths
         return (
@@ -525,21 +553,26 @@ class FileCatalog:
         original = query
         query = join_locations(query)
         if (
-            response_header(query, self)
+            file_dispatch.needs_order(query)
+            or response_header(query, self)
             or needs_recovery(query, self)
+            or file_composition.requested(self, query)
+            or file_field_writes.requested(self, query)
             or reports_tie(query, self._owners)
             or names_boundary(query)
             or needs_condition(self, query)
+            or file_factory_defaults.paths(self, query) is not None
         ):
             return ()
         anchors = _ordered_anchors(query)
-        if self._unresolved_definitions(parts, anchors):
+        # A titlecase class can be the subject of a checked decision even
+        # when the identifier scanner found no compound name.
+        if self._unresolved_definitions(parts, anchors) or class_question(self, query):
             return ()
         if anchors:
             if (
                 contextual_names(query, anchors)
                 or diagnostic_names(query)
-                or class_question(self, query)
                 or string_request(self, query, named=True) is not None
             ):
                 return ()
@@ -578,6 +611,10 @@ class FileCatalog:
         answer = _locations(original, match(self._modules, query)) or _locations(
             original, connected(query, (), self._owners, self._links)
         )
+        if len(answer) == 1 and any(
+            m.path == answer[0] and _missing_action(query, m.stem, m.names) for m in self._modules
+        ):
+            return ()
         # A lowercase request can match the filename of the contract itself.
         if self._missing_class(query, answer) or (
             implementation and any(self._contract_at(path, name) for path in answer)

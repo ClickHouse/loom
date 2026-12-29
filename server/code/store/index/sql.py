@@ -94,7 +94,10 @@ def _head_until() -> str:
     """The instant a namespace's ledger is read up to, as a scalar subquery: the
     `history_until` row while it names the current `git_head`, else the far future (no
     row, or a row resolved for another head, bounds nothing). It binds the statement's
-    own {org:String} and {ns:String}."""
+    own {org:String} and {ns:String}. The backport-gaps pass compares the same three values
+    to tell a held ledger read from one under a moved bound
+    (`backport_gaps._BranchLedgers`); a change to what this reads must change that
+    comparison too."""
     until = f"state_key = '{HISTORY_UNTIL_KEY}'"
     return f"""(
                 SELECT if(countIf({until}) = 1

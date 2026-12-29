@@ -78,7 +78,7 @@ def _rendered(table: str) -> list[str]:
 @pytest.mark.parametrize("table", TABLES)
 def test_each_statement_of_a_graph_table_names_that_table_alone(table: str) -> None:
     rendered = _rendered(table)
-    assert len(rendered) == len(set(rendered)) == 5 + 4 + 3 + 6 + 1
+    assert len(rendered) == len(set(rendered)) == 7 + 4 + 3 + 6 + 1
     assert repo.WALK_READS.of(table).table == repo.WALK_READS.of(table, 30).table == table
     for sql in rendered:
         assert set(_GRAPH.findall(sql)) == {table}, sql

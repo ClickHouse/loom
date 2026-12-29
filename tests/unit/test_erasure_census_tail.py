@@ -767,6 +767,7 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.chunks",
         "loom.code_chunks",
         "loom.code_summaries",
+        "loom.content_term_stats",  # term counts its step deletes, uncounted (STEP_ONLY_TABLES)
         "loom.conversation_embeddings",
         "loom.conversation_states",  # counted under the Postgres authority alone
         "loom.document_rules",  # configuration its step deletes, uncounted (STEP_ONLY_TABLES)
@@ -774,6 +775,9 @@ def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
         "loom.erasure_hold_waits",  # held addresses an erasure skipped (STEP_ONLY_TABLES)
         "loom.instance_transfer_parts",  # dropped with its transfer, counted by its org rows
         "loom.instance_transfers",
+        # A registration, retired rather than deleted; its versions that named an erased
+        # accountable person go uncounted (STEP_ONLY_TABLES).
+        "loom.knowledge_sources",
     }:
         assert t in erasure_census.census_tables("namespace"), t
 

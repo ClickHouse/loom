@@ -154,11 +154,11 @@ async def shared_documents(org: str, namespace: str) -> bool:
 
 
 async def mirrored_source(org: str, namespace: str) -> bool:
-    """An active document source of the namespace is mirrored: the question walk then
-    counts a person only through a miss recorded under the mirror rule. No entry of
-    `GATES`: it stops nothing. A registration that cannot be read raises, and its
-    callers count the namespace as mirrored."""
-    return await source_access.has_active_mirrored_sources(org, [namespace])
+    """An active document source of the namespace is read per item, mirrored or
+    observed: the question walk then counts a person only through a miss recorded under
+    the mirror rule. No entry of `GATES`: it stops nothing. A registration that cannot be
+    read raises, and its callers count the namespace as mirrored."""
+    return await source_access.has_active_per_item_sources(org, [namespace])
 
 
 async def under_draft_cap(org: str, namespace: str) -> bool:
