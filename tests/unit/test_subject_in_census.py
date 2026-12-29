@@ -1233,6 +1233,11 @@ PERSON_CALLS: dict[str, tuple[int, str]] = {
         "only whether the token names a person; a live search serves the token's own org "
         "alone (`auth.org != org` refuses)",
     ),
+    "server/knowledge/app/presenters.py::list_presentable": (
+        1,
+        "whose presenter rows mark the listed sources, read only in the token's own org "
+        "(`auth.org == org`)",
+    ),
     "server/knowledge/app/record_writes.py::person": (
         1,
         "the writer of a report, correction or removal request",
