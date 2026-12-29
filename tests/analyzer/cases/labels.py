@@ -154,7 +154,7 @@ async def _parent_classes(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.domain import probation
     from server.memory.store import lookups
 
-    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1"}
+    chunk = {"memory_key": "chunk:s1:0", "parent_memory_key": "k1", "agent": "a", "user_id": "-"}
     await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
     with probation.holding_out(True):
         await lookups.with_parent_classes([chunk], org=ORG, namespace=NS, ch=ch)
