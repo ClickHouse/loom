@@ -951,8 +951,8 @@ def unproven(
     writes: Sequence[oracle.Write],
     judged: Sequence[float],
 ) -> list[str]:
-    """What a run without a violation still did not test: a fault during which the deployment
-    neither served nor lost a write before its outage ended (`restored`, or its heal), and a
+    """What a run without a violation still did not test: a fault with no write that was sent
+    before its outage ended (`restored`, or its heal) and was then acknowledged or lost, and a
     run that judged no read of a key for its version (`judged`). F2.drop is left out:
     `wait_dropped` reports one no insert met, and it heals at that insert, so few writes fall
     in it. Reads are counted over the run, since a fault can refuse every read."""
@@ -963,14 +963,14 @@ def unproven(
             continue
         start, end = opened[fault], restored.get(fault, healed)
         if not any(_met(w, start, end) for w in writes):
-            out.append(f"{fault}: no write was served or lost while it held")
+            out.append(f"{fault}: no write sent before its outage ended was acknowledged or lost")
     return out if judged else [*out, "no read of a key owed an acknowledged version"]
 
 
 def _met(w: oracle.Write, start: float, end: float) -> bool:
-    """Whether the deployment served or lost `w` while a fault held from `start` to `end`: a
-    server took it, or it was open as the fault began and failed. One sent later and refused
-    shows nothing, nor does one refused for capacity, which a server answers without the fault.
+    """Whether `w` met a fault that held from `start` to `end`: it was sent before the end and
+    a server acknowledged it, then or later, or its outcome was lost; or it was open as the
+    fault began and failed. One sent later and refused shows nothing, nor does one refused for capacity, which a server answers without the fault.
     The server that took it need not be one the fault stopped."""
     if w.sent > end or w.answered < start:
         return False

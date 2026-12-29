@@ -825,23 +825,31 @@ class Workload:
             final = refused_for_good(a)
             if final and not lost:
                 break
-            again = time.monotonic() + (LOST_S if a.lost else 0.0)
-            # The list answers for the last request too, and for an earlier one whose answer
-            # was lost.
-            until = max(end, time.monotonic() + RESEND_S)
-            row: dict[str, Any] | None = None
-            # None is a list that did not answer, which says nothing of the row.
-            while (row is None or time.monotonic() < again) and time.monotonic() <= until:
-                # A row the refused request still wrote is there by the time it is sent again.
-                await asyncio.sleep(2.0)
-                row = await self.listed(e, server)
-                if row:
-                    self._note_saga(e, row)
-                    self._cut(e, sent)
-                    return
+            if row := await self._listed_after(e, server, LOST_S if a.lost else 0.0, end):
+                self._note_saga(e, row)
+                self._cut(e, sent)
+                return
             if final or time.monotonic() > end:
                 break
         e.state, e.failure_reason = "refused", str(a)
+
+    async def _listed_after(
+        self, e: Erasure, server: str | None, watch_s: float, end: float
+    ) -> dict[str, Any] | None:
+        """The row of `e`'s saga once the list names it. Nothing once the list has answered
+        without it, for `watch_s` at least, or did not answer by `end` or for RESEND_S,
+        whichever is later. The list answers for every request of `e` sent so far."""
+        again = time.monotonic() + watch_s
+        until = max(end, time.monotonic() + RESEND_S)
+        row: dict[str, Any] | None = None
+        # None is a list that did not answer, which says nothing of the row.
+        while (row is None or time.monotonic() < again) and time.monotonic() <= until:
+            # A row the refused request still wrote is there by the time it is sent again.
+            await asyncio.sleep(2.0)
+            row = await self.listed(e, server)
+            if row:
+                break
+        return row
 
     @staticmethod
     def _cut(e: Erasure, sent: list[float]) -> None:
