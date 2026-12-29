@@ -960,7 +960,10 @@ async def _continue(
     `["*"]` as the first call's scope and view admit them, and send the identifiers it
     was asked for (else 422 `preview_mismatch`); the listing shows only the rows this
     caller reads. The record is read before the caller is authorized, but a missing one
-    is answered only after."""
+    is answered only after. A field class hidden from the request refuses the call
+    (`speaker_added.refuse_hidden_classes`): in a searched namespace, or in that of a row
+    this call adds, before a row is recorded, and in that of a document the listing
+    shows after this call's rows were recorded, which stay in the record."""
     org, preview_id = input.org, str(input.preview_id)
     record = await speaker_added.person_record(org, preview_id)
     reach = await _authorized_namespaces(

@@ -2245,8 +2245,9 @@ that spells headings, and each open draft's `change_note` and `clears_marks`, re
 [field class](../architecture/sharing.md#field-classes) the request does not read in the
 namespace, as the document's outline does, and an address that reads `masked` names no
 section when sent back. A label of 120 characters may be cut inside such a value, so it
-also reads `masked` where it ends with the beginning of one. Where the classes cannot be
-read each reads `masked` whole, and `degraded` names `field_classes_unread`.
+also reads `masked` where it ends with the first three or more characters of one. Where
+the classes cannot be read each reads `masked` whole, and `degraded` names
+`field_classes_unread`.
 
 #### Possibly stale terms in the worklist
 

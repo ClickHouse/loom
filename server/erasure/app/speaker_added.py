@@ -824,7 +824,9 @@ async def _listed(org: str, record: PersonRecord, page: Sequence[Row]) -> list[S
     withholds from the caller now (a copy whose source is unverified, or one the caller's
     label scope leaves out), as a key sent now would answer `missing`. A field class
     hidden from the request in the namespace of a document the caller is shown refuses
-    the call before a text is read (`refuse_hidden_classes`): the lines are not masked."""
+    the call before a text is read (`refuse_hidden_classes`): the lines are not masked.
+    A call that adds rows records them before its listing, so this refusal leaves them
+    in the record."""
     rows = await _shown(org, page)
     await refuse_hidden_classes(org, _document_namespaces(rows), PREVIEW_OP)
     current: dict[tuple[str, str], _Current] = {}

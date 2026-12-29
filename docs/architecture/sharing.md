@@ -769,15 +769,16 @@ the text around a match, and none is masked. A release or purge sent with its co
 not refused this way, nor are the audit's `status` and `label`, which answer no text.
 The preview of an erasure (`erasure.speaker_preview`, its first call and each page after
 it) and a person's export (`erasure.export` with the scope `speaker`) refuse the same way
-where a class is hidden from the request in a namespace whose documents they would name,
-as their answers name documents' titles, the export their text too, and none is masked.
-That is each namespace the call searches or exports, checked before a document is read,
-and each other namespace that stores a document the answer would serve: a row added from
-the identifier search, refused before its text is read, and a derived document the
-preview would list or the export would serve. The refusal says to send the call as an
-admin of the namespace alone, with no audience and through no bot or trusted caller. The
-erasure itself is not refused this way, and an erasure by speaker, which takes its
-preview's hash, is asked for once the preview was served.
+where a class is hidden from the request in a namespace that stores a document the
+preview lists or the export serves from the preview's record, as their answers name
+those documents' titles, the export their text too, and none is masked. That is each
+namespace the call searches or exports, checked before a document is read, and each
+other namespace that stores a row added from the identifier search, refused before its
+text is read, or a derived document the preview would list or the export would serve.
+The refusal says to send the call as an admin of the namespace alone, with no audience
+and through no bot or trusted caller. The erasure itself is not refused this way, and an
+erasure by speaker, which takes its preview's hash, is asked for once the preview was
+served.
 A 403 `field_class_not_granted` names the class and the grants that may lack it (the
 caller's, that of a bot or trusted caller the read runs through and that of the audience
 it is narrowed to), never which of them does. Two answers name a document whose values
@@ -817,8 +818,9 @@ An assistant's citation whose document cannot be masked takes no field from it, 
 `degraded` names `assistant: citation_rows_unread`; a curator's status whose draft
 passages cannot be masked serves its drafts as unread, and `degraded` names
 `curator.status: drafts_unread`; a worklist whose stale sections cannot be masked serves
-each label, change note and cleared section of them as `masked` whole, and `degraded`
-names `namespace.worklist: field_classes_unread`.
+each label that spells headings, and each change note and cleared section of their open
+drafts, as `masked` whole, and `degraded` names
+`namespace.worklist: field_classes_unread`.
 Each of these notes gives the reason `field_classes_unavailable`, as the 503 does. Off a
 collection a role that cannot be read is no admin's: a caller whose check as an admin of
 the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
