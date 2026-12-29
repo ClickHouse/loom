@@ -349,6 +349,23 @@ _LABEL = {
     "reach_removed": [],
 }
 _REMOVED = {"namespace": NS, "input_namespaces": [], "label_set_id": 0, "reach_removed": [_REMOVAL]}
+# Readers of the namespace: one whose scope reads the shadow's label set, one that reads no
+# shadow set, one that does not hold the removal, and the scope the loader answers when the
+# label state cannot be read: no shadow set, and the removals unread.
+_READS_SET = LabelScope(targets=(NS,), shadows={_SHADOW: (_READ_SET,)})
+_NO_SHADOW = LabelScope(targets=(NS,))
+_HIDES_REMOVAL = LabelScope(targets=(NS,), unheld={NS: (_REMOVAL,)})
+_UNREAD = LabelScope(targets=(NS,), shadows_unread=True, summary_unread=True)
+_READERS = ["admits the label", "no shadow set", "removal unheld", "label state unread"]
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch, scope: LabelScope) -> None:
+    """Every read takes `scope` as the request's label scope."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return scope
+
+    monkeypatch.setattr(label_scope, "_loader", load)
 
 
 def _restored(uri: str, deleted_at: datetime, labels: Any = None) -> str:
@@ -375,12 +392,12 @@ def _restored(uri: str, deleted_at: datetime, labels: Any = None) -> str:
 @pytest.mark.parametrize(
     ("scope", "in_second"),
     [
-        (LabelScope(targets=(NS,), shadows={_SHADOW: (_READ_SET,)}), {"a.md", "b.md", "c.md"}),
-        (LabelScope(targets=(NS,)), {"a.md", "c.md"}),
-        (LabelScope(targets=(NS,), unheld={NS: (_REMOVAL,)}), {"a.md"}),
-        (LabelScope(targets=(NS,), shadows_unread=True, summary_unread=True), {"a.md"}),
+        (_READS_SET, {"a.md", "b.md", "c.md"}),
+        (_NO_SHADOW, {"a.md", "c.md"}),
+        (_HIDES_REMOVAL, {"a.md"}),
+        (_UNREAD, {"a.md"}),
     ],
-    ids=["admits the label", "no shadow set", "removal unheld", "label state unread"],
+    ids=_READERS,
 )
 async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_record(
     monkeypatch: pytest.MonkeyPatch, scope: LabelScope, in_second: set[str]
@@ -391,11 +408,7 @@ async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_rec
     label, when it does not count for one whose scope does, or when a record whose labels
     cannot be read counts for anyone. Every record still says its document was deleted at
     the time asked (`absent`), whoever reads it: a hit of it is left out."""
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        return scope
-
-    monkeypatch.setattr(label_scope, "_loader", load)
+    _scoped(monkeypatch, scope)
     k_s = utc_now().replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
     ch = LocalCH(
         ddl("audit_log"),
@@ -409,6 +422,56 @@ async def test_a_restore_counts_below_precision_only_for_a_reader_served_its_rec
     assert restores.in_second == in_second
     assert restores.absent == {"a.md", "b.md", "c.md", "d.md", "e.md"}
     assert not restores.cut and not restores.unrecorded
+
+
+@needs_clickhouse
+@pytest.mark.parametrize(
+    ("scope", "retired"),
+    [(_READS_SET, 4), (_NO_SHADOW, 3), (_HIDES_REMOVAL, 1), (_UNREAD, 1)],
+    ids=_READERS,
+)
+async def test_a_retirement_counts_below_precision_only_for_a_reader_served_its_document(
+    monkeypatch: pytest.MonkeyPatch, scope: LabelScope, retired: int
+) -> None:
+    """The statement on the real `loom.chunks` and `loom.chunk_supersessions`: fails when
+    an ingestion retired in the second asked counts in `below_precision` for a reader the
+    request's label condition does not serve it, judged by the retired ingestion's own
+    chunks, when it does not count for a reader it serves (a document stored in the
+    shadow, for a reader of its label set, among them), or when a retirement whose chunks
+    are gone or stamped by an erasure counts for anyone. A retirement in another second
+    counts for none."""
+    _scoped(monkeypatch, scope)
+    k_s = utc_now().replace(microsecond=0, tzinfo=None) - timedelta(hours=1)
+    tables = LocalCH(
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        _chunk("a.md", 10, TODAYS),
+        _retired("a.md", 10, TODAYS, k_s),
+        _chunk("b.md", 10, TODAYS, namespace=_SHADOW, label_set_id=_READ_SET),
+        _retired("b.md", 10, TODAYS, k_s, namespace=_SHADOW),
+        _chunk("c.md", 10, TODAYS, reach_removed=(_REMOVAL,)),
+        _retired("c.md", 10, TODAYS, k_s),
+        # The retired ingestion carries the removal; the live one after it does not.
+        _chunk("h.md", 10, TODAYS, reach_removed=(_REMOVAL,)),
+        _chunk("h.md", 20, TODAYS),
+        _retired("h.md", 10, TODAYS, k_s),
+        # No chunk of the retired ingestion is left, or an erasure stamped it.
+        _retired("g.md", 10, TODAYS, k_s),
+        _chunk("e.md", 10, TODAYS, erased=True),
+        _retired("e.md", 10, TODAYS, k_s),
+        _chunk("f.md", 10, TODAYS),
+        _retired("f.md", 10, TODAYS, k_s + timedelta(seconds=1)),
+    )
+
+    async def count(**narrowed: Any) -> int:
+        return await past_store.retired_in_second(ORG, NS, k_s, ch=tables, **narrowed)
+
+    assert await count() == retired
+    assert await count(besides=["a.md"]) == retired - 1
+    assert await count(source_uri="b.md") == int(scope is _READS_SET)
+    assert await count(source_uri="c.md") == int(scope in (_READS_SET, _NO_SHADOW))
+    assert await count(source_uri="a.md") == 1
 
 
 # --------------------------------------------------- a search and another embedding model
@@ -690,22 +753,26 @@ def _chunk(
     tags: str = "[]",
     content: str = "text",
     reach_removed: tuple[str, ...] = (),
+    label_set_id: int = 0,
+    erased: bool = False,
 ) -> str:
     """One embedded chunk of `uri` written at the stamp `version` under `model`, carrying
-    the removal entries `reach_removed`."""
+    the removal entries `reach_removed` and the label set `label_set_id`, and with
+    `erased` the stamp of an erasure."""
     return (
         "INSERT INTO loom.chunks (org, namespace, embedding_model, source_uri, chunk_idx, "
-        f"doc_version, content, tags, embedding_dim, embedding, reach_removed) VALUES ('{org}', "
-        f"'{namespace}', '{model}', '{uri}', 0, {version}, '{content}', {tags}, 3072, "
-        f"arrayWithConstant(3072, toBFloat16(0.1)), {list(reach_removed)})"
+        "doc_version, content, tags, embedding_dim, embedding, reach_removed, label_set_id, "
+        f"doc_superseded_at) VALUES ('{org}', '{namespace}', '{model}', '{uri}', 0, {version}, "
+        f"'{content}', {tags}, 3072, arrayWithConstant(3072, toBFloat16(0.1)), "
+        f"{list(reach_removed)}, {label_set_id}, {'now()' if erased else 'NULL'})"
     )
 
 
-def _retired(uri: str, version: int, model: str, at: datetime) -> str:
+def _retired(uri: str, version: int, model: str, at: datetime, namespace: str = NS) -> str:
     return (
         "INSERT INTO loom.chunk_supersessions (org, namespace, embedding_model, source_uri, "
-        f"doc_version, superseded_at) VALUES ('{ORG}', '{NS}', '{model}', '{uri}', {version}, "
-        f"toDateTime('{at:%Y-%m-%d %H:%M:%S}', 'UTC'))"
+        f"doc_version, superseded_at) VALUES ('{ORG}', '{namespace}', '{model}', '{uri}', "
+        f"{version}, toDateTime('{at:%Y-%m-%d %H:%M:%S}', 'UTC'))"
     )
 
 

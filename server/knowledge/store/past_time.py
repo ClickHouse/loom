@@ -315,21 +315,34 @@ async def retired_in_second(
     ch: _CHClient | None = None,
 ) -> int:
     """How many documents of the namespace (or whether `source_uri`) have an ingestion
-    retired in the second `k_s`: a retirement is recorded to the second, so one made
-    later in that second than the time asked counts as made by it. The documents in
-    `besides` are left out: the caller counted them."""
+    retired in the second `k_s` that the request is served: a retirement is recorded to
+    the second, so one made later in that second than the time asked counts as made by
+    it. The retirements are read under the names the request reads (the namespace and
+    the shadows it may read), and one counts only when the first chunk of the ingestion
+    it retired, which carries the document's label columns as every chunk of it does,
+    passes the request's label condition, the one the document reads take
+    (`passages_at`); one whose chunks are gone or stamped by an erasure has no label to
+    judge and counts for none. The condition is in the statement, so the statement sent
+    is the same whatever rows it finds. The chunks are read by the retired ingestions'
+    range of the table's key, the first chunk of each. The documents in `besides` are
+    left out: the caller counted them."""
     one = " AND source_uri = {uri:String}" if source_uri else ""
     rest = " AND source_uri NOT IN {besides:Array(String)}" if besides else ""
+    params: dict[str, Any] = {"org": org, "uri": source_uri, "besides": besides or [], "k_s": k_s}
+    admitted, names = await label_scope.terms(params, org=org, targets=[namespace])
     row = await (ch or _default_client()).query_one(
-        f"SELECT uniqExact(source_uri) AS n FROM {SUPERSESSIONS_TABLE}"
-        f" WHERE {_NS}{one}{rest} AND superseded_at = {{k_s:DateTime}}",
-        params={
-            "org": org,
-            "ns": namespace,
-            "uri": source_uri,
-            "besides": besides or [],
-            "k_s": k_s,
-        },
+        f"""
+        SELECT uniqExact(source_uri) AS n FROM loom.chunks
+        WHERE org = {{org:String}} AND {admitted}{one}{rest}
+          AND chunk_idx = 0 AND doc_superseded_at IS NULL
+          AND (namespace, embedding_model, source_uri, doc_version) IN (
+              SELECT namespace, embedding_model, source_uri, doc_version
+              FROM {SUPERSESSIONS_TABLE}
+              WHERE org = {{org:String}} AND {names}{one}{rest}
+                AND superseded_at = {{k_s:DateTime}}
+          )
+        """,
+        params=params,
     )
     return int(row["n"]) if row else 0
 
