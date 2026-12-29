@@ -1678,7 +1678,7 @@ describe("Health → Sources → Duplicates", () => {
   // says so.
   it("says a grant may open more sources than listed when the dry run could not check a namespace", async () => {
     const unverified =
-      "Loom couldn't check every namespace you can read, so a grant may open more sources than listed. Reopen this dialog to retry.";
+      "Loom couldn't check whether you can read every namespace, so a grant may open more sources than listed. Reopen this dialog to retry.";
     const dialog = await openConsolidate(
       dryRun({ offers: [offer()], degraded: ["identity: source_opens_unverified"] }),
     );

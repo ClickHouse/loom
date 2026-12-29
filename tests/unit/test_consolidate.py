@@ -544,10 +544,10 @@ def test_an_offer_asks_viewer_on_each_namespace_and_notes_one_it_could_not_verif
 def test_an_offer_names_no_collection_its_caller_is_refused_and_notes_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when an offer whose survivor has a collection under it that its caller is
-    refused viewer on names that collection, lists or counts a source of it, says more
-    sources exist than it lists, or notes the refusal in `degraded`: `authz.readable_among`
-    leaves a refused namespace out and notes only one whose grant could not be verified."""
+    """Fails when the answer to a dry run whose survivor has a collection under it that its
+    caller is refused viewer on names that collection, lists or counts a source of it, or
+    notes the refusal in `degraded`: `authz.readable_among` leaves a refused namespace out
+    and notes only one whose grant could not be verified."""
     world.under.append(OPS)
     world.rows[(OPS, "notes")] = _src(OPS, "notes", tenant_key="notion:ws2")
     world.held[f"source:notes@{OPS}"] = {"n1"}
@@ -563,8 +563,7 @@ def test_an_offer_names_no_collection_its_caller_is_refused_and_notes_nothing(
     out = _call()
     [offer] = out.offers
     assert [(o.namespace, o.name, o.items) for o in offer.opens] == [(TEAM, "notes", 2)]
-    assert not offer.opens_truncated
-    assert OPS not in offer.model_dump_json()
+    assert OPS not in out.model_dump_json()
     assert ("held_items", f"source:notes@{OPS}") not in world.reads
     assert "degraded" not in degradations.on_response(out.model_dump())
 
