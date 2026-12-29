@@ -24,6 +24,7 @@ import pytest
 
 from server.core import pg
 from server.core.errors import BackendUnavailableError
+from server.core.listed_names import LISTED_BYTES
 from server.erasure.app import saga, saga_steps
 from server.erasure.domain.failure_reason import (
     ABANDONED_REASON_PREFIX,
@@ -40,7 +41,6 @@ from server.knowledge.domain.audience_admission import AUDIENCE_ADMISSION, Bindi
 from server.knowledge.domain.sources import accountable_forgotten, json_object
 from server.knowledge.store import pg_sources
 from server.knowledge.store import sources as store
-from tests.unit._erasure_steps import LISTED_BYTES
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_source_options_reads_as import _assigned, _native, _round_trip
 

@@ -2446,6 +2446,13 @@ can publish eligible copies after passing grades. Independent review requires a
 human administrator other than the proposer to use `memory.proposal_decide` with
 the hash of the reviewed content. See [writing memory](memory/writing.md).
 
+Those rules decide for the namespace, whatever the grader may read. The answer's
+`proposals_decided` lists each decision with the graded counts it was made on, and leaves
+out a decision on a row the grader's label scope does not admit
+([labels](../architecture/labels.md#reading-labelled-rows)). A scope that cannot be read
+lists none, one that rests on a grant check that could not be verified leaves out the rows
+it hides, and either counts the request as the server's failure.
+
 `run.list(grade="ungraded")` lists the runs that hold no grade, the open ones included.
 
 ## One close a run
