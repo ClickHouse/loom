@@ -1124,10 +1124,13 @@ def _document(
             word = token[0]
             entry = memo.get(word)
             # Stream large identifiers and new spellings once the table fills.
-            if entry is None and len(memo) < _MEMO_WORDS and len(word) <= _MEMO_CHARACTERS:
+            if entry is None and _MEMO_WORDS and len(word) <= _MEMO_CHARACTERS:
                 terms = tuple(map(digest, _roots(word)))
                 entry = terms, _literal(word) if terms else None
                 if len(terms) <= _MEMO_TERMS:
+                    # Later files have their own repeated names.
+                    if len(memo) >= _MEMO_WORDS:
+                        memo.clear()
                     memo[word] = entry
             for term in entry[0] if entry is not None else _terms(word):
                 if length >= remaining or length >= _FILE_TERMS:
