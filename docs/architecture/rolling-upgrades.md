@@ -27204,7 +27204,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`oauth.session_access_token`: `sid`, `fps`, the dashboard's `cl`, the access-token
       lifetime) and save a `session_refresh` grant of the client `loom-dashboard`, a
       record N-1 reads; N-1's sign-in and sign-up mint a token with no session, 365 days
-      long or the sign-up's `ttl_days`, and answer no `refresh_token`. N-1 refreshes such a grant as any client's, rotating it and ending
+      long or the sign-up's `ttl_days`, and answer no `refresh_token`. N counts each such
+      session in `loom.auth_attempts` under the kinds `signin.session.account` and
+      `signin.session.address`, which N-1 neither writes nor reads and keeps and sweeps as
+      any kind of an hour's window; N-1's sign-in writes no sign-in state key, so it needs
+      no such limit. N-1 refreshes such a grant as any client's, rotating it and ending
       the session on a replay as N does, but mints `fps` for the device client alone and
       `cl` for none: until the next refresh on N, at most one access-token lifetime, the
       session's token reads as before, while what needs a first-party or dashboard session

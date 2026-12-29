@@ -246,7 +246,7 @@ async def self_signup(input: SelfSignupInput, request: Request) -> SelfSignupOut
     # The account claim too, which namespace.register holds (order: `grant_claims`).
     async with signup_claims(org, namespace, input.email):
         since = await _claim_account(input, org, namespace)
-    return await _signed_in(input, org, namespace, since)
+    return await _signed_in(input, org, namespace, since, client_address(request))
 
 
 async def _claim_account(input: SelfSignupInput, org: str, namespace: str) -> int:
@@ -330,17 +330,18 @@ async def _claim_checked(
 
 
 async def _signed_in(
-    input: SelfSignupInput, org: str, namespace: str, since: int
+    input: SelfSignupInput, org: str, namespace: str, since: int, address: str
 ) -> SelfSignupOutput:
-    """The new account's sign-in session (`oauth.password_session`), started after its
-    claims are released. A sign-up sent again finds the name taken, so one whose session
-    could not be issued sends the person to sign in."""
+    """The new account's sign-in session (`oauth.password_session`, which counts it against
+    the session limits of the account and of `address`), started after its claims are
+    released. A sign-up sent again finds the name taken, so one whose session could not be
+    issued sends the person to sign in."""
     # Sign-up confers no role: the email is unverified and a platform-admin
     # handle cannot be claimed here (`refuse_empowered`).
     try:
         with sequential_reads():  # the account, which a replica may not have yet
-            session, claims = await oauth.password_session(
-                (namespace, org, [namespace], ["writer"]), since
+            issued = await oauth.password_session(
+                (namespace, org, [namespace], ["writer"]), since, address=address
             )
     except oauth.OAuthError as e:
         unfinished = (
@@ -349,13 +350,13 @@ async def _signed_in(
         )
         raise session_refused(e, unfinished=unfinished, resend=False) from None
     return SelfSignupOutput(
-        token=session["access_token"],
-        refresh_token=session["refresh_token"],
+        token=issued.body["access_token"],
+        refresh_token=issued.body["refresh_token"],
         namespace=namespace,
         namespaces=[namespace],
         org=org,
         subject=namespace,
-        expires_at=datetime.fromtimestamp(claims["exp"], UTC).replace(tzinfo=None),
+        expires_at=datetime.fromtimestamp(issued.expires_at, UTC).replace(tzinfo=None),
         ignored_args=["ttl_days"] if input.ttl_days is not None else [],
     )
 

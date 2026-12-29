@@ -45,7 +45,15 @@ from server.auth import (
     sign_in_client,
     sso_links,
 )
-from server.auth.attempts import Attempts, Busy, address_key, admit, client_address, slot
+from server.auth.attempts import (
+    Attempts,
+    Busy,
+    address_key,
+    admit,
+    admit_all,
+    client_address,
+    slot,
+)
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.oauth_store import (
     PENDING_TTL,
@@ -720,6 +728,11 @@ _starts_by_address = Attempts("oidc.start", 300, 900)
 # Callbacks that failed (cancelled, or a code the IdP would not exchange): a
 # flood of them costs audit rows and calls to the IdP.
 _failed_callbacks_by_address = Attempts("oidc.failed_callback", 30, 900)
+# Password sessions started per account and per address in an hour, whatever became of
+# them: each holds a sign-in state key for 30 days (docs/operations/sso.md), so a loop of
+# good passwords cannot fill the store.
+_password_sessions_by_account = Attempts("signin.session.account", 20, 3600)
+_password_sessions_by_address = Attempts("signin.session.address", 100, 3600)
 
 
 def seal_pending(record: dict[str, Any]) -> str:
@@ -900,13 +913,15 @@ async def _org_not_active_here(org: str, request: Request) -> Response | None:
     raise OAuthError("invalid_request", 404, description="no such org here")
 
 
-async def signin_denied(email: str, reason: str) -> None:
+async def signin_denied(email: str, reason: str, *, provider: str = "oidc") -> None:
+    """Audit a sign-in that reached a person and was refused: who, why and through which
+    `provider` (`oidc`, `password`), never a credential."""
     await audit.emit(
         "auth.signin_denied",
         org="-",
         namespace="-",
         actor=email or "-",
-        subject={"provider": "oidc", "reason": reason},
+        subject={"provider": provider, "reason": reason},
     )
 
 
@@ -1989,9 +2004,26 @@ async def _refuse_unadmitted_grant(org: str) -> None:
         raise _invalid_grant(f"org {quoted_name(org)} is not registered here") from None
 
 
+class Issued(NamedTuple):
+    """A session's tokens, as the token endpoint answers them, and what its access token
+    carries that a caller reports: the roles read at the issue and the expiry (unix
+    seconds)."""
+
+    body: dict[str, Any]
+    roles: list[str]
+    expires_at: int
+
+
 async def issue_tokens(
     grant: Grant | Device, client_id: str, since: int, generation: int = 0
 ) -> dict[str, Any]:
+    """`issue_session`'s token endpoint body."""
+    return (await issue_session(grant, client_id, since, generation)).body
+
+
+async def issue_session(
+    grant: Grant | Device, client_id: str, since: int, generation: int = 0
+) -> Issued:
     """An access token for the grant's session, and the next refresh token.
     Under OIDC, or through an org's own connection, a session with no IdP refresh token
     gets no Loom refresh token: nothing could tell Loom the user was deactivated, so the
@@ -2040,9 +2072,10 @@ async def issue_tokens(
         "expires_in": settings.oauth_access_token_ttl_seconds,
         "scope": "loom",
     }
+    done = Issued(body, roles, issued_at + settings.oauth_access_token_ttl_seconds)
     by_idp = settings.oauth_login_provider == "oidc" or from_connection
     if by_idp and not grant["upstream_refresh"]:
-        return body
+        return done
     refresh = secrets.token_urlsafe(32)
     await store.save_refresh(
         refresh,
@@ -2065,23 +2098,25 @@ async def issue_tokens(
         },
     )
     body["refresh_token"] = refresh
-    return body
+    return done
 
 
-async def password_session(identity: Identity, since: int) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The first tokens of the dashboard session a password sign-in starts (`login.login`,
-    after the password, the login handle and the org were checked): a new session family
-    for the dashboard's client (`sign_in_client.CLIENT_ID`), its access and refresh tokens
-    issued as every session's first tokens are (`issue_first_tokens`: the provisioning
-    policy, the org admin row and the revocations of the subject since `since`, read
-    before the mint). The dashboard refreshes the access token at `/oauth/token` and ends
-    the session at `/oauth/revoke`, as `loom login` does. Audited as
-    `auth.password_signin`. Answers the token endpoint's body and the access token's
-    claims. Raises OAuthError: a refusal, or 503 `temporarily_unavailable` when the session
-    could not be issued in time, which the person retries."""
-    import jwt as pyjwt  # reads back the claims this process just signed
-
+async def password_session(identity: Identity, since: int, *, address: str) -> Issued:
+    """The first tokens of the dashboard session a password sign-in or a self sign-up starts
+    (`login.login` after the password, the login handle and the org were checked;
+    `self_signup` once the account is written): a new session family for the dashboard's
+    client (`sign_in_client.CLIENT_ID`), its access and refresh tokens issued as every
+    session's first tokens are (`issue_first_session`: the provisioning policy, the org admin row
+    and the revocations of the subject since `since`, read before the mint). The dashboard
+    refreshes the access token at `/oauth/token` and ends the session at `/oauth/revoke`,
+    as `loom login` does. At most `_password_sessions_by_account` and, from the client
+    `address`, `_password_sessions_by_address` start an hour. Audited as
+    `auth.password_signin`, and a refused person as `auth.signin_denied`. Raises OAuthError:
+    429 past a limit (`Retry-After`), a refusal, or 503 `temporarily_unavailable` when the
+    limits could not be read or the session could not be issued in time, which the person
+    retries."""
     subject, org, namespaces, roles = identity
+    await _admit_password_session(org, subject, address)
     family = new_jti()
     grant: Grant = {
         "client_id": sign_in_client.CLIENT_ID,
@@ -2095,8 +2130,12 @@ async def password_session(identity: Identity, since: int) -> tuple[dict[str, An
         "family": family,
         "upstream_refresh": "",
     }
-    body = await issue_first_tokens(grant, sign_in_client.CLIENT_ID, since, _nothing_spent)
-    claims = pyjwt.decode(body["access_token"], options={"verify_signature": False})
+    try:
+        done = await issue_first_session(grant, sign_in_client.CLIENT_ID, since, _nothing_spent)
+    except OAuthError as e:
+        if e.status_code != 503:  # the person refused, not Loom unable to answer
+            await signin_denied(subject, e.description or e.error, provider="password")
+        raise
     await audit.emit(
         "auth.password_signin",
         org=org,
@@ -2106,10 +2145,36 @@ async def password_session(identity: Identity, since: int) -> tuple[dict[str, An
             "client": "dashboard",
             "family": family,
             "namespaces": namespaces,
-            "roles": claims["roles"],
+            "roles": done.roles,
         },
     )
-    return body, claims
+    return done
+
+
+async def _admit_password_session(org: str, subject: str, address: str) -> None:
+    """Count a password session against its account's and its address's hourly limits, or
+    raise: 429 past either, or while this process checks as many as it takes at once; 503
+    when the counts cannot be read, so an unread limit admits nothing."""
+    gates = [(_password_sessions_by_account, f"{org}/{subject}")]
+    if address:
+        gates.append((_password_sessions_by_address, address_key(address)))
+    try:
+        admitted = await admit_all(gates)
+    except Busy:
+        raise _sessions_throttled("Too many sign-ins at once; try again in a second.", 1) from None
+    except Exception as e:  # a limit that cannot be read admits no session
+        log.warning("oauth: the password session limits could not be read: %r", e)
+        raise _unavailable() from e
+    if not admitted:
+        log_refused("session", address)
+        message = "Too many sign-ins for this account or from this address; try again later."
+        raise _sessions_throttled(message, _password_sessions_by_account.window_s)
+
+
+def _sessions_throttled(message: str, retry_after_s: int) -> OAuthError:
+    return OAuthError(
+        "slow_down", 429, description=message, headers={"Retry-After": str(retry_after_s)}
+    )
 
 
 async def _nothing_spent() -> None:
@@ -2362,6 +2427,16 @@ async def issue_first_tokens(
     since: int,
     put_back_credential: Callable[[], Coroutine[Any, Any, None]],
 ) -> dict[str, Any]:
+    """`issue_first_session`'s token endpoint body."""
+    return (await issue_first_session(grant, client_id, since, put_back_credential)).body
+
+
+async def issue_first_session(
+    grant: Grant | Device,
+    client_id: str,
+    since: int,
+    put_back_credential: Callable[[], Coroutine[Any, Any, None]],
+) -> Issued:
     """The first tokens of a code's or a device grant's session, within
     _REFRESH_DEADLINE_S (the issue-in-flight term of _late_issue_s). After
     Loom's own failure or a cancellation, `put_back_credential` returns the
@@ -2370,7 +2445,7 @@ async def issue_first_tokens(
     _refuse_lost_upstream(grant)
     try:
         async with asyncio.timeout(_REFRESH_DEADLINE_S):
-            return await issue_tokens(grant, client_id, since=since)
+            return await issue_session(grant, client_id, since=since)
     except OAuthError:
         raise  # a refusal stands
     except SessionEnded as e:  # a replay of the credential ended the session meanwhile

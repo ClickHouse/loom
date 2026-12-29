@@ -632,7 +632,7 @@ async def test_non_primary_identity_cannot_start_provider_consent(
 @pytest.mark.parametrize(
     "changed",
     [
-        # A minted token opened in the dashboard: no session to end.
+        # A minted token opened from a link: no session to end.
         {"session_id": "", "first_party": False},
         {"is_service_account": True},
         {"creator": "person", "parents": ("delegating-token",)},

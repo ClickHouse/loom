@@ -393,7 +393,7 @@ def _personal_session_required() -> HTTPException:
             "reason": "sign_in_required",
             "message": (
                 "sign in to the dashboard, or with `loom login`, to connect your own agent: "
-                "a token opened in the dashboard, a minted or service token and a token "
+                "a token opened from a link, a minted or service token and a token "
                 "acting for another account hold no sign-in session"
             ),
         },

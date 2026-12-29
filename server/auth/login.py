@@ -457,12 +457,13 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
         raise HTTPException(
             status_code=404, detail={"code": "PASSWORD_LOGIN_SSO", "message": refusal}
         )
-    # Before the password is checked: a revocation of the subject after it is read by the
-    # session's issue (`oauth.issue_tokens`), which reads the org admin row again too.
+    # Taken before the password check: the session's issue (`oauth.issue_session`) refuses a
+    # revocation of the subject after this time, and reads the org admin row again.
     since = int(time.time())
+    address = client_address(request)
     try:
         resolved = await resolve_user_credentials(
-            input.identifier, input.password, address=client_address(request), org=org
+            input.identifier, input.password, address=address, org=org
         )
     except LoginThrottled as e:
         raise HTTPException(
@@ -485,28 +486,36 @@ async def login(input: LoginInput, request: Request) -> LoginOutput:
     from server.auth import oauth  # oauth imports this module through scim
 
     try:
-        session, claims = await oauth.password_session(resolved, since)
+        issued = await oauth.password_session(resolved, since, address=address)
     except oauth.OAuthError as e:
         raise session_refused(
             e, unfinished="the sign-in did not finish; try again", resend=True
         ) from None
     return LoginOutput(
-        token=session["access_token"],
-        refresh_token=session["refresh_token"],
+        token=issued.body["access_token"],
+        refresh_token=issued.body["refresh_token"],
         subject=subject,
         org=org,
         namespaces=namespaces,
-        expires_at=datetime.fromtimestamp(claims["exp"], UTC).replace(tzinfo=None),
+        expires_at=datetime.fromtimestamp(issued.expires_at, UTC).replace(tzinfo=None),
     )
 
 
 def session_refused(e: OAuthError, *, unfinished: str, resend: bool) -> HTTPException:
     """The answer of a password sign-in or a sign-up whose session was not issued
-    (`oauth.password_session`): 503 `AUTH_UNAVAILABLE` with `unfinished`, what the person
-    does next, when it could not be, with a `Retry-After` when sending the request again
-    (`resend`) can work, else 401 `AUTH_INVALID` saying why the account signs in to nothing
-    now (its tokens revoked, the provisioning policy, an org the registry stopped
-    admitting)."""
+    (`oauth.password_session`): 429 `RATE_LIMITED` past a session limit, with its
+    `Retry-After` and, when sending the request again cannot work (`resend` false),
+    `unfinished`, what the person does next; 503 `AUTH_UNAVAILABLE` with `unfinished` when
+    it could not be issued, with a `Retry-After` when `resend`; else 401 `AUTH_INVALID`
+    saying why the account signs in to nothing now (its tokens revoked, the provisioning
+    policy, an org the registry stopped admitting)."""
+    if e.status_code == 429:
+        said = e.description if resend else unfinished
+        return HTTPException(
+            status_code=429,
+            detail={"code": "RATE_LIMITED", "message": said},
+            headers={"Retry-After": e.headers["Retry-After"]},
+        )
     if e.status_code == 503:
         if not resend:
             detail = {"code": "AUTH_UNAVAILABLE", "message": unfinished, "retryable": False}

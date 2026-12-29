@@ -3330,7 +3330,7 @@ session, below), and nothing automatic writes a subject-wide revocation (which c
 replace an operator's outright ban). A subject revoked outright is issued nothing.
 
 **The dashboard's sessions.** A password sign-in (`POST /v1/auth/login`) starts a session
-through the issue a refresh takes (`oauth.password_session`, then `oauth.issue_tokens`), and
+through the issue a refresh takes (`oauth.password_session`, then `oauth.issue_session`), and
 a self sign-up (`POST /v1/auth/self-signup`) starts the same session for the account it
 creates: a new family, the subject's revocation checked since the sign-in began, its roles
 read again,
@@ -3338,7 +3338,9 @@ and an access token that `oauth.session_access_token` mints as it mints the iden
 provider's dashboard sign-in: `LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS` long, with `sid`, `fps`,
 the dashboard's `cl` and `ck: person`. Its refresh token is bound to the OAuth client
 `loom-dashboard`, the client the dashboard names to refresh it at `/oauth/token` and to end
-the session at `/oauth/revoke` on sign-out, and the sign-in writes `auth.password_signin`.
+the session at `/oauth/revoke` on sign-out, and the sign-in writes `auth.password_signin`,
+or `auth.signin_denied` (`provider: password`, the refusal's reason) when the issue refuses
+the person.
 The dashboard keeps the refresh token with the id of its session, and refreshes only a
 token of that session, once a quarter of the access token's life is left or after a 401,
 and never for a call sent as the page closes. Since a refresh token spent twice ends its
@@ -3628,7 +3630,12 @@ attempts another replica recorded a moment ago. A sign-up is counted before it i
 recounted before its password is checked, under its identifier and its address, and
 released once it succeeds or its check fails to run, so a concurrent burst across
 processes reaches the check at most the limit's number of times (10 per identifier, 50 per
-address, per 15 minutes). An attempt's row carries the ClickHouse server's time, the clock
+address, per 15 minutes). The session a password sign-in or a sign-up then starts is counted
+too, whatever becomes of it, before it is issued: at most 20 an hour per account (org and
+subject) and 100 an hour per address (`oauth._admit_password_session`), since each holds a
+sign-in state key for 30 days ([sign-in state](../operations/sso.md#sign-in-state)). Past
+either a sign-in answers 429 `RATE_LIMITED` with `Retry-After: 3600`; a count that cannot be
+read issues no session (503). A refused password or sign-up spends none of it. An attempt's row carries the ClickHouse server's time, the clock
 its window is counted on: an admission the time its count read, which its release repeats,
 so the two leave the window together, and a failure recorded alone the server's time of the
 write. What a refused attempt costs is bounded per process: a key seen over its limit is

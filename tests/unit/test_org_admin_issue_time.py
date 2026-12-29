@@ -265,6 +265,7 @@ async def test_a_dashboard_sign_in_reads_the_role_after_its_issue_time(
     assert clock.reads[-1][0] == before and revoked_at == [before]
 
 
+@pytest.mark.usefixtures("auth_attempts")  # the session limits count in memory
 @pytest.mark.parametrize("removed_before_the_issue", [False, True])
 async def test_a_password_sign_in_reads_the_role_again_at_its_session_issue(
     clock: _Clock,

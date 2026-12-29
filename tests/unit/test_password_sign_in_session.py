@@ -16,18 +16,30 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import login, oauth, org_connections, revocation, self_signup, sign_in_client
+from server.auth import (
+    login,
+    oauth,
+    org_connections,
+    revocation,
+    scim,
+    self_signup,
+    sign_in_client,
+)
+from server.auth.attempts import Attempts
 from server.auth.jwt import TokenError, mint_token, verify_token
 from server.auth.reader_identity import reader_subject, signed_in_subject
 from server.auth.sessions import is_primary_session
 from server.core import pg
-from server.core.errors import register_exception_handler
+from server.core.errors import OrgSuspendedError, register_exception_handler
 from server.operations.base import Role
 from tests.unit.oauth_store_fake import oauth_app, password_sessions
 
 pytestmark = pytest.mark.usefixtures("auth_attempts")
 
-_PERSON = ("ana@example.com", "acme", ["ana"], ["writer"])
+_PEOPLE = {
+    email: (email, "acme", [email.split("@")[0]], ["writer"])
+    for email in ("ana@example.com", "bo@example.com", "cy@example.com")
+}
 
 
 @pytest.fixture(autouse=True)
@@ -37,7 +49,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(oauth.settings, "oauth_login_provider", "password")
 
     async def credentials(identifier: str, password: str, **_kw: Any) -> Any:
-        return _PERSON if (identifier, password) == ("ana@example.com", "pw") else None
+        return _PEOPLE.get(identifier) if password == "pw" else None
 
     async def still_active(subject: str, org: str, roles: list[str]) -> list[str]:
         return roles
@@ -55,8 +67,8 @@ def _client() -> TestClient:
     return TestClient(app)
 
 
-def _sign_in(c: TestClient) -> httpx.Response:
-    return c.post("/v1/auth/login", json={"identifier": "ana@example.com", "password": "pw"})
+def _sign_in(c: TestClient, who: str = "ana@example.com", password: str = "pw") -> httpx.Response:
+    return c.post("/v1/auth/login", json={"identifier": who, "password": password})
 
 
 def _signed_in(c: TestClient) -> dict[str, Any]:
@@ -159,7 +171,8 @@ def test_a_revoked_person_gets_no_session(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The revocation check runs before the mint, as at every sign-in: a revoked person is
-    told why, and nothing is issued or saved."""
+    told why, nothing is issued or saved, and the refusal is audited as the identity
+    provider's sign-in audits one, with no credential in it."""
     monkeypatch.setattr(revocation, "_revoked_jtis", frozenset({"ana@example.com"}))
     r = _sign_in(_client())
     assert r.status_code == 401, r.text
@@ -168,7 +181,11 @@ def test_a_revoked_person_gets_no_session(
         "AUTH_INVALID",
         "this account's tokens are revoked",
     )
-    assert world["store"].refresh == {} and world["events"] == []
+    assert world["store"].refresh == {}
+    [(event, row)] = world["events"]
+    assert event == "auth.signin_denied"
+    assert (row["org"], row["namespace"], row["actor"]) == ("-", "-", "ana@example.com")
+    assert row["subject"] == {"provider": "password", "reason": "this account's tokens are revoked"}
 
 
 def test_a_revocation_of_the_person_ends_the_session(world: dict[str, Any]) -> None:
@@ -350,3 +367,121 @@ def test_a_sign_up_whose_session_is_not_issued_says_the_account_exists(
     )
     assert "loom.namespaces" in signups.inserts
     assert [n for n, _ in world["events"] if n == "auth.password_signin"] == []
+
+
+# ---- the session limits, the gates a sign-up's session passes and their audit ----
+
+
+def _limits(monkeypatch: pytest.MonkeyPatch, *, account: int = 20, address: int = 100) -> None:
+    monkeypatch.setattr(
+        oauth, "_password_sessions_by_account", Attempts("signin.session.account", account, 3600)
+    )
+    monkeypatch.setattr(
+        oauth, "_password_sessions_by_address", Attempts("signin.session.address", address, 3600)
+    )
+
+
+def _throttled(r: httpx.Response) -> str:
+    assert r.status_code == 429, r.text
+    assert r.headers["retry-after"] == "3600"
+    detail = r.json()["detail"]
+    assert detail["code"] == "RATE_LIMITED"
+    return str(detail["message"])
+
+
+def test_an_account_starts_a_bounded_number_of_sessions_an_hour(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a loop of good sign-ins of one account starts a session each: every
+    session holds a sign-in state key for 30 days, and the store holds a bounded number."""
+    _limits(monkeypatch, account=2)
+    c = _client()
+    assert _sign_in(c).status_code == 200 and _sign_in(c).status_code == 200
+    message = _throttled(_sign_in(c))
+    assert message == "Too many sign-ins for this account or from this address; try again later."
+    assert len(world["store"].refresh) == 2
+    assert [n for n, _ in world["events"]] == ["auth.password_signin"] * 2
+    # Another account from the same address is under its own limit.
+    assert _sign_in(c, "bo@example.com").status_code == 200
+
+
+def test_an_address_starts_a_bounded_number_of_sessions_an_hour(
+    world: dict[str, Any], signups: _NoAccountsYet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an address that signs in to many accounts, or signs many up, starts a
+    session each. A sign-up past it keeps its account and is told to sign in."""
+    _limits(monkeypatch, address=2)
+    c = _client()
+    assert _sign_in(c).status_code == 200
+    assert _sign_in(c, "bo@example.com").status_code == 200
+    _throttled(_sign_in(c, "cy@example.com"))
+    assert _throttled(_sign_up(c)).startswith("the account was created")
+    assert "loom.namespaces" in signups.inserts
+    assert len(world["store"].refresh) == 2
+
+
+def test_a_refused_password_or_sign_up_spends_no_session(
+    world: dict[str, Any], signups: _NoAccountsYet, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sign-in and sign-up limits count those refusals; the session limits count only
+    the sessions about to be issued."""
+    _limits(monkeypatch, account=1, address=1)
+    c = _client()
+    for _ in range(3):
+        assert _sign_in(c, password="wrong").status_code == 401
+    assert _sign_up(c, email="not an address").status_code == 400
+    assert _sign_in(c).status_code == 200
+
+
+def test_unread_session_limits_issue_no_session(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unread(*_a: Any, **_k: Any) -> bool:
+        raise RuntimeError("auth_attempts is away")
+
+    monkeypatch.setattr(oauth, "admit_all", unread)
+    r = _sign_in(_client())
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "AUTH_UNAVAILABLE"
+    assert world["store"].refresh == {} and world["events"] == []
+
+
+async def _suspended(org: str) -> None:
+    raise OrgSuspendedError(org, "suspended")
+
+
+async def _refused(*_a: Any, **_k: Any) -> bool:
+    return True
+
+
+@pytest.mark.parametrize(
+    ("gate", "reason"),
+    [
+        ((revocation, "_revoked_jtis", frozenset({"eve"})), "this account's tokens are revoked"),
+        (
+            (scim, "refuses_subject", _refused),
+            "this person cannot sign in under the cell's provisioning policy",
+        ),
+        ((login, "refuse_unadmitted_org", _suspended), "org 'dev' is suspended"),
+    ],
+    ids=["revoked", "provisioning_policy", "org_not_admitted"],
+)
+def test_a_sign_up_a_sign_in_gate_refuses_keeps_its_account_and_gets_no_session(
+    world: dict[str, Any],
+    signups: _NoAccountsYet,
+    monkeypatch: pytest.MonkeyPatch,
+    gate: tuple[Any, str, Any],
+    reason: str,
+) -> None:
+    """A sign-up's session passes the gates every sign-in's does, after the account is
+    written: refused, it answers why, saves no refresh grant and audits the refusal."""
+    monkeypatch.setattr(*gate)
+    r = _sign_up(_client())
+    assert r.status_code == 401, r.text
+    detail = r.json()["detail"]
+    assert (detail["code"], detail["message"]) == ("AUTH_INVALID", reason)
+    assert "loom.namespaces" in signups.inserts
+    assert world["store"].refresh == {}
+    [row] = [kw for n, kw in world["events"] if n == "auth.signin_denied"]
+    assert row["actor"] == "eve"
+    assert row["subject"] == {"provider": "password", "reason": reason}
+    assert "a long passphrase" not in str(world["events"])
