@@ -827,6 +827,8 @@ CALLER_ROLES = {
     ("server/core/content_placement.py", "check_target_shard"): "writer",
     ("server/core/content_placement.py", "_found"): "search",
     ("server/core/schema/content_migrate.py", "apply_shard"): "writer",
+    ("server/erasure/app/content_compaction.py", "compact_shard"): "writer",
+    ("server/erasure/app/content_masking.py", "mask_shard"): "writer",
     ("server/knowledge/app/content_erasure.py", "_erase_user_on"): "writer",
     ("server/knowledge/app/content_erasure.py", "_mark_dropping"): "writer",
     ("server/knowledge/app/content_recount.py", "recount"): "writer",
