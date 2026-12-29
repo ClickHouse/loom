@@ -302,3 +302,47 @@ async def test_a_routed_answer_cites_a_document_by_its_address_as_stored(monkeyp
     assert result.route_reason == "knowledge_synthesize:1_docs"
     # The model read the address as printed, in the map prompt's marker.
     assert "<<memory wiki/Refunds_rev_3#0 " in prompts[0] and stored not in prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_routed_answer_names_an_address_that_holds_a_blank_by_its_printed_form(monkeypatch):
+    """The route returns the read's answer alone, without the read's `cited_chunks`. A
+    document whose address holds a blank cannot stand in a citation, so the routed
+    answer names it by the printed form, which ends in a digest of the whole address:
+    it is not the form the label rule alone prints, which another document can be
+    stored at. Fails when the routed answer cites `file:///r/my_work/notes.md`, a
+    document the read did not read."""
+    import server.knowledge.app.knowledge_search as search
+    import server.llm.client as llm_client
+    from server.memory.api.models_ask import MemoryAskInput
+    from server.memory.app.ask import handler
+    from server.memory.domain.corpus_synthesis import printed_source
+    from tests.unit.test_corpus_synthesis import _patch_reads
+
+    stored = "file:///r/my work/notes.md"
+    printed = printed_source(stored)
+    assert printed.startswith("file:///r/my_work/notes.md.") and len(printed) == len(stored) + 17
+    prompts: list[str] = []
+
+    async def find(_request, _plan):
+        return checked_reply(SimpleNamespace(results=_hits(stored, stored)))
+
+    class _LLM:
+        model = "fake-synth"
+
+        async def complete(self, system, user, max_tokens=1024, **kw):
+            prompts.append(user)
+            if "Answer the task from these notes" in user:
+                return SimpleNamespace(text=f"Refunds take two weeks [{printed}#0].")
+            return SimpleNamespace(text=f"Refunds take two weeks [{printed}#0-0]")
+
+    rows = [SimpleNamespace(chunk_idx=0, content="Refunds take two weeks.", chunk_metadata="{}")]
+    _patch_reads(monkeypatch, lambda uri: rows if uri == stored else [])
+    monkeypatch.setattr(search, "run_checked_search", find)
+    monkeypatch.setattr(llm_client, "get_llm_client", _LLM)
+    input = MemoryAskInput(org="o", namespace="n", query="summarize the refunds page")
+    result = await handler._maybe_route_to_synthesize(input, await route_scope(input))
+    assert result is not None
+    assert result.answer == f"Refunds take two weeks [{printed}#0]."
+    assert "file:///r/my_work/notes.md#" not in result.answer
+    assert f"<<memory {printed}#0 " in prompts[0] and stored not in prompts[0]

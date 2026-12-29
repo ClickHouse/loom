@@ -106,7 +106,7 @@ def test_a_long_address_prints_within_the_bound_so_its_chunks_label_keeps_the_in
 
 
 def test_two_long_addresses_that_share_their_head_print_apart_and_keep_their_citations() -> None:
-    """An address longer than the bound prints its head, `.` and eight hex characters of
+    """An address longer than the bound prints its head, `.` and sixteen hex characters of
     the SHA-256 of the whole address, inside the bound, so two addresses that differ only
     past character 190 reach the model under two labels and each keeps its citations.
     The printed form is drawn from the address alone, so every process prints the same.
@@ -116,8 +116,8 @@ def test_two_long_addresses_that_share_their_head_print_apart_and_keep_their_cit
     one, two = f"{head}/one", f"{head}/two"
     assert len(head) == 190 and cs.printed_source(head) == head  # at the bound: as it is
     printed = [cs.printed_source(uri) for uri in (one, two)]
-    digests = [hashlib.sha256(uri.encode()).hexdigest()[:8] for uri in (one, two)]
-    assert printed == [f"{head[:181]}.{digest}" for digest in digests]
+    digests = [hashlib.sha256(uri.encode()).hexdigest()[:16] for uri in (one, two)]
+    assert printed == [f"{head[:173]}.{digest}" for digest in digests]
     assert printed[0] != printed[1] and {len(form) for form in printed} == {190}
     chunks = [_c(123456789, "a", uri=one), _c(0, "b", uri=two)]
     assert {len(chunk.label) for chunk in chunks} == {200, 192}
@@ -213,14 +213,54 @@ def test_a_kept_citation_is_served_by_the_address_as_stored() -> None:
 def test_an_address_that_cannot_stand_in_a_citation_keeps_its_printed_form(stored: str) -> None:
     """A blank, a comma, a semicolon or a bracket ends a citation's source, so a citation
     of an address that holds one keeps the printed form, and the chunk it names is found
-    by the address as stored. Fails when such an address is written into a citation,
-    which then reads as prose."""
+    by the address as stored. That form ends in sixteen hex characters of the SHA-256 of
+    the whole address, so it is not the form the label rule alone gives the address,
+    which another document can be stored at. Fails when such an address is written into
+    a citation, which then reads as prose, or when its citation holds the address the
+    label rule alone prints for it."""
     chunk = _c(0, "x", uri=stored)
     read = cs.printed_chunks([chunk])
-    assert chunk.label != f"{stored}#0"
+    ruled = cs.fence_label(stored)
+    digest = hashlib.sha256(stored.encode()).hexdigest()[:16]
+    assert ruled != stored and chunk.label == f"{ruled}.{digest}#0"
     answer = f"See [{chunk.label}]."
     assert cs.stored_citations(answer, [chunk.label], read) == (answer, [chunk.label], read)
     assert cs.cited_chunks([chunk.label], read) == [(stored, 0)]
+    assert not cs.cites_what_was_read(f"{ruled}#0", read)
+
+
+def test_a_document_stored_at_the_form_the_label_rule_prints_for_another_is_cited_apart() -> None:
+    """`notes v2` cannot stand in a citation, and the label rule alone prints it as
+    `notes_v2`, the address another document is stored at. `notes v2` prints with a
+    digest of its whole address, so the two reach the model under two labels and each
+    citation names its own document. Read alone, `notes v2` is not cited as
+    `[notes_v2#0]`: that citation names nothing the passes read. Fails when a citation
+    of the text of `notes v2` is served as `[notes_v2#0]`, the other document's address."""
+    blank, plain = _c(0, "a", uri="notes v2"), _c(0, "b", uri="notes_v2")
+    assert blank.label != plain.label == "notes_v2#0"
+    read = cs.printed_chunks([blank, plain])
+    answer = f"One [{blank.label}], two [{plain.label}]."
+    grounded, kept, removed = cs.ground_citations(answer, read)
+    assert (grounded, removed) == (answer, [])
+    served, cited, by_stored = cs.stored_citations(grounded, kept, read)
+    assert (served, cited) == (answer, [blank.label, "notes_v2#0"])
+    assert cs.cited_chunks(cited, by_stored) == [("notes v2", 0), ("notes_v2", 0)]
+    alone = cs.printed_chunks([blank])
+    assert cs.ground_citations("See [notes_v2#0].", alone) == ("See.", [], ["notes_v2#0"])
+
+
+def test_a_chunk_that_holds_no_printed_address_has_no_label() -> None:
+    """A prompt names a chunk by its document's printed address, which `map_windows`
+    sets. A chunk built without it has no label, and a prompt that would name it fails,
+    where it would print the chunks of every such document under one label. Fails when
+    the label of such a chunk is `#` and its index."""
+    chunk = cs.CorpusChunk(source_uri="doc://a", idx=3, text="x")
+    with pytest.raises(ValueError, match="no printed address"):
+        _ = chunk.label
+    with pytest.raises(ValueError, match="no printed address"):
+        cs.map_prompt("t", cs.Window([chunk]))
+    (window,) = cs.map_windows([chunk], window_chars=1000)
+    assert window.chunks[0].label == "doc://a#3"
 
 
 @pytest.mark.parametrize(
@@ -276,8 +316,8 @@ def test_a_citation_of_an_address_two_documents_print_alike_names_no_chunk() -> 
     document that prints as no other keeps its citations. Fails when the citation is
     kept, which names one document's text by the other's address."""
     chunks = [
-        _c(0, "a", uri="notes v2"),
-        _c(1, "a", uri="notes v2"),
+        _c(0, "a", uri="notes=v2"),
+        _c(1, "a", uri="notes=v2"),
         _c(0, "b", uri="notes?v2"),
         _c(0, "c"),
     ]
@@ -729,7 +769,7 @@ async def test_an_answer_over_two_documents_that_print_alike_keeps_no_citation_o
     _patch_corpus(monkeypatch, rows, ["Refunds take two weeks [notes_v2#0], see [doc://a#0]."])
     out = await kh.handle_knowledge_synthesize(
         KnowledgeSynthesizeInput(
-            org="o", namespace="n", source_uris=["notes v2", "notes?v2", "doc://a"], task="t"
+            org="o", namespace="n", source_uris=["notes=v2", "notes?v2", "doc://a"], task="t"
         )
     )
     assert out.chunks_read == 3
@@ -792,19 +832,23 @@ async def test_an_answer_keeps_the_printed_form_of_an_address_that_holds_a_blank
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The whole op over a document whose address holds a blank, which would end a
-    citation's source: `answer` and `citations` keep the printed form, and
-    `cited_chunks` names the chunk by the address as stored. Fails when the blank is
-    written into the citation, or when the cited chunk is not found."""
+    citation's source: `answer` and `citations` keep the printed form, which is not
+    `notes_v2`, an address another document can be stored at, and `cited_chunks` names
+    the chunk by the address as stored. A citation of `notes_v2` is removed as naming
+    nothing read. Fails when the blank is written into the citation, when the cited
+    chunk is not found, or when the answer cites `notes_v2`."""
     import server.knowledge.app.synthesize as kh
     from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
 
+    printed = cs.printed_source("notes v2")
+    assert printed.startswith("notes_v2.") and len(printed) == len("notes_v2.") + 16
     rows = [SimpleNamespace(chunk_idx=0, content="short", chunk_metadata="{}")]
-    _patch_corpus(monkeypatch, rows, ["Refunds take two weeks [notes_v2#0]."])
+    _patch_corpus(monkeypatch, rows, [f"Refunds take two weeks [{printed}#0] [notes_v2#0]."])
     out = await kh.handle_knowledge_synthesize(
         KnowledgeSynthesizeInput(org="o", namespace="n", source_uris=["notes v2"], task="t")
     )
-    assert out.answer == "Refunds take two weeks [notes_v2#0]."
-    assert out.citations == ["notes_v2#0"] and out.unsupported_citations == []
+    assert out.answer == f"Refunds take two weeks [{printed}#0]."
+    assert out.citations == [f"{printed}#0"] and out.unsupported_citations == ["notes_v2#0"]
     assert [(c.source_uri, c.chunk_idx) for c in out.cited_chunks] == [("notes v2", 0)]
 
 
@@ -860,33 +904,34 @@ async def test_the_answer_is_cut_as_it_cites_the_stored_addresses(
 
 
 @pytest.mark.asyncio
-async def test_the_label_rule_reads_each_address_once_for_a_call_of_many_chunks(
+async def test_an_address_is_printed_once_for_a_call_of_many_chunks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """An address is text of any length, and a call names it for every chunk: in a
-    window's bound, a marker, a part line and a citation. The label rule reads each
-    address of a call once, where its chunks are windowed, and every later use reads the
-    printed form the chunk holds. Fails when a chunk's label runs the rule over its
-    document's address again."""
+    window's bound, a marker, a part line and a citation. The printed form of each
+    address of a call is computed once, where its chunks are windowed, and every later
+    use reads the form the chunk holds. Fails when a chunk's label, a window's bound or
+    a citation computes the printed form of its document's address again."""
     import server.knowledge.app.synthesize as kh
     from server.knowledge.api.models_knowledge import KnowledgeSynthesizeInput
 
     read: list[str] = []
-    rule = cs.fence_label
+    rule = cs.printed_source
+    blank = rule("notes v2")
 
-    def counted(label: str) -> str:
-        read.append(label)
-        return rule(label)
+    def counted(source_uri: str) -> str:
+        read.append(source_uri)
+        return rule(source_uri)
 
-    monkeypatch.setattr(cs, "fence_label", counted)
+    monkeypatch.setattr(cs, "printed_source", counted)
     rows = [SimpleNamespace(chunk_idx=i, content="x" * 10, chunk_metadata="{}") for i in range(100)]
-    _patch_corpus(monkeypatch, rows, ["Both [notes_v2#0-99] and [doc://a#3, doc://a#4]."])
+    _patch_corpus(monkeypatch, rows, [f"Both [{blank}#0-99] and [doc://a#3, doc://a#4]."])
     out = await kh.handle_knowledge_synthesize(
         KnowledgeSynthesizeInput(
             org="o", namespace="n", source_uris=["notes v2", "doc://a"], task="t", window_chars=2000
         )
     )
     assert out.chunks_read == 200 and out.windows > 2
-    assert out.citations == ["notes_v2#0-99", "doc://a#3, doc://a#4"]
+    assert out.citations == [f"{blank}#0-99", "doc://a#3, doc://a#4"]
     assert len(out.cited_chunks) == 102
     assert sorted(read) == ["doc://a", "notes v2"]

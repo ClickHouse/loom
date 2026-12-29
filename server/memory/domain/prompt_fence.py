@@ -103,9 +103,9 @@ def new_nonce(*parts: str) -> str:
 
 # The characters a fence marker's label keeps (`fence_label`).
 _LABEL_CHARS: Final = r"\w.:/#@+-"
-# The letters that render as a blank (the Hangul fillers). `\w` takes them as letters; a
-# label prints each as `_`, as it prints a blank.
-_BLANK_LETTERS: Final = "\u115f\u1160\u3164\uffa0"
+# The letters that render as a blank (the Hangul fillers and the Egyptian hieroglyph
+# blanks). `\w` takes them as letters; a label prints each as `_`, as it prints a blank.
+_BLANK_LETTERS: Final = "\u115f\u1160\u3164\uffa0\U00013441\U00013442"
 _NOT_LABEL_CHAR: Final = re.compile(rf"[^{_LABEL_CHARS}]|[{_BLANK_LETTERS}]")
 # not a setting: the address a prompt prints for a document's chunk is held to fit this
 # many characters of a label with its index (`corpus_synthesis.printed_source`), and a

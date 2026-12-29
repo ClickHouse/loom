@@ -121,8 +121,8 @@ def test_fence_label_is_sanitised_and_nonces_differ():
     assert pf.new_nonce() != pf.new_nonce() and len(pf.new_nonce()) == 8
 
 
-# The Hangul fillers: letters to `\w`, drawn as a blank.
-_BLANK_LETTERS = ("\u115f", "\u1160", "\u3164", "\uffa0")
+# The Hangul fillers and the Egyptian hieroglyph blanks: letters to `\w`, drawn as a blank.
+_BLANK_LETTERS = ("\u115f", "\u1160", "\u3164", "\uffa0", "\U00013441", "\U00013442")
 
 
 def test_a_label_prints_a_letter_that_renders_blank_as_an_underscore():
@@ -134,7 +134,7 @@ def test_a_label_prints_a_letter_that_renders_blank_as_an_underscore():
         assert letter.isalpha()  # the rule for a character that is no letter misses it
         assert pf.fence_label(f"a{letter}b") == pf.printed_key(f"a{letter}b") == "a_b"
         assert pf.fence(f"k{letter}1", "t", "0000ffff").startswith("<<memory k_1 0000ffff>>\n")
-    assert pf.fence_label("".join(_BLANK_LETTERS)) == "____"
+    assert pf.fence_label("".join(_BLANK_LETTERS)) == "_" * len(_BLANK_LETTERS)
     for word in (
         "r\u00e9sum\u00e9",
         "\u6771\u4eac",

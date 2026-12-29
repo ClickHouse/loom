@@ -9799,15 +9799,17 @@ Search finds a passage; three other reads cover the rest of the work with a long
   each chunk with its markers, and the notes of one fold the same way. The label is the
   document's address as the model reads it, then `#` and the chunk's index: a character
   of the address other than a letter, a digit or one of `_ . : / @ + -` reads `_`, as
-  does a letter that renders as a blank, and an address longer than 190 characters reads
-  as its first 181, `.` and 8 hexadecimal characters of the SHA-256 of the whole
-  address. The model cites a chunk by its label, and `answer` and `citations` name it by
-  its document's address as stored: a chunk of `wiki/Refunds?rev=3`, which the model
-  reads as `wiki/Refunds_rev_3#0`, is cited as `[wiki/Refunds?rev=3#0]`. An address that
-  holds a blank, `,`, `;`, `[` or `]` cannot stand in a citation, so a citation of its
-  chunks keeps the form the model read: a chunk of `notes v2` is cited as
-  `[notes_v2#0]`. An address that holds `#` is cited as stored, and a citation's index
-  or range is its last `#` field: `[guide#3#0]` cites chunk 0 of `guide#3`.
+  does a letter that renders as a blank. An address longer than 190 characters, and one
+  that holds a blank, `,`, `;`, `[` or `]`, reads as at most its first 173 characters,
+  `.` and 16 hexadecimal characters of the SHA-256 of the whole address. The model cites
+  a chunk by its label, and `answer` and `citations` name it by its document's address
+  as stored: a chunk of `wiki/Refunds?rev=3`, which the model reads as
+  `wiki/Refunds_rev_3#0`, is cited as `[wiki/Refunds?rev=3#0]`. An address that holds a
+  blank, `,`, `;`, `[` or `]` cannot stand in a citation, so a citation of its chunks
+  keeps the form the model read: a chunk of `notes v2` is cited as
+  `[notes_v2.318e1abe5a49a8fc#0]`. An address that holds `#` is cited as stored, and a
+  citation's index or range is its last `#` field: `[guide#3#0]` cites chunk 0 of
+  `guide#3`.
   `unsupported_citations` holds each removed citation as the model wrote it.
   `cited_chunks` lists each chunk the kept citations name by its address as stored, with
   the document `revision` the chunk was written as and, for an ingested file, its
@@ -9837,7 +9839,10 @@ citable block, each named by its namespace when they come from several (per requ
 `knowledge=false` opts out). It routes a summary-shaped question to
 `knowledge.synthesize` when the knowledge search concentrates on a few documents of one
 namespace, and reads them there; the answer then cites a chunk as that read's `answer`
-does. See [search and ask](./memory/search-and-ask.md).
+does. That answer comes without `cited_chunks`, so it names a document whose address
+cannot stand in a citation by the form the model read alone; `knowledge.synthesize` over
+the same documents names each cited chunk by its address as stored. See
+[search and ask](./memory/search-and-ask.md).
 
 ### Reading an item's links
 

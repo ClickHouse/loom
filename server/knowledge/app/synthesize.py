@@ -162,14 +162,11 @@ async def _synthesize(
         answer, rounds = await _reduce(input, generation_llm, notes, note_tokens)
     if proofs is not None:
         await proofs.check()
-    # The passes cite a chunk by its address as their prompt printed it, so a citation is
-    # read against the printed addresses; the answer then names each kept citation, and
-    # its chunks, by the address as stored (`_grounded`). A citation of an address two
-    # documents share in print names neither.
+    # A citation is read against the addresses as the prompts printed them (`_grounded`).
     by_key = {(c.source_uri, c.idx): c for w in wins for c in w.chunks}
     read = cs.printed_chunks(list(by_key.values()))
     if calculation is not None:
-        read.setdefault((ap.CALCULATION_SOURCE, 1), None)
+        read[(ap.CALCULATION_SOURCE, 1)] = None
     answer, cited, unsupported, named = _grounded(answer, read, input.max_answer_chars)
     located = await _discussed(input, _located(input.namespace, by_key, named, code_states))
     from server.knowledge.app import source_publication

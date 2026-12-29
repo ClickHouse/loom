@@ -41,21 +41,31 @@ _MAX_INDEX_DIGITS = 9
 # The characters a printed address holds at most: with `#` and an index of
 # `_MAX_INDEX_DIGITS` digits after it, a chunk's label fits a marker whole.
 _SOURCE_MAX_CHARS: Final = LABEL_MAX_CHARS - 1 - _MAX_INDEX_DIGITS
+# What a citation's source holds: no blank, comma, semicolon or bracket, which end it.
+_SOURCE: Final = r"[^\s,;\[\]]+"
+# An address that stands in a citation as stored: text a citation's source can hold.
+# An item's index or range is its last `#` field, so `[guide#3#0]` names chunk 0 of the
+# address `guide#3`.
+_CITABLE: Final = re.compile(_SOURCE)
 # not a setting: the hex characters of its SHA-256 that end the printed form of an address
-# longer than `_SOURCE_MAX_CHARS`; two addresses that share them and their head print
-# alike, and a citation of that form names neither (`printed_chunks`)
-_DIGEST_CHARS = 8
+# that prints with them (`printed_source`); a citation that keeps that form holds another
+# document's address only when that address ends in the same characters, and two
+# addresses that print alike are cited by neither form (`printed_chunks`)
+_DIGEST_CHARS = 16
 
 
 def printed_source(source_uri: str) -> str:
     """A document's address as a prompt prints it: by the fence's label rule
     (`prompt_fence.fence_label`), a `#` printed `_` too, so that a chunk's label holds
-    one `#`, before its index. An address longer than `_SOURCE_MAX_CHARS` prints its
-    head, `.` and `_DIGEST_CHARS` hex characters of the SHA-256 of the whole address,
-    within that length: two long addresses that share their head print apart, and one
-    address prints the same in every process."""
+    one `#`, before its index. An address longer than `_SOURCE_MAX_CHARS`, and one that
+    cannot stand in a citation as stored (`_CITABLE`), prints its head, `.` and
+    `_DIGEST_CHARS` hex characters of the SHA-256 of the whole address, within that
+    length. So two long addresses that share their head print apart, and the printed
+    form a citation keeps for an address that cannot stand in one (`stored_citations`)
+    is not the form the label rule alone gives it, which can be another document's
+    address. One address prints the same in every process."""
     printed = fence_label(source_uri).replace("#", "_")
-    if len(source_uri) <= _SOURCE_MAX_CHARS:
+    if len(source_uri) <= _SOURCE_MAX_CHARS and _CITABLE.fullmatch(source_uri):
         return printed
     digest = hashlib.sha256(source_uri.encode("utf-8", "surrogatepass")).hexdigest()
     return f"{printed[: _SOURCE_MAX_CHARS - 1 - _DIGEST_CHARS]}.{digest[:_DIGEST_CHARS]}"
@@ -85,7 +95,10 @@ class CorpusChunk:
     @property
     def label(self) -> str:
         """The chunk as a prompt names it and a pass cites it: its document's address as
-        printed (`printed`), `#` and its index."""
+        printed (`printed`), `#` and its index. A chunk that holds no printed address has
+        no label: a prompt would name every such document alike."""
+        if not self.printed:
+            raise ValueError("a chunk that holds no printed address has no label")
         return f"{self.printed}#{self.idx}"
 
 
@@ -161,7 +174,7 @@ def map_windows(chunks: Sequence[CorpusChunk], *, window_chars: int) -> list[Win
     `window_chars` bounds what a map prompt prints of its window after the part line.
     A window's chunks hold their document's printed address (`CorpusChunk.printed`),
     computed here once for each address: an address is text of any length, and every
-    prompt, bound and citation of the call reads the stored form."""
+    prompt, bound and citation of the call reads the form the chunk holds."""
     printed = {uri: printed_source(uri) for uri in {c.source_uri for c in chunks}}
     return windows(
         [replace(c, printed=printed[c.source_uri]) for c in chunks],
@@ -271,7 +284,6 @@ def reduce_prompt(task: str, notes: Sequence[str], *, final: bool) -> str:
 # One item, as (source, first index, last index); a citation is a list of them. A source
 # is an address as a prompt printed it (`printed_source`) in what a pass writes, and as
 # the answer serves it (`stored_citations`) in what the op returns.
-_SOURCE: Final = r"[^\s,;\[\]]+"
 _ITEM_PARTS = re.compile(rf"({_SOURCE})#([0-9]+)(?:-([0-9]+))?")
 _ITEMS = re.compile(rf"{_ITEM_PARTS.pattern}(?:\s*[,;]\s*{_ITEM_PARTS.pattern})*")
 # The blanks around a list's separators, which do not make it another citation.
@@ -363,24 +375,19 @@ def ground_citations(answer: str, read: ReadChunks) -> tuple[str, list[str], lis
     return answer.strip(), kept, removed
 
 
-# An address that stands in a citation as stored: text a citation's source can hold.
-# An item's index or range is its last `#` field, so `[guide#3#0]` names chunk 0 of the
-# address `guide#3`.
-_CITABLE: Final = re.compile(_SOURCE)
-
-
 def stored_citations(
     answer: str, kept: Sequence[str], read: ReadChunks
 ) -> tuple[str, list[str], dict[tuple[str, int], tuple[str, int] | None]]:
     """A grounded answer, its kept citations (`ground_citations`) and `read`, each naming
     a document by its address as stored where the passes named it as printed: what the
-    op returns, so a caller reads a cited document by the address the citation holds.
-    An address that cannot stand in a citation (`_CITABLE`) keeps its printed form, and a
-    calculation's source is no address. Both ends of a range and every item of a list
-    are rewritten; a bracket that cites nothing read is left as written. One printed
-    address names one document of `read`, and a stored address equal to another
-    document's printed one prints as itself, so `printed_chunks` holds neither: the
-    returned keys name the same chunks."""
+    op returns, so a caller reads a cited document by the address the citation holds
+    when the address can stand in one. An address that cannot (`_CITABLE`) keeps its
+    printed form, which ends in a digest of the whole address (`printed_source`): the
+    op's `cited_chunks` name its chunks as stored. A calculation's source is no address.
+    Both ends of a range and every item of a list are rewritten; a bracket that cites
+    nothing read is left as written. One printed address names one document of `read`,
+    and a stored address equal to another document's printed one prints as itself, so
+    `printed_chunks` holds neither: the returned keys name the same chunks."""
     sources: dict[str, str] = {}  # the source the answer serves, by the printed one
     for (printed, _), chunk in read.items():
         if printed not in sources:
