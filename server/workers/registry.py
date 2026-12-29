@@ -78,10 +78,11 @@ class WorkerSpec:
     max_pass_live: Callable[[], float] | None = None
     # Asked once, when the supervisor starts this worker (the
     # lease is held). True → the first pass runs now instead of after the
-    # boot stagger — a weekly worker whose output table is empty or older
-    # than its interval must not wait crc32(name) % interval (up to days) on
-    # a deployment whose processes live a few hours. None → the stagger. Fail-quiet: an error or a
-    # slow answer (FIRST_PASS_DUE_TIMEOUT_SECONDS) reads as "not due".
+    # boot wait — a weekly worker whose output table is empty or older than
+    # its interval must not wait for its last pass's interval to end, or
+    # crc32(name) % interval with no pass recorded (up to days). None → the
+    # boot wait. Fail-quiet: an error or a slow answer
+    # (FIRST_PASS_DUE_TIMEOUT_SECONDS) reads as "not due".
     first_pass_due: Callable[[], Awaitable[bool]] | None = None
     # The generic form of `first_pass_due`. The tables this worker's pass
     # fills and the (org, namespace) pairs it fills them for; with both set
@@ -130,7 +131,7 @@ class WorkerSpec:
     def first_pass_hook(self) -> Callable[[], Awaitable[bool]] | None:
         """The check the supervisor asks at start: the worker's own
         `first_pass_due`, else the empty-table rule derived from
-        `owned_tables` + `due_scope`, else none (the stagger)."""
+        `owned_tables` + `due_scope`, else none (the boot wait)."""
         if self.first_pass_due is not None:
             return self.first_pass_due
         if self.owned_tables and self.due_scope is not None:
@@ -1485,8 +1486,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # one bounded tracker read per issue of the window (~2,300 for 90
         # days), sequential: minutes, not the four-interval default
         max_pass_setting="tracker_links_max_pass_seconds",
-        # A namespace with no candidate row runs at boot, not after
-        # crc32(name) % 86400 seconds
+        # A namespace with no candidate row runs at boot, not after the boot wait
         owned_tables=True,
     ),
     _Worker(

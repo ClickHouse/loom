@@ -215,13 +215,13 @@ def test_the_last_passes_are_one_read_by_the_status_key_prefix() -> None:
     finished, succeeded = datetime(2026, 3, 2, 11, 0), datetime(2026, 3, 2, 10, 0)
     ch = _CH({"finished": finished, "succeeded": succeeded})
     got = asyncio.run(status_store.last_passes("audit_verifier", "loom-", ch=ch))
-    assert got == (finished.replace(tzinfo=UTC), succeeded.replace(tzinfo=UTC))
+    assert got == (finished.replace(tzinfo=UTC), succeeded.replace(tzinfo=UTC), False, "")
     ((sql, params),) = ch.calls
-    assert params == {"worker": "audit_verifier", "family": "loom-"}
+    assert params == {"worker": "audit_verifier", "family": "loom-", "host": ""}
     assert "worker = {worker:String} AND startsWith(instance_label, {family:String})" in sql
     assert "maxIf(pass_finished, status IN ('ok', 'idle')) AS succeeded" in sql
     # No success: the zero time maxIf answers over no matching row; and a store that fails.
     zero = _CH({"finished": finished, "succeeded": datetime(1970, 1, 1)})
     assert asyncio.run(status_store.last_passes("w", "f", ch=zero)).succeeded is None
     down = _CH(TimeoutError())
-    assert asyncio.run(status_store.last_passes("w", "f", ch=down)) == (None, None)
+    assert asyncio.run(status_store.last_passes("w", "f", ch=down)) == (None, None, False, "")
