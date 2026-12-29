@@ -76,7 +76,8 @@ from server.knowledge.app.decision_strata import (
     item_out,
     item_texts,
     require_fleet,
-    review_ref,
+    review_of,
+    review_refs,
     written_by,
 )
 from server.knowledge.app.people import PersonUnresolved, folded_person
@@ -419,7 +420,12 @@ async def _standing(
     pairs = {item_id: pair for s in sets.values() for item_id, pair in _pairs(s).items()}
     asked = _asked(pairs.values())
     mapped = items.keys() if turns else {i for i, span in asked if span.turn}
-    precision = [review_ref(r) for r in items.values() if r["item_kind"] == "precision"]
+    precision = [
+        ref
+        for r in items.values()
+        if r["item_kind"] == "precision"
+        for ref in review_refs(call.namespace, r)
+    ]
     maps_by_key, texts, reviews = await asyncio.gather(
         turn_maps_many(
             call.org, [(*ds.item_address(items[i]), int(items[i]["revision"])) for i in mapped]
@@ -465,8 +471,8 @@ def _item(
         turns=len(tm.turns) if tm is not None else 0,
     )
     if s.kind == "precision":
-        review = standing.reviews.get(review_ref(row))
-        out.state = "reviewed" if review is not None and review.outcome != "pending" else "claimed"
+        review = review_of(standing.reviews, call.namespace, row)
+        out.state = "reviewed" if review.outcome != "pending" else "claimed"
         return out
     seated = standing.seated(s)
     effective = ds.effective_labels(seated, s.labels.get(item_id, {}))
@@ -583,12 +589,15 @@ async def _with_room(call: _Call, scan: _Scan, part: Sequence[str]) -> list[str]
     if call.input.item_kind == "precision":
         free = [s for s in part if not scan.holders(s)]
         reviews = await decision_sample.reviews(
-            call.org, [review_ref(r) for s in free for r in scan.items[s]]
+            call.org,
+            [ref for s in free for r in scan.items[s] for ref in review_refs(call.namespace, r)],
         )
         return [
             s
             for s in free
-            if all(reviews[review_ref(r)].outcome == "pending" for r in scan.items[s])
+            if all(
+                review_of(reviews, call.namespace, r).outcome == "pending" for r in scan.items[s]
+            )
         ]
     full = [
         s

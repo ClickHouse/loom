@@ -59,6 +59,18 @@ async def item_mirrors(org: str, collections: Iterable[str]) -> dict[str, str]:
     return await mirrors.single_live_mirrors(org, names)
 
 
+async def item_admission(org: str, collection: str) -> Admission | None:
+    """The admission of the per-item decisions a caller's own read of `collection` folds
+    in, held in its one live mirror (`item_mirrors`), for a read that may be served a
+    mirrored copy (`source_access.serves_copies`); None, with no read, for any other read,
+    and for a collection with no live mirror or several. Its plan is prepared at its first
+    check (`Admission.opens`)."""
+    if not source_access.serves_copies([collection]):
+        return None
+    mirror = (await item_mirrors(org, [collection])).get(collection, "")
+    return Admission(org, collection, mirror) if mirror else None
+
+
 def governing_item(record: Mapping[str, Any]) -> str:
     """The address in the mirror of the item a per-item decision is read through: its
     record's `origin_item`. '' for a decision of the whole namespace and for an orphaned
@@ -115,6 +127,15 @@ class Admission:
         whose item's list is open to anyone or, for a bot, admits what its mappings
         name."""
         return _opens(await self._prepared())
+
+    async def undecided(self) -> bool:
+        """Whether the read cannot decide who its lists admit: the plan serves the request
+        mirrored copies (`marked`), but one of its reads failed or went unread, so it
+        admits none (`opens`) where the caller's lists may admit some. A read that must
+        not answer short for that, a stratum's draw, refuses then; a request of no
+        per-item scope is not undecided, it is admitted none."""
+        plan = await self._prepared()
+        return plan.marked and (plan.failed or plan.unread)
 
     async def holds_decisions(self) -> bool:
         """Whether the mirror holds a decision record at all, in one read: `admit` admits
@@ -209,6 +230,7 @@ __all__ = [
     "Admission",
     "first_admitted",
     "governing_item",
+    "item_admission",
     "item_mirrors",
     "served_address",
     "served_citation",

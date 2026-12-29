@@ -1665,7 +1665,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   fold them in serves its own answer alone and names `item_decisions_dropped` in
   `degraded`. A page of parked precedents serves none of them. A deployment decision
   stratum's precision sample draws them beside the namespace's own and lists them under
-  the same admission ([decision strata](../features/memory/decision-strata.md)).
+  the same admission ([decision strata](../features/memory/decision-strata.md)); it
+  admits them after each origin's share is taken, so a refused one shortens its origin,
+  and a draw whose lists cannot be read is refused.
 - **Writes drawn from them.** Each decision a read serves is noted as a read of its
   governing item (`Admission.note_served`, through `request_work.note_served_item`), as a
   read of the item's copy is: on `decision.precedents` once the answer is cut to its

@@ -19,7 +19,6 @@ from typing import Final
 from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import served_content_sha256
-from server.knowledge.app import source_access
 from server.memory.app import decision_mirror
 from server.memory.app.decision_trust import row_facts
 from server.memory.app.decisions import parse_record_json
@@ -172,39 +171,24 @@ async def served_decisions(
     } & asked
 
 
-async def item_admission(org: str, collection: str) -> decision_mirror.Admission | None:
-    """Who reads the per-item decisions of `collection` a stratum draws and names, held in
-    its one live mirror (`decision_mirror.item_mirrors`): that mirror's admission, for a
-    caller's own read that may be served a mirrored copy (`source_access.serves_copies`)
-    and whose per-item read plan may admit one (`Admission.opens`), as every read that
-    folds them in decides. None, with no read of the mirror, for any other read, and for
-    a collection with no live mirror or several: a stale or retired mirror is never read."""
-    if not source_access.serves_copies([collection]):
-        return None
-    mirror = (await decision_mirror.item_mirrors(org, [collection])).get(collection, "")
-    if not mirror:
-        return None
-    admission = decision_mirror.Admission(org, collection, mirror)
-    return admission if await admission.opens() else None
-
-
 async def served_item_decisions(
     org: str, collection: str, refs: Iterable[tuple[str, str, str]]
 ) -> set[tuple[str, str]]:
     """The `(memory_key, memory_id)` pairs of `refs`, each `(mirror, memory_key,
-    memory_id)` a per-item decision of `collection` sampled in a mirror, that the request
-    reads now: held in the collection's live mirror, whose admission admits the request
-    (`item_admission`), served there as `served_decisions` serves a row of the namespace,
-    and admitted to the caller by the current list of the item it governs from
-    (`Admission.admit`). One sampled in a mirror that is no longer the live one is not
-    read. None, with no read of the mirror's rows, while the request is admitted to no
-    per-item decision; a check that fails admits none, and one that raises fails the
-    read."""
+    memory_id)` a decision of `collection` first said in a per-item item of a mirror, that
+    the request reads in that mirror now: the collection's live mirror, whose admission
+    may admit the request (`decision_mirror.item_admission`, `Admission.opens`), served
+    there as `served_decisions` serves a row of the namespace, and admitted to the caller
+    by the current list of the item it governs from (`Admission.admit`). One whose mirror
+    is no longer the live one is not read there, nor one the mirror no longer stores, as
+    one moved into the collection. None, with no read of the mirror's rows, while the
+    request is admitted to no per-item decision; a check that fails admits none, and one
+    that raises fails the read."""
     asked = set(refs)
     if not asked:
         return set()
-    admission = await item_admission(org, collection)
-    if admission is None:
+    admission = await decision_mirror.item_admission(org, collection)
+    if admission is None or not await admission.opens():
         return set()
     held = {(key, memory_id) for mirror, key, memory_id in asked if mirror == admission.mirror}
     served = await served_decisions(org, admission.mirror, held)
@@ -282,7 +266,6 @@ __all__ = [
     "MinedOn",
     "Review",
     "corrected_people",
-    "item_admission",
     "mined_candidates",
     "mined_on_items",
     "people_stated",

@@ -110,10 +110,10 @@ async def _admitted(mem_input: MemorySearchInput) -> list[_MemorySearchHit]:
     from the item it governs from (`decision_mirror.Admission.note_served`), as a search
     notes each copy it ranks for its page."""
     collection = mem_input.namespace
-    mirrors = await decision_mirror.item_mirrors(mem_input.org, [collection])
-    if not (mirror := mirrors.get(collection, "")):
+    admission = await decision_mirror.item_admission(mem_input.org, collection)
+    if admission is None:
         return []
-    admission = decision_mirror.Admission(mem_input.org, collection, mirror)
+    mirror = admission.mirror
     settled: MemorySearchInput | None = None
 
     async def rank(pool: int) -> list[_MemorySearchHit]:

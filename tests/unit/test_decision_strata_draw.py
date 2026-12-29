@@ -21,6 +21,7 @@ from server.auth import machines
 from server.core import label_scope
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
+    BackendUnavailableError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -504,15 +505,19 @@ def item_lists(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     mirror registry (`registry`, mirror -> (namespace, live)), whether every live server
     reads a per-item decision (`ready`), whether the request may be served a mirrored copy
     (`serves`), the item each per-item decision governs from (`governs`), the items the
-    caller's lists admit (`open`) and whether the per-item read plan failed (`failed`).
-    Records the plans prepared and the record reads of the mirror."""
+    caller's lists admit (`open`), whether the per-item read plan serves mirrored copies
+    (`marked`, False for a request of no per-item scope), whether it went unread when
+    prepared (`unread`) and whether a check of a list fails (`check_fails`). Records the
+    plans prepared and the record reads of the mirror."""
     world: dict[str, Any] = {
         "registry": {MIRROR: ("policies", True)},
         "ready": True,
         "serves": True,
         "governs": {},
         "open": set(),
-        "failed": False,
+        "marked": True,
+        "unread": False,
+        "check_fails": False,
         "prepared": [],
         "records": [],
     }
@@ -540,9 +545,12 @@ def item_lists(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def prepare(org: str, namespaces: list[str], **_: Any) -> Any:
         world["prepared"].append(list(namespaces))
-        return SimpleNamespace(marked=True, failed=world["failed"], unread=False)
+        return SimpleNamespace(marked=world["marked"], failed=False, unread=world["unread"])
 
     async def admitted_copies(plan: Any, namespace: str, copies: list[tuple[str, str]]) -> list:
+        if world["check_fails"]:
+            plan.failed = True  # as a list read that fails marks its plan
+            return []
         return [
             SimpleNamespace(document={"namespace": m, "source_uri": uri})
             for m, uri in copies
@@ -551,7 +559,7 @@ def item_lists(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(decision_mirror.decision_gates, "per_item_ready", ready)
     monkeypatch.setattr(decision_mirror.mirrors, "mirrors_of", mirrors_of)
-    monkeypatch.setattr(decision_sample.source_access, "serves_copies", lambda _: world["serves"])
+    monkeypatch.setattr(decision_mirror.source_access, "serves_copies", lambda _: world["serves"])
     monkeypatch.setattr(decision_mirror, "active_decision_records", records)
     monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)
     monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
@@ -887,7 +895,7 @@ async def test_a_precision_item_names_the_document_it_was_first_said_in(
     # A per-item decision, held in the mirror its item is in: a removal there reaches it,
     # and its review is read there.
     assert (drop["item_namespace"], drop["per_item"]) == (MIRROR, 1)
-    assert app.review_ref(drop) == (MIRROR, "m2")
+    assert app.review_refs("policies", drop) == [("policies", "m2"), (MIRROR, "m2")]
     assert json.loads(drop["body"]) == {"maker": False, "owner": False, "due": False}
     assert not _items(drawn["rows"], "labelling")
 
@@ -909,26 +917,92 @@ async def test_a_per_item_decision_in_the_live_mirror_is_drawn_through_its_admis
     assert item_lists["records"] == [(MIRROR, ["decision:drop"])]
 
 
-@pytest.mark.parametrize("refused", ["list", "plan", "copies"])
+@pytest.mark.parametrize("refused", ["list", "unscoped", "copies"])
 async def test_a_per_item_decision_the_caller_is_not_admitted_to_is_never_drawn(
     drawn: dict[str, Any], item_lists: dict[str, Any], refused: str
 ) -> None:
     """Fails when a draw records a per-item decision whose governing item's list does not
-    admit the caller, or one drawn while the per-item read plan failed, which decides no
-    admission, or for a request that may be served no mirrored copy: the task would name a
-    decision of an item the caller may not read."""
+    admit the caller, or one drawn for a request whose per-item scope admits no item, or
+    for one that may be served no mirrored copy: the task would name a decision of an
+    item the caller may not read."""
     if refused == "list":
         item_lists["open"] = set()
-    elif refused == "plan":
-        item_lists["failed"] = True
+    elif refused == "unscoped":
+        item_lists["marked"] = False
     else:
         item_lists["serves"] = False
     await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
     assert [r["memory_key"] for r in _items(drawn["rows"], "precision")] == ["decision:adopt"]
-    # Refused by its list once asked; with no admission decided, the mirror is not read.
+    # Refused by its list once asked; with no admission to ask, the mirror is not read.
     assert drawn["mined"][1]["item_mirror"] == (MIRROR if refused == "list" else "")
     assert bool(item_lists["records"]) is (refused == "list")
     assert item_lists["prepared"] == ([] if refused == "copies" else [["policies"]])
+
+
+@pytest.mark.parametrize("failed", ["prepared", "checked"])
+async def test_a_draw_whose_lists_cannot_be_read_is_refused_and_writes_nothing(
+    drawn: dict[str, Any], item_lists: dict[str, Any], failed: str
+) -> None:
+    """Fails when a draw whose per-item read plan went unread, or whose check of a list
+    failed, fills the per-item decisions' share from the namespace's own and records the
+    task: the same seed on the same data would draw other items once the lists read."""
+    if failed == "prepared":
+        item_lists["unread"] = True
+    else:
+        item_lists["check_fails"] = True
+    with pytest.raises(BackendUnavailableError) as refused:
+        await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
+    extra = refused.value.extra
+    assert (extra["reason"], extra["retry_after_s"], extra["retryable"]) == (
+        "mirror_unread",
+        5,
+        True,
+    )
+    assert drawn["rows"] == []
+    # Unread when prepared: refused before the candidates are read.
+    assert ("mined" in drawn) is (failed == "checked")
+
+
+async def test_a_decision_moved_from_the_mirror_is_drawn_as_the_namespaces(
+    drawn: dict[str, Any], item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when where a sampled decision is stored is taken from the document it was
+    first said in: a decision moved from the mirror into the namespace, which keeps its id,
+    key and edges naming the mirror's copy, would be judged by the copy's list at the draw
+    and its review read in the mirror, which no longer holds it, so it would never count."""
+    moved = {
+        "origin": "meeting",
+        "namespace": "policies",
+        "memory_key": "decision:moved",
+        "memory_id": "m4",
+        "doc_namespace": MIRROR,
+        "source_uri": "doc://p2#src",
+        "doc_revision": 3,
+        "source_name": "wiki",
+    }
+    asked: list[list[tuple[str, str]]] = []
+
+    async def mined_candidates(*_: Any, **kw: Any) -> list[dict[str, Any]]:
+        drawn["mined"] = ((), kw)
+        return [moved]
+
+    async def people_stated(org: str, refs: list[tuple[str, str]]) -> dict:
+        asked.append(list(refs))
+        return {ref: {"maker": True, "owner": False, "due": False} for ref in refs}
+
+    monkeypatch.setattr(app.decision_sample, "mined_candidates", mined_candidates)
+    monkeypatch.setattr(app.decision_sample, "people_stated", people_stated)
+    await app.draw(_input("draw", rule=SampleRuleIn(documents_per_origin=0, seed=3)))
+    (item,) = _items(drawn["rows"], "precision")
+    # Its record is read in the namespace, and no list is asked: it is the namespace's.
+    assert asked == [[("policies", "decision:moved")]] and item_lists["records"] == []
+    assert item["item_id"] == ds.sampled_id(
+        item["task_id"], "precision", "policies", "decision:moved"
+    )
+    # Its item is the mirror's copy it was first said in; its review is the namespace's.
+    assert (item["item_namespace"], item["per_item"], item["memory_id"]) == (MIRROR, 1, "m4")
+    reviews = {("policies", "m4"): Review("correct"), (MIRROR, "m4"): Review("pending")}
+    assert app.review_of(reviews, "policies", item) == Review("correct")
 
 
 @pytest.mark.parametrize(
@@ -1081,17 +1155,19 @@ def _decision(item_id: str, key: str, uri: str = "doc://a", per_item: int = 0) -
 def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """A task of three items: one of the namespace and two per-item ones, of which the
     reader's label condition admits the first's document and its access list the copy at
-    `doc://p1`. The extractor's live row at each key, in the namespace or in its live
-    mirror, holds `id-<key>` unless `live` names another id (None: no live row), carries
-    the removals `removed` names and is a `high` row expiring at the time `high` names;
-    the reader holds every removal but those of `unheld`. Each key's active decision
-    record is the extractor's unless `writer` names another; a per-item decision's
-    governing item and the items the reader's lists admit are `item_lists`'."""
+    `doc://p1`. The extractor's live row at each key is stored in the namespace `stored`
+    names (any namespace read, by default), holds `id-<key>` unless `live` names another
+    id (None: no live row), carries the removals `removed` names and is a `high` row
+    expiring at the time `high` names; the reader holds every removal but those of
+    `unheld`. Each key's active decision record is the extractor's unless `writer` names
+    another; a per-item decision's governing item and the items the reader's lists admit
+    are `item_lists`'."""
     seen: dict[str, Any] = {
         "labelled": [],
         "known": [],
         "hidden": set(),
         "writer": {},
+        "stored": {},
         "live": {},
         "removed": {},
         "high": {},
@@ -1168,6 +1244,8 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
         out: dict[str, SimpleNamespace] = {}
         for mid in ids:
             key = mid.removeprefix("id-")
+            if seen["stored"].get(key, namespace) != namespace:
+                continue
             if seen["live"].get(key, mid) == mid:
                 out[mid] = SimpleNamespace(
                     org=org,
@@ -1279,16 +1357,18 @@ async def test_a_decision_whose_row_the_readers_label_leaves_out_is_hidden(
 
     monkeypatch.setattr(app.store, "items_page", items_page)
     task_store["writer"] |= {"decision:held": ("ada", "-", "-")}
+    task_store["stored"] |= {"decision:held-copy": MIRROR}
     task_store["removed"] |= {"decision:held": ("doc-b2",), "decision:held-copy": ("doc-b2",)}
     task_store["unheld"] = ("doc-b2",)
     out = await app.get(_input(include_items=True), _task_row())
     assert [i.item_id for i in out.items] == ["d1", "l4"]
     assert out.hidden_items == 2
-    # One read of the page's sampled rows where each is stored, the per-item one in the
-    # mirror, and none of a record; no document read for the decisions the reader's read
-    # hides, nor a list asked for one.
+    # One read of the page's sampled rows in the namespace, and of the per-item one in the
+    # mirror too, and none of a record; no document read for the decisions the reader's
+    # read hides, nor a list asked for one.
+    ids = ["id-decision:adopt", "id-decision:held", "id-decision:held-copy"]
     assert sorted(task_store["heads"]) == [
-        ("policies", ["id-decision:adopt", "id-decision:held"]),
+        ("policies", ids),
         (MIRROR, ["id-decision:held-copy"]),
     ]
     assert "records" not in task_store and item_lists["records"] == []
@@ -1305,6 +1385,11 @@ async def test_a_per_item_decision_is_listed_only_while_its_items_list_admits_th
     when one sampled in a mirror that is no longer the namespace's live one is read."""
     item_lists["governs"] = {"decision:open": "doc://p1#src", "decision:closed": "doc://p9#src"}
     item_lists["open"] = {"doc://p1#src"}
+    task_store["stored"] |= {
+        "decision:open": MIRROR,
+        "decision:closed": MIRROR,
+        "decision:old": "policies-retired",
+    }
     old = _decision("d3", "decision:old", "doc://p1#src", per_item=1)
     page = [
         _decision("d1", "decision:open", "doc://p1#src", per_item=1),
@@ -1312,8 +1397,12 @@ async def test_a_per_item_decision_is_listed_only_while_its_items_list_admits_th
         old | {"item_namespace": "policies-retired"},
     ]
     assert await app.admitted("acme", "policies", page) == {"d1"}
-    # Read by id in the live mirror alone, and admitted by each governing item's list.
-    assert task_store["heads"] == [(MIRROR, ["id-decision:closed", "id-decision:open"])]
+    # Read by id in the namespace, which holds none of them, and in the live mirror alone,
+    # whose decisions are admitted by each governing item's list.
+    assert sorted(task_store["heads"]) == [
+        ("policies", ["id-decision:closed", "id-decision:old", "id-decision:open"]),
+        (MIRROR, ["id-decision:closed", "id-decision:open"]),
+    ]
     assert item_lists["records"] == [(MIRROR, ["decision:closed", "decision:open"])]
     assert item_lists["prepared"] == [["policies"]]
     ((_, targets, _),) = task_store["known"]
@@ -1328,10 +1417,55 @@ async def test_a_per_item_decision_is_hidden_while_no_admission_can_be_decided(
     reader's list may leave out."""
     item_lists["governs"] = {"decision:open": "doc://p1#src"}
     item_lists["open"] = {"doc://p1#src"}
-    item_lists["failed"] = True
+    item_lists["unread"] = True
+    task_store["stored"] |= {"decision:open": MIRROR}
     page = [_decision("d1", "decision:open", "doc://p1#src", per_item=1)]
     assert await app.admitted("acme", "policies", page) == set()
-    assert "heads" not in task_store and item_lists["records"] == []
+    # Its id is looked for in the namespace alone: the mirror's rows are not read.
+    assert task_store["heads"] == [("policies", ["id-decision:open"])]
+    assert item_lists["records"] == []
+
+
+async def test_a_decision_moved_from_the_mirror_is_read_and_reviewed_in_the_namespace(
+    task_store: dict[str, Any], item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a sampled decision is read by id or reviewed where the document it was
+    first said in is rather than where it is stored: one moved from the mirror into the
+    namespace, its id, key and edges kept, would be hidden from every reader and its review
+    never counted, and one the mirror stores would be reviewed in the namespace."""
+    task_store["stored"] |= {"decision:moved": "policies", "decision:held": MIRROR}
+    item_lists["governs"] = {"decision:held": "doc://p1#src"}
+    item_lists["open"] = {"doc://p1#src"}
+    moved = _decision("d1", "decision:moved", "doc://p1#src", per_item=1)
+    held = _decision("d2", "decision:held", "doc://p1#src", per_item=1)
+    assert await app.admitted("acme", "policies", [moved, held]) == {"d1", "d2"}
+    # The moved one is served in the namespace, with no list asked; the mirror's by its list.
+    assert item_lists["records"] == [(MIRROR, ["decision:held"])]
+    asked: list[list[tuple[str, str]]] = []
+
+    async def reviews(org: str, refs: list[tuple[str, str]]) -> dict:
+        asked.append(list(refs))
+        stands = {
+            ("policies", "id-decision:moved"): "correct",
+            (MIRROR, "id-decision:held"): "wrong",
+        }
+        return {ref: Review(stands.get(ref, "pending")) for ref in refs}
+
+    async def progress(org: str, namespace: str, task_id: str) -> list[dict[str, Any]]:
+        return [{"row_kind": "item", **r} for r in (moved, held)]
+
+    monkeypatch.setattr(app.decision_sample, "reviews", reviews)
+    monkeypatch.setattr(app.store, "progress", progress)
+    out = await app.get(_input(), _task_row(rule=_rule(origins=("meeting",))))
+    assert out.origins["meeting"].precision_reviewed == 2
+    assert asked == [
+        [
+            ("policies", "id-decision:moved"),
+            (MIRROR, "id-decision:moved"),
+            ("policies", "id-decision:held"),
+            (MIRROR, "id-decision:held"),
+        ]
+    ]
 
 
 async def test_a_decision_is_listed_only_while_its_sampled_row_is_live(

@@ -17,16 +17,20 @@ label condition leaves out, or a copy a read withholds (`copy_freshness`), is no
 nor is a decision first said in one or whose record the caller's read does not return.
 The decisions mined from the namespace's per-item items, held in its live mirror, are
 drawn with its own, each only while the current list of the item it governs from admits
-the caller (`decision_mirror.Admission`). A reply names an item by reference and only
-when the reader's own read admits it: an item of the namespace when the reader's label
-condition admits its document, a per-item item when the reader's access list admits its
-copy now, the exact-address check a get of a mirrored copy runs, whose proof the reply's
+the caller (`decision_mirror.Admission`); a draw whose lists cannot be read is refused
+(503 `mirror_unread`) rather than drawn without them. Where a decision is stored decides
+how it is drawn, read and reviewed, never the document it was first said in: one moved
+from the mirror into the namespace keeps its id and key and edges naming the mirror's
+documents, and is the namespace's. A reply names an item by reference and only when the
+reader's own read admits it: an item of the namespace when the reader's label condition
+admits its document, a per-item item when the reader's access list admits its copy now,
+the exact-address check a get of a mirrored copy runs, whose proof the reply's
 publication checks again, and a decision also while the reader's read serves its
 sampled row by id where it is stored: the miner's live row at the key holds the sampled
 id, the reader's label admits that row, it is not a `high` row past its retention, and
-a per-item decision is held in the namespace's live mirror and admitted to the reader as
-it is at a draw. The rest are counted in `hidden_items`. A per-item item reads as the
-namespace with `access: per_item`, never as its mirror.
+a decision held in the namespace's live mirror is admitted to the reader as it is at a
+draw. The rest are counted in `hidden_items`. A per-item item reads as the namespace with
+`access: per_item`, never as its mirror.
 
 A report scores the task against the decision quality gate, per origin and per source:
 precision from the people's reviews of the precision sample, recall from the labelled
@@ -62,6 +66,7 @@ from server.core.datetimes import (
 )
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS, STRATUM_ORIGINS
 from server.core.errors import (
+    BackendUnavailableError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -106,7 +111,7 @@ from server.knowledge.store.discussion_turns import turn_maps_many
 from server.knowledge.store.mirrors import mirrors_of
 from server.knowledge.store.source_controls import read_controls
 from server.knowledge.store.sources import list_sources
-from server.memory.app import decision_sample
+from server.memory.app import decision_mirror, decision_sample
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.lineage import origin_of
 from server.memory.domain.provenance import source_class_for
@@ -323,16 +328,17 @@ async def _drawn_rows(
 async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, str]) -> None:
     """Each origin's first mined decisions of the namespace in the hash order whose first
     item, of the namespace or a mirror of it, the caller's read serves, by that item, with
-    the people fields its mined version states. The decisions mined from its per-item
-    items, held in its live mirror, are candidates beside its own while the caller may be
-    admitted to one (`decision_sample.item_admission`). A per-item decision the current
+    the people fields its mined version states. The decisions its live mirror stores,
+    mined from its per-item items, are candidates beside its own while the caller may be
+    admitted to one (`_draw_admission`). A decision stored in the mirror that the current
     list of the item it governs from does not admit the caller to (`Admission.admit`), or
     a decision whose active record the caller's read does not return, is left out, and
     its origin reads short: a draw records what a record states only for a record its
-    caller reads. Its reply reads the sampled row by id where it is stored (`admitted`):
-    a per-item decision in the mirror its first item is in, every other in the namespace."""
+    caller reads. The namespace that stores a decision decides, not its first item's: one
+    moved from the mirror into the namespace is the namespace's, though its first item is
+    a mirror's. Its reply reads the sampled row by id where it is stored (`admitted`)."""
     rule = out.rule
-    admission = await decision_sample.item_admission(out.org, out.namespace)
+    admission = await _draw_admission(out.org, out.namespace)
     mirror = admission.mirror if admission is not None else ""
     found = await decision_sample.mined_candidates(
         out.org,
@@ -351,6 +357,7 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
         admitted = await admission.admit(
             [r["memory_key"] for r in found if r["namespace"] == mirror]
         )
+        await _decided(admission)
         found = [r for r in found if r["namespace"] != mirror or r["memory_key"] in admitted]
     stated = await decision_sample.people_stated(
         out.org, [(r["namespace"], r["memory_key"]) for r in found]
@@ -372,6 +379,33 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
             memory_id=r["memory_id"],
             memory_key=r["memory_key"],
             body=json.dumps(people),
+        )
+
+
+async def _draw_admission(org: str, namespace: str) -> decision_mirror.Admission | None:
+    """Who a draw admits to the decisions the namespace's live mirror stores
+    (`decision_mirror.item_admission`): None, and the mirror is not read, for a request
+    that may be served no mirrored copy or whose per-item scope admits none, as for a
+    namespace with no live mirror or several. Refused while the lists that decide it
+    cannot be read (`_decided`)."""
+    admission = await decision_mirror.item_admission(org, namespace)
+    if admission is None:
+        return None
+    await _decided(admission)
+    return admission if await admission.opens() else None
+
+
+async def _decided(admission: decision_mirror.Admission) -> None:
+    """503 `mirror_unread` while `admission` cannot decide who its lists admit
+    (`Admission.undecided`): drawn without its decisions, their share would go to the
+    namespace's own and the same seed would draw other items from the same data."""
+    if await admission.undecided():
+        raise BackendUnavailableError(
+            "the access lists that decide which per-item decisions the caller reads could "
+            "not be read; nothing was drawn, so resend the draw",
+            retry_after_s=5,
+            reason="mirror_unread",
+            retryable=True,
         )
 
 
@@ -692,7 +726,9 @@ async def _read(org: str, namespace: str, task_id: str) -> _Read:
         store.progress(org, namespace, task_id), store.stored_report(org, namespace, task_id)
     )
     items = [r for r in rows if r["row_kind"] == "item"]
-    precision = [review_ref(r) for r in items if r["item_kind"] == "precision"]
+    precision = [
+        ref for r in items if r["item_kind"] == "precision" for ref in review_refs(namespace, r)
+    ]
     live, reviews = await asyncio.gather(
         item_heads(org, items), decision_sample.reviews(org, precision)
     )
@@ -715,7 +751,7 @@ async def get(
         rule=wire_rule(rule),
         rule_text=rule_text(rule),
         drawn_at=_drawn_at(row),
-        origins=_progress(rule, read),
+        origins=_progress(rule, input.namespace, read),
         public_default_origins=list(RELEASED_DEFAULT_ORIGINS),
     )
     if read.report is not None:
@@ -743,7 +779,7 @@ def _with_report(out: DecisionSampleOutput, stored: Mapping[str, Any]) -> None:
     out.reported_at = as_aware_utc(stored["ts"])
 
 
-def _progress(rule: SampleRule, read: _Read) -> dict[str, OriginProgress]:
+def _progress(rule: SampleRule, namespace: str, read: _Read) -> dict[str, OriginProgress]:
     """Per origin of the rule: what was drawn, what the draw found short of the rule, how
     far labelling and review got, and the items whose address holds no live document the
     caller's read serves now."""
@@ -754,8 +790,7 @@ def _progress(rule: SampleRule, read: _Read) -> dict[str, OriginProgress]:
         p = out.setdefault(r["origin"], OriginProgress())
         if r["item_kind"] == "precision":
             p.precision_drawn += 1
-            review = read.reviews.get(review_ref(r))
-            p.precision_reviewed += review is not None and review.outcome != "pending"
+            p.precision_reviewed += review_of(read.reviews, namespace, r).outcome != "pending"
         elif r["set_id"] == r["item_id"]:
             p.documents_drawn += 1
         else:
@@ -807,9 +842,11 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
     retention (`decision_sample.served_decisions`). Its lineage, the key, the id and the
     document it names, is served only with the row, whose label is the decision's, not
     its first document's alone, so not once it is purged, whichever writer's record holds
-    the key, nor once the extractor holds the key under a new id. A per-item decision is
-    read in the mirror its first item is in, where it is stored, only while that mirror is
-    the namespace's live one and the current list of the item the decision governs from
+    the key, nor once the extractor holds the key under a new id. The id is read where
+    the decision may be stored, never only where its first item is: in the namespace, for
+    every one, as for one moved there from the mirror with its id and key; and, for one
+    first said in a per-item item, in that item's mirror, only while that mirror is the
+    namespace's live one and the current list of the item the decision governs from
     admits the reader (`decision_sample.served_item_decisions`)."""
 
     def sampled(r: Mapping[str, Any]) -> tuple[str, str]:
@@ -817,9 +854,7 @@ async def admitted(org: str, namespace: str, items: Sequence[Mapping[str, Any]])
 
     precision = [r for r in items if r["item_kind"] == "precision"]
     of_namespace, of_items = await asyncio.gather(
-        decision_sample.served_decisions(
-            org, namespace, {sampled(r) for r in precision if not r["per_item"]}
-        ),
+        decision_sample.served_decisions(org, namespace, {sampled(r) for r in precision}),
         decision_sample.served_item_decisions(
             org,
             namespace,
@@ -864,11 +899,11 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     precision = [r for r in items if r["item_kind"] == "precision"]
     (heads, scored), reviews = await asyncio.gather(
         _live_and_scored(org, namespace, rows, items),
-        decision_sample.reviews(org, [review_ref(r) for r in precision]),
+        decision_sample.reviews(org, [ref for r in precision for ref in review_refs(namespace, r)]),
     )
     # A review stands on the decision, not on the document it was first said in, so a
     # decision whose document is gone counts while its review stands.
-    reviewed = [_reviewed(r, reviews[review_ref(r)]) for r in precision]
+    reviewed = [_reviewed(r, review_of(reviews, namespace, r)) for r in precision]
     by_origin = ds.report_figures(reviewed, scored.labelled, scored.lineage, rule.origins)
     by_source = ds.source_figures(reviewed, scored.recalled)
     reported = {
@@ -889,11 +924,33 @@ async def report(input: DecisionSampleInput, row: dict[str, Any]) -> DecisionSam
     return await get(input, row, read=_Read(rows, heads.keys(), reviews, reported))
 
 
-def review_ref(row: Mapping[str, Any]) -> tuple[str, str]:
-    """Where a sampled decision's review is read: its storing namespace, its first
-    item's (the mirror for a per-item decision, mined only from that mirror's items, and
-    the namespace for every other), and its memory id."""
-    return str(row["item_namespace"]), str(row["memory_id"])
+_PENDING: Final = decision_sample.Review("pending")
+
+
+def review_refs(namespace: str, row: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Where a sampled decision's review is read: its memory id in each namespace that may
+    store the decision row, which decides, never the namespace of the document it was
+    first said in. The namespace, for every one, and for one first said in a per-item item
+    also that item's mirror: a decision the mirror stores moves into the namespace with
+    its id, key and review records, its edges still naming the mirror's documents
+    (`decision_moves`), so its review is the one read where it is stored (`review_of`)."""
+    memory_id = str(row["memory_id"])
+    refs = [(namespace, memory_id)]
+    if row["per_item"]:
+        refs.append((str(row["item_namespace"]), memory_id))
+    return refs
+
+
+def review_of(
+    reviews: Mapping[tuple[str, str], decision_sample.Review],
+    namespace: str,
+    row: Mapping[str, Any],
+) -> decision_sample.Review:
+    """A sampled decision's standing review, of those read at its `review_refs`: one
+    namespace stores it, and `decision_sample.reviews` answers `pending` where none does,
+    so the one that is not `pending` stands; `pending` when none is read."""
+    found = [reviews.get(ref, _PENDING) for ref in review_refs(namespace, row)]
+    return next((r for r in found if r.outcome != "pending"), found[0])
 
 
 def _reviewed(row: Mapping[str, Any], review: decision_sample.Review) -> ds.Reviewed:

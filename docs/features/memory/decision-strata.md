@@ -57,8 +57,12 @@ precision sample also draws the decisions mined from the namespace's per-item do
 which its one live mirror holds
 ([per-item decisions](../../architecture/decision-lineage.md#per-item-decisions)): one is
 drawn only when the current access list of the item it governs from admits the caller,
-one the list refuses is left out after its share is taken, and none is drawn while that
-admission cannot be decided.
+and one the list refuses is left out after its share is taken. `decision.review` does not
+reach a decision stored in a mirror, so a drawn per-item decision stays `pending`: it
+counts in `precision_drawn` and in no precision figure. A decision moved from the mirror
+into the namespace ([path changes](../../architecture/decision-lineage.md#path-changes))
+is drawn, listed and reviewed as the namespace's, though the document it was first said
+in is a per-item copy.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the
@@ -94,8 +98,9 @@ and its state, never an item.
 - `draw` draws a new task by the rule. It is refused with 409 `task_open`, naming the
   open task, until that task is closed. A window that is empty or wider than 366 days is
   422 `window`; a source the namespace does not hold is 422 `unknown_source`. While
-  another draw of the namespace runs, a draw answers 503 `draw_busy`: retry after
-  `retry_after_s`.
+  another draw of the namespace runs, a draw answers 503 `draw_busy`, and while the access
+  lists that decide which per-item decisions the caller reads cannot be read, 503
+  `mirror_unread`, rather than a sample drawn without them: retry after `retry_after_s`.
 - `get` reads a task: the latest when `task_id` is `''` (the open one, else the newest
   closed one), with its stored [report](#the-report). With `include_items` it lists the
   sampled items, a page at a time. A namespace that never drew answers `state: "none"`.
