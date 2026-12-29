@@ -289,7 +289,7 @@ async def test_a_collection_only_the_public_reads_counts_as_unread_while_off(
     not from a cached map that can lag another replica's change."""
     asked: list[bool] = []
 
-    async def reader_counts(org: str, names: list[str], *, public: bool = True) -> dict[str, int]:
+    async def reader_counts(org: str, names: list[str], *, public: bool) -> dict[str, int]:
         asked.append(public)
         return {"col-docs": int(public), "col-team": 1 + int(public)}
 

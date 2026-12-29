@@ -257,8 +257,8 @@ is, so a refusal it causes is the server's rather than a verified one. The gate 
 principal's grant map in a task of its own and carries such a note back to the check
 (`fail_closed.gather_noted`). A label removal rule decides nothing on it: the org facts it
 reads refuse with `LabelStateUnavailable` (`namespace_labels._grant_primitives`), so a read
-whose label scope holds removal entries, a write's label, a label listing and a dry run
-answer 503. Taken as off, the switch would lapse every removal entry under `public` while
+whose label scope holds removal entries, a write whose label is derived from its evidence, a
+declassify by lapsed entries, a label listing and a dry run answer 503. Taken as off, the switch would lapse every removal entry under `public` while
 the stored grants may still serve, and keep an `everyone` or `org_readable` entry on a
 place those grants reach, which is not the narrower answer for a read the gate admitted
 while the switch read as on.
