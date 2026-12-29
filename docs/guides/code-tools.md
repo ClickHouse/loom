@@ -326,6 +326,13 @@ If neither has enough evidence, it returns `(None, ())`. It reuses
 the passage scores during this call and discards them when it returns.
 A preview containing only tests can suggest lines but cannot establish a call.
 
+For a field on a named Python class, `inspect_preview` can suggest an
+`indexed_call` pair when the preview shows both a method and a helper.
+It checks both openings and file digests. The method stores the result
+of a call to an imported function in the field. The index links that
+call to the function, whose normal return expression passes its input
+to the visible helper. Other branches can return a different value.
+
 For an open search, `choice.candidate_lines(question, sources=index,
 texts=texts, expected_commit=head)` compares the implementation hits
 with passages in the same catalog. Supply the text mapping used to build

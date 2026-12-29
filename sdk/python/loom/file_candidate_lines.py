@@ -25,6 +25,23 @@ from loom.file_sources import _FILE_BYTES, _claimed, _digest
 from loom.pointers import _TEST_PATH
 
 
+def verified_pair(
+    paths: tuple[str, str],
+    docs: tuple[terms.Document, ...],
+    texts: Mapping[str, str],
+    openings: dict[str, dict[str, Any]],
+) -> dict[str, str]:
+    """Keep a two-file parse inside one source budget and one line numbering scheme."""
+    checked = _verified(paths, docs, texts, openings)
+    if (
+        len(checked) != 2
+        or sum(len(s.encode()) for s in checked.values()) > _FILE_BYTES
+        or any("\r" in s.replace("\r\n", "") for s in checked.values())
+    ):
+        return {}
+    return checked
+
+
 def _test_candidates(
     matches: list[passages.Match], tests: dict[str, str], catalog: FileCatalog
 ) -> list[passages.Match]:
