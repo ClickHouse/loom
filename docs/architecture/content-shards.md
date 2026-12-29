@@ -291,24 +291,26 @@ groups has more principals than one form field holds, so they are bound in as ma
 parameters as they need (`ch_params.one_of`). The term only narrows: a mirrored copy's list
 is judged by main's check (`ReadPlan.admits`, through `access_scope.mirror_admitted`), with
 the plan's group evidence read on every call, its `discoverable` rule for search and
-listing, and no admission kept. That is main's `check` less its `confirm` and its
-`acl_stale` count, which the served path adds: a copy whose source sets a recheck age and
-whose listing is past it is asked of its source, and withheld where it cannot be asked,
-before it is served (`ReadPlan.confirm`), and under `keeps_stale` a copy refused only for
-the age of its evidence is counted withheld as `acl_stale` (`ReadPlan.stale_counted`). A
-caller's principals match every list main's check admits it to, so the narrowing loses no
-row. A person's principals are their verified addresses, the owner keys of their login
-handle and of each address, which are the spellings main's directory maps to them as a
-list's owner, and every upstream group whose current membership row names one of their
-addresses (`group_members.groups_naming`, read by member through the bloom filter index on
-the members' compared spelling, past every committed write, and not capped at
-`knowledge_identity_max_groups_per_reader`). They are kept per reader while the grant fence
-holds and the org's grant and group marks have not moved, for `grant_cache_ttl_seconds` at
-most and within a byte bound, since a reader's groups choose a set's size; a stale set
-admits no row on its own, since main's check decides every mirrored copy and an ordinary
-namespace's groups name no principal. A bot reads as the emails and groups its sources map
-it to, and a caller with no person as `anyone`. An interned list never changes, so lists are
-kept by group id.
+listing, and no admission kept; a copy of a source whose evidence is its permission feed
+needs the source's feed row to hold ([permission
+feeds](document-sources.md#permission-feeds)). That is main's `check` less its `confirm` and
+its `acl_stale` count, which the served path adds: a copy whose source sets a recheck age
+and whose listing (or feed) is past it is asked of its source, and withheld where it cannot
+be asked, before it is served (`ReadPlan.confirm`), and under `keeps_stale` a copy refused
+only for the age of its evidence is counted withheld as `acl_stale`
+(`ReadPlan.stale_counted`). A caller's principals match every list main's check admits it
+to, so the narrowing loses no row. A person's principals are their verified addresses, the
+owner keys of their login handle and of each address, which are the spellings main's
+directory maps to them as a list's owner, and every upstream group whose current membership
+row names one of their addresses (`group_members.groups_naming`, read by member through the
+bloom filter index on the members' compared spelling, past every committed write, and not
+capped at `knowledge_identity_max_groups_per_reader`). They are kept per reader while the
+grant fence holds and the org's grant and group marks have not moved, for
+`grant_cache_ttl_seconds` at most and within a byte bound, since a reader's groups choose a
+set's size; a stale set admits no row on its own, since main's check decides every mirrored
+copy and an ordinary namespace's groups name no principal. A bot reads as the emails and
+groups its sources map it to, and a caller with no person as `anyone`. An interned list
+never changes, so lists are kept by group id.
 
 What a request withholds is `copy_freshness.withheld`'s answer turned into terms on the
 head's own address and tags (`access_groups.withheld_sql`), the predicates of
@@ -2578,7 +2580,10 @@ Each namespace, under its writer leases:
   before their mask is found by its erased head.
 - Its listings are written again with their start at the epoch, so the mirrored reads of a
   source judged by its listings admit nobody until one completes; a worker-assigned source's
-  copies keep the list times the restore brought back.
+  copies keep the list times the restore brought back. Its sources' permission feeds take a
+  gap at the restore's time, so a source judged by its feed admits nobody until a listing
+  that started after it completes ([permission
+  feeds](document-sources.md#permission-feeds)).
 - Its spaces keep, under each model, only the newest generation whose complete row the
   restore brought back, the others' centres and code rows deleted
   (`vector_training.keep_complete`): a backup copies `vector_centres` and `vector_codes` at

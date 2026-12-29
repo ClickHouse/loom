@@ -42,7 +42,7 @@ from server.core.naming import is_mirror_name, is_reserved_name
 from server.core.principals import SERVICE_ACCOUNT
 from server.identity.app import per_item_limits
 from server.knowledge.app import coverage_tally, permission_recheck
-from server.knowledge.domain import access_list, group_cap, observed
+from server.knowledge.domain import access_list, group_cap, observed, permission_feeds
 from server.knowledge.domain.access_list import (
     UNREAD,
     AccessList,
@@ -62,6 +62,7 @@ from server.knowledge.domain.org_identity import (
     as_declared,
     evidence_routes,
 )
+from server.knowledge.domain.permission_feeds import FeedRow, declares_feed
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.sources import (
     MIRRORED_ACCESS,
@@ -80,6 +81,7 @@ from server.knowledge.domain.sources import (
 from server.knowledge.store import documents
 from server.knowledge.store import mirrors as mirrors_repo
 from server.knowledge.store import org_identity as org_store
+from server.knowledge.store import permission_feeds as feed_store
 from server.knowledge.store import presenters as presenter_store
 from server.knowledge.store import source_access as store
 from server.observability import degradations
@@ -241,6 +243,11 @@ class ReadPlan:
     # assigned source's memberships: any other assigned source's groups admit nobody,
     # and none of its memberships is read.
     identity_streams: frozenset[tuple[str, str]] = frozenset()
+    # The (mirror, source id) of each source in a content namespace whose kind keeps its
+    # permission evidence in a feed (`permission_feeds.declares_feed`), to its feed row
+    # (None for none), read uncached beside the listings: its copies are judged by that row
+    # alone (`feed_holds`), and no listing is read for it.
+    feeds: dict[tuple[str, str], FeedRow | None] = field(default_factory=dict)
     # The (mirror, source id) of each bound source that declares `group_evidence: org`,
     # whose group entries read the org identity source's memberships instead of its own.
     org_evidence: dict[tuple[str, str], GroupEvidence] = field(default_factory=dict)
@@ -422,6 +429,8 @@ class ReadPlan:
     def listing_current(self, namespace: str, source: str, *, at: datetime | None = None) -> bool:
         if (namespace, source) in self.document_bounds:
             return True  # each copy's own list is judged (`current_evidence`)
+        if (namespace, source) in self.feeds:
+            return self.feed_holds(namespace, source, at=at)
         if (namespace, source) in self.observed:
             return self._presenter_fresh(source, at or now())  # the reader's own listing
         return fresh(
@@ -429,6 +438,17 @@ class ReadPlan:
             at or now(),
             settings.knowledge_source_acl_stale_seconds,
         )
+
+    def feed_holds(self, namespace: str, source: str, *, at: datetime | None = None) -> bool:
+        """Whether the feed row of the feed source registered as (`namespace`, `source`)
+        holds its permission evidence at `at` (now by default, `permission_feeds.holds`);
+        False with no row."""
+        row = self.feeds.get((namespace, source))
+        if row is None:
+            return False
+        bound = int(settings.knowledge_source_acl_stale_seconds)
+        max_age = int(settings.knowledge_source_feed_listing_max_age_seconds)
+        return permission_feeds.holds(row, at or now(), bound_s=bound, max_age_s=max_age)
 
     def current(self, item: Admitted) -> bool:
         """Recheck retained time bounds without discarding independent permission arms."""
@@ -440,8 +460,11 @@ class ReadPlan:
         was read within its source's bound."""
         at = at or now()
         key = (item.namespace, item.source_id)
+        if key in self.feeds:
+            if not self.feed_holds(*key, at=at):
+                return False
         # An observed copy is current while the reader's own listing is (`_presents`).
-        if key not in self.observed and not copy_current(
+        elif key not in self.observed and not copy_current(
             item.access,
             listing_started=self.listing_starts.get(key),
             bound_s=self.document_bounds.get(key),
@@ -838,6 +861,7 @@ class ReadPlan:
         self.document_bounds = {
             key: bound for key, bound in snapshot.document_bounds.items() if key in held
         }
+        self.feeds = {key: row for key, row in snapshot.feeds.items() if key in held}
         self.identity_streams = snapshot.identity_streams
         self.org_evidence = snapshot.org_evidence
         self.stale_sources = {
@@ -871,11 +895,17 @@ class ReadPlan:
     def _due(self, item: Admitted, at: datetime) -> RecheckAge | None:
         """The recheck age of the copy's source when the copy is past it at `at`; None
         while it is within it, or for a source that sets none. A synced copy's list carries
-        no time of its own, so its age is its source's last listing start."""
+        no time of its own, so its age is its source's last listing start, or for a feed
+        source how far its feed is drained."""
         evidence = AccessEvidence.from_admitted(item)
         key = (evidence.namespace, evidence.source_id)
         age = self.recheck_ages.get(key)
-        if age is None or fresh(self.listing_starts.get(key), at, age.seconds):
+        if key in self.feeds:
+            row = self.feeds[key]
+            checked = None if row is None else row.drained_to
+        else:
+            checked = self.listing_starts.get(key)
+        if age is None or fresh(checked, at, age.seconds):
             return None
         return age
 
@@ -1937,6 +1967,30 @@ async def _presenter_rows(plan: ReadPlan, source_ids: set[str]) -> None:
     plan._presenting = {s: row for s in source_ids if (row := memo[(*who, s)]) is not None}
 
 
+async def _feeds(
+    org: str, rows_of: Mapping[tuple[str, str], Mapping[str, Any]]
+) -> dict[tuple[str, str], FeedRow | None]:
+    """The feed row of each of `rows_of`'s (mirror, source id) whose source keeps its
+    permission evidence in a feed and whose mirror is a content namespace, read now in one
+    Postgres statement (`permission_feeds.evidence`); none, with no statement, under the
+    ClickHouse authority or with no such source. A mode left empty is `shared`, as the
+    source registry reads it. A read that fails raises, and the plan admits nobody, as
+    after a failed listing read."""
+    if not pg.enabled():
+        return {}
+    wanted = [
+        pair
+        for pair, s in rows_of.items()
+        if declares_feed(
+            str(s.get("source_kind") or s.get("kind") or ""),
+            str(s.get("credential_mode") or "shared"),
+        )
+    ]
+    if not wanted:
+        return {}
+    return await feed_store.evidence(org, wanted)
+
+
 async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) -> None:
     sources, crawl_generations, bounds = await _eligible_sources(plan, sources)
     names = sorted({s["namespace"] for s in sources})
@@ -1970,9 +2024,9 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
     # are judged by the reader's own listing: no listing is read for either.
     assigned = {pair for pair, original in pairs.items() if (original, pair[1]) in bounds}
     observed_rows = {pair: s for pair, s in rows_of.items() if s.get("access") == OBSERVED_ACCESS}
-    rows = await store.listings(
-        plan.org, [pair for pair in pairs if pair not in assigned and pair not in observed_rows]
-    )
+    listed_pairs = [pair for pair in pairs if pair not in assigned and pair not in observed_rows]
+    plan.feeds = await _feeds(plan.org, {pair: rows_of[pair] for pair in listed_pairs})
+    rows = await store.listings(plan.org, [pair for pair in listed_pairs if pair not in plan.feeds])
     if plan._fixed_reader is not None:
         plan.reader = plan._fixed_reader
     else:
@@ -1999,6 +2053,7 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         for key, started in listed.items()
         if fresh(started, at, settings.knowledge_source_acl_stale_seconds)
     }
+    held = {pair for pair in plan.feeds if plan.feed_holds(*pair, at=at)}
     plan.document_bounds = {pair: bounds[(pairs[pair], pair[1])] for pair in assigned}
     # Each assigned source's registration was pinned when it was found eligible.
     plan.identity_streams = frozenset(
@@ -2015,10 +2070,11 @@ async def _prepare(plan: ReadPlan, sources: list[dict[str, Any]], subject: str) 
         if plan.admission is not None or plan._presenter_fresh(pair[1], at)
     }
     plan.sources = {
-        key: pairs[key] for key in (*plan.listing_starts, *plan.document_bounds, *presented)
+        key: pairs[key] for key in (*plan.listing_starts, *held, *plan.document_bounds, *presented)
     }
     if plan.keeps_stale:
         plan.stale_sources = {key: pairs[key] for key in listed.keys() - plan.listing_starts.keys()}
+        plan.stale_sources |= {pair: pairs[pair] for pair in plan.feeds.keys() - held}
         plan.stale_sources |= {
             pair: pairs[pair]
             for pair in observed_rows.keys() - presented
