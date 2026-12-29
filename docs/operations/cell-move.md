@@ -135,10 +135,11 @@ and a first cell is never retired.
 ## When a cell is restored
 
 A restore of either cell while a move names it stops the move: `loom cell restore` seals the
-org's row at that cell and prints `loom cell move recover --org acme --to c2`. Give the
-restore the point of each store you restored, and only those: a store given no point is
-taken as one the restore left as it was, with every write it took. After a restore of C2's
-Postgres alone:
+org's row at that cell and prints
+`loom cell move recover --org acme --to c2 --source-env <file>`; run it with C1's env file
+in place of `<file>`, as below. Give the restore the point of each store you restored, and
+only those: a store given no point is taken as one the restore left as it was, with every
+write it took. After a restore of C2's Postgres alone:
 
 ```bash
 loom cell restore --cell c2 --postgres-point 2026-01-05T13:10:00+00:00

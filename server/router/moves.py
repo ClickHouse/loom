@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import shlex
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -619,7 +620,7 @@ async def abort(move_id: str, owner: str) -> Move:
                 f"move {move_id} is {row['state']}: an abort ends only an open or flipping move"
             )
         if _move(row).kind(owner) not in (ABORT, RECOVER):
-            raise MoveRefused(f"move {move_id} is aborted by an abort's owner alone")
+            raise MoveRefused(f"only an abort's or a recover's owner aborts move {move_id}")
         await _locked_cells(conn, [row["from_cell"], row["to_cell"]])
         changed = await conn.fetchrow(
             "UPDATE loom_router.moves SET state = 'aborted', state_at = now() "
@@ -650,10 +651,28 @@ async def release(move_id: str, owner: str) -> Move:
         return move
 
 
+def recover_command(org: str, to_cell: str) -> str:
+    """The `loom cell move recover` line that ends a move a restore stopped. It runs with
+    the target cell's configuration and the source cell's env file, which `<file>` stands
+    for: the router and `loom cell restore` never hold that file's path, and `remove` does
+    not hand it to the checks that print this line."""
+    return (
+        f"loom cell move recover --org {_shell_word(org)} --to {_shell_word(to_cell)} "
+        "--source-env <file>"
+    )
+
+
+def _shell_word(text: str) -> str:
+    """`text` quoted for a POSIX shell, each character that does not print written as its
+    escape, as the CLI's `printed_command` writes a word: a stored org name may hold any
+    text, and a control character must neither break the line nor drive the terminal."""
+    return "".join(c if c.isprintable() else repr(c)[1:-1] for c in shlex.quote(text))
+
+
 def _stopped_reason(move: Move) -> str:
     return (
-        f"a restore stopped move {move.move_id}: run `loom cell move recover --org "
-        f"{move.org} --to {move.to_cell}` first"
+        f"a restore stopped move {move.move_id}: run "
+        f"`{recover_command(move.org, move.to_cell)}` first"
     )
 
 

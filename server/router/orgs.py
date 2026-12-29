@@ -428,7 +428,7 @@ async def _refuse_flipping(conn: Any, name: str) -> None:
     if moving is not None and moving.state == moves.FLIPPING:
         raise OrgRefused(
             f"org {quoted_name(name)} is flipping in move {moving.move_id}: retry once "
-            "`loom cell move apply --org` has finished the flip, or after "
+            "`loom cell move apply` has finished the flip, or after "
             "`loom cell move abort`",
             status=503,
             code="ORG_MOVING",
