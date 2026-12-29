@@ -4997,8 +4997,9 @@ take these inserts (`server/core/schema/quorum_parts.py`): the empty part stays 
 merge takes it in. A table partitioned by org keeps the default, since its empty part would
 hold a deleted org's name. That is `loom.namespaces` where the ClickHouse authority's
 migrations made it, and it takes no such insert under that authority. A deployment that
-changed to the Postgres authority over that table takes them, and repairs it as
-[troubleshooting](../operations/troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)
+changed to the Postgres authority over that table takes them: there the deletion of an org
+whose rows were written since leaves the table's sequentially consistent reads failing, and
+an operator repairs it as [troubleshooting](../operations/troubleshooting.md#reads-fail-with-code-289-replica_is_not_in_quorum)
 says. SharedMergeTree and a single server need no change and get none.
 
 **Keeper reads.** The Keeper keys that carry state between replicas (the namespace write

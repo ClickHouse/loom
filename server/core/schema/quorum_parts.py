@@ -12,19 +12,23 @@ the setting off the empty part stays until a merge takes it in, and the reads go
 A table partitioned by org keeps ClickHouse's default: its empty part would hold a deleted
 org's name in the partition's value, with no other part to merge with. `loom.namespaces` is
 one where the ClickHouse authority's migrations made it, and no such insert reaches it under
-that authority.
+that authority. Under the Postgres authority over such a table one does, and the deletion of an
+org whose rows it wrote leaves the table unreadable until an operator repairs it
+(docs/operations/troubleshooting.md).
 
 `apply` runs after the files on every run of `loom migrate`, over `TABLES`. It asks nothing
 of a table that is not ReplicatedMergeTree: SharedMergeTree and a single server keep no such
 name. A run that is not dry sends one `MODIFY SETTING` for each table without the setting
-and nothing on a rerun; a dry run prints the statements.
+and nothing on a rerun; a dry run prints the statements. A native backup's restore gives
+each table what it had in the backup first (`take_from`), and the `loom migrate` it ends with
+turns the setting off again.
 """
 
 from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from server.core.ch_names import database
@@ -54,9 +58,32 @@ ENGINES_SQL = (
 )
 
 
+READ_SQL = (
+    "SELECT name, engine_full FROM system.tables WHERE database = {db:String} "
+    "AND name IN {tables:Array(String)}"
+)
+
+
+async def take_from(ch: Any, copies: Mapping[str, str]) -> None:
+    """Give each table of `copies` (`loom.<name>` -> the copy of its definition in a backup)
+    the setting its copy has, or none: a backup taken before `apply` ran holds these tables
+    without it, one taken after with it, and `RESTORE` refuses a table that differs."""
+    names = {t: t.removeprefix("loom.") for t in (*copies, *copies.values())}
+    rows = await ch.query_all(READ_SQL, params={"db": database(), "tables": sorted(names.values())})
+    own = {f"loom.{r['name']}": own_setting(str(r["engine_full"]), _SETTING) for r in rows}
+    for table, copy in copies.items():
+        if own.get(table) != (kept := own.get(copy)):
+            change = f"RESET SETTING {_SETTING}" if kept is None else _modify(kept)
+            await ch.execute(f"ALTER TABLE {table} {change}", settings={"alter_sync": 2})
+
+
+def _modify(value: str) -> str:
+    return f"MODIFY SETTING {_SETTING} = {value}"
+
+
 def statement(table: str) -> str:
     """The `ALTER` that keeps the empty parts of `table`, a name of `TABLES`."""
-    return f"ALTER TABLE loom.{table} MODIFY SETTING {_SETTING} = 0"
+    return f"ALTER TABLE loom.{table} {_modify('0')}"
 
 
 def pending(ch: Any) -> list[str]:
