@@ -1895,17 +1895,23 @@ held back for a reason the dashboard does not know, and the CLI prints the code.
 From this release a grant to `public` serves only while its org's public grants are on
 ([public grants](../features/namespaces-and-sharing.md#public-grants)), and every org
 starts off: migration 521 adds `loom.org_public_grants`, and an org with no row is off.
-After the upgrade, each collection granted to `public` and each repository whose audience
-grants name `public` stays stored but opens nothing on this build, and a new grant to
-`public` is refused 403 `public_grants_off`, until an org admin turns the switch on. A
-replica of the previous build reads no switch: it serves every public grant, and accepts
-a new one, which opens nothing on this build while the switch is off. The switch takes
-effect everywhere once no such replica serves. Before upgrading, the second statement in
-[the reserved subject `public`](#the-reserved-subject-public) lists the collections
-granted to `public`, and `code.repos` lists each repository's `audience_grants`, where a
-repository that names `public` opens nothing either until the switch is on. Once the new
-build serves, an org that relies on its public grants reads how many collections and
-repositories hold one, and turns the switch on:
+After the upgrade, each grant to `public`, on a collection or in a repository's audience
+grants, stays stored but opens nothing on this build, and a new one is refused 403
+`public_grants_off`, until an org admin turns the switch on. A replica of the previous
+build reads no switch: it serves every public grant, and accepts a new one, which opens
+nothing on this build while the switch is off. The switch takes effect everywhere once
+no such replica serves. Before upgrading, the second statement in [the reserved subject
+`public`](#the-reserved-subject-public) lists the collections granted to `public`, and
+this one the repositories whose stored audience grants name it:
+
+```sql
+SELECT org, namespace, audience_grants
+FROM loom.code_repo_audience FINAL
+WHERE has(audience_grants, 'public');
+```
+
+Once the new build serves, an org that relies on its public grants reads how many
+collections and repositories hold one, and turns the switch on:
 
 ```bash
 loom call org.public_grants org=<org>
