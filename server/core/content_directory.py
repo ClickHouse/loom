@@ -183,11 +183,12 @@ def left_out_coverage(names: Sequence[str], leg: str = "knowledge") -> LegCovera
 
 @dataclass(frozen=True)
 class Resolution:
-    """What `resolve` found: the readable namespaces' rows by name, and the namespaces left
-    out of the read, by name."""
+    """What `resolve` found: the readable namespaces' rows by name, the namespaces left out
+    of the read, by name, and of those the ones an erasure is dropping."""
 
     placed: Mapping[str, Entry]
     left_out: tuple[str, ...] = ()
+    dropping: tuple[str, ...] = ()
 
     def coverage(self, leg: str = "knowledge") -> LegCoverage | None:
         return left_out_coverage(self.left_out, leg)
@@ -926,7 +927,8 @@ async def resolve(org: str, namespaces: Sequence[str]) -> Resolution:
             left_out.append(name)
         else:
             placed[name] = row
-    return Resolution(placed, tuple(left_out))
+    dropping = tuple(n for n in left_out if entry.rows[n].state == "dropping")
+    return Resolution(placed, tuple(left_out), dropping)
 
 
 async def any_placed() -> bool:

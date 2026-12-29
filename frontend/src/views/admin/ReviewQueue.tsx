@@ -261,6 +261,8 @@ type QueueTab =
   | "entity_suggestions"
   | "labelled"
   | "other";
+const WRITER_MERGES = "Writers can merge similar memories. This tab shows duplicate lists and repairs to admins.";
+
 const TAB_HELP: Partial<Record<QueueTab, string>> = {
   auto: "Check why Loom retired a memory and whether to undo the decision. Links open the current version of each available memory.",
   conflicts:
@@ -740,9 +742,15 @@ export function ReviewQueue() {
     callReason("audit.list", queueRole, whoami, identity.namespace);
   const curatorReason = callReason("curator.status", queueRole, whoami, identity.namespace);
   // Panels that cannot be read say what they need when the address asks for them.
-  const duplicatesReason =
+  const copiesReason =
     callReason("memory.dedup_list", queueRole, whoami, identity.namespace) ??
     callReason("knowledge.dedup_list", queueRole, whoami, identity.namespace);
+  // Narrowed admins can still list documents. Merges read across sessions.
+  const duplicateView = !wholeNamespace ? "documents" : copiesReason ? "merges" : "all";
+  const duplicatesReason = wholeNamespace
+    ? (callReason("memory.consolidate", queueRole, whoami, identity.namespace) ??
+      callReason("memory.consolidate_apply", queueRole, whoami, identity.namespace))
+    : copiesReason;
   const proposalsReason = callReason("memory.proposals", queueRole, whoami, identity.namespace);
   // A role below admin sees what the audits need, and nothing is read.
   const linkAuditsReason = callReason("knowledge.links.audit", queueRole, whoami, identity.namespace);
@@ -782,7 +790,11 @@ export function ReviewQueue() {
         : typeof labelledCount === "number"
           ? { n: labelledCount + requestsCount, capped: false, settleRole: "" }
           : "unknown";
-  const workOf = (kinds: readonly string[]) => (kinds.includes(LABELLED_KIND) ? labelledWork : tabWork(work, kinds));
+  const workOf = (kinds: readonly string[]): ReturnType<typeof tabWork> => {
+    // The namespace's cached count can outlive admin access. It never counts potential merges.
+    if (kinds.includes("duplicate") && roleKnown && copiesReason) return "hidden";
+    return kinds.includes(LABELLED_KIND) ? labelledWork : tabWork(work, kinds);
+  };
   // The name the Definitions tab's differing names are filtered to (`?term=`). Clearing it
   // rewrites the address in place, which draws nothing: the count draws the page again.
   const term = useUrlParam("term");
@@ -989,12 +1001,22 @@ export function ReviewQueue() {
   const decidesOwn =
     decides?.own !== undefined && callReason(decides.own, queueRole, whoami, identity.namespace) === null;
   const decider =
-    decides && wholeNamespace ? whoDecides(work, decides.kinds, role, identity.namespace, decidesOwn) : null;
+    view === "duplicates" && duplicateView === "merges"
+      ? duplicatesReason
+        ? null
+        : WRITER_MERGES
+      : decides && wholeNamespace
+        ? whoDecides(work, decides.kinds, role, identity.namespace, decidesOwn)
+        : null;
   // The line under the tabs describes the open panel.
   const deciderId = useId();
   const describedBy = decider ? deciderId : undefined;
   const narrowAccess = view && !wholeNamespace ? narrowTasks[view] : null;
-  const help = narrowAccess || (view && TAB_HELP[view]);
+  const help =
+    narrowAccess ||
+    (view === "curator" && curatorReason
+      ? "Use Find a queue by task to see what you can review with your access."
+      : view && TAB_HELP[view]);
   const panelIntro = (
     <>
       {help && <p className="mt-0 mb-3 max-w-2xl text-sm text-text-muted">{help}</p>}
@@ -1036,7 +1058,10 @@ export function ReviewQueue() {
       ? {
           curator: taskAccess("curator.status"),
           auto: autoReason,
-          duplicates: taskAccess("memory.dedup_list") ?? taskAccess("knowledge.dedup_list"),
+          duplicates:
+            taskAccess("memory.consolidate") ??
+            taskAccess("memory.consolidate_apply") ??
+            (copiesReason ? WRITER_MERGES : null),
           proposals: proposalTask(),
           skills: taskAccess("skill.save"),
           reports: reportTask(),
@@ -1257,7 +1282,7 @@ export function ReviewQueue() {
             {duplicatesReason ? (
               <p className="m-0 text-sm text-text-muted">{duplicatesReason}</p>
             ) : (
-              <DuplicatesPanel key={scopeKey} wholeNamespace={wholeNamespace} onDecided={reviewDecided} />
+              <DuplicatesPanel key={`${scopeKey}/${duplicateView}`} view={duplicateView} onDecided={reviewDecided} />
             )}
           </Tabs.Content>
           <Tabs.Content value="definitions" aria-describedby={describedBy}>

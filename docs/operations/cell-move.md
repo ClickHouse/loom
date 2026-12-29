@@ -135,10 +135,11 @@ and a first cell is never retired.
 ## When a cell is restored
 
 A restore of either cell while a move names it stops the move: `loom cell restore` seals the
-org's row at that cell and prints `loom cell move recover --org acme --to c2`. Give the
-restore the point of each store you restored, and only those: a store given no point is
-taken as one the restore left as it was, with every write it took. After a restore of C2's
-Postgres alone:
+org's row at that cell and prints
+`loom cell move recover --org acme --to c2 --source-env <file>`; run it with C1's env file
+in place of `<file>`, as below. Give the restore the point of each store you restored, and
+only those: a store given no point is taken as one the restore left as it was, with every
+write it took. After a restore of C2's Postgres alone:
 
 ```bash
 loom cell restore --cell c2 --postgres-point 2026-01-05T13:10:00+00:00
@@ -153,14 +154,17 @@ no restore stopped the move, `abort` ends a move that had not flipped. After a c
 record new backups of C2 that started an hour or more after `recover` ended, then run
 `backed-up` and `remove` as above.
 
-A cell restored after its moves ended settles each org's row by its placement, and deletes
-again the rows of each org that moved away unless no move into the cell came after the org's
-removal there and ClickHouse was not restored or its backup started an hour or more after
-that removal, so give the points of the stores you restored. Each org whose rows it deletes
-again lengthens the run, so give `--wait` room for them. It refuses a backup that may lack
-the copy of an org moved to it less than an hour before the restored points; restore from a
-later backup, or name each org whose writes since its move you accept to lose with
-`--accept-loss acme`.
+A cell restored after its moves ended settles each org's row by its placement. It runs
+removal's deletes again for each org that moved away, unless three things hold: the org's
+row came back as removal leaves it, `moved` with no move; the row's last change lies an hour
+or more past the opening of the org's last ended move that named the cell, `done` or
+aborted, in either direction; and ClickHouse was not restored, or its backup started an hour
+or more after that change ([restoring a cell a move
+names](../architecture/cells.md#restoring-a-cell-a-move-names)). So give the points of the
+stores you restored. Each org whose rows it deletes again lengthens the run, so give
+`--wait` room for them. It refuses a backup that may lack the copy of an org moved to it
+less than an hour before the restored points; restore from a later backup, or name each org
+whose writes since its move you accept to lose with `--accept-loss acme`.
 
 ## What `loom doctor` reports
 

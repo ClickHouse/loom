@@ -1211,13 +1211,6 @@ def test_lean_keeps_a_list_entrys_code_state(state: str) -> None:
     assert not code.keys() & second.keys()
 
 
-def _kinds_with_text(answer: dict[str, Any]) -> list[str]:
-    """The kinds of a worklist answer whose row carries any of the kind's text: why it
-    waits, the op and role that settle it, the role that lists it."""
-    text = ("reason", "settle_op", "settle_role", "listing_role")
-    return [k["kind"] for k in answer["kinds"] if any(name in k for name in text)]
-
-
 def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1229,7 +1222,7 @@ def test_an_assistant_worklist_result_is_cut_to_the_tool_result_bound(
 
     from server.observability.assistant_call import set_assistant_call
     from server.settings import settings
-    from tests.unit.test_native_assistant import _widest_worklist_answer
+    from tests.unit.test_native_assistant import _kinds_with_text, _widest_worklist_answer
 
     bound = settings.assistant_max_tool_result_chars
     arguments = {"org": "acme", "namespace": "team", "kinds": ["upstream_changed"], "limit": 5}

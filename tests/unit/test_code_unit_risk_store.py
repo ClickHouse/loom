@@ -6,6 +6,7 @@ a live chunk under the model or a live function symbol."""
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -104,7 +105,7 @@ async def test_unit_paths_are_those_with_a_live_chunk_or_function(tmp_path: Any)
             namespace=NS,
             embedding_model=model,
             path=path,
-            chunk_id=f"c:{path}",
+            chunk_id=str(uuid.uuid5(uuid.NAMESPACE_URL, path)),
             version=version,
             **kw,
         )

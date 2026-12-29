@@ -282,6 +282,8 @@ def _directory_refusal(cells: Cells, org: str, found: dict[str, Any]) -> str:
     move = found["move"]
     if move is not None and (move["from_cell"], move["to_cell"]) != (source, settings.cell):
         return f"move {move['move_id']} of {org!r} goes elsewhere; abort it first"
+    if move is not None and move["state"] == "flipped":
+        return f"move {move['move_id']} is flipped; run `loom cell move remove` to end it"
     if move is not None and move["state"] != "open":
         return f"move {move['move_id']} is {move['state']}; run `loom cell move abort` to end it"
     if found["cell"] != source:
