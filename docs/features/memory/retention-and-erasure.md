@@ -730,10 +730,12 @@ flowchart TD
   then cuts each running call within 15 seconds, and the call books nothing ([transcription
   jobs](../../architecture/document-extraction.md#transcription-jobs)).
 - **Code links wait for the link worker.** `code_links.delete` takes the code-link
-  worker's queue lease, so no pass on any host publishes a cursor it read before the
-  erasure. It waits up to 15 minutes for a pass to finish; past that the step fails with
-  `LeaseBusy` and `erasure_recovery` retries it. The lease of a process that died holding
-  it expires after 3 minutes, or three times `LOOM_CH_TIMEOUT_WRITE_S` when that is longer.
+  worker's queue lease, so a pass on any host ends before the step reads the cursors. A
+  pass that fails gives the lease back at once: a cursor insert it had already sent can
+  still land after the step, and stays until a later pass writes that cursor. The step
+  waits up to 15 minutes for a pass to finish; past that it fails with `LeaseBusy` and
+  `erasure_recovery` retries it. The lease of a process that died holding it expires after
+  3 minutes, or three times `LOOM_CH_TIMEOUT_WRITE_S` when that is longer.
 - **Deleted, never tombstoned.** Every row in scope is deleted, a tombstoned one too. A
   tombstone would keep the content in its part, in every merge and backup. On a table that
   is wide or holds large rows (`loom.memory`, `loom.documents`, `loom.conversations`,
