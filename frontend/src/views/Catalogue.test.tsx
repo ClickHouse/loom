@@ -26,9 +26,12 @@ vi.mock("../flows/SourceCardDialog", () => ({
   ),
 }));
 
-// The section reads its own list and has its own tests: here it only has to be rendered.
+// The section reads its own list and has its own tests: here it only has to be rendered,
+// with Add from file, which stands for its changes, when the tab gives it an admin.
 vi.mock("./CatalogueComposites", () => ({
-  CatalogueComposites: () => <section aria-label="Composite reads" />,
+  CatalogueComposites: ({ admin }: { admin: boolean }) => (
+    <section aria-label="Composite reads">{admin && <button type="button">Add from file</button>}</section>
+  ),
 }));
 
 const ADMIN: KnowledgeCatalogOutput = fixture.admin;
@@ -46,7 +49,8 @@ const COMPOSITE_ONLY: KnowledgeCatalogOutput = { ...EMPTY, sources: [COMPOSITE] 
 // namespace's admin: a viewer's cards, with `lint` in `ignored_args`.
 const LINT_IGNORED: KnowledgeCatalogOutput = { ...VIEWER, ignored_args: ["lint"] };
 // What an admin whose `lint` the server ignored is told, in a namespace and a collection.
-const lintAdminOnly = (noun: PlaceNoun) => `Lint findings show only to an admin of this ${noun}.`;
+const lintAdminOnly = (noun: PlaceNoun) =>
+  `Lint findings show only to an admin of this ${noun}, and this read did not confirm you as one. Refresh to ask again.`;
 const WAIT = { timeout: 5000 };
 // The opening line, and the sentences it adds for an admin whose cards carry spend, rate and
 // lint findings.
@@ -293,8 +297,9 @@ describe("the Catalogue tab", () => {
     expect(screen.getByRole("region", { name: "Composite reads" })).toBeInTheDocument();
   });
 
-  // Fails when an admin is not told that the server sent no lint, or a viewer is, or an
-  // admin whose answer came without lint is told about spend, rate, lint findings or Edit card.
+  // Fails when an admin is not told that lint findings show only to an admin, or a viewer
+  // is, or an admin whose answer came without lint is told about spend, rate, lint findings
+  // or Edit card.
   it.each(["namespace", "collection"] as const)("says when the server ignored lint (%s)", async (noun) => {
     answers = [page(LINT_IGNORED)];
     const { baseElement } = show(true, null, noun);
@@ -325,5 +330,34 @@ describe("the Catalogue tab", () => {
     expect(!!within(card).queryByRole("button", { name: "Edit card…" })).toBe(offered);
     const sourceCards = answer.sources.filter((c) => c.type === "source").length;
     expect(screen.queryAllByRole("button", { name: "Edit card…" })).toHaveLength(offered ? sourceCards : 0);
+  });
+
+  // Fails when an admin is told that lint findings show only to an admin on a tab with no
+  // source's card, the only card that carries them.
+  it.each([
+    ["no card", EMPTY],
+    ["only repository document sets", SETS_ONLY],
+    ["only pushed sets", PUSHED_ONLY],
+    ["only a live registration", LIVE_ONLY],
+    ["only a composite read", COMPOSITE_ONLY],
+  ] as const)("says nothing of lint when the server ignored it on a tab with %s", async (_tab, answer) => {
+    answers = [page({ ...answer, ignored_args: ["lint"] })];
+    show(true);
+    expect(await screen.findByRole("button", { name: "Refresh" }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByText(/^Lint findings show only/)).toBeNull();
+    expect(screen.queryByText(/You administer/)).toBeNull();
+  });
+
+  // Fails when the Composite reads section offers its changes (Add from file, Approve,
+  // Discard this version, Remove), which need the admin role, to an admin whose answer came
+  // without lint, or withholds them when the answer carries lint.
+  it.each([
+    ["offers", "carries lint", ADMIN, true],
+    ["withholds", "came without lint", LINT_IGNORED, false],
+  ] as const)("%s the composite reads' changes when an admin's answer %s", async (_does, _answer, answer, offered) => {
+    answers = [page(answer)];
+    show(true);
+    const section = await screen.findByRole("region", { name: "Composite reads" }, WAIT);
+    expect(!!within(section).queryByRole("button", { name: "Add from file" })).toBe(offered);
   });
 });
