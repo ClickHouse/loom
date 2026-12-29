@@ -28,9 +28,9 @@ from server.auth import aliases, context
 from server.auth.authz import CachedGate
 from server.auth.single_user import single_user_person
 from server.core.ch import sequential_reads
+from server.core.principals import actor_for, process_caller, subject_in
 from server.memory.app import review_routes
 from server.memory.app.provenance import deciding_actor
-from server.memory.domain import trust
 from server.observability import invocation
 from server.operations.base import Role
 
@@ -53,9 +53,9 @@ class NotAReviewer(Exception):
 def person() -> AuthInfo | None:
     """The request's principal when it is signed in under a subject and a person makes
     its calls: not a service account, nor a bot reading as the person
-    (`context.process_caller`)."""
+    (`principals.process_caller`)."""
     auth = context.current_auth()
-    if auth is None or not auth.subject or context.process_caller(auth):
+    if auth is None or not auth.subject or process_caller(auth):
         return None
     return auth
 
@@ -141,7 +141,7 @@ async def reviewer_subjects(org: str, namespace: str, actor: str) -> Reviewer:
     auth = person()
     if auth is None:
         if you := single_user_person():
-            if actor != trust.actor_for(you, is_service_account=False):
+            if actor != actor_for(you, is_service_account=False):
                 raise NotAReviewer("actor")
             return Reviewer(frozenset({you.casefold()}), single_user=True)
         # A principal with a subject that is no person is a service account.
@@ -157,9 +157,10 @@ async def reviewer_subjects(org: str, namespace: str, actor: str) -> Reviewer:
 
 async def personal_subjects(org: str, auth: AuthInfo) -> Reviewer:
     """Read the signed-in person's aliases after the caller has checked their role."""
+    me = subject_in(auth, org)  # an operator in another org is `platform:<subject>`
     with sequential_reads():
-        tied = await aliases.read_aliases(org, auth.subject, None)
-    subjects = frozenset(subject.casefold() for subject in [auth.subject, *tied])
+        tied = await aliases.read_aliases(org, me, None)
+    subjects = frozenset(subject.casefold() for subject in [me, *tied])
     return Reviewer(subjects, own_call=own_call())
 
 

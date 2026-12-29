@@ -54,6 +54,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.listed_names import quoted_name, quoted_scope
+from server.core.principals import in_org
 from server.core.secrets_at_rest import resealed, seal, under_target, unseal
 from server.core.ttl_cache import TtlCache
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
@@ -1578,8 +1579,9 @@ async def handle_approve(input: LiveSourceApproveInput) -> LiveSourceRow:
         deadline=time.monotonic() + APPROVE_CHECK_S,
         principal=principal_of(auth),
         # A person's operation runs with the approving person's own account, read only in
-        # their own sign-in session: a bot, and a token minted by the person, have none.
-        approver=signed_in_subject(auth),
+        # their own sign-in session: a bot, and a token minted by the person, have none,
+        # nor an operator from another org, whose `platform:` spelling holds no account.
+        approver=in_org(auth, org, signed_in_subject(auth)),
     )
     if not result.ok:
         raise ValidationError(

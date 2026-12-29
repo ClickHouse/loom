@@ -446,7 +446,7 @@ operation.
   choice, or `loom knowledge source add --private-teams-attested`
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
-  in **Documents → Sources**, where a source's **Held (N)** link (or
+  in the dashboard's **Documents → Sources**, where a source's **Held (N)** link (or
   **Held values…** in a mirrored source's row menu) lists each held value masked and
   releases or purges it; `loom sources held` (the SDK CLI). Not served over MCP: only a
   namespace admin lets a credential back in ([held values](#held-values)).
@@ -4722,11 +4722,12 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   how many people do, named or not;
 - `offers`: for each subject granted on a retiring copy's lineage, where you may list it,
   that holds someone in `losing_reach`, a reader grant on the survivor's own namespace,
-  never a child of it, with the other sources and item counts that grant opens, those
-  retiring left out, and the acknowledgement renewal `grants.create` takes with it
-  (`renewal`). Each is confirmed on its own, with **Grant** in the dialog after a prompt
-  that says what it opens, or with `grants.create`, which renews and records it as any
-  grant, and a dry run after it lists no one;
+  never a child of it, with the other sources at and under it that every reader of their
+  namespace reads, in the namespaces you read, and their item counts, those retiring left
+  out, and the acknowledgement renewal `grants.create` takes with it (`renewal`). Each is
+  confirmed on its own, with **Grant** in the dialog after a prompt that says what it
+  opens, or with `grants.create`, which renews and records it as any grant, and a dry run
+  after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
   admits you and a read serves it), and for a per-item copy the labelled and kept rows
@@ -9913,11 +9914,16 @@ Search finds a passage; three other reads cover the rest of the work with a long
   live chunk is read in order in windows of `window_chars` that respect section
   boundaries, each window is noted by the LLM, and the notes are folded into one
   answer with `citations`. `max_windows` (default 64) caps the model calls; a corpus
-  needing more sets `truncated`. A citation names chunks the passes read
-  (`[source#idx]`, `[source#a-b]`, or a list of them separated by `,` or `;`); a
-  citation of anything else (a chunk past `max_windows`, an index that does not exist,
-  another document) is removed from `answer` and listed in `unsupported_citations`,
-  since following it would read something the answer did not come from.
+  needing more sets `truncated`. The windows are noted together, and so are the batches
+  of each fold round. A synthesis ends within 240 seconds: the model calls still running
+  then are cancelled and it abstains with `abstain_reason="timed_out"`, and the answer's
+  `degraded` names `timed_out`; name fewer documents or a lower `max_windows` and ask
+  again. The Python and TypeScript SDKs wait 300 seconds for the op while their caller
+  set no timeout. A citation names chunks the passes read (`[source#idx]`,
+  `[source#a-b]`, or a list of them separated by `,` or `;`); a citation of anything
+  else (a chunk past `max_windows`, an index that does not exist, another document) is
+  removed from `answer` and listed in `unsupported_citations`, since following it would
+  read something the answer did not come from.
   Of a list, the items that name chunks read stay, and each other item is removed and
   listed, so a kept list can be narrower than the one the model wrote; a list none of
   whose items names a chunk read is removed and listed whole. A window holds documents
