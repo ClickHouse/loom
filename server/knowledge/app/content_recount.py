@@ -94,7 +94,8 @@ class _Marked:
     held: Ranges = field(default_factory=list)
     # The walk reads what an earlier one held.
     retry: bool = False
-    # A statement failed, or the namespace may no longer be written: the pass leaves it.
+    # A statement failed, the namespace may no longer be written, or the pass has no time
+    # for its next check: the pass leaves it.
     stopped: bool = False
     cleared: bool = False
     # The pass moved the sweep past a step.
@@ -344,14 +345,6 @@ async def _check(item: _Step, result: Result) -> None:
         result.recounted += 1
 
 
-async def _finish(item: _Step, result: Result) -> None:
-    try:
-        await _check(item, result)
-    except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
-        item.ns.stopped = True
-        pass_context.note_failure(e, f"content namespace {item.ns.mark.ns_id}")
-
-
 @dataclass
 class _Reads:
     """The pass's reads: the steps waiting for their checks, the longest step read and the
@@ -363,12 +356,23 @@ class _Reads:
     cut: _Marked | None = None
 
     async def finish(self, result: Result) -> None:
-        """Check the first step waiting, timing its check when it runs."""
+        """Check the first step waiting, timing its check when it runs. A check is not run
+        when the pass has less time left than the longest so far: its namespace stops, and a
+        later pass reads the step again."""
         item = self.pending.popleft()
-        if item.ns.stopped:
+        ns = item.ns
+        if ns.stopped:
+            return
+        if pass_context.time_left() < self.longest_check:
+            ns.stopped = True
+            self.cut = self.cut or ns
             return
         began = time.monotonic()
-        await _finish(item, result)
+        try:
+            await _check(item, result)
+        except Exception as e:  # noqa: BLE001 — one namespace's failure must not stop the others
+            ns.stopped = True
+            pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
         self.longest_check = max(self.longest_check, time.monotonic() - began)
 
     async def finish_due(self, result: Result) -> None:
@@ -377,8 +381,10 @@ class _Reads:
 
     def left(self) -> float:
         """What the pass has left after the settle wait and the checks still to run: those
-        of the steps waiting and of the next, each as long as the longest check so far."""
-        return _room() - (len(self.pending) + 1) * self.longest_check
+        of the steps waiting in a namespace that goes on and of the next step, each as long
+        as the longest check so far."""
+        waiting = sum(1 for item in self.pending if not item.ns.stopped)
+        return _room() - (waiting + 1) * self.longest_check
 
     def has_room(self) -> bool:
         """Whether that covers twice the longest step so far, and never less than twice the
@@ -391,6 +397,8 @@ async def _sweep(ns: _Marked, reads: _Reads, result: Result) -> bool:
     for them and the checks after them; whether it read one."""
     m = ns.mark
     span = settings.knowledge_content_recount_range_postings
+    # The checks due run first: they may leave no time for the plan.
+    await reads.finish_due(result)
     if not reads.has_room():
         reads.cut = ns
         return False
@@ -458,6 +466,13 @@ async def recount(shards: Sequence[int] | None = None) -> Result:
             last = ns
             pass_context.note_failure(e, f"content namespace {ns.mark.ns_id}")
         _leave_cursor(order, last)
+    if reads.cut is not None and not reads.longest:
+        # A pass with no time for a single step reads nothing, and so will the next ones
+        # unless a setting changes: noted, so that it shows.
+        pass_context.note_failure(
+            TimeoutError("a step needs twice ch_timeout_read_s left after the settle wait"),
+            "content recount pass",
+        )
     while reads.pending:
         await asyncio.sleep(max(reads.pending[0].due - time.monotonic(), 0.0))
         pass_context.check_stop()

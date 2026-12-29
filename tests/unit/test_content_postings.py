@@ -710,10 +710,12 @@ async def test_a_sweeps_last_check_clears_its_mark_within_the_pass(
 
     monkeypatch.setattr(store, "clear_mark", slow)
     result, ctx = await _pass(time_left=20.0)
-    # Six reads end at 1 to 6 and their checks run from 6, a second each: at 12, the 3 s
-    # left after the settle wait, less a check, does not cover two steps.
+    # Six reads end at 1 to 6. Before namespace 8's plan their checks run, a second each:
+    # at 12, the 3 s left after the settle wait, less a check, does not cover two steps,
+    # so it sends no plan.
     assert _sent(fake, "clear") == [(n,) for n in range(2, 8)]
     assert ended == [7.0, 8.0, 9.0, 10.0, 11.0, 12.0] and result.recounted == 6
+    assert [read for read, _ in fake.bounds].count("plan") == 6
     assert json.loads(ctx.cursor) == {"after": [1, 1, 7], "sweeps": []} and ctx.behind
 
 
@@ -810,9 +812,10 @@ async def test_a_step_starts_only_while_the_pass_has_time_for_the_checks_still_t
     monkeypatch.setattr(store, "written_since", slow)
     _, ctx = await _pass(time_left=30.0)
     # Six reads end at 1 to 6, and their checks run from 6 to 18. At 18, 7 s is left after
-    # the settle wait, less 2 s for the next step's check: a seventh step. At 19, 6 s less
-    # two checks does not cover two steps.
+    # the settle wait, less 2 s for the next step's check: a seventh step, whose reads get
+    # half of the 5 s. At 19, 6 s less two checks does not cover two steps.
     assert [lo for _, lo in _sent(fake, "read")] == [i * w for i in range(7)]
+    assert fake.deadlines[-1] == 2.5
     assert ended == [8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 26.0]
     sweep = [1, 1, 2, _AT_MS, [[7 * w, postings.LAST_TERM]], [], 0]
     assert json.loads(ctx.cursor) == {"after": [1, 1, 2], "sweeps": [sweep]}
@@ -823,24 +826,19 @@ async def test_a_pass_without_twice_the_read_class_left_keeps_the_namespaces_tur
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A pass with 0.02 s left after the settle wait, under twice the read class's 30 s,
-    sends no plan and no read that would run out of time: it notes no failure, the cursor
-    does not move past either namespace, and the next pass starts at the first."""
+    sends no plan and no read that would run out of time. It notes that it had no time for
+    a step, the cursor does not move past either namespace, and the next pass starts at the
+    first."""
     fake = Recount(monkeypatch, _mark(2), _mark(3))
     monkeypatch.setattr(content_recount.ch.settings, "ch_timeout_read_s", 30.0)
-    recount = fake.recount
-
-    async def bounded(*args: Any) -> list[postings.TermCount]:
-        """A read takes a second: under a shorter bound it runs out of time."""
-        bound = ch.class_timeout_s("read")
-        if bound < 1.0:
-            fake.now += bound
-            raise TimeoutError("the range read ran past its bound")
-        return await recount(*args)
-
-    monkeypatch.setattr(store, "recount", bounded)
     _, ctx = await _pass(time_left=5.02)
     assert fake.sent == [] and fake.bounds == []
-    assert ctx.count == 0 and ctx.behind
+    assert ctx.count == 1 and ctx.behind
+    assert ctx.first() == (
+        "content recount pass",
+        "TimeoutError",
+        "a step needs twice ch_timeout_read_s left after the settle wait",
+    )
     assert json.loads(ctx.cursor) == {"after": None, "sweeps": []}
     await _pass(ctx.cursor)
     assert _sent(fake, "read") == [(2, 0), (3, 0)]
@@ -857,6 +855,91 @@ async def test_no_step_gets_less_than_the_read_class_bound(
     fake.postings[2] = 450
     await _pass(time_left=9.5)
     assert fake.deadlines == [2.25]
+
+
+async def test_a_check_the_pass_has_no_time_for_stops_its_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ten one-step namespaces and checks of 2.5 s, in an 18 s pass with a 6 s settle wait:
+    the steps read before any check counts them, and a check starts only while the pass has
+    more time left than the longest check so far, so every check ends within the pass and
+    the namespaces whose checks do not fit keep their marks."""
+    fake = Recount(monkeypatch, *(_mark(n) for n in range(2, 12)))
+    monkeypatch.setattr(content_recount.settings, "knowledge_content_recount_settle_s", 6.0)
+    ended: list[float] = []
+    written_since = fake.written_since
+
+    async def slow(*args: Any) -> bool:
+        found = await written_since(*args)
+        fake.now += 2.5
+        ended.append(fake.now)
+        return found
+
+    monkeypatch.setattr(store, "written_since", slow)
+    result, ctx = await _pass(time_left=18.0)
+    # Seven reads end at 1 to 7. From 7 the checks run, 2.5 s each: at 17, 1 s is left, so
+    # those of namespaces 6 to 8 are not run, and namespace 9 is not read.
+    assert _sent(fake, "read") == [(n, 0) for n in range(2, 9)]
+    assert ended == [9.5, 12.0, 14.5, 17.0]
+    assert _sent(fake, "clear") == [(n,) for n in range(2, 6)] and result.recounted == 4
+    assert json.loads(ctx.cursor) == {"after": [1, 1, 8], "sweeps": []}
+    assert ctx.behind and ctx.count == 0
+
+
+async def test_a_stopped_namespaces_waiting_steps_leave_the_next_one_its_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two namespaces of twenty ranges and checks of 2 s, in a 20 s pass: the first check of
+    namespace 2 fails and stops it with three steps waiting, which have no check to run, so
+    namespace 3 still has the time for a step and its check."""
+    fake = Recount(monkeypatch, _mark(2), _mark(3))
+    fake.postings[2] = fake.postings[3] = 2000
+    w = -(-(1 << 64) // 20)
+    ended: list[float] = []
+    written_since = fake.written_since
+
+    async def slow(c: int, org_id: int, ns_id: int, since_ms: int) -> bool:
+        found = await written_since(c, org_id, ns_id, since_ms)
+        fake.now += 2.0
+        ended.append(fake.now)
+        if ns_id == 2:
+            raise RuntimeError("MEMORY_LIMIT_EXCEEDED")
+        return found
+
+    monkeypatch.setattr(store, "written_since", slow)
+    _, ctx = await _pass(time_left=20.0)
+    # At 8, 7 s is left after the settle wait, less one check: namespace 3's plan and step
+    # get half of the 5 s, and its check ends at 16.
+    assert _sent(fake, "read") == [(2, i * w) for i in range(6)] + [(3, 0)]
+    assert ended == [8.0, 16.0] and ctx.count == 1
+    assert [bound for read, bound in fake.bounds if read == "plan"] == [7.5, 2.5]
+    assert fake.deadlines[-1] == 2.5
+    sweep = [1, 1, 3, _AT_MS, [[w, postings.LAST_TERM]], [], 0]
+    assert json.loads(ctx.cursor) == {"after": [1, 1, 3], "sweeps": [sweep]} and ctx.behind
+
+
+async def test_a_plan_and_a_step_get_half_of_what_the_checks_waiting_leave(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Checks of 2 s, in a 40 s pass: once one is timed, the plan and the step of the next
+    namespace get half of what is left after the settle wait, the check of the step waiting
+    and their own."""
+    fake = Recount(monkeypatch, _mark(2), _mark(3))
+    fake.postings[2] = 700
+    written_since = fake.written_since
+
+    async def slow(*args: Any) -> bool:
+        found = await written_since(*args)
+        fake.now += 2.0
+        return found
+
+    monkeypatch.setattr(store, "written_since", slow)
+    await _pass(time_left=40.0)
+    # Namespace 2's seventh step is read from 18 to 19 after six checks. At 19, 16 s is
+    # left after the settle wait, less that step's check and the next one: 12 s.
+    assert [bound for read, bound in fake.bounds if read == "plan"] == [17.5, 6.0]
+    assert fake.deadlines[-2:] == [7.5, 6.0]
+    assert _sent(fake, "clear") == [(2,), (3,)]
 
 
 async def test_a_held_step_is_read_again_after_the_walk_and_the_pass_reaches_the_next_namespace(
@@ -1181,7 +1264,7 @@ async def test_the_plan_the_shard_clock_and_the_check_get_the_pass_time(
     # the read class's 30 s, so it sends nothing and the next pass starts at the namespace.
     fake.bounds.clear()
     _, ctx = await _pass(time_left=45.0)
-    assert fake.bounds == [] and ctx.behind
+    assert fake.bounds == [] and ctx.behind and ctx.count == 1
     # With 65.5 s left, the plan and the step get 60.5 / 2 = 30.25 s; the check runs with
     # 59.5 s left, and its half, 29.75 s, is raised to 30 s.
     await _pass(time_left=65.5)

@@ -399,8 +399,8 @@ async def test_a_pass_without_twice_the_read_class_left_sends_no_read_and_keeps_
     shards: Shards, ch_client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A pass with the read class's 30 s left after the settle wait, under twice that, sends
-    neither the plan nor a step's reads: it notes no failure, is behind, leaves the mark and
-    does not move the cursor past it. A pass with an hour left then recounts it."""
+    neither the plan nor a step's reads: it notes that it had no time for a step, leaves the
+    mark and does not move the cursor past it. A pass with an hour left then recounts it."""
     monkeypatch.setattr(settings, "ch_timeout_read_s", 30.0)
     shard = shards.pooled[0]
     c, ns = await _namespace(shard, "tp-floor")
@@ -417,7 +417,12 @@ async def test_a_pass_without_twice_the_read_class_left_sends_no_read_and_keeps_
             await content_recount.recount([shard])
     finally:
         pass_context.clear()
-    assert ctx.count == 0 and ctx.behind
+    assert ctx.count == 1 and ctx.behind
+    assert ctx.first() == (
+        "content recount pass",
+        "TimeoutError",
+        "a step needs twice ch_timeout_read_s left after the settle wait",
+    )
     assert json.loads(ctx.cursor) == {"after": None, "sweeps": []}
     assert await _marked(c, ns)
     ch_client.command("SYSTEM FLUSH LOGS query_log")
