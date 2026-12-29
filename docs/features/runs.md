@@ -1420,7 +1420,9 @@ time window again.
 
 To check one run, open **Reads** if you have access. Filter by namespace, reader
 and run ID. In **Runs → History**, open the run to compare what it received with
-what the agent reported using.
+what the agent reported using. If the list hides the run, select **Show runs with no
+reported memory use or writes**. On a phone, choose **View → Show hidden runs**.
+An empty list with runs to reveal also offers **Show hidden runs**.
 
 `run.reliance` lists the items one run read, the revisions it was served, and what its
 client reported using. The answer joins two sources and keeps them apart:

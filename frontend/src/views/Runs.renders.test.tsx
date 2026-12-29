@@ -107,7 +107,7 @@ describe("Runs row renders", () => {
     expect(screen.queryByRole("heading", { name: "No runs yet" })).toBeNull();
     expect(screen.getByRole("button", { name: "Connect an agent" })).toBeInTheDocument();
     expect(unfoldedReads()).toHaveLength(1);
-    fireEvent.click(screen.getByRole("button", { name: "Show runs with no reported memory use or writes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
     expect(await screen.findByText("Triage lane 1")).toBeInTheDocument();
     // The unfold left with its state: focus is on the toolbar's toggle, now checked.
     const toggle = screen.getByRole("checkbox", { name: "Show runs with no reported memory use or writes" });
@@ -133,7 +133,7 @@ describe("Runs row renders", () => {
     expect(
       await screen.findByRole("heading", { name: "No runs with reported memory use or writes" }),
     ).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Show runs with no reported memory use or writes" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show hidden runs" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Connect an agent" })).toBeNull();
   });
 

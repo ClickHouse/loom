@@ -149,9 +149,7 @@ describe("Runs rows", () => {
     await userEvent.click(within(menu).getByRole("menuitemradio", { name: "Longest first" }));
     await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]).toMatchObject({ orderBy: "duration_desc" }));
     await userEvent.click(screen.getByRole("button", { name: "View" }));
-    await userEvent.click(
-      await screen.findByRole("menuitemcheckbox", { name: "Show runs with no reported memory use or writes" }),
-    );
+    await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Show hidden runs" }));
     await waitFor(() => expect(listRunsPage.mock.calls.at(-1)?.[1]).toMatchObject({ memoryActivity: "" }));
     await userEvent.click(screen.getByRole("button", { name: "View" }));
     await userEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Group by session" }));

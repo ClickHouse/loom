@@ -196,7 +196,7 @@ describe("Runs page", () => {
     expect(await screen.findByText("No runs with reported memory use or writes")).toBeInTheDocument();
     expect(screen.queryByText("No runs yet")).toBeNull();
     // The empty state's own action unfolds them.
-    fireEvent.click(screen.getByRole("button", { name: "Show runs with no reported memory use or writes" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show hidden runs" }));
     expect(await screen.findByText("ISSUE_TRIAGE issue_114194")).toBeInTheDocument();
   });
 

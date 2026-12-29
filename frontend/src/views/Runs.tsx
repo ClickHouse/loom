@@ -1212,7 +1212,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
             Group by session
           </MenuChoice>
           <MenuChoice checked={!hideConn} onSelect={() => refilter(setHideConn)(!hideConn)}>
-            Show runs with no reported memory use or writes
+            Show hidden runs
           </MenuChoice>
         </MenuChoiceGroup>
       </Dropdown.Content>
@@ -1341,7 +1341,7 @@ function RunHistory({ onOpen: openRun, dialogOpen, gradesMade }: RunHistoryProps
                 description:
                   "History hides closed runs that saved no memories and reported none as used. A hidden run may still have read a memory.",
                 action: {
-                  label: "Show runs with no reported memory use or writes",
+                  label: "Show hidden runs",
                   // The button leaves with this state: focus goes to the toolbar's toggle, else
                   // (a phone, where it is in the View menu) to the page's heading.
                   onClick: () => {
