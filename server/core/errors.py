@@ -2873,6 +2873,10 @@ class BackendUnavailableError(LoomServerError):
     "card_shown_unverified"`, `retryable: true` and a 5 s wait when an example's
     `knowledge.get` names a card whose look-up could not tell whether the probe's reader
     is shown it: nothing was written, so resend the call.
+    `knowledge.suites.decision_sample` answers a `draw` with it, `reason:
+    "mirror_unread"`, `retryable: true` and a 5 s wait, when the access lists that decide
+    which of the namespace's per-item decisions the caller reads could not be read: nothing
+    was drawn, so resend the draw.
     A grant to a person, a group or `everyone` (`grants.create`, `.invite`, `.approve`, a
     join, and every other write of such a grant), and a person's source add, assignment
     or acknowledgement that may need a collection-wide acknowledgement, answer it with

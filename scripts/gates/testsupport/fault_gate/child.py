@@ -14,16 +14,19 @@ plant     the self-check's defects planted in the stores
 directory a content directory case on the run's shards (directory_cases.py)
 access    an access groups case on the run's shards (access_cases.py)
 recount   the daily recount's case on the run's shards (recount_cases.py)
+feed      a permission feed case on the run's shards (feed_cases.py)
 
 Each payload says whether the deployment has two stores (`two_stores`, the Postgres
-authority). Only `plant`, `meetings`, `directory`, `access` and `recount` write.
-`directory`, `access` and `recount` work on orgs of their own, never the gate's (`fg-dir-*`,
-`fg-access`, `fg-recount-*`): `directory` registers the run's shards and their warehouses,
-places namespaces, rewinds the content id sequences and inserts `placement` rows; `access`
-registers the same shards, places a mirror and writes a source with its listing and group
-memberships, access groups and heads; `recount` registers the same shards, places a
-namespace, writes documents' postings, term counts and heads and recounts them. Every other
-command reads the gate's orgs alone.
+authority). Only `plant`, `meetings`, `directory`, `access`, `recount` and `feed` write.
+`directory`, `access`, `recount` and `feed` work on orgs of their own, never the gate's
+(`fg-dir-*`, `fg-access`, `fg-recount-*`, `fg-feed`): `directory` registers the run's shards
+and their warehouses, places namespaces, rewinds the content id sequences and inserts
+`placement` rows; `access` registers the same shards, places a mirror and writes a source
+with its listing, feed row and group memberships, access groups and heads; `recount`
+registers the same shards, places a namespace, writes documents' postings, term counts and
+heads and recounts them; `feed` registers the same shards, places a mirror and writes a
+source with its listing and feed row, access groups and heads. Every other command reads the
+gate's orgs alone.
 """
 
 from __future__ import annotations
@@ -990,6 +993,12 @@ async def recount(payload: Mapping[str, Any]) -> dict[str, Any]:
     return await _shard_case(payload, recount_cases.CASES)
 
 
+async def feed(payload: Mapping[str, Any]) -> dict[str, Any]:
+    from scripts.gates.testsupport.fault_gate import feed_cases
+
+    return await _shard_case(payload, feed_cases.CASES)
+
+
 COMMANDS = {
     "facts": facts,
     "meetings": meetings,
@@ -998,6 +1007,7 @@ COMMANDS = {
     "directory": directory,
     "access": access,
     "recount": recount,
+    "feed": feed,
 }
 
 

@@ -11,7 +11,8 @@ has the version it was published with (`serving`).
 Snapshots nothing serves any more go by lightweight DELETE: a later publish
 deletes the source's older ones, an approval the snapshot it replaced, a
 knowledge.delete those of the versions it retired. A request does not wait for
-them.
+them. A delete by document version (`forget`, `forget_published`) first reads
+the sources' dataset ids from the catalog with sequential consistency.
 
 Under the Postgres authority the catalog's authority is loom.knowledge_datasets
 (`pg_datasets`): a catalog row commits there first and is then inserted here, best
@@ -29,7 +30,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core import governance_journal, pg
-from server.core.ch import mutate_org
+from server.core.ch import mutate_org, own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.repo_base import _CHClient, _default_client
 from server.core.rmt_carry import register
@@ -335,11 +336,15 @@ def _first_ids(catalog: dict[str, Any], limit: int) -> int:
 
 
 async def _ids(org: str, namespace: str, source_uris: Sequence[str], ch: _CHClient) -> list[str]:
-    rows = await ch.query_all(
-        f"SELECT DISTINCT dataset_id FROM {DATASETS} WHERE org = {{org:String}}"
-        " AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} LIMIT 100000",
-        params={"org": org, "ns": namespace, "uris": list(source_uris)},
-    )
+    """The ids of the sources' datasets, read with sequential consistency: a delete of
+    snapshots is sent for the ids this read answers, and a catalog row its caller
+    wrote a statement earlier is among them on a replica that lags."""
+    with own_write_reads():
+        rows = await ch.query_all(
+            f"SELECT DISTINCT dataset_id FROM {DATASETS} WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} LIMIT 100000",
+            params={"org": org, "ns": namespace, "uris": list(source_uris)},
+        )
     return [str(r["dataset_id"]) for r in rows]
 
 

@@ -381,6 +381,9 @@ async def list_query(
 # What a change list reads of each changed file, beside what a listing reads: whether it is
 # in the trash, and what says whether an item still reaches it.
 CHANGE_FIELDS = f"{LISTED},trashed,parents,driveId"
+# A change list that also reads each changed file's permissions, which the store leaves out
+# where a listing's would (`LISTED_WITH_PERMISSIONS`).
+CHANGE_FIELDS_WITH_PERMISSIONS = f"{CHANGE_FIELDS},permissions({_PERMISSION_FIELDS})"
 
 
 class PageTokenRefused(VendorError):
@@ -707,6 +710,7 @@ async def stream(token: Credential, file_id: str, *, max_bytes: int) -> AsyncIte
 
 
 __all__ = [
+    "CHANGE_FIELDS_WITH_PERMISSIONS",
     "COMMENTS_MAX",
     "COMMENT_FIELDS",
     "CRAWL_LISTED",

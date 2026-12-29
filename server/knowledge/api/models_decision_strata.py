@@ -182,11 +182,13 @@ class DecisionSampleOutput(BaseModel):
     caller_counted: int = 0
     # On a `report` answer: the per-item items it left out because a copy's access could
     # not be checked now, that a figure might count; `get` answers 0. The copy is the
-    # item's own, or that of the item a per-item decision quoting it governs from. Each is
-    # counted as `caller_counted` would count it; an item whose own copy went unchecked is
-    # counted whether or not its document is still live, since its head is not read. Such
-    # a copy is past its source's recheck age with no live answer from the source: a
-    # report after the source syncs again counts it.
+    # item's own, or that of the item its decision, or a per-item decision quoting it,
+    # governs from. A labelling item counts while its settled gold holds a decision recall
+    # counts, whether or not its document is still live, since its head is not read; a
+    # precision item counts whatever its review, which is read where the mirror stores its
+    # decision only for a caller the lists admit. Such a copy is past its source's recheck
+    # age with no live answer from the source: a report after the source syncs again
+    # counts it.
     caller_unchecked: int = 0
     # The origins Loom ships decision mining on for, whose public stratum passed the gate.
     public_default_origins: list[str] = Field(default_factory=list)

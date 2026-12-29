@@ -93,10 +93,10 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         "registry_fail": None,
     }
 
-    async def item_mirrors(org: str, collections: list[str]) -> dict[str, str]:
+    async def item_mirror(org: str, collection: str) -> str:
         if world["registry_fail"] is not None:
             raise world["registry_fail"]
-        return {c: world["mirror"] for c in collections if world["mirror"]}
+        return str(world["mirror"])
 
     async def search(mem_input: Any, namespace: str, checked: Any = None, **kw: Any) -> Any:
         world["searched"].append((namespace, mem_input.top_k, kw.get("dropped")))
@@ -131,9 +131,9 @@ def mirror(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         ]
 
     monkeypatch.setattr(
-        item_decisions.source_access, "serves_copies", lambda names: world["serves"]
+        decision_mirror.source_access, "serves_copies", lambda names: world["serves"]
     )
-    monkeypatch.setattr(decision_mirror, "item_mirrors", item_mirrors)
+    monkeypatch.setattr(decision_mirror, "item_mirror", item_mirror)
     monkeypatch.setattr(decision_mirror, "active_decision_records", records)
     monkeypatch.setattr(decision_mirror, "any_decision_record", holds)
     monkeypatch.setattr(decision_mirror.source_access, "prepare", prepare)

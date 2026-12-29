@@ -48714,6 +48714,8 @@ pub struct CuratorProposals {
     pub accepted_30d: Integer,
     #[serde(default = "default_curator_proposals_rejected_30d")]
     pub rejected_30d: Integer,
+    #[serde(default = "default_curator_proposals_decided_unavailable")]
+    pub decided_unavailable: String,
     #[serde(default = "default_curator_proposals_overridden_30d")]
     pub overridden_30d: Integer,
     #[serde(default = "default_curator_proposals_overridden_since")]

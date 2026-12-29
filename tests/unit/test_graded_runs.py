@@ -57,7 +57,10 @@ def env(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     async def _apply(org: str, ns: str, keys: list[str], *, ch: Any = None) -> list[Any]:
         seen["policy"].append(keys)
-        return [("lesson_a", "reject", proposals.GradedCounts(fails=2))]
+        row = {"namespace": ns, "memory_key": "lesson_a"}
+        return [
+            proposals.PolicyDecision("lesson_a", "reject", proposals.GradedCounts(fails=2), row)
+        ]
 
     monkeypatch.setattr(proposals, "apply_policy", _apply)
     return seen

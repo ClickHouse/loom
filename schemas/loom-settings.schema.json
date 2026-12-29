@@ -5957,6 +5957,18 @@
           "type": "integer",
           "description": "Seconds a source's deletion clock (its last complete listing) may age before its catalogue card reads it behind, and at twice this, for a source shown to every reader of its namespace, `ops.incidents` lists a `source_contract` incident. A longer bound a source declares is clamped to it. Serving does not change."
         },
+        "knowledge_source_feed_changes_per_page": {
+          "default": 1000,
+          "minimum": 10,
+          "type": "integer",
+          "description": "Changes one read of such a source's permission feed takes before their copies' lists are written and the feed moves past them; a turn reads on while its time lasts."
+        },
+        "knowledge_source_feed_listing_max_age_seconds": {
+          "default": 604800,
+          "minimum": 3600,
+          "type": "integer",
+          "description": "A mirrored source in a content namespace whose upstream keeps a permission feed holds evidence while its last complete permissions listing started within this many seconds and its feed is drained to within knowledge_source_acl_stale_seconds, with no gap."
+        },
         "knowledge_source_follow_max_channels": {
           "default": 500,
           "maximum": 5000,

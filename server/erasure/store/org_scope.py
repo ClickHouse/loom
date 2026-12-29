@@ -501,6 +501,9 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
             ("subjects", "text[]"),
         ),
     ),
+    # The permission feeds of the org's mirrored sources: cursors, times and ids, which no
+    # shard step reads.
+    Batch("loom.permission_feeds", (("namespace", "text"), ("source_id", "text"))),
 )
 
 # The org-keyed Postgres tables whose rows stay, and why.

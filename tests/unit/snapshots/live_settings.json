@@ -356,6 +356,8 @@
  "knowledge_source_archive_jobs_max_per_org",
  "knowledge_source_archive_max_bytes",
  "knowledge_source_deletion_lag_max_seconds",
+ "knowledge_source_feed_changes_per_page",
+ "knowledge_source_feed_listing_max_age_seconds",
  "knowledge_source_follow_max_channels",
  "knowledge_source_linear_comment_reconcile_days",
  "knowledge_source_max_documents",

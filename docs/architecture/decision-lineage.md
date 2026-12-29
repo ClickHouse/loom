@@ -951,7 +951,9 @@ that fits one form field:
    its own clock stamp and sent no document row for (a version numbered one past the row
    the run read is left as it is stored); the per-item labels' references to the address
    go too, each item set that held one retired in the same statement (step 6).
-2. The chunks, then their postings.
+2. The chunks, then the coded copies of their vectors and their postings, of each version
+   below its floor that `loom.chunks`, `loom.chunk_ivf` or `loom.chunk_supersessions`
+   holds a row of, so a pass names a version while any of the three does.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
 5. Parses (section paths hold transcript words), discussion turns, held values, anchors,
@@ -1682,11 +1684,14 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   decision there is compared as a stored row, never revised blind. A run that cannot
   read the keys stops before it keeps the window's candidates, and writes and retires
   nothing. A `~s` key in a `decision.record` answer tells its writer that the namespace's
-  other store holds a decision at the plain key. No path moves a decision between the
-  namespace and its mirror, and every key in a mirror carries its list origin's digest,
-  so no mirror holds a key of the whole namespace and no wire record is answered a `~s`
-  key. A path that moves decisions into a mirror must not let that answer tell a writer
-  what the mirror holds.
+  other store holds a decision at the plain key. Decisions move both ways with their keys:
+  a widening moves a kept decision from the mirror into the namespace
+  ([path changes](#path-changes)), and a narrowing moves into the mirror, whole, with its
+  memory id, a kept decision whose every version the source's items alone support
+  ([narrowing a source](#narrowing-a-source)). Every other key in a mirror carries its
+  list origin's digest, so a mirror holds a key of the whole namespace only for a decision
+  a narrowing moved there, and a `~s` key in a `decision.record` answer then tells its
+  writer that the mirror holds a decision at the plain key.
 - **Labels.** The decision is written under the mining identity and labelled for the
   mirror (`labels.derive_label` with the mirror as its target), with no item entry and no
   item set: the leg answers no request. Who reads it is the current list of its item, at
@@ -1705,10 +1710,19 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   no mirror, a bot's group audience included, though its read is served copies through
   its bindings. A service token's read is planned as any caller's: the mirror is ranked
   for it, and it is admitted only a decision whose item's list is open to anyone or, for
-  a bot, admits what its mappings name. Each read plans the namespace's per-item reads
-  once (`source_access.prepare`), whatever the mirror's ranking found, since the plan
-  marks the answer `mirrored`, and serves a decision only while the copy of the item it
-  governs from (`origin_item`) is admitted for the caller. Admission comes before the
+  a bot, admits what its mappings name. `decision.precedents` reads the live mirrors of
+  the namespaces it searches in one uncached read (`decision_mirror.item_mirrors`). The
+  `search.query` fold, the other reads below, and a decision stratum's draw, its listing
+  and its report take the namespace's one live mirror from a lookup kept per process for
+  10 seconds (`decision_mirror.item_mirror`, `mirrors.single_live_mirror`), so a mirror
+  another process registers is folded in up to 10 seconds late. The lookup only names the
+  mirror read: admission is still decided per request, by a plan that reads the live
+  mirrors afresh and binds the copies of the namespace's one live mirror alone, so no
+  decision of a mirror that stopped being live within those seconds is admitted. Each
+  read plans the namespace's per-item reads once (`source_access.prepare`), whatever the
+  mirror's ranking found, since the plan marks the answer `mirrored`, and serves a
+  decision only while the copy of the item it governs from (`origin_item`) is admitted
+  for the caller. Admission comes before the
   answer's `top_k`: the mirror's ranking is read at the answer's search pool (`top_k` for
   `search.query`, twice `top_k` and at least 10 for `decision.precedents`, which leaves
   room for records with no outcome), then widened fourfold up to the search bound while
@@ -1733,7 +1747,14 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   own verdict, which weighs refused decisions too, and admitted decisions answer a
   section whose home search abstained on their own calibration. Either read that fails to
   fold them in serves its own answer alone and names `item_decisions_dropped` in
-  `degraded`. A page of parked precedents serves none of them.
+  `degraded`. A page of parked precedents serves none of them. A deployment decision
+  stratum's precision sample draws them beside the namespace's own, from the mirror every
+  read folds in (`decision_mirror.item_mirror`), and lists them under the same admission
+  ([decision strata](../features/memory/decision-strata.md)); it admits them after each
+  origin's share is taken, so a refused one shortens its origin, and a draw whose lists
+  cannot be read is refused. One drawn counts in no stored figure of the stratum's
+  report, only in a report's answer to a caller its item's list admits (see Counts
+  below).
 - **Writes drawn from them.** Each decision a read serves is noted as a read of its
   governing item (`request_work.note_served_item`), as a read of the item's copy is: on
   `decision.precedents` once the answer is cut to its `top_k` (`Admission.note_served`),
@@ -1762,8 +1783,15 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   that runs as private work (`diagnostics.private_work`), counted in no part of
   `Server-Timing`: the plan, the mirror's rows and records a list or timeline reads, the
   record a key is checked by, and for an id its collection and its row or key in the
-  mirror. So a refused or orphaned decision leaves the answer exactly as a key nobody
-  holds leaves it, its statement count and bytes read included. A request cut to an
+  mirror. The collection's own statements still read more bytes where a refused decision
+  passes their skip indexes. When a request finds a live mirror outside a private check,
+  Loom omits the store parts of `Server-Timing` (`request_work.withhold_store_parts`).
+  A private check alone cannot change which parts the caller sees. For `audit.list`,
+  Loom omits them whenever the filters allow `memory.sensitive_read`, even on an empty
+  page. This keeps the counts from disclosing a read the page cannot show. A lookup
+  such as `memory.get_by_id` also omits them when it clears the row's namespace on a miss
+  (`request_work.drop_row_namespace`). So a refused or orphaned decision leaves the answer
+  exactly as a key nobody holds leaves it. A request cut to an
   audience, a request of no per-item scope and a failed read admit none, and a list or
   timeline reads none of the mirror for the first two (`decision_mirror.read_leg` prepares
   the plan before it reads), so their answer is the same whatever the mirror holds. A
@@ -1786,13 +1814,14 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
 - **By key and by id.** A per-item key (its `~` and 16 hex) names a row of the collection
   only once a widening moved a kept decision there with its key and id
   ([path changes](#path-changes)), while its copy in the mirror waits for the move's purge,
-  so the collection is read first. `memory.get` of one the collection misses, and
-  `memory.history` of one the collection holds no revision of, read the mirror's rows once
-  the key's decision is admitted (`decision_mirror.by_key`). A history decides by the
-  collection's newest revision the caller's labels read, not by the page: a page or a
-  period that lists none of a moved decision's revisions answers empty, never from its
-  mirror copy. That revision is read before the mirror is asked, since admitting the
-  mirror's copy marks the answer `mirrored` and notes its item as served. Its cursor is
+  so the collection is read first. On a miss, `memory.get` checks the mirror for an
+  admitted decision (`decision_mirror.by_key`). An empty `memory.history` page first
+  looks up the live mirror (`decision_mirror.mirror_for_key`), without reading its rows.
+  It then checks the collection for a revision the caller's labels admit, regardless of
+  the period or page (`_holds_revision`). A retained revision keeps the page empty. Only
+  when the collection has no such revision does history check the mirror's copy
+  (`decision_mirror.admitted_item`). Admission marks the answer `mirrored` and notes
+  the item as served. The history cursor is
   bound to the call as sent, so its next page reads the collection first too. A list names
   each row it serves by its store and id, so a page holding both copies of a moved decision
   serves the collection's with its label view.
@@ -1852,9 +1881,11 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   row whose item's copy is past its source's recheck age, with no live answer from that
   source, is neither admitted nor refused, so the entry then names no count
   (`left_out: null`), as after a failed read. The two reads run side by side. The
-  collection's live mirror is kept per process for seconds
-  (`mirrors.single_live_mirror`), since most collections have none and every list asks;
-  a mirror this process registers drops the entry.
+  collection's live mirror comes from the lookup the other single-namespace reads share,
+  kept per process for 10 seconds (`decision_mirror.item_mirror`), since most collections
+  have none and every list asks; a mirror this process registers drops the entry.
+  Admission still binds only the live mirror the request's plan reads afresh, as for
+  precedents and search.
 - **The bound a full read sets.** Admission is decided per item after the read, so the
   bounded read holds refused decisions too, and only an admitted one turns a full read
   into a bound. Two trade-offs follow from keeping each page's reads bounded. A caller
@@ -1906,7 +1937,18 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   The key's form decides, so a served call, a refused one and a call of a kept decision a
   widening moved into the collection with its key are filed alike, over HTTP and MCP.
 - **Counts.** No figure counts a per-item decision for a reader of the namespace its
-  item's list leaves out, an admin included. No read names one it serves in an exposure
+  item's list leaves out, an admin included, except a decision stratum task's counts of
+  its drawn items: each origin's `precision_drawn`, `claimed` and `short`, and
+  `hidden_items` on a page of its items, reflect the per-item decisions the lists
+  admitted its drawer to, for every admin of the namespace. They state the sample as the
+  drawer's reads served it, as they do for a decision whose record the drawer's label
+  reads and another admin's does not; no key, text or id of such a decision is shown to
+  an admin its list refuses. Its `precision_reviewed` counts a review as the caller reads
+  it: a review of a decision the mirror stores is read, as private work, only for a
+  caller the list of the item it governs from admits (and, for an item drawn from a
+  per-item copy, that copy's list too), and counts for no one else, as a review of a
+  decision of the namespace whose row an admin's label leaves out counts for no such
+  admin. No read names one it serves in an exposure
   row (`memory.get`, `memory.list`, `decision.precedents`, `search.query`): the call files
   its row of the other keys it served, so `memory.exposure_summary` and a
   `breadth_within` leaf, `policy.check`'s included, count none. A call that serves one is
@@ -1927,9 +1969,10 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   check and the people fields read. A check whose read failed refuses the report (503)
   before it stores anything. A copy past its source's recheck age with no live answer
   from that source (`ReadPlan.confirm` withholds it as `recheck_unavailable`) is neither
-  counted nor refused: the answer leaves out the per-item items drawn from it and those
-  quoted by a per-item decision governed from it, whose gold reads neither as found nor
-  as missed, and counts in `caller_unchecked` those a figure might count. No
+  counted nor refused: the answer leaves out the per-item items drawn from it, the
+  sampled decisions governed from it and the items quoted by a per-item decision
+  governed from it, whose gold reads neither as found nor as missed, and counts in
+  `caller_unchecked` those a figure might count. No
   progress count tells whether a per-item item's document was removed: `left` counts the
   namespace's own items alone
   ([decision strata](../features/memory/decision-strata.md#per-item-items)).

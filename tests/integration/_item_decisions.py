@@ -399,7 +399,7 @@ async def unmined(
     mint_test_token: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> ItemDecisions:
-    return await installed(served, mint_test_token, monkeypatch)
+    return await installed(served, mint_test_token, monkeypatch, kind_options=ATTESTED)
 
 
 async def readers(
@@ -421,6 +421,10 @@ async def readers(
     # The fake embedder's similarities are trigram overlaps: no read rests on a floor.
     monkeypatch.setattr(settings, "memory_search_min_similarity", 0.0)
     v.open_gates(monkeypatch)
+    # The server fixture sets the fleet version. The recorder also checks this
+    # deployment's last heartbeat, which an in-process server never sends.
+    beat = instances.row()
+    monkeypatch.setattr(instances, "live_rows", lambda: [beat])
     store, http = served
     org = unique_org("item-decisions")
     await add_people(store, org)

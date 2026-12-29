@@ -905,7 +905,7 @@ async def handle_knowledge_source_worker_assign(
         # writes nothing.
         mail = await _mail(plan, stored, sent, write=True)
         mined = await _mining_of(input, plan)
-        await _require_switch_writable(plan, mined)
+        merged = await _merged_switch(plan, mined.switch)
         held = await _held_card(plan, stored)
         plan, ack = await _acknowledged(
             plan, input, card=_card_after(held, mail.after), held_card=held
@@ -930,7 +930,7 @@ async def handle_knowledge_source_worker_assign(
             await collection_wide_ack.resume(plan.held, plan.row)
         # Before the registry row: a controls row of a source id the registry never held
         # is read as no row.
-        switched = await _write_mining(plan, mined)
+        switched = await _write_mining(plan, mined, merged)
         if plan.changed:
             await store.insert_assigned_source(plan.row)
         if plan.approves:
@@ -1095,10 +1095,13 @@ def _mining_gate(row: KnowledgeSource) -> int:
     return mining.DECISION_MINING_MIGRATION
 
 
-async def _write_mining(plan: _Plan, mined: _Mining) -> bool:
+async def _write_mining(
+    plan: _Plan, mined: _Mining, merged: source_ops.MergedMining | None
+) -> bool:
     """Store `mined` in the mining options of `plan`'s source under the sources lease, and
     whether that wrote: a new controls row of the defaults with its keys for a source the
-    assignment makes, else a later call's switch (`source_ops.write_mining`)."""
+    assignment makes, else `merged`, a later call's switch over the controls the call read
+    before its first write (`_merged_switch`)."""
     row = plan.row
     if mined.keys is not None:
         defaults = controls_domain.defaults(row.kind, row.source_id)
@@ -1107,17 +1110,24 @@ async def _write_mining(plan: _Plan, mined: _Mining) -> bool:
             row, (dataclasses.replace(defaults, mining_json=mining_json), "")
         )
         return True
-    return mined.switch is not None and await source_ops.write_mining(
-        row, None, mined.switch, lambda: _window_after(plan)
+    return await source_ops.write_mining(row, merged)
+
+
+async def _merged_switch(plan: _Plan, switch: bool | None) -> source_ops.MergedMining | None:
+    """The controls `plan`'s held source stores with a later call's `switch` merged into
+    their mining options (`source_ops.merged_mining`), judged as the source the call
+    leaves, under the window it is then kept under (`_window_after`); None for no switch,
+    the case of every source the assignment makes (`_later_switch`), and for one the
+    source holds. Controls this build cannot read refuse the call, with the step the held
+    source takes (`stored_as`): a refused switch leaves its access stored. An assignment
+    reads them here once, before its first write, and `_write_mining`, which runs after
+    the retirement an access change queues, stores this answer: the sources lease the
+    assignment holds keeps every other write of the row out until then."""
+    if switch is None:
+        return None
+    return await source_ops.merged_mining(
+        plan.row, None, switch, lambda: _window_after(plan), stored_as=plan.held
     )
-
-
-async def _require_switch_writable(plan: _Plan, mined: _Mining) -> None:
-    """Refuse a later call's switch over controls this build cannot read
-    (`source_ops.merged_mining`) before the assignment's first write: `_write_mining` runs
-    after the retirement an access change queues."""
-    if mined.keys is None and mined.switch is not None:
-        await source_ops.merged_mining(plan.row, None, mined.switch)
 
 
 async def _held_card(plan: _Plan, stored: CardRow | None) -> collection_wide_ack.CardSays:
@@ -1204,15 +1214,24 @@ async def _acknowledged(
         if asks
         else collection_wide_ack.Registered(row, [])
     )
-    held = plan.held
-    moved = held is None or (
-        collection_wide_ack.ack_fields(registered.src) != collection_wide_ack.ack_fields(held)
-    )
     if ignored:
         registered = dataclasses.replace(registered, applied=[*ignored, *registered.applied])
     return (
-        dataclasses.replace(plan, row=registered.src, changed=plan.changed or moved),
+        dataclasses.replace(
+            plan, row=registered.src, changed=plan.changed or _ack_moved(plan, registered.src)
+        ),
         registered,
+    )
+
+
+def _ack_moved(plan: _Plan, row: KnowledgeSource) -> bool:
+    """Whether the assignment of `plan` writes `row` for its acknowledgement fields
+    (`collection_wide_ack.ack_fields`): it makes the source, or `row` holds another
+    acknowledgement, declaration or due stamp than the held source. The assignment and its
+    preview both answer `changed` by it."""
+    held = plan.held
+    return held is None or (
+        collection_wide_ack.ack_fields(row) != collection_wide_ack.ack_fields(held)
     )
 
 
@@ -1283,12 +1302,13 @@ async def _as_stored(
     held_card: collection_wide_ack.CardSays,
 ) -> KnowledgeSource:
     """`row`, `carried` with the declaration sent made, as the assignment stores it for a
-    call that sends no hash, which a preview's `access_rule` states: cleared of what it no
-    longer needs as the caller's assignment clears it (`_unneeded_cleared`), and, where
-    the assignment asks for the acknowledgement rule (`_asks`, a mailbox added to a mail
-    source's card, which says `card` after the call and `held_card` before) and the source
-    needs an acknowledgement or a declaration, stored due as the rule stores it for any
-    call but a person's with the hash (`collection_wide_ack.stored_due`)."""
+    call that sends no hash, which a preview's `access_rule` states and its `changed`
+    weighs (`_ack_moved`): cleared of what it no longer needs as the caller's assignment
+    clears it (`_unneeded_cleared`), and, where the assignment asks for the
+    acknowledgement rule (`_asks`, a mailbox added to a mail source's card, which says
+    `card` after the call and `held_card` before) and the source needs an acknowledgement
+    or a declaration, stored due as the rule stores it for any call but a person's with
+    the hash (`collection_wide_ack.stored_due`)."""
     cleared = _unneeded_cleared(row, by_card=card.needs, person=document_rules.person_over_http())
     if not _asks(plan, carried, row, sent=None, card=card, held_card=held_card):
         return cleared
@@ -1494,22 +1514,20 @@ async def handle_knowledge_source_worker_assign_preview(
     stored = await _owner_card(plan, {**owner, **sent})
     mail = await _mail(plan, stored, sent, write=False)
     card = catalog_admin.changes_card(stored, {**owner, **mail.changes})
-    later = _later_switch(input, plan)
-    switched = (
-        later is not None
-        and await source_ops.merged_mining(plan.row, None, later, lambda: _window_after(plan))
-        is not None
-    )
+    switched = await _merged_switch(plan, _later_switch(input, plan)) is not None
     # The held source's acknowledgement fields with the declaration sent made, and what its
     # card says after the assignment: what the stored row then holds.
     carried = _carried(plan)
     declared = collection_wide_ack.declared(carried, input.upstream_rights)
     held = await _held_card(plan, stored)
     after = _card_after(held, mail.after)
-    # The rule list and inspect answer for the stored row, so the source then shows it.
+    # The row the assignment stores: the rule list and inspect answer for it, so the source
+    # then shows it, and the assignment writes it where its acknowledgement fields differ
+    # from the held source's (`_ack_moved`).
+    as_stored = await _as_stored(plan, carried, declared, card=after, held_card=held)
     config, _items = decode_assigned_source(plan.row)
     rule = source_ops._access_rule(
-        await _as_stored(plan, carried, declared, card=after, held_card=held),
+        as_stored,
         items_shown=True,
         assignment=config,
         by_card=after.needs,
@@ -1533,8 +1551,9 @@ async def handle_knowledge_source_worker_assign_preview(
         # A new source's id is made by the assignment.
         source_id="" if plan.created else plan.row.source_id,
         created=plan.created,
-        # A declaration the source does not hold is a change the assignment writes.
-        changed=plan.changed or card or switched or declared is not carried,
+        # A declaration the source does not hold, or an acknowledgement or due stamp the
+        # caller's assignment clears (`_ack_moved`), is a change the assignment writes.
+        changed=plan.changed or card or switched or _ack_moved(plan, as_stored),
         access_rule=rule,
         stores_copy=rule.stores_copy is True,
         includes_later_matches=request.config.selection == "listed",

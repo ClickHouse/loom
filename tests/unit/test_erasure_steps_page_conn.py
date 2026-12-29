@@ -2,8 +2,7 @@
 table a page at a time (`steps_pg._delete_user_pages`, `_delete_namespace_pages`): it
 answers the page reads from its scripted pages, keeps each transaction's statements, tells
 a transaction that ended from one an error left, and refuses a statement outside a
-transaction. `serve_pages` puts it where `pg.dedicated` yields it, and `LISTED_BYTES` is the
-bound a line's list of names is held to."""
+transaction. `serve_pages` puts it where `pg.dedicated` yields it."""
 
 from __future__ import annotations
 
@@ -13,9 +12,8 @@ from typing import Any
 import pytest
 
 from server.core import pg
-from server.core.listed_names import leading_names
 from server.erasure.store import steps_pg
-from tests.unit._erasure_steps import LISTED_BYTES, PageConn, serve_pages
+from tests.unit._erasure_steps import PageConn, serve_pages
 
 
 def test_each_transaction_keeps_its_statements_and_the_reads_answer_the_pages_in_order() -> None:
@@ -113,12 +111,3 @@ def test_serve_pages_yields_the_connection_to_a_long_session_and_records_the_mar
     assert conn.transactions == [[("MARK", ("o",))]]
     with pytest.raises(AssertionError):
         asyncio.run(short())
-
-
-def test_listed_bytes_is_the_bound_a_line_holds_its_list_of_names_to() -> None:
-    """Fails when `LISTED_BYTES` is not the longest list `leading_names` writes: a list of
-    that many bytes is listed whole, and one byte more leaves its last entry counted."""
-    at_bound = ["a" * 1_000, "b" * (LISTED_BYTES - 1_002)]
-    assert len(", ".join(at_bound).encode()) == LISTED_BYTES
-    assert leading_names(at_bound) == (", ".join(at_bound), 0)
-    assert leading_names([at_bound[0], at_bound[1] + "b"]) == (at_bound[0], 1)

@@ -186,7 +186,11 @@ def test_namespace_saga_erases_the_aggregates_after_the_rows_they_derive_from(
         names.append(step_name)
         return None
 
+    async def _no_mark(*a: Any) -> None:
+        return None
+
     monkeypatch.setattr(erasure, "_do_step", _fake_step)
+    monkeypatch.setattr("server.core.namespace_write_marks.bump", _no_mark)
     monkeypatch.setattr("server.erasure.app.backends.all_backends", lambda: [])
     asyncio.run(erasure._saga_namespace("o", "ns", completed=set(), row={}))
     assert "term_aggregates.delete" in names
