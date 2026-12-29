@@ -108,9 +108,15 @@ async def test_a_known_last_pass_sets_the_first_pass_at_its_due_time(
 
 
 @pytest.mark.parametrize(
-    ("hours_ago", "cut", "due_in"),
-    [(22.6, False, 1.4 * 3600), (50.0, False, -26 * 3600), (-1.0, False, DAY), (2.0, True, 0.0)],
-    ids=["not-due", "overdue", "clock-ahead", "cut"],
+    ("hours_ago", "cut", "trigger", "due_in", "note"),
+    [
+        (22.6, False, "interval", 1.4 * 3600, ""),
+        (50.0, False, "interval", -26 * 3600, ""),
+        (-1.0, False, "interval", DAY, ""),
+        (2.0, True, "interval", 0.0, ", cut by a stop"),
+        (2.0, True, "rerun", DAY - 2 * 3600, ", a rerun cut by a stop again"),
+    ],
+    ids=["not-due", "overdue", "clock-ahead", "cut", "cut-rerun"],
 )
 @pytest.mark.asyncio
 async def test_the_due_time_is_logged(
@@ -118,17 +124,18 @@ async def test_the_due_time_is_logged(
     caplog: pytest.LogCaptureFixture,
     hours_ago: float,
     cut: bool,
+    trigger: str,
     due_in: float,
+    note: str,
 ) -> None:
     """Fails when the line names another time than the one the delay waits for, such as
     the skewed finish plus the interval when the wait is capped at one interval, or
-    hides that a stop cut the last pass."""
+    hides that a stop cut the last pass, a rerun included."""
     caplog.set_level(logging.INFO, logger=supervisor.__name__)
-    await _begin(monkeypatch, _spec(), _ago(hours_ago), cut=cut)
+    await _begin(monkeypatch, _spec(), _ago(hours_ago), cut=cut, trigger=trigger)
     due = datetime.fromtimestamp(NOW + due_in, UTC).isoformat(timespec="seconds")
     lines = [r.getMessage() for r in caplog.records if "next due at" in r.getMessage()]
-    assert lines and f"next due at {due} (86400s interval)" in lines[0]
-    assert (", cut by a stop," in lines[0]) == cut
+    assert lines and f"ago{note}, next due at {due} (86400s interval)" in lines[0]
 
 
 @pytest.mark.asyncio
@@ -279,6 +286,9 @@ _PASSES = [
     ("failed", GREEN, POD0, "failed", "interval", "2026-03-02 06:00:00"),
     ("partial", GREEN, POD0, "partial", "interval", "2026-03-02 06:00:00"),
     ("idle", GREEN, POD0, "idle", "interval", "2026-03-02 06:00:00"),
+    # An operator's run after a cut pass: it counts as a success, never as the newest pass.
+    ("operator", GREEN, POD0, "cancelled", "interval", "2026-03-02 10:00:00"),
+    ("operator", GREEN, POD0, "ok", "manual", "2026-03-02 11:00:00"),
 ]
 _ZERO = "1970-01-01 00:00:00.000"
 
@@ -287,8 +297,8 @@ _ZERO = "1970-01-01 00:00:00.000"
 def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     """Fails when the read misses a pass a stop cut, which is due again at once, takes a
     pass of another deployment, takes another host's pass for one host, takes the trigger
-    of another pass than the newest, or counts a pass that did not end ok or idle as a
-    success."""
+    of another pass than the newest, takes an operator's run for the newest pass, or
+    counts a pass that did not end ok or idle as a success."""
     rows = ", ".join(
         f"('{w}', '{label}', '{process}', '{s}', '{g}', '{at}')"
         for w, label, process, s, g, at in _PASSES
@@ -318,6 +328,10 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     # A host with no pass of its own, such as a container renamed at each deploy.
     assert last("w", "a1b2c3d4e5f6:") == (_ZERO, "", "", *family)
     assert last("cut") == (ten, "cancelled", "interval", ten, "cancelled", "interval", _ZERO)
+    eleven = "2026-03-02 11:00:00.000"
+    newest = (ten, "cancelled", "interval")
+    assert last("operator") == (*newest, *newest, eleven)
+    assert last("operator", "loom-workers-0:") == (*newest, *newest, eleven)
     six = "2026-03-02 06:00:00.000"
     assert [last(w) for w in ("failed", "partial", "idle")] == [
         (six, "failed", "interval", six, "failed", "interval", _ZERO),

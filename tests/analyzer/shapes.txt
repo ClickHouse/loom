@@ -1140,7 +1140,6 @@
 23467109bf51	SELECT memory_key, toString(memory_id) AS mid, agent, user_id, session_id, source_class, toDateTime64(ifNull(valid_at, created_at), ?, ?) AS said, arrayFilter(t -> startsWith(t, ?), tags) AS owners FR
 2347050fc7c4	SELECT DISTINCT thread_id FROM loom.conversations WHERE org = {org:String} AND ((namespace = {ls_t0:String}) AND empty(reach_removed)) AND thread_id IN {tids:Array(String)} AND tombstoned_at IS NULL A
 23484f82a905	SELECT memory_id, org, namespace, agent, user_id, session_id, memory_key, memory_type, if(length(toString(value_json)) > ?, ifNull(toString(accurateCastOrNull(value, ?)), toString(value_json)), value)
-2348d14accb8	SELECT maxIf(pass_finished, startsWith(process, {host:String})) AS host_finished, argMaxIf(status, pass_finished, startsWith(process, {host:String})) AS host_status, argMaxIf(trigger, pass_finished, s
 23593ca64aa9	INSERT INTO loom.erasure_requests SELECT * REPLACE (true AS mirror_marked, {version:UInt64} AS version) FROM (SELECT * FROM loom.erasure_requests FINAL WHERE org = {org:String} AND id = {id:UUID} AND
 23597e80aa08	SELECT * FROM ( SELECT DISTINCT memory_key AS _r0 FROM loom.memory_record_conflicts FINAL WHERE org = {tenant:String} AND namespace = {scope:String} AND tombstoned_at IS NULL AND resolved_at IS NULL )
 235b2485cdab	SELECT memory_key, toString(memory_id) AS mid, version, content_sha256, agent, user_id, session_id, actor, memory_type, sensitivity, tags, toString(created_at) AS created, conflict_with, cross_promote
@@ -3624,6 +3623,7 @@
 6c9b2e301a3b	DELETE FROM loom.document_link_targets WHERE ((org = {org:String} AND (namespace = {ns:String} OR target_namespace = {ns:String})) AND cityHash64(namespace, source_uri) NOT IN {f_d0:Array(UInt64)}) AN
 6c9b46a6017e	SELECT memory_key, identity_agent, user_id, session_id, toString(record_id) AS rid, record_json, created_at, source_class FROM loom.memory_records FINAL WHERE org = {org:String} AND (namespace = {ls_t
 6c9bb2bb5af7	WITH x AS ( SELECT t.? AS agent, t.? AS user_id, t.? AS session_id, t.? AS memory_key, t.? AS kind, t.? AS at FROM (SELECT arrayJoin(( SELECT groupArray((agent, user_id, session_id, memory_key, kind,
+6ca8e57bbeea	WITH trigger != ? AS supervised, supervised AND startsWith(process, {host:String}) AS on_host SELECT maxIf(pass_finished, on_host) AS host_finished, argMaxIf(status, pass_finished, on_host) AS host_st
 6cac0ca109b8	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occur, max(last_seen) AS l
 6cbd2e3e3765	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, open_rows, ended_rows, swapped, d_subject, d_object, total, latest, rn, bound, more)) FROM ( SELE
 6cd253e2fae0	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace

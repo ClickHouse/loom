@@ -272,12 +272,50 @@ async def test_a_stop_mid_pass_after_a_success_writes_a_cancelled_row_without_co
     await store.flush()
     ok, cancelled = _rows(ch)
     assert ok["status"] == "ok" and ok["rows_written"] == 3
-    assert cancelled["status"] == "cancelled"
+    assert cancelled["status"] == "cancelled" and cancelled["trigger"] == "interval"
     assert (cancelled["items_planned"], cancelled["items_done"], cancelled["rows_written"]) == (
         0,
         0,
         0,
     )
+
+
+async def test_a_rerun_a_stop_cuts_writes_its_trigger_on_the_cancelled_row(
+    ch: _FakeCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the row of a rerun a stop cut loses its `rerun` trigger: the next boot
+    would then rerun it at once again, and a pass that loses the lease itself would stop
+    every worker each few minutes."""
+    cut = store.LastPasses(datetime.now(UTC) - timedelta(minutes=5), None, cut=True)
+    monkeypatch.setattr(store, "last_passes", _answer(cut))
+    monkeypatch.setattr(sup, "first_pass_is_due", _answer(False))
+    running = asyncio.Event()
+    s = sup.WorkerSupervisor()
+
+    async def _pass() -> None:
+        with wstatus.record_pass("rerunner"):
+            running.set()
+            await asyncio.sleep(60)
+
+    async def _sleep(_seconds: float) -> None:
+        return None
+
+    s._sleep_or_drain = _sleep  # type: ignore[method-assign]
+    task = asyncio.create_task(s._supervise(WorkerSpec("rerunner", 3600.0, _pass)))
+    await asyncio.wait_for(running.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await store.flush()
+    (row,) = _rows(ch)
+    assert (row["status"], row["trigger"]) == ("cancelled", "rerun")
+
+
+def _answer(value: Any) -> Any:
+    async def _read(*_: Any, **__: Any) -> Any:
+        return value
+
+    return _read
 
 
 async def test_three_failures_write_the_degraded_verdict_on_the_row(ch: _FakeCH) -> None:
