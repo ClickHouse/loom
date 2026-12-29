@@ -35,8 +35,7 @@ def content_embedder(model: str) -> PrefixEmbedder | CompatibleEmbedder:
     when `model` is its model under `content_embedding_provider` compatible, which must
     answer as that model, else the served embedder cut to `model`, a prefix label of the
     served model. ProviderUnavailableError for a model this process cannot embed with; under
-    compatible, ValueError for content settings `settings.content_model` refuses, an
-    endpoint URL that is not an HTTP(S) API root without credentials among them."""
+    compatible, ValueError for content settings `settings.content_model` refuses."""
     if settings.content_embedding_provider == "compatible" and model == settings.content_model():
         return CompatibleEmbedder(
             model=model,
