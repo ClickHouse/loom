@@ -330,7 +330,8 @@ count them and differ from the stored report's; at 0 they are the stored report'
 Those checks count and serve nothing: they mark no answer, and their reads, the mirror's
 decisions included, are counted in no part of `Server-Timing`, so every caller the lists
 refuse gets the same answer whatever per-item decisions quote the task's documents. A
-check whose read fails answers 503 and stores no report: a count it did not take would
+check whose read fails, or that meets a copy past its source's recheck age with no live
+answer from that source, answers 503 and stores no report: a count it did not take would
 read as a refusal. No reply names a per-item item's address.
 
 The answer adds per-item items only from the namespace's one live mirror, the one whose
@@ -339,8 +340,9 @@ it. With several live mirrors, or until every live server reads per-item decisio
 adds none and counts no per-item decision, so its figures are the stored ones: with no
 decision read, a per-item item's gold would read as missed. A per-item item drawn from
 another mirror is not added either. A draw takes the per-item documents of every live
-mirror in each state, so their items count in no figure until the namespace has one live
-mirror again.
+mirror in each state; their items count, in a caller's answer, once the mirror they were
+drawn from is the namespace's one live mirror and every live server reads per-item
+decisions.
 
 ## From a terminal
 

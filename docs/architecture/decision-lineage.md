@@ -1890,7 +1890,9 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   a figure. Those checks serve and mark nothing, and every read of the mirror they make
   is private work: the edges in a statement of their own, then, once, the records the
   check and the people fields read. A check whose read failed refuses the report (503)
-  before it stores anything. No progress count tells whether a per-item item's document
+  before it stores anything, as does one that meets a copy past its source's recheck age
+  with no live answer from that source (`ReadPlan.confirm` withholds it as
+  `recheck_unavailable`). No progress count tells whether a per-item item's document
   was removed: `left` counts the namespace's own items alone
   ([decision strata](../features/memory/decision-strata.md#per-item-items)).
 - **Item gone.** When the item a decision governs from leaves every read (its head in the

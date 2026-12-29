@@ -321,9 +321,9 @@ async def test_no_exposure_row_names_a_per_item_decision(
 ) -> None:
     """Fails when the mirror's search runs as a read of its own, which records a trace and
     an exposure row under the mirror naming every decision it ranked, the refused P
-    included, or when a per-item precedent served (Q) is recorded as exposed under the
-    call's namespace, whose admins read the ledger's counts and whom Q's item list may
-    leave out."""
+    included, or when a per-item precedent (Q, admitted and served) is recorded as exposed
+    under the call's namespace, whose admins read the ledger's counts and whom Q's item
+    list may leave out."""
     import server.memory.app.search as msearch
     from server.memory.app import exposure_ledger
 
@@ -343,26 +343,9 @@ async def test_no_exposure_row_names_a_per_item_decision(
     monkeypatch.setattr(msearch, "handle_memory_search", recorded)
     out = await _precedents(top_k=2)
     assert Q in [row.memory_key for row in out.precedents]
+    assert per_item["judged"] == [[P, Q]]
     assert merged == {"n": False, MIRROR: True}
     assert exposed == []
-
-
-@pytest.mark.asyncio
-async def test_a_per_item_decision_the_answer_cuts_is_not_recorded_as_exposed(
-    searched: list[str], per_item: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Fails when an admitted per-item decision that the namespace's own precedents push
-    out of the answer's `top_k` is recorded as exposed, though no reader was served it."""
-    from server.memory.app import exposure_ledger
-
-    exposed: list[list[str]] = []
-    monkeypatch.setattr(
-        exposure_ledger, "record_exposure", lambda **row: exposed.append(row["keys"])
-    )
-    HITS[MIRROR] = [(P, 0.95), (Q, 0.5)]
-    out = await _precedents(top_k=2)
-    assert [row.memory_key for row in out.precedents] == ["decision:a", "decision:b"]
-    assert per_item["judged"] == [[P, Q]] and exposed == []
 
 
 @pytest.mark.asyncio

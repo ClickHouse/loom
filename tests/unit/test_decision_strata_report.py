@@ -1129,10 +1129,11 @@ MIRROR = "policies-mirror"
 COPY, GOVERNING = "doc://c1#src", "doc://g1#src"
 
 
-def _per_item_task(world: World) -> None:
+def _per_item_task(world: World, *, owners: tuple[ds.Span, ds.Span] | None = None) -> None:
     """A task of one per-item document of the namespace's mirror and one document of the
     namespace, each settled with one gold decision; the namespace's own decision states
-    its document's gold."""
+    its document's gold. `owners`: where each labeller marks, in the per-item document,
+    who carries its decision out, so a report reads its text to settle the gold."""
     world.mirror = MIRROR
     copy = _row(
         "item", "c1", origin="document", source_name="mirrored",
@@ -1142,7 +1143,13 @@ def _per_item_task(world: World) -> None:
     world.add(copy, own)
     for item in (copy, own):
         golds = [ds.GoldDecision("d1", item["item_id"], (ds.Span(0, 0, 9),))]
-        world.rows += _labelled(item, {ANA: golds, BO: golds})
+        by = {ANA: golds, BO: golds}
+        if owners and item is copy:
+            by = {
+                who: [replace(golds[0], owner=at)]
+                for who, at in zip((ANA, BO), owners, strict=True)
+            }
+        world.rows += _labelled(item, by)
     world.mined.append(MinedOn(NS, "decision:own", ((NS, "doc://m1", 2, 6),)))
 
 
@@ -1158,13 +1165,16 @@ async def test_a_per_item_item_and_decision_count_only_in_the_answer_of_a_caller
     that an admin whose list refuses them reads, through `get`, figures another admin's
     report counted them in; when two admins' reports store different figures; or when the
     answer of an admin whose list admits them leaves them out or does not say so."""
-    _per_item_task(world)
+    _per_item_task(world, owners=(ds.Span(0, 0, 3), ds.Span(0, 8, 11)))
+    world.texts[(MIRROR, COPY)] = "Ana and Ana"
     world.mined.append(MinedOn(MIRROR, "decision:k1", ((MIRROR, COPY, 2, 6),)))
     world.copies = {(MIRROR, COPY)}
 
     out = await app.handle_decision_sample(_input("report"))
+    assert [u for uris in world.texts_read for u in uris] == [COPY]
     assert world.copies_asked == [[(MIRROR, COPY)]]
     assert world.per_item_asked == [(MIRROR, [(MIRROR, COPY, 3)])]
+    assert world.plans == 1, "one counting plan for both checks"
     recall = out.figures["document"].decision_recall
     assert (recall.hits, recall.n) == (1, 1)
     assert (
@@ -1186,11 +1196,17 @@ async def test_a_per_item_item_and_decision_count_only_in_the_answer_of_a_caller
     assert got.figures["meeting"].decision_recall.n == 1
     assert got.per_item_counted == 0 and "mirrored" not in got.by_source
 
-    # That admin's own report stores the same figures, and answers them.
+    # That admin's own report stores the same figures, and answers them, reading none of
+    # the refused document's head, turn map or text.
+    world.heads_read, world.maps_read, world.texts_read = [], [], []
     again = await app.handle_decision_sample(_input("report"))
     assert _stored(world) == stored
     assert again.figures == got.figures and again.per_item_counted == 0
     assert world.per_item_asked == [(MIRROR, [(MIRROR, COPY, 3)])], "no mirror read for it"
+    assert world.plans == 2
+    assert MIRROR not in world.heads_read
+    assert [k for k in world.maps_read if k[0] == MIRROR] == []
+    assert [u for uris in world.texts_read for u in uris if u == COPY] == []
 
 
 @pytest.mark.parametrize("state", ["several mirrors", "another mirror"])
@@ -1206,7 +1222,7 @@ async def test_a_per_item_item_counts_for_no_caller_while_its_mirror_is_not_the_
     world.mirror = "" if state == "several mirrors" else "policies-mirror-2"
 
     out = await app.handle_decision_sample(_input("report"))
-    assert world.copies_asked == [] and world.per_item_asked == []
+    assert world.copies_asked == [] and world.per_item_asked == [] and world.plans == 0
     assert out.figures["document"].decision_recall.n == 0
     assert out.per_item_counted == 0
     assert out.figures == (await app.handle_decision_sample(_input("get"))).figures
