@@ -2,13 +2,22 @@
 
 from __future__ import annotations
 
+import ast
+import inspect
+import json
+import textwrap
+from collections.abc import Callable
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
-from loom import file_claims, file_passages
-from loom.file_sources import _report_question, _terms
+from loom import file_claims, file_passages, file_sources
+from loom.file_sources import SourceCatalog, _report_question, _terms
 
-from tests.unit.test_sdk_file_passage_terms import _TEXT
+from tests.unit import test_sdk_file_ordering as ordering
+from tests.unit import test_sdk_file_rust as rust
+from tests.unit import test_sdk_file_stage_links as rust_package
+from tests.unit.test_sdk_file_passage_terms import _REPORT, _TEXT
 from tests.unit.test_sdk_file_sources import _COMMIT, _catalog
 
 _FILES = {**_TEXT, "src/vault.py": "def Vault(coupon):\n    return coupon.seal\n"}
@@ -26,9 +35,6 @@ _REFUSED = [
     # A consumer that iterates something the report never mentions.
     "A coupon callback returns a replacement with new credits. Where does a callback's return "
     "value replace the coupon, and where does the wallet iterate those orders to collect totals?",
-    # A shared field with no parent to share it.
-    "The wallet shares the balance with its sibling. Where is the pane attached and how are its "
-    "columns and keys copied?",
     # Names that belong to a declaration, indexed or not.
     f"The Vault keeps an expired coupon after checkout. {_VALIDATE}, and {_CREDIT}",
     f"An expired coupon still earns a credit. {_VALIDATE}, and where does Vault apply the credit?",
@@ -106,8 +112,209 @@ def test_an_ordinary_report_stays_with_the_ranking(query: str) -> None:
         ("Don't include the receipt.", True),
         ("Do not open the receipt.", True),
         ("Never include the receipt.", True),
+        ("Make sure the answer does not include the wallet.", True),
+        ("Make sure the reply doesn’t mention the wallet.", True),
+        ("The result does not include the wallet.", True),
+        ("The search doesn't include the wallet.", True),
     ],
 )
 def test_a_missing_result_is_not_a_limit_on_the_search(statement: str, limited: bool) -> None:
     query = f"{statement} {_VALIDATE}, and {_CREDIT}"
     assert file_passages.restricted_report(query) is limited
+
+
+_SHARED = (
+    # A shared field with no parent to share it.
+    "The wallet shares the balance with its sibling. Where is the pane attached and how are its "
+    "columns and keys copied?"
+)
+_GO = {"src/pane.go": "attach(", "src/keys.go": "copyKeys("}
+
+
+def test_a_shared_field_belongs_to_the_go_check_only_with_go_in_the_catalog() -> None:
+    assert file_claims.claimed(_catalog(_GO), _SHARED, _terms)
+    assert not file_claims.claimed(_catalog(_FILES), _SHARED, _terms)
+
+
+@pytest.mark.parametrize("files", [_FILES, _GO])
+@pytest.mark.parametrize("verb", ["applied", "validated"])
+def test_two_people_sharing_a_thing_is_not_an_inherited_field(
+    files: dict[str, str], verb: str
+) -> None:
+    query = (
+        "A guest order shares a coupon with the member order, so the discount doubles. "
+        f"Where is the coupon stored, and where is the discount {verb}?"
+    )
+    assert file_passages.actions(query)
+    assert not file_claims.claimed(_catalog(files), query, _terms)
+
+
+@pytest.mark.parametrize("name", ["A", "I", "JSON", "CSV"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        _REPORT.replace("An expired", "@ expired"),
+        _REPORT.replace("on my online order", "in the @ order"),
+        _REPORT.replace("An expired", "Today @ see that an expired"),
+        _REPORT.replace("does the wallet", "does @"),
+    ],
+)
+def test_capitals_in_prose_name_no_declaration(name: str, query: str) -> None:
+    files = {**_TEXT, "src/short.py": f"def {name}(value):\n    return value\n"}
+    assert not file_claims.claimed(_catalog(files), query.replace("@", name), _terms)
+
+
+def test_a_constant_in_capitals_is_a_declaration() -> None:
+    files = {**_TEXT, "src/short.py": "def MAX_CREDIT(value):\n    return value\n"}
+    query = _REPORT.replace("on my online order", "above MAX_CREDIT")
+    assert file_claims.claimed(_catalog(files), query, _terms)
+
+
+def _refuse_ranking(monkeypatch: pytest.MonkeyPatch) -> None:
+    refuse = Mock(side_effect=AssertionError("ranked a claimed request"))
+    monkeypatch.setattr(file_passages, "ranked", refuse)
+    monkeypatch.setattr(SourceCatalog, "_action_paths", refuse)
+
+
+def test_a_direction_the_comparison_contradicts_is_not_ranked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = (
+        ordering._SOURCE.replace(".urgent", ".is_empty()")
+        .replace("Ordering::Less", "@")
+        .replace("Ordering::Greater", "Ordering::Less")
+        .replace("@", "Ordering::Greater")
+    )
+    rows, texts = ordering._rows(source)
+    # Both names have a different length, so the recorded sizes change with them.
+    texts = {p: t.replace("TaskRank", "VersionNumber") for p, t in texts.items()}
+    rows = json.loads(json.dumps(rows).replace("TaskRank", "VersionNumber"))
+    for row in rows:
+        row["size_bytes"] = len(texts[row["path"]].encode())
+    local = ordering._listing(rows).with_sources(texts, expected_commit=ordering._COMMIT)
+    assert local
+    query = (
+        "When I sort version number values, an empty value comes @ others. "
+        "Which code compares them?"
+    )
+    _refuse_ranking(monkeypatch)
+    last = query.replace("@", "after")
+    assert local.shortlist(last, expected_commit=ordering._COMMIT) == (ordering._PATH,)
+    assert not local.shortlist(query.replace("@", "before"), expected_commit=ordering._COMMIT)
+
+
+def test_an_unchecked_decimal_parser_is_not_ranked() -> None:
+    texts = rust._BASE | {
+        rust._PATH: "fn parse_balance(account: &str) -> Result<u64, Fault> {\n"
+        "    let balance = account.parse::<u64>().map_err(|_| Fault::Reject)?;\n"
+        "    let parser = reject(value, balance, decimal, digits);\n"
+        "    Ok(balance)\n}\n"
+    }
+    local = rust_package._catalog(texts).with_sources(texts, expected_commit=rust_package._HEAD)
+    assert local and not local.shortlist(
+        "My account balance consists of valid decimal digits but it cannot fit into u64 when it "
+        "is parsed. Where does the parser reject the value?",
+        expected_commit=rust_package._HEAD,
+    )
+
+
+def test_an_ambiguous_lookup_without_links_does_not_open_the_checkout() -> None:
+    query = (
+        "After I imported another plugin with its own red, board.Registry('red') raises "
+        "LookupError. Where does the registry look up a color by name, and where is the "
+        "ambiguity detected?"
+    )
+    assert file_passages.actions(query)
+    read = Mock(return_value=_TEXT)
+    deferred = _catalog(_TEXT).defer_sources(read, expected_commit=_COMMIT)
+    assert deferred and not deferred.shortlist(query, expected_commit=_COMMIT)
+    read.assert_not_called()
+
+
+def test_a_question_without_a_report_can_still_find_its_words() -> None:
+    """The single-file check compares whole files and does not depend on a strict check."""
+    texts = {
+        **_TEXT,
+        "src/grams.py": "def converter(value):\n    if value is null:\n"
+        "        reject(null, value)\n    return scaling_grams(input, value)\n",
+    }
+    query = "Which converter rejects null values after scaling the input to grams?"
+    catalog = _catalog(texts)
+    assert file_claims.claimed(catalog, query, _terms) and not _report_question(query)
+    local = catalog.with_sources(texts, expected_commit=_COMMIT)
+    assert local and local.shortlist(query, expected_commit=_COMMIT) == ("src/grams.py",)
+
+
+_SEARCH = ("shortlist", "_specific_paths", "_class_paths", "_rank_sources", "_report_paths")
+# Text helpers and the rankings themselves. file_handoffs only dispatches to other parsers.
+_NOT_CHECKS = {
+    "file_claims",
+    "file_handoffs",
+    "file_intent",
+    "file_passages",
+    "file_selection",
+    "file_sources",
+}
+
+
+def _asked(function: Callable[..., Any], seen: set[Callable[..., Any]]) -> None:
+    """Collect every module function that receives the query, through the dispatchers."""
+    names = inspect.unwrap(function).__globals__
+    for call in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(function)))):
+        if not isinstance(call, ast.Call) or not any(
+            isinstance(arg, ast.Name) and arg.id == "query" for arg in call.args
+        ):
+            continue
+        match call.func:
+            case ast.Name(name):
+                target = names.get(name)
+            case ast.Attribute(ast.Name(module), name):
+                target = getattr(names.get(module), name, None)
+            case _:
+                continue
+        if (
+            inspect.isfunction(target)
+            and target.__module__.startswith("loom.file_")
+            and target not in seen
+        ):
+            seen.add(target)
+            if target.__module__ in ("loom.file_sources", "loom.file_handoffs"):
+                _asked(target, seen)
+
+
+def test_every_check_of_the_search_is_listed_or_ends_it() -> None:
+    seen: set[Callable[..., Any]] = set()
+    for name in _SEARCH:
+        _asked(getattr(SourceCatalog, name), seen)
+    checks = {f.__module__.removeprefix("loom.") for f in seen} - _NOT_CHECKS
+    groups = (
+        file_claims._BY_QUERY,
+        file_claims._BY_TERMS,
+        file_claims._BY_CATALOG,
+        file_claims._BY_CATALOG_TERMS,
+        file_claims._BY_VALUE,
+        file_claims._BY_QUERY_FIRST,
+    )
+    listed = {parse.__module__.removeprefix("loom.") for group in groups for parse in group}
+    assert len(checks) > 40
+    assert not checks - listed - file_claims.ENDS_SEARCH
+    assert not file_claims.ENDS_SEARCH - checks
+    assert not file_claims.ENDS_SEARCH & listed
+    # These are inside file_sources: the limit check, which _claimed asks itself, and wrappers
+    # and text helpers that lead to a check above.
+    own = {f.__name__ for f in seen if f.__module__ == file_sources.__name__}
+    assert own == {
+        "_claimed",
+        "_clauses",
+        "_limit_request",
+        "_limit_roles",
+        "_ordering",
+        "_parts",
+        "_question",
+        "_repeated_action",
+        "_report_question",
+        "_rust_report",
+        "_slice_query",
+        "_source_query",
+        "_terms",
+    }

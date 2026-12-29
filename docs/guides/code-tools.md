@@ -364,9 +364,11 @@ paths, links and scores it needs. The client can still use other checks
 when this one declines.
 
 Both comparisons match words. They skip a report that names an indexed
-class or another declaration with a distinctive spelling, and a question
-that fits one of the narrower checks on this page. If that check finds a
-missing or contradictory detail, the catalog returns no file.
+class or another declaration with a distinctive spelling, and a report
+that fits one of the narrower checks on this page. A word in capitals
+such as JSON does not count as a name. A question without a report, or
+one whose words single out one file, can still get a suggestion from the
+whole-file match after a narrower check declines.
 
 For a Python function that caches a collection before filtering it,
 name the collection and filter. For example, “Our playlist groups tags

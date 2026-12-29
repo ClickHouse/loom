@@ -132,6 +132,9 @@ _LIMITED = re.compile(
     r" (?:the|this|that|your|my|our|their|an?)|"
     r"\w+\.(?:py|java|go|rs|[cm]?[jt]sx?))\b|"
     # "The record does not include a stamp" reports a result. It limits nothing.
+    # The same words about the answer or the search itself do limit it.
+    r"\b(?:answer|repl(?:y|ies)|result|search) does(?: not|n['’]t) (?:open|search|check|include|"
+    r"show|list|look|mention|consider|access|inspect|touch|use)\b|"
     r"(?:(?<!\bdoes )(?<!\bdid )\b(?:not|never)|(?<!\bdoes)(?<!\bdid)n['’]t) "
     r"(?:open|search|check|include|want|need|show|list|"
     r"look|mention|consider|access|inspect|touch|use)\b",

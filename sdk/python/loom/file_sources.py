@@ -985,12 +985,16 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
     )
 
 
+def _claimed(query: str, catalog: FileCatalog) -> bool:
+    return _limit_request(catalog, query) is not None or file_claims.claimed(catalog, query, _terms)
+
+
 def _can_rank_report(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     """Word ranking reads the checkout only for a request that no strict check claims."""
     return (
         (len(paths) >= 2 and bool(_report_question(query)))
         or (file_passages.actions(query) is not None and file_passage_links.covers(paths))
-    ) and not file_claims.claimed(catalog, query, _terms)
+    ) and not _claimed(query, catalog)
 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
@@ -2590,7 +2594,7 @@ class SourceCatalog:
         if not pair and not question:
             return paths
         # The strict checks have all declined by now. Ranking cannot overrule the one that owns it.
-        if not paths and file_claims.claimed(self.catalog, query, _terms):
+        if not paths and _claimed(query, self.catalog):
             return ()
         if pair:
             return self._action_paths(query, pair)
