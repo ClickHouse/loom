@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import combinations
-from math import sqrt
+from math import isclose, sqrt
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -136,6 +136,7 @@ class _Partner:
     edge: Link | None
     specific: bool
     grounded: bool
+    incoming: bool
 
     @property
     def rank(self) -> float:
@@ -146,11 +147,34 @@ class _Partner:
         return self.edge.symbol if self.edge else None
 
 
+def _action_gain(
+    current: Match,
+    candidate: Match,
+    leader: float,
+    challenger: float,
+    sites: tuple[tuple[int, int], ...],
+) -> float:
+    """Use the file score only where its winning code terms occur together."""
+    peak = candidate.peak(sites)
+    if not peak or not candidate.score:
+        return -leader
+    usable = candidate.score
+    if current.local and not any(
+        i in candidate.supported for lo, hi in sites for i in range(lo, hi)
+    ):
+        usable = min(peak, usable)
+    # Blending equal window scores can round a tie into a tiny advantage.
+    if isclose(usable, current.score, rel_tol=1e-12):
+        return 0.0
+    return (usable - current.score) * challenger / candidate.score
+
+
 def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ...]) -> _Partner:
     a, b = (lead, other) if lead.whole.path < other.whole.path else (other, lead)
     strength = 0.0
     winner = None
     specific = False
+    incoming = False
     for edge in edges:
         if edge.kind == "construct":
             continue
@@ -164,7 +188,12 @@ def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ..
         hit = bool(edge.terms & words)
         if hit and edge.kind == "typed":
             weight *= 1.2
-        if weight >= (0.5 if edge.kind == "state" else 0.4) and weight > strength:
+        if weight < (0.5 if edge.kind == "state" else 0.4):
+            continue
+        # A stronger state link or reverse call can also connect these files.
+        if edge.kind == "typed" and (edge.b if edge.from_left else edge.a) == lead.whole.path:
+            incoming = True
+        if weight > strength:
             strength, winner = weight, edge
             specific = edge.kind == "state" or (edge.kind == "typed" and hit)
     # One strong link is enough. Repeated calls to the same helper add no votes.
@@ -174,16 +203,27 @@ def _partner(lead: _File, other: _File, words: Set[bytes], edges: tuple[Link, ..
     if winner is None:
         # Without a connection the observation is the only common ground.
         grounded = min(lead.context, other.context) > 0
+    elif gain <= 0:
+        grounded = True
     else:
-        # Credit an improvement only at a site that can explain it. A caller
-        # can match the other action by accident in a distant routine.
-        grounded = gain <= 0 or any(
-            (left > 0 and other.left.near(site)) or (right > 0 and other.right.near(site))
+        sites = tuple(
+            span
             for edge in edges
-            if edge.symbol == winner.symbol
-            for site in (edge.left if other is a else edge.right,)
+            if edge.symbol == winner.symbol and edge.from_left == winner.from_left
+            for span in (edge.left if other is a else edge.right)
         )
-    return _Partner(other, support, gain, strength, winner, specific, grounded)
+        grounded = (left > 0 and other.left.near(sites) > 0) or (
+            right > 0 and other.right.near(sites) > 0
+        )
+        # An unrelated passage can win the whole-file comparison for a generic
+        # helper. Compare only support at the link if it drops winning terms.
+        if grounded and not specific:
+            gain = max(
+                _action_gain(lead.left, other.left, lead.first, other.first, sites),
+                _action_gain(lead.right, other.right, lead.second, other.second, sites),
+            )
+            grounded = gain > 0
+    return _Partner(other, support, gain, strength, winner, specific, grounded, incoming)
 
 
 def _ambiguous_caller(lead: _File, best: _Partner, others: list[_Partner], links: Links) -> bool:
@@ -283,6 +323,14 @@ def _choose(
         and min(lead.first, lead.second) >= 0.4
         and min(lead.left.local, lead.right.local) > 0
     ):
+        # A caller that explains the symptom may supply one of the actions.
+        # Two isolated code words in its target cannot settle both.
+        if (
+            lead.left.local == lead.right.local == 1
+            and lead.left.supported.isdisjoint(lead.right.supported)
+            and any(peer.file.context > 0 and peer.incoming for peer in ranked)
+        ):
+            return ()
         return (lead.whole.path,)
     return ()
 

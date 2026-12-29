@@ -3146,8 +3146,9 @@ the redirect URI registered with the store is built from it, never from a reques
 
 - The flow is bound to the browser that starts it, as SSO account linking binds its
   ticket (`_link_cookie` in `server/auth/oauth.py`). The dashboard's page calls
-  `POST /v1/connect/<kind>/start` with its bearer token, which must carry a sign-in
-  session (`sid`), which a password sign-in's or a service account's token lacks
+  `POST /v1/connect/<kind>/start` with its bearer token, which must be the person's own
+  first-party sign-in session (`sid` and `fps`: the dashboard's sign-in, with a password or
+  single sign-on, or `loom login`), which a minted or service account's token lacks
   (`reason: sign_in_session_required`); the cookie below, not the token,
   is what ties the connection to one browser. The server keeps a single-use `state` in
   Keeper for 10 minutes, bound to the subject and to a random binding it sets in that

@@ -70,8 +70,12 @@ or with auth off, is dropped without asking.
 `loom init --agent NAME` signs an agent up on its own and prints a claim code a person enters
 once at `/oauth/agent-claim`, with a password of their own, to claim the namespace; they then
 sign in here with the namespace name and that password. The token sits in the browser's local
-storage; a stored token the server refuses (expired or revoked) ends the session on the next
-call, from any page, and so does another tab dropping the token; a sign-out in another tab
+storage. A password sign-in keeps its session's refresh token beside it, and the page replaces
+the access token with the next one before it ends, or once the server refuses it, one tab at a
+time; a server that cannot answer the refresh keeps the session for the next try. A stored
+token the server refuses (expired or revoked), with no refresh token or with one the server
+refuses too, ends the session on the next call, from any page, and so does another tab
+dropping the token; a sign-out in another tab
 reloads this one to the sign-in screen instead. Mid-session a card among the toasts says so,
 over any open dialog (a pointer reaches it at once; a keyboard user closes the dialog to reach
 it), and the page stays as it is. **Sign in in a new tab** signs in there, and this tab uses
@@ -83,8 +87,9 @@ sign-in session's, with SSO on, the screen starts the sign-in again by itself (o
 minutes per tab), so a person still signed in at the identity provider returns to the page they
 were on. A minted token, and a refused `#token=` link, wait for a click instead, since either
 may be the way in while the identity provider is down. **Sign out** forgets the token here, and
-ends the server-side session of a sign-in session's token (the dashboard's SSO token, or a
-`loom login` access token opened with `#token=`). A minted token opened with `#token=` is only
+ends the server-side session of a sign-in session's token (a password sign-in's, through its
+refresh token, the dashboard's SSO token, or a `loom login` access token opened with
+`#token=`). A minted token opened with `#token=` is only
 forgotten here: it may be the one a CLI or CI job uses.
 
 ## The pages
@@ -5241,7 +5246,9 @@ routes serve the dashboard; they are not an integration surface.
   call without a token that names no namespace still lands in `LOOM_DEFAULT_NAMESPACE`,
   on the ops whose transport fills one ([HTTP](../reference/http-api.md#request),
   [MCP](../reference/mcp.md#sessions-and-identity)).
-  The picker offers no joining and no invites, and connected accounts need sign-in on.
+  The picker offers no joining and no invites, and connected accounts need sign-in on
+  (`LOOM_AUTH_REQUIRED=true`, with `LOOM_IDENTITY_PROVIDER` unset or not `single-user`),
+  where a password sign-in is enough.
 - With sign-in on, choosing a namespace in the picker also saves it server-side as the person's default,
   so a sign-in and a `*` token that names no namespace before `*` pick up the same
   namespace on their next call; a list token saves where its mint recorded

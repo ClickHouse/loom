@@ -707,7 +707,7 @@ itself (`AuthorizationClaims.wielded_roles` in `server/auth/jwt.py`): the token 
 token (no `creator` or `parents`), and was minted outside a sign-in session or in one of
 Loom's own (`first_party`: the dashboard, and the device grant `loom login` uses). An
 operator's `loom mint-token --platform-admin`, a platform-admin bot's machine token and
-a password sign-in's token qualify. On any other token the role counts as `writer`, the
+a session of the dashboard's sign-in, with a password or single sign-on, qualify. On any other token the role counts as `writer`, the
 role a sign-in carries without it: a third-party client's OAuth session
 (`oauth.issue_tokens` gives it the grant's roles with `first_party` false), a scoped or
 delegated token, and a subject a trusted caller acts for.
@@ -2048,8 +2048,8 @@ exist:
   for its caller, who read the original.
 - The namespaces an account or a token holds, and those a bot's consent covers, are
   named by what the caller's read of the org shows. The rows of a sign-in, an account
-  link, a password link and a token mint (`auth.sso_signin`, `auth.sso_linked`,
-  `auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
+  link, a password link and a token mint (`auth.sso_signin`, `auth.password_signin`,
+  `auth.sso_linked`, `auth.password_link_made`, `auth.password_set`, `auth.platform_admin_minted`,
   `token.minted`) are filed under `-`, or under the one namespace a minted token names,
   and list those namespaces in `namespaces`; a minted token's `ns_roles` is keyed by
   them. The rows of a consent (`auth.delegation_granted`, `auth.delegation_revoked`,
@@ -2195,7 +2195,7 @@ direct grant then decide as for any token.
 So a grant made after the sign-in reaches from it once the grant cache hears the grant (at
 once on the process that wrote it, on the others within `acl_watermark_poll_seconds`: see
 [tokens](#tokens)), and a revoked one ends it. The sign-in itself names only the person's
-own namespaces, so no name on a 365-day token outlives a grant. A third-party client's
+own namespaces, so no name on a sign-in's token outlives a grant. A third-party client's
 session counts as Loom's own do, since it reads with the person's grants: what stays out of
 it is platform and org admin reach over other people's namespaces (`principal_own`). A
 minted, scoped, delegated or impersonated token still has to name the namespace. A sign-in
@@ -3324,10 +3324,33 @@ a refresh, and when a spent refresh token, code or device code comes back (RFC 9
 detection). A spent credential coming back means a copy is in other hands, or a client
 lost the answer that spent it; rotation cannot tell the two apart, so it does what is safe
 for both: the session ends, and its owner signs in again. That verdict reaches no further:
-tokens minted from a `loom login` or dashboard SSO session, the person's other sessions and
+tokens minted from a `loom login` or dashboard sign-in session, the person's other sessions and
 the subject are never touched by it (a third-party MCP client's minted tokens end with its
 session, below), and nothing automatic writes a subject-wide revocation (which could
 replace an operator's outright ban). A subject revoked outright is issued nothing.
+
+**The dashboard's sessions.** A password sign-in (`POST /v1/auth/login`) starts a session
+through the issue a refresh takes (`oauth.password_session`, then `oauth.issue_session`), and
+a self sign-up (`POST /v1/auth/self-signup`) starts the same session for the account it
+creates: a new family, the subject's revocation checked since the sign-in began, its roles
+read again,
+and an access token that `oauth.session_access_token` mints as it mints the identity
+provider's dashboard sign-in: `LOOM_OAUTH_ACCESS_TOKEN_TTL_SECONDS` long, with `sid`, `fps`,
+the dashboard's `cl` and `ck: person`. Its refresh token is bound to the OAuth client
+`loom-dashboard`, the client the dashboard names to refresh it at `/oauth/token` and to end
+the session at `/oauth/revoke` on sign-out, and the sign-in writes `auth.password_signin`,
+or `auth.signin_denied` (`provider: password`, the refusal's reason) when the issue refuses
+the person.
+The dashboard keeps the refresh token with the id of its session, and refreshes only a
+token of that session, once a quarter of the access token's life is left or after a 401,
+and never for a call sent as the page closes. Since a refresh token spent twice ends its
+session, one tab of the browser refreshes at a time: under a Web Lock, or, where the browser
+has none (a page served over plain HTTP from another host), under a turn kept in local
+storage, which narrows two tabs' race to the moment both find the turn free; a tab that
+waited takes the token the other stored. Only `invalid_grant` drops the refresh token: a
+refresh the server or the network leaves unanswered keeps the session, and the call fails
+as for a server that is away. The identity provider's dashboard sign-in keeps no refresh
+token: when its hour ends, the dashboard signs in again at the provider.
 
 **How a session ends.** The family's key in Keeper (below) moves one generation past its
 current refresh token and records when the session ended. That move is never undone, so the
@@ -3353,8 +3376,8 @@ session, calls the provider no more. A call the provider refused or never answer
 mark, and the next path asks again. Later the key answers alone, with no write and no call
 to the identity provider.
 
-Tokens delegated from a session of Loom's own sign-in (`loom login` and the dashboard's SSO
-sign-in; the access token's `fps` claim) are not clipped to the session's hour, and they
+Tokens delegated from a session of Loom's own sign-in (`loom login` and the dashboard's
+sign-in, with a password or through the identity provider; the access token's `fps` claim) are not clipped to the session's hour, and they
 outlive logout. Every one is saved to the person's token list, where they see and revoke it,
 and lasts what they asked for (blank 90 days, 0 never). A session a third-party MCP client
 holds is not one: what it mints ends with its access token at the latest, and at once when
@@ -3607,10 +3630,22 @@ attempts another replica recorded a moment ago. A sign-up is counted before it i
 recounted before its password is checked, under its identifier and its address, and
 released once it succeeds or its check fails to run, so a concurrent burst across
 processes reaches the check at most the limit's number of times (10 per identifier, 50 per
-address, per 15 minutes). An attempt's row carries the ClickHouse server's time, the clock
-its window is counted on: an admission the time its count read, which its release repeats,
-so the two leave the window together, and a failure recorded alone the server's time of the
-write. What a refused attempt costs is bounded per process: a key seen over its limit is
+address, per 15 minutes). A good password that starts a session is counted too, whatever
+becomes of the session, before a token, a code or a signed-in device grant is handed out: a
+dashboard sign-in, a sign-up once its account is written, the OAuth authorize form before
+its consent page or code, and the device page before its approval page. At most 20 an hour
+per account (org and subject) and 100 an hour per address (`oauth.admit_password_session`),
+since each session holds a sign-in state key for 30 days ([sign-in
+state](../operations/sso.md#sign-in-state)). Past either, a sign-in answers 429 with
+`Retry-After: 3600`: `RATE_LIMITED` from `/v1/auth/login` and a sign-up (with
+`retryable: false`, since the account exists), `temporarily_unavailable` from the authorize
+form, and the device page its form again. A count that cannot be read admits nothing (503),
+and a process too busy to count answers 429 with `Retry-After: 1`. A wrong password, or a
+sign-up refused before its account is written, spends none of it. An attempt's row carries
+the ClickHouse server's time, the clock its window is counted on: an admission the time its
+count read, which its release repeats, so the two leave the window together, and a failure
+recorded alone the server's time of the write.
+What a refused attempt costs is bounded per process: a key seen over its limit is
 refused for 10 s without a query, at most `LOOM_AUTH_ATTEMPTS_CONCURRENCY` (8) checks
 run at once (past it a caller waits a second, then gets 429 with `Retry-After: 1`), and
 attempts are waiting async inserts, so a burst shares parts and cannot take the

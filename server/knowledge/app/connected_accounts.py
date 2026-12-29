@@ -81,9 +81,9 @@ def session_refusal(message: str) -> AuthInsufficientError:
     the refusal names the setting instead of a sign-in."""
     if not settings.auth_actually_required():
         message = (
-            "connected accounts need sign-in, which is off on this server: an operator turns"
-            " it on with LOOM_AUTH_REQUIRED=true and an identity provider other than"
-            " single-user"
+            "connected accounts need sign-in, which is off on this server, and a password"
+            " sign-in is enough: an operator sets LOOM_AUTH_REQUIRED=true, with"
+            " LOOM_IDENTITY_PROVIDER unset or not single-user"
         )
     return AuthInsufficientError(message, reason=SIGN_IN_SESSION_REQUIRED)
 
@@ -92,10 +92,9 @@ def no_own_session() -> AuthInsufficientError:
     """The refusal of a caller with no sign-in session of its own: a connection holds a
     credential to another service, so it is made and used only from a session Loom can end."""
     return session_refusal(
-        "connected accounts need your own sign-in session, from single sign-on in the"
-        " dashboard or from `loom login`: a password sign-in to the dashboard is a one-year"
-        " token with no sign-in session to revoke, and a minted or service token or a token"
-        " acting for another account holds none either"
+        "connected accounts need your own sign-in session, from signing in to the dashboard"
+        " or from `loom login`: a minted or service token, an agent's token, a token acting"
+        " for another account and a token a proxy adds hold none"
     )
 
 
@@ -248,10 +247,10 @@ async def _standing(org: str, subject: str, since: int, keys: tuple[str, ...] = 
 def _primary(auth: AuthInfo | None) -> AuthInfo:
     if auth is None or not is_primary_session(auth):
         raise session_refusal(
-            "connecting an account needs your own single sign-on session in the dashboard: a"
-            " password sign-in is a one-year token with no sign-in session to revoke, a minted"
-            " or service token or a token acting for another account holds none, and an MCP"
-            " client's sign-in is not first-party"
+            "connecting an account needs your own sign-in session, from signing in to the"
+            " dashboard: a minted or service token, an agent's token, a token acting for"
+            " another account and a token a proxy adds hold none, and an MCP client's sign-in"
+            " is not first-party"
         )
     return auth
 

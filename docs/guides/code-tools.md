@@ -313,6 +313,13 @@ elsewhere. Inspect both files before answering. A missing link, a tie or
 an ineligible preview returns `None`. The suggestion leaves `shortlist`
 and the server response unchanged.
 
+Use `choice.inspect_preview(question, sources=index, texts=texts,
+expected_commit=head)` when you want to try both steps. It returns
+`(pair, ())` for a suggested call or `(None, lines)` for a comparison.
+If neither has enough evidence, it returns `(None, ())`. It reuses
+the passage scores during this call and discards them when it returns.
+A preview containing only tests can suggest lines but cannot establish a call.
+
 For an open search, `choice.candidate_lines(question, sources=index,
 texts=texts, expected_commit=head)` compares the implementation hits
 with passages in the same catalog. Supply the text mapping used to build
@@ -672,14 +679,10 @@ if catalog and catalog.commit == checkout_sha and catalog.source_paths:
             if choice.shortlist:
                 print(choice.shortlist)
                 continue
-            pair = choice.linked_pair(question, sources=index, expected_commit=checkout_sha)
-            if pair:
-                print(pair)
-                continue
-            lines = choice.candidate_lines(
+            pair, lines = choice.inspect_preview(
                 question, sources=index, texts=texts, expected_commit=checkout_sha
             )
-            print(lines)
+            print(pair or lines)
 ```
 
 Inspect the suggested pair or lines before choosing a file. An empty result
