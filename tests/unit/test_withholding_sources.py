@@ -214,6 +214,32 @@ async def test_a_deadline_stored_here_withholds_at_the_next_read(world: World) -
     assert world.sequential == [False, True, True, False]
 
 
+async def test_a_read_under_way_at_a_stored_deadline_keeps_no_last_good_answer(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read that began before `forget_due` keeps what it saw as the last good
+    answer: a read that fails next would serve the source the write left past its
+    deadline."""
+    world.due = [_due("drive", 24)]
+    read_due, seen, release = world._due_in, asyncio.Event(), asyncio.Event()
+
+    async def held_open(org: str, namespaces: list[str], **kw: Any) -> Any:
+        rows = await read_due(org, namespaces, **kw)
+        seen.set()
+        await release.wait()
+        return rows
+
+    monkeypatch.setattr(copy_freshness.store, "ack_due_in", held_open)
+    read = asyncio.create_task(world.withheld())
+    await seen.wait()
+    world.due = [_due("drive", -1)]
+    copy_freshness.forget_due(ORG, NS)
+    release.set()
+    assert not await read
+    world.fail.add("due")
+    assert (await world.withheld()).unread_native == {NS}
+
+
 async def test_a_withhold_card_past_its_bound_withholds_its_sources_documents(
     world: World,
 ) -> None:

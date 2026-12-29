@@ -288,8 +288,8 @@ def forget_due(org: str, namespace: str) -> None:
     drop its stamps (`forget`), which carry a worker source's deadline, and its withhold
     answer, which carries a native source's, each read next with sequential consistency,
     so this process withholds at once a source the write left past its deadline. The last
-    good answer goes too: it predates the write, so a read that fails withholds the
-    namespace's native sources rather than serve it."""
+    good answer goes too, and a read under way keeps none: either predates the write, so a
+    read that fails withholds the namespace's native sources rather than serve it."""
     forget(org, namespace)
     _due_written.put((org, namespace), True)
     _withholding_reads.forget(org, namespace)
@@ -722,12 +722,13 @@ async def _read_withholding(org: str, namespaces: list[str], ch: Any) -> dict[st
     an acknowledgement with a deadline at once, then the cards' registrations and clocks
     rows only for a namespace with one (`_with_clocks`). A read of the cards or of the due
     sources that fails, or finds more than STAMP_READ_ROWS rows, raises. A whole answer is
-    kept as the namespace's last good one. Decision statements under their own query tag,
-    with sequential consistency when this process wrote a deadline of one of `namespaces`
-    since its last read (`forget_due`), and so again by the next read when this one fails;
+    kept as the namespace's last good one, unless this process wrote a deadline while the
+    read ran (`forget_due`): the answer may predate it. Decision statements under their own
+    query tag, with sequential consistency when this process wrote a deadline of one of
+    `namespaces` since its last read, and so again by the next read when this one fails;
     a failure is logged here, once for every request that waits for the read."""
     changed = [key for namespace in namespaces if _due_written.pop(key := (org, namespace))]
-    began = time.monotonic()
+    began, generation = time.monotonic(), _last_good.generation
     with (
         query_tag("copy_withheld_sources"),
         decision_reads(),
@@ -754,7 +755,7 @@ async def _read_withholding(org: str, namespaces: list[str], ch: Any) -> dict[st
     }
     for namespace, answer in answers.items():
         if answer.whole:
-            _last_good.put((org, namespace), answer, started=began)
+            _last_good.put((org, namespace), answer, started=began, generation=generation)
     return answers
 
 

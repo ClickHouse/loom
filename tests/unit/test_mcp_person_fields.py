@@ -362,13 +362,15 @@ def test_declaring_that_an_upstream_restricts_no_item_is_refused_over_mcp(
 ) -> None:
     """Fails when an assignment that first declares `upstream_rights` `none`, which lets
     every reader of the namespace read the source with no acknowledgement, is served over
-    MCP, or the refusal names no place a person declares it; `per_item`, which only
-    restricts, and a re-sent `none` the source already holds stay served."""
+    MCP, or the refusal names no place a person declares it, or that text is the one any
+    other op's `upstream_rights` would get; `per_item`, which only restricts, and a re-sent
+    `none` the source already holds stay served."""
     registry["row"] = _held()
     shown = _refusal(_assign(upstream_rights="none"))
     assert shown is not None and shown["code"] == "OP_NOT_ON_MCP"
     assert shown["fields"] == ["upstream_rights"]
     assert "Edit assignment" in shown["instead"] and "upstream_rights=none" in shown["instead"]
+    assert mcp_op.person_field_instead("knowledge.source.update", "upstream_rights") is None
     assert _refusal(_assign(upstream_rights="per_item")) is None
     registry["row"] = replace(_held(), upstream_rights={"value": "none", "at": "2026-01-01"})
     assert _refusal(_assign(upstream_rights="none")) is None

@@ -3935,8 +3935,7 @@ _ACK_HASH = (
 _UPSTREAM_RIGHTS = (
     "Of a worker, push or table source read by every reader of the namespace: whether its "
     "upstream restricts items per reader (`per_item`, which then needs collection_wide_ack) "
-    "or not (`none`), which a source that does not hold it takes only from a person over "
-    "HTTP (403 person_only). A person's assignment without one is refused (422 "
+    "or not (`none`). A person's assignment without one is refused (422 "
     "upstream_rights_missing) once every live process keeps declarations."
 )
 
@@ -4752,7 +4751,8 @@ class KnowledgeSourceUpdateInput(PerItemInput, AudienceInput):
         description="Namespace admins only, sent with no other change but "
         "collection_wide_ack, on a source assigned to a worker: "
         + _UPSTREAM_RIGHTS[0].lower()
-        + _UPSTREAM_RIGHTS[1:],
+        + _UPSTREAM_RIGHTS[1:]
+        + " Either value is taken only from a person over HTTP (403 person_only).",
     )
     group_evidence: KnowledgeSourceGroupEvidence | None = Field(
         None,
@@ -6084,7 +6084,10 @@ class WorkerAssignFields(BaseModel):
         "instead. Ignored by the preview.",
     )
     upstream_rights: Literal["per_item", "none"] | None = Field(
-        default=None, description=_UPSTREAM_RIGHTS + " Left out, a held source keeps its own."
+        default=None,
+        description=_UPSTREAM_RIGHTS
+        + " A source that does not hold `none` takes it only from a person over HTTP (403 "
+        "person_only). Left out, a held source keeps its own.",
     )
     preview_sha256: str = Field(
         "",

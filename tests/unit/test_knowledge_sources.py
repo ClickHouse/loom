@@ -1055,9 +1055,9 @@ def test_a_declaration_names_who_made_it_from_its_calls_audit_row(
     """Fails when a rule stating a declaration does not name the actor the read of its
     calls' audit rows answers for its source, when that read is not asked for each such
     source's value from a moment before its declaration's time to the call's write
-    deadline after it (`store.declarers`), so a later call that sent the value again
-    stands in for a row the audit log dropped, when rules that state none read the audit
-    log, or when a failed read fails the answer."""
+    deadline after it (`store.declarers`), where a later call that sent the value again
+    would stand in for a row the audit log dropped; when rules that state none read the
+    audit log, or when a failed read fails the answer."""
     from server.knowledge.api.models_sources import KnowledgeSourceAccessRule
 
     at = datetime(2026, 5, 1, 12, tzinfo=UTC)
