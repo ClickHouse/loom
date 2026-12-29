@@ -1,12 +1,14 @@
-/** Grant readable outside the org… in a collection's Share dialog: offered to a collection
- *  admin who is also an org admin and to a platform admin, disabled with who may use it for
- *  anyone else; a dry run counts what the grant opens, and Confirm sends its hash. A dry run
- *  or a confirm, answered or refused, reads the members again. A grant to the public reads
- *  "readable outside the org" wherever it is listed, and its removal asks what it hides
- *  first. */
+/** Grant readable outside the org… in a collection's Share dialog: shown while the org's public
+ *  grants are on, to whoever reads that switch (an org or platform admin), and offered to a
+ *  collection admin who is also an org admin and to a platform admin, disabled with who may use
+ *  it for an org admin who is not the collection's admin; a dry run counts what the grant
+ *  opens, and Confirm sends its hash. A dry run or a confirm, answered or refused, reads the
+ *  members again. A grant to the public reads "readable outside the org" wherever it is
+ *  listed, and its removal asks what it hides first. */
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
+import * as guardrails from "../api/guardrails";
 import * as sources from "../api/knowledgeSources";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast } from "../components/Toast";
@@ -20,6 +22,7 @@ import { MembersDialog } from "./MembersDialog";
 import { publicPreviewLines } from "./PublicGrant";
 
 vi.mock("../api/knowledgeSources", () => ({ listKnowledgeSources: vi.fn() }));
+vi.mock("../api/guardrails", () => ({ getOrgPublicGrants: vi.fn() }));
 vi.mock("../components/ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
 vi.mock("../components/Toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../components/Toast")>()),
@@ -86,11 +89,24 @@ function signIn(role: TestRole | "admin_org_admin") {
   useStore.setState({ whoami, myNamespaces: myNamespaces.map((m) => ({ ...m, role: "admin" as const })) });
 }
 
+/** The org's public grants as `org.public_grants` answers them. */
+function switchReads(enabled: boolean) {
+  vi.mocked(guardrails.getOrgPublicGrants).mockResolvedValue({
+    enabled,
+    reason: "",
+    updated_by: "",
+    updated_at: null,
+    collections: 0,
+    repositories: 0,
+  });
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   invalidateShared();
   signIn("viewer");
   vi.mocked(sources.listKnowledgeSources).mockResolvedValue({ enabled: true, sources: [] });
+  switchReads(true);
   vi.mocked(api.listGrants).mockResolvedValue({ rows: [grant("ada", "admin"), grant("carol")] } as never);
   vi.mocked(api.listCollections).mockResolvedValue({
     collections: [{ namespace: "col-team", parent: "", personal: false, role: "viewer", title: "Team notes" }],
@@ -106,11 +122,61 @@ describe("Grant readable outside the org… in the Share dialog", () => {
       expect(await screen.findByRole("button", { name: ACTION })).not.toHaveAttribute("aria-disabled");
       unmount();
     }
-    await renderAsRoles(dialog, ["viewer", "admin", "org_admin"], async (_role, s) => {
+    await renderAsRoles(dialog, ["org_admin"], async (_role, s) => {
       const control = await s.findByRole("button", { name: ACTION });
       expect(control).toHaveAttribute("aria-disabled", "true");
       expect(control).toHaveAccessibleDescription(PUBLIC_COLLECTION_REASON);
     });
+    // Neither reads the org's switch, which takes an org admin, so neither is shown the control.
+    await renderAsRoles(dialog, ["viewer", "admin"], async (_role, s) => {
+      await s.findByText("carol");
+      expect(s.queryByRole("button", { name: ACTION })).toBeNull();
+    });
+    expect(api.createGrant).not.toHaveBeenCalled();
+  });
+
+  it("is not shown while the org's public grants are off, nor while the switch cannot be read", async () => {
+    for (const answer of ["off", "unread"] as const) {
+      if (answer === "off") switchReads(false);
+      else vi.mocked(guardrails.getOrgPublicGrants).mockRejectedValue(new Error("unavailable"));
+      for (const role of ["admin_org_admin", "platform_admin"] as const) {
+        signIn(role);
+        const { unmount } = render(dialog());
+        await waitFor(() => expect(guardrails.getOrgPublicGrants).toHaveBeenCalledWith(ORG, expect.anything()));
+        // The switch's answer settles before the dialog is read.
+        await vi
+          .mocked(guardrails.getOrgPublicGrants)
+          .mock.results.at(-1)
+          ?.value.catch(() => {});
+        await screen.findByText("carol");
+        expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
+        unmount();
+      }
+    }
+    expect(api.createGrant).not.toHaveBeenCalled();
+  });
+
+  it("says public grants are off for public typed into the add field while they are, and sends nothing", async () => {
+    switchReads(false);
+    signIn("admin_org_admin");
+    const user = userEvent.setup();
+    render(dialog());
+    await user.click(await screen.findByRole("button", { name: "Add member" }));
+    await user.type(screen.getByRole("textbox", { name: /to share with/ }), "public{Enter}");
+    expect(
+      await screen.findByText("Public grants are off for this org. An org admin turns them on in Guardrails."),
+    ).toBeInTheDocument();
+    expect(api.createGrant).not.toHaveBeenCalled();
+  });
+
+  it("tells a collection admin who reads no switch who may grant readable outside the org", async () => {
+    signIn("admin");
+    const user = userEvent.setup();
+    render(dialog());
+    await user.click(await screen.findByRole("button", { name: "Add member" }));
+    await user.type(screen.getByRole("textbox", { name: /to share with/ }), "public{Enter}");
+    expect(await screen.findByText(PUBLIC_COLLECTION_REASON)).toBeInTheDocument();
+    expect(guardrails.getOrgPublicGrants).not.toHaveBeenCalled();
     expect(api.createGrant).not.toHaveBeenCalled();
   });
 

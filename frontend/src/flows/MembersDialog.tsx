@@ -37,11 +37,12 @@ import { PlaceLink } from "../components/ui/PlaceLink";
 import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
 import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
-import { PublicGrant } from "./PublicGrant";
+import { PublicGrant, usePublicGrantsOn } from "./PublicGrant";
 import { unknownToServer } from "../lib/notApplied";
 import { placeTitles, rowsWords } from "../lib/withheldPlaces";
-import { PUBLIC_SUBJECT, PUBLIC_TYPED } from "../lib/publicGrantWords";
-import { publicGrantAllowed } from "../lib/publicGrantGate";
+import { PUBLIC_OFF_TYPED, PUBLIC_SUBJECT, PUBLIC_TYPED } from "../lib/publicGrantWords";
+import { PUBLIC_COLLECTION_REASON, publicGrantAllowed } from "../lib/publicGrantGate";
+import { hasOrgAdminClaim } from "../lib/role";
 
 /** The field classes a member reads unmasked, one choice each, for a manager to change; an
  *  admin reads every class, so an admin's row has none. A class the member holds that the
@@ -489,6 +490,10 @@ export function MembersDialog({
   const readsSources =
     canManage && (!!manage || allows("viewer", held) || (held === null && (administers || allows("viewer", ownRole))));
   const copies = useImportedCopies(org, namespace, open && readsSources);
+  // Whether the org's public grants are on, read by whoever may read the switch (an org or
+  // platform admin): a public grant is offered only while they are.
+  const readsPublicSwitch = open && isCollection && hasOrgAdminClaim(whoami);
+  const publicOn = usePublicGrantsOn(org, readsPublicSwitch);
   // Named by its label (a repository's "owner/name @ branch", a collection's title), else
   // by its address.
   const name = label ?? namespace;
@@ -506,9 +511,10 @@ export function MembersDialog({
     const subj = newSubject.trim();
     // Enter while an add is in flight would make a second invitation and email.
     if (!subj || busy === "__add__") return;
-    // A grant to the public takes its dry run first, which its own control runs.
+    // A grant to the public takes its dry run first, which its own control runs while the
+    // org's public grants are on. Anyone who cannot read the switch is told who may grant one.
     if (isCollection && subj.toLowerCase() === PUBLIC_SUBJECT) {
-      setErr(PUBLIC_TYPED);
+      setErr(publicOn ? PUBLIC_TYPED : readsPublicSwitch ? PUBLIC_OFF_TYPED : PUBLIC_COLLECTION_REASON);
       return;
     }
     setBusy("__add__");
@@ -1035,18 +1041,21 @@ export function MembersDialog({
         )}
       </div>
 
-      {isCollection && rows !== null && !rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active") && (
-        <PublicGrant
-          org={org}
-          namespace={namespace}
-          allowed={publicGrantAllowed(whoami, canManage)}
-          cut={cut}
-          reread={() => {
-            load();
-            onChanged?.();
-          }}
-        />
-      )}
+      {isCollection &&
+        publicOn === true &&
+        rows !== null &&
+        !rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active") && (
+          <PublicGrant
+            org={org}
+            namespace={namespace}
+            allowed={publicGrantAllowed(whoami, canManage)}
+            cut={cut}
+            reread={() => {
+              load();
+              onChanged?.();
+            }}
+          />
+        )}
 
       {/* Under the rows and above the add controls, so nothing above it moves when it arrives.
           While the role read is out, whoever can change the members sees the note's loading

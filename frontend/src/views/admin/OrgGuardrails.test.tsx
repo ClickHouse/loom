@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../../api/guardrails";
 import * as terms from "../../api/screenTerms";
-import type { ExtractionPolicy, OrgModelCalls } from "../../api/guardrails";
+import type { ExtractionPolicy, OrgModelCalls, OrgPublicGrants } from "../../api/guardrails";
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toast } from "../../components/Toast";
 import { useStore } from "../../lib/state";
@@ -20,6 +20,8 @@ vi.mock("../../api/guardrails", async (importOriginal) => {
     clearExtractionPolicy: vi.fn(),
     getOrgModelCalls: vi.fn(),
     setOrgModelCalls: vi.fn(),
+    getOrgPublicGrants: vi.fn(),
+    setOrgPublicGrants: vi.fn(),
   };
 });
 vi.mock("../../api/screenTerms", () => ({ screenTermsList: vi.fn(), screenTermsSet: vi.fn() }));
@@ -38,6 +40,15 @@ const CALLS: OrgModelCalls = {
   locked: false,
   locked_by: "",
 };
+// Off, as an org that never set it, with three collections and a repository granted to `public`.
+const PUBLIC: OrgPublicGrants = {
+  enabled: false,
+  reason: "",
+  updated_by: "",
+  updated_at: null,
+  collections: 3,
+  repositories: 1,
+};
 const scope = { org: "acme", namespace: "team" };
 
 beforeEach(() => {
@@ -46,6 +57,7 @@ beforeEach(() => {
     policy(s === "org" ? "Never store card numbers." : ""),
   );
   vi.mocked(api.getOrgModelCalls).mockResolvedValue(CALLS);
+  vi.mocked(api.getOrgPublicGrants).mockResolvedValue(PUBLIC);
 });
 afterEach(() => {
   cleanup();
@@ -130,6 +142,8 @@ describe("OrgGuardrails", () => {
 
   it("switches the org's model calls off only after a confirmation", async () => {
     vi.mocked(api.setOrgModelCalls).mockResolvedValue({ ...CALLS, enabled: false });
+    // Public grants on, so the one "Off" is the model calls'.
+    vi.mocked(api.getOrgPublicGrants).mockResolvedValue({ ...PUBLIC, enabled: true });
     render(<OrgGuardrails />);
     await userEvent.click(await screen.findByRole("switch", { name: "Model calls" }));
     expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ danger: true }));
@@ -166,5 +180,55 @@ describe("OrgGuardrails", () => {
     expect(await screen.findByRole("switch", { name: "Model calls" })).toBeDisabled();
     expect(screen.getByText(/only they can switch them on/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Reason (sent with the switch)")).toBeNull();
+  });
+
+  it("turns public grants on only after a confirmation that says who can then read what they name", async () => {
+    vi.mocked(api.setOrgPublicGrants).mockResolvedValue({ ...PUBLIC, enabled: true, reason: "Partner docs" });
+    render(<OrgGuardrails />);
+    const toggle = await screen.findByRole("switch", { name: "Public grants" });
+    expect(toggle).not.toBeChecked();
+    expect(
+      screen.getByText("3 collections and 1 repository hold a public grant, which serves nothing while this is off."),
+    ).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Reason (sent with the public grants switch)"), "Partner docs");
+    await userEvent.click(toggle);
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Turn public grants on for acme?",
+        message:
+          "Collections and repositories granted readable outside the org can then be read by anyone a reply goes to, people outside the org included. 3 collections and 1 repository hold such a grant now.",
+        confirmLabel: "Turn on",
+        danger: true,
+      }),
+    );
+    await waitFor(() => expect(api.setOrgPublicGrants).toHaveBeenCalledWith("acme", true, "Partner docs"));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Public grants on for acme", "ok"));
+    expect(await screen.findByRole("switch", { name: "Public grants" })).toBeChecked();
+  });
+
+  it("turns public grants off saying how many collections and repositories stop serving", async () => {
+    vi.mocked(api.getOrgPublicGrants).mockResolvedValue({ ...PUBLIC, enabled: true });
+    vi.mocked(api.setOrgPublicGrants).mockResolvedValue(PUBLIC);
+    render(<OrgGuardrails />);
+    await userEvent.click(await screen.findByRole("switch", { name: "Public grants" }));
+    expect(confirmAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "Turn public grants off for acme?",
+        message:
+          "3 collections and 1 repository with a public grant stop serving outside the org. The grants stay, and serve again when public grants are turned back on.",
+        confirmLabel: "Turn off",
+      }),
+    );
+    await waitFor(() => expect(api.setOrgPublicGrants).toHaveBeenCalledWith("acme", false, ""));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("Public grants off for acme", "ok"));
+  });
+
+  it("leaves public grants as they are when the confirmation is declined", async () => {
+    vi.mocked(confirmAction).mockResolvedValueOnce(false);
+    render(<OrgGuardrails />);
+    await userEvent.click(await screen.findByRole("switch", { name: "Public grants" }));
+    expect(confirmAction).toHaveBeenCalledTimes(1);
+    expect(api.setOrgPublicGrants).not.toHaveBeenCalled();
+    expect(screen.getByRole("switch", { name: "Public grants" })).not.toBeChecked();
   });
 });

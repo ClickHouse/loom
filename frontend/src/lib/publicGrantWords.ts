@@ -1,6 +1,7 @@
 // The words of a grant to `public`, wherever the dashboard offers or shows one: a
 // collection's Share dialog and a repository's audience grants. A public grant is "readable
 // outside the org"; a link-shared item is another thing, and none of these words names a link.
+import { fmtCount } from "./format";
 
 /** The subject a public grant names, as the server spells it in a collection's grants and a
  *  repository's audience grants. */
@@ -18,3 +19,16 @@ export const PUBLIC_CHANGED_LINE = "Access changed since the dry run. Run it aga
 /** Why a field that names a subject or a group takes no `public`: that grant has a dry run of
  *  its own, behind `PUBLIC_GRANT_ACTION`. */
 export const PUBLIC_TYPED = `To make it readable outside the org, use ${PUBLIC_GRANT_ACTION}`;
+/** Why the Share dialog offers no public grant while the org's switch is off, and what typing
+ *  `public` there answers: the server refuses the grant (`public_grants_off`) until an org admin
+ *  turns public grants on. */
+export const PUBLIC_OFF_TYPED = "Public grants are off for this org. An org admin turns them on in Guardrails.";
+/** The org switch on the Guardrails page (`org.set_public_grants`). */
+export const PUBLIC_SWITCH_LABEL = "Public grants";
+
+/** "3 collections and 1 repository": how many hold a public grant, by kind; null when either
+ *  count was not read. */
+export function publicHeldWords(collections: number | null, repositories: number | null): string | null {
+  if (collections === null || repositories === null) return null;
+  return `${fmtCount(collections, "collection")} and ${fmtCount(repositories, "repository", "repositories")}`;
+}

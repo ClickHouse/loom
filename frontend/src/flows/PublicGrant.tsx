@@ -4,9 +4,11 @@
  */
 import { useState } from "react";
 import { createGrant, type PublicGrantCounts } from "../api";
+import { getOrgPublicGrants } from "../api/guardrails";
 import { toast } from "../components/Toast";
 import { Alert, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
+import { useAbortableEffect } from "../lib/hooks";
 import { humanizeError } from "../lib/errorWords";
 import { GRANTS_READ } from "../lib/grantPages";
 import { andList, fmtCount, fmtInt } from "../lib/format";
@@ -63,8 +65,33 @@ const PUBLIC_NOT_APPLIED = { governance: true, labels: { subject: "a grant reada
  *  grant to the public past them would be granted again, with a second audit row. */
 const PUBLIC_UNSEEN_REASON = `Only the first ${fmtInt(GRANTS_READ)} grants were read, so it may be readable outside the org already.`;
 
+/** Whether the org's public grants are on (`org.public_grants`), read when `read` holds: the
+ *  caller is an org or platform admin, the role the read takes. Null while the read is out and
+ *  when it is not sent; false when it answers off or fails, as the server counts a switch it
+ *  cannot read as off. The Share dialog offers a public grant only on true: the server serves
+ *  none and refuses a new one while the switch is off. */
+export function usePublicGrantsOn(org: string, read: boolean): boolean | null {
+  const [on, setOn] = useState<{ key: string; value: boolean } | null>(null);
+  const key = `${org}/${read}`;
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!read) return;
+      try {
+        const r = await getOrgPublicGrants(org, { signal });
+        if (live()) setOn({ key, value: r.enabled });
+      } catch {
+        // An unread switch counts as off, as the server counts it.
+        if (live()) setOn({ key, value: false });
+      }
+    },
+    [key],
+  );
+  return read && on?.key === key ? on.value : null;
+}
+
 /** Grant readable outside the org…: a grant of the collection to `public`, as viewer, after a
- *  dry run of what it opens, confirmed with the dry run's hash. `allowed`: the caller is a
+ *  dry run of what it opens, confirmed with the dry run's hash, offered while the org's public
+ *  grants are on (`usePublicGrantsOn`). `allowed`: the caller is a
  *  collection admin who is also an org admin, or a platform admin; anyone else sees the
  *  control disabled with who may use it. `cut`: the members list holds only the first grants
  *  read, so a grant to the public may be among the rest; the control is disabled, saying so.
