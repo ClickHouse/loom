@@ -4307,9 +4307,10 @@ def test_a_postgres_replay_runs_the_name_rewrite_whatever_the_restored_row_marks
     order, rewrites, status = _postgres_replay_of(monkeypatch, marked=set(PG_ONLY_STEPS))
     assert status == "completed"
     ran = [n for n in order if n not in ("record", "bump")]
-    # The opt-out adder's step and the replay answers' are mixed ones no mark records
-    # either.
+    # The accountable rewrite, the opt-out adder's step and the replay answers' are mixed
+    # ones no mark records either.
     assert ran == [
+        "knowledge_sources.forget_accountable",
         "namespaces.forget_optout_adder",
         "idempotency.delete",
         "holds",

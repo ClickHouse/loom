@@ -1665,12 +1665,13 @@ async def delete_unread_row(row: Any) -> bool:
     row's id, takes the row's label and is served only to the readers the row is
     (`audit_label`). While another version of its key
     stays live, the row's own vectors and chunks go and the key's ledger, record and
-    summaries stay; else they go too, the summaries the caller reads left as they are. A
-    version only a person may delete is refused 423 before anything is written. A lock on
-    the row does not refuse it, unlike `memory.delete`: `memory.unlock` reads the row by
-    its key, and a row that reads for nobody is read by no caller, so its lock would keep
-    it forever. Whether the tombstone was written: false when the head moved since it was
-    read."""
+    summaries stay; else they go too, the summaries the caller reads left as they are. The
+    check that picks those serves no row, so it marks no mirror read
+    (`per_item_scope.checking_rows`). A version only a person may delete is refused 423
+    before anything is written. A lock on the row does not refuse it, unlike
+    `memory.delete`: `memory.unlock` reads the row by its key, and a row that reads for
+    nobody is read by no caller, so its lock would keep it forever. Whether the tombstone
+    was written: false when the head moved since it was read."""
     await protection_gate.refuse_early([row], "delete")
     version = version_over(row)
     async with _removal("memory.delete", row, {"ids": [str(row.memory_id)]}):
@@ -1682,12 +1683,10 @@ async def delete_unread_row(row: Any) -> bool:
         key_live = await _key_still_live(row)
         await _retire_followers(row, version=version, op="memory.delete", key_live=key_live)
         if not key_live:
-            await _retire_summaries(
-                row,
-                op="memory.delete",
-                served=await _admits(row.org, row.namespace),
-                leave_served=True,
-            )
+            # The answer is `deleted` alone, so nothing the check admits reaches it.
+            with per_item_scope.checking_rows(serves=False):
+                served = await _admits(row.org, row.namespace)
+            await _retire_summaries(row, op="memory.delete", served=served, leave_served=True)
     return True
 
 
@@ -3146,9 +3145,10 @@ def _by_id_marker(
 
 def _not_served() -> MemoryGetByIdOutput:
     """memory.get_by_id's answer for a row its namespace holds and the read does not serve
-    (outside the caller's read scope, or `high` and past its retention). It is the answer
-    for an id no namespace holds, so the call's ledger row names no namespace either
-    (`request_work.drop_row_namespace`)."""
+    (outside the caller's read scope, or `high` and past its retention), and for an id
+    whose lookup found no namespace the caller reads it in. It is the answer for an id no
+    namespace holds, so the call's ledger row names no namespace either and the answer
+    carries no `mirrored` mark (`request_work.drop_row_namespace`)."""
     request_work.drop_row_namespace()
     return MemoryGetByIdOutput(found=False)
 
@@ -3187,7 +3187,9 @@ async def handle_memory_get_by_id(
     else:
         namespace = await namespace_named(input.org, in_namespace)
     if namespace is None:
-        return MemoryGetByIdOutput(found=False)
+        # A lookup by the id serves no row: its answer is `_not_served`'s. A caller in
+        # process named the namespace, and its call keeps its own note and marks.
+        return _not_served() if in_namespace is None else MemoryGetByIdOutput(found=False)
     row = await memory_repo.get_by_id(
         input.memory_id,
         org=input.org,

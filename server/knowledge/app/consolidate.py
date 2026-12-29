@@ -20,9 +20,9 @@ Duplicates lists (`source_covering.duplicable`). The dry run answers, under one
   through grants.create; a dry run after them lists no one;
 - for each retiring registration, the items it and the survivor hold, the items only it
   holds (each named only where its list admits the caller: a per-item copy through the
-  item check, a collection-wide one to its collection's admin), the labelled and kept
-  rows carrying a per-item copy of one of those, which a retirement leaves served to
-  nobody, and the decisions mined from its copies.
+  item check, a collection-wide one to its collection's admin where a read serves it),
+  the labelled and kept rows carrying a per-item copy of one of those, which a retirement
+  leaves served to nobody, and the decisions mined from its copies.
 
 The lineage grants are read once per plan, and the hash covers the registrations with
 the outcome of each, the options and those grants, never a count: a registration whose
@@ -111,6 +111,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     collection_wide_ack,
+    copy_freshness,
     document_rules,
     item_check,
     mirrors,
@@ -137,10 +138,11 @@ _PREVIEW_NEEDED: Final = (
     "a consolidation needs the preview_sha256 of its dry run "
     "(knowledge.source.consolidate with dry_run=true)"
 )
-# Not settings: the readiness a survivor shows before it takes the tenant's copies, how
-# many times its items are stored across the tenant's registrations kept without a
-# reason, and how far past its bound its permission clock runs.
+# not a setting: the most times a survivor's items may be stored across the tenant's
+# registrations kept without a reason, a rule the op's reference states
 COPIES_PER_ITEM_MAX: Final = 1.05
+# not a setting: how far past its bound a survivor's permission clock may run, a rule the
+# op's reference states too
 LAG_MISSED_S: Final = 7 * 86_400
 # not a setting: the copies one page of the confirm's map reads
 _PAGE: Final = 1000
@@ -152,9 +154,10 @@ _DRY_RUN_PAGE: Final = 2000
 _LABELLED_ROWS_MAX: Final = 1000
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _AT_ONCE: Final = 8
-# The lease one tenant's consolidation holds: renewed while it runs, so its TTL bounds
-# only how long a dead holder keeps it.
+# not a setting: the lease one tenant's consolidation holds is renewed while it runs, so
+# its TTL bounds only how long a dead holder keeps it
 _LEASE_TTL_S: Final = 60.0
+# not a setting: how long a confirm waits for another's lease before a retryable refusal
 _LEASE_WAIT_S: Final = 5.0
 
 Outcome = Literal["retire", "extend", "keep"]
@@ -508,9 +511,15 @@ async def _name(
 ) -> None:
     """The items only `src` holds of `only_here`, named where the caller may read each: a
     per-item copy only where its list admits the caller; a collection-wide copy to its
-    collection's admin, which the caller is."""
+    collection's admin, which the caller is, less those a read leaves out, as
+    knowledge.source.inspect names none: a source withheld past its deletion bound
+    (`copy_freshness.served`) and a row the caller's label condition hides
+    (`documents.label_hidden`). `only_here` still counts them."""
     if src.access not in MIRROR_ACCESS:
-        named = only_here[:CONSOLIDATE_NAMED_MAX]
+        stored = [a + copies.suffix for a in only_here[: CONSOLIDATE_NAMED_MAX * 2]]
+        served = await copy_freshness.served(org, copies.namespace, stored)
+        hidden = await documents.label_hidden(org, copies.namespace, served)
+        named = [uri.removesuffix(copies.suffix) for uri in served if uri not in hidden]
     else:
         asked = [
             ItemRef(copies.namespace, a + copies.suffix)
@@ -751,7 +760,7 @@ async def _blocked(survivor: KnowledgeSource, own: documents.CopySet, named: set
                         reason="consolidation_blocked",
                         measure="copies_per_item",
                     )
-    lag = await _permission_lag(survivor)
+    lag = await _permission_lag(survivor, own.namespace)
     if lag is not None and lag > LAG_MISSED_S:
         missed = (
             "is not known"
@@ -766,18 +775,15 @@ async def _blocked(survivor: KnowledgeSource, own: documents.CopySet, named: set
         )
 
 
-async def _permission_lag(src: KnowledgeSource) -> float | None:
+async def _permission_lag(src: KnowledgeSource, home: str) -> float | None:
     """How long the source's permission clock, as its newest catalogue clocks row holds
-    it, has been past its bound, in seconds. None for a source read collection-wide, which
+    it, has been past its bound, in seconds. The row is read in `home`, where the source's
+    copies live: its registry row names no mirror. None for a source read collection-wide, which
     keeps no such clock; infinite for a clock not known (no clocks row, a body this build
     cannot read, no listing yet), which fails closed as the clock's state does
     (`modes.clock_state`)."""
     if src.access == NAMESPACE_ACCESS:
         return None
-    try:
-        home, _tag = domain.home(src)
-    except ValueError:
-        return math.inf
     newest = (await catalog_store.newest_clocks_of(src.org, [home], [src.source_id])).get(
         (home, src.source_id)
     )

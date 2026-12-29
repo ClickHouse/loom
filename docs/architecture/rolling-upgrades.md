@@ -24624,9 +24624,12 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      (`knowledge_mine_decisions_default_origins`; no migration). N stores the switch an
      add or the assignment that makes a worker source sends, and with none the default
      for the source's origin, off unless the setting lists it, and names the default in
-     the answer's `applied` and `mining_origin`. N-1 registers an added source that
-     sends no switch as mining (rule 110) and names `mine_decisions` in `ignored_args`
-     on `knowledge.source.worker_assign`, storing no switch, so that source reads off.
+     the answer's `applied` and `mining_origin`. A rolling source defaults off whatever
+     its origin, with reason `rolling` and no setting in `applied`; a build that does not
+     know that reason reads it as none (`mining_defaults.stored_reason`), so its card and
+     `inspect` show the switch alone. N-1 registers an added source that sends no switch
+     as mining (rule 110) and names `mine_decisions` in `ignored_args` on
+     `knowledge.source.worker_assign`, storing no switch, so that source reads off.
      While both serve, a source added through N-1 with no switch mines whatever its
      origin: an operator who wants such a source off reads `mine_decisions` from
      `knowledge.source.list` after the rollout and turns it off. N stores the reason the
@@ -26346,8 +26349,63 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/integration/test_derived_shadow_methods.py` its reads; the mixed-version
       gate does not check this rule.
 
-1052. **A verbatim chunk stores the class of the request that wrote it, and `memory.ask`
-      holds a chunk by the class its own row stores** (`517_memory_chunk_class.sql`,
+1052. **N-1 reads no proven query of a statement with no parameter** (no migration; no
+      stored value or wire field changes). Both builds keep a statement with no parameter
+      as a proven query with an empty `params` and an empty `example`, and under the
+      ClickHouse authority a read serves the record without the empty object. N reads that
+      record as a proven query; N-1 takes it for a row that is none. N-1's refusal leaves
+      it out of the proven queries it offers, though the record takes one of the keys the
+      refusal reads, so an offer can hold fewer than the source has to give. N-1's
+      `live_promotion` pass over the source proposes no draft for its shape: while the
+      shape is among the 20 with the most runs of the shapes past the thresholds that hold
+      a record a spec may copy and have no draft and no operation, it takes another
+      shape's place at each pass. A code-only release leaves the workers with N-1's leader
+      until it stops (rule 6); N's pass proposes the shape by the rule of any other. N-1's
+      `learnings.list` serves a draft N proposed for such a shape with no hash to approve
+      it by, and N-1's `learnings.review` refuses its promotion with a 422 and withdraws
+      the pending spec an earlier approval of that draft set, with the reason `NO_RECORD`.
+      After a rollback such a draft stays pending until N serves again or an admin rejects
+      it. No stored row changes, so a rollback needs no step.
+      `tests/unit/test_live_proven_keep.py` and `tests/unit/test_live_proven_record.py`
+      check N's side, and the mixed-version gate does not check this rule.
+
+1053. **A source's audience admission** (`517_audience_admission_gate.sql`,
+      statement-free; `audience_admission.AUDIENCE_ADMISSION_MIGRATION`). A source read per
+      item keeps, in its options, the bots a namespace admin enrolled on it and the group
+      audiences each is bound to (`audience_admission`), each binding naming a conversation
+      or `host_enforced` and an accountable person's login handle. N-1 reads none of it, and
+      its rewrite of a source holding its own credential builds the options from the fields
+      it knows and drops it, while a worker row keeps it in its history options and N-1's
+      re-sent assignment keeps those bytes. So N adds a binding only once every live
+      process reports the migration: before that, `knowledge.source.update` whose
+      `audience_admission` adds one, its dry run included, answers 503 `OVERLOADED`
+      `rollout_incomplete` with a 30-second retry. A change that only keeps or removes
+      bindings, `[]` included, does not wait: N-1 dropping what is left narrows it further.
+      N-1 names `audience_admission` in `ignored_args`. Neither build serves a per-item
+      item under an audience on an enrolment alone, so a mixed fleet admits nothing wider
+      than either build. A rollback leaves the key in place until an older build rewrites
+      the row; N reads it again on the next upgrade, and a value that does not read enrols
+      no bot. `tests/unit/test_schema_baseline.py` checks that the constant names the
+      migration and `tests/unit/test_audience_admission_update.py` that an added binding
+      waits for the mark and a removal does not; the mixed-version gate does not check
+      this rule.
+
+1054. **A request ledger row copies an argument under the name of a measurement, a
+      count, a flag, a mode or a fixed word only where its op declares the field and the
+      field takes the value sent, and its `source_id` is the source the request proved**
+      (no migration, no stored form or wire field changes): nothing is gated. Each build
+      fills the `args` of the rows it writes by its own rule and neither rewrites a row,
+      so a row's entries under those names and under `source_id` are as the build that
+      wrote it filled them, for as long as the row is kept. Under `consumer` and
+      `traffic_class` N holds the client's tag and the class word as the server reads
+      them of the call. Both builds store the same digest of the arguments (`_sha256`).
+      `cost.summary` by `source`, a source's spend and a history rule's `args_equal`
+      read each row as written. A rollback needs no step and leaves N's rows.
+      `tests/unit/test_ledger_scrub_args.py` and `tests/unit/test_event_args.py` check
+      N; the mixed-version gate does not check this rule.
+
+1055. **A verbatim chunk stores the class of the request that wrote it, and `memory.ask`
+      holds a chunk by the class its own row stores** (`518_memory_chunk_class.sql`,
       additive: the column `source_class LowCardinality(String) DEFAULT ''` of
       `loom.memory_chunks`; no wire field added or removed). N writes the class on every
       chunk row: a chunk of a conversation the class its request's evidence rows store

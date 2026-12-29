@@ -7568,6 +7568,11 @@ fn knowledge_source_inspect() {
         "knowledge.source.inspect:group_evidence"
     );
     assert_eq!(
+        encoded["audience_admission"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.inspect:audience_admission"
+    );
+    assert_eq!(
         encoded["identity_stream"],
         serde_json::from_str::<serde_json::Value>("false").unwrap(),
         "knowledge.source.inspect:identity_stream"
@@ -8250,6 +8255,11 @@ fn knowledge_source_update() {
         encoded["group_evidence"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.source.update:group_evidence"
+    );
+    assert_eq!(
+        encoded["audience_admission"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.source.update:audience_admission"
     );
     assert_eq!(
         encoded["derivation"],

@@ -4460,9 +4460,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_mode_advice_window_days: Annotated[int, LIVE] = Field(default=30, ge=7, le=90)
     # The knowledge_source_sync worker: pulls each registered document source's changed
     # files into its namespace's documents. Off by default: it needs each source's
-    # credential and spends embedding calls on every changed document. It also switches
-    # on the decision_mining worker, which spends model calls mining those documents for
-    # decisions.
+    # credential and spends embedding calls on every changed document. The setting also
+    # switches on the decision_mining worker, which spends model calls mining the synced
+    # documents, and the uploads of each namespace whose mine_uploads is on, for decisions.
     knowledge_source_sync_enabled: bool = False
     # Off refuses knowledge.source.add and rotate (SELF_SERVICE_OFF). Connected-account OAuth
     # is separate: it stays on for each provider whose connect_*_client_id is set.
@@ -4528,6 +4528,14 @@ class KnowledgeSettings(BaseModel):
     knowledge_observed_presenters_max: Annotated[int, LIVE] = Field(
         default=10_000, ge=1, le=100_000
     )
+    # Fewest members a group audience bound to a bot enrolled on a source may resolve to
+    # (`audience_admission` on knowledge.source.update): under a smaller group the bot reads
+    # no per-item item of the source. A runtime override is journalled: lowering it widens.
+    knowledge_audience_admission_min_members: Annotated[int, LIVE] = Field(default=2, ge=2, le=500)
+    # Most members such a group may resolve to; under a larger one, or one whose members
+    # cannot all be read, the bot reads no per-item item of the source. Below the fewest,
+    # no group qualifies. A runtime override is journalled: raising it widens.
+    knowledge_audience_admission_max_members: Annotated[int, LIVE] = Field(default=50, ge=2, le=500)
     # Most levels of groups held by groups that the org identity source's flattening walks
     # from each group: a member reached only through a deeper path is not a member of that
     # group, and each edge between groups the bound cuts is counted once per turn. 1 reads
@@ -4723,8 +4731,9 @@ class KnowledgeSettings(BaseModel):
     knowledge_source_pending_notice_incident_days: Annotated[int, LIVE] = Field(
         default=3, ge=1, le=30
     )
-    # Rows of loom.documents one reads_as dry run may read to count a mirror's copies; past
-    # it that mirror's counts answer null and the dry run's hash still confirms.
+    # Rows of loom.documents one reads_as or audience admission dry run may read to count a
+    # mirror's copies; past it that mirror's counts, or each binding's, answer null and the
+    # dry run's hash still confirms.
     knowledge_source_reads_as_count_max_rows_to_read: Annotated[int, LIVE] = Field(
         default=5_000_000, ge=1
     )

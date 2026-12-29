@@ -4995,8 +4995,9 @@ settings:
 
   # The knowledge_source_sync worker: pulls each registered document source's changed
   # files into its namespace's documents. Off by default: it needs each source's
-  # credential and spends embedding calls on every changed document. It also switches on
-  # the decision_mining worker, which spends model calls mining those documents for
+  # credential and spends embedding calls on every changed document. The setting also
+  # switches on the decision_mining worker, which spends model calls mining the synced
+  # documents, and the uploads of each namespace whose mine_uploads is on, for
   # decisions. [restart]
   # knowledge_source_sync_enabled: false
 
@@ -5083,6 +5084,17 @@ settings:
   # presenting or waiting together; a join past it is refused (`limit_reached`), and the
   # people already presenting keep presenting when it is lowered. [live]
   # knowledge_observed_presenters_max: 10000
+
+  # Fewest members a group audience bound to a bot enrolled on a source may resolve to
+  # (`audience_admission` on knowledge.source.update): under a smaller group the bot
+  # reads no per-item item of the source. A runtime override is journalled: lowering it
+  # widens. [live]
+  # knowledge_audience_admission_min_members: 2
+
+  # Most members such a group may resolve to; under a larger one, or one whose members
+  # cannot all be read, the bot reads no per-item item of the source. Below the fewest,
+  # no group qualifies. A runtime override is journalled: raising it widens. [live]
+  # knowledge_audience_admission_max_members: 50
 
   # Most levels of groups held by groups that the org identity source's flattening walks
   # from each group: a member reached only through a deeper path is not a member of that
@@ -5324,9 +5336,9 @@ settings:
   # source and the Slack follow gauge's notice_overdue check rises above 0. [live]
   # knowledge_source_pending_notice_incident_days: 3
 
-  # Rows of loom.documents one reads_as dry run may read to count a mirror's copies;
-  # past it that mirror's counts answer null and the dry run's hash still confirms.
-  # [live]
+  # Rows of loom.documents one reads_as or audience admission dry run may read to count
+  # a mirror's copies; past it that mirror's counts, or each binding's, answer null and
+  # the dry run's hash still confirms. [live]
   # knowledge_source_reads_as_count_max_rows_to_read: 5000000
 
   # Phrases a source or item description on a source card may not contain,

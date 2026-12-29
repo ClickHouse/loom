@@ -50,6 +50,32 @@
     ]
   },
   {
+    "case": "off by default for a rolling source",
+    "view": {
+      "mine_decisions": false,
+      "origin": "document",
+      "default_reason": "rolling",
+      "select": [],
+      "exclude": [],
+      "daily_budget_usd": 25.0,
+      "daily_budget_default": true,
+      "spent_today_usd": 0.0,
+      "queued": 0,
+      "pending": 0,
+      "discovering": false,
+      "quiet_period_s": 21600,
+      "quiet_period_default": true,
+      "rolling": true
+    },
+    "lines": [
+      "Decision mining: off. Off by default: this source keeps copies for a limited window, and decisions mined from it are removed with them.",
+      "Mines everything",
+      "Daily budget: $25 (deployment default)",
+      "Spent today (UTC): $0",
+      "Quiet period: 6 h (deployment default)"
+    ]
+  },
+  {
     "case": "set by an admin while its documents are found",
     "view": {
       "mine_decisions": true,

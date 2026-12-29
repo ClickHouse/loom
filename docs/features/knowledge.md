@@ -435,12 +435,13 @@ operation.
   `loom call knowledge.source.add`. Not served over MCP, as the add is not
   ([a shared page store's paths](#a-shared-page-stores-paths)).
 - Mining a rolling Drive source (`mine_decisions: true` on `knowledge.source.add` and
-  `.update`, answered as `mine_decisions` by `knowledge.source.list`): in the
-  dashboard, the **Mine decisions from these documents** switch of Add a source and of the
-  source's Decision mining block, whose line says that the decisions, confirmed or not,
-  and what is derived from them are purged with the window;
-  `loom knowledge source update --mining`; `loom call knowledge.source.update`; over MCP,
-  through `loom_op` ([rolling Drive sources](#rolling-drive-sources)).
+  `.update`, answered as `mine_decisions` and `mining.rolling` by `knowledge.source.list`
+  and `.inspect`): in the dashboard, the **Mine decisions from these documents** switch of
+  Add a source and of the source's Decision mining block, whose line says that the
+  decisions, confirmed or not, and what is derived from them are purged with the window,
+  and which asks before it turns mining on; `loom knowledge source update --mining`, which
+  warns before it sends and asks at a terminal; `loom call knowledge.source.update`; over
+  MCP, through `loom_op` ([rolling Drive sources](#rolling-drive-sources)).
 - A `notion` source's unshare bound (`kind_options.unshare_bound_s` on
   `knowledge.source.add` and `.update`): in the dashboard, its Edit items' **Unshare bound**
   in hours and minutes; `loom knowledge source add` or `update` with
@@ -4470,6 +4471,68 @@ listing uses their account. The audit log records each call with the source, whe
 presented or stopped, and a present's notice version and opt-ins. Removing the source
 deletes who presented to it.
 
+### Answering in team channels
+
+A namespace admin enrols bots on a source read per item (mirrored or observed, shared by
+the collection or assigned to a worker subject) and binds each to the group audiences it
+answers: `knowledge.source.update` with `audience_admission`, a list of
+`{bot, bindings: [{group, conversation, host_enforced, accountable}]}`, sent with no other
+change but `dry_run` and `preview_sha256`. It replaces every enrolment the source holds,
+and `[]` clears them; a bot holds at most 50 bindings on a source, across every entry
+that names it. The source card's Access section sets the same under **Answer in
+team channels**, and `loom knowledge source update --audience-admission
+BOT=GROUP@CONVERSATION` from the CLI ([headless bots](../guides/headless-bots.md#answering-a-team-in-its-conversation)).
+
+- `group` is the audience a bot's requests name, `group:<id>`, whose id is a group entry
+  of the source's access lists; its members are the ones the source's group evidence
+  holds within the source's bound.
+- `conversation` is the id of the private conversation the bot answers the group in, as
+  a chat source of the same collection that reads private channels holds it; with
+  `host_enforced: true`, when the bot's host keeps its answers to the group, it is ''.
+- `accountable` is the active Loom person answering for the binding, by login handle or
+  verified address; left out, the caller. It is stored by login handle.
+
+| Refusal                                   | When                                                                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422 `binding_incomplete`                  | a binding names neither a conversation nor `host_enforced`, or its accountable person is cleared or not an active Loom person of the org                |
+| 422 `binding_conflict`                    | a binding names a conversation and `host_enforced`                                                                                                      |
+| 422 `binding_not_group`                   | the audience is not a group                                                                                                                             |
+| 422 `too_many_bindings`                   | a bot holds more than 50 bindings on the source, across every entry that names it                                                                       |
+| 422 `bot_unknown`                         | no active bot of the org has the name                                                                                                                   |
+| 422 `conversation_not_private`            | a chat source reports the conversation public, joinable or a group conversation                                                                         |
+| 422 `conversation_unverified`             | no chat source of the collection that reads private channels holds the conversation                                                                     |
+| 409 `preview_required`, `preview_changed` | a change that adds a binding without its dry run's hash, or with one of other bindings or a changed source                                              |
+| 503 `rollout_incomplete`                  | a change that adds a binding while a live replica of an older release still serves ([upgrades](../operations/upgrades.md#bots-bound-to-team-audiences)) |
+| 422 `audience_admission_source`           | an enrolment on a source whose copies are not read per item, or that is neither shared by its collection nor assigned to a worker subject               |
+| 422 `audience_admission_alone`            | the call sends another change beside `dry_run` and `preview_sha256`                                                                                     |
+| 422 `SOURCE_WORKER_OWNED`                 | the source is a source worker's own registration                                                                                                        |
+| 403                                       | the caller is not an admin of the namespace                                                                                                             |
+
+A binding the source already holds as sent is kept without these checks. The dry run
+answers, in `audience_admission.bindings`, each binding's `members`, whether they lie
+within `LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MIN_MEMBERS` (default 2) and
+`LOOM_KNOWLEDGE_AUDIENCE_ADMISSION_MAX_MEMBERS` (default 50) (`members_within_bounds`),
+the conversation's state, the source's items counted (`items`), those whose stored list
+admits every member (`items_members`), the accountable person (`items_accountable`) and
+both (`items_admitted`, 0 outside the bounds), on an observed source `members_presenting`
+and `accountable_presenting`, and `warnings`, which name what keeps a binding from
+admitting, `conversation_unreadable` among them for a conversation whose members do not
+read (`members_unread`, `members_over_limit` or `not_readable`). The card and the CLI show,
+in the same words, each binding's members and the items it admits, how many members
+present, and the accountable person's state ("presents: no", else on how many of the
+items' lists they are). A dry run of `[]` reads nothing. `audience_admission.bots` states
+each bot's write cost after an admitted read and what lowers it, and `preview_sha256` is
+what the confirm sends. Counts read the lists the source holds; `items` and its kin are null
+when a source holds more distinct lists, or its mirror more rows
+(`LOOM_KNOWLEDGE_SOURCE_READS_AS_COUNT_MAX_ROWS_TO_READ`), than one dry run judges.
+`knowledge.source.inspect` shows the stored enrolments to the namespace's admins. A user
+erasure writes `<erased>` in place of the accountable person it erases, on every source of
+the org, and deletes the older versions of the registry's rows that still name them: the
+binding stays and admits nothing (`accountable_erased` in its dry run), and naming
+another person is an added binding. This release stores and previews
+enrolments; a read under a group audience still serves no per-item item
+([security](../architecture/security.md#per-item-content-under-an-audience-bound-to-a-bot)).
+
 ### Items a shared source already gives you
 
 A connected page store or tracker source does not store an item that an active shared
@@ -4554,7 +4617,7 @@ and a registration Duplicates does not list is refused (422, `not_central` or
   grant, and a dry run after it lists no one;
 - `retiring`: per registration, the items it holds, those the survivor holds too and
   those only it holds (`only_here`, each named in `only_here_named` only where its list
-  admits you), and for a per-item copy the labelled and kept rows carrying an item only it
+  admits you and a read serves it), and for a per-item copy the labelled and kept rows carrying an item only it
   holds, which are served to nobody once it retires and listed for deletion
   (`labelled_rows`, counted among its first 2,000 copies). Then the decisions mined from
   its copies and those a person confirmed or pinned, which stay (`decisions_kept`),
@@ -5870,10 +5933,11 @@ worker subject takes it from the shape its first assignment declares (`email` fo
 makes the source is stored as sent: one other than its origin's default as set by an
 admin, and one equal to it as the default, which is what the add that confirms a Slack
 notice sends. A source whose documents are never mined (a mirrored one) takes no default,
-stores off and refuses `true` (`BAD_CONFIG`). A rolling Drive source takes no default
-either: it stores off unless the add sends `true`. The setting is live (`loom settings
-set knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no
-stored source.
+stores off and refuses `true` (`BAD_CONFIG`). A rolling Drive source defaults off
+whatever its origin, with reason `rolling`: its decisions are removed with its window, so
+turning it on is an admin's act. The setting is live (`loom settings set
+knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
+source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
@@ -5884,7 +5948,8 @@ rollout ends.
 An add or a first assignment that took the default names it in `applied`
 (`{"field": "mine_decisions", "requested": null, "served": false, "setting":
 "knowledge_mine_decisions_default_origins", "reason": "default"}`, with `requested` the
-switch sent when it equals the default) and answers the source's `mining_origin`.
+switch sent when it equals the default, or for a rolling source `"reason": "rolling"` with
+no setting) and answers the source's `mining_origin`.
 `loom knowledge source add` prints the switch it stored and the update that turns it the
 other way:
 
@@ -6018,10 +6083,11 @@ loom call collection.settings_set org=acme namespace=col-meetings mine_uploads=t
 `knowledge.source.list` and `knowledge.source.inspect` answer `mining` for each source
 whose sync block the caller is shown, and null to every other caller: its switch, its
 `origin`, why the switch holds (`default_reason`: `origin_listed`, `origin_not_listed`,
-`set_by_admin`, or empty for a source added before the reason was kept), the containers
-it mines (`select`, each value with the name the source's items show for it), its
-exclusions, its daily budget and whether that is the deployment's, its quiet period and,
-while its switch is on, what it spent in the current UTC day, the documents queued for
+`rolling`, `set_by_admin`, or empty for a source added before the reason was kept),
+whether it is rolling (`rolling`, left out when it is not), the containers it mines
+(`select`, each value with the name the source's items show for it), its exclusions, its
+daily budget and whether that is the deployment's, its quiet period and, while its switch
+is on, what it spent in the current UTC day, the documents queued for
 the next day's budget and pending, and whether its stored documents are still being
 found (`discovering`); a source whose switch is off answers 0 and false for them, and
 costs no read. A Slack source that mines also answers `pending_notice` while some of its
@@ -6406,32 +6472,41 @@ again, and `sync.max_derived_age_s` is the age of the oldest copy within its win
 shared source in its namespace shows the three; a connected, crawl or mirrored source
 shows none. A rolling source is mined for decisions only once an admin turns mining on
 for it with an explicit `mine_decisions: true` on add or update, with a window of at
-least 4 days; an add that sends none stores it off, whatever origin default the
-deployment lists, and the entry's `mine_decisions` reads false until an admin turns it
-on. Its decisions, confirmed, pinned or restored ones included, and the rows derived from
-them are then purged with the window: each decision before its copy is a day short of the
-window's end, and one mined before mining was turned on early in the window. A decision
-mined from a copy carries in a tag, `window-expires:<UTC time>`, the earliest end of the
-windows of the copies it rests on, which the next mining of a newer revision moves on.
-Only the extractor writes the tag, a caller's write keeps the stored one, and the row
-takes no expiry from it: the purge goes by the copy's edges.
+least 4 days; an add that sends none stores it off with reason `rolling`, whatever origin
+default the deployment lists, and the entry's `mine_decisions` reads false until an admin
+turns it on. A switch stored true with no such turn, one an attested source took from its
+origin before its terms were withdrawn, mines nothing and reads off with reason
+`rolling`, so the card and the CLI ask before they turn it on. Its decisions, confirmed,
+pinned or restored ones included, and the rows derived from them are then purged with the
+window: each decision before its copy is a day short of the window's end, and one mined
+before mining was turned on early in the window. A decision mined from a copy carries in a
+tag, `window-expires:<UTC time>`, the earliest end of the windows of the copies it rests
+on, which the next mining of a newer revision moves on. Only the extractor writes the
+tag, a caller's write keeps the stored one, and the row takes no expiry from it: the
+purge goes by the copy's edges.
 `loom decisions extract` refuses a copy of one: only the decision mining worker mines it,
 after it records the copy's revision. A `memory.ask` over a Drive passage is never
 answered from the response cache and stores no precedent, and the curator drafts no
 answer from a Drive copy. A connected or crawl Drive source takes the defaults, 28 days
 with re-derivation on, and no `kind_options`. From the command line mining is
-`loom knowledge source update --mining`, which prints that the decisions are purged with
-the window, with `list` saying so per source, and the window is
-`loom knowledge source update --rolling-days N` and
+`loom knowledge source update --mining`, which first reads the source
+(`knowledge.source.inspect`'s `mining.rolling` and `mining.mine_decisions`) and, for a
+source rolling before the update and not mined yet, an update that also attests the terms
+included, prints "Decisions from this source are deleted when its window ends, confirmed
+or not, unless an org admin attests the terms." before it sends; at a terminal it then
+asks "Turn on decision mining? [y/N]" and sends nothing on any answer but yes, and off a
+terminal it sends. `loom knowledge source list` prints
+`<name>: mining on: decisions purged with the N-day window` for a source mining is on
+for, and the window is `loom knowledge source update --rolling-days N` and
 `--kind-option rolling_rederive=false`; the dashboard's Edit items has **Rolling window
 (days)** and **Re-derive copies within the window** for a shared Drive source, its mining
-switch on a rolling source says that the decisions are purged with the window, and a
-source's details show the window, the re-derived count and the copy age. During a
-rolling upgrade a call that sends either option answers 503 `OVERLOADED` until every Loom
-process runs the build that keeps the window, and the clock and the removal start then
-(rules 610 and 616), and turning mining on for a rolling source answers the same until
-every Loom process runs the build that keeps none of its decisions past the window (rule
-1049). How the clock works:
+switch on a rolling source says that the decisions are purged with the window and asks
+the same before it turns mining on, and a source's details show the window, the
+re-derived count and the copy age. During a rolling upgrade a call that sends either
+option answers 503 `OVERLOADED` until every Loom process runs the build that keeps the
+window, and the clock and the removal start then (rules 610 and 616), and turning mining
+on for a rolling source answers the same until every Loom process runs the build that
+keeps none of its decisions past the window (rule 1049). How the clock works:
 [rolling sources](../architecture/source-governance.md#rolling-sources).
 
 **Terms attestation.** An org admin who holds the content owner's written permission

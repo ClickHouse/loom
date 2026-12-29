@@ -3364,7 +3364,9 @@ offers, and reads the item names, labelled rows and decisions only once its hash
   read from its bound on the table key, then the survivor's copies at those addresses).
   Of those, the items only it holds are named to the caller where the item's list admits
   them (`item_check.check`) for a per-item copy, and to its namespace's admin for a
-  collection-wide one; and for a per-item copy the labelled and kept rows carrying one of
+  collection-wide one, less those a read leaves out, as inspect names none: a source
+  withheld past its deletion bound (`copy_freshness.served`) and a row the caller's label
+  condition hides (`documents.label_hidden`). They stay in the count; and for a per-item copy the labelled and kept rows carrying one of
   them are counted (`labels.rows_carrying_items`), which are served to nobody once the
   retiring copy goes and listed `label_item_gone`. Last, the decisions mined from its
   copies in its namespace (`decision_lineage.source_decisions`): a mirror's documents are
@@ -3916,7 +3918,11 @@ the public fallback. No reranking provider receives the provisional pools.
   included, `PerItemScope.checks_rows`): it serves no copy, runs as private work, and
   decides only which rows the caller wrote are served and which rows are counted, so it
   leaves the request unmarked too. A plan for that check that cannot be prepared marks
-  the request all the same, and a check whose read fails admits nothing. The costs are
+  the request all the same, and a check whose read fails admits nothing. A call
+  addressed by a row's id that answers as for an id no namespace holds serves no row, so
+  the marks set since its lookup by the id began are dropped and its answer carries the
+  flag only for a mark set before that lookup
+  ([which reads](access-lists.md#which-reads-serve-per-item-content)). The costs are
   accepted:
   - `knowledge.reads` names no address a marked request read, a namespace document's
     included;

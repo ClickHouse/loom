@@ -3158,8 +3158,53 @@ def test_the_gate_derives_a_memory_into_the_second_namespace_of_a_seed(
 
 
 @pytest.mark.parametrize("failing", ["create", "start"])
+@pytest.mark.parametrize("store", ["clickhouse", "postgres", "s3"])
 def test_the_gate_removes_a_store_container_only_once_this_run_created_it(
-    monkeypatch: pytest.MonkeyPatch, failing: str
+    monkeypatch: pytest.MonkeyPatch, store: str, failing: str
+) -> None:
+    import subprocess
+
+    from scripts.gates import deployment_moves
+
+    says = "Error response from daemon: Bind for 127.0.0.1:18123 failed: port is already allocated"
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        if cmd[:2] == ["docker", failing]:
+            raise subprocess.CalledProcessError(125, cmd, stderr=says + "\n")
+        return subprocess.CompletedProcess(cmd, 0)
+
+    port = 18123
+    monkeypatch.setattr(deployment_moves.subprocess, "run", run)
+    monkeypatch.setattr(deployment_moves, "_free_port", lambda: port)
+    stores = deployment_moves.Stores(keep=False)
+    start, suffix = {
+        "clickhouse": (lambda: stores.clickhouse("a"), "ch-a"),
+        "postgres": (lambda: stores.postgres("1", deployment_moves.PG_OLD), "pg-1"),
+        # An S3 store is named for its port.
+        "s3": (stores.s3, f"s3-{port}"),
+    }[store]
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        start()
+    stores.close()
+    # `CalledProcessError` names the command and its status alone; the note carries why.
+    assert raised.value.__notes__ == [says]
+    name = f"loom-moves-{os.getpid()}-{suffix}"
+    create = calls[0]
+    assert create[:2] == ["docker", "create"] and create[create.index("--name") + 1] == name
+    if failing == "create":
+        # The name is another container's: it is left alone.
+        assert len(calls) == 1
+    else:
+        # A start that fails, such as on a port taken since `_free_port`, removes this run's
+        # container at once, and `close` does not remove it again.
+        assert calls[1:] == [["docker", "start", name], ["docker", "rm", "-f", "-v", name]]
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_the_stores_remove_every_container_they_started_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], keep: bool
 ) -> None:
     import subprocess
 
@@ -3167,29 +3212,32 @@ def test_the_gate_removes_a_store_container_only_once_this_run_created_it(
 
     calls: list[list[str]] = []
 
-    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+    def run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(cmd)
-        if cmd[:2] == ["docker", failing]:
-            raise subprocess.CalledProcessError(125, cmd)
         return subprocess.CompletedProcess(cmd, 0)
 
+    def wait(_ok: object, what: str, seconds: float = 120) -> None:
+        if what.startswith("Postgres"):
+            raise deployment_moves.GateFailed(f"{what} did not start")
+
+    ports = itertools.count(18123)
     monkeypatch.setattr(deployment_moves.subprocess, "run", run)
-    monkeypatch.setattr(deployment_moves, "_free_port", lambda: 18123)
-    stores = deployment_moves.Stores(keep=False)
-    with pytest.raises(subprocess.CalledProcessError):
-        stores.clickhouse("a")
+    monkeypatch.setattr(deployment_moves, "_free_port", lambda: next(ports))
+    monkeypatch.setattr(deployment_moves, "_wait", wait)
+    stores = deployment_moves.Stores(keep=keep)
+    stores.clickhouse("a")
+    stores.s3()
+    with pytest.raises(deployment_moves.GateFailed):
+        stores.postgres("1", deployment_moves.PG_OLD)
     stores.close()
-    name = f"loom-moves-{os.getpid()}-ch-a"
-    create = calls[0]
-    assert create[:2] == ["docker", "create"] and create[-1] == deployment_moves.CH_IMAGE
-    assert create[create.index("--name") + 1] == name
-    if failing == "create":
-        # The name is another container's: it is left alone.
-        assert calls == [create]
+    prefix = f"loom-moves-{os.getpid()}"
+    names = [f"{prefix}-ch-a", f"{prefix}-s3-18124", f"{prefix}-pg-1"]
+    removed = sorted(cmd[-1] for cmd in calls if cmd[:2] == ["docker", "rm"])
+    if keep:
+        assert removed == []
+        assert capsys.readouterr().out == "kept: " + " ".join(names) + "\n"
     else:
-        # A start that fails, such as on a port taken since `_free_port`, leaves this run's
-        # container, removed with the others.
-        assert calls[1:] == [["docker", "start", name], ["docker", "rm", "-f", "-v", name]]
+        assert removed == sorted(names)
 
 
 def test_a_merged_org_is_checked_for_what_a_merge_carries_alone() -> None:

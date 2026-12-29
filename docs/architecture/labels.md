@@ -4254,9 +4254,11 @@ row's person deletes a gone row kept for them, and an admin of the namespace a g
 labelled row, a gone row kept for a writer identity, or any row kept for a person who
 left. Whether the row's items are gone is read again, with sequential consistency, before
 the delete. Any other caller, a bot's token and any other id are answered
-`deleted: false`, as a missing row is. A kept row's open publication requests close as
-`gone`. MCP does not list the op and the dashboard offers no control, since the row reads
-for nobody and no drawer opens it: the assistant's Worklist card lists the entries, and
+`deleted: false`, as a missing row is. The answer serves no row, so it carries no
+`mirrored` mark: the check of which summaries the caller reads marks no mirror read
+(`per_item_scope.checking_rows`). A kept row's open publication requests close as `gone`.
+MCP does not list the op and the dashboard offers no control, since the row reads for
+nobody and no drawer opens it: the assistant's Worklist card lists the entries, and
 `loom worklist --namespace <ns> --kind label_item_gone` (or `--kind kept_person_inactive`)
 prints under each one the `loom call memory.delete_unreadable` that deletes it.
 

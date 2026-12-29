@@ -69,7 +69,11 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
+    async def every_replica_current_cached(migration: int) -> bool | None:
+        return True
+
     monkeypatch.setattr(instances, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state_cached", every_replica_current_cached)
     async with _in_process.stores():
         await revocation.refresh()
         app = HTTPApplication()

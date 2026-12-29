@@ -1047,11 +1047,6 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         if existing is not None and bool(getattr(existing, "memory_id", ""))
         else str(_uuid.uuid4())
     )
-    # A first write to this key and a new version of one that already existed both insert
-    # a row and reuse the same memory_id. This tells them apart: "learning something new"
-    # vs "restating what we had" is the question the writes panel asks.
-    had_existing_row = existing is not None
-
     # Server-decided provenance: the writer from the token, the class from the op +
     # source_trace convention; the body may only downgrade to external / imported.
     writer_actor = app_provenance.writer_actor()
@@ -1147,7 +1142,10 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # The request's other audit rows name the row it stores only to its readers.
         audit_label.note(memory_row)
     w.memory_id = memory_id
-    w.had_existing_row = had_existing_row
+    # False for a write served no live version of the key, which takes a new memory_id;
+    # true for a new version, which takes the row's own. The commit and the steps after
+    # the answer read it as `created` or `updated`.
+    w.had_existing_row = existing is not None
     w.writer_actor = writer_actor
     w.source_class = source_class
     w.memory_row = memory_row

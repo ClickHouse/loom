@@ -539,13 +539,13 @@ of such a version `imported`.
 
 A `memory.pin` that restates the live value keeps each of the row's `source_trace`,
 `source_class` and `source_resource_id` its request does not change: a pin of the same
-text says nothing about where the text came from. A trace or a resource id sent back as
-the row holds it is kept, not named, so a caller that reads a row and pins it with both
-keeps what one that sends neither keeps. The trace kept may be one only the server
-writes, and the class kept is the stored one, so a row that stores none keeps none and
-reads `imported`. A class sent back as a read names it is kept, not named, too:
-`imported` for a row that stores none, and for a decision's row the class a read names
-with the people of its record, which can be another than the one it stores
+text says nothing about where the text came from. A trace a request may carry, or a
+resource id, sent back as the row holds it is kept, not named, so a caller that reads a
+row and pins it with both keeps what one that sends neither keeps. The trace kept may be
+one only the server writes, and the class kept is the stored one, so a row that stores
+none keeps none and reads `imported`. A class sent back as a read names it is kept, not
+named, too: `imported` for a row that stores none, and for a decision's row the class a
+read names with the people of its record, which can be another than the one it stores
 ([provenance](../provenance.md#copied-text-reaching-a-model)). A pin that names
 `imported` for a decision's row that stores `external` keeps `external`, with no read of
 the record: a read names `imported` there when the record stores it, and stored it would
