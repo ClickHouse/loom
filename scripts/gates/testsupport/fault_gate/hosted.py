@@ -857,6 +857,8 @@ class HostedRunner(Runner):
         at a time, and two requests to one pod can meet the same process, so the second
         contended erasure goes to another pod. Only the erasures and their follow-up reads
         go to a named pod: the workload keeps the Service."""
+        # Before the pods are chosen, so none is scaled away while it is named.
+        await self.blocking(self.d.pin_hpa)
         self.eraser, second = await self.blocking(self.d.eraser_pods)
         self.wl.named["eraser"] = await self.blocking(self.d.pod_url, self.eraser)
         self.wl.named["eraser 2"] = await self.blocking(self.d.pod_url, second)

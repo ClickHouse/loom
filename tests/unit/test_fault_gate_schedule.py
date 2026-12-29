@@ -422,6 +422,7 @@ def test_an_outage_that_ends_before_its_heal_says_where(profile: str) -> None:
     ends = {
         "wait_resumed",
         "stop_loom",
+        "pass_holder",
         "ch_pass",
         "start_replica",
         "start_both_replicas",
@@ -433,7 +434,7 @@ def test_an_outage_that_ends_before_its_heal_says_where(profile: str) -> None:
         if step.restores:
             assert step.restores == open_fault != restored, f"{phase}: {step}"
             restored = step.restores
-        elif step.name in ends and open_fault and not step.closes:
+        elif step.name in ends and open_fault:
             assert restored == open_fault, f"{phase}: {step.name} ends {open_fault}'s outage"
         if step.closes:
             open_fault = ""

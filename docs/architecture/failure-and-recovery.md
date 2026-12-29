@@ -1857,12 +1857,13 @@ for it that a server took only after its heal or never, each contended erasure's
 status at the kill and the writes that saga met, the failover rebuild and reconcile times,
 and the copies of an erased write found outside the erasure's scope.
 
-A run that tested too little fails too (`unproven` in the report): a fault that met no
-write in progress, or a run in which no read of a key owed an acknowledged version. A
-fault met a write that was open as it began and failed with a 5xx, or that was sent before
-its outage ended and was acknowledged or left with an unknown outcome; one it only refused
-does not count. F2's dropped answer is judged by whether an insert met it instead. A fault
-can refuse every read, so the reads judged during each fault are reported, not gated.
+A run that tested too little fails too (`unproven` in the report): a fault during which
+the deployment neither served nor lost a write, or a run in which no read of a key owed an
+acknowledged version. A write counts when it was open as the fault began and failed with a
+5xx, or was sent before the outage ended and was acknowledged or left with an unknown
+outcome, whichever server took it; one that was only refused does not. F2's dropped answer
+is judged by whether an insert met it instead. A fault can refuse every read, so the reads
+judged during each fault are reported, not gated.
 
 `census.py` holds one row per mechanism: what it protects, its code anchors, the tests that
 already cover it and the gate's cases in each profile that covers it.

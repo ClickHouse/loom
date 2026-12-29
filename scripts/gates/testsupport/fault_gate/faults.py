@@ -141,8 +141,8 @@ class Runner:
         self.report["unproven"] += found
 
     def exit_code(self) -> int:
-        """The finished run's exit code: 1 for a violation, a phase past its budget or a fault
-        that proved nothing (`judge_faults`)."""
+        """The finished run's exit code: 1 for a violation, a phase past its budget, a fault
+        that proved nothing or a run that judged no read of a key (`judge_faults`)."""
         violations = any(o["violations"] for o in self.report["oracles"])
         return int(bool(violations or self.report["overruns"] or self.report["unproven"]))
 
@@ -919,11 +919,11 @@ def unproven(
     writes: Sequence[oracle.Write],
     judged: Sequence[float],
 ) -> list[str]:
-    """What a run without a violation still did not test: a fault that met no write before its
-    outage ended (`restored`, or its heal), and a run that judged no read of a key for its
-    version (`judged`). F2.drop is left out: `wait_dropped` reports one no insert met, and it
-    heals at that insert, so few writes fall in it. Reads are counted over the run, since a
-    fault can refuse every read."""
+    """What a run without a violation still did not test: a fault during which the deployment
+    neither served nor lost a write before its outage ended (`restored`, or its heal), and a
+    run that judged no read of a key for its version (`judged`). F2.drop is left out:
+    `wait_dropped` reports one no insert met, and it heals at that insert, so few writes fall
+    in it. Reads are counted over the run, since a fault can refuse every read."""
     opened = {f: t for f, kind, t in marks if kind == "open"}
     out = []
     for fault, kind, healed in marks:
@@ -931,13 +931,14 @@ def unproven(
             continue
         start, end = opened[fault], restored.get(fault, healed)
         if not any(_met(w, start, end) for w in writes):
-            out.append(f"{fault}: every write was refused while it held, or none was sent")
+            out.append(f"{fault}: no write was served or lost while it held")
     return out if judged else [*out, "no read of a key owed an acknowledged version"]
 
 
 def _met(w: oracle.Write, start: float, end: float) -> bool:
-    """Whether a fault that held from `start` to `end` met `w` in progress: a server took it,
-    or it was open as the fault began and failed. One sent later and refused met nothing."""
+    """Whether the deployment served or lost `w` while a fault held from `start` to `end`: a
+    server took it, or it was open as the fault began and failed. One sent later and refused
+    shows nothing. The server that took it need not be one the fault stopped."""
     if w.sent > end or w.answered < start:
         return False
     return w.acknowledged() or w.lost or (w.sent <= start and w.status >= 500)
