@@ -294,7 +294,10 @@ function OwnConnections({
                   {unavailable && <p className="m-0 mt-1 text-sm text-text-muted">{unavailable}</p>}
                   {refused && (
                     <>
-                      <p className="m-0 mt-1 break-words text-sm text-danger">{refused.line}</p>
+                      {/* Focus lands on the heading, so the line announces itself. */}
+                      <p role="alert" className="m-0 mt-1 break-words text-sm text-danger">
+                        {refused.line}
+                      </p>
                       {refused.hint && <p className="m-0 mt-1 text-sm text-text-muted">{refused.hint}</p>}
                     </>
                   )}

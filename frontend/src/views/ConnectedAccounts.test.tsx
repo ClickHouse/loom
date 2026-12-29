@@ -531,8 +531,9 @@ describe("A provider's refusal of the consent", () => {
   });
 
   // Fails when the reason the callback left is not on its provider's row, with the code and
-  // the hint, when it shows on another row, when it is read as markup, or when it outlives
-  // the page load (its cookie kept).
+  // the hint, when it shows on another row, when it is read as markup, when a screen reader
+  // is not told of it (focus lands on the heading), or when it outlives the page load (its
+  // cookie kept).
   it("says on the provider's row why it refused, once, as plain text", async () => {
     leave({ kind: "notion", error: "access_denied", description: "<b>Denied</b> by <script>x()</script>" });
     const { container } = render(<ConnectedAccounts />);
@@ -540,6 +541,7 @@ describe("A provider's refusal of the consent", () => {
       "Notion refused the connection: <b>Denied</b> by <script>x()</script> (access_denied)",
     );
     expect(line.closest("li")).toContainElement(screen.getByRole("heading", { name: "Notion" }));
+    expect(screen.getAllByRole("alert")).toContain(line);
     expect(screen.getByText("You, an admin or the provider may have declined the request.")).toBeInTheDocument();
     expect(container.querySelector("script, b")).toBeNull();
     expect(screen.getAllByText(/refused the connection/)).toHaveLength(1);
@@ -560,6 +562,23 @@ describe("A provider's refusal of the consent", () => {
     await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(api.listConnections).toHaveBeenCalledTimes(2));
     expect(screen.getByText("Google Drive refused the connection: unauthorized_client")).toBeInTheDocument();
+  });
+
+  // Fails when a provider that failed to finish the sign-in reads as having refused it.
+  it.each([
+    ["server_error", "", "Notion could not finish the sign-in: server_error"],
+    [
+      "temporarily_unavailable",
+      "Down for maintenance",
+      "Notion could not finish the sign-in: Down for maintenance (temporarily_unavailable)",
+    ],
+  ])("says the provider could not finish the sign-in on %s", async (error, description, words) => {
+    leave({ kind: "notion", error, description });
+    render(<ConnectedAccounts />);
+    const line = await screen.findByText(words);
+    expect(screen.getAllByRole("alert")).toContain(line);
+    expect(screen.getByText("Try again later.")).toBeInTheDocument();
+    expect(screen.queryByText(/refused/)).toBeNull();
   });
 
   // Fails when the refusal shows again on a later visit in the same page load.
