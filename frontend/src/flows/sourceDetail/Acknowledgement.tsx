@@ -62,7 +62,8 @@ export function Acknowledgement({
   // Its card (mail, ignored access columns) no longer says it needs the acknowledgement: the
   // stamp it holds takes none, and only a person's declaration of `none` again ends it, never
   // an assignment a bot or a service account sends again. A rule that does not say (an older
-  // server) names no declaration, which such a server would take whatever the card says.
+  // server, a card that could not be read) names no declaration, which such a server would
+  // take whatever the card says.
   const redeclare =
     declares && rule.upstream_rights === "none" && rule.acknowledgement_needed === false ? `${update} none` : "";
   const renew = async () => {

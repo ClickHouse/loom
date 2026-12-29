@@ -110,6 +110,14 @@ describe("Acknowledgement", () => {
           `Upstream rights not declared: its assigner declares them in Edit assignment, or a person with the admin role ${steps}`,
         ),
       ).toBeInTheDocument();
+      // The banner a reader sees past a deadline names the same steps.
+      cleanup();
+      card({ ...rule, acknowledgement_needed: needed, acknowledgement_due_at: DUE }, false, vi.fn(), true);
+      expect(
+        screen.getByText(
+          `Declaration due by ${listTimeTitle(DUE)}: from then it serves nothing until its assigner declares its upstream rights in Edit assignment, or a person with the admin role ${steps}.`,
+        ),
+      ).toBeInTheDocument();
     }
   });
 

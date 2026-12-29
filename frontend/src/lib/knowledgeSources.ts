@@ -470,7 +470,8 @@ export interface AccessRule {
    *  a declaration of `per_item`, a mapped spec, the mail or ignored access columns its card
    *  names); false only for a worker source that needs it for none of these: one that lacks
    *  nothing but its declaration, or holds only an acknowledgement or a stamp nothing needs
-   *  now, which a person's declaration of `none` ends. Null or absent from an older server. */
+   *  now, which a person's declaration of `none` ends. Null or absent from an older server,
+   *  or when the card of a worker source could not be read. */
   acknowledgement_needed?: boolean | null;
   /** Of a collection-wide worker source: its declaration of its upstream's rights, and
    *  when it was made; null while it has none. */
