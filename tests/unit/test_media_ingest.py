@@ -193,7 +193,6 @@ def stt(
     settings_override(document_extractors_json='{"audio": "http://stt", "video": "http://stt"}')
     extractors._declared.clear()
     extractors._unreadable.clear()
-    instances._fleet.clear()
 
     @contextlib.asynccontextmanager
     async def stream(org: str, ns: str, sha: str, **_: Any) -> AsyncIterator[AsyncIterator[bytes]]:
@@ -241,7 +240,11 @@ def stt(
     # The transcript fixture forbids extractor calls; a media job makes one, to its route.
     monkeypatch.setattr(ingest_run, "extract", extractors.extract)
     monkeypatch.setattr(blobs, "stream", stream)
+    # Under `machines.require_fleet` and the cached gates alike.
     monkeypatch.setattr(instances, "fleet_state", fleet_state)
+    monkeypatch.setattr(
+        instances, "fleet_state_cached", lambda m: fleet_state(instances.get_client(), m)
+    )
     monkeypatch.setattr(transcribed_audio, "seconds_today", seconds_today)
     monkeypatch.setattr(app_media, "write_worker_event", write_worker_event)
     monkeypatch.setattr(ingest_jobs, "running_in_lane", running_in_lane)
@@ -251,7 +254,6 @@ def stt(
     yield t
     extractors._declared.clear()
     extractors._unreadable.clear()
-    instances._fleet.clear()
 
 
 def _media_upload(w: World, data: bytes = AUDIO, filename: str = "standup.mp3", **over: Any) -> str:

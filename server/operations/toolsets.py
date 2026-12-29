@@ -136,6 +136,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person presents their own connected account to an observed source from their
         # own sign-in session: a session on their token must not present it.
         "knowledge.source.presenter_set",
+        # An org admin consolidates registrations of one upstream from its dry run, which
+        # names who loses reach: a person decides it, never a session on their token.
+        "knowledge.source.consolidate",
         # An org admin designates the source whose directory every source declaring org
         # group evidence trusts: a person decides it, never a session on their token.
         "org.set_identity_source",

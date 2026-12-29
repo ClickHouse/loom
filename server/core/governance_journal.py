@@ -157,12 +157,19 @@ OUTBOX_NS: Final = uuid.UUID("5f0c2e3a-6d4b-5e7f-9a1b-2c3d4e5f6a7b")
 # call.
 WRITE_ID: Final = "write_id"
 # The records that change nothing and are kept as evidence: a sealed audit checkpoint, an
-# evidence pack's manifest, an erasure's completion and an applied `loom reconcile`.
-# `evidence_change` builds each one `restrictive`, since it widens nothing, under a
-# `stable_record_id` that every attempt at it shares. A restore never applies one: it is
-# read when the journal is checked against what the stores hold.
+# evidence pack's manifest, an erasure's completion, an applied `loom reconcile` and a
+# step of a source consolidation, whose removal records itself. `evidence_change` builds
+# each one `restrictive`, since it widens nothing, under a `stable_record_id` that every
+# attempt at it shares. A restore never applies one: it is read when the journal is
+# checked against what the stores hold.
 EVIDENCE_KINDS: Final = frozenset(
-    {"audit.checkpoint", "compliance.export", "erasure.receipt", "restore.reconciled"}
+    {
+        "audit.checkpoint",
+        "compliance.export",
+        "erasure.receipt",
+        "restore.reconciled",
+        "source_consolidation",
+    }
 )
 
 
