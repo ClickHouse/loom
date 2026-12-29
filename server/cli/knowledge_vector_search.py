@@ -679,8 +679,7 @@ def _report_page(
     every org's from `EVERY_ORG_ROUTE`."""
     if body["org"] is None:
         asked = EVERY_ORG_ROUTE
-        # `connect` leaves the server with no trailing slash.
-        status, out = post_json(f"{args.server_url}{EVERY_ORG_ROUTE}", body, token)
+        status, out = post_json(f"{args.server_url.rstrip('/')}{EVERY_ORG_ROUTE}", body, token)
     else:
         asked = REPORT_OP
         status, out = post_op(args.server_url, REPORT_OP, body, token)

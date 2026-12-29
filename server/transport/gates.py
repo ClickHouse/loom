@@ -53,8 +53,8 @@ detail, an `isError` tool result); the decisions in between are made here, once:
   refused default's own refusal instead, and where the deployment sets no default, its
   code call that names no namespace is told which code namespaces it reads; over MCP, so
   is an unnamed code read of a client that names no checkout, where its caller cannot read
-  the default (`_default_not_read`); a refusal of a caller that reads the namespace ends
-  with the op's `refused_instead`).
+  the default (`_default_not_read`); a refusal of a caller that reads the namespace, or
+  of an op checked on no namespace, ends with the op's `refused_instead`).
 - `wildcard_refusal`: right after `authorize`, VALIDATION_FAILED for a write-shaped op
   whose namespace is `*` (`Operation.refuses_wildcard_namespace`), so a caller the gate
   refuses gets its 403 first.
@@ -705,14 +705,17 @@ async def _end_with_instead(
     op: Operation, refusal: PermissionError, auth: AuthInfo, target: Target
 ) -> None:
     """End the role gate's `refusal` of `op` with who makes the call and where
-    (`Operation.refused_instead`) when the caller reads the namespace. A caller the gate
-    keeps out of the namespace gets the refusal as it was, which tells it nothing about
-    the namespace. Changed in place, so the refusal keeps its class and `unverified`."""
+    (`Operation.refused_instead`) when the caller reads the namespace, or always when the
+    gate checks no namespace. A caller the gate keeps out of the namespace gets the
+    refusal as it was, which tells it nothing about the namespace. Changed in place, so the
+    refusal keeps its class and `unverified`."""
     from server.auth.authz import reads_for_wording
 
-    if not (op.refused_instead and target.org and target.namespace):
+    if not op.refused_instead:
         return
-    if not await reads_for_wording(auth, target.org, target.namespace):
+    if target.namespace is not None and not (
+        target.org and await reads_for_wording(auth, target.org, target.namespace)
+    ):
         return
     said = str(refusal)
     refusal.args = (f"{said}{'' if said.endswith('.') else '.'} {op.refused_instead}",)

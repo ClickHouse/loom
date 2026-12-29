@@ -1778,8 +1778,13 @@ def test_a_platform_admin_reads_every_orgs_report_on_its_route(
     from server.operations.base import Role
 
     world.sizes = [
-        store.Sized("memory", org, ns, "shared", 984_400, graphed=True)
-        for org, ns in (("acme", "open"), ("acme", "secret"), ("globex", "open"), ("x", "open"))
+        store.Sized("memory", org, ns, "shared", rows, graphed=True)
+        for org, ns, rows in (
+            ("acme", "open", 950_000),
+            ("acme", "secret", 984_400),
+            ("globex", "open", 1_000_000),
+            ("x", "open", 984_400),
+        )
     ]
     run(world)
     world.slots = world.slot_rows()
@@ -1811,7 +1816,7 @@ def test_a_platform_admin_reads_every_orgs_report_on_its_route(
     first = read(page_size=1)
     rest = read(page_size=1, cursor=first["next_cursor"])
     listed = [(e["org"], e["namespace"]) for e in first["entries"] + rest["entries"]]
-    assert sorted(listed) == [("acme", "open"), ("globex", "open")]
+    assert listed == [("globex", "open"), ("acme", "open")]
     assert rest["next_cursor"] is None and asked == [["acme", "globex"]] * 2
 
 

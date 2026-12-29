@@ -2394,7 +2394,7 @@ what your operators rely on:
 - `erasure.request` refuses a mirror, a code store or a derived shadow to every caller, and
   an erasure receipt that touched a mirror answers every caller codes only, with no mirror
   count.
-- Four reads moved: `audit.list` no longer takes `mirror_purges` (use
+- Four calls moved: `audit.list` no longer takes `mirror_purges` (use
   `audit.mirror_purges`), `credentials.list` refuses `scope: deployment` (use
   `POST /v1/admin/credentials.list`, which lists the deployment's own credentials and no
   org's), `knowledge.vector_search_report` refuses a call that names no org (use

@@ -167,7 +167,7 @@ describe("a branch's settings", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("lets a platform admin with a maintainer grant turn off org-wide reading", async () => {
+  it("lets an org admin with a maintainer grant turn off org-wide reading", async () => {
     answer({ ...SETTINGS, org_readable: true, trunk: true });
     render(<SettingsTab id={id} canEdit orgAdmin />);
     const editor = await change("Readable by the whole org");

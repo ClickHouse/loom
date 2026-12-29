@@ -969,22 +969,26 @@ MIRROR_ENTRY = ENTRY | {
 def _report_server(
     monkeypatch: pytest.MonkeyPatch, *pages: dict[str, Any], status: int = 200
 ) -> list[Call]:
-    """A server that answers the report's pages in turn; each op or route, and the body it
-    was sent."""
+    """A server, given with a trailing slash, that answers the report's pages in turn; each
+    op or route, and the body it was sent."""
     sent: list[Call] = []
     answers = list(pages)
+
+    def connect(args: argparse.Namespace) -> tuple[str, str]:
+        args.server_url = "http://loom.test/"
+        return "tok", "flag"
 
     def post_op(url: str, op: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
         sent.append((op, body))
         return status, answers.pop(0) if len(answers) > 1 else answers[0]
 
     def post_json(url: str, body: dict[str, Any], token: str) -> tuple[int, dict[str, Any]]:
-        sent.append((url[url.index("/v1/") :], body))
+        sent.append((url.removeprefix("http://loom.test"), body))
         return status, answers.pop(0) if len(answers) > 1 else answers[0]
 
-    monkeypatch.setattr(knowledge_source, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(knowledge_source, "connect", connect)
     monkeypatch.setattr(knowledge_source, "refused_for_agent", lambda source: False)
-    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
+    monkeypatch.setattr(cli, "connect", connect)
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", post_op)
     monkeypatch.setattr(cli, "post_json", post_json)

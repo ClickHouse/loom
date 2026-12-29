@@ -422,12 +422,11 @@ def _require_reach_admin(named: bool, org: str) -> None:
     (`named`), whatever LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY says. Anyone else, a
     platform admin included, is refused before any remote job. A call without a principal
     names it only where auth is off."""
+    if not named:
+        return
     auth = current_auth()
-    if auth is None:
-        admitted = not settings.auth_actually_required()
-    else:
-        admitted = authz.org_reach(auth, org)
-    if named and not admitted:
+    admitted = not settings.auth_actually_required() if auth is None else authz.org_reach(auth, org)
+    if not admitted:
         raise AuthInsufficientError("org_readable: an org admin's to set")
 
 
