@@ -165,8 +165,9 @@ async def plan(
 ) -> dict[str, Any]:
     """What a run of shard `shard_id` (one org's namespaces when `org` is named) would
     restore, from which backup, and the step an unfinished run resumes after; on a shard a
-    whole shard's restore replaced, what its database still holds (`_drop_lost`): a dry
-    run's answer, which writes nothing and refuses what `--apply` refuses."""
+    whole shard's restore replaced, what its database still holds (`_drop_lost`). A dry
+    run's answer: it writes nothing, and on a replaced shard refuses the flags `--apply`
+    refuses."""
     shard = await content_directory.get_shard(shard_id)
     run = await store.open_run(shard_id, org)
     if not org and _end_only(shard, run, warehouse=warehouse, database=database, backup=backup):
