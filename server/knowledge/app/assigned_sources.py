@@ -865,13 +865,15 @@ async def _mining_of(input: KnowledgeSourceWorkerAssignInput, plan: _Plan) -> _M
     last saw every live one do so (`fleet_at_cached`, false too when the fleet is unread)
     and before then stores nothing, so the source reads off, and the answer names
     `mining_default_unset` in `degraded`. A source whose documents are never mined stores
-    none."""
+    none. A later call's switch over controls this build cannot read is refused here
+    (`source_ops.merged_mining`), as its write would be after the call's first writes."""
     _require_minable(input, plan)
     sent = input.mine_decisions
     if not plan.created or mining.refusal(plan.row):
         later = _later_switch(input, plan)
         if later is not None:
             await machines.require_fleet(ch.get_client(), mining.DECISION_MINING_MIGRATION)
+            await source_ops.merged_mining(plan.row, None, later)
         return _Mining(switch=later)
     origin = mining_defaults.source_origin(plan.row.kind, input.shape)
     if sent is not None:
