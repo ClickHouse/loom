@@ -310,6 +310,17 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/schema/content_migrate.py": {
         ("set_figure", "ALTER TABLE", "{quote_identifier(name)}"): 1
     },
+    # A content shard's masking and compaction passes, and the delete of the access groups
+    # no row references: each table is one of the shard's own.
+    "server/erasure/store/content_passes.py": {
+        ("mask_sql", "DELETE FROM", "{table}"): 1,
+        ("apply_mask", "ALTER TABLE", "{_table(table, DROPPED)}"): 1,
+        ("rewrite_patched", "ALTER TABLE", "{_table(table, PATCHED)}"): 1,
+    },
+    "server/knowledge/store/access_groups.py": {("delete", "DELETE FROM", "{table}"): 1},
+    # A decision's move between the stores of its collection: its keyed rows and edges, a
+    # fixed list of memory and decision tables (`_BY_KEY`, `_BY_IDS`, `_REVIEWS`, `_EDGES`).
+    "server/memory/store/decision_moves.py": {("_Copy.insert", "INSERT INTO", "{self.table}"): 1},
     # `loom deployment move`: its staging copies and the target's partitions of the copied
     # Loom tables, on the target's own ClickHouse (`create_staging`'s drop is also each
     # `loom instance absorb` pass's); a cell refuses both commands.
@@ -488,6 +499,8 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/backup_groups.py": {("truncate_statement", "TRUNCATE TABLE", "{table}"): 1},
     "server/cli/backup.py": {
         ("_take_backup_definitions", "ALTER TABLE", "{table}"): 1,
+        # The fetch token column of the repository registry, a mirror of its Postgres head.
+        ("_take_backup_definitions", "ALTER TABLE", "{pg_code_repos.TABLE}"): 1,
         ("_take_backup_definitions", "DROP TABLE IF EXISTS", "{copy}"): 1,
         ("_read_unsure", "DROP TABLE IF EXISTS", "{copy}"): 1,
     },
@@ -812,7 +825,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("HeadTable.__init__", "UPDATE", "{table}"): 1,
     },
     "server/knowledge/store/chunks.py": {
-        ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1
+        ("_record_supersessions", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1,
+        ("carry_retirements", "INSERT INTO", "{SUPERSESSIONS_TABLE}"): 1,
     },
     # An `ivf` scope's deletes. Of the coded copy (`COPY_TABLE`, loom.chunk_ivf): the rows
     # its rewrite moved, the rows of the former cluster a split copied, the copies of a

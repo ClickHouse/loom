@@ -252,7 +252,14 @@ async def test_a_user_erasure_deletes_the_proposals_quoting_the_users_documents(
     version of a proposal quoting one goes, and so does one naming the user as its
     document's writer, also for a user with no document left. A proposal quoting another
     writer's document, or the user's address in another namespace, stays."""
-    ch = KeptCH(tmp_path, ddl("decision_proposals"), ddl("documents"))
+    # A background merge would fold the two versions of p1 into one before they are counted.
+    no_merges = "MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1"
+    ch = KeptCH(
+        tmp_path,
+        ddl("decision_proposals"),
+        ddl("documents"),
+        f"ALTER TABLE loom.decision_proposals {no_merges}",
+    )
     await ch.execute(
         "INSERT INTO loom.documents (org, namespace, source_uri, user_id) VALUES"
         " ('o', 'docs', 'doc.md', 'u'), ('o', 'docs', 'other.md', 'w')"

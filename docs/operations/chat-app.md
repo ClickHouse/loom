@@ -269,8 +269,8 @@ token again and reads acting for them when none comes, which reads less; the tur
 replays no answer.
 
 Without a token the answer reads acting for the asker, and after it the asker gets
-Loom's consent link: "To include documents only you can open, let the app read as you
-here: _link_. The link works for a short time; send "_word_" here for a new one. The app
+Loom's consent link: "To include documents you can open but this app cannot, let it read as
+you here: _link_. The link works for a short time; send "_word_" here for a new one. The app
 reads as you only in this conversation, and you can revoke this in Loom under Settings →
 Connected accounts → Bots that read as you." _word_ is `ui.commands.sources`, the
 command that shows a fresh link at any time; the expired callback page names it too.

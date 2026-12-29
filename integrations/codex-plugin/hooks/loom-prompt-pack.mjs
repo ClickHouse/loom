@@ -118,6 +118,7 @@ import {
   codeLookup,
   editPointer,
   definitionPathPointer,
+  dispatchPointer,
   requestsRecheck,
   lookupBody,
   packPayload,
@@ -251,6 +252,7 @@ function tracebackText(lookup, response, repo, token) {
 
 function renderLookup(lookup, body, response, repo, token) {
   if (!response || response.abstain || response.ambiguous) return "";
+  if (lookup.dispatch) return dispatchPointer(lookup, response, repo, token);
   if (lookup.op === "code.edit_context") {
     if (lookup.traceback) return tracebackText(lookup, response, repo, token);
     if (lookup.localRead) return editPointer(lookup.name, response, token);

@@ -1345,6 +1345,15 @@ maps `"paid"` to `notify`, the name is `notify`. An inline dictionary works too.
 Inspect the name's definition to check what runs. Duplicate or computed
 keys, updates and indirect values leave the selection out.
 
+For one such site, `code.callers` and `code.callees` can also return
+`selection.candidate`. It gives the line of a direct import in the
+dispatching file (`import_line`), the `path` and `line` of the function
+definition and the indexed `head` checked for the read. This is a static
+candidate. The check requires one matching indexed module, an include
+edge and complete retained text matching the indexed Git hash of each
+file. It skips files over 16 KiB, 16 chunks or 256 lines and spends at
+most half the remaining scan time on this lookup.
+
 The scan reads up to four current indexed function bodies, starting with
 the requested functions. It shows up to eight sites and counts additional
 sites it found in `boundaries_more`. It skips overlays, impact summaries
