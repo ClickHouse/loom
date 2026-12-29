@@ -121,7 +121,7 @@ def _module(path: str, source: bytes) -> list[Any]:
 
 def imported(
     path: str, source: bytes, owner: str, first: int, last: int, name: str
-) -> tuple[int, list[str]] | None:
+) -> tuple[int, str, list[str]] | None:
     """Locate the unshadowed import in the same module as the dispatch."""
     items = _module(path, source)
     if not items or path.count("/") > 6:
@@ -155,7 +155,7 @@ def imported(
     paths = import_candidates(path, module)
     if not 0 < len(paths) <= 64:
         return None
-    return matches[0].start_point[0] + 1, paths
+    return matches[0].start_point[0] + 1, module, paths
 
 
 def definition_line(path: str, source: bytes, name: str) -> int:

@@ -7,6 +7,7 @@ import asyncio
 from server.code.app.symbol.flow import _Read
 from server.code.domain.anchor import bare_name
 from server.code.domain.dispatch_selection import definition_line, imported
+from server.code.domain.extract.lang_python import first_present_candidate, roots_for
 from server.code.domain.extract.treesitter import file_symbol_id
 from server.code.domain.flow import Row
 from server.code.domain.git_blob import blob_sha
@@ -107,26 +108,39 @@ async def _target(read: _Read, site: Row) -> Row | None:
     )
     if not result:
         return None
-    line, paths = result
+    line, spec, paths = result
     paths = [p for p in paths if read.allowed(p)]
-    if not paths:
+    # A file edge might come from a different import. Python does not
+    # resolve an absolute name relative to the importing package.
+    markers = (
+        []
+        if spec.startswith(".")
+        else [
+            f"{root}/__init__.py"
+            for root in roots_for(path)
+            if root and path.startswith(root + "/")
+        ]
+    )
+    wanted = list(dict.fromkeys([*paths, *markers]))
+    if not paths or len(wanted) > _LIMIT or not all(map(read.allowed, markers)):
         return None
-    files = await read.repo.file_rows_for_paths(read.org, read.ns, paths)
-    if len(files) != 1:
-        return None
-    target, record = next(iter(files.items()))
+    files = await read.repo.file_rows_for_paths(read.org, read.ns, wanted)
+    target = first_present_candidate(path, spec, set(files))
     if (
         target not in paths
+        or len(set(files).intersection(paths)) != 1
         or target in read.files
         or not target.endswith(".py")
         or not await _includes(read, path, target, file["indexed_commit"])
     ):
         return None
-    source = await _source(read, target, record)
+    source = await _source(read, target, files[target])
     if not source or not (start := await asyncio.to_thread(definition_line, target, source, name)):
         return None
-    # The enclosing snapshot checks both file rows again before publishing.
-    read.files[target] = record
+    # The enclosing snapshot checks the files and markers again.
+    if any(p in read.files and read.files[p] != row for p, row in files.items()):
+        return None
+    read.files.update(files)
     return dict(path=target, line=start, import_line=line)
 
 

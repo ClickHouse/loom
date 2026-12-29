@@ -243,3 +243,16 @@ async def test_candidate_requires_complete_current_text(
         monkeypatch.setattr(settings, "embedding_model", "")
     graph.source_chunks_for_span = changed
     assert not await _site(graph)
+
+
+@pytest.mark.parametrize("spec", ["work", ".work", "jobs.work"])
+async def test_a_sibling_include_can_belong_to_another_import(
+    graph: Any, modules: dict[str, str], spec: str
+) -> None:
+    # The first import supplies a file edge to .work. Inside a package,
+    # an absolute import of work must not borrow that edge.
+    modules["src/jobs/__init__.py"] = ""
+    modules[_ITEM] += "\ndef delay(task): return task\n"
+    modules[_OWNER] = _OWNER_TEXT.replace("jobs.other", ".work").replace("jobs.work", spec)
+    expected = {} if spec == "work" else dict(path=_ITEM, line=3, import_line=2, head=SHA)
+    assert await _site(graph) == expected
