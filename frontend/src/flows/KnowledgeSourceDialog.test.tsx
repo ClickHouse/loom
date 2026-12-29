@@ -512,7 +512,7 @@ describe("AddSourceDialog", () => {
     // What transcribing them takes is the field's own line, said once, not the checkbox's.
     expect(field).toHaveAccessibleDescription(
       expect.stringContaining(
-        "Every audio and video file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily allowance for it; Check warns when it has none.",
+        "Every audio and video file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.",
       ),
     );
     expect(document.body.textContent?.match(/transcribed/g)).toHaveLength(1);
@@ -1768,9 +1768,9 @@ describe("CheckSourceDialog", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  // Fails when a check at a daily allowance of 0, under which nothing is transcribed,
+  // Fails when a check at a daily quota of 0, under which nothing is transcribed,
   // shows that line as plain text rather than as the warning the File types line promises.
-  it("shows a daily allowance of 0 as a warning on a source's check", async () => {
+  it("shows a daily quota of 0 as a warning on a source's check", async () => {
     vi.mocked(checkKnowledgeSource).mockResolvedValue({
       name: "design-docs",
       reachable: true,

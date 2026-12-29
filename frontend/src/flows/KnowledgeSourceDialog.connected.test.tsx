@@ -284,7 +284,7 @@ describe("connected account to document source", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
     expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveAccessibleDescription(
       expect.stringContaining(
-        "Every audio and video file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily allowance for it; Check warns when it has none.",
+        "Every audio and video file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.",
       ),
     );
     await check();

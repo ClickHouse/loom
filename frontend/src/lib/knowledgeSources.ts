@@ -4297,7 +4297,7 @@ const MEDIA_KINDS = ["audio", "video"] as const;
 export function mediaKindsNotice(include: readonly string[]): string {
   const kinds = MEDIA_KINDS.filter((k) => include.includes(k));
   if (!kinds.length) return "";
-  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily allowance for it; Check warns when it has none.`;
+  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for and a daily quota above 0 for this namespace; Check warns when it has none.`;
 }
 
 /** The File types field's refusal when it names no type. */

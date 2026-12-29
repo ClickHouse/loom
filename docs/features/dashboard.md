@@ -459,9 +459,9 @@ default patterns, and it shows as partly ticked while the field names only some 
 A chip under the field per type Loom reads from Drive adds its pattern, and **Use the
 default file types** puts the default patterns back. An audio or video pattern adds a
 line saying every file of that kind is pulled, and transcribed where the deployment has
-a speech-to-text service it can run or pay for and a daily allowance for it, with Check
-warning when it has none. Check and Add stay off while the field names a type Loom can't
-read, a file name, a path, a wildcard, or nothing
+a speech-to-text service it can run or pay for and a daily quota above 0 for the
+namespace, with Check warning when it has none. Check and Add stay off while the field
+names a type Loom can't read, a file name, a path, a wildcard, or nothing
 ([the patterns](knowledge.md#document-sources)).
 
 For the kind **Slack channels** (a namespace admin's shared credential), the form takes
