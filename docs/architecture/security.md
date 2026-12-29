@@ -4925,13 +4925,14 @@ served past that bound still never reaches the answer:
   gives none of what a read withheld for the audience.
 - **Each item decides by its label, in a closed order.**
 
-  | Item label                                                        | `public` | `everyone` | a group or a person                                                         |
-  | ----------------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------- |
-  | `public`                                                          | read     | read       | read                                                                        |
-  | `internal`                                                        | withheld | read       | read                                                                        |
-  | `group:<id>` or `user:<person>`, refined for the audience         | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
-  | `members`, `restricted:<namespace>`                               | withheld | withheld   | read when the audience reads the namespace                                  |
-  | `labelled`, `item_access`, `personal`, `unknown`, any other label | withheld | withheld   | withheld                                                                    |
+  | Item label                                                | `public` | `everyone` | a group or a person                                                         |
+  | --------------------------------------------------------- | -------- | ---------- | --------------------------------------------------------------------------- |
+  | `public`                                                  | read     | read       | read                                                                        |
+  | `internal`                                                | withheld | read       | read                                                                        |
+  | `group:<id>` or `user:<person>`, refined for the audience | withheld | withheld   | read when it is the audience's own spelling, unless refined from `labelled` |
+  | `members`, `restricted:<namespace>`                       | withheld | withheld   | read when the audience reads the namespace                                  |
+  | `item_access`                                             | withheld | withheld   | read by a group when served from a copy admitted for it; else withheld      |
+  | `labelled`, `personal`, `unknown`, any other label        | withheld | withheld   | withheld                                                                    |
 
   A label refined from `labelled` reads `labelled`, whichever audience it names: a read
   names a derived shadow's row, or a row of a namespace whose settings carry a default
@@ -4941,6 +4942,16 @@ served past that bound still never reaches the answer:
   read notes each namespace it refined so, and an item labelled the audience's target in
   one of them, or naming no namespace while the read noted any, is withheld as
   `labelled`.
+
+  An `item_access` item reaches an answer for a group only as a per-item copy that a
+  bot's read admitted under a group its
+  [audience admission](#per-item-content-under-an-audience-bound-to-a-bot) names: the
+  copy's list admits every member, every accountable person and the person the bot acts for.
+  The read's check (`ReadPlan.check`) notes each copy it admits
+  (`audience_label.note_admitted_copy`), and the read notes, as it labels its reply, each
+  item it serves from one, by the namespace and ref the label names
+  (`note_labelled_item`). Any other `item_access` item, of the same namespace too, is
+  withheld, and so are two copies under one name when the read admitted only one.
 
   Whether the audience reads a namespace is looked up once per result for all its
   `members` and restricted items (`reach.audience_allows`). A lookup that fails ends the

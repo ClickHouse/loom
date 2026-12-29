@@ -63,7 +63,7 @@ import pytest
 from server.core import pg
 from server.memory.app import decision_lineage_write as placing
 from tests.integration import _versions as v
-from tests.integration._resources import unique_org
+from tests.integration._resources import granted_to_everyone, unique_org
 
 pytestmark = pytest.mark.asyncio
 
@@ -133,40 +133,6 @@ def _pinned(monkeypatch: pytest.MonkeyPatch, hits: Mapping[str, Sequence[str]]) 
     monkeypatch.setattr(placing, "_decision_hits", decision_hits)
 
 
-async def _granted_to_everyone(org: str, *names: str) -> None:
-    """Collections of `org`, each granted to everyone in it, as collection.create and
-    grants.create write them: a row that reads one carries a removal of it."""
-    from server.core import grant_cache
-    from server.identity.store import collections as collections_repo
-    from server.identity.store import grants as grants_repo
-
-    for n in names:
-        await collections_repo.write(collections_repo.collection_row(org, n))
-    await grant_cache.changed(org, kind=grant_cache.COLLECTIONS)
-    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
-    await grants_repo.insert_rows(
-        [
-            {
-                "org": org,
-                "namespace": n,
-                "subject": "everyone",
-                "role": "viewer",
-                "status": "active",
-                "pending_role": None,
-                "pending_since": None,
-                "granted_at": now,
-                "granted_by": "user:admin@example.com",
-                "revoked_at": None,
-                "expires_at": None,
-                "reason": "",
-                "version": time.time_ns(),
-            }
-            for n in names
-        ]
-    )
-    await grant_cache.changed(org, ["everyone"])
-
-
 async def _add_labelled(org: str, namespace: str, uri: str, content: str, removal: str) -> None:
     """Write the document with a label that carries `removal`, as a labelled write stores
     one: its removal entry in the namespace's summary, then the document."""
@@ -205,7 +171,7 @@ async def test_a_decision_keeps_its_removal_and_passes_it_to_a_candidate_compare
     the model was shown beside a candidate leaves the candidate without its removal."""
     held = f"col-held-{uuid.uuid4().hex[:6]}"
     removal = f"{held}#0:everyone"
-    await _granted_to_everyone(org, held)
+    await granted_to_everyone(org, held)
     key = v.key()
 
     await _add_labelled(org, NS, URI, v.doc(v.THREE), removal)
@@ -283,7 +249,7 @@ async def test_a_history_version_carries_the_removal_and_none_is_served_once_it_
 
     held = f"col-held-{uuid.uuid4().hex[:6]}"
     removal = f"{held}#0:everyone"
-    await _granted_to_everyone(org, held)
+    await granted_to_everyone(org, held)
     key = v.key()
     await _add_labelled(org, NS, URI, v.doc(v.THREE), removal)
     assert v.action(await _mine(org, NS, URI), key) == "written"
@@ -313,7 +279,7 @@ async def test_a_link_scopes_decision_is_compared_only_when_it_carries_no_remova
 
     tag = uuid.uuid4().hex[:6]
     held, other = f"col-held-{tag}", f"col-other-{tag}"
-    await _granted_to_everyone(org, held, other)
+    await granted_to_everyone(org, held, other)
     key = v.key()
 
     async def link_scopes(org: str, scope: Any) -> list[str]:
@@ -369,7 +335,7 @@ async def test_a_current_version_and_a_proposal_carry_the_removal_and_none_is_se
 
     held = f"col-held-{uuid.uuid4().hex[:6]}"
     removal = f"{held}#0:everyone"
-    await _granted_to_everyone(org, held)
+    await granted_to_everyone(org, held)
     key = v.key()
     await _add_labelled(org, NS, URI, v.doc(v.THREE), removal)
     assert v.action(await _mine(org, NS, URI), key) == "written"
@@ -411,7 +377,7 @@ async def test_two_link_scopes_link_two_candidates_on_each_side(
 
     tag = uuid.uuid4().hex[:6]
     a, b = f"col-a-{tag}", f"col-b-{tag}"
-    await _granted_to_everyone(org, a, b)
+    await granted_to_everyone(org, a, b)
     retries, backups = v.key(), decision_key("design:fake", "Storage > Backups")
     a_removed, b_removed = f"{a}#0:everyone", f"{b}#0:everyone"
 
@@ -524,7 +490,7 @@ async def test_a_restatement_across_link_scopes_is_linked_whichever_side_was_min
     from server.memory.app import decision_history
 
     wide = f"col-wide-{uuid.uuid4().hex[:6]}"
-    await _granted_to_everyone(org, wide)
+    await granted_to_everyone(org, wide)
     key = v.key()
 
     async def link_scopes(org: str, scope: Any) -> list[str]:
