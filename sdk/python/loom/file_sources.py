@@ -1123,7 +1123,7 @@ def _document(
             start = length
             word = token[0]
             entry = memo.get(word)
-            # Stream large identifiers and new spellings once the table fills.
+            # Stream long identifiers so they still stop at the term budget.
             if entry is None and _MEMO_WORDS and len(word) <= _MEMO_CHARACTERS:
                 terms = tuple(map(digest, _roots(word)))
                 entry = terms, _literal(word) if terms else None
