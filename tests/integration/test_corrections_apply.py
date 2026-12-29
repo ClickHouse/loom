@@ -854,20 +854,24 @@ async def test_the_plan_read_serves_no_change_for_published_objects_the_column_r
     cid, sha = await _awaiting(team, ann, plan, [f"memory:{fact['memory_id']}"])
     accepted = await _accept(team, bob, cid, sha)
     assert accepted.status_code == 200, accepted.text
-    outcomes = {o["item"]: o for o in accepted.json()["outcomes"]}
-    assert [(name, o["state"]) for name, o in outcomes.items()] == [
+    answer = accepted.json()
+    assert [(o["item"], o["state"]) for o in answer["outcomes"]] == [
         ("price", "applied"),
         ("refund", "applied"),
         ("tiers", "applied"),
     ]
+    outcomes = {o["item"]: o for o in answer["outcomes"]}
     seen = await _read(team, bob, cid)
     assert [(item["item"], item["target_changed"]) for item in seen["plan"]] == [
         ("price", False),
         ("refund", False),
         ("tiers", False),
     ]
-    for name, item in zip(outcomes, plan, strict=True):
-        key = "pricing/plan" if name == "price" else item["target"]["memory_key"]
+    for key, name in (
+        ("pricing/plan", "price"),
+        ("pricing/refund", "refund"),
+        ("pricing/tiers", "tiers"),
+    ):
         row = await _row(team.org, team.ns, key)
         assert row["source_trace"] == f"correction:{cid}:{name}"
         served = await team.call(bob, "memory.get", agent="cli", memory_key=key)

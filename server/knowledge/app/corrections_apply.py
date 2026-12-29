@@ -76,9 +76,10 @@ log = logging.getLogger(__name__)
 
 # One accept holds the correction's claim for the resume read, the recheck, every item's
 # write and outcome and the reports' lines: ten items, each one memory write, one point
-# read of the written row and one row version, with one promotion for a definition; then
-# ten reports, each one read of what its item published and one report write, and one
-# row version for their lines.
+# read of the written row and one row version, and for a definition one preflight (a read
+# of the shared definitions and a sensitivity grade) and one promotion; then ten reports,
+# each one read of what its item published and one report write, and one row version for
+# their lines.
 CLAIM_TTL_S = 120.0  # not a setting: one accept's bound, not a capacity
 CLAIM_WAIT_S = 5.0  # not a setting: how long a second reviewer waits their turn
 
