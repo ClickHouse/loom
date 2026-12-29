@@ -149,7 +149,7 @@ _SKEW_REFRESH_S = 60.0
 # not a setting: it stays below `_TRANSIT_S`, past which a late reading refuses every send.
 _SLOW_SAMPLE_S = 5.0
 # When the clock is measured again after a slow or a failed reading.
-# not a setting: soon beside `_SKEW_REFRESH_S`, and no more than one statement in 5 s.
+# not a setting: soon beside `_SKEW_REFRESH_S`, and it paces the repeats on a slow ClickHouse.
 _SLOW_REFRESH_S = 5.0
 # The client the watcher runs on; the settle uses it too.
 _watch_ch: Any = None

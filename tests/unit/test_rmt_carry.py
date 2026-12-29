@@ -888,7 +888,8 @@ async def test_a_quick_reading_follows_a_server_clock_that_stepped_back(
 async def test_sends_that_find_the_clock_due_wait_for_one_reading(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A reading that fails is not repeated by each send that waited for it."""
+    """A reading that fails is not repeated by each send that waited for it, and is by the
+    first one five seconds later."""
     server = _SampledClock(monkeypatch)
     await server.read_after(0.0, stall=0.0)
     for fail in (False, True):
@@ -897,6 +898,9 @@ async def test_sends_that_find_the_clock_due_wait_for_one_reading(
         before = server.asked
         await asyncio.gather(*(rmt_carry.measure_server_clock(server) for _ in range(5)))
         assert server.asked == before + 1
+    server.fail = False
+    assert await server.read_after(1.0, stall=0.0) == (False, 0.0)
+    assert await server.read_after(5.0, stall=0.0) == (True, 0.0)
 
 
 def test_a_host_clock_step_does_not_move_the_servers_clock(
