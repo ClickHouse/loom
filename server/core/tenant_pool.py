@@ -16,7 +16,8 @@ heavy keys there are (docs/architecture/failure-and-recovery.md#tenant-reserve).
 The key is the org of the running request's tenant slot (`current_key`), "-" for a request
 that holds none and outside a request, where a route or a task that works for one org may
 take that org's key (`set_key`), as the evidence pack route and the read of an org's
-namespace classification do. A unit taken before its request's key is known counts in the
+namespace classification do. A code index status counts under the org of its namespace,
+whichever call started it. A unit taken before its request's key is known counts in the
 pool's total alone until the request claims it (`claim`), which the rule may refuse. Only a
 process that serves requests keeps the reserve: at 0, the default, and in the workers child
 or a command, a pool admits as a plain counter or semaphore does, room only and first come

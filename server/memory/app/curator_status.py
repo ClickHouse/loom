@@ -169,7 +169,7 @@ _computing = TenantPool(lambda: CALLS_AT_ONCE)
 @contextlib.asynccontextmanager
 async def _turn() -> AsyncIterator[None]:
     """One of the process's `CALLS_AT_ONCE` turns for the caller's tenant key, waited
-    for until one is free. The turns keep the tenant reserve."""
+    for until one the key may take is free. The turns keep the tenant reserve."""
     turns, key = _computing, current_key()
     await turns.enter(None, key)
     try:
