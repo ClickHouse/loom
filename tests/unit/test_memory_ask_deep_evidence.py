@@ -1005,7 +1005,7 @@ async def test_the_window_rows_of_a_memory_with_a_scoped_row_take_none_of_the_ro
     assert [r["content"] for r in checked] == ["the m1 scoped turn", *said[: cap - 1]]
 
 
-async def test_more_memories_than_the_picks_share_one_total_row_bound(
+async def test_more_memories_than_the_picks_share_the_row_cap(
     checked: list[dict[str, Any]],
 ) -> None:
     """One pick can open several memories: a record of a writer that named no agent names
@@ -1046,25 +1046,6 @@ async def test_more_memories_than_the_picks_share_one_total_row_bound(
     assert [r["content"] for r in checked] == [
         f"{m} turn {i}." for m in linked for i in range(kept[m])
     ]
-
-
-def test_the_row_cap_takes_a_row_of_each_memory_in_turn_and_keeps_the_rows_order() -> None:
-    """Three memories of four, one and three rows. A cap of six, taken a row of each
-    memory in turn, takes the first memory's fourth row and the third's last; under a cap
-    of four every memory still keeps a row; a cap above their number keeps them all. The
-    kept rows stay in the order they came in."""
-    rows = [
-        *(_row("a", "window", False, f"a{i}") for i in range(4)),
-        _row("b", "window", False, "b0"),
-        *(_row("c", "window", False, f"c{i}") for i in range(3)),
-    ]
-
-    def kept(total: int) -> list[str]:
-        return [r["content"] for r in deep._capped_rows(rows, total=total)]
-
-    assert kept(6) == ["a0", "a1", "a2", "b0", "c0", "c1"]
-    assert kept(4) == ["a0", "a1", "b0", "c0"]
-    assert kept(100) == [r["content"] for r in rows]
 
 
 async def test_an_opened_row_is_shown_beside_another_row_of_its_key(env, monkeypatch) -> None:

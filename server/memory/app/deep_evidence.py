@@ -22,7 +22,7 @@ Shape:
    markers, so a whole-window memory cannot expand into its whole conversation, nor a
    memory of many short turns fill the block. Before those bounds the rows that can
    open are capped, a row of each memory in turn, so a memory of many links leaves the
-   others their rows. While the ask holds unattested `external` rows out of its pool, a
+   others a share. While the ask holds unattested `external` rows out of its pool, a
    turn probation holds is not opened.
 3. `render_raw_evidence` — the block the synthesizer reads, each turn dated,
    tagged with a role of a closed set and labelled with each key the prompt shows its
@@ -46,7 +46,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
-from server.code.domain.spread import round_robin_by_file
+from server.code.domain.spread import spread_in_order
 from server.core import label_scope
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
@@ -280,7 +280,7 @@ def _evidence_sql(in_scope: str) -> str:
 
 # The joined rows of all the opened memories that reach the high-content check, which
 # reads each whole, and the character bounds, taken a row of each memory in turn
-# (`_capped_rows`). One extraction call links a memory to every turn of its window when
+# (`spread_in_order`). One extraction call links a memory to every turn of its window when
 # it finds no turn that supports it, and a memory that later calls restate gains their
 # links, so one memory can hold more links than this.
 _RAW_EVIDENCE_ROW_CAP: Final = 400
@@ -332,19 +332,6 @@ def _is_scoped(row: Mapping[str, Any]) -> bool:
     """Whether the joined `row` links its memory to a turn by a scoped support type with
     a real span."""
     return str(row.get("support_type") or "") in _SCOPED_SUPPORT and bool(row.get("scoped_span"))
-
-
-def _capped_rows(rows: Sequence[dict[str, Any]], *, total: int) -> list[dict[str, Any]]:
-    """At most `total` of the joined `rows`, in the rows' order, taken a row of each
-    memory in turn (`round_robin_by_file`, by memory): the first row of every memory, then
-    the second of every memory, and so on. The rows sort by memory key, so a cut in that
-    order would leave the memories sorted last no row as soon as the first ones hold
-    `total` links between them. Taken in turn, every memory keeps a row while the memories
-    are no more than `total`, each keeps as many as the next to within one, and a memory
-    of few rows leaves the rest of its share to the others. A memory keeps its first
-    rows, so the cap cuts its newest ones."""
-    picked = round_robin_by_file(range(len(rows)), lambda at: rows[at]["memory_id"])[:total]
-    return [rows[at] for at in sorted(picked)]
 
 
 def _shown_keys(link: Mapping[str, Any], cited: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
@@ -473,9 +460,9 @@ async def fetch_raw_evidence(
     256-row granules keep the read to the rows asked for). The join is done
     here, and rows are ranked per memory with scoped support types first and a real span
     before a (0,0) one, then oldest first — the order a one-statement FINAL JOIN FINAL
-    gives, so the caps below see the same rows. The row cap (`_capped_rows`) bounds the
-    rows that can open, a row of each memory in turn, so a memory of many links leaves the
-    others theirs. The character caps, per memory and in total, which both count a turn as
+    gives, so the caps below see the same rows. The row cap bounds the rows that can open,
+    a row of each memory in turn (`spread_in_order`), so a memory of many links leaves the
+    others a share. The character caps, per memory and in total, which both count a turn as
     the block the turns render to holds it, are applied in Python (`_bounded_turns`) so
     the statements stay simple and the caps are exact.
     """
@@ -520,8 +507,14 @@ async def fetch_raw_evidence(
     # so they take none of the row cap.
     has_scoped = {r["memory_id"] for r in joined if _is_scoped(r)}
     rows = [r for r in joined if _is_scoped(r) or r["memory_id"] not in has_scoped]
-    rows = _capped_rows(
-        _unheld_rows(rows, hits, cited) if held_out else rows, total=_RAW_EVIDENCE_ROW_CAP
+    # The row cap, taken a row of each memory in turn: the rows sort by memory key, so a
+    # cut in that order would leave the memories sorted last no row. Each memory keeps
+    # its first rows, as many as the next to within one, and one of few rows leaves the
+    # rest of its share to the others.
+    rows = spread_in_order(
+        _unheld_rows(rows, hits, cited) if held_out else rows,
+        _RAW_EVIDENCE_ROW_CAP,
+        lambda row: row["memory_id"],
     )
     # A turn that reads as high never reaches the synthesis prompt. The check reads
     # each turn whole, so it runs in a thread, off the event loop.
