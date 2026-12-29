@@ -1310,11 +1310,12 @@ the administrator who approves the profile approves them too.
 
 - `namespace`: every reader of the source's namespace reads every copy. The profile maps
   no access column, or sets `acl_columns: ignore`, and then no statement reads one. Each
-  commit of a turn tells the server what the profile does with the access columns. A
-  source whose profile sets `ignore` needs a person's acknowledgement whatever it
-  declares in `upstream_rights`, as the table's rows keep access the copies do not: from
-  the first such commit, one no person acknowledged is withheld from every reader, with
-  no grace period, until a person acknowledges it
+  commit of a turn tells the server what the profile does with the access columns, and a
+  turn whose profile sets `ignore` sends a commit before its first upload. A source whose
+  profile sets `ignore` needs a person's acknowledgement whatever it declares in
+  `upstream_rights`, as the table's rows keep access the copies do not: from that first
+  commit, one no person acknowledged is withheld from every reader, with no grace
+  period, before any copy of the turn lands, until a person acknowledges it
   ([acknowledging a collection-wide source](../features/knowledge.md#acknowledging-a-collection-wide-source)).
   A server of an older build ignores the report, and the declaration decides.
 - `per_document`: each row says who reads its copy, in `acl_emails`, `acl_groups`,

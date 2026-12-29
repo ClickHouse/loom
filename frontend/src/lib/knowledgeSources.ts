@@ -7488,6 +7488,16 @@ export const PUSH_ASSIGNMENT = {
 /** The readers whose sources name an owner webhook and may say they are derived. */
 export const OWNER_READERS: readonly string[] = ["table", PUSH_READER];
 
+/** The readers that read an upstream through an approved mapped spec. */
+const MAPPED_READERS: readonly string[] = ["mcp_mapped", "http_mapped"];
+
+/** Whether a worker source running `reader` declares its upstream's rights: any but one
+ *  running a mapped spec, which takes no declaration and, read by everyone in the
+ *  namespace, always needs the acknowledgement. */
+export function declaresRights(reader: string): boolean {
+  return !MAPPED_READERS.includes(reader.trim());
+}
+
 /** Seconds in words, as a whole number of hours, else of minutes. */
 export function durationWords(seconds: number): string {
   const unit = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;

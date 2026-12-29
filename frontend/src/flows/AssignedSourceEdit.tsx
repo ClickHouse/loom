@@ -15,9 +15,10 @@
  * save confirms it with the hash its review answered, and a review that no longer holds
  * is run again. A source every reader of the namespace reads declares whether its
  * provider restricts items per person: on create, on a switch to everyone, and whenever
- * an edit changes it. When the declaration or the source's mail makes that reading need
- * an acknowledgement, the review shows what the source exposes and who reads it, and the
- * save sends its hash once the box is ticked.
+ * an edit changes it; one running a mapped spec declares nothing. When the declaration,
+ * the source's mail or its mapped spec makes that reading need an acknowledgement, the
+ * review shows what the source exposes and who reads it, and the save sends its hash once
+ * the box is ticked.
  * A changed declared rate alone saves with no review, since it changes no reader of the
  * copies. Loaded on first use, behind `lazy()`.
  */
@@ -52,6 +53,7 @@ import {
   actorScope,
   ASSIGN_WORDS,
   burstMax,
+  declaresRights,
   heldAssignment,
   normalisedName,
   NOTHING_SAVED,
@@ -246,7 +248,13 @@ function decisionLines(out: AssignmentPreview, noun: PlaceNoun): string[] {
   return move || retire ? [ASSIGN_WORDS.decisionsSwitch(move, retire, noun)] : [];
 }
 
-function shownOf(held: SourceAssignment, body: SourceAssignment, out: AssignmentPreview, noun: PlaceNoun): Shown {
+function shownOf(
+  held: SourceAssignment,
+  body: SourceAssignment,
+  out: AssignmentPreview,
+  noun: PlaceNoun,
+  stored: string,
+): Shown {
   // The source was removed after the dialog read it: a save would assign a new one.
   if (out.created) return { body, lines: [GONE], savable: false, confirm: "", bounds: null, ack: null };
   const rule = accessRuleWords(out.access_rule, noun);
@@ -264,10 +272,10 @@ function shownOf(held: SourceAssignment, body: SourceAssignment, out: Assignment
     savable: out.changed,
     confirm: out.switch === "widen" ? (out.preview_sha256 ?? "") : "",
     bounds: boundsOf(out),
-    // A source every reader of the namespace reads, or one declaring its upstream's rights,
-    // sends the acknowledgement its review answers, which the server asks for again when
-    // an edit adds an item. A mirrored source takes none.
-    ack: body.access === "namespace" || body.upstream_rights ? ackOf(out) : null,
+    // A source every reader of the namespace reads, as it stands (`stored`) or by the
+    // switch, sends the acknowledgement its review answers, which the server asks for again
+    // when an edit adds an item to an acknowledged source. A mirrored source takes none.
+    ack: (body.access ?? stored) === "namespace" ? ackOf(out) : null,
   };
 }
 
@@ -389,10 +397,11 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
   // A switch to the people each list names: the one edit that sends a bound.
   const narrowing = switched && access === "mirrored";
   // Every reader of the namespace reads the copies, or will: the edit declares the
-  // upstream's permissions, and a switch to everyone needs a declaration.
-  const declarable = switchable && access === "namespace";
+  // upstream's permissions, and a switch to everyone needs a declaration. A mapped spec
+  // takes none: its review asks for the acknowledgement instead.
+  const declarable = switchable && access === "namespace" && !!held && declaresRights(held.reader);
   const declaring = declarable && rights !== "";
-  const undeclared = switched && access === "namespace" && !declaring;
+  const undeclared = declarable && switched && !declaring;
   const trustValue = trust.trim() === "" ? null : limitOf(trust);
   const trustWrong = narrowing && trust.trim() !== "" && trustValue === null ? ASSIGN_WORDS.trustWrong : "";
   const differs =
@@ -448,7 +457,7 @@ function AssignedSourceEdit({ open, onOpenChange, org, namespace, name, noun, on
     try {
       const out = await previewAssignment({ org, namespace }, body, { signal: running.signal });
       if (running.signal.aborted) return;
-      const next = shownOf(held, body, out, noun);
+      const next = shownOf(held, body, out, noun, stored);
       setShown(lead ? { ...next, lines: [lead, ...next.lines] } : next);
     } catch (e) {
       if (running.signal.aborted) return;
@@ -907,6 +916,8 @@ export function AssignedSourceCreate({
   const listsReady = lists === "enforced";
   const reader = draft.reader.trim();
   const owner = OWNER_READERS.includes(reader);
+  // A mapped spec declares nothing: read by everyone, it needs the acknowledgement.
+  const declares = declaresRights(reader);
   // The namespace's webhooks that take the erasure notice, read once a table or push reader
   // is named; null when they could not be read.
   const [ownerHooks, setOwnerHooks] = useState<Webhook[] | null>([]);
@@ -958,7 +969,7 @@ export function AssignedSourceCreate({
   // A mirrored source lists everything on each pass, so it asks for no changes alone.
   const since = listed && draft.changedSince && !mirrored;
   // Every reader of the namespace reads the copies: the upstream's permissions are declared.
-  const rights = mirrored ? null : draft.upstreamRights || null;
+  const rights = mirrored || !declares ? null : draft.upstreamRights || null;
   const mailed = mailFields(mail);
   // The local rules only save a round trip the server would refuse.
   const body: SourceAssignment | null =
@@ -972,7 +983,7 @@ export function AssignedSourceCreate({
     !DIGEST_RE.test(digest) ||
     idsWrong ||
     trustInvalid ||
-    (!mirrored && rights === null)
+    (!mirrored && declares && rights === null)
       ? null
       : {
           name: normalisedName(name),
@@ -1289,7 +1300,7 @@ export function AssignedSourceCreate({
           },
         ]}
       />
-      {!mirrored && (
+      {!mirrored && declares && (
         <ChoiceGroup
           label={ASSIGN_WORDS.upstreamRights}
           value={draft.upstreamRights}

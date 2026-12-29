@@ -189,9 +189,10 @@ answer counts it, `links_invalid`, `links_refused` by reason, `links_capped` and
 (`sync_types.ReportsContract`) has every commit of the turn once it is bound carry it as
 `table_contract`, with what the profile does with the table's access columns and what the
 turn's contract checks found, also when they ended the turn, unless the turn binds a
-revision of the spec: the server stores the last commit's, and withholds a source no
-person acknowledged from the first commit that says the profile ignores the access
-columns. An older server ignores all three and names them ignored; one that stores the
+revision of the spec: the server stores the last commit's. A turn whose profile ignores
+the access columns sends a commit before its first upload, from which the server
+withholds a source no person acknowledged, so no copy of the turn reaches every reader
+first. An older server ignores all three and names them ignored; one that stores the
 contract but reads no access columns stores the last commit's without them.
 
 A reader that converts a document's HTML counts the elements the conversion left out,
@@ -1499,6 +1500,11 @@ class _Turn(_Paced):
             self._deadline += self._last_batch_s
             self._length_s += self._last_batch_s
             self._last_batch_s = 0.0
+        if self._ignores_access_columns():
+            # Before any upload, the access probe's included: from this commit the server
+            # withholds a source no person acknowledged, so no copy of the turn is served
+            # to every reader of the namespace first.
+            await self._commit()
         if self._qualify:
             try:
                 await self._qualify_spec()
@@ -1516,6 +1522,14 @@ class _Turn(_Paced):
         if self._mail:
             self._mailbox_evidence = await self._mailboxes(reader)
         return await self._sync(reader)
+
+    def _ignores_access_columns(self) -> bool:
+        """Whether the bound reader reads under a table contract whose profile reads none
+        of the table's access columns (`acl_columns` other than `use`), in a turn of the
+        source's own spec: such a turn reports it in a commit before its first upload."""
+        if self._table_contract is None or self._revision_turn:
+            return False
+        return self._table_contract.contract_summary().get("acl_columns") not in (None, "", "use")
 
     def _gate_absence(self, reader: SourceReader) -> None:
         """Whether the turn retires a copy `reader`'s listing does not name

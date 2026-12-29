@@ -26780,8 +26780,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       (`github.attested`), of a worker source that runs a mapped spec (`mcp_mapped`,
       `http_mapped`) whatever it declared, and of a table source whose profile reads
       none of its table's access columns (`acl_columns: ignore`), which the worker
-      reports in the `table_contract` of each commit and N keeps in the source card's
-      `acl_columns` column (`exposure.card_needs_ack`). N-1 keeps that column through
+      reports in the `table_contract` of each commit, the first sent before any upload,
+      and N keeps in the source card's `acl_columns` column (`exposure.card_needs_ack`).
+      N-1 takes that first commit as any progress commit. N-1 keeps that column through
       its card writes (`rmt_carry`, rule 2) and none of its decisions reads it, so its
       assignment of such a source, or a person's declaration of `none` on it, can clear
       the due stamp N stored (`_unneeded_cleared`, `collection_wide_ack.acknowledge`),
@@ -26795,8 +26796,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       repositories (`sources._acknowledged_update`, through `register`) read the mark of
       rule 1044 (`keeping`, `instances.fleet_state_cached`): before it the source is due
       with no deadline (a table source's row unchanged and only its card saying so,
-      which the stamp pass does not read, so the first commit after the mark stamps it),
-      and from it the source is withheld at once with no grace period, and a person's
+      from which a stamp pass after the mark stores the grace deadline, until its next
+      such commit withholds it), and from it the source is withheld at once with no
+      grace period, and a person's
       update without the dry run's hash is refused 422 `acknowledgement_required`.
       Builds that cannot be read refuse such a commit, and such an update without a
       valid hash, with a retryable 503 (`fleet_unread`), and nothing is written. N-1
@@ -26808,7 +26810,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `knowledge_collection_wide_ack_grace_days`; a deadline an N-1 rewrite clears is
       stored again by a later pass. N-1 still asks a mapped spec's assignment for
       `upstream_rights` and stores it, which N reads as nothing; N names one sent in
-      `applied` (`mapped_spec`) and refuses it on an update (422 `upstream_rights`). A
+      `applied` (`mapped_spec`) and refuses it on an update (422 `upstream_rights`). N's
+      dashboard sends no declaration for a mapped spec, which N-1 refuses from a person
+      (422 `upstream_rights_missing`), and offers Renew to such a source withheld while
+      it declares `none`, whose dry run N-1 answers 422 `nothing_to_preview`, as it
+      takes no acknowledgement of it: the person saves or renews again. A
       github source of public repositories that was due or withheld serves on N, which
       checks and stamps no grant against it, while N-1 still withholds it past its
       deadline and stamps it at a grant write. N answers a github add's dry run with the
@@ -26839,10 +26845,14 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_catalog_store.py` the column through card writes and the dump,
       `tests/unit/test_mcp_person_fields.py` and
       `tests/unit/test_cli_knowledge_source.py` the declaration and the CLI,
-      `frontend/src/flows/EditSourceItemsDialog.test.tsx` the dashboard's follow-up, and
-      `source_worker/tests/test_table_reader.py` and
-      `source_worker/tests/test_table_contract.py` the worker's report in every commit;
-      the mixed-version gate does not check this rule.
+      `tests/unit/test_collection_wide_ack_stamp.py` the stamp pass's read of the config
+      and the card, `tests/unit/test_knowledge_source_github.py` the attestation through
+      the update op, `frontend/src/flows/EditSourceItemsDialog.test.tsx` the dashboard's
+      follow-up, `frontend/src/flows/AssignedSourceEdit.test.tsx` and
+      `frontend/src/flows/sourceDetail/Acknowledgement.test.tsx` a mapped spec's forms
+      and Renew, and `source_worker/tests/test_table_reader.py` and
+      `source_worker/tests/test_table_contract.py` the worker's report in every commit
+      and before the first upload; the mixed-version gate does not check this rule.
 
 ## What checks them
 

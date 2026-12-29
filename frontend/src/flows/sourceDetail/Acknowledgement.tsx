@@ -16,7 +16,7 @@ import { type AccessRule, readerPolicyShort, renewMessage } from "../../lib/know
  * acknowledgement at today's count. A worker source that has not declared its upstream's
  * rights says so, and where: its assigner's Edit assignment, which then asks for the
  * acknowledgement the declaration needs; one that has shows its declaration, who made it
- * and when.
+ * and when. A source running a mapped spec declares nothing: Renew acknowledges it.
  * A due source names its deadline in a banner every reader sees, and one past it is
  * withheld: the banner says it serves nothing until an admin acts. Any other source shows
  * no row.
@@ -27,7 +27,7 @@ export function Acknowledgement({
   name,
   rule,
   admin,
-  worker = false,
+  declares = false,
   onRenewed,
 }: {
   org: string;
@@ -35,8 +35,9 @@ export function Acknowledgement({
   name: string;
   rule: AccessRule | null | undefined;
   admin: boolean;
-  /** A source assigned to a worker, whose rule states its declaration once it holds one. */
-  worker?: boolean;
+  /** A source assigned to a worker that declares its upstream's rights, whose rule states
+   *  the declaration once it holds one: any but one running a mapped spec. */
+  declares?: boolean;
   /** The server stored the renewed acknowledgement. */
   onRenewed: () => void;
 }) {
@@ -48,7 +49,7 @@ export function Acknowledgement({
     state === "withheld" || ((state === "ack_due" || state === "declaration_due") && !!rule?.acknowledgement_due_at);
   if (!rule || !state || (!rule.acknowledged_at && !admin && !banner)) return null;
   // A withheld worker source with no declaration waits for that first, which Renew cannot give.
-  const undeclared = state === "declaration_due" || (state === "withheld" && worker && !rule.upstream_rights);
+  const undeclared = state === "declaration_due" || (state === "withheld" && declares && !rule.upstream_rights);
   const renew = async () => {
     setBusy(true);
     setError(null);

@@ -97,12 +97,12 @@ def needs_declaration(src: KnowledgeSource) -> bool:
     )
 
 
-def needs_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool = False) -> bool:
+def needs_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, by_card: bool = False) -> bool:
     """Whether `src`, as it stands, needs a person's acknowledgement before its copies are
     read collection-wide. A source read per item or observed never does, nor one read
     under its owner's account or a crawl. A source assigned to a worker does when it runs
     a mapped spec, declared `per_item` rights, or its card says it reads past per-item
-    rights (`mail`: the card names mail or ignored access columns, `card_needs_ack`). A
+    rights (`by_card`: it names mail or ignored access columns, `card_needs_ack`). A
     native source holding its own credential does when its kind's `document_permissions`
     cell (`caps`) says its upstream can restrict items, unless it reads only what the
     upstream shows the whole workspace: a chat or tracker source with no private
@@ -111,7 +111,9 @@ def needs_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool 
     if src.access in MIRROR_ACCESS:
         return False
     if is_assigned(src):
-        return src.upstream_rights.get("value") == PER_ITEM_RIGHTS or mail or runs_mapped_spec(src)
+        return (
+            src.upstream_rights.get("value") == PER_ITEM_RIGHTS or by_card or runs_mapped_spec(src)
+        )
     if not served(src) or caps.get("document_permissions", _WHOLE_NAMESPACE) == _WHOLE_NAMESPACE:
         return False
     if has_private_containers(src.kind):
@@ -121,18 +123,20 @@ def needs_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool 
     return True
 
 
-def takes_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool = False) -> bool:
+def takes_ack(src: KnowledgeSource, caps: Mapping[Word, Support], *, by_card: bool = False) -> bool:
     """Whether `src`, as its stored row says, takes the acknowledgement: read
     collection-wide, a native source while its kind (`caps`) and options need one
     (`needs_ack`), a source assigned to a worker while it needs one (`needs_ack`, its
-    card's say in `mail`), or it holds an acknowledgement or a due stamp: a caller that
+    card's say in `by_card`), or it holds an acknowledgement or a due stamp: a caller that
     did not read the card still finds a source a registration or a turn stored due for
     what its card says, and an assignment or a declaration that ends its need clears what
     it holds."""
     if src.access != NAMESPACE_ACCESS:
         return False
     if is_assigned(src):
-        return needs_ack(src, caps, mail=mail) or bool(src.collection_wide_ack or src.ack_due_at)
+        return needs_ack(src, caps, by_card=by_card) or bool(
+            src.collection_wide_ack or src.ack_due_at
+        )
     return needs_ack(src, caps)
 
 
@@ -153,7 +157,7 @@ def past_due(stored: str, now: datetime) -> bool:
 
 
 def ack_state(
-    src: KnowledgeSource, caps: Mapping[Word, Support], *, mail: bool = False, now: datetime
+    src: KnowledgeSource, caps: Mapping[Word, Support], *, by_card: bool = False, now: datetime
 ) -> State | None:
     """The acknowledgement state of `src` at `now`, from its stored options alone:
     `declaration_due` while a source assigned to a worker lacks its declaration, `ok`
@@ -162,7 +166,7 @@ def ack_state(
     `withheld`. None for a source that takes neither."""
     if needs_declaration(src):
         state: State = "declaration_due"
-    elif not takes_ack(src, caps, mail=mail):
+    elif not takes_ack(src, caps, by_card=by_card):
         return None
     elif src.collection_wide_ack.get("at") and not src.ack_due_at:
         return "ok"

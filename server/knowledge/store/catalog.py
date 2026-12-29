@@ -266,6 +266,32 @@ async def read_mail(
     return {(str(r["card_key"]), str(r["source_id"])): str(r["mail"]) for r in rows}
 
 
+async def read_ack_fields(
+    org: str, namespace: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> dict[tuple[str, str], dict[str, str]]:
+    """{(card_key, source_id): its `mail` and `acl_columns` columns} of the cards among
+    `keys` that hold either: what the acknowledgement's stamp pass reads to decide whether
+    a worker source's card says it needs one (`exposure.card_needs_ack`). A decision
+    read."""
+    with decision_reads():
+        rows = await _select(
+            ("card_key", "source_id", "mail", "acl_columns"),
+            "org = {org:String} AND namespace = {ns:String} "
+            "AND (card_key, source_id) IN {keys:Array(Tuple(String, String))} "
+            "AND (mail != '' OR acl_columns != '')",
+            {"org": org, "ns": namespace},
+            keys,
+            ch,
+        )
+    return {
+        (str(r["card_key"]), str(r["source_id"])): {
+            "mail": str(r["mail"]),
+            "acl_columns": str(r["acl_columns"]),
+        }
+        for r in rows
+    }
+
+
 async def read_card_tags(
     keys: Sequence[tuple[str, str, str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str, str, str], dict[str, Any]]:

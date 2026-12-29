@@ -4721,6 +4721,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ch=c,  # type: ignore[arg-type]
     ),
     "source card mail fields": lambda c: catalog.read_mail("acme", "docs", [("notes", "s1")], ch=c),  # type: ignore[arg-type]
+    # The stamp pass's read of what a worker source's card says it needs.
+    "source card acknowledgement fields": lambda c: catalog.read_ack_fields(
+        "acme",
+        "docs",
+        [("notes", "s1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
     # A declassification's confirm widens exactly the rows its selection reads, and a
     # reviewed confirm settles the writes these read.
     "declassify selection": lambda c: declassify_store.select(
@@ -4754,6 +4761,7 @@ _STOOD_IN = {
     "withheld sources": pytest.mark.ack_due,
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,
+    "source card acknowledgement fields": pytest.mark.source_controls,
     "disclosure rights": pytest.mark.source_controls,
 }
 

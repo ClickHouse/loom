@@ -482,7 +482,8 @@ class ReportsContract(Protocol):
     table's access columns and what the turn's contract checks found: every commit of the
     turn reports `contract_summary()`, the commit's `table_contract`, so a refused grant
     reaches the source's row and ignored access columns withhold a source no person
-    acknowledged. A check's text names a column, a type or a grant, never a value."""
+    acknowledged, from a commit the turn sends before its first upload. A check's text
+    names a column, a type or a grant, never a value."""
 
     def contract_summary(self) -> dict[str, Any]: ...
 

@@ -4269,14 +4269,16 @@ nothing is written; a person's with the valid hash and the declaration it needs 
 A table source's worker reports with each commit of a turn what its profile does with the
 table's access columns ([the table
 profile](../guides/document-worker-as-a-service.md#the-table-profile)), and the server
-keeps it on the source's card. From the first commit that says the profile reads none of
-them, a collection-wide source no person acknowledged is withheld at once, with no grace
-period, whatever it declared, until a person acknowledges it; a value the server does not
-know counts as reading none, and a later turn whose profile reads them again leaves the
-source withheld until a person acknowledges it or declares `none`. Until every live
-process runs the build that keeps acknowledgements, the source is due with no deadline
-instead, and the first such commit after that withholds it. While the versions the live
-processes run cannot be read, that commit is refused with a retryable 503
+keeps it on the source's card. A turn whose profile reads none of them says so in a
+commit before its first upload, and from that commit a collection-wide source no person
+acknowledged is withheld, with no grace period, whatever it declared, until a person
+acknowledges it, so none of the turn's copies reaches every reader first; a value the
+server does not know counts as reading none, and a later turn whose profile reads them
+again leaves the source withheld until a person acknowledges it or declares `none`.
+Until every live process runs the build that keeps acknowledgements, the source is due
+with no deadline instead; after that the stamp pass gives it the grace period's deadline
+from its card, and its worker's next such commit withholds it. While the versions the
+live processes run cannot be read, that commit is refused with a retryable 503
 `BACKEND_UNAVAILABLE` (`fleet_unread`) and nothing is written. A card that cannot be read
 refuses the commit that would record it, and the registrations and declarations that
 read it, so no decision is made without it. A turn from a worker that reports nothing
@@ -4360,8 +4362,10 @@ the items, the two flags preview and send the acknowledgement that statement tak
 the dashboard, Add a source shows Who reads after **Check**, with the acknowledgement for
 a pick that needs it, a code host source's when its check found private repositories.
 Its worker-subject form, and Edit the assignment on a switch to everyone in the
-namespace, ask for the upstream's rights, and after the review for the acknowledgement
-when the declaration, the source's mail or its mapped spec needs one. Edit items of a
+namespace, ask for the upstream's rights, except of a source that runs a mapped spec,
+and after the review for the acknowledgement when the declaration, the source's mail or
+its mapped spec needs one. The source card offers **Renew** to a withheld source that
+runs a mapped spec, which declares nothing. Edit items of a
 code host source asks, after the statement for private repositories, for the
 acknowledgement they take (**Acknowledge and save**). A member add, a grant or an approval that
 needs a renewal asks for it in its own confirm (**Renew and add**, **Renew and grant**,

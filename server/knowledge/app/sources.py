@@ -2403,7 +2403,7 @@ async def handle_knowledge_source_list(
                     s,
                     items_shown=details or bool(assigned),
                     assignment=assignment,
-                    mail=s.name in cards.mailed,
+                    mail=s.name in cards.needing_ack,
                 ),
                 mine_decisions=mining.mines(s, mining_raw.get(s.name, "")),
                 discover_org_wide=s.discover_org_wide,
@@ -3123,7 +3123,7 @@ async def handle_knowledge_source_inspect(
                 src,
                 items_shown=details or bool(assigned),
                 assignment=assignment,
-                mail=src.name in cards.mailed,
+                mail=src.name in cards.needing_ack,
             ),
             mine_decisions=mining.mines(src, mining_raw.get(src.name, "")),
             discover_org_wide=src.discover_org_wide,
@@ -3990,11 +3990,15 @@ async def _add_shared(
             controls[0] if controls else controls_domain.defaults(kind, source_id),
             RuleSet(tuple(rules), kind=kind),
         )
+        # Judged as the add stores it, so its rule matches the offers and the hash.
+        judged = _as_attested(src, probe)
+        if judged is not src:
+            out.access_rule = _access_rule(judged, items_shown=True)
         # A source whose options keep its copies for their members takes no Who reads
         # pick, and neither does a recording source, whose audience is its pick.
         return await _dry_run_answer(
             out,
-            _as_attested(src, probe),
+            judged,
             input.credential,
             found,
             governance,
@@ -5333,6 +5337,7 @@ async def _update(
     )
     options |= completed
     if input.dry_run:  # an attestation's: every other dry run was answered or refused
+        assert covered is not None  # an attestation probes what it covers (`_attested_update`)
         return await _attestation_dry_run(src, plan, options, covered)
     links = await _recording_links_asked(src, input)
     if (
@@ -5408,7 +5413,14 @@ def _attesting(src: KnowledgeSource, input: KnowledgeSourceUpdateInput) -> bool:
 def _require_attestation_call(input: KnowledgeSourceUpdateInput) -> None:
     """422 collection_wide_ack_alone when an attestation's dry run, or its confirm sending
     `collection_wide_ack`, changes anything but the source's items and kind options
-    (`_ATTEST_CALL`), before any read."""
+    (`_ATTEST_CALL`), or its dry run sends the hash it answers, before any read."""
+    if input.dry_run and input.collection_wide_ack is not None:
+        # The code `changed_alone` answers for the same reason, as the card's Renew does.
+        raise ValidationError(
+            "dry_run answers the ack_hash: send it without collection_wide_ack",
+            reason="collection_wide_ack_alone",
+            fields=["dry_run"],
+        )
     if input.dry_run or input.collection_wide_ack is not None:
         domain.changed_alone(input, _ATTEST_CALL, reason="collection_wide_ack_alone")
 
@@ -5434,17 +5446,17 @@ async def _attestation_dry_run(
     src: KnowledgeSource,
     plan: _UpdatePlan | None,
     options: dict[str, Any],
-    covered: KnowledgeSourceProbe | None,
+    covered: KnowledgeSourceProbe,
 ) -> KnowledgeSourceUpdateOutput:
-    """An attestation's dry run: the probe of the repositories it covers and, when it
-    makes the source need the acknowledgement, what the source as the update leaves it
-    exposes, its readers and the ack_hash (`_update_ack_answer`). Writes nothing."""
+    """An attestation's dry run: the probe of the repositories it covers (`covered`) and,
+    when it makes the source need the acknowledgement, what the source as the update
+    leaves it exposes, its readers and the ack_hash (`_update_ack_answer`). Writes
+    nothing."""
     change = _updated(src, plan.added, plan.removed, plan.include) if plan is not None else None
     row = dataclasses.replace(change.source if change else src, kind_options=options)
-    probe = covered if covered is not None else (plan.probe if plan else KnowledgeSourceProbe())
     return KnowledgeSourceUpdateOutput(
         name=src.name,
-        probe=probe,
+        probe=covered,
         **await _update_ack_answer(src, row),
         **_registration_answer(src, False),
     )
@@ -8958,6 +8970,8 @@ def source_update_audit_subject(input: KnowledgeSourceUpdateInput, response: Any
         **({"kind_options": options} if options else {}),
         **terms,
         **_attestation_audit(input.kind_options, response),
+        # An attestation's dry run, the one dry run that reaches this row, stores nothing.
+        **({"dry_run": True} if input.dry_run else {}),
         **{k: v for k in ("boards_added", "boards_removed") if (v := response.get(k))},
         **paused,
         **attested,

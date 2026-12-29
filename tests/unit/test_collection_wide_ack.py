@@ -121,7 +121,7 @@ def test_a_chat_source_needs_one_only_for_private_channels_read_collection_wide(
 def test_a_worker_source_needs_one_when_it_declares_per_item_rights_or_carries_mail() -> None:
     assert exposure.needs_ack(_assigned(upstream_rights={"value": "per_item"}), {})
     assert not exposure.needs_ack(_assigned(upstream_rights={"value": "none"}), {})
-    assert exposure.needs_ack(_assigned(upstream_rights={"value": "none"}), {}, mail=True)
+    assert exposure.needs_ack(_assigned(upstream_rights={"value": "none"}), {}, by_card=True)
 
 
 def test_a_worker_source_read_collection_wide_declares_its_rights() -> None:
@@ -1637,7 +1637,7 @@ async def test_an_attestation_carries_its_acknowledgement_in_its_own_call() -> N
     """Fails when an update that attests a code-host source's private repositories with
     the acknowledgement's hash, or its dry run, is taken as the source card's Renew and
     refused for sending another change, or when such a call sends a change beside its
-    items and options."""
+    items and options, or its dry run sends the hash it answers."""
     from server.knowledge.api.models_sources import KnowledgeSourceUpdateInput
     from server.knowledge.app import sources as source_ops
 
@@ -1653,6 +1653,14 @@ async def test_an_attestation_carries_its_acknowledgement_in_its_own_call() -> N
                 KnowledgeSourceUpdateInput(**key, kind_options=attest, mine_decisions=True, **extra)
             )
         assert alone.value.extra["reason"] == "collection_wide_ack_alone"
+    # A dry run answers the hash: one that sends it too is refused, as Renew refuses it.
+    with pytest.raises(ValidationError) as both:
+        source_ops._require_attestation_call(
+            KnowledgeSourceUpdateInput(
+                **key, kind_options=attest, dry_run=True, collection_wide_ack="a" * 64
+            )
+        )
+    assert both.value.extra["reason"] == "collection_wide_ack_alone"
     plain = KnowledgeSourceUpdateInput(**key, kind_options=attest)
     source_ops._require_attestation_call(
         KnowledgeSourceUpdateInput(**key, kind_options=attest, mine_decisions=True)
@@ -1677,8 +1685,8 @@ def test_a_table_profile_that_ignores_its_access_columns_needs_one() -> None:
     ):
         said = exposure.card_needs_ack(card)
         assert said is needed
-        assert exposure.needs_ack(declined, {}, mail=said) is needed
-        assert exposure.takes_ack(declined, {}, mail=said) is needed
+        assert exposure.needs_ack(declined, {}, by_card=said) is needed
+        assert exposure.takes_ack(declined, {}, by_card=said) is needed
     assert not exposure.card_needs_ack(None)
 
 

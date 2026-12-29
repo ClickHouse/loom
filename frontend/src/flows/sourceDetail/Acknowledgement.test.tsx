@@ -21,7 +21,7 @@ const WIDE: AccessRule = {
   acknowledgement: "ok",
 };
 
-function card(rule: AccessRule, admin: boolean, onRenewed = vi.fn(), worker = false) {
+function card(rule: AccessRule, admin: boolean, onRenewed = vi.fn(), declares = false) {
   render(
     <MetaList>
       <Acknowledgement
@@ -30,7 +30,7 @@ function card(rule: AccessRule, admin: boolean, onRenewed = vi.fn(), worker = fa
         name="handbook"
         rule={rule}
         admin={admin}
-        worker={worker}
+        declares={declares}
         onRenewed={onRenewed}
       />
     </MetaList>,
@@ -121,6 +121,21 @@ describe("Acknowledgement", () => {
     card({ ...withheld, upstream_rights: null }, true, vi.fn(), true);
     expect(screen.getByText(/until its upstream rights are declared in Edit assignment/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Renew" })).toBeNull();
+  });
+
+  // Fails when a withheld source running a mapped spec, which declares nothing, is sent to
+  // a declaration the server ignores or refuses rather than offered Renew.
+  it("offers Renew to a withheld source that declares nothing", () => {
+    const withheld: AccessRule = {
+      ...WIDE,
+      acknowledged_at: null,
+      acknowledgement: "withheld",
+      acknowledgement_due_at: DUE,
+    };
+    card(withheld, true, vi.fn(), false);
+    expect(screen.getByText(/until an admin renews its acknowledgement/)).toBeInTheDocument();
+    expect(screen.queryByText(DECLARATION_DUE)).toBeNull();
+    expect(screen.getByRole("button", { name: "Renew" })).toBeInTheDocument();
   });
 
   // Fails when a worker source's declaration is not shown with who made it and when, or

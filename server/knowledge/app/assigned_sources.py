@@ -1006,7 +1006,7 @@ async def _acknowledged(
         await collection_wide_ack.register(
             row,
             sent=sent,
-            needs=exposure.needs_ack(row, {}, mail=mail),
+            needs=exposure.needs_ack(row, {}, by_card=mail),
             declaration_missing=exposure.needs_declaration(row),
         )
         if asks
@@ -1056,14 +1056,14 @@ def _asks(
     held = plan.held
     if held is not None and collection_wide_ack.outgrown(held, _unneeded_cleared(row, mail=mail)):
         return True
-    needed = held is not None and exposure.needs_ack(held, {}, mail=held_mail)
-    return exposure.needs_ack(row, {}, mail=mail) and not needed
+    needed = held is not None and exposure.needs_ack(held, {}, by_card=held_mail)
+    return exposure.needs_ack(row, {}, by_card=mail) and not needed
 
 
 def _unneeded_cleared(row: KnowledgeSource, *, mail: bool) -> KnowledgeSource:
     """`row` less the acknowledgement and due stamp it holds when it needs neither an
     acknowledgement nor a declaration, its card naming `mail` or not."""
-    if exposure.needs_ack(row, {}, mail=mail) or exposure.needs_declaration(row):
+    if exposure.needs_ack(row, {}, by_card=mail) or exposure.needs_declaration(row):
         return row
     return exposure.with_ack(row, ack={}, due="")
 
@@ -1080,7 +1080,9 @@ async def _as_stored(
     cleared = _unneeded_cleared(row, mail=mail)
     if not _asks(plan, carried, row, sent=None, mail=mail, held_mail=held_mail):
         return cleared
-    if not exposure.needs_ack(cleared, {}, mail=mail) and not exposure.needs_declaration(cleared):
+    if not exposure.needs_ack(cleared, {}, by_card=mail) and not exposure.needs_declaration(
+        cleared
+    ):
         return cleared
     return collection_wide_ack.stored_due(cleared, kept=await collection_wide_ack.keeping())
 

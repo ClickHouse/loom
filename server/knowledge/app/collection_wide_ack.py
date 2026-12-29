@@ -291,7 +291,7 @@ async def assign_paths(row: KnowledgeSource, *, mail: bool, mirrors_on: bool) ->
     acknowledgement when its declaration or its mail says so, and `mirrored` while
     mirrored sources are on (`mirrors_on`), once every live process stores access lists."""
     collection = replace(row, access=domain.NAMESPACE_ACCESS)
-    offers = [PathOffer("namespace", exposure.needs_ack(collection, {}, mail=mail))]
+    offers = [PathOffer("namespace", exposure.needs_ack(collection, {}, by_card=mail))]
     if mirrors_on:
         offers.append(PathOffer("mirrored", needs_ack=False))
     return await ready_paths(offers, ASSIGN_PATH_GATES)
@@ -614,8 +614,9 @@ def declared(src: KnowledgeSource, rights: str | None) -> KnowledgeSource:
 
 def needs(src: KnowledgeSource, *, mail: bool = False) -> bool:
     """Whether `src` as it stands needs the acknowledgement (`exposure.needs_ack`); a
-    source assigned to a worker with `mail` when its card names mail."""
-    return exposure.needs_ack(src, exposure.caps_of(src.kind), mail=mail)
+    source assigned to a worker with `mail` when its card says it needs one
+    (`exposure.card_needs_ack`: it names mail or ignored access columns)."""
+    return exposure.needs_ack(src, exposure.caps_of(src.kind), by_card=mail)
 
 
 async def _needs_now(src: KnowledgeSource) -> bool:
@@ -682,10 +683,10 @@ def _unacknowledged(src: KnowledgeSource) -> bool:
 
 def state(src: KnowledgeSource, *, mail: bool = False) -> exposure.State | None:
     """The acknowledgement state of `src` now, as `access_rule` answers it, a source
-    assigned to a worker counted with its card's `mail` (`exposure.ack_state`): `ok`,
+    assigned to a worker counted with what its card says (`mail`, `exposure.ack_state`): `ok`,
     `ack_due` or `declaration_due` before its deadline, `withheld` from it; None for a
     source that takes neither."""
-    return exposure.ack_state(src, exposure.caps_of(src.kind), mail=mail, now=utc_now())
+    return exposure.ack_state(src, exposure.caps_of(src.kind), by_card=mail, now=utc_now())
 
 
 def withheld(src: KnowledgeSource) -> bool:
@@ -1165,9 +1166,9 @@ async def _stamp_unstamped(
                 return
             listed = list(group)
             taken = org_registry.takes_work(org, refused)
-            mailed = await _mailed(org, namespace, listed, result) if taken else set()
+            carded = await _carded(org, namespace, listed, result) if taken else set()
             for src in listed:
-                if taken and mailed is not None and _due_unstamped(src, mail=src.name in mailed):
+                if taken and carded is not None and _due_unstamped(src, mail=src.name in carded):
                     if spent():
                         result.cut = True
                         return
@@ -1179,12 +1180,13 @@ async def _stamp_unstamped(
     result.cut = True
 
 
-async def _mailed(
+async def _carded(
     org: str, namespace: str, rows: Sequence[KnowledgeSource], result: StampPass
 ) -> set[str] | None:
     """The names of the sources assigned to a worker of `rows`, all of `namespace`, that
-    hold no deadline and take no acknowledgement but for the mail their card may name,
-    and whose card names mail: one card read, none when no such source is there. None,
+    hold no deadline and take no acknowledgement but for what their card may say, and
+    whose card says they need one, naming mail or ignored access columns
+    (`exposure.card_needs_ack`): one card read, none when no such source is there. None,
     counted as a failure into `result`, when the cards cannot be read: the namespace's
     sources are left for the next round of the registry."""
     asked = [
@@ -1193,17 +1195,19 @@ async def _mailed(
     if not asked:
         return set()
     try:
-        mail = await catalog_store.read_mail(org, namespace, [(s.name, s.source_id) for s in asked])
+        cards = await catalog_store.read_ack_fields(
+            org, namespace, [(s.name, s.source_id) for s in asked]
+        )
     except Exception as e:  # noqa: BLE001 — one namespace's cards must not stop the others
         log.warning("collection-wide sources' cards not read: %s", type(e).__name__)
         result.failed += 1
         return None
-    return {s.name for s in asked if exposure.names_mail(mail.get((s.name, s.source_id), ""))}
+    return {s.name for s in asked if exposure.card_needs_ack(cards.get((s.name, s.source_id)))}
 
 
 def _due_unstamped(src: KnowledgeSource, *, mail: bool) -> bool:
     """Whether `src` is due an acknowledgement or a declaration with no deadline: a source
-    assigned to a worker counted with its card's `mail`."""
+    assigned to a worker counted with what its card says (`mail`, `exposure.card_needs_ack`)."""
     return not src.ack_due_at and state(src, mail=mail) in exposure.DUE_STATES
 
 

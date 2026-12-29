@@ -132,7 +132,7 @@ class Cards:
     # The sources whose card says they need the acknowledgement, naming mail or ignored
     # access columns, which a worker source's acknowledgement counts
     # (`exposure.card_needs_ack`, `collection_wide_ack.state`).
-    mailed: set[str] = dataclasses.field(default_factory=set)
+    needing_ack: set[str] = dataclasses.field(default_factory=set)
 
 
 def _fields(row: Mapping[str, Any] | None) -> CardFields:
@@ -663,7 +663,7 @@ async def cards_of(
         out.summaries[name].lifecycle = archive
         out.contracts[name] = contract_choice.card_contract(row)
         if exposure.card_needs_ack(row):
-            out.mailed.add(name)
+            out.needing_ack.add(name)
     return out
 
 
