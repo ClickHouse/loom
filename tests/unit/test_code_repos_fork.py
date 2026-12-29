@@ -143,7 +143,8 @@ async def test_first_candidate_with_a_readable_entry_wins(plane, github) -> None
             "ClickHouse/ClickHouse",
         ]
     )
-    assert [r.namespace for r in rows] == ["code-loom"]
+    # the answer by name, then the other candidates' own remotes
+    assert [r.namespace for r in rows] == ["code-loom", "code-clickhouse"]
     assert rows[0].matched_via == "candidate" and rows[0].checkout_slug == "clickhouse/loom"
     assert github[1] == []  # a candidate matched: GitHub is never asked
 
@@ -436,3 +437,68 @@ async def test_a_readable_row_carries_the_repositorys_key_with_its_host(
     assert [(r.namespace, r.repo, r.repo_key) for r in rows] == [
         ("code-app", "team/app", "git.example.com/team/app")
     ]
+
+
+def _remote_entry(ns: str, repo: str, remote: str, **kw):
+    fields = {"org": ORG, "git_branch": "main", "classification": "standard", "org_readable": True}
+    return repo_config(namespace=ns, repo=repo, git_remote=remote, **{**fields, **kw})
+
+
+@pytest.mark.parametrize("order", [1, -1], ids=["original first", "fork first"])
+async def test_the_rows_of_a_candidates_remote_come_with_the_answer_by_name(
+    plane, github, monkeypatch, order
+) -> None:
+    """A fork may stand under its original's name. With `repos` the listing adds the
+    rows of the asked remotes to the answer by name, which stays; a single `repo`
+    is matched by name alone."""
+    import server.code.domain.index.repos as repos
+
+    entries = [
+        _remote_entry("code-app", "org/app", "https://github.com/org/app.git"),
+        _remote_entry("code-app-fork", "org/app", "https://github.com/me/app.git"),
+        _remote_entry("code-mine", "tools/mine", "https://github.com/me/mine.git"),
+        _remote_entry("code-mirror", "org/lib", "https://mirror.example.com/mirrors/lib.git"),
+    ]
+    monkeypatch.setattr(repos, "configured_repos", lambda: entries[::order])
+    index_status.reset_repo_status_cache()
+
+    async def answer(**kw):
+        return sorted((r.namespace, r.matched_via, r.checkout_slug) for r in await _repos(**kw))
+
+    assert await answer(repos=["me/app"]) == [("code-app-fork", "candidate", "me/app")]
+    both = [
+        ("code-app", "candidate", "org/app"),
+        ("code-app-fork", "candidate", "org/app"),
+    ]
+    # the answer by name is org/app's two rows; the fork's is not added again
+    assert await answer(repos=["me/app", "org/app"]) == both
+    assert await answer(repos=["org/app"]) == both
+    # a freely named entry of origin's remote comes beside the upstream's answer
+    assert await answer(repos=["me/mine", "org/app"]) == sorted(
+        [*both, ("code-mine", "candidate", "me/mine")]
+    )
+    assert await answer(repos=["org/lib"]) == [("code-mirror", "candidate", "org/lib")]
+    assert await answer(repo="me/app") == []
+    assert [ns for ns, _, _ in await answer(repo="org/app")] == ["code-app", "code-app-fork"]
+
+
+async def test_a_row_the_caller_may_not_read_names_its_remote_and_no_more(
+    plane, github, monkeypatch
+) -> None:
+    import server.code.domain.index.repos as repos
+
+    closed = _remote_entry("code-secret", "org/app", "https://github.com/me/app.git")
+    monkeypatch.setattr(repos, "configured_repos", lambda: [closed])
+    monkeypatch.setattr(
+        repos_mod,
+        "_repo_directory_state",
+        lambda auth: _state_listing_secret(),
+    )
+    (row,) = await _repos(repos=["me/app"])
+    assert (row.readable, row.repo_key) == (False, "github.com/me/app")
+    assert (row.default_branch, row.git_head, row.counts, row.documents) == ("", "", {}, None)
+
+
+async def _state_listing_secret():
+    key = (ORG, "code-secret")
+    return repos_mod._DirectoryState({key: "approval"}, {}, {key: "member"}, {}, None)

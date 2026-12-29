@@ -259,10 +259,10 @@ function onAnotherHost(repo, at) {
 /** What a `code.repos` answer says about `slug` (lowercase owner/name):
  *  `{ unresolved: true }` when the call did not answer (null, no `repos`
  *  array) — the caller must not treat that as "not indexed";
- *  `{ hit }` for a readable entry whose repo is the slug by the plugins'
- *  own rule (`nameSlug`), and is not on another host than the candidate's
- *  remote (`at`, when it has one); where an entry names that remote's own
- *  repository, only such entries are picked among. Of those, the checkout's
+ *  `{ hit }` for a readable entry of the candidate's own remote (`at`,
+ *  `ownRepository`), else one whose repo is the slug by the plugins' own rule
+ *  (`nameSlug`) and is not on another host than `at`; where such a name is
+ *  that of the remote (`namesRemote`), only those are picked among. Of these, the checkout's
  *  `branch` picks its own index; a branch with none reads the repository's
  *  default branch, as the server names it (`default_branch`, its mirror's
  *  HEAD) or else as the checkout's remote does (`localDefault`), then main,
@@ -272,12 +272,14 @@ export function repoLookupOutcome(repos, slug, branch = "", at = "", localDefaul
   if (repos == null || !Array.isArray(repos.repos)) return { unresolved: true };
   const readable = repos.repos.filter((r) => r && r.readable !== false);
   const want = slug.includes("/") ? nameSlug(slug) : slug;
-  let mine = readable.filter((r) => nameSlug(r.repo) === want && !onAnotherHost(r.repo, at));
-  // `team/app` and `host/team/app` both listed: the remote's own repository, not its namesake.
-  // A fork may stand under its original's name, so the name counts only where no key does.
-  const keyed = mine.filter((r) => ownRepository(r, at));
-  const own = keyed.length ? keyed : mine.filter((r) => namesRemote(r.repo, at));
-  if (own.length) mine = own;
+  // The remote decides first: a fork may stand under its original's name.
+  let mine = readable.filter((r) => ownRepository(r, at));
+  if (!mine.length) {
+    mine = readable.filter((r) => nameSlug(r.repo) === want && !onAnotherHost(r.repo, at));
+    // `team/app` and `host/team/app` both listed: the remote's own repository, not its namesake.
+    const own = mine.filter((r) => namesRemote(r.repo, at));
+    if (own.length) mine = own;
+  }
   if (!mine.length && !slug.includes("/")) {
     // A bare name (`loom`) matches the one readable repository of that name;
     // two owners with the name match neither — say owner/name then.
@@ -335,8 +337,13 @@ export function candidateLookupOutcome(repos, remotes, branch = "", delegated = 
   if (o.hit) return { hit: o.hit, via: "fork_of", checkoutSlug: String(fork.checkout_slug || ""), matchedSlug: up };
   // A bare configured name is the last segment of an entry's name.
   const named = (r, c) => (c.slug.includes("/") ? nameSlug(r.repo) : plainName(r.repo).split("/").pop()) === c.slug;
+  const closed = repos.repos.filter((r) => r && r.readable === false);
   const refused = (remotes || [])
-    .map((c) => repos.repos.find((r) => r && r.readable === false && named(r, c) && !onAnotherHost(r.repo, c.at)))
+    .map(
+      (c) =>
+        closed.find((r) => ownRepository(r, c.at)) ||
+        closed.find((r) => named(r, c) && !onAnotherHost(r.repo, c.at)),
+    )
     .find(Boolean);
   return refused ? { indexed: false, unreadable: refusedRow(refused, delegated) } : { indexed: false };
 }

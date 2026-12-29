@@ -27269,7 +27269,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       read-back on there after the rollout. After a rollback N-1's pass retires the
       documents of such a host, and N brings them over again. `tests/unit/test_repo_documents.py`
       checks the gate, `tests/integration/test_repo_documents.py` both orders of the two
-      namespaces; the mixed-version gate does not check this rule.
+      namespaces. For a call with `repos`, N's `code.repos` also lists the entries of the
+      asked remotes beside the answer by name, and sends `repo_key` on a row the caller may
+      not read; N-1's plugins still find the answer by name; the mixed-version gate does not check this rule.
 
 ## What checks them
 

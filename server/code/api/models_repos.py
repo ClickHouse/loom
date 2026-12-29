@@ -65,7 +65,8 @@ class CodeReposInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     # full listing.
     repo: RepoReference = Field(default="", max_length=256)
     # The checkout's remotes as ordered candidates (origin, upstream, then the rest;
-    # each owner/name or a URL, as `repo`). The first candidate with an indexed entry
+    # each owner/name or a URL, as `repo`). The rows of every candidate's own remote
+    # are listed, whatever their name. By name, the first candidate with an indexed entry
     # the caller reads wins; when none has one, a candidate that is a GitHub fork is
     # retried as its parent, then its source. GitHub is asked only about a candidate
     # that names it (a github.com URL or `github.com/owner/name`, not a bare owner/name),
@@ -191,7 +192,8 @@ class CodeRepoSummary(ProjectedRow):
     # `git.example.com/team/app`): `repo_key` of the entry's name and remote. `repo` alone
     # does not say the host of an entry the operator named `owner/name`, so a client
     # compares this with a checkout's remote to tell the entry from a namesake on another
-    # host. Empty on a row the caller may not read.
+    # host. Sent on a row the caller may not read too: a closed branch of the same
+    # remote is told from another remote's.
     repo_key: str = ""
     branch: str
     # The repository's default branch as its remote names it (the mirror's HEAD); '' when

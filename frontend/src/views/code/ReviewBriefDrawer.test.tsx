@@ -123,11 +123,22 @@ describe("the review brief drawer", () => {
       repo_key: "github.com/me/app",
       documents: { repo_id: "bbb" } as CodeRepoSummary["documents"],
     });
-    const original = repo({ namespace: "code-app", readable: false, repo_key: undefined, documents: undefined });
+    const original = repo({ namespace: "code-app", readable: false, repo_key: "github.com/acme/app", documents: undefined });
     sharedCodeRepos.mockResolvedValue([fork, original]);
     show({ repo: "acme/app", repoId: "aaa" }, 7);
     await screen.findByText(NOT_INDEXED);
     expect(reviewBrief).not.toHaveBeenCalled();
+  });
+
+  // Fails when a closed branch of the trunk's own remote reads as a second remote.
+  it("opens without an id beside a closed branch of the same remote", async () => {
+    const trunk = repo({ namespace: "code-app", primary_namespace: "code-app", repo_key: "github.com/acme/app" });
+    const closed = repo({ namespace: "code-app-dev", branch: "dev", readable: false, repo_key: "github.com/acme/app" });
+    sharedCodeRepos.mockResolvedValue([trunk, closed]);
+    reviewBrief.mockResolvedValue(brief());
+    show({ repo: "acme/app", repoId: "" }, 7);
+    await screen.findByText("billing.f2");
+    expect(reviewBrief.mock.calls[0][1]).toEqual({ namespace: "code-app" });
   });
 
   // Fails when a saved link that names no id opens whichever remote is listed first.

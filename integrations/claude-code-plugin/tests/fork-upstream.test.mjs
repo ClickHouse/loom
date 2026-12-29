@@ -30,6 +30,7 @@ import {
 import { readCache } from "../lib/repo-due.mjs";
 import { matchNoteLine, notIndexedLine } from "../lib/session-start.mjs";
 import { repoIdentity, resolveRemote, resolveScope } from "../lib/loom-client.mjs";
+import { teamRulesNamespace } from "../lib/file-context.mjs";
 
 /** A temp checkout with `remotes` ([name, url] in add order) on `branch`. */
 function checkout(remotes, branch = "master") {
@@ -1398,4 +1399,51 @@ test("of a fork and its original under one name, the checkout's own key wins ove
     const hit = repoLookupOutcome({ repos }, "org/app", "main", "github.com/org/app").hit;
     assert.equal(hit.namespace, "code-app");
   }
+});
+
+test("a checkout finds the entry of its own remote, whatever the entry's name", async () => {
+  const row = (namespace, key, repo = "org/app") => ({
+    repo,
+    org: "o",
+    namespace,
+    branch: "main",
+    repo_key: key,
+    source: "config",
+    primary_namespace: namespace,
+  });
+  const lookupRemotes = async (remotes, repos) => {
+    const dir = checkout(remotes, "main");
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "loom-remote-first-"));
+    const asked = { env: NO_OVERRIDE, token: "t", post: server(repos).post, tmp };
+    const { entry } = await lookupIndexedRepo(dir, asked);
+    return { entry, scope: { org: "o", namespace: "me" } };
+  };
+  const original = row("code-app", "github.com/org/app");
+  const fork = row("code-app-fork", "github.com/me/app");
+  const origin = ["origin", "git@github.com:me/app.git"];
+  const upstream = ["upstream", "git@github.com:org/app.git"];
+  const cases = [
+    [[origin, upstream], "code-app-fork"],
+    [[origin], "code-app-fork"],
+    [[["origin", upstream[1]]], "code-app"],
+  ];
+  for (const repos of [
+    [fork, original],
+    [original, fork],
+  ]) {
+    for (const [remotes, namespace] of cases) {
+      const { entry, scope } = await lookupRemotes(remotes, repos);
+      assert.equal(entry.namespace, namespace);
+      assert.equal(teamRulesNamespace(entry, scope), namespace);
+    }
+  }
+  // A freely named fork beside the upstream the server lists by name.
+  const freely = row("code-mine", "github.com/me/app", "tools/mine");
+  assert.equal((await lookupRemotes([origin, upstream], [original, freely])).entry.namespace, "code-mine");
+  // The closed fork is the refused one, not the closed original listed before it.
+  const closed = (r) => ({ ...r, readable: false });
+  const out = candidateLookupOutcome({ repos: [closed(original), closed(freely)] }, [
+    { slug: "me/app", via: "origin", at: "github.com/me/app" },
+  ]);
+  assert.equal(out.unreadable.namespace, "code-mine");
 });
