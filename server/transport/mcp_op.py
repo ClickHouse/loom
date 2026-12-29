@@ -1025,8 +1025,9 @@ _PERSON_FIELD_INSTEAD = {
 }
 # The texts of a field whose refusal says something else on one op, by (op, field): an
 # export's `scope_type` is refused only for a person's words and items, a grant's
-# `subject` only for `public`, and an assignment's `profile_digest` only for a digest
-# the source is not bound to.
+# `subject` only for `public`, an assignment's `profile_digest` only for a digest the
+# source is not bound to, and its `upstream_rights` only for a `none` the source does
+# not hold.
 _OP_FIELD_INSTEAD = {
     ("grants.create", "subject"): _PUBLIC_GRANT,
     ("knowledge.source.worker_assign", "profile_digest"): (
@@ -1036,6 +1037,13 @@ _OP_FIELD_INSTEAD = {
         "--profile-digest <digest>` and the assignment's other flags (the server CLI). To "
         "change another field of an assignment, send the digest it is already bound to. "
         f"{_NO_WORKAROUND}"
+    ),
+    ("knowledge.source.worker_assign", "upstream_rights"): (
+        "A person declares that a worker source's upstream restricts no items per reader, "
+        "which lets every reader of its namespace read it with no acknowledgement: in the "
+        "dashboard (the source's Edit assignment), or over HTTP with `loom call "
+        "knowledge.source.worker_assign` and upstream_rights=none. Declaring per_item stays "
+        f"callable here. {_NO_WORKAROUND}"
     ),
     ("erasure.export", "scope_type"): (
         "Only the speaker scope is refused here: a person previews a person's words and "

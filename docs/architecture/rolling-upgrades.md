@@ -183,7 +183,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
    resume cursor carries the copy age scan's position in N, after the org hash in its second
    string. N-1 reads that string whole as the queue's position, where it sorts as the hash
    does, so its page is the same; it writes the cursor back without the scan's position, and
-   N's scan starts over (rule 81). The `adoption_telemetry` resume cursor appends the last
+   N's scan starts over (rule 81). N appends the grace deadline stamps' position after the
+   scan's, six strings in one list: a build that keeps the scan's position alone reads a
+   list of six as no position and starts its scan over, and writes back the scan's three
+   strings alone, from which N keeps the scan's place and starts the stamps over (rule
+   1044). The `adoption_telemetry` resume cursor appends the last
    processed snapshot timestamp after the report window. The suffix preserves N-1's report
    window comparison. If N-1 advances the report cursor, N can send a snapshot on its next
    pass.
@@ -25905,26 +25909,27 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `withheld`, for each reason, the larger of the parked count and its own, never a
       sum, since the page's own search can count what the parked count holds, answers in
       `sources_more` and `source_notes_more` the two parked counts, each less the
-      sources the page's own search lists as not current or in those two lists, and
-      answers `complete: false`; it names no source of the answer it continues, since a
-      page does not read again who is shown a source. N-1 ignores the key: it serves a
-      page of a list N parked with none of those counts and, with every leg it lists
-      `searched` and nothing withheld on the page, `complete`, as it serves a page of
-      its own list, and N serves a page of a list N-1 parked, which holds no such key,
-      the same way. So during a rollout the pages of one list can read `complete` or not
-      by the replica that serves each, with the same hits, and a page ordered by date
-      that follows one N-1 served restates none of the counts; the first answer, which
-      both builds answer alike, names what kept it from `complete`. On a page of a list
-      that holds the key N answers `sources_more` and `source_notes_more` in the full
-      view too, where N-1 answers them in the summary view alone. N reads of the key
-      those three parts alone and ignores any other, reads a count that is no whole
-      number above zero as none and counts no withheld reason it does not know, and
-      answers the page that reads the key `complete: false` all the same; the list a
-      page ordered by date stores for the page after it holds the key only for the
-      counts N read, so nothing a later build parks under the key fails a page. Nothing
-      else is stored, so a rollback needs no step. `tests/unit/test_parked_refs.py` and
-      `tests/unit/test_parked_recent.py` check N's side; the mixed-version gate does not
-      check this rule.
+      sources the page's own search lists as not current or in `connect_to_read` and
+      `source_withheld`, and answers `complete: false`; it names no source of the answer
+      it continues, since a page does not read again who is shown a source. N-1 ignores
+      the key: it serves a page of a list N parked with none of those counts and, with
+      every leg it lists `searched` and nothing withheld on the page, `complete`, as it
+      serves a page of its own list, and N serves a page of a list N-1 parked, which
+      holds no such key, the same way. So during a rollout the pages of one list can
+      read `complete` or not by the replica that serves each, with the same hits, and a
+      page ordered by date that follows one N-1 served restates none of the counts; the
+      first answer, which both builds answer alike, names what kept it from `complete`.
+      On a page of a list that holds the key N answers `sources_more` and
+      `source_notes_more` in the full view too, where N-1 answers them in the summary
+      view alone. N reads of the key those three parts alone and ignores any other,
+      reads a count that is no whole number above zero as none and counts no withheld
+      reason it does not know, and answers the page that reads the key `complete: false`
+      all the same, so nothing a later build parks under the key fails a page; the list
+      a page ordered by date stores for the page after it holds under the key the counts
+      that page answers alone, so a part N read no count of is not restated after it.
+      Nothing else is stored, so a rollback needs no step.
+      `tests/unit/test_parked_refs.py` and `tests/unit/test_parked_recent.py` check N's
+      side; the mixed-version gate does not check this rule.
 
 1040. **`memory.ask` fences each text a writer chose that its prompts quote, and its
       synthesis prompt says where a block ends** (no migration; no wire field added or
@@ -26099,8 +26104,9 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       reader of its collection keeps, in its options, the acknowledgement of a person who
       confirmed what it exposes and how many people read it (`collection_wide_ack`), a
       worker, push or table source's declaration of its upstream's rights
-      (`upstream_rights`), and the time an acknowledgement fell due (`ack_due_at`). N-1
-      reads none of them. Its rewrite of a source holding its own credential (a pause, an
+      (`upstream_rights`), and the deadline from which a source lacking the one it needs is
+      withheld (`ack_due_at`). N-1 reads none of them, so it withholds no source past its
+      deadline. Its rewrite of a source holding its own credential (a pause, an
       update) builds the options from the fields it knows and drops them, and so does its
       assignment that changes a worker source, which encodes the row again from the call;
       any other N-1 rewrite of a worker row keeps them in its history options. Its add,
@@ -26112,18 +26118,30 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       after N answered 409 `acknowledgement_stale`, which N answers only once the mark
       holds. Before every live process reports the migration
       (`instances.fleet_at_cached`), N stores an add or assignment that needs an
-      acknowledgement and carries no valid hash as due (`ack_due_at`, and `applied` naming
-      `collection_wide_ack` with `acknowledgement_due`, or `upstream_rights` with
-      `declaration_due`) and refuses none, checks and stamps no grant write, nor stamps
-      after the mark one whose check before its write ran before it, and turns no join
-      into a request. A source whose keys an N-1 rewrite dropped reads as one never
-      acknowledged: no grant is checked against it, a worker source's card answers
+      acknowledgement and carries no valid hash as due with no deadline (no `ack_due_at`,
+      and `applied` naming `collection_wide_ack` with `acknowledgement_due`, or
+      `upstream_rights` with `declaration_due`) and refuses none, and an update that
+      outgrows an acknowledgement drops it and stores no deadline either
+      (`collection_wide_ack.stored_due`), so no N process withholds a source an N-1 process
+      serves. It checks and stamps no grant write, nor stamps after the mark one whose
+      check before its write ran before it, and turns no join into a request. The grace
+      deadline stamps of the `knowledge_source_retire` worker
+      (`collection_wide_ack.stamp_due`) start only once the mark holds: the first pass
+      after it stores now plus `knowledge_collection_wide_ack_grace_days` on each source
+      due with no deadline, so no N-1 process is left to rewrite a stamped source's options
+      without its deadline. The worker's resume cursor keeps the stamps' position beside
+      the copy age scan's (rule 4). A source whose keys an N-1 rewrite dropped reads as one
+      never acknowledged: no grant is checked against it, a worker source's card answers
       `declaration_due` until it is declared, and its admin declares and renews it from its
       card. From the mark, a person's add or assignment without the hash a dry run
       answered is refused 422 `acknowledgement_required` (`upstream_rights_missing`
       without a declaration), a grant, invitation or approval that adds a person past a
       stored count is refused 409 `acknowledgement_stale` until a person confirms it with
-      the dry run's `preview_sha256`, and such a join becomes a request. A dry run's Who
+      the dry run's `preview_sha256`, and such a join becomes a request; any other stamp (a
+      registration without a valid hash from a caller that is not a person over HTTP, an
+      update that outgrows an acknowledgement, a grant write outside those calls that
+      widens a source past its count) stores the deadline now, which withholds the source
+      at once. A dry run's Who
       reads offers (`paths`) leave out `mirrored` until the fleet holds
       `LIST_ORIGIN_MIGRATION` (and `ACCESS_LISTS_MIGRATION` on an assignment's preview)
       and `observed` until it holds `OBSERVED_MIGRATION`
@@ -26131,8 +26149,11 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       store as `namespace`. A rollback leaves the option keys in place until an older
       build rewrites the row as above, and N reads those left on the next upgrade.
       `tests/unit/test_collection_wide_ack.py` checks the due path before the mark,
-      `tests/unit/test_path_offers.py` the offers each mark gates, and the mixed-version
-      gate the offers while N-1 serves (`who_reads_offers_wait_for_the_fleet`).
+      `tests/unit/test_collection_wide_ack_stamp.py` the stamps waiting for it and their
+      place in the cursor, `tests/unit/test_knowledge_source_retirements.py` the cursor a
+      build without the stamps' position wrote, `tests/unit/test_path_offers.py` the offers
+      each mark gates, and the mixed-version gate the offers while N-1 serves
+      (`who_reads_offers_wait_for_the_fleet`).
 
 1045. **A disclosure, a skill review, a decision on a change request and a dry run of a
       skill decision keep no stored answer** (no migration; wire change: `replays` of
@@ -26496,6 +26517,33 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       `tests/unit/test_memory_set_chunks.py` and
       `tests/unit/test_repository_column_sets_match_schema.py` check N's side; the
       mixed-version gate does not check this rule.
+
+1057. **The removal timestamps in the analyst's grants** (no migration): N's grants for
+      `insights.query` add the column that says a row is removed on each allowlisted
+      table that has one, `tombstoned_at` of `loom.memory` and of
+      `loom.memory_record_conflicts` and `superseded_at` of `loom.documents`, and the
+      analyst entity version is 15. N builds each report's statement itself, reads such
+      a table with `FINAL` and tests the column after it, so the analyst needs the
+      grant; `insights.catalog` lists none of the three, and a report that names one is
+      refused with 422. A build writes the entities only when its version is at least
+      the stored one, so N-1 (version 14) never puts its narrower grants back over N's
+      (rule 108). The first N process writes the entities at its start, no N probe
+      passes before them, and N's probe requires the three grants: where the server's
+      ClickHouse user cannot manage access, N answers `insights.query` with 503
+      `ANALYSIS_UNAVAILABLE`, its probe naming the table that lacks its grants, until
+      `loom ch-setup --apply-analyst-sql` runs from N's build. N-1 runs the statement
+      its caller sends as the one analyst user, and an
+      [upgrade](../operations/upgrades.md) keeps such a replica out of client traffic: a
+      statement that names a removal timestamp is refused there (422, ClickHouse's
+      `ACCESS_DENIED`) until the first N process has written the entities and runs after
+      it, where the column reads NULL in every row, since the scope policy admits only a
+      row whose removal timestamp is NULL. After a rollback the entities stay at version
+      15: N-1's probe checks its key canary and leaves the grants to the newer version,
+      and `loom ch-setup` from N-1 refuses to write over them.
+      `tests/unit/test_analysis_boundary.py` pins the version to the digest of the
+      grants, `tests/unit/test_analysis_app.py` checks that N's probe finds a missing
+      removal timestamp, and the mixed-version gate checks that the stored entities are
+      at N's version while both builds answer `insights.query`.
 
 ## What checks them
 

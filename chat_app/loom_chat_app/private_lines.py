@@ -1,5 +1,5 @@
 """Lines sent to an asker alone after an answer: the link that lets the app read as them,
-and the one that renews that consent.
+the one that renews that consent, and one for each observed source they could connect.
 
 Each line is a normal message in the asker's direct conversation with the app, which
 only they see and which a reload keeps; an ephemeral message would be gone long before
@@ -26,7 +26,11 @@ from loom_chat_app.store.base import LeaseLost, Turn
 if TYPE_CHECKING:
     from loom_chat_app.lifecycle import Runner
 
-Kind = Literal["consent", "renewal"]
+Kind = Literal["consent", "renewal", "connect"]
+# What an offer did: posted the line; posted nothing, as the line's claim stands within
+# the interval; or posted nothing, as the platform refused the post or the link may not
+# be sent.
+Offered = Literal["posted", "held", "refused"]
 
 
 def safe_link(url: str) -> bool:
@@ -38,20 +42,20 @@ def safe_link(url: str) -> bool:
 
 async def offer(
     runner: Runner, turn: Turn, kind: Kind, target: str, entry: str, vars: Mapping[str, str]
-) -> bool:
+) -> Offered:
     """Post `entry` with `vars` to the turn's asker when the claim of `kind` and `target`
-    for them stands now; whether it posted. A `link` var that is not `safe_link` claims
-    and posts nothing. The platform refusing the post is logged, and the turn goes on: the
+    for them stands now; what it did. A `link` var that is not `safe_link` claims and
+    posts nothing. The platform refusing the post is logged, and the turn goes on: the
     answer it follows was posted. A refusal for now gives the claim back, and so does
     `LeaseLost`, which is raised again."""
     if "link" in vars and not safe_link(vars["link"]):
         logs.warning("private_line_link_refused", turn_id=turn.turn_id, kind=kind)
-        return False
+        return "refused"
     interval = timedelta(days=runner.cfg.delegation.prompt_interval_days)
     member = (turn.platform, turn.workspace, turn.requester)
     now = runner.clock()
     if not await runner.store.claim_prompt(*member, kind, target, interval, now):
-        return False
+        return "held"
     try:
         await runner.post(turn, Target.dm(turn.requester), entry, vars, part=kind)
     except LeaseLost:
@@ -61,6 +65,6 @@ async def offer(
         logs.warning("private_line_failed", turn_id=turn.turn_id, kind=kind, error=e.code)
         if e.retryable:
             await runner.store.release_prompt(*member, kind, target, now)
-        return False
+        return "refused"
     metrics.PRIVATE_LINES.add(1, {"kind": kind})
-    return True
+    return "posted"

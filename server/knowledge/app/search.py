@@ -991,7 +991,7 @@ async def _scanned(
     copy_where = _leaving_out(copy_scope, params, held) if in_copy else []
 
     async def nearest_rows(counted: tuple[str, str, str] | None) -> list[dict[str, Any]]:
-        filters = where if counted is None else scope
+        filters = where if counted is None else held.counted_where(scope, params)
         columns, rows = counted_columns(counted)
         # A statement that counts its withheld copies reads twice the rows.
         limit = q.top_k * (2 if rows else 1)
@@ -999,7 +999,9 @@ async def _scanned(
             return await _nearest_in_copy(
                 filters,
                 params,
-                copy_scope=copy_where if counted is None else copy_scope,
+                copy_scope=copy_where
+                if counted is None
+                else held.counted_where(copy_scope, params),
                 keyed=keyed,
                 limit=limit,
                 exact=exact,
@@ -1634,7 +1636,7 @@ async def recent_order(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> 
 
     async def read_order(counted: tuple[str, str, str] | None) -> list[dict[str, Any]]:
         sql, bound = source_candidates.recent_statement(
-            where if counted is None else scope,
+            where if counted is None else held.counted_where(scope, params),
             params,
             page_k=q.top_k,
             after=q.after,

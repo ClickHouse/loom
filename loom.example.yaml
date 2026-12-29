@@ -5053,6 +5053,15 @@ settings:
   # [live]
   # knowledge_source_self_service_enabled: true
 
+  # Days a source due an acknowledgement or a declaration serves after the retirement
+  # pass stamps its deadline; past it the source is withheld. A change applies to later
+  # stamps. [live]
+  # knowledge_collection_wide_ack_grace_days: 14
+
+  # Days before a source's acknowledgement deadline that LoomCollectionWideAckDue fires.
+  # [live]
+  # knowledge_collection_wide_ack_alert_days: 3
+
   # Require protected automatic session capture and persist deployment privacy state.
   # Off does not lift protection while the deployment latch remains set. Mirrored
   # sources serve while it is on and mirror readiness is green (`loom doctor`).

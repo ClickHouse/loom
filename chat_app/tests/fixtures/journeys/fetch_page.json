@@ -1,0 +1,11 @@
+{
+  "op": "knowledge.get",
+  "answer": {
+    "found": true,
+    "source_uri": "drive://platform-team/launch-plan",
+    "title": "Launch plan draft",
+    "namespace": "handbook",
+    "content": "The launch moves to June. The beta opens in May.",
+    "complete": true
+  }
+}

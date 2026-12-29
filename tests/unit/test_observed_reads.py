@@ -530,3 +530,88 @@ async def test_a_search_names_a_source_to_connect_to_only_where_its_filter_keeps
     out = await searched._search(monkeypatch, rows, chunks, selected=selection)
     reasons = [reason for reason, _note in out._coverage_notes.sources]
     assert reasons == (["connect_to_read"] if told else [])
+
+
+async def test_one_answer_keeps_the_connect_recheck_and_withheld_notes_together(monkeypatch):
+    """Fails when a render's notes replace one another rather than add up: a search that
+    names an observed source to connect to, rechecks its page and reads a collection
+    holding a source withheld past its acknowledgement deadline answers all three, the
+    withheld source by its name and collection alone; a source filter that keeps only
+    another source names no withheld one."""
+    from server.knowledge.app import copy_freshness
+
+    wiki = app.ObservedSource("team", "team-wiki", "notion")
+    monkeypatch.setattr(app.ReadPlan, "unpresented", lambda _plan: [wiki])
+
+    async def withheld(org: str, namespaces: Any, **_k: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld(ack_sources=frozenset({("team", "drive")}))
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    rows, chunks = [searched._row("docs/a.md", {})], [searched._chunk("docs/a.md")]
+    out = await searched._search(monkeypatch, rows, chunks, recheck_permissions=1)
+    notes = out._coverage_notes
+    assert [(reason, note.name) for reason, note in notes.sources] == [
+        ("connect_to_read", "team-wiki"),
+        ("source_withheld", "drive"),
+    ]
+    assert notes.sources[1][1].model_dump(exclude_none=True) == {
+        "name": "drive",
+        "namespace": "team",
+    }
+    assert notes.rechecked == 1
+    other = SourceSelection(
+        (KnowledgeSource("acme", "team", "notes", "gdrive", MIRRORED_SID),),
+        (("team", "source:notes"),),
+        frozenset({"team"}),
+    )
+    out = await searched._search(monkeypatch, rows, chunks, selected=other)
+    assert [reason for reason, _ in out._coverage_notes.sources] == []
+
+
+async def test_a_search_names_each_source_due_with_its_deadline_ahead(monkeypatch):
+    """Fails when a search of a collection holding a source due an acknowledgement or a
+    declaration, whose deadline has not come, gives no sign the source is about to stop
+    serving: `applied` names each with what it lacks and its deadline, and nothing of what
+    it holds; a source filter that keeps only another source names none."""
+    from server.knowledge.app import copy_freshness
+
+    later = "2030-06-01T00:00:00+00:00"
+    due = frozenset(
+        {
+            copy_freshness.DueSource("team", "drive", "ack_due", later),
+            copy_freshness.DueSource("team", "notes", "declaration_due", later),
+        }
+    )
+
+    async def withheld(org: str, namespaces: Any, **_k: Any) -> copy_freshness.Withheld:
+        return copy_freshness.Withheld(due=due)
+
+    monkeypatch.setattr(copy_freshness, "withheld", withheld)
+    rows, chunks = [searched._row("docs/a.md", {})], [searched._chunk("docs/a.md")]
+    out = await searched._search(monkeypatch, rows, chunks)
+    named = [a.model_dump() for a in out.applied if a.served == later]
+    assert named == [
+        {
+            "field": "collection_wide_ack",
+            "requested": "team/drive",
+            "served": later,
+            "setting": None,
+            "reason": "acknowledgement_due",
+            "left_out": None,
+        },
+        {
+            "field": "upstream_rights",
+            "requested": "team/notes",
+            "served": later,
+            "setting": None,
+            "reason": "declaration_due",
+            "left_out": None,
+        },
+    ]
+    other = SourceSelection(
+        (KnowledgeSource("acme", "team", "wiki", "gdrive", MIRRORED_SID),),
+        (("team", "source:wiki"),),
+        frozenset({"team"}),
+    )
+    out = await searched._search(monkeypatch, rows, chunks, selected=other)
+    assert [a for a in out.applied if a.served == later] == []

@@ -1,10 +1,12 @@
-"""Every answer request declares session protection; the app's own calls declare nothing.
-A capsule that cannot record a mirrored item withholds the answer, the asker is told, and
-a fresh capsule serves the answers after it; a response the SDK could not read, such as a
-proxy's page or a stream torn inside a frame, is asked again."""
+"""Every answer request, and every read under a person's delegated token, declares
+session protection; the app's own calls declare nothing. A capsule that cannot record a
+mirrored item withholds the answer, the asker is told, and a fresh capsule serves the
+answers after it; a response the SDK could not read, such as a proxy's page or a stream
+torn inside a frame, is asked again."""
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -16,6 +18,7 @@ from fake_loom import FakeLoom
 from loom.session_protection import SessionProtection, SessionProtectionUnavailable
 from loom_chat_app.adapters.testing import MemoryPlatform, member
 from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.delegation import DelegationState
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import Readiness
@@ -108,9 +111,52 @@ async def test_the_app_s_own_calls_declare_nothing(
         assert (await turn(store, tid)).outcome == "command"
     await loom_client.feedback(PERSON, "run-1", "up", note=None, request_id="feedback-1")
     paths = {s.path for s in fake_loom.sent}
-    assert {"/v1/whoami", "/v1/knowledge.catalog", "/v1/assistant.feedback.submit"} <= paths
+    assert {
+        "/v1/whoami",
+        "/v1/knowledge.catalog",
+        "/v1/knowledge.source.list",
+        "/v1/assistant.feedback.submit",
+    } <= paths
     assert CHAT not in paths
     assert {s.protection for s in fake_loom.sent} == {""}
+
+
+LIST = "/v1/knowledge.source.list"
+
+
+@pytest.mark.parametrize(
+    ("state", "grant", "read"),
+    [
+        # Live consent: the listing reads under the asker's token, and declares.
+        (DelegationState(True, ""), True, ("v1", True, "")),
+        # No consent: acting for the asker on the app's credential, which declares nothing.
+        (DelegationState(True, ""), False, ("", False, PERSON)),
+        # Delegation not ready: the same.
+        (DelegationState(False, "not_registered"), True, ("", False, PERSON)),
+    ],
+    ids=["consented", "no-consent", "not-ready"],
+)
+async def test_the_sources_command_declares_only_under_the_asker_s_token(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_delegating: Callable[..., Runner],
+    state: DelegationState,
+    grant: bool,
+    read: tuple[str, bool, str],
+) -> None:
+    platform.people["member-1"] = member("member-1")
+    if grant:
+        await consented(store, platform, fake_loom)
+    ready = dataclasses.replace(READY, delegation=state)
+    tid = await put(store, platform, text="sources")
+    await both_passes(store, make_delegating(state=ready))
+    assert (await turn(store, tid)).outcome == "command"
+    [listing] = [s for s in fake_loom.sent if s.path == LIST]
+    assert (listing.protection, listing.delegated, listing.on_behalf_of) == read
+    # The catalogue reads acting for the asker either way.
+    [catalogue] = [s for s in fake_loom.sent if s.path == "/v1/knowledge.catalog"]
+    assert (catalogue.protection, catalogue.on_behalf_of) == ("", PERSON)
 
 
 async def test_an_answer_acting_for_its_asker_reads_no_item_only_their_token_may(

@@ -4601,6 +4601,20 @@
           "type": "integer",
           "description": "Rows a draft's citation check may read in one namespace to find the documents a bare link names; past it, a link that is no document's address reads `over_budget`."
         },
+        "knowledge_collection_wide_ack_alert_days": {
+          "default": 3,
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days before a source's acknowledgement deadline that LoomCollectionWideAckDue fires."
+        },
+        "knowledge_collection_wide_ack_grace_days": {
+          "default": 14,
+          "maximum": 90,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Days a source due an acknowledgement or a declaration serves after the retirement pass stamps its deadline; past it the source is withheld. A change applies to later stamps."
+        },
         "knowledge_composite_max_parts": {
           "default": 16,
           "maximum": 64,

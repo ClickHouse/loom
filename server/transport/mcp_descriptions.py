@@ -2827,7 +2827,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "span and how each link was made."
     ),
     "memory.consolidate": (
-        "Merge clusters of near-duplicate memories into one canonical memory each. "
+        "Merge each group of near-duplicates into one memory. Skip open conflicts and "
+        "memories kept by Allow both. "
         "Costs one model call per cluster, also under `dry_run`, which writes no memory "
         "and records no consolidation run. A merging call asks the model again, so its "
         "merges can differ from the preview. A `dry_run` answers each cluster with a "

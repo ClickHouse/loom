@@ -1469,24 +1469,25 @@ def test_the_page_cursor_resumes_and_wraps(world: Any, library: Any, parked: Any
     _pass()
     assert read == ["aa", "bbb"]
     place = [_org_hash(ops.ORG), ops.HOME, "bbb"]
-    # Two strings, as the queue's position always was; the scan's follows the org hash.
+    # Two strings, as the queue's position always was; the scan's and the acknowledgement
+    # stamps' follow the org hash.
     key, tail = json.loads(parked.cursor)
-    assert (key, json.loads(tail)) == ("", place)
+    assert (key, json.loads(tail)) == ("", [*place, "", "", ""])
     _pass()
     assert read == ["aa", "bbb", "cccc"] and parked.cursor == json.dumps(["", ""])
     _pass()
     assert read[3:] == ["aa", "bbb"]
     assert parked.scans == [("", "", ""), tuple(place), ("", "", "")]
     # Beside a queue position, and as a build without the scan wrote the cursor.
-    at = ("knowledge_source_retire:x", "F" * 64)
-    parked.cursor = cleanup._cursor(at, ("A" * 64, "n", "s"))
+    at, start = ("knowledge_source_retire:x", "F" * 64), ("", "", "")
+    parked.cursor = cleanup._cursor(at, ("A" * 64, "n", "s"), start)
     assert json.loads(parked.cursor)[1].startswith("F" * 64 + "[")
-    assert cleanup._after() == (at, ("A" * 64, "n", "s"))
+    assert cleanup._after() == (at, ("A" * 64, "n", "s"), start)
     parked.cursor = json.dumps(list(at))
-    assert cleanup._after() == (at, ("", "", ""))
+    assert cleanup._after() == (at, start, start)
     # A position the stored cursor has no room for starts the scan over.
     wide = "n" * cleanup.pass_context.MAX_CURSOR
-    assert cleanup._cursor(at, ("A" * 64, wide, "s")) == json.dumps(list(at))
+    assert cleanup._cursor(at, ("A" * 64, wide, "s"), start) == json.dumps(list(at))
 
 
 def test_a_raised_state_read_queues_nothing(
