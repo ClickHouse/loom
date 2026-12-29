@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from bisect import bisect_left
 from collections.abc import Mapping
+from dataclasses import dataclass
+from functools import cached_property
 from math import sqrt
 from typing import NamedTuple
 
@@ -202,7 +204,25 @@ def _previewed_call(
     )
 
 
-def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> LinkedPair | None:
+@dataclass(frozen=True, eq=False, repr=False)
+class Assessment:
+    """Share work only while inspecting one validated preview."""
+
+    query: str
+    sources: SourceCatalog
+    preview: dict[str, str]
+
+    @cached_property
+    def matches(self) -> list[passages.Match]:
+        return terms.ranked(self.sources._passage_docs, (self.query,), _digest)
+
+    @cached_property
+    def pair(self) -> LinkedPair | None:
+        return _pair(self)
+
+
+def _pair(request: Assessment) -> LinkedPair | None:
+    query, sources, preview = request.query, request.sources, request.preview
     parts = _questions(query)
     if not parts or not sources._passage_links or _file_match(query, preview):
         return None
@@ -217,7 +237,11 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
         return LinkedPair(caller, target, "indexed_call")
     plans = []
     for part in (query, *parts):
-        matches = terms.ranked(sources._passage_docs, (part,), _digest)
+        matches = (
+            request.matches
+            if part == query
+            else terms.ranked(sources._passage_docs, (part,), _digest)
+        )
         if not matches or matches[0].score <= 0:
             return None
         plans.append(_Ranks({m.path: m for m in matches}, matches[0].score))
@@ -254,10 +278,18 @@ def suggest(query: str, sources: SourceCatalog, preview: dict[str, str]) -> Link
         return None
     if len(ranked) > 1 and ranked[1][0] >= top:
         return None
-    if pair.basis == "unique_name" and not (
-        (pair.caller in preview and pair.target in preview) or top >= 1
-    ):
-        return None
+    if pair.basis == "unique_name":
+        if (pair.caller not in preview or pair.target not in preview) and top < 1:
+            return None
+        # An unverified call spelling cannot add a weaker target when
+        # neither question points to it more strongly than to the caller.
+        origin, destination = survey.support(pair.caller), survey.support(pair.target)
+        if (
+            destination.whole < origin.whole
+            and destination.first <= origin.first
+            and destination.second <= origin.second
+        ):
+            return None
     if not _locations(query, (pair.caller, pair.target)):
         return None
     if pair.caller not in preview:

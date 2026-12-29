@@ -328,15 +328,15 @@ rolling. Loom derives nothing again itself, since the worker holds the content: 
 past the window is purged, with the decisions an `access: namespace` source mined from it,
 with no call to the provider, and is written again when the worker next sends its thread,
 which for a source that lists only changed threads is its next full listing. A mirrored
-source mines no decisions while its terms bound its copies, since they would live in the
-namespace's mirror, which the window's purge does not reach: `mine_decisions: true` is
+source mines no decisions while its terms bound its copies: `mine_decisions: true` is
 refused 422 `BAD_CONFIG`, at an assignment and its preview too, and the source's mining
-view names why in `not_mined`. Decisions it mined into the mirror before its terms bound
-its copies stay there. A thread put unchanged once
-its copy is past the window's re-derive age is written anew and embedded again, so a
-thread the worker keeps sending is not purged. A put whose text changed is embedded again
-too, and one that changes only the thread's revision or list keeps when its copy was
-derived and its vectors, so no vector outlives the copy it was derived from.
+view names why in `not_mined`. The decisions it mined into the namespace's mirror before
+its terms bound its copies are purged with the window too: the rolling sweep stamps them
+there, and the decision cascade purges them. A thread put unchanged once its copy is past
+the window's re-derive age is written anew and embedded again, so a thread the worker
+keeps sending is not purged. A put whose text changed is embedded again too, and one
+that changes only the thread's revision or list keeps when its copy was derived and its
+vectors, so no vector outlives the copy it was derived from.
 
 `knowledge.source.list`, `knowledge.source.inspect`, the assignment and its preview answer
 the line the card shows for the terms, `mail_terms_line`, of the source's `access` as the

@@ -2272,8 +2272,8 @@ def test_a_mirrored_worker_fed_source_under_bounded_terms_mines_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a per-item source a worker feeds, whose terms in force bound its copies,
-    is mined on a switch an admin set: its decisions would live in the namespace's mirror,
-    which the window's purge does not reach. With no bound on its copies it mines."""
+    is mined on a switch an admin set (`mining.window_refuses`). With no bound on its
+    copies it mines."""
     from server.memory.app import decision_gates
 
     async def per_item_ready() -> bool:

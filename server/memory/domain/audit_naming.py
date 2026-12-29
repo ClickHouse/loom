@@ -90,6 +90,7 @@ NAMING_EVENTS: Final[Mapping[str, Naming]] = {
     # A person's accounts, as a sign-in, a link to a provider, a password link and the
     # password it set list them.
     "auth.sso_signin": _HELD,
+    "auth.password_signin": _HELD,
     "auth.sso_linked": _HELD,
     "auth.password_link_made": _HELD,
     "auth.password_set": _HELD,

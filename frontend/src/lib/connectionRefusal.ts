@@ -10,6 +10,7 @@ export interface ConnectionRefusal {
 }
 
 // The callback's cookie on this page's path (server/knowledge/app/connection_routes.py).
+// These four are the server's (tests/unit/test_connection_refusal_twin.py).
 const COOKIE = "loom_connection_refusal";
 const PAGE = "/settings/connected-accounts";
 // The server's bound on the description, in characters; a longer value is not one it set.
@@ -25,11 +26,13 @@ const HINTS = new Map<string, string>([
   ],
   [
     "invalid_scope",
-    "The provider does not allow the access Loom asks for. A workspace admin may need to allow it, or an operator may need to check the OAuth application.",
+    "The provider did not accept the access Loom asks for. A workspace admin may need to allow it, or an operator may need to check the OAuth application.",
   ],
-  ["server_error", "The provider had a problem. Try again later."],
-  ["temporarily_unavailable", "The provider had a problem. Try again later."],
+  ["server_error", "Try again later."],
+  ["temporarily_unavailable", "Try again later."],
 ]);
+// Codes of a provider that failed to finish the sign-in rather than refused it.
+const FAILED = new Set(["server_error", "temporarily_unavailable"]);
 
 function parse(raw: string): ConnectionRefusal | null {
   let value: unknown;
@@ -71,13 +74,15 @@ export function clearConnectionRefusal(): void {
   document.cookie = `${COOKIE}=; Max-Age=0; Path=${PAGE}; SameSite=Lax${secure}`;
 }
 
-/** What the provider's row says: "<Provider> refused the connection: <reason>", with the
+/** What the provider's row says: "<Provider> refused the connection: <reason>", or
+ *  "<Provider> could not finish the sign-in: <reason>" for a provider that failed, with the
  *  registry code beside the provider's description, and the hint for the code. */
 export function refusalWords(label: string, refusal: ConnectionRefusal): { line: string; hint: string } {
   const code = refusal.error === OTHER ? "" : refusal.error;
   const reason = refusal.description ? (code ? `${refusal.description} (${code})` : refusal.description) : code;
+  const headline = FAILED.has(code) ? `${label} could not finish the sign-in` : `${label} refused the connection`;
   return {
-    line: reason ? `${label} refused the connection: ${reason}` : `${label} refused the connection.`,
+    line: reason ? `${headline}: ${reason}` : `${headline}.`,
     hint: HINTS.get(code) ?? "",
   };
 }

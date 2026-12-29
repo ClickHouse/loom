@@ -2637,14 +2637,15 @@ org created before owner claims: a platform admin issues one with
 - **The role.** Sign-in reads the token org's `loom.org_admins` row for the subject: a live
   row gives `org_admin` in place of `writer`, and a platform admin keeps `platform_admin`. A
   token carries `org_admin` only when a read that started after its issue time found the row
-  live: a password sign-in takes its issue time before it checks the password and reads the
-  row, and a mint whose roles an earlier request read (the dashboard's callback, a code
-  exchange, a device poll, a refresh) reads the row again after taking its issue time
-  (`login.roles_at_issue`). With no router the read sees every removal that returned on
-  another replica. A failed read gives a sign-in `writer`, but fails a code exchange, device
-  poll or refresh, whose refresh grant would keep the demotion: the client retries. A
-  password sign-in's token never refreshes, so a removal
-  (`org.update(remove_org_admin=<subject>)`, or an org admin's `org.admin.remove`) revokes
+  live: a sign-in reads the row as it checks the person, and a mint of a role that read
+  found (the dashboard's callback, a password sign-in's session, a code exchange, a device
+  poll, a refresh) reads it again after taking its issue time (`login.roles_at_issue`). With
+  no router the read sees every removal that returned on another replica. A failed read as
+  the person is checked gives the sign-in `writer`, the lesser role, which a session's
+  refresh grant then keeps until the person signs in again, since a refresh never promotes.
+  A failed read at a mint that saves a refresh grant fails the mint, since the grant would
+  keep the demotion: the client retries. An access token keeps its role until it expires, so
+  a removal (`org.update(remove_org_admin=<subject>)`, or an org admin's `org.admin.remove`) revokes
   the row on the org's cell and writes a cutoff on the org and the subject
   (`revocation.org_admin_key`), taken from the clock once the revoke returned. A sign-in
   whose read missed the removal was therefore issued before the cutoff, and its token ends
