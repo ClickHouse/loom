@@ -37,7 +37,8 @@ curl -si "$LOOM_BASE_URL/v1/memory.search" -H "Authorization: Bearer $LOOM_API_K
 Database counts are available to a request that can read the whole namespace and is not
 [marked](../architecture/live-broker.md#marked-requests). Loom omits the database details
 if the request finds a live mirror for [per-item decisions](../architecture/decision-lineage.md#per-item-decisions)
-or reports an org-wide row ID as missing. A missing run in a named namespace can still show counts.
+or a lookup such as `memory.get_by_id` clears the row's namespace to report a missing ID.
+A missing run in a named namespace can still show counts.
 
 `Server-Timing` often answers "why was it slow". A large `ch` duration or byte count points
 at the query. A large `pg` duration or statement count points at the Postgres statements: a

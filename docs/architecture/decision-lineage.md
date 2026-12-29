@@ -1763,9 +1763,10 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   `Server-Timing`: the plan, the mirror's rows and records a list or timeline reads, the
   record a key is checked by, and for an id its collection and its row or key in the
   mirror. The collection's own statements still read more bytes where a refused decision
-  passes their skip indexes. A request that finds a live mirror to check or reports an
-  org-wide row ID as missing leaves the store parts out of `Server-Timing`
-  (`request_work.withhold_store_parts`). So a refused or orphaned decision leaves the answer
+  passes their skip indexes. A request that finds a live mirror to check leaves the store
+  parts out of `Server-Timing` (`request_work.withhold_store_parts`). So does a lookup
+  such as `memory.get_by_id` that clears the row's namespace on a miss
+  (`request_work.drop_row_namespace`). So a refused or orphaned decision leaves the answer
   exactly as a key nobody holds leaves it. A request cut to an
   audience, a request of no per-item scope and a failed read admit none, and a list or
   timeline reads none of the mirror for the first two (`decision_mirror.read_leg` prepares
