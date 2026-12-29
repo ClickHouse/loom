@@ -1856,6 +1856,29 @@ build. The new build's dashboard and `loom copy-rule run` no longer word the rul
 `labelled` and `labelled_copy_refused`: a run that replica answered lists such a memory as
 held back for a reason the dashboard does not know, and the CLI prints the code.
 
+## The org's public grants switch
+
+From this release a grant to `public` serves only while its org's public grants are on
+([public grants](../features/namespaces-and-sharing.md#public-grants)), and every org
+starts off: migration 520 adds `loom.org_public_grants`, and an org with no row is off.
+After the upgrade, each collection granted to `public` and each repository whose audience
+grants name `public` stays stored but opens nothing on this build, and a new grant to
+`public` is refused 403 `public_grants_off`, until an org admin turns the switch on. A
+replica of the previous build reads no switch and serves every public grant, so the
+switch takes effect everywhere once no such replica serves. Before upgrading, an org that
+relies on its public grants lists what holds one, then turns the switch on once the new
+build serves:
+
+```bash
+loom call org.public_grants org=<org>
+loom call org.set_public_grants org=<org> enabled=true reason="<why>"
+```
+
+`org.public_grants` answers how many collections and repositories hold a grant to
+`public`. Turning the switch on takes an org admin signed in themselves, or a platform
+admin; any org admin turns it off. A rollback leaves the table, which the previous build
+ignores.
+
 ## The speaker erasure request
 
 `erasure.request` with `scope_type` `speaker` (the speaker erasure) changes in a later minor

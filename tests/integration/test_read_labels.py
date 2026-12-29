@@ -232,9 +232,9 @@ async def _seed_restricted(org: str, vault: str, owner: str) -> None:
 
 
 async def _open_to_the_public(org: str, collection: str) -> None:
-    """A grant of `collection` to the public principal, which only a stored row writes, in
-    an org whose public grants are on, and the org's grants watermark moved so every
-    server process reads it."""
+    """A grant of `collection` to the public principal, in an org whose public grants are
+    on, seeded in the store since the fixture's writer token cannot grant `public`, and the
+    org's grants watermark moved so every server process reads it."""
     from server.core import grant_cache
     from server.core.ch import get_client
 

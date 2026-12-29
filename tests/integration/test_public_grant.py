@@ -502,8 +502,8 @@ def test_a_grant_to_public_serves_only_while_the_org_turns_public_grants_on(
     admin is still refused `public_grant_admin`. Once on, P is granted and served to the
     audience `public`; turned off, the grant stays stored and counted by
     `org.public_grants` but serves nothing to that audience on any process after its next
-    watermark poll, which refuses a read of P for it as it refuses one of C, never granted;
-    turned on again, it serves P again. Fails when any answer differs."""
+    watermark poll: a read of P for that audience is refused as one of C, never granted,
+    is; turned on again, it serves P again. Fails when any answer differs."""
     world = Org(base=control_plane_url, org=unique_org("public-switch"), mint=mint_test_token)
     owner = world.token("ana", "org_admin", "admin", "writer")
     case = _case(world, owner)
@@ -528,6 +528,9 @@ def test_a_grant_to_public_serves_only_while_the_org_turns_public_grants_on(
 
     withheld, never = for_public(case.p), for_public(case.c)
     assert withheld.status_code == never.status_code != 200, withheld.text[:400]
+    assert withheld.status_code < 500, withheld.text[:400]
+    as_never = json.loads(json.dumps(without_request_id(never)).replace(case.c, case.p))
+    assert without_request_id(withheld) == as_never
     assert case.words[case.p] not in withheld.text, withheld.text[:400]
     read = world.ok(owner, "org.public_grants", {})
     assert (read["enabled"], read["collections"]) == (False, 1), read

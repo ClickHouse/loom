@@ -2657,9 +2657,9 @@ The leg's parts, in order:
    the stored grant and its governance journal record where the deployment's memory
    authority keeps them. A deployment without a governance journal store writes no
    record, so there the grant is judged by its listing, its row and the public search.
-   The trials turn the org's public grants on first, so they need `org.set_public_grants`
-   and `grants.create` with `dry_run` and `preview_sha256`; without them they alone are
-   withheld.
+   The trials turn the org's public grants on first and leave them on, as they leave the
+   grants they make, so they need `org.set_public_grants` and `grants.create` with
+   `dry_run` and `preview_sha256`; without them they alone are withheld.
 3. Required receipts: `audit_reads_required` set to `all` with the second replica stopped
    (on three zones, that replica's whole zone, Keeper node included).
 4. Restrictive changes, on two replicas: a revocation, a legal hold and a memory deletion,
