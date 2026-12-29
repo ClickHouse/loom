@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from loom import file_behaviors
+from loom.code import CodeClient
 from loom.file_catalog import FileCatalog, from_files
 
 _REV = "a" * 40
@@ -50,13 +52,14 @@ def _catalog(
     duplicate: str = "",
     alternate: str = "",
     omitted: bool = False,
+    names: tuple[str, str] = ("attach", "combine"),
 ) -> FileCatalog:
     files: list[dict[str, Any]] = []
     for index, (path, text) in enumerate(texts.items()):
         declarations = []
         calls: list[list[int | str]] = []
         if path.endswith(("setup.ts", "layers.ts")):
-            name = "attach" if path.endswith("setup.ts") else "combine"
+            name = names[0] if path.endswith("setup.ts") else names[1]
             start = 1 + text[: text.rindex("export default function")].count("\n")
             row = dict(
                 name=name,
@@ -67,7 +70,7 @@ def _catalog(
                 kind="function",
             )
             declarations = [row] * (2 if path == duplicate else 1)
-            if name == "attach" and links:
+            if path.endswith("setup.ts") and links:
                 calls = [[0, index + 1, 0, "calls"]]
         files.append(
             dict(
@@ -300,3 +303,68 @@ def test_an_auxiliary_module_cannot_supply_a_wrapper_pair(other: str) -> None:
     assert not catalog.source_paths_for(_ASK, expected_commit=_REV)
     local = catalog.with_sources({p: texts[p] for p in catalog.source_paths}, expected_commit=_REV)
     assert local and not local.shortlist(_ASK, expected_commit=_REV)
+
+
+def test_a_pronoun_matching_a_declaration_does_not_establish_order() -> None:
+    names = ("they", "wrappingOrder")
+    texts = {
+        path: text.replace("attach", names[0]).replace("combine", names[1])
+        for path, text in _SOURCE.items()
+    }
+    assert not _check(texts, _ASK.replace("first", "last"), names=names)
+    assert _check(texts, names=names) == (_SETUP, _FOLD)
+
+
+@pytest.mark.parametrize("links,misleading", [(False, False), (False, True), (True, True)])
+async def test_a_preview_cannot_bypass_the_link_or_nesting_order(
+    links: bool, misleading: bool
+) -> None:
+    texts = dict(_SOURCE)
+    names = ("attach", "combine")
+    if misleading:
+        names = ("wrapSend", "wrappingOrder")
+        texts[_SETUP] = "// Where do they wrap the send method\n" + texts[_SETUP].replace(
+            "attach", names[0]
+        )
+        texts[_FOLD] = "// Set the wrapping order so the first interceptor is outermost\n" + texts[
+            _FOLD
+        ].replace("steps.reduce", "steps.reduceRight")
+        texts = {p: text.replace("combine", names[1]) for p, text in texts.items()}
+    catalog = _catalog(texts, names=names, links=links)
+    preview = {
+        "as_of": {"status": "fresh", "commit": _REV},
+        "retrieval_risk": "low",
+        "results": [
+            {
+                "path": row.path,
+                "symbol": row.qualified,
+                "kind": row.kind,
+                "via": "both",
+                "start_line": row.start,
+                "end_line": row.end,
+                "body": f"{row.start}\t{texts[row.path].splitlines()[row.start - 1]}\n",
+                "granularity": "preview",
+                "elided": False,
+                "next": "code.read expected_commit=" + _REV,
+            }
+            for name in names
+            for row in catalog._owners[name]
+        ],
+    }
+    agent = Mock(org="org")
+    agent.transport.post = AsyncMock(return_value=preview)
+    client = CodeClient(agent)
+    read = Mock(return_value=texts)
+    eager = catalog.with_sources(texts, expected_commit=_REV)
+    deferred = catalog.defer_sources(read, expected_commit=_REV)
+    assert eager and deferred
+    assert not eager.shortlist(_ASK, expected_commit=_REV)
+    if links:
+        assert eager.shortlist(_ASK.replace("first", "last"), expected_commit=_REV) == (
+            _SETUP,
+            _FOLD,
+        )
+    for local in (eager, deferred):
+        result = await client.file_selection(_ASK, namespace="source", sources=local)
+        assert result.preview is preview and not result.shortlist
+    read.assert_not_called()

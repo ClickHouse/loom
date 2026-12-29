@@ -1706,6 +1706,7 @@ def _preview_request(
         or file_passages.restricted_report(query)
         or comparing_runs(query)
         or needs_recovery(query, catalog)
+        or file_composition.requested(catalog, query)
     ):
         return None
     files = _checked_files(namespace, preview)
