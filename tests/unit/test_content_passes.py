@@ -2,11 +2,12 @@
 (server/erasure/app/content_masking.py, server/erasure/app/content_compaction.py,
 server/erasure/store/content_passes.py) without stores: the tables each delete names and how
 its statement reads the run's keys, a restored version left; a run's order, from its one
-staging insert to its watermarks, which advance only after every delete; a live training's
-hold on the watermark and the first run after it; held and dropped namespaces; the
-compaction's centre slices, then its erased heads below what both passes read, group
-deletion under the writer leases and part batches; the worker's interval and its failed
-shards; and the receipts a content scope leaves unstamped.
+staging insert to its watermarks, which advance only after every delete; the deletes of
+deleted versions under their namespaces' writer leases; a live training's hold on the
+watermark and the first run after it; held and dropped namespaces; the compaction's centre
+slices, then its erased heads below what both passes read, group deletion under the writer
+leases and part batches; the worker's interval and its failed shards; and the receipts a
+content scope leaves unstamped.
 tests/integration/test_content_passes_pg.py runs both passes on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -178,6 +179,10 @@ class _Shard:
         self.live: set[int] = set()
         self.fail_on: str | None = None
         self.below: list[tuple[int, int]] = []
+        # The namespaces with a deleted version staged, and those whose writers do not hand
+        # their leases over.
+        self.deleted: set[tuple[int, int]] = set()
+        self.refused: set[str] = set()
 
 
 def mark(entry: Entry, pass_: str, at: datetime, **kw: Any) -> store.Mark:
@@ -234,6 +239,14 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     async def forget_cell_rows(orgs: Any, pairs: Any) -> None:
         calls.append(("forget_cell_rows", (sorted(orgs), sorted(pairs)), {}))
 
+    async def take(_org: str, namespace: str, bucket: int) -> None:
+        if namespace in s.refused:
+            raise RuntimeError("writer_starting")
+        calls.append(("take", (namespace, bucket), {}))
+
+    async def hand_back(_org: str, namespace: str, bucket: int) -> None:
+        calls.append(("hand_back", (namespace, bucket), {}))
+
     monkeypatch.setattr(content_directory, "writer_client", writer_client)
     monkeypatch.setattr(content_directory, "org_entries", org_entries)
     monkeypatch.setattr(content_directory, "writing", writing)
@@ -249,7 +262,10 @@ def shard(monkeypatch: pytest.MonkeyPatch) -> _Shard:
     for name in ("stage", "mask", "drop_run", "write_marks", "forget_placements"):
         monkeypatch.setattr(store, name, recorder(name))
     monkeypatch.setattr(store, "staged", recorder("staged", lambda: dict(s.kinds)))
+    monkeypatch.setattr(store, "deleted_in", recorder("deleted_in", lambda: set(s.deleted)))
     monkeypatch.setattr(store, "new_run", lambda: 42)
+    monkeypatch.setattr(content_writer, "take_for_operation", take)
+    monkeypatch.setattr(content_writer, "hand_back", hand_back)
     return s
 
 
@@ -305,7 +321,69 @@ async def test_a_run_stages_once_deletes_per_table_then_drops_its_run_and_advanc
         "dropped": 1,
         "training": 0,
         "held": 0,
+        "unleased": 0,
     }
+
+
+async def test_deleted_versions_go_last_under_their_namespaces_writer_leases(
+    shard: _Shard,
+) -> None:
+    shard.placed = shard.placed[:2]
+    shard.kinds = {"deleted": 3, "erased": 1}
+    shard.deleted = {(7, 11), (7, 12)}
+    shard.refused = {"ops"}
+    result = cm.Result()
+    await cm.mask_shard(5, result)
+    names = [c[0] for c in shard.calls]
+    masks = _named(shard.calls, "mask")
+    # The deletes without the leases take no deleted version.
+    first = [m for m in masks if "among" not in m[2]]
+    assert all("deleted" not in m[1][2] for m in first)
+    assert [m[1][0] for m in first] == [
+        t for t in store.DROPPED if "erased" in store.MASKED.get(t, ())
+    ]
+    # `team`'s two buckets on the shard are handed over before the deletes that take its
+    # deleted versions and back after them; `ops`'s writers kept theirs.
+    leased = [m for m in masks if "among" in m[2]]
+    assert [(m[1][0], m[1][2], m[2]["among"]) for m in leased] == [
+        (t, ["deleted"], [(7, 11)]) for t in store.RESTORABLE
+    ]
+    takes = [c[1] for c in _named(shard.calls, "take")]
+    assert takes == [("team", 0), ("team", 1)]
+    start = names.index("take")
+    assert names[:start].count("mask") == len(first)
+    assert names[start : start + 2 + len(leased) + 2] == [
+        "take",
+        "take",
+        *["mask"] * len(leased),
+        "hand_back",
+        "hand_back",
+    ]
+    # `ops` keeps its watermark, so the next run stages its deleted versions again.
+    [written] = _named(shard.calls, "write_marks")
+    assert [r["ns_id"] for r in written[1][0]] == [11]
+    assert result.unleased == 1 and result.deletes == len(first) + len(leased)
+
+
+async def test_a_live_training_keeps_its_namespaces_writers_and_deleted_rows(
+    shard: _Shard,
+) -> None:
+    shard.placed = shard.placed[:2]
+    shard.kinds = {"deleted": 2}
+    shard.deleted = {(7, 11), (7, 12)}
+    shard.marks[(7, 12, store.TRAINING)] = mark(OPS, store.TRAINING, NOW, nonce=NONCE)
+    shard.live = {12}
+    result = cm.Result()
+    await cm.mask_shard(5, result)
+    assert {c[1][0] for c in _named(shard.calls, "take")} == {"team"}
+    assert {tuple(m[2]["among"]) for m in _named(shard.calls, "mask")} == {((7, 11),)}
+    assert result.training == 1 and result.unleased == 0
+
+    # No namespace whose writers stop: no deleted version's delete, and no take.
+    shard.calls.clear()
+    shard.deleted = {(7, 12)}
+    await cm.mask_shard(5, cm.Result())
+    assert not _named(shard.calls, "take") and not _named(shard.calls, "mask")
 
 
 async def test_a_failed_delete_drops_nothing_and_advances_no_watermark(shard: _Shard) -> None:
@@ -537,22 +615,42 @@ async def test_centres_are_recomputed_then_erased_heads_leave_below_what_both_pa
     assert result.heads == 3 and result.centres == 1
 
 
-async def test_no_erased_head_leaves_above_a_held_slice_or_a_training_no_masking_run_used(
+async def test_a_training_no_masking_run_used_bounds_the_centres_and_the_erased_heads(
     shard: _Shard, compaction: _Compaction
 ) -> None:
     masked = NOW - timedelta(hours=1)
-    held = NOW - timedelta(hours=30)
-    _marks(shard, TEAM, masking=masked, compaction=held)
-    _marks(shard, OPS, masking=masked, compaction=masked)
-    # `ops`'s training began below the masking watermark, and no run has started from it.
+    # A masking run read `ops`'s marks before its training wrote one, then advanced past the
+    # watermark the training recorded; the training cleared, and no run has started from
+    # that watermark, above which its re-list may have written code rows again.
     began = NOW - timedelta(hours=50)
-    shard.marks[(7, 12, store.TRAINING)] = mark(OPS, store.TRAINING, began, nonce=NONCE)
+    _marks(shard, OPS, masking=masked, compaction=NOW - timedelta(hours=60))
+    shard.marks[(7, 12, store.TRAINING)] = mark(
+        OPS, store.TRAINING, began, nonce=NONCE, cleared=True
+    )
+    compaction.erased = {(7, 12)}
+    result = cc.Result()
+    await cc.compact_shard(5, result)
+    [erased] = _of(compaction.calls, "erased_in")
+    assert [(s.ns_id, s.upto) for s in erased[1][0]] == [(12, began)]
+    centres = _of(compaction.calls, "write_marks")[0][1][0]
+    assert [(r["ns_id"], r["pass"], r["watermark"]) for r in centres] == [
+        (12, store.COMPACTION, began)
+    ]
+    [stage] = _of(compaction.calls, "stage_erased_heads")
+    assert [(s.ns_id, s.upto) for s in stage[1][1]] == [(12, began)] and result.centres == 1
+
+    # A live training holds `team`'s slice: its erased heads stay above its watermark.
+    held = NOW - timedelta(hours=30)
+    shard.marks.clear()
+    _marks(shard, TEAM, masking=masked, compaction=held)
+    compaction.calls.clear()
+    compaction.erased = {(7, 11)}
     compaction.recomputed = False
     result = cc.Result()
     await cc.compact_shard(5, result)
     assert _of(compaction.calls, "write_marks")[0][1][0] == [] and result.training == 1
     [stage] = _of(compaction.calls, "stage_erased_heads")
-    assert [(s.ns_id, s.upto) for s in stage[1][1]] == [(11, held), (12, began)]
+    assert [(s.ns_id, s.upto) for s in stage[1][1]] == [(11, held)]
 
     # No masking run has passed either namespace: no erased head leaves.
     shard.marks.clear()

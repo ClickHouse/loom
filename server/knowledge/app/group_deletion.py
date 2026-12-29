@@ -58,7 +58,7 @@ async def _delete_unreferenced(
     key = (entry.org_id, entry.ns_id)
     if not await access_groups.unreferenced(c, *key, record=record, now=now, limit=limit):
         return 0
-    buckets = [b for r in entry.shards if r.shard == shard_id for b in range(r.first, r.last + 1)]
+    buckets = entry.buckets_on(shard_id)
     async with content_writer.operation_leases(entry.org, entry.namespace, buckets):
         gone = await access_groups.unreferenced(c, *key, record=record, now=now, limit=limit)
         if not gone:

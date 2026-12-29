@@ -8,8 +8,9 @@ A masking run stages the keys its deletes name in `pass_sets` under its run numb
 INSERT … SELECT, then sends one lightweight delete per table that reads them back by kind
 (`mask`). Each delete reads its subquery while it applies, so it runs with
 `allow_nondeterministic_mutations`, and nothing changes the run's rows until every delete
-has returned and the run's partition is dropped (`drop_run`). A delete that takes deleted
-versions reads their heads then too, and leaves those a restore made live again.
+has returned and the run's partition is dropped (`drop_run`). The deletes of deleted
+versions go apart, under the writer leases of their namespaces, and read the versions'
+heads then too, leaving those a restore made live again.
 """
 
 from __future__ import annotations
@@ -51,6 +52,8 @@ DROPPED: Final = tuple(
     for s in CONTENT_SHARD_SUBSTRATES
     if (t := s.table.removeprefix("content.")) not in ("placement", "pass_sets")
 )
+# The tables whose deletes take deleted versions, which go under the writer leases.
+RESTORABLE: Final = tuple(t for t in DROPPED if DELETED in MASKED.get(t, ()))
 # Compact parts with block columns: a delete writes a patch part instead of rewriting them
 # (docs/architecture/content-shards.md#partitions-and-parts).
 PATCHED: Final = frozenset({"heads", "vectors", "chunk_terms"})
@@ -112,7 +115,8 @@ SELECT d.1, d.2, {{run:UInt64}}, '{DROPPING}', toFixedString('', 16), 0, 0, '', 
 FROM (SELECT arrayJoin({{dropping:Array(Tuple(UInt64, UInt64))}}) AS d)
 """
 # The run's deleted versions whose newest head is live again when a delete reads them: a
-# restore since the run staged them wrote their rows again, which the delete leaves.
+# restore since the run staged them wrote their rows again, which the delete leaves. With
+# the namespaces' writer leases held, no restore is between its rows and its head.
 _RESTORED = f"""(org_id, ns_id, doc_key, content_version) NOT IN (
     SELECT org_id, ns_id, doc_key, content_version FROM heads
     WHERE (org_id, ns_id, doc_key, content_version) IN (
@@ -123,6 +127,10 @@ _RESTORED = f"""(org_id, ns_id, doc_key, content_version) NOT IN (
 _STAGED = (
     "/* content:masking_staged */ SELECT kind, count() AS n FROM pass_sets "
     "WHERE run = {run:UInt64} GROUP BY kind"
+)
+_DELETED_IN = (
+    "/* content:masking_deleted */ SELECT DISTINCT org_id, ns_id FROM pass_sets "
+    f"WHERE run = {{run:UInt64}} AND kind = '{DELETED}'"
 )
 _DROPPING_PAIRS = (
     f"(org_id, ns_id) IN (SELECT org_id, ns_id FROM pass_sets WHERE run = {{run:UInt64}} "
@@ -155,14 +163,16 @@ def _key(table: str) -> tuple[str, str]:
     return f"({cols})", cols
 
 
-def mask_sql(table: str, states: Collection[str], dropping: bool) -> str:
-    """The run's one delete on `table`: the rows of the staged versions of `states`, but
-    those of a deleted version restored since, and with `dropping` every row of the run's
-    dropped namespaces."""
+def mask_sql(table: str, states: Collection[str], dropping: bool, *, among: bool = False) -> str:
+    """One of the run's deletes on `table`: the rows of the staged versions of `states`,
+    with `among` those of the namespaces of `{keys}` alone, but those of a deleted version
+    restored since, and with `dropping` every row of the run's dropped namespaces."""
     terms = []
     if states:
         key, read = _key(table)
         staged = "run = {run:UInt64} AND kind IN {states:Array(String)}"
+        if among:
+            staged += f" AND (org_id, ns_id) IN {_KEYS}"
         if DELETED in states:
             staged += f" AND {_RESTORED}"
         terms.append(f"{key} IN (SELECT {read} FROM pass_sets WHERE {staged})")
@@ -304,13 +314,28 @@ async def staged(c: ch.ContentShardClient, run: int) -> dict[str, int]:
 
 
 async def mask(
-    c: ch.ContentShardClient, table: str, run: int, states: Collection[str], dropping: bool
+    c: ch.ContentShardClient,
+    table: str,
+    run: int,
+    states: Collection[str],
+    dropping: bool,
+    among: Collection[tuple[int, int]] | None = None,
 ) -> None:
-    """Run `run`'s delete on `table` (`mask_sql`), returned once applied: a patch part on a
-    table of `PATCHED`, a mask every replica has applied on any other."""
-    sql = mask_sql(table, states, dropping)
+    """One of run `run`'s deletes on `table` (`mask_sql`), of the namespaces of `among`
+    alone when given, returned once applied: a patch part on a table of `PATCHED`, a mask
+    every replica has applied on any other."""
+    sql = mask_sql(table, states, dropping, among=among is not None)
+    params: dict[str, Any] = {"run": run, "states": sorted(states)}
+    if among is not None:
+        params["keys"] = sorted(among)
     with governance_journal.not_journalled("content.masking"):
-        await c.execute(sql, {"run": run, "states": sorted(states)}, settings=mask_settings(table))
+        await c.execute(sql, params, settings=mask_settings(table))
+
+
+async def deleted_in(c: ch.ContentShardClient, run: int) -> set[tuple[int, int]]:
+    """The namespaces with a deleted version staged under run `run`."""
+    rows = await c.query_all(_DELETED_IN, {"run": run})
+    return {(int(r["org_id"]), int(r["ns_id"])) for r in rows}
 
 
 def new_run() -> int:
@@ -471,6 +496,10 @@ async def patched_parts(c: ch.ContentShardClient, table: str) -> list[str]:
     return [str(r["name"]) for r in rows]
 
 
+# A compaction rewrite returns once every replica has applied it.
+_WAITED: Final = {"mutations_sync": 2}
+
+
 def _table(table: str, of: Collection[str]) -> str:
     """`table` as a statement names it, one of `of`: a statement cannot bind a table."""
     if table not in of:
@@ -481,8 +510,8 @@ def _table(table: str, of: Collection[str]) -> str:
 async def apply_mask(c: ch.ContentShardClient, table: str) -> None:
     """Rewrite `table`'s masked parts without their masked rows, waited for."""
     await c.execute(
-        f"/* content:compaction */ ALTER TABLE {_table(table, DROPPED)} APPLY DELETED MASK "
-        "SETTINGS mutations_sync = 2"
+        f"/* content:compaction */ ALTER TABLE {_table(table, DROPPED)} APPLY DELETED MASK",
+        settings=_WAITED,
     )
 
 
@@ -492,9 +521,9 @@ async def rewrite_patched(c: ch.ContentShardClient, table: str, parts: Sequence[
     with governance_journal.not_journalled("content.compaction"):
         await c.execute(
             f"/* content:compaction */ ALTER TABLE {_table(table, PATCHED)} DELETE "
-            "WHERE _row_exists = 0 AND _part IN {parts:Array(String)} "
-            "SETTINGS mutations_sync = 2",
+            "WHERE _row_exists = 0 AND _part IN {parts:Array(String)}",
             {"parts": list(parts)},
+            settings=_WAITED,
         )
 
 

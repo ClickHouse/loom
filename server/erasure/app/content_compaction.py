@@ -5,13 +5,14 @@ masking pass (`content_masking`): ClickHouse-only and Loom Lite never import thi
 A pass runs once an `erasure_compaction_interval_hours`. Each run of a shard, on its writer
 service, over the namespaces the masking pass works on:
 
-1. Each slice with a version erased since its `compaction` watermark, up to its masking
-   watermark, below which the masking pass has deleted the erased versions' code rows, gets
-   its centres recomputed (`vector_training.recompute_slice`). A slice whose training is
-   live keeps its watermark, so the first run after its mark clears recomputes it.
+1. Each slice with a version erased since its `compaction` watermark, up to the earliest
+   head time a masking run of the namespace can still stage from
+   (`content_masking.starts_from`), below which the masking pass has deleted the erased
+   versions' code rows for good, gets its centres recomputed
+   (`vector_training.recompute_slice`). A slice whose training is live keeps its
+   watermark, so the first run after its mark clears recomputes it.
 2. The erased heads past `pg_erasure_evidence_hours`, inserted since each namespace's
-   `evidence` watermark and up to its `compaction` watermark and the earliest head time a
-   masking run can still stage from (`content_masking.starts_from`), leave in one delete on
+   `evidence` watermark and up to its `compaction` watermark, leave in one delete on
    `heads` that reads them from `pass_sets`: step 1 and the masking pass find an erased
    version only through its erased head. A version whose erased head is its only head row
    loses it, and one that still has earlier rows loses those, and keeps its erased head for
@@ -142,12 +143,14 @@ async def _centres(
     result: Result,
 ) -> dict[tuple[int, int], datetime]:
     """Step 1: the slices with a version erased after their `compaction` watermark and up
-    to their masking watermark. Each namespace's `compaction` watermark after the step."""
+    to where a masking run of their namespace starts (`starts_from`): a training's re-list
+    may write code rows again above the watermark it recorded, which a run deletes only
+    once it starts from there. Each namespace's `compaction` watermark after the step."""
     compacted = {(e.org_id, e.ns_id): _since(marks, e, COMPACTION) for e in entries}
     spans = {}
     for e in entries:
         key = (e.org_id, e.ns_id)
-        if compacted[key] < (masked := _since(marks, e, MASKING)):
+        if compacted[key] < (masked := starts_from(marks, key)[0]):
             spans[key] = (e, Span(e.org_id, e.ns_id, compacted[key], masked))
     erased = await store.erased_in(c, [s for _, s in spans.values()])
     done = []
@@ -175,12 +178,13 @@ async def _erased_heads(
     result: Result,
 ) -> None:
     """Step 2: the erased heads inserted after each namespace's `evidence` watermark and up
-    to `before`, its `compaction` watermark (`compacted`) and the earliest head time its
-    masking runs can still stage, so step 1 and the masking pass have read each of them."""
+    to `before` and its `compaction` watermark (`compacted`), which step 1 keeps at or
+    below where a masking run starts, so step 1 and the masking pass have read each of
+    them."""
     spans = {}
     for e in entries:
         key = (e.org_id, e.ns_id)
-        upto = min(before, compacted[key], starts_from(marks, key)[0])
+        upto = min(before, compacted[key])
         if (since := _since(marks, e, EVIDENCE)) < upto:
             spans[key] = (e, Span(e.org_id, e.ns_id, since, upto))
     if not spans:

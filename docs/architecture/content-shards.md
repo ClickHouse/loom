@@ -1636,15 +1636,20 @@ columns, and every row of a dropped namespace's `(org_id, ns_id)`:
 
 A superseded version keeps its head rows and segments for history reads, and a deleted one
 its vectors and per-document rows, which `knowledge.restore` brings back with the code rows,
-chunk terms and postings it writes again. A delete that takes deleted versions leaves each
-one whose newest head is `live` again when the delete reads it: a restore since the run
-staged it wrote those rows again. Every other table loses rows only with a dropped
-namespace: term counts, centres, access groups and bitmaps hold no document, an original's
-rows are shared by every upload of its bytes, and a head row names no sync entry. The
-deletes on `heads`, `vectors` and `chunk_terms` run with `lightweight_delete_mode =
-'lightweight_update_force'` and write a patch part ([partitions and
-parts](#partitions-and-parts)); a posting's delete matches the staged keys' first 8 bytes,
-its `doc_key8`.
+chunk terms and postings it writes again. The deletes that take deleted versions go last,
+under the writer leases of those versions' namespaces' buckets on the shard, all taken at
+once ([leases](content-writers.md#leases)) and handed back once the deletes have returned.
+Each leaves a version whose newest head is `live` again when it reads it: a restore since
+the run staged it wrote those rows again, and it writes them before its head, so with no
+batch running none is between the two. A namespace whose training is live keeps its deleted
+versions' rows until the run after its mark clears, which stages its window again, since a
+take would stop the training; one whose leases are not handed over keeps them and its
+watermark for the next run. Every other table loses rows only with a dropped namespace: term
+counts, centres, access groups and bitmaps hold no document, an original's rows are shared
+by every upload of its bytes, and a head row names no sync entry. The deletes on `heads`,
+`vectors` and `chunk_terms` run with `lightweight_delete_mode = 'lightweight_update_force'`
+and write a patch part ([partitions and parts](#partitions-and-parts)); a posting's delete
+matches the staged keys' first 8 bytes, its `doc_key8`.
 
 Once every delete has returned, each dropped namespace's batch logs and term statistics (on
 the cell's service, [the batch log](content-writers.md#the-batch-log), [term
@@ -1678,15 +1683,16 @@ pass's start in its cursor, with the shards whose run failed, which each look ru
 until their run goes through. A pass runs within `content_compaction_pass_seconds`, and a
 run of a shard works on the namespaces the masking pass does:
 
-1. Each slice with a version erased after its `compaction` watermark and up to its `masking`
-   watermark, below which the masking pass has deleted the version's code rows, gets the
-   centres of every complete generation recomputed (`vector_training.recompute_slice`,
-   [training](#training)). A slice whose training is live keeps its watermark and is
-   recomputed at the first run after its mark clears.
+1. Each slice with a version erased after its `compaction` watermark and up to the earliest
+   head time a masking run can still stage from (its `masking` watermark, or a training's
+   earlier one that no run has started from, above which the training's re-list may have
+   written code rows again), below which the masking pass has deleted the version's code
+   rows for good, gets the centres of every complete generation recomputed
+   (`vector_training.recompute_slice`, [training](#training)). A slice whose training is
+   live keeps its watermark and is recomputed at the first run after its mark clears.
 2. The erased heads inserted after the namespace's `evidence` watermark, more than
    `pg_erasure_evidence_hours` before the shard's clock, and up to its `compaction`
-   watermark and the earliest head time a masking run can still stage from (its `masking`
-   watermark, or a training's earlier one that no run has started from), are staged in
+   watermark, which step 1 keeps at or below where a masking run starts, are staged in
    `pass_sets` and deleted by one delete on `heads`. Step 1 and the masking pass find an
    erased version only through its erased head, and both have read every one below that
    bound. A version whose erased head is its only head row loses it; one that still has
