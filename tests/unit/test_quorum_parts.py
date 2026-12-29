@@ -19,10 +19,14 @@ from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 SERVER = Path(step.__file__).parents[2]
 KEPT, LATER = "remove_empty_parts = 0", "min_bytes_for_wide_part = 0"
-_KEPT = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 0, index_granularity = 8192"
-_BARE = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192"
-_LAST = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192, remove_empty_parts = 0"
-_ON = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 1"
+ENGINE_KEPT_FIRST = (
+    "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 0, index_granularity = 8192"
+)
+ENGINE_BARE = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192"
+ENGINE_KEPT_LAST = (
+    "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192, remove_empty_parts = 0"
+)
+ENGINE_ON = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 1"
 # Each module that sends such an insert, and the tables it sends it to, kept by hand.
 WRITERS = {
     "core/audit_keys.py": {"audit_keys"},
@@ -101,7 +105,14 @@ class _CH:
 
 def test_only_a_table_that_removes_empty_parts_gets_the_statement() -> None:
     """And one with another setting after it, which a restore target would have before it."""
-    ch = _CH({"code_repos": _LAST, "label_sets": _KEPT, "namespaces": _BARE, "run_reads": _ON})
+    ch = _CH(
+        {
+            "code_repos": ENGINE_KEPT_LAST,
+            "label_sets": ENGINE_KEPT_FIRST,
+            "namespaces": ENGINE_BARE,
+            "run_reads": ENGINE_ON,
+        }
+    )
     assert step.apply(ch, lambda stmt: {"alter_sync": 3}) == 0
     moved = "(RESET SETTING remove_empty_parts), (MODIFY SETTING remove_empty_parts = 0)"
     assert ch.commands == [
@@ -226,7 +237,7 @@ def test_the_only_table_that_can_be_partitioned_by_org_is_the_registrys_mirror()
 def test_a_dry_run_prints_the_statement_and_sends_nothing(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    ch = _CH({"namespaces": _BARE})
+    ch = _CH({"namespaces": ENGINE_BARE})
     assert step.apply(ch, lambda stmt: {}, dry=True) == 0
     assert ch.commands == []
     assert step.statement("namespaces") in capsys.readouterr().out
@@ -235,7 +246,7 @@ def test_a_dry_run_prints_the_statement_and_sends_nothing(
 def test_a_refused_statement_fails_the_run_and_names_the_setting(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    ch = _CH({"namespaces": _BARE})
+    ch = _CH({"namespaces": ENGINE_BARE})
     ch.fail = RuntimeError("refused")
     monkeypatch.setattr(_migrate, "FAILED_MIGRATION", "")
     monkeypatch.setattr(_migrate.chunks_text_index_merges, "pending", lambda ch: None)
