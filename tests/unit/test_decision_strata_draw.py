@@ -888,7 +888,7 @@ async def test_a_report_counts_no_mined_decision_whose_record_the_caller_cannot_
 
     monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
-    found = await decision_sample.mined_on_items("acme", ["policies"], [("policies", "doc://a", 3)])
+    found = await decision_sample.mined_on_items("acme", "policies", [("policies", "doc://a", 3)])
     assert [(d.memory_key, d.quotes) for d in found] == [
         ("decision:adopt", (("policies", "doc://a", 0, 12),))
     ]

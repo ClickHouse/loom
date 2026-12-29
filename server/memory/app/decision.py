@@ -125,6 +125,7 @@ from server.memory.domain.decision_statement import alternatives, memory_value
 from server.memory.domain.entity_kinds import names_entity_address
 from server.memory.domain.graph_quality import MAX_ROW_ENTITIES, canonical_entities
 from server.memory.domain.labels import LabelSet
+from server.memory.domain.lineage import EXTRACTOR_WRITER
 from server.memory.domain.provenance import (
     DeclaredSourceClass,
     copied_of,
@@ -790,6 +791,50 @@ async def write_version(
     return written.record_id
 
 
+async def copy_version(
+    org: str,
+    namespace: str,
+    key: str,
+    record: Mapping[str, Any],
+    *,
+    tags: Sequence[str],
+    said_at: datetime | None,
+    source_class: DeclaredSourceClass | None,
+    source_resource_id: str,
+    if_match_sha256: str,
+    label: LabelSet | None,
+    carried_pin: str | None,
+) -> WrittenDecision:
+    """One version of a mined decision written whole as the extractor's current version of
+    the decision `key` of `namespace`, its record's fields kept but the revision, which the
+    write stamps: how a narrowing copies a version of a collection's decision into a
+    decision of its mirror (`decision_narrowing`). `if_match_sha256` is the served hash of
+    the copy's row a later version is written over, which makes the write conditional, or
+    `absent` for the copy's first; `label` the label the copied decision's row stored;
+    `carried_pin` the copied decision's pin (`provenance.carried_pin`), None when it holds
+    none."""
+    payload = {k: v for k, v in record.items() if k != "revision"}
+    agent, user_id, session_id = EXTRACTOR_WRITER
+    return await _write_decision(
+        org=org,
+        namespace=namespace,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        run_id="-",
+        key=key,
+        payload=payload,
+        tags=list(tags),
+        valid_at=said_at,
+        files=svc.decision_files(payload),
+        source_class=source_class,
+        source_resource_id=source_resource_id,
+        if_match_sha256=if_match_sha256,
+        carried_pin=carried_pin,
+        label=label,
+    )
+
+
 async def _write_history(
     row: MemoryRow,
     writer: WriterRecord,
@@ -1340,9 +1385,9 @@ async def handle_decision_precedents(input: DecisionPrecedentsInput) -> Decision
     cut from an earlier answer, with no search (`_precedents_page`). Each namespace's
     per-item decisions join its own, searched in its mirror and served only when the list
     of the item each governs from admits the caller (`_admitted_precedents`), before the
-    `top_k`, and noted as read from that item and recorded as exposed once the answer is
-    cut (`_record_served`); a page serves none of them, as a later call of the same search
-    does."""
+    `top_k`, noted as read from that item once the answer is cut (`_note_served`) and
+    recorded in no exposure row; a page serves none of them, as a later call of the same
+    search does."""
     decision_filter = await resolve_filters(input.org, input)
     if input.page:
         return await _precedents_page(input, decision_filter)
@@ -1361,7 +1406,7 @@ async def handle_decision_precedents(input: DecisionPrecedentsInput) -> Decision
         [*(r for rs, _ in found for r in rs), *(r for item in admitted for r in item.rows)],
         key=lambda r: -r[0].similarity,
     )[: input.top_k]
-    await _record_served(admitted, ranked)
+    _note_served(admitted, ranked)
     out = DecisionPrecedentsOutput(
         precedents=[row for row, _ in ranked], embedding_model=found[0][1]
     )
@@ -1370,33 +1415,29 @@ async def handle_decision_precedents(input: DecisionPrecedentsInput) -> Decision
 
 
 class _ItemPrecedents(NamedTuple):
-    """A namespace's per-item precedents the caller is admitted to, each with its hit, the
-    mirror's settled search under the namespace's name, which the exposure of those served
-    is recorded under, and the admission that judged them, which names the item each
-    governs from (`_record_served`)."""
+    """A namespace's per-item precedents the caller is admitted to, each with its hit, and
+    the admission that judged them, which names the item each governs from
+    (`_note_served`)."""
 
     rows: list[tuple[DecisionRow, Any]]
-    search: MemorySearchInput | None
     admission: decision_mirror.Admission
 
 
-async def _record_served(
+def _note_served(
     admitted: Sequence[_ItemPrecedents], served: Sequence[tuple[DecisionRow, Any]]
 ) -> None:
-    """Record each per-item precedent of `admitted` the answer `served` holds, and no
-    other, since one the cut left out was never seen: noted as read from the item it
-    governs from (`decision_mirror.Admission.note_served`), so what the reader writes from
-    it reaches only the people that item's list admits, then recorded as exposed under its
-    namespace. A namespace and a key name one decision across the namespace and its mirror
+    """Note each per-item precedent of `admitted` the answer `served` holds, and no other,
+    since one the cut left out was never seen, as read from the item it governs from
+    (`decision_mirror.Admission.note_served`), so what the reader writes from it reaches
+    only the people that item's list admits. None is recorded in an exposure row: the
+    namespace's admins read the ledger's counts, and the item's list may leave them out. A
+    namespace and a key name one decision across the namespace and its mirror
     (`decision_scope_keys.recorded_key`)."""
-    from server.memory.app.search.telemetry import credit_merged_hits
-
     kept = {(row.namespace, row.memory_key) for row, _hit in served}
     for item in admitted:
-        shown = [(row, hit) for row, hit in item.rows if (row.namespace, row.memory_key) in kept]
-        item.admission.note_served(row.memory_key for row, _hit in shown)
-        if shown and item.search is not None:
-            await credit_merged_hits(item.search, [hit for _row, hit in shown])
+        item.admission.note_served(
+            row.memory_key for row, _hit in item.rows if (row.namespace, row.memory_key) in kept
+        )
 
 
 def _precedent_search(
@@ -1485,20 +1526,15 @@ async def _item_precedents(
     `access: per_item`, and its outcome quote only when said in the item it governs from,
     whose copy the admission checked. The mirror's search is merged into this read, so it
     writes no trace or exposure row naming the decisions it ranked that the caller may not
-    read: those the answer serves are recorded as exposed under the collection, in its
-    settled search answered here, and noted as read from their items through the
-    admission answered with them, once the answer is cut (`_record_served`)."""
+    read; those the answer serves are noted as read from their items through the admission
+    answered with them, once the answer is cut (`_note_served`)."""
     from server.memory.app.search import handle_memory_search
     from server.memory.app.search.scoring import one_per_key, per_key_fetch
 
-    settled: MemorySearchInput | None = None
-
     async def rank(pool: int) -> list[Any]:
-        nonlocal settled
         search = _precedent_search(input, mirror, per_key_fetch(pool), decision_filter)
         search._merged_into_parent, search._kept_hits = True, input.top_k
         res = await handle_memory_search(search)
-        settled = res._settled_input
         return one_per_key(res.results, mirror, pool)
 
     admission = decision_mirror.Admission(input.org, collection, mirror)
@@ -1517,9 +1553,7 @@ async def _item_precedents(
     )
     for row, _hit in rows:
         row.namespace, row.access = collection, decision_mirror.PER_ITEM
-    if settled is not None:
-        settled = settled.model_copy(update={"namespace": collection, "top_k": input.top_k})
-    return _ItemPrecedents(rows, settled, admission)
+    return _ItemPrecedents(rows, admission)
 
 
 async def _precedent_rows(

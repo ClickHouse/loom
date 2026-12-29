@@ -89,6 +89,9 @@ export interface DecisionSample {
   by_source: Record<string, SourceFigures>;
   below_gate: string[];
   reported_at: string | null;
+  /** On a `report` answer, the per-item items and decisions the caller's access list admits
+   *  that its figures count; the stored report counts none, so `get` answers 0. */
+  per_item_counted: number;
   /** The origins whose public stratum passed the gate, on every answer. */
   public_default_origins: string[];
 }

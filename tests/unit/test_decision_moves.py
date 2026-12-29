@@ -663,6 +663,35 @@ def test_a_version_only_the_authority_holds_leaves_the_key_busy(world: _World) -
     assert _move() == decision_moves.Moved(KEY, "")
 
 
+@pytest.mark.parametrize("why", ["", "changed"])
+def test_a_moves_first_step_runs_under_the_lease_its_copy_holds(world: _World, why: str) -> None:
+    """Fails when a move's first step runs outside the review lease the copy takes, or
+    after any copy, so what it takes off the decision could come back before the copy;
+    or when a step that answers why not still copies, links or purges anything."""
+
+    async def before_copy() -> str:
+        world.log.append(("before",))
+        return why
+
+    got = asyncio.run(
+        decision_moves.move(
+            ORG,
+            KEY,
+            from_store=MIRROR,
+            to_store=COLLECTION,
+            set_keys=decision_moves.WIDENED,
+            before_copy=before_copy,
+        )
+    )
+    assert got == decision_moves.Moved(KEY, why)
+    names = [entry[0] for entry in world.log]
+    if why:
+        assert names == ["lease", "before", "released"]
+    else:
+        assert names[:2] == ["lease", "before"] and "records" in names
+        assert names.index("purge") < names.index("released")
+
+
 def test_a_gone_decision_is_not_moved(world: _World) -> None:
     """Fails when a key with no row at the source and no copy at the target is purged or
     reported as moved, and when one whose copy landed is not purged and audited under the
@@ -790,6 +819,154 @@ def test_the_dry_run_counts_from_lineage(lineage: _Lineage) -> None:
     lineage.edges["earlier"] = [_edge(earlier, memory_id="an-earlier-id")]
     got = asyncio.run(decision_moves.dry_run(ORG, MIRROR, SOURCE, source_id=SOURCE_ID))
     assert got == decision_moves.MoveCounts(move=4, retire=3)
+
+
+def test_a_narrowing_preview_counts_as_the_dry_run_and_lists_what_it_splits(
+    lineage: _Lineage,
+) -> None:
+    """Fails when a narrowing's preview, from its one lineage read, counts other than the
+    dry run, or leaves out of the decisions it judges by version a pinned one another
+    source also supports, one whose only edge from the source is kept, or an unreviewed
+    one another source supports too, or lists an unreviewed one only the source supports;
+    or when a decision it judges is handed on without its head or any own edge, in any
+    state, the split reads, or with an earlier incarnation's; or when the narrowing's own
+    read finds other decisions to split, or other unreviewed ones to retire whole than
+    those only the source supports."""
+    _decision(lineage, "mined", author=SYNC_WORKER_ACTOR)
+    _decision(lineage, "edited", author="user:alice")
+    shared = _decision(lineage, "shared", author=SYNC_WORKER_ACTOR, pinned=True)
+    other = _edge(shared, "other.md", source_name="other")
+    refused = _edge(shared, "refused.md", state="refused")
+    earlier = _edge(shared, "earlier.md", memory_id="an-earlier-id")
+    lineage.edges["shared"] += [other, refused, earlier]
+    kept = _decision(lineage, "kept-only", author="user:alice")
+    lineage.edges["kept-only"] = [_edge(kept, state="kept")]
+    mixed = _decision(lineage, "mixed", author=SYNC_WORKER_ACTOR)
+    lineage.edges["mixed"].append(_edge(mixed, "other.md", source_name="other"))
+    counts, found = asyncio.run(decision_moves.narrowing_preview(ORG, MIRROR, SOURCE))
+    assert counts == asyncio.run(decision_moves.dry_run(ORG, MIRROR, SOURCE))
+    assert counts == decision_moves.MoveCounts(move=2, retire=1)
+    assert sorted(found) == ["edited", "kept-only", "mixed", "shared"]
+    assert (found["shared"].row, found["shared"].edges) == (
+        shared,
+        [_edge(shared), other, refused],
+    )
+    assert [k for k, f in sorted(found.items()) if not f.frozen] == ["mixed"]
+    unreviewed, split = asyncio.run(decision_moves.narrowing_of(ORG, MIRROR, SOURCE))
+    assert (unreviewed, split) == ({"mined": "id-mined"}, found)
+
+
+@pytest.mark.parametrize("reached", [True, False], ids=["asked", "ask not sent"])
+def test_an_unreviewed_decision_another_source_supports_retires_with_every_edge(
+    lineage: _Lineage, monkeypatch: pytest.MonkeyPatch, reached: bool
+) -> None:
+    """Fails when retiring an unreviewed decision another source supports too
+    (`retire_shared`) leaves that source's edge live, retires outside the decision's lease
+    or at another version, or retires one a person stood behind since its read; when the
+    other source's document is not asked to be mined again once the decision is
+    withdrawn, or the source's own is; or when a document the ask did not reach is not
+    handed back to the narrowing that counts it."""
+    mixed = _decision(lineage, "mixed", author=SYNC_WORKER_ACTOR, version=4)
+    lineage.edges["mixed"].append(_edge(mixed, "other.md", source_name="other"))
+    pinned = _decision(lineage, "pinned", author=SYNC_WORKER_ACTOR, pinned=True)
+    lineage.edges["pinned"].append(_edge(pinned, "other.md", source_name="other"))
+    log: list[tuple[Any, ...]] = []
+
+    @contextlib.asynccontextmanager
+    async def lease(org: str, memory_id: str, **_: Any) -> AsyncIterator[None]:
+        log.append(("lease", memory_id))
+        yield
+
+    async def drop(org: str, edges: list[LineageEdge], **_: Any) -> list[LineageEdge]:
+        log.append(("drop", sorted(e.source_uri for e in edges)))
+        return edges
+
+    async def delete(inp: Any) -> Any:
+        log.append(("delete", inp.memory_key, inp.version))
+        return SimpleNamespace(tombstoned=True, found=True)
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def ask(org: str, namespace: str, asks: list[tuple[str, str, str]]) -> None:
+        log.append(("ask", namespace, asks))
+        if not reached:
+            raise RuntimeError("the store refused")
+
+    from server.knowledge.app import decision_mining
+    from server.memory.app import handlers
+
+    m = decision_moves
+    monkeypatch.setattr(m, "review_lease", lease)
+    monkeypatch.setattr(m.decision_sources, "drop_edges", drop)
+    monkeypatch.setattr(handlers, "handle_memory_delete_version", delete)
+    monkeypatch.setattr(m, "_audit", nothing)
+    monkeypatch.setattr(m.placing, "supersede_pending", nothing)
+    monkeypatch.setattr(decision_mining, "ask_compare", ask)
+    ids = {"mixed": "id-mixed", "pinned": "id-pinned"}
+    unasked: set[Any] = set()
+    retired = m.retire_shared(ORG, MIRROR, SOURCE, ids, spent=lambda: False, unasked=unasked)
+    assert asyncio.run(retired) == (["mixed"], {"pinned": "kept"})
+    assert unasked == (set() if reached else {(MIRROR, "other.md")})
+    assert sorted(log) == [
+        ("ask", MIRROR, [(MIRROR, "other.md", "mixed")]),
+        ("delete", "mixed", 4),
+        ("drop", ["other.md", f"page-1#{SOURCE_ID}"]),
+        ("lease", "id-mixed"),
+        ("lease", "id-pinned"),
+    ]
+    assert log.index(("delete", "mixed", 4)) < log.index(
+        ("ask", MIRROR, [(MIRROR, "other.md", "mixed")])
+    )
+
+
+@pytest.mark.parametrize("retire", ["retire_unreviewed", "retire_shared"])
+def test_a_narrowings_retire_starts_none_once_its_time_is_spent(
+    monkeypatch: pytest.MonkeyPatch, retire: str
+) -> None:
+    """Fails when a narrowing's retire takes a decision's lease or writes anything once
+    the run's time is spent, or leaves a decision it did not start unnamed: each is left
+    `later`, for the next run."""
+
+    async def unexpected(*_a: Any, **_k: Any) -> str:
+        raise AssertionError("retired past the run's time")
+
+    monkeypatch.setattr(decision_moves, "_retire", unexpected)
+    ids = {"a": "id-a", "b": "id-b"}
+    got = asyncio.run(getattr(decision_moves, retire)(ORG, MIRROR, SOURCE, ids, spent=lambda: True))
+    assert got == ([], {"a": "later", "b": "later"})
+
+
+def test_another_sources_documents_are_asked_to_mine_again_at_best_effort(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an edge no longer live is asked for, when a document is asked twice,
+    when an ask that fails raises past the decision it took off, or when the documents it
+    did not reach are not answered, for the narrowing to count, or one asked is."""
+    asked: list[Any] = []
+
+    async def ask(org: str, namespace: str, asks: list[tuple[str, str, str]]) -> None:
+        asked.append(asks)
+        if len(asked) == 1:
+            raise RuntimeError("the store refused")
+
+    from server.knowledge.app import decision_mining
+
+    monkeypatch.setattr(decision_mining, "ask_compare", ask)
+    row = _row()
+    edges = [
+        _edge(row, "b.md", source_name="other"),
+        _edge(row, "a.md", source_name="other"),
+        _edge(row, "a.md", source_name="other", section="again"),
+        _edge(row, "gone.md", source_name="other", state="deleted"),
+    ]
+    missed = asyncio.run(decision_moves.mine_again(ORG, COLLECTION, KEY, edges))
+    assert asked == [[(MIRROR, "a.md", KEY), (MIRROR, "b.md", KEY)]]
+    assert missed == {(MIRROR, "a.md"), (MIRROR, "b.md")}
+    assert asyncio.run(decision_moves.mine_again(ORG, COLLECTION, KEY, edges[3:])) == set()
+    assert len(asked) == 1
+    assert asyncio.run(decision_moves.mine_again(ORG, COLLECTION, KEY, edges)) == set()
+    assert len(asked) == 2
 
 
 def test_a_widening_moves_nothing_before_the_fleet_reads_scoped_keys(
@@ -1073,7 +1250,7 @@ def test_a_widening_past_its_budget_leaves_the_rest_for_the_next_assignment(
     it left `later`."""
     _decision(lineage, "mined", author=SYNC_WORKER_ACTOR)
     _decision(lineage, "edited", author="user:alice")
-    monkeypatch.setattr(decision_moves, "WIDEN_BUDGET_S", -1.0)
+    monkeypatch.setattr(decision_moves, "SWITCH_BUDGET_S", -1.0)
     got = _widen()
     assert got == decision_moves.Widened(left={"mined": "later", "edited": "later"})
     assert not {"move", "delete"} & {e[0] for e in widening.log}
@@ -1105,7 +1282,7 @@ def test_a_copy_whose_removal_is_not_confirmed_keeps_its_decision_from_retiring(
     _decision(lineage, "mined", author=SYNC_WORKER_ACTOR)
     widening.there = {"mined": {"id-mined"}}
     widening.unconfirmed = True
-    monkeypatch.setattr(decision_moves, "WIDEN_BUDGET_S", 0.45)
+    monkeypatch.setattr(decision_moves, "SWITCH_BUDGET_S", 0.45)
     assert _widen() == decision_moves.Widened(left={"mined": "purging"})
     assert "delete" not in {e[0] for e in widening.log}
 

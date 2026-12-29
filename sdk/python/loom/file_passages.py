@@ -229,6 +229,13 @@ def _observed(context: str) -> bool:
     return not _SCOPE.search(text)
 
 
+_LIMITED_REPORT = re.compile(
+    r"\b(?:(?:limited|restricted|confined) to|apart from|outside|"
+    r"skipping|ignoring|avoiding|omitting|excluding)\b",
+    re.I,
+)
+
+
 def aligned_report(query: str, question: str) -> bool:
     """Apply the same scope limits before fetching and before ranking."""
     context = query[: -(len(question) + 1)].strip(" ,.;")
@@ -245,12 +252,7 @@ def aligned_report(query: str, question: str) -> bool:
         _SCOPE.search(intent)
         or _DIRECTIVE.search(question)
         or _LIMITED.search(question)
-        or re.search(
-            r"\b(?:(?:limited|restricted|confined) to|apart from|outside|"
-            r"skipping|ignoring|avoiding|omitting|excluding)\b",
-            query,
-            re.I,
-        )
+        or _LIMITED_REPORT.search(query)
     )
 
 
@@ -282,6 +284,45 @@ def actors(question: str) -> list[str]:
     return result
 
 
+# In a report, "show" can connect a plural subject to a measured value.
+# Only mask the verb during the request check. Rank the original observation.
+_MEASUREMENT = re.compile(
+    r"(?:(?P<article>our|my|these|the) (?:[a-z][\w-]* )?|[a-z][\w-]* )"
+    r"[a-z][\w-]+s (?P<verb>show) "
+    r"(?P<value>\d+|zero|one|two|three|four|five|six|seven|eight|nine|ten) (?P<unit>[a-z][\w-]*)"
+    r" (?:after|before|despite|during|for|on|per|with)(?: [a-z][\w-]*){1,4}",
+    re.I,
+)
+_INSTRUCTION = re.compile(
+    r"^(?:\w+ing|besides|beyond|except|in|at|on|by|for|to|from|about|with|as|under|"
+    r"after|before|when|if|only|just|first|then)\b|"
+    rf"\b(?:{_NOT_A_SYMPTOM}|please|kindly|always|could|may|should|would|must|"
+    r"hide|nothing|apart|outside|within|from|lines?|symbols?|methods?|matches|modules?|"
+    r"locations?|functions?|alternatives?|candidates?)\b",
+    re.I,
+)
+
+
+def _request_context(query: str, context: str) -> str:
+    m = _MEASUREMENT.fullmatch(context)
+    if (
+        not m
+        or _INSTRUCTION.search(context)
+        or _LIMITED_REPORT.search(query)
+        or _SEARCH_SCOPE.search(query)
+    ):
+        return context
+    # Without a determiner a leading phrase can modify an imperative.
+    # A zero value with a singular unit cannot ask for a count of results.
+    if not m["article"] and (
+        m["value"].lower() not in ("0", "zero")
+        or m["unit"].lower().endswith("s")
+        and not m["unit"].lower().endswith("ss")
+    ):
+        return context
+    return context[: m.start("verb")] + context[m.end("verb") :]
+
+
 def actions(query: str) -> tuple[str, str, str] | None:
     """Split a report and two questions without reinterpreting owner or scope requests."""
     if not 1 <= len(query) <= 256 or len(query.split()) < 16 or not query.endswith("?"):
@@ -294,7 +335,6 @@ def actions(query: str) -> tuple[str, str, str] | None:
         or "=" in query
         # Identifying a specific callee needs the verified handoff.
         or re.search(r"\bwhich (?:helper|lookup|method|function|module)\b", query, re.I)
-        or _DIFFERENT_REQUEST.search(query)
         or _OTHER_OWNER.search(query)
         or _context_only(query)
         or _requested_count(query)
@@ -310,6 +350,11 @@ def actions(query: str) -> tuple[str, str, str] | None:
     left = query[first.start(1) : second.start()].strip(" ,;?")
     right = query[second.start(1) : -1].strip()
     if not _observed(context):
+        return None
+    context_check = _request_context(query, context)
+    if _DIFFERENT_REQUEST.search(context_check) or _DIFFERENT_REQUEST.search(
+        query[first.start(1) :]
+    ):
         return None
     if not re.search(
         r"\b(?:and|plus|also|then)\b|[?;]", query[second.start() : second.start(1)], re.I

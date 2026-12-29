@@ -27,6 +27,7 @@ import { NAMESPACE_FIELD_LABELS } from "../lib/namespaceFields";
 import { oneOf } from "../lib/oneOf";
 import { notAPerson } from "../lib/reviewPolicy";
 import { useStore } from "../lib/state";
+import { TeamPromotionEditor } from "./TeamPromotionEditor";
 import { NotServed } from "./namespaceSettings/NotServed";
 import { fieldServed } from "./namespaceSettings/tabs";
 
@@ -526,10 +527,21 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
               : "A proposal is marked ready to reject after this many failed graded runs. 0 never marks one."}
           </p>
         </div>
-        <p className="m-0 text-xs leading-relaxed text-text-muted">
-          Loom never accepts a proposal. An admin of this namespace accepts it: one who did not propose it while
-          independent review is on.
-        </p>
+        {namespace.kind === "memory" && !namespace.own && policy.promotion !== undefined ? (
+          <TeamPromotionEditor
+            key={JSON.stringify([org, namespace.namespace, policy.promotion])}
+            ns={namespace}
+            policy={policy}
+            locked={!admin || policyLocked}
+            save={async (promotion) => {
+              await save({ proposal_policy: { ...policy, promotion } });
+            }}
+          />
+        ) : (
+          <p className="text-xs text-text-muted">
+            An admin reviews proposals here. Independent review requires a different person from the proposer.
+          </p>
+        )}
         <NotServed info={namespace} field="proposal_policy" />
         <div>
           <ReviewPolicyControl

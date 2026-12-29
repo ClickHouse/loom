@@ -389,6 +389,8 @@ def test_a_server_lacking_an_op_or_a_field_is_named() -> None:
     wants = {**gov.PUBLIC_GRANT, **gov.VECTOR_REPORT}
     assert gov.unserved(served, wants) == [
         "grants.create.preview_sha256",
+        "org.public_grants",
+        "org.set_public_grants",
         "knowledge.vector_search_report",
     ]
     assert gov.unserved({**served, "grants.create": ["dry_run", "preview_sha256"]}, {}) == []
@@ -740,16 +742,19 @@ def test_the_confirm_carries_the_dry_runs_hash_as_preview_sha256() -> None:
 
 
 class _FakeApi:
-    """An `Api` answering grants.create with a dry run's answer every time, each body
-    checked against its op's input model."""
+    """An `Api` answering grants.create with a dry run's answer every time, and the org's
+    public grants switch as `switch_on`, each body checked against its op's input model."""
 
-    def __init__(self, *_a: Any, **_k: Any) -> None:
+    def __init__(self, *_a: Any, switch_on: bool = False, **_k: Any) -> None:
         self.sent: list[tuple[str, dict[str, Any]]] = []
+        self.switch_on = switch_on
 
     def ok(self, op: str, body: dict[str, Any], rid: str = "") -> dict[str, Any]:
         self.sent.append((op, _served(op, body)))
         if op == "grants.create":
             return {"granted": False, "preview": {"preview_sha256": "ab12"}}
+        if op == "org.public_grants":
+            return {"enabled": self.switch_on}
         return {}
 
     def post(self, op: str, body: dict[str, Any], rid: str = "") -> Any:
@@ -758,6 +763,17 @@ class _FakeApi:
 
     def close(self) -> None:
         pass
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_a_public_grant_turns_the_org_s_switch_on_only_when_it_is_off(on: bool) -> None:
+    api = _FakeApi(switch_on=on)
+    gov.grant_public(api, "col-a", "rid-1")  # type: ignore[arg-type]
+    sent = [op for op, _ in api.sent]
+    assert sent[0] == "org.public_grants"
+    turned = [body for op, body in api.sent if op == "org.set_public_grants"]
+    assert turned == ([] if on else [{"org": gov.ds.ORG, "enabled": True, "reason": "benchmark"}])
+    assert sent[-2:] == ["grants.create", "grants.create"]
 
 
 def test_a_grant_not_applied_fails_the_trial_before_the_zone_stops(
@@ -972,8 +988,9 @@ def test_a_server_without_grant_previews_withholds_the_zone_loss_trials_alone(
     monkeypatch.setattr(gov, "zone_trial", lambda *a: pytest.fail("no trial runs"))
     leg = _leg()
     gov.zone_loss(leg, gov.parse_shape(_shape("two_replica")), True)
-    assert leg.parts_withheld == ["zone-loss trials: not built: the server lacks grants.create"]
-    assert leg.measured["zone_loss"] == {"withheld": "not built: the server lacks grants.create"}
+    lacks = "not built: the server lacks grants.create, org.public_grants, org.set_public_grants"
+    assert leg.parts_withheld == [f"zone-loss trials: {lacks}"]
+    assert leg.measured["zone_loss"] == {"withheld": lacks}
     assert leg.misses == [] and leg.row()["verdict"] == "withheld"
     shared = _leg()
     gov.zone_loss(shared, gov.parse_shape(_shape("shared")), True)

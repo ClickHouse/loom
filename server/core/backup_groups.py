@@ -121,6 +121,9 @@ GOVERNANCE_TABLES: Final[frozenset[str]] = frozenset(
         "loom.org_admins",
         "loom.org_directory",
         "loom.org_retention",
+        # The org's public grants switch, whose turn off a restore must not lose past the
+        # hour (`MOVES`).
+        "loom.org_public_grants",
         "loom.service_accounts",
         "loom.sso_links",
         "loom.signing_keys",
@@ -209,6 +212,9 @@ MOVES: Final[tuple[Move, ...]] = (
     # Governed (`governance_fields.GOVERNED_FIELDS`), and a content table since before native
     # backups began.
     Move("loom.namespace_label_settings", "content", "governance", 1),
+    # Governed, and created after native backups began: the build before it backed the
+    # table up with content.
+    Move("loom.org_public_grants", "content", "governance", 2),
 )
 # The backup layout `loom backup run` writes: the newest move's. Layout 0 is a path with no
 # tag, as every build before the first move wrote.

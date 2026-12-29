@@ -459,3 +459,29 @@ async def rejected_by(
         },
     )
     return {hash_text(r["head_sha"]) for r in rows}
+
+
+async def promotion_groups(
+    ch: _CHClient, org: str, namespace: str, hashes: list[str]
+) -> dict[str, list[str]]:
+    """Bounded groups of identical proposals. An existing fact or a rejected copy
+    holds the whole group for review. Read only the team's own shared rows.
+    Bound the group by the number of rules a team can have."""
+    if not hashes:
+        return {}
+    rows = await query_all_sliced(
+        ch,
+        """
+        SELECT content_sha256, groupArraySorted(100)(memory_key) AS members
+        FROM loom.memory FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND user_id = '-' AND session_id = '-' AND tombstoned_at IS NULL
+          AND content_sha256 IN {hashes:Array(String)}
+        GROUP BY content_sha256
+        HAVING count() <= 100 AND countIf(status != 'proposed') = 0
+        LIMIT {lim:UInt32}
+        """,
+        {"org": org, "ns": namespace, "hashes": hashes, "lim": len(hashes)},
+        "hashes",
+    )
+    return {hash_text(r["content_sha256"]): list(r["members"]) for r in rows}

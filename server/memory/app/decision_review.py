@@ -654,6 +654,23 @@ async def _project_now(row: MemoryRow, *, actor: str, cause: str) -> None:
         degradations.partial("stewardship.review", "followup_behind", e)
 
 
+async def project_copied(org: str, namespace: str, memory_id: str, *, actor: str) -> None:
+    """The attestation of the decision `memory_id`, whose review records were copied from
+    another decision (a narrowing's copy of a version in the mirror), projected from those
+    records as a review projects it: the copy's own write stored none."""
+    head, records = await _reread(org, namespace, memory_id, for_write=True)
+    if head is not None:
+        await sync_projection(head, records, cause="copied", caller=actor)
+
+
+async def reviewed_state(org: str, namespace: str, memory_id: str) -> tuple[int, int]:
+    """The decision's head version (0 for none) and how many review records it holds, read
+    where their last writes went: what a copy of the decision was made from, which its
+    writer compares again under the review lease before it changes the original."""
+    head, records = await _reread(org, namespace, memory_id, for_write=True)
+    return (0 if head is None else int(head.version), len(records or ()))
+
+
 async def _head(
     org: str, namespace: str, memory_id: str, *, for_write: bool = False
 ) -> MemoryRow | None:
@@ -2208,10 +2225,12 @@ __all__ = [
     "on_stewardship",
     "on_verify",
     "persist_adopted",
+    "project_copied",
     "review_fleet_ready",
     "review_audit_subject",
     "review_lease",
     "review_records_leg",
+    "reviewed_state",
     "sync_projection",
     "via",
 ]
