@@ -14561,6 +14561,7 @@ type KnowledgeSearchInput struct {
 	Rerank             *string                              `json:"rerank,omitempty"`
 	BruteForce         *bool                                `json:"brute_force,omitempty"`
 	KnownAsOf          Optional[string]                     `json:"known_as_of,omitempty"`
+	LinkGraph          *bool                                `json:"link_graph,omitempty"`
 	Glossary           *bool                                `json:"glossary,omitempty"`
 	GlossaryNamespaces *[]string                            `json:"glossary_namespaces,omitempty"`
 	LiveSources        *[]LiveSourceRef                     `json:"live_sources,omitempty"`
@@ -17754,6 +17755,12 @@ type LineageSupporter struct {
 	UserID    string `json:"user_id"`
 	SessionID string `json:"session_id"`
 	MemoryKey string `json:"memory_key"`
+}
+
+// LinkAlert is a model used by Loom operations.
+type LinkAlert struct {
+	Relation string `json:"relation"`
+	Ref      string `json:"ref"`
 }
 
 // LinkAuditEnd is a model used by Loom operations.
@@ -29915,6 +29922,8 @@ type SearchHit struct {
 	Locator            Optional[map[string]json.RawMessage] `json:"locator,omitempty"`
 	KeysMatched        *[]string                            `json:"keys_matched,omitempty"`
 	GlossaryName       *string                              `json:"glossary_name,omitempty"`
+	LinkScore          Optional[float64]                    `json:"link_score,omitempty"`
+	LinkAlerts         *[]LinkAlert                         `json:"link_alerts,omitempty"`
 	Noise              *bool                                `json:"noise,omitempty"`
 	HiddenSpans        *int64                               `json:"hidden_spans,omitempty"`
 	SyncedFrom         Optional[SyncedFrom]                 `json:"synced_from,omitempty"`

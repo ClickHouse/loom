@@ -129,8 +129,10 @@ from server.core import (
 )
 from server.core.ch_params import chunks, none_of
 from server.core.datetimes import as_aware_utc, to_naive_utc
+from server.core.errors import BackendUnavailableError
 from server.core.grant_sql import LIVE_GRANT
 from server.core.label_scope import WRITER_IDENTITY_PATTERN
+from server.core.listed_names import leading_names, quoted_name
 from server.core.principals import HUMAN_PREFIX, PROCESS_PREFIX, UNMAPPED, USER, personal_name
 from server.core.set_ids import pg_int64
 from server.erasure.domain.held_scope import HELD_PARAMS, DocFilter
@@ -147,7 +149,7 @@ from server.erasure.domain.scopes import (
 )
 from server.erasure.domain.speaker_match import run_read_is_persons
 from server.erasure.store import memory_names, pg_spellings
-from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
+from server.erasure.store.mutations import current_doc_filter, current_saga, doc_filter_sql
 from server.erasure.store.predicates import (
     ERASED_ANSWER,
     ERASED_RELEASED,
@@ -3561,6 +3563,38 @@ async def _delete_user_pages(
     return changed
 
 
+def _keys_name_alone(
+    org: str, kind: str, rows: Collection[tuple[str, str]]
+) -> BackendUnavailableError:
+    """What a user's page fails with when `rows` of it, each the namespace and id of a
+    `kind`, hold `person_keys` that name the user while none of their names does: a Loom
+    error, whose text the ledger keeps, that says how many they are and names none. The
+    page reads rows of every namespace and the ledger row carries the text to every
+    reader of the erasure, so the server log alone names the rows, in one warning written
+    here: the erasure, the org and each row's namespace and id as `quoted_name` writes
+    them, in order, the leading ones within the bound on listed names and the count of
+    the rest (`leading_names`)."""
+    what = (
+        f"1 {kind} of a page holds person_keys that name the user while none of its names does"
+        if len(rows) == 1
+        else f"{len(rows)} {kind}s of a page hold person_keys that name the user while none "
+        "of their names does"
+    )
+    listed, more = leading_names(
+        f"{quoted_name(namespace)}/{quoted_name(row_id)}" for namespace, row_id in sorted(rows)
+    )
+    log.warning(
+        "erasure %s: in org %s %s: %s%s",
+        current_saga()[0],
+        quoted_name(org),
+        what,
+        listed,
+        f" and {more} more" if more else "",
+    )
+    where = "it" if len(rows) == 1 else "as many of them as one line holds"
+    return BackendUnavailableError(f"{what}; the server log names {where}")
+
+
 async def delete_pg_reports_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     """The namespaces' reports, a page at a time in report id order."""
     return await _delete_namespace_pages(
@@ -3600,9 +3634,10 @@ async def _erase_user_reports(
 ) -> int:
     """Delete the page's reports the user filed and clear the user from the others. Each
     row's keys named the user; a row none of whose names does would match every page, so
-    it fails the step rather than loop."""
+    such rows fail the step before the page writes, rather than loop (`_keys_name_alone`)."""
     dropped: list[Mapping[str, Any]] = []
     cleared: list[tuple[Mapping[str, Any], _Clears]] = []
+    alone: list[tuple[str, str]] = []
     for row in rows:
         clears = _report_clears(row, spelled)
         if clears is None:
@@ -3610,10 +3645,9 @@ async def _erase_user_reports(
         elif any(clears):
             cleared.append((row, clears))
         else:
-            raise RuntimeError(
-                f"report {row['namespace']}/{row['report_id']} holds person_keys that name "
-                "the user while none of its names does"
-            )
+            alone.append((str(row["namespace"]), str(row["report_id"])))
+    if alone:
+        raise _keys_name_alone(org, "report", alone)
     if dropped:
         await conn.execute(
             _DROP_USER_REPORTS,
@@ -3718,23 +3752,24 @@ async def _erase_user_corrections(
     one of `people`, or the user id) and clear the user from those they only decided. A
     head holds every person its versions named, since each stage only adds to `people`.
     Each row's keys named the user; a row none of whose names does would match every
-    page, so it fails the step rather than loop."""
+    page, so such rows fail the step before the page writes, rather than loop
+    (`_keys_name_alone`)."""
 
     def names_user(name: Any) -> bool:
         return str(name).lower() in spelled
 
     dropped: list[Mapping[str, Any]] = []
     decided: list[Mapping[str, Any]] = []
+    alone: list[tuple[str, str]] = []
     for row in rows:
         if any(names_user(p) for p in row["people"]) or names_user(row["user_id"]):
             dropped.append(row)
         elif names_user(row["decided_by"]):
             decided.append(row)
         else:
-            raise RuntimeError(
-                f"correction {row['namespace']}/{row['correction_id']} holds person_keys "
-                "that name the user while none of its names does"
-            )
+            alone.append((str(row["namespace"]), str(row["correction_id"])))
+    if alone:
+        raise _keys_name_alone(org, "correction", alone)
     if dropped:
         await conn.execute(
             _DROP_USER_CORRECTIONS,

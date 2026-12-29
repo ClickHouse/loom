@@ -8868,8 +8868,9 @@ copies and lists the others in `alternates`, in rank order, each with its `ref`,
 answer's [read receipts](../architecture/read-receipts.md) name each alternate's passage
 beside the hit's. When its text is the text of
 the copy in that place, it takes that copy's ranking (`similarity`, `distance`, `score`,
-`lexical_score`, `matched_by`, `rerank_score`, `ranked_by`); a hit of other text, such as
-a replacement, keeps its own, so `matched_by` describes the text served. `search.query`'s
+`lexical_score`, `matched_by`, `rerank_score`, `ranked_by`). A [linked passage](#following-links-from-search-results)
+keeps `ranked_by: "link_graph"` and its `link_score` even when the text is identical.
+A hit with different text keeps its own ranking so `matched_by` describes the text served. `search.query`'s
 similarity floor keeps a hit when one of its copies clears it. The answer's
 `dedupe_collapsed` counts the alternates of the hits it serves by `why`, and is absent
 when none has one. A reply a reply budget cuts in its hits leaves the count out, and the
@@ -8962,9 +8963,9 @@ never rechecked.
   `coverage.complete` does not change.
 - **Copies.** The other copies in a hit's `alternates` are served as last synced: they
   are not rechecked and not named.
-- **Glossary.** The pass that `glossary` runs rechecks nothing; its passages are named
-  as above. It adds no passage of an item a recheck found revoked, and a passage it adds
-  lists no copy of one in its `alternates`.
+- **Glossary and linked passages.** The extra passes for `glossary` and `link_graph` make
+  no further live checks. Their passages are named as above. Neither pass adds an item
+  a recheck found revoked or lists a copy of one in `alternates`.
 - **Coverage.** `coverage.rechecked` is the `n` served, whatever the rechecks found.
 - **Paging.** Under `order: "recent"`, once a recheck left a hit out, `next_cursor`
   continues from the last row of the page it serves, a copy listed in a served hit's
@@ -9746,6 +9747,49 @@ with `links` the `graph`, `applied`, `ignored_args` and `namespaces_unread_count
 at another time names in `ignored_args` what it does not read), and the `audience` the
 answer was served for. An answer whose `fields` leave out `content` covers the whole span
 in one page, and a `cut.next` carries the call's `fields`.
+
+### Following links from search results
+
+With `link_graph: true`, `knowledge.search` can return a passage from a linked document
+even when it uses none of the query's words. For example, a search for a project's code
+name can find the project page and the plan it links to.
+
+```bash
+loom call knowledge.search query="heliotrope" search_mode=lexical link_graph:=true top_k:=8
+```
+
+The option is experimental and off by default. It takes one step from the results of a
+present-time search ordered by relevance. It follows local Markdown links from current
+parses, readable replacements and strong item links. The search applies the same document
+filters and access checks to the linked passages. As with the glossary, `match: "all"`
+applies to the ordinary results only. A linked passage need not repeat the query words,
+but it must still match `contains` if set. The search reuses the query vector to choose
+passages. A further link from one of those passages adds no result.
+
+When the linked addresses exceed `search_top_k_max`, the search reports
+`link_graph_cut` in `degraded`. It gives typed links priority and fills the remaining
+places with Markdown addresses in result order. With only Markdown links, it keeps
+the nearest passages. Above `knowledge_links_traverse_max_nodes`, it skips the extra
+search and reports the same warning.
+
+At most a quarter of `top_k` slots, rounded down with a minimum of one, can go to linked
+passages. The first result, the results that led to a chosen passage, glossary passages
+and matches on words, literal text or exact keys keep their places. If no slot is
+available, the search adds nothing. Each added hit has `ranked_by: "link_graph"` and a
+`link_score` for comparing it with the other additions. A higher result lends more
+weight, several documents pointing to the same passage strengthen it, and links from
+that document to many other documents in the readable result set reduce its score.
+Replacements and explicit contradictions carry more weight than corroboration,
+extensions or ordinary references.
+
+With `dedupe: true`, a replacement and the hit it replaces fold as other copies do.
+Only hits still on the page can raise an alert.
+
+When another returned document replaces a hit or explicitly contradicts it, the hit's
+`link_alerts` names the relation (`supersedes` or `contradicts`) and the other hit's
+`ref`. A short reply budget can omit alerts before dropping hits. The words of a
+Markdown link alone cannot raise an alert. To list linked items under each hit without
+changing which hits rank, use `expand.links`.
 
 ### Matching the namespace's glossary
 

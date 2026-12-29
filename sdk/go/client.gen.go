@@ -4070,6 +4070,9 @@ type LineageOut = wire.LineageOut
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter = wire.LineageSupporter
 
+// LinkAlert is a model used by Loom operations.
+type LinkAlert = wire.LinkAlert
+
 // LinkAuditEnd is a model used by Loom operations.
 type LinkAuditEnd = wire.LinkAuditEnd
 

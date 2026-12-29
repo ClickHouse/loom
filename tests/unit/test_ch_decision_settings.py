@@ -175,6 +175,7 @@ from server.knowledge.app import (
     assigned_sources,
     audience_admission,
     copy_freshness,
+    decision_strata,
     findings,
     hold_release,
     item_check,
@@ -2551,6 +2552,31 @@ async def _decision_sample_rows(client: _SettingsRecorder) -> None:
     assert len(client.sent) == 2, client.sent
 
 
+async def _decision_sample_admitted_documents(client: _SettingsRecorder) -> None:
+    """Whether a decision sample lists a document item, or releases a claim on it: the
+    copy-freshness read and the document admission read (`decision_strata.admitted`)."""
+    item = {
+        "item_id": "i1",
+        "item_kind": "labelling",
+        "per_item": False,
+        "item_namespace": "policies",
+        "source_uri": "source-doc:s1:https://wiki.example.com/a",
+        "memory_key": "",
+        "memory_id": "",
+    }
+    mirror = dict(
+        item, item_id="i2", per_item=True, item_namespace="acl-mirror", source_uri="doc://sample#s1"
+    )
+    plan = ReadPlan("acme", _bindings=(("acl-mirror", "s1", "policies"),), marked=True)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.core.pg.enabled", lambda: False)
+        patch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
+        admitted = await decision_strata.admitted("acme", "policies", [item, mirror])
+    assert admitted == set()
+    assert any("access_json" in sql for sql, _ in client.sent), client.sent
+    assert any("FROM loom.documents FINAL" in sql for sql, _ in client.sent), client.sent
+
+
 async def _derived_purge_reads(client: _SettingsRecorder) -> None:
     """The reads that decide which rows a provider's terms purge with a decision and how:
     the edges into its key, a derived decision's own terms marks, the edges a wait between
@@ -3061,6 +3087,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "decision purge reads": _decision_purge_reads,
     "decision move reads": _decision_move_reads,
     "decision sample rows": _decision_sample_rows,
+    "decision sample admitted documents": _decision_sample_admitted_documents,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
     # a copy a person erasure left unjudged.
@@ -4757,7 +4784,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
 
 # The funnels whose store the unit suite stands in for in every other test
 # (`tests/unit/conftest.py`), by the marker that keeps the real one.
-_STOOD_IN = {
+_STOOD_IN: dict[str, pytest.MarkDecorator | tuple[pytest.MarkDecorator, ...]] = {
+    "decision sample admitted documents": (pytest.mark.copy_stamps, pytest.mark.withhold_cards),
     "withheld sources": pytest.mark.ack_due,
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,

@@ -29333,6 +29333,7 @@ class KnowledgeSearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    link_graph: NotRequired[bool]
     glossary: NotRequired[bool]
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
@@ -29437,6 +29438,7 @@ class KnowledgeSearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     brute_force: NotRequired[bool]
     known_as_of: NotRequired[Optional[str]]
+    link_graph: NotRequired[bool]
     glossary: NotRequired[bool]
     glossary_namespaces: NotRequired[list[str]]
     live_sources: NotRequired[list["LiveSourceRef"]]
@@ -29528,6 +29530,8 @@ class SearchHit(TypedDict, total=False):
     locator: NotRequired[Optional[dict[str, Any]]]
     keys_matched: NotRequired[list[str]]
     glossary_name: NotRequired[str]
+    link_score: NotRequired[Optional[float]]
+    link_alerts: NotRequired[list["LinkAlert"]]
     noise: NotRequired[bool]
     hidden_spans: NotRequired[int]
     synced_from: NotRequired[Optional["SyncedFrom"]]
@@ -29568,6 +29572,13 @@ class Alternate(TypedDict, total=False):
     title: NotRequired[str]
     synced_from: NotRequired[Optional["SyncedFrom"]]
     why: Required[Literal["same_text", "same_link", "replaced"]]
+
+
+class LinkAlert(TypedDict, total=False):
+    "Another hit in this search supersedes or contradicts this hit."
+
+    relation: Required[Literal["supersedes", "contradicts"]]
+    ref: Required[str]
 
 
 class CodeLink(TypedDict, total=False):
