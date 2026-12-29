@@ -27131,19 +27131,20 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       terms, which N-1's closed terms model refuses, and a commit's `mailbox_members`, each
       thread's list from its own listing of the mailbox, which N-1's commit model ignores,
       so no N-1 process would check a thread against it; below it N's worker sends neither.
-      N holds a mirrored thread's put to its mailbox's member report and answers
-      `mailbox_members_unknown`, `access_mismatch` and `acl_too_large` only past the gate,
-      since below it no worker reports members, and only on a turn whose claim lists
-      `mail_members` among its `features`, which N's worker sends and N's claim records in
-      the sync state (`mail_access.MEMBERS_TURN_KEY`); it refuses such a put 503
-      `fleet_unread` while it cannot read the live processes rather than skip the check. A
-      worker deploys apart from the servers and the gate does not count it, so an N-1
-      worker may run turns past the gate: it lists no `mail_members`, reports no members
-      and fails its turn on a put status it does not know, so N writes each of its threads
-      as below the gate, with the list its mapping's fetch names unchecked, answers a list
-      past the cap `access_missing`, and a thread written so keeps that list until N's
-      worker sends it again, when the thread changes or its list comes due. The card
-      fields `external_senders`, `sender_exclusions`, `automated_senders` and
+      N holds a mirrored thread's put to its mailbox's latest member report, when that
+      listing was complete, and answers `mailbox_members_unknown`, `access_mismatch` and
+      `acl_too_large` only past the gate, since below it no worker reports members, and
+      only on a turn whose claim listed `mail_members` among its `features`, which N's
+      worker sends and N's claim records in the sync state (`mail_access.MEMBERS_TURN_KEY`);
+      it refuses such a put 503 `fleet_unread` while it cannot read the live processes
+      rather than skip the check. A worker deploys apart from the servers and the gate does
+      not count it, so an N-1 worker may run turns past the gate. It lists no
+      `mail_members`, so N checks none of its threads and answers it none of those statuses,
+      any of which would end its turn with the last commit's error `internal`. N writes
+      each of its threads as below the gate, with the list its mapping's fetch names
+      unchecked, answers a list past the cap `access_missing`, and a thread written so keeps
+      that list until N's worker sends it again, when the thread changes or its list comes
+      due. The card fields `external_senders`, `sender_exclusions`, `automated_senders` and
       `attachment_names`, and terms that state `outside_bodies`, are taken on
       `knowledge.source.worker_assign`, its preview and `knowledge.source.update` only past
       the gate (503 `OVERLOADED`, `reason: "rollout_incomplete"`): N-1 reads the mail

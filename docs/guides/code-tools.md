@@ -326,6 +326,13 @@ If neither has enough evidence, it returns `(None, ())`. It reuses
 the passage scores during this call and discards them when it returns.
 A preview containing only tests can suggest lines but cannot establish a call.
 
+For a field on a named Python class, `inspect_preview` can suggest an
+`indexed_call` pair when the preview shows both a method and a helper.
+It checks both openings and file digests. The method stores the result
+of a call to an imported function in the field. The index links that
+call to the function, whose normal return expression passes its input
+to the visible helper. Other branches can return a different value.
+
 For an open search, `choice.candidate_lines(question, sources=index,
 texts=texts, expected_commit=head)` compares the implementation hits
 with passages in the same catalog. Supply the text mapping used to build
@@ -362,8 +369,11 @@ With the optional parser grammars in the `scip` extra, a Go or JavaScript
 preview can compare a field assignment in a caller with the read and a
 guarded action in the target. This requires two related questions and one
 matching indexed call between files. A conflicting assignment can rule
-out the comparison. Inspect both excerpts before deciding whether the
-field has that value at runtime.
+out the comparison. For two Go methods on the same receiver type,
+`inspect_preview` can return the indexed pair once the comparison succeeds.
+Both method declarations and the type must match the source in the two
+files. Use `candidate_lines` to see the excerpts. Check both before
+deciding whether the field has that value at runtime.
 
 A quoted message can score higher than the code that produces it. When
 that happens, the comparison can reserve a slot for the strongest match
@@ -1054,6 +1064,22 @@ An abbreviated key can match a field when just one method on the record
 uses that abbreviation as a parameter name. The method must assign the
 parameter directly to the field on the record or a copy. Other uses of
 the parameter rule out that match.
+
+For a Go list that stays unchanged after a conversion fails, give the
+integer type and the comma-separated input. For example, “My list of
+unsigned 8-bit levels stays unchanged after I enter 4,256. Where is the
+update deferred, and how does the error distinguish overflow from
+invalid syntax?” The last number must be outside the stated range and
+the earlier numbers must fit.
+
+With the Python SDK's `scip` extra, the local catalog can suggest the
+reader and the error formatter in another file. It checks that the
+reader fills a temporary slice, publishes it only after the loop and
+returns the failed element and its parse error together. The formatter
+must check that error for `strconv.ErrRange`. The catalog declines a
+competing conversion or a collection name that points elsewhere. It
+checks one Go package of up to 64 implementation files and 256 KiB of
+source.
 
 A Go question such as “Where does the worker catch and report shutdown
 callback panics?” can identify the file that protects each callback.

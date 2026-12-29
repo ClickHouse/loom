@@ -254,9 +254,13 @@ async def _cancel[T](running: _Running[T], fresh: ch.ContentShardClient | None) 
 
 
 async def hedged[T](
-    shard: int, kind: str, run: Callable[[ch.ContentShardClient, str], Awaitable[T]]
+    shard: int,
+    kind: str,
+    run: Callable[[ch.ContentShardClient, str], Awaitable[T]],
+    ns_ids: Collection[int],
 ) -> T:
-    """`run(client, query_id)` on the shard's search service. Once this process has timed
+    """`run(client, query_id)` on the shard's search service, its statements tagged with the
+    namespaces `ns_ids` they read (`ch.namespaces_tag`). Once this process has timed
     `content_hedge_min_samples` answers of `kind` from the shard, a statement not answered
     by their p95 is sent again on a new connection, the first answer wins, and the other is
     cancelled by its query id after the answer. The winner's time joins the shard's
@@ -265,7 +269,8 @@ async def hedged[T](
     client = await content_directory.search_client(shard)
     started = time.monotonic()
     first_id = _query_id()
-    first = asyncio.ensure_future(run(client, first_id))
+    with ch.namespaces_tag(ns_ids):
+        first = asyncio.ensure_future(run(client, first_id))
     running: _Running[T] = {first: (client, first_id)}
     fresh: ch.ContentShardClient | None = None
     try:
@@ -278,7 +283,9 @@ async def hedged[T](
                     log.info("content search: no hedge connection; the first statement runs on")
                 else:
                     second_id = _query_id()
-                    running[asyncio.ensure_future(run(fresh, second_id))] = (fresh, second_id)
+                    with ch.namespaces_tag(ns_ids):
+                        second = asyncio.ensure_future(run(fresh, second_id))
+                    running[second] = (fresh, second_id)
         failure: BaseException | None = None
         while running:
             done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
@@ -460,7 +467,8 @@ async def _read_plans(
     generation, caller = _slice_stats.generation, _caller(scope)
     started = time.monotonic()
     client = await content_directory.search_client(shard)
-    read = await vector_codes.slice_stats(client, org_id, models, scope, shown=shown)
+    with ch.namespaces_tag(models.keys()):
+        read = await vector_codes.slice_stats(client, org_id, models, scope, shown=shown)
     for ns, stats in read.items():
         key = (shard, org_id, ns, stats.model, caller, shown)
         _slice_stats.put(key, (started, stats), started=started, generation=generation)
@@ -587,7 +595,7 @@ def _send(
         statement_settings.update(run_with)
         return store.candidates(client, s.shard, org_id, sql, params, statement_settings)
 
-    return hedged(s.shard, kind, run)
+    return hedged(s.shard, kind, run, [e.ns_id for e in s.entries])
 
 
 @dataclass
@@ -867,7 +875,10 @@ async def _complete(
 
     async def one(shard: int, part: list[Hit]) -> list[domain.Completed]:
         rows = await hedged(
-            shard, COMPLETION, lambda client, qid: store.completion(client, org_id, part, qid)
+            shard,
+            COMPLETION,
+            lambda client, qid: store.completion(client, org_id, part, qid),
+            {h.ns_id for h in part},
         )
         found: dict[tuple[int, int, int, int], tuple[bytes, dict[str, Any]]] = {}
         for row in rows:
@@ -952,7 +963,8 @@ async def _admitted(
         entry = by_ns[ns_id]
         client = await content_directory.search_client(shard)
         groups = [bytes(c.head["access_group"]) for c in held.values()]
-        lists = await access_scope.group_lists(client, entry.org_id, ns_id, groups)
+        with ch.namespaces_tag([ns_id]):
+            lists = await access_scope.group_lists(client, entry.org_id, ns_id, groups)
         names = {k: str(i).encode() for i, k in enumerate(held)}
         found = {
             names[k]: MirroredCopy(bytes(c.head["access_group"]), str(c.head["access_checked_at"]))
@@ -986,7 +998,12 @@ async def _check(
 
     async def one(shard: int, keys: list[PageKey]) -> dict[ChunkKey, _Checked]:
         sql, params = store.page_sql(org_id, keys, scope, check, shown=shown)
-        rows = await hedged(shard, PAGE, lambda client, qid: store.page(client, sql, params, qid))
+        rows = await hedged(
+            shard,
+            PAGE,
+            lambda client, qid: store.page(client, sql, params, qid),
+            {k.key[0] for k in keys},
+        )
         return {_key_of(r): _Checked(shard, r, list(r["segments"] or ())) for r in rows}
 
     by_shard = sorted(_page_keys(batch, wanted).items())
@@ -1011,7 +1028,10 @@ async def _read_segments(
     async def one(shard: int, keys: list[PageKey]) -> None:
         sql, params = store.segments_sql(org_id, keys)
         rows = await hedged(
-            shard, SEGMENTS, lambda client, qid: store.page(client, sql, params, qid)
+            shard,
+            SEGMENTS,
+            lambda client, qid: store.page(client, sql, params, qid),
+            {k.key[0] for k in keys},
         )
         for r in rows:
             checked[_key_of(r)].segments = list(r["segments"] or ())
@@ -1401,6 +1421,7 @@ async def search(
                 lambda client, qid: vector_codes.rescore(
                     client, org_id, part, vectors, query_id=qid
                 ),
+                {c.ns_id for c in part},
             )
             return (await lost.wait({shard: sent}, until)).get(shard, [])
 
