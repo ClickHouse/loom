@@ -11,7 +11,9 @@ rules keep the others from being fetched (server/knowledge/app/source_gate.py). 
 media a local or priced remote route takes counts: a format no route takes is counted
 `no_extractor` by a turn, and a job a remote route with no price takes ends `stt_unpriced`
 (`server.knowledge.app.media.admit`). A source whose audio goes to a local route and whose
-video goes to an unpriced remote one is `unpriced`, and counts its audio alone.
+video goes to an unpriced remote one is `unpriced`, and counts its audio alone; each kind no
+file of which is transcribed is named, with why (`untranscribed`). Only the hours a priced
+remote route takes cost anything.
 
 The projection runs right after the probe, within what is left of its bound
 (`Probe.deadline`), and starts from what the probe read: a recording source's count of
@@ -34,7 +36,7 @@ import logging
 import math
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -43,7 +45,10 @@ from server.clients._vendor import RateLimited, VendorError
 from server.core import instances, upstream_budget
 from server.core.datetimes import utc_now
 from server.core.document_formats import routed_format_of
-from server.knowledge.api.models_sources import KnowledgeSourceTranscription
+from server.knowledge.api.models_sources import (
+    KnowledgeSourceTranscription,
+    KnowledgeSourceUntranscribed,
+)
 from server.knowledge.app import (
     extractors,
     source_controls,
@@ -87,21 +92,25 @@ class _Read:
     """What the projection counted so far, kept as it reads, so a cut keeps it."""
 
     seconds: float = 0.0
+    remote_seconds: float = 0.0  # of `seconds`, what a priced remote route takes
     files: int = 0
     estimated: bool = False
     cut: bool = False
     scaled: bool = False
     users_read: int = 0
     routes: Routes | None = None  # as `_route` read them; None: not read
+    untranscribed: list[KnowledgeSourceUntranscribed] = field(default_factory=list)
 
     def full(self) -> bool:
         """Whether `PROJECTION_FILES` are counted: nothing more is, and the answer is cut."""
         return self.files >= PROJECTION_FILES
 
-    def add(self, seconds: float, *, estimated: bool = False) -> None:
-        """One file or meeting of `seconds`, `estimated` when the store gave no length."""
+    def add(self, seconds: float, *, estimated: bool = False, remote: bool = False) -> None:
+        """One file or meeting of `seconds`, `estimated` when the store gave no length,
+        `remote` when a priced remote route takes it."""
         self.files += 1
         self.seconds += seconds
+        self.remote_seconds += seconds if remote else 0.0
         self.estimated = self.estimated or estimated
 
     def scale(self, users_in_scope: int) -> float:
@@ -133,6 +142,12 @@ class _Read:
             return True
         caps = self._caps(fmt, media_type)
         return caps is not None and not _unpriced(caps)
+
+    def remote(self, fmt: str, media_type: str) -> bool:
+        """Whether a job of `fmt`, routed by `media_type`, goes to a remote route, whose
+        price it costs (`transcribes` keeps an unpriced one's out of the count)."""
+        caps = self._caps(fmt, media_type)
+        return caps is not None and caps.backend != "local"
 
     def _caps(self, fmt: str, media_type: str) -> MediaCapabilities | None:
         """The capabilities read of the route a job of `fmt` and `media_type` goes to."""
@@ -181,6 +196,7 @@ async def project(
         log.info("transcription projection of a %s source not read: %s", src.kind, type(e).__name__)
         return None
     _count_meetings(first, read)  # still held only when the deadline cut the routes' read
+    read.untranscribed = _untranscribed(src, read.routes)
     if rs is None:
         return _drive_answer(src, read, route, backend)
     return _recording_answer(rs, probe, read, route, backend)
@@ -192,25 +208,28 @@ async def unserved(
     """What the dry run or the owner's check of a connected source that transcribes
     (`media_sources.transcribes`) is told of its media. Its probe lists as its owner and so
     answers no count of what it lists
-    (docs/architecture/document-sources.md#access-follows-the-source): the route alone,
-    read as `project` reads it within what is left of the probe's bound, when it is `none`
-    (no transcriber takes the media) or `unpriced` (a remote route with no price takes some
-    of them, which are not transcribed), or whatever it is at a daily quota of 0, which
-    transcribes none of them; with nothing counted and no cost. At that quota it answers no
-    days at the quota (`backfill_days_at_quota` null) and, for a source whose copies are
-    derived again, that its media do not fit (`fits` false), as a shared source's answer
-    does. None for any other route and past the bound."""
+    (docs/architecture/document-sources.md#access-follows-the-source): the route and the
+    kinds no file of which is transcribed (`untranscribed`) alone, read as `project` reads
+    them within what is left of the probe's bound, when some of its media is not
+    transcribed: a kind is named (no route takes it, as every kind on route `none`, or an
+    unpriced remote one does), or an unpriced remote route takes some of a kind's files
+    (`unpriced`); and whatever the route at a daily quota of 0, which transcribes none of
+    them. Nothing is counted and nothing costs. At that quota it answers no days at the
+    quota (`backfill_days_at_quota` null) and, for a source whose copies are derived again,
+    that its media do not fit (`fits` false), as a shared source's answer does. None when
+    all of its media is transcribed, and past the bound."""
     try:
         async with asyncio.timeout_at(probe.deadline):
-            route = (await _route(src))[0]
+            route, _, routes = await _route(src)
     except TimeoutError:
         return None
+    read = _Read(untranscribed=_untranscribed(src, routes))
     no_quota = not int(settings.knowledge_stt_daily_audio_seconds)
-    if route not in ("none", "unpriced") and not no_quota:
+    if not (read.untranscribed or route == "unpriced" or no_quota):
         return None
     window = rolling.rolling_of(src)
     fits = not (no_quota and window is not None and window.rederive)
-    answer = _answer(_Read(), route, "", backfill_s=0.0, fits=fits)
+    answer = _answer(read, route, "", backfill_s=0.0, fits=fits)
     return answer.model_copy(update={"cost_usd_per_window": None, "backfill_cost_usd": None})
 
 
@@ -312,6 +331,32 @@ def _unpriced(caps: MediaCapabilities) -> bool:
     """Whether a route is remote with no price set, so its jobs end `stt_unpriced` and it
     is never called (`server.knowledge.app.media.admit`)."""
     return caps.backend != "local" and settings.knowledge_stt_price_per_minute_usd is None
+
+
+def _untranscribed(
+    src: KnowledgeSource, routes: Routes | None
+) -> list[KnowledgeSourceUntranscribed]:
+    """Each media kind the source transcribes that no route transcribes a file of, by the
+    `routes` `_route` read: `unpriced` when a remote route with no price takes some of its
+    media types, else `no_route`. A kind a local or priced route takes for any media type is
+    not named, nor is any kind when the routes were not read (None)."""
+    if routes is None:
+        return []
+    kinds: dict[str, list[MediaCapabilities | None]] = {}
+    for fmt, media_type in _formats(src):
+        kinds.setdefault(fmt, []).append(
+            routes.get((fmt, extractors.endpoint_for(fmt, media_type)))
+        )
+    return [
+        KnowledgeSourceUntranscribed.model_validate(
+            {
+                "kind": kind,
+                "reason": "unpriced" if any(c is not None for c in found) else "no_route",
+            }
+        )
+        for kind, found in kinds.items()
+        if not any(c is not None and not _unpriced(c) for c in found)
+    ]
 
 
 def _formats(src: KnowledgeSource) -> list[tuple[str, str]]:
@@ -450,10 +495,11 @@ def _count_files(
             and _transcribable(seconds, size, read.max_seconds(fmt, mime))
         ):
             continue
+        remote = read.remote(fmt, mime)
         if seconds is not None:
-            read.add(seconds)
+            read.add(seconds, remote=remote)
         else:
-            _count_by_size(size, read)
+            _count_by_size(size, read, remote=remote)
 
 
 async def _recording(
@@ -516,10 +562,11 @@ def _count_meetings(meetings: Iterable[Mapping[str, Any]], read: _Read) -> None:
             and _transcribable(seconds, files[0].size, read.max_seconds(fmt, media_type))
         ):
             continue
+        remote = read.remote(fmt, media_type)
         if seconds is not None:
-            read.add(seconds)
+            read.add(seconds, remote=remote)
         else:
-            _count_by_size(files[0].size, read)
+            _count_by_size(files[0].size, read, remote=remote)
 
 
 def _transcribable(seconds: float | None, size: int | None, max_seconds: int) -> bool:
@@ -532,15 +579,15 @@ def _transcribable(seconds: float | None, size: int | None, max_seconds: int) ->
     )
 
 
-def _count_by_size(size: int | None, read: _Read) -> None:
+def _count_by_size(size: int | None, read: _Read, *, remote: bool = False) -> None:
     """One file or meeting the store gave no length for, counted from its `size` at
-    `ASSUMED_BYTES_PER_S`, estimated; with no size it counts as none, and the hours are a
-    floor (`cut`)."""
+    `ASSUMED_BYTES_PER_S`, estimated (`remote` as `_Read.add` takes it); with no size it
+    counts as none, and the hours are a floor (`cut`)."""
     if size is None:
         read.add(0.0)
         read.cut = True
     else:
-        read.add(size / ASSUMED_BYTES_PER_S, estimated=True)
+        read.add(size / ASSUMED_BYTES_PER_S, estimated=True, remote=remote)
 
 
 def _whole(raw: object) -> int | None:
@@ -579,17 +626,19 @@ def _answer(
 ) -> KnowledgeSourceTranscription:
     """The projection of `window_s` a window of `window_days` (None for a source that
     transcribes each file once, which no window outruns) and `backfill_s` for the first
-    sync or backfill: hours rounded to 0.1 h, costs to 0.01 USD, both from the rounded
-    hours, so the figures agree as printed."""
+    sync or backfill: hours rounded to 0.1 h, costs to 0.01 USD from the rounded hours a
+    priced remote route takes, the share of the counted seconds it took, so the figures
+    agree as printed when it takes them all. A local route's hours cost nothing."""
     quota_s = int(settings.knowledge_stt_daily_audio_seconds)
     backfill = _hours(backfill_s)
     hours = _hours(window_s) if window_s is not None else None
     price = settings.knowledge_stt_price_per_minute_usd
+    remote_share = read.remote_seconds / read.seconds if read.seconds else 1.0
 
-    def cost(h: float | None) -> float | None:
-        if route != "remote" or h is None:
+    def cost(seconds: float | None) -> float | None:
+        if route != "remote" or seconds is None:
             return None
-        return round(media.stt_cost_usd(h * 3600, backend, price), 2)
+        return round(media.stt_cost_usd(_hours(seconds * remote_share) * 3600, backend, price), 2)
 
     return KnowledgeSourceTranscription(
         audio_hours_per_window=hours,
@@ -602,10 +651,11 @@ def _answer(
         backfill_hours=backfill,
         backfill_days=backfill_days,
         backfill_days_at_quota=math.ceil(backfill * 3600 / quota_s) if quota_s else None,
-        cost_usd_per_window=cost(hours),
-        backfill_cost_usd=cost(backfill),
+        cost_usd_per_window=cost(window_s),
+        backfill_cost_usd=cost(backfill_s),
         route=route,
         meeting_transcripts=meeting_transcripts,
+        untranscribed=read.untranscribed,
     )
 
 

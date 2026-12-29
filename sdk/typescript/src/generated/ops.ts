@@ -14806,8 +14806,17 @@ export interface KnowledgeSourceTranscription {
   backfill_cost_usd?: number | null;
   /** The transcriber the source's audio and video would go to: local or remote; none when this deployment has no transcriber for them, so each item is counted… */
   route: "local" | "remote" | "none" | "unpriced" | "unread";
+  /** Each media kind the source includes no file of which is transcribed, with why; a kind some of whose files a transcriber takes is not named. Empty when every… */
+  untranscribed?: KnowledgeSourceUntranscribed[];
   /** A recording source that keeps the store's own meeting transcripts (transcripts: all, with the credential's scope for them): a counted meeting the store has one… */
   meeting_transcripts?: boolean;
+}
+
+export interface KnowledgeSourceUntranscribed {
+  /** The media kind: audio or video. */
+  kind: "audio" | "video";
+  /** Why: no_route when no transcriber on this deployment takes the kind, so each item is counted no_extractor; unpriced when a remote one without… */
+  reason: "no_route" | "unpriced";
 }
 
 export interface TierCheckView {

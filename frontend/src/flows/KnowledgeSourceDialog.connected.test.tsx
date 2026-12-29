@@ -242,9 +242,18 @@ describe("connected account to document source", () => {
   // shows of the dry run's transcription, the route's warning included, or is told that an
   // unpriced route leaves all of its media untranscribed, or nothing at a daily quota of 0.
   const unservedCases: [string, KnowledgeSourceTranscription, RegExp][] = [
-    ["none", unserved("none"), /^No transcriber serves audio or video on this deployment/],
+    [
+      "none",
+      { ...unserved("none"), untranscribed: [{ kind: "audio", reason: "no_route" }] },
+      /^No transcriber serves audio or video on this deployment/,
+    ],
     [
       "unpriced",
+      { ...unserved("unpriced"), untranscribed: [{ kind: "audio", reason: "unpriced" }] },
+      /^Audio files are not transcribed: the remote transcriber that takes them has no price /,
+    ],
+    [
+      "unpriced, naming no kind",
       unserved("unpriced"),
       /^The remote transcriber has no price \(.*\), so the files routed to it are not transcribed: /,
     ],
