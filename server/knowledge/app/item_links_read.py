@@ -52,6 +52,7 @@ from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
+from server.core.principals import subject_in
 from server.core.read_envelope import (
     Applied,
     BudgetCutReason,
@@ -1554,7 +1555,7 @@ def _cursor_scope(org: str, namespace: str) -> tuple[str, ...]:
     """The scope a links cursor is bound to: the op, the org and namespace it read, and
     the caller, so another caller's cursor reads back as not issued."""
     auth = current_auth()
-    return ("knowledge.get", org, namespace, (auth.subject or "") if auth is not None else "")
+    return ("knowledge.get", org, namespace, subject_in(auth, org) if auth is not None else "")
 
 
 def _digest(seeds: Sequence[str], req: LinksRequest) -> str:

@@ -17,16 +17,18 @@ def one_org(org: str) -> None:
         raise ValidationError(f"org must name one org, got {quoted_name(org)}")
 
 
-def caller() -> tuple[str, bool]:
-    """(the caller's subject, whether it is a platform admin). With auth off
-    (development) there is no caller: "admin", and nothing to lock against."""
+def caller(org: str) -> tuple[str, bool]:
+    """(who the caller is in `org`, as a row it writes there names it, `subject_in`;
+    whether it is a platform admin). With auth off (development) there is no caller:
+    "admin", and nothing to lock against."""
     from server.auth.context import current_auth
+    from server.core.principals import subject_in
     from server.operations.base import Role
 
     auth = current_auth()
     if auth is None:
         return "admin", True
-    return auth.subject or "admin", auth.has_role(Role.PLATFORM_ADMIN)
+    return subject_in(auth, org) or "admin", auth.has_role(Role.PLATFORM_ADMIN)
 
 
 def own_authority(org: str) -> None:

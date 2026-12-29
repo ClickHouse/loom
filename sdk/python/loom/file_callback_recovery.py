@@ -4,22 +4,25 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from loom.file_intent import location_request, simple_report
 from loom.file_options import (
     _body,
     _child,
+    _fields,
     _imports,
     _items,
     _nodes,
     _parser,
     _rebound,
+    _receiver,
     _text,
     go_loader,
     go_variants,
 )
-from loom.file_selection import _ordered_anchors, _separate_request
+from loom.file_passages import actions
+from loom.file_selection import _locations, _ordered_anchors, _separate_request
 
 if TYPE_CHECKING:
     from tree_sitter import Node
@@ -36,6 +39,31 @@ _ACTION = re.compile(
     rf"(?:and {_REPORT} {_PANIC}|{_PANIC} and {_REPORT} (?:it|them))"
     r"(?: before (?:continuing|moving on))?"
 )
+_CONFIGURED = re.compile(
+    r"(?:i|we) (?:set|configured|provided|installed|supplied|registered|passed) "
+    r"(?:(?:a|an|my|our) )?(?:custom )?([a-z]+) (?:function|handler|callback|hook) "
+    r"(?:on|for|to) (?:(?:a|an|one|my|our|the) )?([a-z]+)"
+)
+_AFTER = re.compile(
+    r"where (?:is it (?:called|invoked|executed|run)|does it run) (?:after|following) "
+    rf"(?:(?:the|all) )?(?:(?:registered|cleanup|pending) )?{_CALLBACK}"
+)
+_FAILURE = rf"(?:a|the) panic(?: (?:in|from) (?:a|one|each|any) {_CALLBACK})?"
+_CONTINUE = re.compile(
+    rf"where (?:is {_FAILURE} (?:caught|recovered)|"
+    rf"(?:do they|does it) (?:catch|recover from) {_FAILURE}) "
+    rf"so (?:the )?(?:other|remaining|next|later|subsequent) {_CALLBACK} "
+    r"(?:can )?(?:still )?(?:run|continue|execute|be invoked|be called)"
+)
+
+
+class Recovery(NamedTuple):
+    link: Link
+    include_caller: bool
+
+    def paths(self, query: str) -> tuple[str, ...]:
+        caller = (self.link.caller.path,) if self.include_caller else ()
+        return _locations(query, (*caller, self.link.target.path))
 
 
 def needs_recovery(query: str, catalog: FileCatalog) -> bool:
@@ -44,7 +72,13 @@ def needs_recovery(query: str, catalog: FileCatalog) -> bool:
         len(query) <= 256
         and "panic" in query.lower()
         and re.search(rf"\b{_CALLBACK}\b", query, re.I)
-        and re.search(r"\b(?:catch|recover)\b", query, re.I)
+        and (
+            re.search(r"\b(?:catch|recover)\b", query, re.I)
+            # A past recovery can be background to a different request.
+            or re.search(
+                r"\b(?:where|how|which|what)\b[^.?!]*\b(?:caught|recovered)\b", query, re.I
+            )
+        )
         and any(m.path.endswith(".go") for m in catalog._modules)
     )
 
@@ -70,8 +104,13 @@ def _calls(catalog: FileCatalog) -> list[Link]:
     ]
 
 
-def recovery_call(query: str, catalog: FileCatalog, *, cold: bool = False) -> Link | None:
-    """Bind the callback phase to one indexed method on the requested receiver."""
+def _request(query: str) -> tuple[str, str, bool] | None:
+    if pair := actions(query):
+        context, first, second = (part.lower() for part in pair)
+        configured = _CONFIGURED.fullmatch(context)
+        if configured and _AFTER.fullmatch(first) and _CONTINUE.fullmatch(second):
+            return configured[2], configured[1], True
+        return None
     ask = location_request(query)
     if (
         not ask
@@ -83,14 +122,19 @@ def recovery_call(query: str, catalog: FileCatalog, *, cold: bool = False) -> Li
     ):
         return None
     phases = set(re.findall(rf"\b([a-z]+) {_CALLBACK}\b", query.lower()))
-    if len(phases) != 1:
+    return (match[1], phases.pop(), False) if len(phases) == 1 else None
+
+
+def recovery_call(query: str, catalog: FileCatalog, *, cold: bool = False) -> Recovery | None:
+    """Bind the callback phase to one indexed method on the requested receiver."""
+    if not (request := _request(query)):
         return None
-    if phases == {"shutdown"}:
-        phases.add("exit")
+    owner, phase, include_caller = request
+    phases = {"shutdown", "exit"} if phase == "shutdown" else {phase}
     owners = [
         row
         for name, rows in catalog._owners.items()
-        if name.lower() == match[1]
+        if name.lower() == owner
         for row in rows
         if row.kind == "struct" and row.path.endswith(".go")
     ]
@@ -106,7 +150,10 @@ def recovery_call(query: str, catalog: FileCatalog, *, cold: bool = False) -> Li
     if len(methods) != 1:
         return None
     calls = [link for link in _calls(catalog) if link.caller is methods[0]]
-    return calls[0] if len(calls) == 1 and (not cold or _parser() is not None) else None
+    if len(calls) != 1 or (cold and _parser() is None):
+        return None
+    site = Recovery(calls[0], include_caller)
+    return site if site.paths(query) else None
 
 
 def _reports(branch: Node, imports: set[str], callback: str) -> bool:
@@ -216,7 +263,78 @@ def _verified(link: Link, decls: Mapping[str, _Decl]) -> bool:
     )
 
 
-def recovery_sites(catalog: FileCatalog, sources: Mapping[str, str]) -> frozenset[Link]:
+def _default(step: Node, field: str, caller: _Decl) -> bool:
+    """A default may replace a nil field, but must preserve a supplied function."""
+    if (
+        step.type != "if_statement"
+        or step.child_by_field_name("initializer")
+        or step.child_by_field_name("alternative")
+        or not (test := step.child_by_field_name("condition"))
+        or _child(test, "left") != field
+        or _child(test, "operator") != "=="
+        or _child(test, "right") != "nil"
+        or len(body := _body(step, "consequence")) != 1
+        or body[0].type != "assignment_statement"
+        or _child(body[0], "operator") != "="
+        or _child(body[0], "left") != field
+        or len(values := _items(body[0].child_by_field_name("right"))) != 1
+    ):
+        return False
+    package = _child(values[0], "operand")
+    return (
+        values[0].type == "selector_expression"
+        and _child(values[0], "field") == caller.row.name
+        and package.isidentifier()
+        and f'"{package}"' in _imports(caller.node.parent)
+        and not _rebound(caller.node, package)
+    )
+
+
+def _configured_call(caller: _Decl, receiver: _Decl) -> bool:
+    """The linked loop runs first. Check the receiver field and argument forwarded next."""
+    fn = caller.node
+    name, _ = _receiver(fn)
+    steps = _body(fn)
+    params = _items(fn.child_by_field_name("parameters"))
+    if (
+        not name
+        or name == "_"
+        or fn.child_by_field_name("result")
+        or len(params) > 1
+        or len(steps) not in (2, 3)
+        or steps[-1].type != "expression_statement"
+        or len(calls := _items(steps[-1])) != 1
+        or calls[0].type != "call_expression"
+        or not (selector := calls[0].child_by_field_name("function"))
+        or selector.type != "selector_expression"
+        or _child(selector, "operand") != name
+    ):
+        return False
+    argument = kind = ""
+    if params:
+        argument, kind = _child(params[0], "name"), _child(params[0], "type")
+        if (
+            params[0].type != "parameter_declaration"
+            or len(params[0].children_by_field_name("name")) != 1
+            or argument in ("_", name)
+        ):
+            return False
+    method = caller.row.name
+    field = _child(selector, "field")
+    roles = {
+        method + suffix for suffix in ("Func", "Fn", "Function", "Callback", "Handler", "Hook")
+    }
+    roles.add("On" + method)
+    fields = _fields(receiver)
+    return (
+        roles.intersection(fields) == {field}
+        and fields[field] == f"func({kind})"
+        and _child(calls[0], "arguments") == f"({argument})"
+        and (len(steps) == 2 or _default(steps[1], _text(selector), caller))
+    )
+
+
+def recovery_sites(catalog: FileCatalog, sources: Mapping[str, str]) -> frozenset[Recovery]:
     """Check the linked loop and its per-element wrapper in the same source file."""
     calls = [link for link in _calls(catalog) if "recover" in sources[link.target.path]]
     if not calls or len(calls) > 32:
@@ -230,6 +348,10 @@ def recovery_sites(catalog: FileCatalog, sources: Mapping[str, str]) -> frozense
             packages[directory] = go_loader(
                 catalog, package, variants=go_variants(package), builtins=("recover", "nil")
             )()
-        if _verified(link, packages[directory]):
-            result.add(link)
+        decls = packages[directory]
+        if _verified(link, decls):
+            result.add(Recovery(link, False))
+            method = link.caller.qualified.partition("::")[2]
+            if _configured_call(decls[method], decls[method.partition("::")[0]]):
+                result.add(Recovery(link, True))
     return frozenset(result)

@@ -135,7 +135,7 @@ async def _ok(value: Any) -> Any:
     return value
 
 
-_ASSIGNED = SimpleNamespace(name="drive", registrant_subject="someone-else@example.com")
+_ASSIGNED = SimpleNamespace(name="drive", registrant_subject="someone-else@example.com", org=OTHER)
 _SHARED = SimpleNamespace(
     kind="drive", credential_mode="shared", worker_history=None, org=HOME, namespace="team"
 )
@@ -1011,9 +1011,9 @@ async def test_every_refusal_asks_the_one_rule(
 # Each function that decides whether a refusal says why a held platform_admin does not
 # count, or calls a helper that does, and the NOTE_SITES entries that reach it.
 NOTE_DECIDERS: dict[str, tuple[str, ...]] = {
-    "server/auth/authz.py:_check_branch_claims": ("gate, a role no namespace binds",),
     "server/auth/authz.py:_check_provisioning": ("gate, another org",),
     "server/auth/authz.py:_check_restricted.refused": ("restricted gate",),
+    "server/auth/authz.py:_check_token": ("gate, a role no namespace binds",),
     "server/auth/authz.py:_claims_refusal": ("gate, a namespace", "gate, a repository"),
     "server/auth/authz.py:_missing_words": ("gate, a namespace the audience does not read",),
     "server/auth/authz.py:_refusal": ("gate, another org", "gate, a role no namespace binds"),

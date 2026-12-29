@@ -21,6 +21,7 @@ from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, ValidationError
 from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.naming import named
+from server.core.principals import in_org, subject_in
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemoryGetInput, MemoryListInput, MemorySetInput
 from server.memory.api.models_procedure import (
@@ -816,17 +817,18 @@ def _procedure_owner(m: _ProcedureMatch) -> str:
     return m.actor.removeprefix("human:").removeprefix("process:")
 
 
-def own_procedures(matches: list[_ProcedureMatch]) -> list[_ProcedureMatch]:
-    """The matches the caller wrote. A pack injects procedures as steps to follow, so a
-    teammate's procedure in a shared namespace is never auto-injected; procedure.match
+def own_procedures(matches: list[_ProcedureMatch], org: str) -> list[_ProcedureMatch]:
+    """The matches the caller wrote in `org`. A pack injects procedures as steps to follow,
+    so a teammate's procedure in a shared namespace is never auto-injected; procedure.match
     still finds it on request. Ownership is by principal: the caller's subject or, for a
-    delegated token, its creator. Without an authenticated caller (auth off) all of them."""
+    delegated token, its creator, each as the caller is in `org` (`subject_in`). Without an
+    authenticated caller (auth off) all of them."""
     from server.auth.context import current_auth
 
     auth = current_auth()
     if auth is None:
         return matches
-    me = {s for s in (auth.subject, auth.creator) if s}
+    me = {s for s in (subject_in(auth, org), in_org(auth, org, auth.creator)) if s}
     return [m for m in matches if _procedure_owner(m) in me]
 
 

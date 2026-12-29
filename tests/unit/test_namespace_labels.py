@@ -671,7 +671,7 @@ async def test_the_callers_namespace_list_names_the_namespace_nowhere(
         )
     )
     monkeypatch.setattr(aliases, "subject_aliases", _aliases)
-    monkeypatch.setattr(registry, "resolve_subject", lambda s: s or "kim")
+    monkeypatch.setattr(registry, "resolve_subject", lambda _org, s=None: s or "kim")
     monkeypatch.setattr(namespace_membership, "get_client", lambda: _Grants())
     out = await namespace_membership.handle_namespace_list_mine(
         NamespaceListMineInput(org=ORG, subject="kim")

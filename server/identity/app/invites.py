@@ -57,6 +57,8 @@ from server.core.principals import (
     USER,
     end_user_revocation_subject,
     has_aliases,
+    in_org,
+    is_platform,
     is_public,
     is_reserved_subject,
     principal_id,
@@ -77,6 +79,7 @@ from server.identity.api.models_grants import (
 )
 from server.identity.app import mail
 from server.identity.app.grants import (
+    PLATFORM_BY_CREATE,
     check_grant,
     enforce_principal_target,
     listed_subject,
@@ -120,19 +123,19 @@ def _role(value: str) -> GrantRoleStr | None:
     return next((r for r in GRANT_ROLES if r == value), None)
 
 
-def mail_maker() -> str:
-    """Whose admin an invitation stands on, and whom any email is counted against: a
-    delegated token's creator, else the caller."""
+def mail_maker(org: str) -> str:
+    """Whose admin an invitation in `org` stands on, and whom any email is counted against:
+    a delegated token's creator, else the caller, as it is in `org` (`in_org`)."""
     from server.auth.context import current_auth
 
     auth = current_auth()
-    return str(auth.creator or auth.subject) if auth is not None else ""
+    return in_org(auth, org, str(auth.creator or auth.subject)) if auth is not None else ""
 
 
 def _shown_name(subject: str) -> str:
     """`subject` as an email names them: a person's handle, else "" for a service account
     acting as itself or an end user's `user:<id>`, who name nobody the reader knows. An
-    invitation or notice passes `mail_maker()`, so a delegated token's creator, or the
+    invitation or notice passes `mail_maker`, so a delegated token's creator, or the
     subject an on-behalf request acts for, is named; a join request passes its requester,
     the token's own subject, so a request through a service account's delegated token
     names nobody."""
@@ -174,6 +177,8 @@ async def _held(org: str, person: str) -> str | None:
 
 
 async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
+    if is_platform(input.to.strip()):  # before `_person`, which names no platform grant
+        raise ValidationError(PLATFORM_BY_CREATE)
     person = _person(input.to)
     enforce_principal_target(input.namespace, person)
     refuse_past(input.expires_at)
@@ -181,7 +186,7 @@ async def handle_grants_invite(input: GrantsInviteInput) -> GrantsInviteOutput:
     if subject is not None:
         # An email verified for an account is someone in the org, told where the role is.
         return await _granted(input, subject, notify=person if "@" in person else "")
-    maker = mail_maker()
+    maker = mail_maker(input.org)
     if not maker:
         # A request with no token, which only auth off serves: no one signs in to accept.
         return await _granted(input, person)
@@ -260,7 +265,7 @@ async def _granted(
     # The answer names the subject the row is stored under: an email-shaped handle another
     # account verified moves onto that account's handle.
     granted = await store_grant(ask, checked=True)
-    maker = mail_maker()
+    maker = mail_maker(input.org)
     emailed = bool(notify and maker) and await _notify(input, maker, notify.lower())
     return GrantsInviteOutput(
         outcome="granted",
@@ -309,7 +314,7 @@ async def tell_admins(
     the request (`mail_maker`), so tokens they delegate do not multiply theirs, and a
     request with no token has nobody to count them against, so it emails nobody. The
     request is on file, so nothing here fails the join."""
-    maker = mail_maker()
+    maker = mail_maker(org)
     if not admins or not maker or not mail.can_send():
         return
     url = mail.link_base() + _opens(namespace, kind)
@@ -538,7 +543,8 @@ async def handle_grants_cancel_invite(input: GrantsCancelInviteInput) -> GrantsC
 def _accepter(org: str) -> str:
     """The signed-in person accepting: a service account, a bot reading as a person, a
     principal, a trusted caller acting for someone or a token of another org is refused."""
-    from server.auth.context import current_auth, process_caller
+    from server.auth.context import current_auth
+    from server.core.principals import process_caller
 
     auth = current_auth()
     if auth is None or not auth.subject:
