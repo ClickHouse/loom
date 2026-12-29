@@ -1,6 +1,7 @@
 // The Catalogue tab's Composite reads over a fake `fetch`: what a viewer and a namespace
-// admin see of a namespace's composite reads, the loading, failed, empty and op-absent
-// states, and the confirmations of Remove and Discard this version with what each sends.
+// admin see of a namespace's composite reads, what a caller the tab took as admin and the
+// list did not sees, the loading, failed, empty and op-absent states, and the confirmations
+// of Remove and Discard this version with what each sends.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CompositeEntry } from "../api/composites";
@@ -125,6 +126,23 @@ describe("the Composite reads section", () => {
     expect(op.tagName).toBe("CODE");
     expect(op.parentElement).toHaveTextContent(`${COMPOSITES_EMPTY} knowledge.composite.set.`);
     expect(screen.getByRole("button", { name: "Add from file" })).toBeInTheDocument();
+  });
+
+  // Fails when the section offers a change to a caller the tab took as admin and the list
+  // did not, or shows that caller an empty section.
+  it("withholds the changes when the list did not take the caller as admin", async () => {
+    const notAdmin = { field: "include_pending", requested: true, served: false, reason: "namespace_admin_only" };
+    listed = () => Response.json({ composites: [APPROVED], applied: [notAdmin] });
+    show(true);
+    expect(await screen.findByRole("region", { name: /^blocker_fixes, Approved/ }, WAIT)).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(sent("/v1/knowledge.composite.list")).toEqual([{ org: "acme", namespace: "eng", include_pending: true }]);
+    cleanup();
+    listed = () => Response.json({ composites: [], applied: [notAdmin] });
+    show(true);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(screen.queryByText("Loading composite reads")).toBeNull());
+    expect(screen.queryByRole("region", { name: "Composite reads" })).toBeNull();
   });
 
   // Fails when a failed read shows an empty section, or Retry does not read again.

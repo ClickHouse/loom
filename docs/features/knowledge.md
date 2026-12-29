@@ -3446,8 +3446,15 @@ another than the open one: **Check** sends the dry run and lists each part's che
 **Save** stores the version. The section lists each approved composite read to every
 reader of the namespace, and each pending version to its admins with **Approve** and
 **Discard this version**; an approved one has **Remove**. The pending versions and these
-actions show only when the Catalogue's read took the caller as the namespace's admin (it
-did not ignore `lint`).
+actions show only when both the Catalogue's read (it did not ignore `lint`) and the list's
+own answer (it did not name `include_pending` in `applied`) took the caller as the
+namespace's admin. The two differ for a platform admin who lacks the admin role on the
+namespace, such as a restricted namespace without their admin grant: the Catalogue counts
+every platform admin as the namespace's admin, while the list and the composite ops need
+the admin role there. When the Catalogue's read ignored `lint` and no source's card is on
+the tab, the tab says "This read did not confirm you as an admin of this namespace, so the
+admin actions are hidden. Refresh to ask again." ("collection" in a collection); with a
+source's card, it says that lint findings show only to an admin.
 
 Without `dry_run` a declaration whose parts all pass is stored as `pending` under its
 digest: the hash of its description and its declaration, without the name, so the same

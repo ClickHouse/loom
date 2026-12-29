@@ -2573,7 +2573,9 @@ The panel has three tabs. The address records the open tab in `sources_tab`.
   does not take as the namespace's admin, such as one whose admin grant it could not
   verify. Once a source's card is shown, the tab then says "Lint findings show only to an
   admin of this namespace, and this read did not confirm you as one. Refresh to ask
-  again." ("collection" in a collection). The tab offers such a caller no **Edit card…**
+  again." ("collection" in a collection). With no source's card on the tab, it says
+  "This read did not confirm you as an admin of this namespace, so the admin actions are
+  hidden. Refresh to ask again." instead. The tab offers such a caller no **Edit card…**
   and no change to a composite read, since both need the admin grant. When the Catalogue
   is empty, readers who can add a source see **Show Sources**. It opens the Sources tab
   and moves focus there. Other readers see who can add sources to the current namespace

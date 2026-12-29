@@ -29,7 +29,7 @@ type Read =
   | { kind: "loading" }
   | { kind: "error"; error: unknown }
   | { kind: "absent" }
-  | { kind: "ready"; composites: CompositeEntry[] };
+  | { kind: "ready"; composites: CompositeEntry[]; notAdmin: boolean };
 
 /**
  * The Catalogue tab's Composite reads: each approved composite read with its parameters,
@@ -38,7 +38,8 @@ type Read =
  * one from a file and removes one, which withdraws its card. It reads when the tab shows it,
  * on each of the tab's reads (`refresh`), after a save, and after an approval or a removal,
  * which call `onChanged` so the tab reads the catalogue and this list again. A server that
- * does not serve the list hides the section, as does a reader's empty list.
+ * does not serve the list hides the section, as does a reader's empty list. The pending
+ * versions and the changes show only when the list's own answer took the caller as admin.
  */
 export function CatalogueComposites({
   org,
@@ -49,8 +50,9 @@ export function CatalogueComposites({
 }: {
   org: string;
   namespace: string;
-  /** The catalogue's read took the caller as the namespace's admin: the pending versions,
-   *  Add from file, Approve, Discard this version and Remove, which all need that grant. */
+  /** The catalogue's read took the caller as the namespace's admin: the list asks for the
+   *  pending versions, and offers Add from file, Approve, Discard this version and Remove,
+   *  which all need that grant, unless its own answer did not take the caller as admin. */
   admin: boolean;
   /** The tab's read count: Refresh and `onChanged` bump it, and the list is read again. */
   refresh: number;
@@ -68,7 +70,11 @@ export function CatalogueComposites({
     async (signal, live) => {
       try {
         const answer = await listComposites({ org, namespace }, admin, { signal });
-        if (live()) setRead({ kind: "ready", composites: answer.composites });
+        // The list serves pending versions to the callers the composite changes admit, and
+        // names `include_pending` in `applied` to any other who asks, such as a platform
+        // admin the catalogue counts as admin on a namespace where those changes refuse them.
+        const notAdmin = answer.applied?.some((a) => a.field === "include_pending") ?? false;
+        if (live()) setRead({ kind: "ready", composites: answer.composites, notAdmin });
       } catch (e) {
         if (live()) setRead(isOpAbsent(e) ? { kind: "absent" } : { kind: "error", error: e });
       }
@@ -107,7 +113,9 @@ export function CatalogueComposites({
   const entries = [...read.composites].sort(
     (a, b) => a.name.localeCompare(b.name) || Number(b.state === "approved") - Number(a.state === "approved"),
   );
-  if (!entries.length && !admin) return null;
+  // The tab's answer and the list's both took the caller as admin.
+  const acts = admin && !read.notAdmin;
+  if (!entries.length && !acts) return null;
   const serving = new Map(entries.filter((e) => e.state === "approved").map((e) => [e.name, e]));
   return (
     <section className="space-y-2" aria-label="Composite reads">
@@ -116,7 +124,7 @@ export function CatalogueComposites({
         level={3}
         count={entries.length}
         actions={
-          admin ? (
+          acts ? (
             <Button
               type="secondary"
               htmlType="button"
@@ -151,7 +159,7 @@ export function CatalogueComposites({
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="font-medium">{entry.name}</span>
                     <span className="text-text-muted">{stateLabel(entry)}</span>
-                    {admin && (
+                    {acts && (
                       <span className="ml-auto flex gap-2">
                         {pending ? (
                           <>
