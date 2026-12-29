@@ -6,8 +6,8 @@ change of count added, the target a whole shard's run restores into and what it 
 there, the lost shard's database it drops, told from every serving shard's by its UUID,
 clears of this cell's rows where another cell's namespaces serve from it, or keeps whole
 where its `placement` does not read, a run on a replaced shard that does that step again, a
-per-org run's scratch database, the backups a run refuses, what the runs mean for the
-backups, and a restore whose status row is gone.
+per-org run's scratch database and the tables it leaves, the backups a run refuses, what the
+runs mean for the backups, and a restore whose status row is gone.
 tests/integration/test_content_restore_pg.py restores on ClickHouse and Postgres."""
 
 from __future__ import annotations
@@ -859,6 +859,15 @@ def test_each_per_org_run_has_a_scratch_database_of_its_own() -> None:
     names = {restore._scratch_name(LOST, a), restore._scratch_name(LOST, b)}
     assert len(names) == 2
     assert all(n.startswith("shard_5_restore_") and n != "shard_5_restore" for n in names)
+
+
+def test_a_per_org_run_keeps_the_orgs_epochs_and_usage_rows() -> None:
+    # Its `metering` rows count the usage since the backup too, which the backup's would
+    # lose; the running counts among them are moved to exact reads after the replay.
+    assert set(restore._COPIED) == set(content_masking.DROPPED_TABLES) - {
+        "writer_epochs",
+        "metering",
+    }
 
 
 # -- the backup a run restores ------------------------------------------------------------

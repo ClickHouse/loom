@@ -2345,10 +2345,12 @@ namespaces are set `restoring` and fenced, and the run waits out the directory c
 staleness bound (`acl_watermark_max_stale_seconds`) and the read timeout, so no reader that
 still sees them `active` reaches a row the copy deletes. It restores the shard's backup into
 a scratch database of the run's own on the shard's service, so two orgs of a shard restore
-at once, deletes the org's rows from every table but `writer_epochs` and `placement`, copies
-them back from the scratch database (`vectors` in `content_version` order, so the parts stay
-in write order), and drops it. A ClickHouse Cloud backup restores only into a new service,
-so one org of a shard on ClickHouse Cloud is refused: such a shard restores whole.
+at once, deletes the org's rows from every table but `writer_epochs`, `metering` and
+`placement`, copies them back from the scratch database (`vectors` in `content_version`
+order, so the parts stay in write order), and drops it. The org's `metering` rows stay: they
+count the usage that happened, and its running counts are moved to exact reads (below). A
+ClickHouse Cloud backup restores only into a new service, so one org of a shard on
+ClickHouse Cloud is refused: such a shard restores whole.
 
 Each namespace, under its writer leases:
 
@@ -2391,9 +2393,12 @@ Each namespace, under its writer leases:
   takes no count off twice. Its count of chunks without a vector under each model it
   queues under is then moved to an exact read of its chunks, as a change of model moves it
   ([unembedded chunks](#unembedded-chunks)), and its count of live documents to an exact
-  read of its heads, as the daily recount moves it ([metering](#metering)). The tokens the
-  drain sent since the backup are not counted again, so its org's daily budget counts that
-  day's spend from the backup.
+  read of its heads, as the daily recount moves it ([metering](#metering)). A whole shard's
+  restore loses the usage rows the lost shard took since the backup, of every namespace on
+  it: the bytes written, the tokens the drain sent, the stored bytes levels and the search
+  CPU of those hours. Until the metering worker writes the next level, its orgs' stored
+  bytes read the backup's, and their bytes written in the hour and the day's spend count
+  only the rows the backup and the new shard hold.
 - A user erasure that ran after a batch of unknown outcome may have found none of its heads.
   For each such bucket the run reads the org's user erasures that are not failed and did not
   complete more than an hour before the batch was logged, the margin of the writer's clock

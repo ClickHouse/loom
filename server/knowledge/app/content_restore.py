@@ -22,7 +22,7 @@ namespace it brought back is `active` again, so a run started again picks up the
    still places on the lost shard, are deleted before anything serves, and the rest are
    fenced as on the lost shard. One org: the backup restored into a scratch database of the
    run's own on the shard's service, the org's rows deleted from the shard and copied back
-   from it.
+   from it, but for its `writer_epochs` and `metering` rows, which stay.
 3. Each namespace in turn, smallest first: its writer buckets' batch logs since an hour
    before the backup started are replayed a page at a time, every bucket's in the order
    they were logged (`content_replay`), and a user erasure that may have missed a batch of
@@ -1031,16 +1031,19 @@ async def restore_org(shard_id: int, org: str, *, backup: str = "") -> Report:
     return report
 
 
-# Every table a per-org restore deletes and copies back: a namespace's `writer_epochs` stay,
-# so its next epoch is above every one its buckets had.
-_COPIED: Final = tuple(t for t in content_masking.DROPPED_TABLES if t != "writer_epochs")
+# Every table a per-org restore deletes and copies back. A namespace's `writer_epochs` stay,
+# so its next epoch is above every one its buckets had, and so do its `metering` rows: they
+# count the usage that happened, and its running counts are moved to exact reads.
+_KEPT: Final = frozenset({"writer_epochs", "metering"})
+_COPIED: Final = tuple(t for t in content_masking.DROPPED_TABLES if t not in _KEPT)
 
 
 async def _copy_back(
     c: ch.ContentShardClient, shard: Shard, run: Run, entries: Sequence[Entry]
 ) -> None:
     """Step 2 of one org: the shard's backup restored into a scratch database, the org's
-    rows deleted from the shard and copied back from it, then the scratch dropped."""
+    rows of `_COPIED` deleted from the shard and copied back from it, then the scratch
+    dropped."""
     for e in entries:
         found = await content_placement.rows(c, e.org_id, [e.ns_id])
         content_placement.check_target(e, found.get(e.ns_id))
