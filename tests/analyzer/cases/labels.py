@@ -444,6 +444,15 @@ def cases() -> list[Case]:
             "server.memory.store.lookups",
             _under_forms(_parent_classes),
             {"label": ("own",)},
+            # The keyed read of the turns finds none of the chunk's one link, so the read
+            # of that turn by its id follows.
+            rows_by_substring(
+                {
+                    "countIf(t.evidence_id = s.evidence_id)": [
+                        {"namespace": NS, "session_id": "s1", "chunk_index": 0, "links": 1}
+                    ]
+                }
+            ),
         )
     )
     out.append(
