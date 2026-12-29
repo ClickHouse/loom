@@ -1,11 +1,13 @@
 """The fault gate's steps (scripts/gates/testsupport/fault_gate/faults.py): `stop_times`
-counts each fault's refusals and resumption within its own window, the late-send check
-reads each replica off the loop the workload sends on, and a replica that has not copied
-the only entry of a table's log has not caught up."""
+counts each fault's refusals and resumption within its own window, the report names a failed
+erasure request, the late-send check reads each replica off the loop the workload sends on,
+and a replica that has not copied the only entry of a table's log has not caught up."""
 
 from __future__ import annotations
 
+import json
 import threading
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -14,7 +16,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     ReplicatedDeployment,
     behind,
 )
-from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times
+from scripts.gates.testsupport.fault_gate.faults import Runner, stop_times, write_artifact
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
 from scripts.gates.testsupport.fault_gate.workload import Workload
 
@@ -30,9 +32,9 @@ def test_stop_times_count_each_fault_within_its_own_window() -> None:
     heal before the next fault opened."""
     marks = [("F1", "open", 10.0), ("F1", "heal", 20.0), ("F2", "open", 30.0), ("F2", "heal", 40.0)]
     writes = [_write(1, 21.0, 200), _write(2, 32.0, 0), _write(3, 41.0, 200)]
-    out = stop_times(marks, writes)
+    out = stop_times(marks, writes, [])
     assert out["F1"]["stop_s"] == 0.0 and out["F2"]["stop_s"] == 9.0
-    out = stop_times(marks, [_write(1, 12.0, 503), _write(2, 41.0, 200)])
+    out = stop_times(marks, [_write(1, 12.0, 503), _write(2, 41.0, 200)], [])
     assert out["F1"]["stop_s"] == 0.0 and out["F1"]["5xx"] == {"503": 1}
 
 
@@ -108,6 +110,16 @@ def test_a_replica_short_of_the_only_entry_of_a_log_is_behind() -> None:
     assert behind(_logs((8, 8), newest=7), 1) == 0
     busy = {1: [("memory", 1, 8, 7)], 2: [("memory", 0, 8, 7)]}
     assert behind(busy, 1) == 1 and behind(busy, 2) == 0
+
+
+def test_the_report_names_an_erasure_request_the_server_failed(tmp_path: Path) -> None:
+    """It is sent again, since its saga may exist, so nothing else would show the 500."""
+    requests = [{"op": "erasure.request", "id": 1, "failed": True}, {"id": 2, "failed": False}]
+    ledger = SimpleNamespace(other=[*requests, {"op": "memory.delete"}])
+    runner = SimpleNamespace(report={"seed": 7}, wl=SimpleNamespace(ledger=ledger))
+    write_artifact(tmp_path / "report.json", cast(Runner, runner))
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report == {"seed": 7, "erasure_requests_failed": requests[:1]}
 
 
 class _Logs(ClickHouseDeployment):

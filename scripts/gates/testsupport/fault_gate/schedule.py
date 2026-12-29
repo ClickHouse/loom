@@ -428,7 +428,7 @@ def _f2() -> Phase:
 def _f5(victim: int, *, after: str) -> Phase:
     """A web worker of server A killed during a bulk_set burst, then the lease holder's
     process group (under the Postgres authority, during a delivery pass, which a burst gives
-    rows to deliver). The phase ends once another server holds the lease, since F6 stops its
+    rows to deliver). The phase ends once a running server holds the lease, since F6 stops its
     holder. Its budget holds the wait for the pass, a server's boot and the lease's term."""
     return Phase(
         "F5",

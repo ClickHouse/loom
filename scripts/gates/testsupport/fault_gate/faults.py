@@ -42,6 +42,7 @@ QUIESCE_S = 600.0
 CHURN = ("F2", "F3", "F8")
 # How long a replica started again may take to catch up before the run fails.
 CATCH_UP_S = 300.0
+DELIVERIES_HELD = "SELECT count(*) FROM loom.memory_deliveries WHERE held"
 
 
 class Runner:
@@ -139,12 +140,14 @@ class Runner:
                 raise GateError(f"F3: no publication insert was held in {schedule.HELD_S:.0f} s")
             await asyncio.sleep(0.05)
 
+    def _deliveries_held(self) -> int:
+        pg = self._pg()
+        return int(pg.psql(pg.primary, DELIVERIES_HELD) or 0)
+
     async def until_delivery_pass(self) -> None:
         """A delivery is held, for a minute at most; the report says whether one was."""
-        pg = self._pg()
-        sql = "SELECT count(*) FROM loom.memory_deliveries WHERE held"
         end = time.monotonic() + 60
-        while not (held := await self.blocking(pg.psql, pg.primary, sql) != "0"):
+        while not (held := await self.blocking(self._deliveries_held) > 0):
             if time.monotonic() > end:
                 break
             await asyncio.sleep(0.2)
@@ -832,7 +835,7 @@ def _web_worker(pid: int) -> bool:
 def stop_times(
     marks: list[tuple[str, str, float]],
     writes: list[oracle.Write],
-    erasures: Sequence[oracle.Erasure] = (),
+    erasures: Sequence[oracle.Erasure],
 ) -> dict[str, Any]:
     """Per fault: the stop time (the first write refused while it held to the first one
     acknowledged after its heal, before the next fault opened), the 5xx answers by code
@@ -872,6 +875,10 @@ def stop_times(
 
 
 def write_artifact(path: Path, runner: Runner) -> None:
+    """The report, with each erasure request a server answered with an error of its own: the
+    gate sends one again, since its saga may exist, so nothing else would show it."""
     import json
 
-    path.write_text(json.dumps(runner.report, indent=2, default=str))
+    failed = [a for a in runner.wl.ledger.other if a.get("failed")]
+    report = {**runner.report, "erasure_requests_failed": failed}
+    path.write_text(json.dumps(report, indent=2, default=str))

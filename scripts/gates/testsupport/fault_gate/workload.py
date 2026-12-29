@@ -720,8 +720,9 @@ class Workload:
         answers. One no server took (a busy server answers 503 before the saga's row exists,
         one that could not read the caller's reach a retryable 403, a dead one makes no
         connection) is sent again once the list answers without the row, and one whose answer
-        was lost once the list has gone on without it for LOST_S. A request refused for good,
-        or that no server took within TAKEN_S, leaves `e` refused."""
+        was lost, or is a 500, which the report names, once the list has gone on without it
+        for LOST_S. A request refused for good, or that no server took within TAKEN_S, leaves
+        `e` refused."""
         end = time.monotonic() + TAKEN_S
         lost = False
         sent: list[float] = []
@@ -734,7 +735,13 @@ class Workload:
                 self._cut(e, sent)
                 return
             self.ledger.other.append(
-                {"op": "erasure.request", "org": e.org, "id": e.id, "answer": str(a)}
+                {
+                    "op": "erasure.request",
+                    "org": e.org,
+                    "id": e.id,
+                    "answer": str(a),
+                    "failed": a.status == 500,
+                }
             )
             final = 400 <= a.status < 500 and a.status != 429 and not a.retryable
             answered = not a.unknown and (400 <= a.status < 500 or a.status == 503)

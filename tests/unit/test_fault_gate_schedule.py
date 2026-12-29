@@ -209,7 +209,7 @@ def test_clickhouse_only_runs_the_faults_its_mode_has_and_the_leakage_file_after
     assert "wait_caught_up" in {s.name for s in _phase("clickhouse", "F8").steps}
     f6 = [(s.name, dict(s.args)) for s in _phase("clickhouse", "F6").steps]
     assert f6[0] == ("delay_holder", {"store": "ch", "delay_s": 2.0 * schedule.LEASE_TTL_S})
-    # F5 killed the holder F6 stops: it ends once another server took the lease over.
+    # F5 killed the holder F6 stops: it ends once a running server holds the lease.
     assert _phase("clickhouse", "F5").steps[-1].name == "wait_holder"
     assert ("check_stale_term_writes", {}) not in f6
     assert not [s for s in _phase("clickhouse", "F5").steps if s.after]

@@ -45,7 +45,7 @@ from scripts.gates.testsupport.fault_gate.deployment import (
     _quietly,
 )
 from scripts.gates.testsupport.fault_gate.embedder import StubEmbedder
-from scripts.gates.testsupport.fault_gate.faults import GUARDED, Runner
+from scripts.gates.testsupport.fault_gate.faults import DELIVERIES_HELD, GUARDED, Runner
 from scripts.gates.testsupport.fault_gate.workload import Workload
 from server.core.election_fence import ELECTION
 
@@ -813,13 +813,8 @@ class HostedRunner(Runner):
         fault = self.marks[-1][0] if self.marks else self.phase
         self.fact(f"{fault}_ready_s", round(await self.blocking(self.d.wait_ready), 1))
 
-    async def until_delivery_pass(self) -> None:
-        sql = "SELECT count(*) FROM loom.memory_deliveries WHERE held"
-        for _ in range(300):  # a minute at most
-            if held := bool(int(await self.blocking(self.d.pg, sql) or 0)):
-                break
-            await asyncio.sleep(0.2)
-        self.fact("delivery_held_at_kill", held)
+    def _deliveries_held(self) -> int:
+        return int(self.d.pg(DELIVERIES_HELD) or 0)
 
     async def delete_holder_pod(self) -> None:
         holder = await self.blocking(self.d.holder)
