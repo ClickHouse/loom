@@ -307,6 +307,30 @@ async def test_index_status_answers_no_risk_fit_row_over_a_tracker_on_loom_s_sto
 
 
 @pytest.mark.asyncio
+async def test_index_status_answers_no_risk_fit_row_for_an_entry_another_instance_indexes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The status of an entry another Loom instance indexes is built from the call's own
+    state read, not from the kept status: over a tracker binding on Loom's store its
+    `state` map holds every row but the risk fit's, and the store check is asked once."""
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    async def kept(*_: Any, **__: Any) -> Any:
+        raise AssertionError("the kept status was asked for an entry indexed elsewhere")
+
+    monkeypatch.setattr(
+        settings, "code_repos_json", '[{"namespace": "code-clickhouse", "indexer": "external"}]'
+    )
+    monkeypatch.setattr(index_status, "CodeRepo", _FitRepo)
+    monkeypatch.setattr(index_status, "_repo_status_cached", kept)
+    check = _store_check(monkeypatch)
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert risk_fit.STATE_KEY not in out.state
+    assert out.state["git_head"] == _STATE["git_head"]
+    assert check.asked == [("clickhouse", "code-clickhouse")]
+
+
+@pytest.mark.asyncio
 async def test_a_store_check_that_fails_leaves_the_risk_fit_row_out_of_the_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

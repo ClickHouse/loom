@@ -773,7 +773,7 @@ async def test_the_status_s_state_rows_hold_the_risk_fit_over_an_external_bindin
 ) -> None:
     """Every reader of such a code namespace reads its tracker alike, so the status answers
     the map it holds, the fit's row in it. The source is asked for its store once for a
-    bound namespace, no source is built for a namespace with no binding, and a map with
+    bound namespace, no source is asked for a namespace with no binding, and a map with
     no fit row is answered as it is with no store check."""
     src = wired(_Source())
     rows = _status_rows()
@@ -781,6 +781,7 @@ async def test_the_status_s_state_rows_hold_the_risk_fit_over_an_external_bindin
     assert src.reads_loom_calls == 1
     assert await risk_fit.state_rows_served(ORG, "code-other", rows) is rows
     assert src.reads_loom_calls == 1
+    assert rows == _status_rows()
     src.on_loom = True  # the tracker `NS` is bound to reads Loom's store
     head_only = {"git_head": rows["git_head"]}
     assert await risk_fit.state_rows_served(ORG, NS, head_only) is head_only
@@ -994,7 +995,7 @@ async def test_stored_tracker_rows_are_read_over_an_external_binding_and_with_no
     ]
     assert notes == [] and src.naming_calls == []
     # the source is asked for its store once per build, per stored pack found and per report
-    # call; no source is built for a namespace with no binding
+    # call; no source is asked for a namespace with no binding
     assert src.reads_loom_calls == (1 + 1 + 2 if code_ns == NS else 0)
 
 
@@ -1026,6 +1027,7 @@ async def test_each_reader_asks_the_store_check_for_the_code_namespace_of_its_ca
     assert [(r["pr_number"], r["title"]) for r in report.rows] == [(42, "a change title")]
     assert world.report.calls == ["rows_for_namespace", "namespace_stats"]
     assert await risk_fit.state_rows_served(ORG, "code-other", rows) is rows
+    assert rows == _status_rows()
 
 
 def test_a_pack_without_its_tracker_section_keeps_the_sections_the_build_names() -> None:
