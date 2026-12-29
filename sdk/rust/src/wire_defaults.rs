@@ -7591,6 +7591,9 @@ fn default_conversation_hit_namespace() -> String {
 fn default_conversation_hit_source() -> ConversationHitSource {
     serde_json::from_str("\"conversation\"").expect("schema default")
 }
+fn default_conversation_hit_collapsed() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_conversation_hit_deletable() -> bool {
     serde_json::from_str("false").expect("schema default")
 }

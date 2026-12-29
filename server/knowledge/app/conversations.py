@@ -2729,6 +2729,7 @@ def _wire_hit(hit: SessionHit, *, home: str, deletable: bool, recorded: bool) ->
         namespace="" if hit.namespace == home else hit.namespace,
         source=hit.source,
         match=hit.match,
+        collapsed=hit.collapsed,
         deletable=deletable,
     )
     wire._recorded = recorded

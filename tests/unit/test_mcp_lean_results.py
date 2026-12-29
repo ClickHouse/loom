@@ -16,6 +16,7 @@ import pytest
 
 from server.core.invisible_chars import json_literal
 from server.core.read_envelope import Coverage, LegCoverage, finish_coverage
+from server.knowledge.api.models_conversations import _ConversationHit
 from server.memory.api.models_loom_search import SearchOutput
 from server.memory.domain.use_guidance import document_guidance, guidance_for_row, with_lifecycle
 from server.operations import read_projection
@@ -230,6 +231,38 @@ def test_a_row_served_short_says_so() -> None:
         {"memory_key": "release/checklist", "content_excerpt": "h", "body_truncated": True},
         {"memory_key": "whole", "content_excerpt": "w"},
     ]
+
+
+def test_a_turn_says_how_many_repeats_it_stands_for_only_when_it_stands_for_some() -> None:
+    hits = [
+        _ConversationHit(
+            ref=f"session:t{n}#1",
+            thread_id=f"t{n}",
+            said="user",
+            ts=datetime(2026, 9, 1, tzinfo=UTC),
+            content_excerpt="the build failed",
+            match="both",
+            collapsed=n,
+        ).model_dump(mode="json")
+        for n in (3, 0)
+    ]
+    # a search.query section holds the same hits one level down
+    for payload in ({"hits": hits}, {"conversations": {"hits": hits}}):
+        out = lean_result(payload, {"query": "build"})
+        repeated, alone = out.get("conversations", out)["hits"]
+        assert repeated["collapsed"] == 3
+        assert alone["ref"] == "session:t0#1" and "collapsed" not in alone
+
+
+@pytest.mark.parametrize("stored", [0, False])
+def test_a_collapsed_key_in_a_stored_value_is_kept(stored: object) -> None:
+    value = {"collapsed": stored, "width": 400}
+    row = {"memory_key": "panel", "value_json": {**value, "panes": [value]}}
+    for payload in ({"value_json": value}, {"hits": [row]}):
+        out = lean_result(payload, {"query": "panel"})
+        assert out == payload
+        kept = (out["hits"][0] if "hits" in out else out)["value_json"]["collapsed"]
+        assert kept is stored
 
 
 def test_explain_keeps_everything() -> None:

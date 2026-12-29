@@ -274,7 +274,10 @@ extraction read, are never searched. It fans out over the caller's namespaces by
 A query needs one of `query`, `phrase`, `since`/`until` or `thread_id`. A turn several
 agents logged, or several extraction windows kept, is one hit, and one session gives at
 most two hits a page (any number inside a search of one `thread_id`), so a long session
-cannot fill it. Each hit carries a `ref` (`session:<id>#<n>`, the turn's place in its
+cannot fill it. A turn that says nearly the same words as a better-ranked one (a retry loop, a
+boilerplate prompt) takes no place: the better one is served, with the number of repeats
+folded into it in `collapsed`. The words are compared without their numbers, so read around
+the hit when a number is what differs. Saved messages are never folded. Each hit carries a `ref` (`session:<id>#<n>`, the turn's place in its
 session: among its recorded turns, or among its kept turns by the first copy kept),
 `said` (`user` or `assistant`), a recorded thread's `title`, `by` (who wrote the session
 when it is not the caller), `match`, and an excerpt of

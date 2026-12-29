@@ -6972,6 +6972,7 @@ type ConversationHit struct {
 	Namespace      *string `json:"namespace,omitempty"`
 	Source         *string `json:"source,omitempty"`
 	Match          string  `json:"match"`
+	Collapsed      *int64  `json:"collapsed,omitempty"`
 	Deletable      *bool   `json:"deletable,omitempty"`
 }
 

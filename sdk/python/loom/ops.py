@@ -19207,6 +19207,7 @@ class ConversationHit(TypedDict, total=False):
     namespace: NotRequired[str]
     source: NotRequired[Literal["conversation", "evidence"]]
     match: Required[Literal["lexical", "semantic", "both"]]
+    collapsed: NotRequired[int]
     deletable: NotRequired[bool]
 
 

@@ -45867,6 +45867,8 @@ pub struct ConversationHit {
     pub source: ConversationHitSource,
     #[serde(rename = "match")]
     pub r#match: ConversationHitMatch,
+    #[serde(default = "default_conversation_hit_collapsed")]
+    pub collapsed: Integer,
     #[serde(default = "default_conversation_hit_deletable")]
     pub deletable: bool,
 }

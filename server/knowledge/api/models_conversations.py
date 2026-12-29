@@ -676,6 +676,9 @@ class _ConversationHit(BaseModel):
     source: Literal["conversation", "evidence"] = "conversation"
     # Which ranking found the turn: the words, the meaning, or both.
     match: Literal["lexical", "semantic", "both"]
+    # Turns with nearly the same words as this one that ranked below it and were left out of
+    # the page for it: a retry loop, say. Counted until the page filled, so more may exist.
+    collapsed: int = 0
     # Whether the caller may delete this hit's session with `conversation.delete`: an admin
     # of its namespace, or every row of the session is the caller's. The delete checks again.
     deletable: bool = False
