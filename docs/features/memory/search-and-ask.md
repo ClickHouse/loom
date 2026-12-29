@@ -1028,9 +1028,11 @@ with its date, keys, role and markers. The bound on those turns
 (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS`) and the bound on one memory's turns
 (`LOOM_MEMORY_ASK_DEEP_EVIDENCE_MAX_CHARS_PER_MEMORY`) count them the same way, so the
 block they form stays inside the first and a memory of many short turns does not fill it.
-The prompt names the role of a source turn or a dated turn as `user`, `assistant` or
-`tool`, and as `turn` for any other role its row stores, `system` included; a dated turn
-that stores no role is named `user`.
+Before those bounds an ask keeps at most 400 source turns of the memories it opens, taken
+one of each memory at a time, so a memory linked to more turns than that leaves the
+others a share. The prompt names the role of a source turn or a dated turn as `user`,
+`assistant` or `tool`, and as `turn` for any other role its row stores, `system`
+included; a dated turn that stores no role is named `user`.
 
 An ask reads raw conversation turns inside what its caller may read. The dated turns are
 `memory.recall`'s, so they lie in the caller's
