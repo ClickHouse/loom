@@ -16,8 +16,9 @@ F1 goes through the provider's failover call and waits until another primary ans
 procedure stops and starts the cell's workloads and runs the reconcile as a Job built from
 the workers pod template. F5 and F4's kill delete a pod. The other faults set the sidecars:
 a sidecar that delays every Postgres request of one pod stands in for SIGSTOP (F3, F6),
-since the Postgres sidecar relays TLS it cannot read. While a fault holds, the web HPA's
-floor is raised to its current count.
+since the Postgres sidecar relays TLS it cannot read. While a fault holds, and from
+F4's choice of its pods to that fault's heal, the web HPA's floor is raised to its current
+count.
 """
 
 from __future__ import annotations
@@ -398,7 +399,11 @@ class HostedDeployment(Deployment):
         )
         if not self.lease_ttl_s:
             raise GateError("the cell holds no workers lease: no workers pod has run")
-        self.eraser_pods()  # F4 is the last fault, so a cell too small for it stops here
+        # F4 is the last fault, so a cell too small for it, now or once idle, stops here.
+        self.eraser_pods()
+        for hpa in self.kube.items(_HPAS, f"app.kubernetes.io/instance={self.release}"):
+            if int(hpa["spec"]["minReplicas"]) < 2:
+                raise GateError("the web HPA can leave one pod, and F4 needs two: raise its floor")
         # The planner's count, which a loaded table's last analyze keeps.
         self.documents = max(
             0,

@@ -6,6 +6,7 @@ and a replica that has not copied the only entry of a table's log has not caught
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import threading
 import time
@@ -139,6 +140,9 @@ def test_a_run_fails_on_a_fault_no_write_met_and_on_no_judged_read() -> None:
     # One the fault cut: open as it began, then failed.
     cut = _write(6, 29.8, 503)
     assert unproven(marks, {"F3": 35.0}, [*writes, cut], [1.0]) == []
+    # A server refuses for load without a fault too.
+    busy = dataclasses.replace(cut, code="OVERLOADED")
+    assert unproven(marks, {"F3": 35.0}, [*writes, busy], [1.0]) == [unmet]
 
 
 async def test_a_write_after_the_step_that_ends_an_outage_does_not_prove_the_fault() -> None:

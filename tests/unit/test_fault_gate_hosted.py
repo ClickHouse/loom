@@ -394,6 +394,17 @@ def test_setup_refuses_a_cell_with_one_web_pod(
         cell.setup()
 
 
+def test_setup_refuses_a_cell_that_can_scale_down_to_one_web_pod(
+    cell: hosted.HostedDeployment, kube: _Kube, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The writers stop before F4, so an idle cell can lose its second pod by then."""
+    monkeypatch.setattr(cell, "pg", lambda *_: 30)
+    hpa = {"metadata": {"name": "loom", "labels": _LABELS}, "spec": {"minReplicas": 1}}
+    kube.objects["horizontalpodautoscalers"] = [hpa]
+    with pytest.raises(hosted.GateError, match="raise its floor"):
+        cell.setup()
+
+
 async def test_f4_sends_its_erasures_alone_to_named_pods(
     cell: hosted.HostedDeployment, kube: _Kube, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

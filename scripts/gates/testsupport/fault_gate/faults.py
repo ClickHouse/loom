@@ -938,10 +938,12 @@ def unproven(
 def _met(w: oracle.Write, start: float, end: float) -> bool:
     """Whether the deployment served or lost `w` while a fault held from `start` to `end`: a
     server took it, or it was open as the fault began and failed. One sent later and refused
-    shows nothing. The server that took it need not be one the fault stopped."""
+    shows nothing, nor does one refused for load, which a server answers without the fault.
+    The server that took it need not be one the fault stopped."""
     if w.sent > end or w.answered < start:
         return False
-    return w.acknowledged() or w.lost or (w.sent <= start and w.status >= 500)
+    cut = w.sent <= start and w.status >= 500 and w.code != "OVERLOADED"
+    return w.acknowledged() or w.lost or cut
 
 
 def write_artifact(path: Path, runner: Runner) -> None:

@@ -218,14 +218,17 @@ def test_clickhouse_only_runs_the_faults_its_mode_has_and_the_leakage_file_after
 def test_lite_kills_its_one_process_mid_write_and_restarts_it() -> None:
     names = [p.name for p in schedule.timeline(7, "lite")]
     assert names == ["setup", "preload", "F5", "quiesce", "oracle", "teardown"]
-    steps = [s.name for s in _phase("lite", "F5").steps]
-    assert steps.index("bulk_burst") < steps.index("kill_server")
+    phase = _phase("lite", "F5").steps
+    steps = [s.name for s in phase]
     assert steps.index("erase_during") < steps.index("kill_server")
     (kill,) = [s for s in _phase("lite", "F5").steps if s.name == "kill_server"]
     (restart,) = [s for s in _phase("lite", "F5").steps if s.name == "restart_killed"]
     assert kill.opens == restart.closes == "F5.lite"
-    # The kill waits for the erasures' saga rows, so it cuts a saga, not a request.
-    assert kill.after == "sagas_registered"
+    # A burst starts once the erasures have saga rows and ends at the kill, which then cuts
+    # a saga, not a request, and writes in flight.
+    before = phase[phase.index(kill) - 1]
+    assert (before.name, before.after) == ("bulk_burst", "sagas_registered")
+    assert before.at_s + before.args["spread_s"] == kill.at_s
 
 
 def test_each_profile_names_its_storage_and_no_other_modes_settings() -> None:

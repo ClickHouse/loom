@@ -401,13 +401,15 @@ def _lite(_: int) -> tuple[Phase, ...]:
             (
                 Step("bulk_burst", 0),
                 _erase(2, "F5"),
+                # Writes in flight for the kill: the first burst can end while the sagas
+                # register. Half a second, so the kill still finds the sagas running.
                 Step(
-                    "kill_server",
+                    "bulk_burst",
                     5,
-                    opens="F5.lite",
                     after="sagas_registered",
-                    args={"name": "A"},
+                    args={"calls": 2, "entries": 10, "spread_s": 0.5},
                 ),
+                Step("kill_server", 5.5, opens="F5.lite", args={"name": "A"}),
                 Step("restart_killed", closes="F5.lite"),
             ),
         ),
