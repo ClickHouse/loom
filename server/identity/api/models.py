@@ -1364,16 +1364,17 @@ class NamespaceRestoreOutput(BaseModel):
     # `memories`, `types` and `grants` as the payload counted them, and `erased_skipped`,
     # how many of its memories an erasure had removed from the target (always 0 under
     # ClickHouse), and when there were any, `skipped_protected`, its memories left out
-    # because only a person may change the one the target holds (`memory_protection`), and
-    # `grants_public_reserved`, its grants to the reserved subject `public` left out, and
-    # `grants_expired`, its grants past their expiry left out. Each row is reinstated with
-    # the entries of the stored version its id, version and text match in a namespace the
-    # caller administers, else with those its seal covers; any other row is written as the
-    # caller's content (`written_as_content`), settled by the caller's per-item reads as a
-    # write is, `kept` and `labelled` counting those of them kept in the caller's own scope
-    # or labelled, and tagged `restored:<snapshot_id>`. `skipped_foreign_person` counts the
-    # rows not written because a person entry names another person. On a replay, the
-    # counts its first restore recorded.
+    # because only a person may change the one the target holds (`memory_protection`),
+    # `grants_public_reserved`, its grants to the reserved subject `public` left out,
+    # `grants_expired`, its grants past their expiry left out, and `grants_platform_dropped`,
+    # its platform grants left out. Each row is reinstated with the entries of the stored
+    # version its id, version and text match in a namespace the caller administers, else
+    # with those its seal covers; any other row is written as the caller's content
+    # (`written_as_content`), settled by the caller's per-item reads as a write is, `kept`
+    # and `labelled` counting those of them kept in the caller's own scope or labelled, and
+    # tagged `restored:<snapshot_id>`. `skipped_foreign_person` counts the rows not written
+    # because a person entry names another person. On a replay, the counts its first
+    # restore recorded.
     counts: dict[str, int]
 
 

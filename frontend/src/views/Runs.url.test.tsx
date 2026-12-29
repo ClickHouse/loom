@@ -495,17 +495,17 @@ describe("Runs starts from the agent its address names", () => {
   });
 
   // Fails when `?agent=loom-curator` opens an unfiltered list, or the folded list, which
-  // holds no pass and says "No runs with memory activity".
+  // holds no pass and says "No runs with reported memory use or writes".
   it("starts from the agent in the address with the fold off", async () => {
     show(`${HOME}&agent=loom-curator`);
     await screen.findByRole("button", { name: "Curator pass (scheduled)" });
     // One read, of the curator's runs, with nothing folded away.
     expect(asked()).toEqual([[PASS_AGENT, ""]]);
     expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
-    expect(screen.queryByText("No runs with memory activity")).toBeNull();
+    expect(screen.queryByText("No runs with reported memory use or writes")).toBeNull();
     // The controls say what the list holds.
     expect(screen.getByRole("button", { name: "Agent" })).toHaveTextContent(PASS_AGENT);
-    expect(screen.getByRole("checkbox", { name: "Show runs with no memory activity" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Show runs with no reported memory use or writes" })).toBeChecked();
     expect(address()).toBe(`${HOME}&agent=loom-curator`);
   });
 
@@ -574,7 +574,7 @@ describe("Runs starts from the agent its address names", () => {
     expect(asked()).toEqual([["", "with"]]);
   });
 
-  // Fails when a pass row is drawn as a run with no memory activity, or its replay says the
+  // Fails when a pass row is drawn as a run with no reported memory use or writes, or its replay says the
   // agent reported none or offers a grade: a pass is the server's record and is owed neither.
   it("draws a curator pass with its run id, and its replay without the memory note or a grade", async () => {
     show(`${HOME}&agent=loom-curator`);
@@ -582,13 +582,13 @@ describe("Runs starts from the agent its address names", () => {
     expect(screen.getByText("cur-1800000000")).toBeInTheDocument();
     // The run a caller filed under the curator's name is a run that reported nothing.
     expect(screen.queryByText("r-named")).toBeNull();
-    expect(screen.getAllByText("no memory activity")).toHaveLength(1);
+    expect(screen.getAllByText("no reported memory use or writes")).toHaveLength(1);
 
     await userEvent.click(goal);
     const replay = await screen.findByRole("dialog", { name: "Curator pass (scheduled)" });
     // run.get has answered: the figures are drawn, and the grade would be.
     await within(replay).findByText("Observations");
-    expect(within(replay).queryByText(/reported no memory activity/)).toBeNull();
+    expect(within(replay).queryByText(/has no reported memory use or writes/)).toBeNull();
     expect(within(replay).queryByText("Did it hold up?")).toBeNull();
     await userEvent.click(within(replay).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -597,7 +597,7 @@ describe("Runs starts from the agent its address names", () => {
     await userEvent.click(screen.getByRole("button", { name: "named like the curator" }));
     const other = await screen.findByRole("dialog", { name: "named like the curator" });
     expect(await within(other).findByText("Did it hold up?")).toBeInTheDocument();
-    expect(within(other).getByText(/reported no memory activity/)).toBeInTheDocument();
+    expect(within(other).getByText(/has no reported memory use or writes/)).toBeInTheDocument();
   });
 });
 

@@ -35,7 +35,7 @@ from server.core.ch import decision_reads, own_write_reads, sequential_reads
 from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import BackendUnavailableError, caller_text
-from server.core.listed_names import quoted_name, quoted_scope
+from server.core.listed_names import leading_names, quoted_name, quoted_scope
 from server.core.naming import (
     every_key_name,
     is_mirror_name,
@@ -827,7 +827,8 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
     with `MutationsAhead`. Each counts the attempt: a mutation of the step's own or another
     writer's that keeps failing, or other writers' that never leave the tables idle, end
     the saga abandoned for a person to see. With none of them left, the step purges once
-    more, then fails, and the saga runs it again, which finds the key by its history."""
+    more, then fails counting the records left, as a Loom error, whose text the ledger
+    keeps, and the saga runs it again, which finds the key by its history."""
     own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
     every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
     if not every:
@@ -857,7 +858,7 @@ async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
         if await _mutations_waited(tag, deadline):
             idle = False
         elif idle:
-            raise RuntimeError(unconfirmed)
+            raise BackendUnavailableError(unconfirmed)
         else:
             idle = True
 
@@ -1427,11 +1428,12 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
     blanked under the namespace's directory claim, the whole row carried. The entries
     stay: a person's opt-out outlives the admin who recorded it. The entries blanked. A
     list this build does not read (a newer build's) stops no other: the step blanks every
-    list it reads, then fails, so a later run reaches the rest. A replay of a completed
-    erasure names the second it completed in (`completed`): an entry the user added in a
-    later second is a new write and keeps its adder. The head's rewrite takes a second
-    above the row and never the clock (`keep_date`), so the row keeps the date of its last
-    writer, which the check after a Postgres failover reads."""
+    list it reads, then fails counting such lists (`_left_unread`), so a later run
+    reaches the rest. A replay of a completed erasure names the second it completed in
+    (`completed`): an entry the user added in a later second is a new write and keeps its
+    adder. The head's rewrite takes a second above the row and never the clock
+    (`keep_date`), so the row keeps the date of its last writer, which the check after a
+    Postgres failover reads."""
     forms = frozenset(ledger_steps.requester_forms(await folded_spellings(org, user_id)))
     through = completed()
     with own_write_reads():
@@ -1440,13 +1442,14 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
     def edit(held: dict[str, Any] | None) -> dict[str, Any] | None:
         return held and {**held, OPT_OUT: forget_adder(held.get(OPT_OUT), forms, through)[0]}
 
-    blanked, unread = 0, 0
+    blanked = 0
+    unread: list[str] = []
     for namespace in sorted(listed):
         try:
             if not forget_adder(listed[namespace], forms, through)[1]:
                 continue
         except ValueError:
-            unread += 1
+            unread.append(namespace)
             continue
         async with account_change(org, namespace):
             with own_write_reads():
@@ -1454,7 +1457,7 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
             try:
                 stored, n = forget_adder((row or {}).get(OPT_OUT), forms, through)
             except ValueError:
-                unread += 1
+                unread.append(namespace)
                 continue
             if row is None or n == 0:
                 continue
@@ -1464,7 +1467,12 @@ async def _step_forget_optout_adder_by_user(org: str, user_id: str) -> int:
             )
             blanked += n
     if unread:
-        raise ValueError(f"{unread} attribution opt-out lists did not read")
+        raise _left_unread(
+            org,
+            [quoted_name(namespace) for namespace in unread],
+            "1 attribution opt-out list did not read",
+            "attribution opt-out lists did not read",
+        )
     return blanked
 
 
@@ -1490,18 +1498,47 @@ async def _step_forget_accountable_by_user(org: str, user_id: str) -> int:
     then each older ClickHouse version that still names them deleted. The bindings stay
     and admit nothing. A row whose audience admission does not read (a newer build's, or
     a corrupt one) may name them too: the step rewrites and deletes all it reads, then
-    fails naming each such source, so a run on a build that reads it reaches the rest.
+    fails counting such sources (`_left_unread`), so a run on a build that reads it
+    reaches the rest.
     Under the Postgres authority the registry is a head, which a Postgres restore takes
     back: the step marks nothing in the ledger row, so it runs whenever the erasure does."""
     spellings = await folded_spellings(org, user_id)
     rewritten, unread = await forget_accountable(org, spellings)
     deleted = await source_version_steps.delete_replaced_accountable(org, spellings)
     if unread:
-        named = ", ".join(
-            f"{quoted_name(namespace)}/{quoted_name(name)}" for namespace, name in unread
+        raise _left_unread(
+            org,
+            [f"{quoted_name(namespace)}/{quoted_name(name)}" for namespace, name in unread],
+            "1 source holds an audience admission that did not read",
+            "sources hold an audience admission that did not read",
         )
-        raise ValueError(f"the audience admissions of {named} did not read")
     return rewritten + deleted
+
+
+def _left_unread(org: str, written: Sequence[str], one: str, many: str) -> BackendUnavailableError:
+    """What a user step fails with once it left as they are the rows it does not read,
+    `written` naming each as a log line holds it (`quoted_name`): a text that says how
+    many they are and names none, as a Loom error, whose text the ledger keeps. `one` is
+    what the text says of one such row, `many` what it says of several after their count.
+    The ledger row and the `erasure.failed` audit row carry the text to every reader of a
+    user erasure, an admin of the org among them (`authz.org_wide_admin`), from whom an
+    org-wide read hides some namespaces (`context.org_wide_read_hidden`), and the step
+    reads rows of every namespace. So the server log alone names them, in one warning
+    written here: the erasure, the org and each row as `written` names it, the leading
+    ones within the bound on listed names and the count of the rest (`leading_names`)."""
+    count = len(written)
+    what = one if count == 1 else f"{count} {many}"
+    listed, more = leading_names(written)
+    log.warning(
+        "erasure %s: in org %s %s: %s%s",
+        current_saga()[0],
+        quoted_name(org),
+        what,
+        listed,
+        f" and {more} more" if more else "",
+    )
+    where = "it" if count == 1 else "as many of them as one line holds"
+    return BackendUnavailableError(f"{what} and may name the user; the server log names {where}")
 
 
 async def _step_rewrite_org_identity_members_by_user(org: str, user_id: str) -> int:

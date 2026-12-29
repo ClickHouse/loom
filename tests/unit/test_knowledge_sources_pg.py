@@ -137,6 +137,7 @@ def fake_pg(monkeypatch: pytest.MonkeyPatch) -> FakePG:
 
 
 @pytest.mark.copy_stamps
+@pytest.mark.ack_due
 def test_every_read_and_write_is_a_postgres_statement(fake_pg: FakePG) -> None:
     """Each call the ClickHouse path pins sends Postgres a statement and no ClickHouse
     statement on the three tables, but the legs that count or reseal the frozen rows."""

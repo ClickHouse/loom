@@ -27,8 +27,10 @@ from loom import (
     file_class_choices,
     file_class_handlers,
     file_class_operands,
+    file_composition,
     file_converters,
     file_decoder_pairs,
+    file_dispatch,
     file_encoders,
     file_factory_defaults,
     file_field_writes,
@@ -64,7 +66,7 @@ from loom.file_behaviors import (
 )
 from loom.file_bindings import binding_paths, binding_request, binding_sites
 from loom.file_branches import copy_setting, returned_copies
-from loom.file_callback_recovery import needs_recovery, recovery_call, recovery_sites
+from loom.file_callback_recovery import Recovery, needs_recovery, recovery_call, recovery_sites
 from loom.file_class_questions import request as class_question
 from loom.file_construction import (
     Construction,
@@ -186,9 +188,9 @@ _SKIP = (
     )
 )
 _REQUEST = re.compile(r"\b(?:find|how|identify|locate|show|what|where|which|who|why)\b", re.I)
-_AUXILIARY = r"\b(?:can|could|did|do|does|may|might|must|should|will|would)"
+_AUXILIARY = file_passages.AUXILIARY
 _YES_NO = re.compile(rf"(?:{_AUXILIARY}|is|are|was|were|has|have|had)\b", re.I)
-_SUBJECT = re.compile(rf"{_AUXILIARY}\s+(?:(?:an?|the)\s+)?(\w+)", re.I)
+_SUBJECT = file_passages.SUBJECT
 _RECORD_SUBJECT = re.compile(rf"({_AUXILIARY})\s+(?:an?|the)(?=\s+\w+\s+record\b)", re.I)
 _PRONOUN = re.compile(rf"(?i:{_AUXILIARY})\s+I(?=\s+[a-z])")
 _ARTICLE = re.compile(r"^A(?=\s+(?!(?:is|was|has)\b)[a-z])")
@@ -892,9 +894,46 @@ def _report_question(query: str) -> str:
     return question
 
 
+_HANDOFF_REPORT = re.compile(
+    r"\b(?:leads? to|feeds? into|pass(?:ed|es)? (?:on )?to|hands? (?:it )?off|through to|"
+    r"ends? up in|calls? into|delegates? to|forwards? to|first and last|between)\b",
+    re.I,
+)
+_CHOOSE_TARGET = re.compile(
+    r"\b(?:pick|choose|select|resolve|match) (?:a |the )?(?:(?:more|most) [a-z]+ )?"
+    r"(?:class|type)(?= (?:and|for|when|if)\b)",
+    re.I,
+)
+
+
+def _aligned_question(query: str) -> str:
+    question = file_passages.question(query, behavior=True)
+    if (
+        not question
+        or _HANDOFF_REPORT.search(query)
+        or not file_passages.aligned_report(query, question)
+    ):
+        return ""
+    # A type chosen at runtime is an operand. All other declaration nouns
+    # still need an owner check, including a second noun in the same ask.
+    if _DECLARATION_NOUN.search(_CHOOSE_TARGET.sub("", question)) or any(
+        _SPELLED.search(w) for w in _IDENTIFIER.findall(question) if w not in ("A", "I")
+    ):
+        return ""
+    return question
+
+
 def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
     if file_passages.restricted_report(query):
         return False
+    if file_composition.requested(catalog, query):
+        return bool(
+            file_composition.request(query, _digest)
+            and file_composition.calls(catalog)
+            and _available(catalog)
+        )
+    if file_dispatch.needs_order(query):
+        return file_dispatch.request(catalog, query) is not None
     if (decode := file_decoder_pairs.paths(catalog, query)) is not None:
         return bool(decode)
     if values := file_call_values.request(query):
@@ -911,6 +950,8 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         return bool(order)
     if needs_recovery(query, catalog):
         return recovery_call(query, catalog, cold=True) is not None
+    if file_field_writes.requested(catalog, query):
+        return file_field_writes.can_locate(catalog, query)
     if writer := file_writer_flags.request(catalog, query):
         return file_writer_flags.can_read(catalog, query, writer[0])
     if len(paths) >= 2 and default_request(query, catalog) and _locations(query, paths[:2]):
@@ -950,7 +991,6 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             and (question.choice is not None or _available(catalog) is not None)
         )
         or can_pair_operations(catalog, query)
-        or file_field_writes.can_locate(catalog, query)
         or can_follow(catalog, query)
         or can_trace(catalog, query, paths)
         or can_retry(catalog, query, paths)
@@ -970,13 +1010,27 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
         )
         or (all(p.endswith(".py") for p in paths) and can_pair(catalog, query, _terms))
         or (len(paths) >= 2 and bool(_report_question(query)))
-        or (file_passages.actions(query) is not None and file_passage_links.covers(paths))
+        or (
+            (file_passages.actions(query) is not None or bool(_aligned_question(query)))
+            and file_passage_links.covers(paths)
+        )
     )
 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
+    if (
+        needs_recovery(query, catalog)
+        or file_dispatch.needs_order(query)
+        or file_field_writes.requested(catalog, query)
+    ):
+        return _can_use_local(query, paths, catalog)
     # A live pair can use source even when a single-file hint cannot.
-    if len(paths) >= 2 and _stage_terms(query, allow_report=True) and _locations(query, paths[:2]):
+    if (
+        len(paths) >= 2
+        and not file_composition.requested(catalog, query)
+        and _stage_terms(query, allow_report=True)
+        and _locations(query, paths[:2])
+    ):
         return not file_passages.restricted_report(query)
     return _can_use_local(query, paths, catalog)
 
@@ -1289,6 +1343,7 @@ def source_catalog(
         _handlers=file_class_handlers.sites(python_files, trees, branch_index.direct),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
+        _dispatch=file_dispatch.sites(catalog, verified, trees),
         _decoders=file_decoder_pairs.sites(catalog, python_files, trees),
         _encoders=file_encoders.sites(catalog, python_files, trees),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
@@ -1691,10 +1746,17 @@ def _preview_request(
         or namespace != catalog.namespace
         or file_passages.restricted_report(query)
         or comparing_runs(query)
+        or needs_recovery(query, catalog)
+        or file_composition.requested(catalog, query)
+        or file_field_writes.requested(catalog, query)
     ):
         return None
     files = _checked_files(namespace, preview)
-    if not files or preview["as_of"]["commit"] != catalog.commit:
+    if (
+        not files
+        or preview["as_of"]["commit"] != catalog.commit
+        or file_dispatch.needs_order(query)
+    ):
         return None
     if file_result_uses.asks_about_result(query, _terms):
         request = file_result_uses.request(query, _terms)
@@ -1869,6 +1931,7 @@ class SourceCatalog:
     _interfaces: Mapping[str, Interface] = field(repr=False)
     _orders: Mapping[OrderSite, frozenset[bytes]] = field(repr=False)
     _sequences: Mapping[str, str] = field(repr=False)
+    _dispatch: tuple[file_dispatch.Site, ...] = field(repr=False)
     _decoders: tuple[file_decoder_pairs.Site, ...] = field(repr=False)
     _encoders: tuple[file_encoders.Site, ...] = field(repr=False)
     _cached_filters: tuple[file_cached_filters.Site, ...] = field(repr=False)
@@ -1897,7 +1960,7 @@ class SourceCatalog:
     _operators: Mapping[bytes, OperatorSite | None] = field(repr=False)
     _delegated: Mapping[Link, Evidence] = field(repr=False)
     _walks: Mapping[bytes, str] = field(repr=False)
-    _recoveries: frozenset[Link] = field(repr=False)
+    _recoveries: frozenset[Recovery] = field(repr=False)
     _operations: tuple[Operation, ...] = field(repr=False)
     _field_writes: Mapping[bytes, file_field_writes.Site | None] = field(repr=False)
     _options: Mapping[bytes, OptionProof] = field(repr=False)
@@ -2352,6 +2415,11 @@ class SourceCatalog:
 
     def _specific_paths(self, query: str) -> tuple[str, ...] | None:
         """A recognized condition, writer flag or string request requires source evidence."""
+        if file_composition.requested(self.catalog, query):
+            return file_composition.paths(query, self._branches.composition, _digest)
+        if file_dispatch.needs_order(query):
+            request = file_dispatch.request(self.catalog, query)
+            return request.paths(query, self._dispatch) if request else ()
         if (decode := file_decoder_pairs.paths(self.catalog, query, self._decoders)) is not None:
             return decode
         if values := file_call_values.request(query):
@@ -2422,10 +2490,10 @@ class SourceCatalog:
         if (specific := self._specific_paths(query)) is not None:
             return specific
         if needs_recovery(query, self.catalog):
-            link = recovery_call(query, self.catalog)
-            return (
-                _locations(query, (link.target.path,)) if link and link in self._recoveries else ()
-            )
+            recovery = recovery_call(query, self.catalog)
+            return recovery.paths(query) if recovery and recovery in self._recoveries else ()
+        if file_field_writes.requested(self.catalog, query):
+            return file_field_writes.paths(query, self._field_writes, _digest)
         if response_header(query, self.catalog):
             return header_paths(query, self._headers, _digest)
         if needs_copy(query, self.catalog):
@@ -2453,10 +2521,6 @@ class SourceCatalog:
         if (classes := self._class_paths(query)) is not None:
             return classes
         if self._operations and (pair := operation_paths(query, self._operations, _terms)):
-            return pair
-        if self._field_writes and (
-            pair := file_field_writes.paths(query, self._field_writes, _digest)
-        ):
             return pair
         if self._queries and (lookup := query_request(query, self.catalog)):
             path = self._queries.get(_digest(lookup))
@@ -2542,13 +2606,32 @@ class SourceCatalog:
                 return ()
         return _locations(left + " and " + right, selected)
 
+    def _aligned_path(self, query: str, question: str, required: str = "") -> tuple[str, ...]:
+        if not self._passage_docs or not question or _HANDOFF_REPORT.search(query):
+            return ()
+        context = query[: -(len(question) + 1)].strip(" ,.;")
+        if not file_passages.aligned_report(query, question):
+            return ()
+        path = file_passage_terms.colocated(self._passage_docs, context, question, _digest)
+        if not path or (required and required != path):
+            return ()
+        doc = next(d for d in self._documents if d.path == path)
+        # The only named actor may occur in a weaker file. A high
+        # score for the rest of the question cannot override that name.
+        for subject in _SUBJECT.finditer(question):
+            if not set(_terms(subject[1])).intersection(self._unique).issubset(doc.positions):
+                return ()
+        if not self._supports_names(question, sorted(set(_terms(question))), "", doc):
+            return ()
+        return _locations(query, (path,))
+
     def _report_paths(self, query: str) -> tuple[str, ...]:
         """Try source-specific evidence before ranking a behavior report."""
         paths = self._rank_sources(query)
         if not paths and (pair := file_passages.actions(query)):
             return self._action_paths(query, pair)
         if not (question := _report_question(query)):
-            return paths
+            return paths or self._aligned_path(query, _aligned_question(query))
         if paths:
             if len(paths) == 1 and _source_query(query, self.catalog):
                 # A comment can repeat a report verbatim. Require a match in the body.
@@ -2565,7 +2648,7 @@ class SourceCatalog:
         overall = {m.doc.path: m.score for m in self._ranked(query)}
         selected = file_passages.single(ranked, overall)
         if not selected:
-            return ()
+            return self._aligned_path(query, question)
         # A detailed observation can outweigh an unrelated question.
         focused = self._ranked(question)
         answer = next(m for m in focused if m.doc.path == selected[0])
@@ -2573,12 +2656,15 @@ class SourceCatalog:
         if (
             answer.score <= 0
             or focused[0].score > 1.2 * answer.score
-            or not words.intersection(self._unique).issubset(answer.doc.positions)
             or not self._supports_names(question, sorted(words), "", answer.doc)
         ):
             return ()
+        if not words.intersection(self._unique).issubset(answer.doc.positions):
+            return self._aligned_path(query, question, selected[0])
         if not any(
             answer.doc.layout.code[i] for w in words for i in answer.doc.positions.get(w, ())
+        ) or not file_passage_terms.action_in_code(
+            self._passage_docs, selected[0], query[: -(len(question) + 1)], question, _digest
         ):
             return ()
         return _locations(query, selected)

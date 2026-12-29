@@ -317,3 +317,73 @@ async def test_a_live_preview_cannot_override_the_requested_scope(limit: str) ->
         assert not result.shortlist
         read.assert_not_called()
     assert not catalog.source_paths_for(q, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        "policy=KEEP",
+        "response_mode = HOLD",
+        "mode=activate",
+        "max_items=128",
+        "load(policy=KEEP)",
+        'label = "in progress"',
+        "label='ready'",
+    ],
+)
+@pytest.mark.parametrize(
+    "ask",
+    [
+        "Where does checkout validate an order after the coupon expires?",
+        "Where does checkout validate each order and where does the wallet charge it?",
+        "Where does checkout validate each order? Which class receives it?",
+    ],
+)
+def test_passage_matching_cannot_verify_a_setting(option: str, ask: str) -> None:
+    query = f"When I import a large transaction with {option}, " + ask
+    assert not file_passages.question(query)
+    assert not file_passages.actions(query)
+
+
+def test_form_data_is_not_an_assignment_to_a_setting() -> None:
+    query = "I see flag=true&flag=&flag=false in the encoded form data sent to the server. Where is the list of booleans converted?"
+    assert file_passages.question(query) == "Where is the list of booleans converted"
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "policy=KEEP!",
+        "policy=KEEP: it failed.",
+        "--policy=KEEP.",
+        "response-mode=HOLD.",
+        "'policy=KEEP'.",
+        "checkout.policy=KEEP.",
+        'policy = "keep all".',
+        "option[enabled]=true.",
+        "mode=apply&retry.",
+        'label="active&mode=GO".',
+        "'label=GO&mode=WAIT'.",
+        "mode=ON&mode=OFF.",
+        "policy=[]",
+        "policy=DROP&retry=true",
+        "mode=apply and flag=yes&flag=no.",
+    ],
+)
+@pytest.mark.parametrize("paired", [True, False])
+def test_a_setting_cannot_trigger_an_unverified_read(statement: str, paired: bool) -> None:
+    from unittest.mock import Mock
+
+    query = "I import a large transaction with " + statement + " "
+    query += (
+        "Where" + _REPORT.partition("Where")[2]
+        if paired
+        else "Where does checkout validate the coupon expiration before a credit?"
+    )
+    cat = _catalog(_TEXT, links=[[0, 1, 0, "calls"]])
+    read = Mock(return_value=_TEXT)
+    deferred = cat.defer_sources(read, expected_commit=_COMMIT)
+    assert deferred and not deferred.shortlist(query, expected_commit=_COMMIT)
+    read.assert_not_called()
+    eager = cat.with_sources(_TEXT, expected_commit=_COMMIT)
+    assert eager and not eager.shortlist(query, expected_commit=_COMMIT)

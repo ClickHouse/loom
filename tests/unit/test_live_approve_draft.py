@@ -196,7 +196,7 @@ def world(store: Store, ch: SpecCH, monkeypatch: pytest.MonkeyPatch) -> Iterator
         lambda op, org, ns, rows: w.noted.append((op, org, ns, [r.memory_key for r in rows])),
     )
     monkeypatch.setattr(proven.audit, "emit", audit)
-    monkeypatch.setattr(proven, "acting_subject", lambda: "admin")
+    monkeypatch.setattr(proven, "acting_subject", lambda _org: "admin")
     monkeypatch.setattr(learnings.pg, "enabled", lambda: False)
     monkeypatch.setattr(learnings.learnings_repo, "find_candidate", find)
     monkeypatch.setattr(learnings.learnings_repo, "insert_row", insert)

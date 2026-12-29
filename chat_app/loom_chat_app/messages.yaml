@@ -435,7 +435,7 @@
   trigger: After a direct-message answer that read acting for the asker because they have not let the app read as them, with the consent link Loom made; at most once per delegation.prompt_interval_days
   visibility: dm
   template:
-    - text: 'To include documents only you can open, let the app read as you here: {link}. The link works for a short time; send "{sources_word}" here for a new one. The app reads as you only in this conversation, and you can revoke this in Loom under Settings → Connected accounts → Bots that read as you.'
+    - text: 'To include documents you can open but this app cannot, let it read as you here: {link}. The link works for a short time; send "{sources_word}" here for a new one. The app reads as you only in this conversation, and you can revoke this in Loom under Settings → Connected accounts → Bots that read as you.'
   example: { link: "https://loom.example.com/consent?request=0123456789abcdef", sources_word: "sources" }
 - id: renewal_line
   trigger: After a direct-message answer that read as the asker while their consent ends soon, with the renewal link Loom made; at most once per delegation.prompt_interval_days

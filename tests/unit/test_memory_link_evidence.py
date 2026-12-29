@@ -276,6 +276,42 @@ def test_conflict_marking_failure_keeps_the_edge() -> None:
     assert out.linked is True and out.conflict_opened is False and len(fake.rows) == 1
 
 
+class _Edges(_FakeCH):
+    """`loom.operator_edges` as FINAL reads it: the last row of each key, whose last part
+    is the author."""
+
+    def live(self) -> dict[str, dict[str, Any]]:
+        final = {(r["from_key"], r["to_key"], r["relation"], r["author"]): r for r in self.rows}
+        return {key[3]: r for key, r in final.items() if r["tombstoned_at"] is None}
+
+    async def query_all(self, sql, params=None):
+        if "author != {a:String}" in sql:  # operator_edges.other_authors
+            return [{"n": sum(a != params["a"] for a in self.live())}]
+        return []
+
+
+def test_an_operator_links_and_tombstones_its_own_row_beside_a_namesake_members() -> None:
+    """In another org an operator writes an edge as `platform:<subject>`: its link and its
+    tombstone leave the row of the member who shares its handle as it was, and that row is
+    the other author the tombstone counts."""
+    from server.memory.app import ops
+    from tests.unit.principals import acting_as, principal
+
+    member = "kim@example.com"
+    fake = _Edges()
+    link = MemoryLinkInput(org="o", namespace="n", from_key="a", to_key="b", explanation="ours")
+    fake.rows.append(ops.edge_row(link, "a", "b", "related_to", member))
+    operator = principal(
+        "platform_admin", org="ops", namespaces=("*",), subject=member, service_account=False
+    )
+    with acting_as(operator):
+        _link(fake, relation="related_to", explanation="the operator's")
+        assert set(fake.live()) == {member, f"platform:{member}"}
+        out = _link(fake, relation="related_to", tombstone=True)
+    assert out.linked is False and out.other_authors == 1
+    assert list(fake.live()) == [member] and fake.live()[member]["explanation"] == "ours"
+
+
 def test_provenance_link_model_carries_the_justification() -> None:
     from server.memory.api.models_lifecycle import MemoryProvenanceLink
 

@@ -19031,26 +19031,32 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
      not check this rule.
 
 789. **A synthesis keeps no stored answer** (no migration; wire change: `replays` of
-     `knowledge.synthesize` in `GET /v1/operations` and `ops.capabilities`). N declares
-     `knowledge.synthesize` `replays=False`: it neither stores the answer of a keyed call
-     nor reads one, so a repeat of the key runs the handler, which answers from the
-     documents its caller may read at that time. N-1 stores the answer for 24 hours and
-     serves it to the same caller with `X-Idempotent-Replay: true`. A call is answered by
-     the build of the replica it reaches: while both serve, a repeat that reaches an N-1
-     replica is served the answer N-1 stored for the key, and one that reaches N runs. N
-     takes no in-progress claim for the op, so a duplicate that reaches N while the first
-     call runs is answered by the handler, where N-1 answers 503
-     `IDEMPOTENT_IN_PROGRESS`; a key reused with another body runs on N and is 409
-     `IDEMPOTENT_CONFLICT` on N-1. Those answers of N-1 are for a key whose first call
-     reached N-1: a first call on N leaves no claim and no answer, so a duplicate or a
-     repeat of it that reaches N-1 runs the handler there, and N-1 stores that call's
-     answer for 24 hours when it succeeds. The op is idempotent, so an SDK resends it
-     after a timeout: N runs the synthesis again, and where the first attempt reached
-     N-1, N-1 answers a resend that carries the call's key 503 `IDEMPOTENT_IN_PROGRESS`
-     or the stored answer. An answer N-1 stored expires unread once every replica runs
-     N, and a rollback needs no step.
-     `tests/unit/test_idempotency_no_replay_ops.py` and
-     `tests/unit/test_idempotency_transport.py` check N's side, and the mixed-version
+     `knowledge.synthesize` in `GET /v1/operations` and `ops.capabilities`, and the value
+     `timed_out` of its `abstain_reason`). N declares `knowledge.synthesize`
+     `replays=False`: it neither stores the answer of a keyed call nor reads one, so a
+     repeat of the key runs the handler, which answers from the documents its caller may
+     read at that time. N-1 stores the answer for 24 hours and serves it to the same
+     caller with `X-Idempotent-Replay: true`. A call is answered by the build of the
+     replica it reaches: while both serve, a repeat that reaches an N-1 replica is served
+     the answer N-1 stored for the key, and one that reaches N runs. N takes no
+     in-progress claim for the op, so a duplicate that reaches N while the first call
+     runs is answered by the handler, where N-1 answers 503 `IDEMPOTENT_IN_PROGRESS`; a
+     key reused with another body runs on N and is 409 `IDEMPOTENT_CONFLICT` on N-1.
+     Those answers of N-1 are for a key whose first call reached N-1: a first call on N
+     leaves no claim and no answer, so a duplicate or a repeat of it that reaches N-1
+     runs the handler there, and N-1 stores that call's answer for 24 hours when it
+     succeeds. The op is idempotent, so an SDK resends it after a timeout: N runs the
+     synthesis again, and where the first attempt reached N-1, N-1 answers a resend that
+     carries the call's key 503 `IDEMPOTENT_IN_PROGRESS` or the stored answer. N ends a
+     synthesis 240 seconds after its handler starts and answers it as an abstention with
+     `abstain_reason` `timed_out`, a value N-1 never answers and a client reads as any
+     other abstention; N-1 has no such bound. The Python and TypeScript SDKs built from N
+     wait 300 seconds for the op on either build while their caller set no timeout, so a
+     synthesis that reaches N ends inside that wait. An answer N-1 stored expires unread
+     once every replica runs N, and a rollback needs no step.
+     `tests/unit/test_idempotency_no_replay_ops.py`,
+     `tests/unit/test_idempotency_transport.py`, `tests/unit/test_corpus_synthesis.py`
+     and `tests/unit/test_sdk_op_client_timeout.py` check N's side, and the mixed-version
      gate does not check this rule.
 
 790. **The org identity source and group evidence** (`401_org_identity.sql`: the tables
@@ -26428,11 +26434,15 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       so a row's entries under those names and under `source_id` are as the build that
       wrote it filled them, for as long as the row is kept. Under `consumer` and
       `traffic_class` N holds the client's tag and the class word as the server reads
-      them of the call. Both builds store the same digest of the arguments (`_sha256`).
-      `cost.summary` by `source`, a source's spend and a history rule's `args_equal`
-      read each row as written. A rollback needs no step and leaves N's rows.
-      `tests/unit/test_ledger_scrub_args.py` and `tests/unit/test_event_args.py` check
-      N; the mixed-version gate does not check this rule.
+      them of the call. Under `rerank`, and under `out_rerank_endpoint` on the result
+      side, N holds a reranker's name only where it is at most 200 characters of
+      letters, digits and `._:/-`, and a history rule's reference to the call's own
+      `rerank` in another form is unresolved on N. Both builds store the same digest of
+      the arguments (`_sha256`). `cost.summary` by `source`, a source's spend and a
+      history rule's `args_equal` read each row as written. A rollback needs no step and
+      leaves N's rows. `tests/unit/test_ledger_scrub_args.py` and
+      `tests/unit/test_event_args.py` check N; the mixed-version gate does not check
+      this rule.
 
 1055. **A cell a move touched, and a router that recorded a move or a retired cell, never
       runs a build before the moves' readers** (`org_move.READER_MIGRATION`, migration
@@ -26773,6 +26783,53 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       rollback needs no step: N-1 reads no claim, and one left held expires within 30
       seconds. `tests/unit/test_change_requests.py` checks N's side, and the
       mixed-version gate does not check this rule.
+
+1064. **An operator reaches another org's namespace through a platform grant, and a token's
+      claim reaches its own org only** (no migration; wire change: the op
+      `org.platform_grants`, the `platform:<subject>` subject of `grants.create` and the
+      audit event `namespace.platform_access` are new; authorization answers change). On N
+      the gate admits a wielded platform admin in another org through a live platform grant
+      first and writes a `namespace.platform_access` row for each namespace it admits; there
+      the platform admin's grant reads, rows and audit rows name it `platform:<subject>`. A
+      token of org `*` claims no org's namespaces, a delegated child is minted in its
+      parent's own org only, and `loom mint-token` mints `--org '*'` only with
+      `--platform-admin`. N-1 reads a platform grant as a grant to a subject no token
+      carries, writes no audit row for its use, and lets a `*` claim reach every org, so
+      beside N a `*` token or an operator's request would pass or fail by the replica that
+      served it. N is the first release after 1.4, whose upgrade is a full stop, so no N-1
+      process serves beside it. N-1 reserved no `platform:` subject, so a namespace admin
+      may have granted one there, with no expiry or reason: on N such a row admits the
+      operator of that subject at writer at most, viewer on a repository, until it is
+      revoked or its own expiry, and `org.platform_grants` lists it to the org's admins, who
+      end it with `grants.revoke`. A rollback is the full stop's restore: the platform
+      grants written on N admit nobody on N-1, and their rows stay until an org admin
+      revokes them or they expire. No gate holds the rollout.
+      `tests/unit/test_platform_grants.py`, `tests/unit/test_star_org_claims.py` and
+      `tests/integration/test_platform_grants.py` check N's side; the mixed-version gate
+      does not check this rule.
+
+1065. **Over MCP the rows of a live read, and a table's `constants`, are not trimmed**
+      (no schema, statement or wire field changes). The lean pass of an MCP reply
+      (`server/transport/lean_results.py`) leaves out Loom's diagnostic fields and its
+      empty ones. N-1 applies it inside a `live.query` call's result set too: it leaves
+      out a table's constant whose value is null, an empty string, an empty list or an
+      empty object, or whose column is named as a diagnostic field (`session_id`,
+      `verified`, `distance`), so a reader that puts the constants back at their places
+      in `columns` reads a row's cells under other columns; in the `objects` format it
+      leaves such a column out of every row and a null or empty cell out of its own row,
+      and in either format an empty value or such a key inside a cell. N trims nothing
+      inside the `rows` and the `constants` of a call whose `columns` name each column
+      with its type. It still leaves out an unset or empty `constants` and, beside it, an
+      empty `rows`; an empty `rows` beside constants the call holds stays, where N-1
+      leaves it out. The `rows` of an entity's live read (`fresh` on a fetched item) are
+      trimmed by N-1 the same way, one object a row, and not trimmed by N; a fetched item
+      is fitted to its reply budget as it is sent, so where the budget binds N can hold
+      fewer of the read's rows than N-1, and says so in `rows_cut`. While both builds
+      serve, what a reply holds depends on the replica that answered it; a call's
+      `columns` and `row_count` are the same on both, and HTTP and the SDKs send the full
+      result on both. **Rollback**: N-1 trims the rows again; nothing is stored.
+      `tests/unit/test_mcp_lean_results.py` checks N's side; the mixed-version gate does
+      not check this rule.
 
 ## What checks them
 

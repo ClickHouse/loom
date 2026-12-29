@@ -19,7 +19,9 @@ import server.auth.authz as authz
 import server.identity.app.namespace_classification as nc
 from server.auth.context import set_current_auth
 from server.auth.jwt import AuthInfo
+from server.core import grant_cache
 from server.core.errors import AuthInsufficientError, ValidationError
+from server.core.grant_cache import GrantMap
 from server.core.naming import shadow_of
 from server.core.principals import personal_name
 from server.identity.api.models import (
@@ -1009,3 +1011,66 @@ async def test_a_restore_its_checks_refuse_stamps_nothing(wire, monkeypatch) -> 
     with pytest.raises(AuthInsufficientError):
         await namespace_snapshot.handle_namespace_restore(_restore_input())
     assert (stamped, ch.inserts) == ([], [])
+
+
+RESOLVE_SUBJECT = h.resolve_subject  # `wire` fakes it
+
+
+def _operator_of_another_org(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The caller: a platform admin of another org who shares the handle `alice@x` with a
+    member of this one, spelled as the handlers spell it (`resolve_subject`), holding no
+    platform grant, with platform reach taken away as a later change of the series takes
+    it."""
+
+    async def _covers_nothing(*_a: Any) -> bool:
+        return False
+
+    async def _no_grants(*_a: Any) -> GrantMap:
+        return GrantMap(ranks={})
+
+    monkeypatch.setattr(h, "resolve_subject", RESOLVE_SUBJECT)
+    monkeypatch.setattr(authz, "_platform_covers", _covers_nothing)
+    monkeypatch.setattr(grant_cache, "grant_map", _no_grants)
+    set_current_auth(
+        AuthInfo(
+            subject="alice@x",
+            org="ops",
+            namespaces=("*",),
+            roles=(Role.PLATFORM_ADMIN,),
+            is_service_account=False,
+        )
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("call", ["register", "restore"])
+async def test_an_operator_of_another_org_registers_and_restores_nothing(
+    wire, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    """The creator of a namespace administers it, and a platform admin row is no platform
+    grant: fails when the operator registers a new name or restores into a target, as
+    itself or as the member who shares its handle, or writes anything first."""
+    install, _grants = wire
+    ch = install(None, "alice@x", Role.VIEWER)
+    _operator_of_another_org(monkeypatch)
+    with pytest.raises(AuthInsufficientError, match="creates no namespace"):
+        if call == "register":
+            await _register("alice@x")
+        else:
+            await namespace_snapshot.handle_namespace_restore(_restore_input())
+    assert ch.inserts == []
+
+
+@pytest.mark.asyncio
+async def test_an_operator_completes_no_namesake_members_registration(wire, monkeypatch) -> None:
+    """A first write by the member `alice@x` named her owner: fails when the operator who
+    shares her handle completes the registration as its owner."""
+    from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+
+    install, _grants = wire
+    row = _deleted_row(active=True, owner_email="alice@x", tags=[AUTO_REGISTER_TAG])
+    ch = install(row, "alice@x", Role.VIEWER)
+    _operator_of_another_org(monkeypatch)
+    with pytest.raises(AuthInsufficientError):
+        await _register("alice@x")
+    assert ch.rows_for("loom.namespaces") == []
