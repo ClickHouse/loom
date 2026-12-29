@@ -18,6 +18,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from server.identity.api.models_namespace_catalog import OntologyKind
+from server.operations.base import LEDGER_HIDDEN
 from server.operations.read_projection import ProjectedRow
 from server.operations.reply_shape import ReplyResume
 
@@ -58,7 +59,9 @@ class AuditListInput(ReplyResume):
     # resolved against the row model; an unknown name is a 422); unset, every
     # field. Every list operation is projectable.
     fields: list[str] | None = Field(default=None, fail_fast=True)
-    document: str | None = Field(
+    # The server answers the keyed hash of each address it names
+    # (`removal_audit.address_hmac`), so the ledger keeps nothing of it.
+    document: Annotated[str | None, LEDGER_HIDDEN] = Field(
         None,
         min_length=1,
         max_length=2048,
@@ -128,7 +131,12 @@ class AuditListOutput(BaseModel):
     rows: list[AuditListRow]
     # Pass back as `cursor` for the next, older page; None when this page is the last.
     next_cursor: str | None = None
-    # With `document`, or `document_source` with `document_day`: the sha256 of each
-    # address the rows were matched on, so a client tells which list of an exclusion row
-    # (`address_sha256s` or `released_sha256s`) names the document; null otherwise.
+    # With `document`, or `document_source` with `document_day`: the keyed hash of each
+    # address the rows were matched on, as a row names it, so a client tells which list of
+    # an exclusion row (`address_hmacs` or `released_hmacs`) names the document and groups
+    # a document's rows; null otherwise.
+    document_hmacs: list[str] | None = None
+    # As `document_hmacs`, for the rows an earlier build wrote, which name an address by
+    # its sha256 (`address_sha256`, `address_sha256s` or `released_sha256s`); null
+    # otherwise.
     document_sha256s: list[str] | None = None

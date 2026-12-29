@@ -18417,6 +18417,8 @@ pub struct AuditListOutput {
     pub rows: Vec<AuditListRow>,
     #[serde(default = "default_audit_list_output_next_cursor")]
     pub next_cursor: Option<String>,
+    #[serde(default = "default_audit_list_output_document_hmacs")]
+    pub document_hmacs: Option<Vec<String>>,
     #[serde(default = "default_audit_list_output_document_sha256s")]
     pub document_sha256s: Option<Vec<String>>,
 }

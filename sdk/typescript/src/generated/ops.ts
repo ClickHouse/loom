@@ -674,6 +674,7 @@ export interface AuditListRow {
 export interface AuditListOutput {
   rows: AuditListRow[];
   next_cursor?: string | null;
+  document_hmacs?: string[] | null;
   document_sha256s?: string[] | null;
 }
 

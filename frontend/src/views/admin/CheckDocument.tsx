@@ -67,7 +67,10 @@ async function readRows(
     rows.push(...(page.rows ?? []));
     cursor = page.next_cursor ?? undefined;
     if (!cursor || rows.length >= MAX_ROWS)
-      return { rows: rows.slice(0, MAX_ROWS), known: new Set(page.document_sha256s ?? []) };
+      return {
+        rows: rows.slice(0, MAX_ROWS),
+        known: new Set([...(page.document_hmacs ?? []), ...(page.document_sha256s ?? [])]),
+      };
   }
 }
 

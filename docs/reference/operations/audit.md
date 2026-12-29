@@ -41,7 +41,8 @@ Query the audit log (tamper-evident per-row hashes).
 | --- | --- | --- |
 | `rows` | `list[AuditListRow]` | The page of audit rows, newest first (ties broken by `request_id`). |
 | `next_cursor` | `str \| None` | Pass back as `cursor` for the next, older page; None when this page is the last. |
-| `document_sha256s` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the sha256 of each address the rows were matched on, so a client tells which list of an exclusion row (`address_sha256s` or `released_sha256s`) names the document; null otherwise. |
+| `document_hmacs` | `list[str] \| None` | With `document`, or `document_source` with `document_day`: the keyed hash of each address the rows were matched on, as a row names it, so a client tells which list of an exclusion row (`address_hmacs` or `released_hmacs`) names the… |
+| `document_sha256s` | `list[str] \| None` | As `document_hmacs`, for the rows an earlier build wrote, which name an address by its sha256 (`address_sha256`, `address_sha256s` or `released_sha256s`); null otherwise. |
 
 ## `audit.reads`
 

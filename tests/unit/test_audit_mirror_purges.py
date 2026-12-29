@@ -26,6 +26,7 @@ from server.knowledge.app.removal_audit import (
     PURGED,
     REMOVED,
     RemovedRow,
+    address_hmac,
     address_sha256,
     audit_removed,
 )
@@ -215,7 +216,7 @@ def _stored(kept: _Store, namespace: str, uri: str, event_type: str = PURGED) ->
         r
         for r in kept.audit
         if (r["namespace"], r["event_type"]) == (namespace, event_type)
-        and address_sha256(uri) in r["subject"]
+        and address_hmac(ORG, namespace, uri) in r["subject"]
     ]
     fields = ("event_type", "org", "namespace", "actor", "subject", "request_id", "row_hash")
     return {"ts": row["ts"].replace(tzinfo=None), **{k: row[k] for k in fields}}
@@ -251,9 +252,11 @@ async def test_a_platform_admin_reads_the_mirrors_purges_under_the_namespace(
     ]
     assert _answered(out) == _by_hash(expected)
     whole = [json.loads(r.subject) for r in out.rows if r.mirror]
-    assert sorted((s["address_sha256"], s["purge_cause"], s["pass_id"]) for s in whole) == sorted(
-        (address_sha256(u), "erasure", ERASURE) for u in (MIRRORED, REWRITTEN, OLD_COPY)
+    assert sorted((s["address_hmac"], s["purge_cause"], s["pass_id"]) for s in whole) == sorted(
+        (address_hmac(ORG, m, u), "erasure", ERASURE)
+        for m, u in ((MIRROR, MIRRORED), (MIRROR, REWRITTEN), (FORGOTTEN, OLD_COPY))
     )
+    assert not any(address_sha256(u) in r.subject for r in out.rows for u in (MIRRORED, OWN_DOC))
     assert [s.get("older_versions", False) for s in whole].count(True) == 1
     answer = out.model_dump_json()
     assert not any(name in answer for name in (MIRROR, FORGOTTEN, OTHERS))
@@ -314,3 +317,40 @@ async def test_a_namespace_the_gate_refuses_answers_as_one_holding_nothing(
             AuditListInput(org=ORG, namespace="never-registered", mirror_purges=True)
         )
     assert refused == nothing == AuditListOutput(rows=[], next_cursor=None)
+
+
+@needs_clickhouse
+async def test_a_document_check_matches_the_keyed_rows_of_the_namespace_and_its_mirrors(
+    auth_on: None, store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a document check does not compute the keyed hash on the server from the
+    address it is given, in the namespace and in each mirror whose purges the page reads
+    (a row binds the namespace it is filed under), or when it stops matching a row an
+    earlier build wrote by the address's sha256. Another namespace's mirror, which holds
+    a purge of the same address, stays out."""
+    monkeypatch.setattr(authz, "row_reach", AsyncMock(return_value=True))
+    earlier = {"address_sha256": address_sha256(OWN_DOC), "purge_cause": "retention"}
+    await audit.emit_many(
+        PURGED, org=ORG, namespace=NS, actor="w", subjects=[{**earlier, "pass_id": "p_0"}]
+    )
+    with acting_as(PLATFORM):
+        own = await handler.handle_audit_list(
+            AuditListInput(org=ORG, namespace=NS, document=OWN_DOC)
+        )
+        mirrored = await handler.handle_audit_list(
+            AuditListInput(org=ORG, namespace=NS, document=MIRRORED, mirror_purges=True)
+        )
+    assert sorted((r.event_type, json.loads(r.subject).get("pass_id")) for r in own.rows) == [
+        ("knowledge.delete", None),
+        (PURGED, ERASURE),
+        (PURGED, "p_0"),
+    ]
+    assert address_hmac(ORG, NS, OWN_DOC) in (own.document_hmacs or [])
+    assert address_sha256(OWN_DOC) in (own.document_sha256s or [])
+    [row] = mirrored.rows
+    assert (row.namespace, row.mirror, row.event_type) == (NS, True, PURGED)
+    assert json.loads(row.subject)["address_hmac"] == address_hmac(ORG, MIRROR, MIRRORED)
+    assert {address_hmac(ORG, m, MIRRORED) for m in (NS, MIRROR, FORGOTTEN)} <= set(
+        mirrored.document_hmacs or []
+    )
+    assert address_hmac(ORG, OTHERS, MIRRORED) not in (mirrored.document_hmacs or [])

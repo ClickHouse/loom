@@ -911,6 +911,7 @@ type AuditListOutput struct {
 	Degraded        *[]string          `json:"degraded,omitempty"`
 	Rows            []AuditListRow     `json:"rows"`
 	NextCursor      Optional[string]   `json:"next_cursor,omitempty"`
+	DocumentHmacs   Optional[[]string] `json:"document_hmacs,omitempty"`
 	DocumentSha256S Optional[[]string] `json:"document_sha256s,omitempty"`
 }
 

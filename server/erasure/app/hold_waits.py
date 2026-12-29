@@ -46,7 +46,7 @@ from server.erasure.store.mutations import (
     step_scope,
 )
 from server.knowledge.app import legal_holds
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac
 from server.knowledge.domain.legal_holds import (
     HeldSet,
     HoldsUnreadable,
@@ -685,7 +685,7 @@ async def _audit_finished(org: str, namespace: str, rows: Sequence[Mapping[str, 
         subjects=[
             {
                 "erasure_id": str(r["erasure_id"]),
-                "address_sha256": address_sha256(str(r["source_uri"])),
+                "address_hmac": address_hmac(org, namespace, str(r["source_uri"])),
                 "scope_type": str(r["scope_type"]),
             }
             for r in rows

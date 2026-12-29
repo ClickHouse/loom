@@ -72,7 +72,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac
 from server.knowledge.app.restore import RESTORE_WINDOW
 from server.knowledge.domain import email_thread
 from server.knowledge.domain import source_worker_schedule as schedule
@@ -1176,7 +1176,7 @@ async def retire_listed(
                     "reason": item.reason,
                     "pass_id": pass_id,
                     **decided.subject(),
-                    "address_sha256s": [address_sha256(uri) for uri in uris],
+                    "address_hmacs": [address_hmac(item.org, item.namespace, uri) for uri in uris],
                 },
             )
     except (LegalHoldError, HoldsUnreadableError) as e:  # a hold placed since the read

@@ -900,7 +900,9 @@ with 409 (`HeadUnpublished`, or `HeadMoved` for a head a write committed since t
 read) before it writes a record, a tombstone or an audit row ([storage
 authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
-naming it by `address_sha256`, never by title or upstream id.
+naming it by `address_hmac`, a hash of its address keyed by the root secret, never by
+title, address or upstream id ([audit rows and pass
+ids](source-governance.md#audit-rows-and-pass-ids)).
 
 Finished records (`purged`, `cancelled`, a `restorable` record in `removed`, and a
 `restorable` `candidate`, which only a retirement that stopped between its two inserts

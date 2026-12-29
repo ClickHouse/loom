@@ -1,8 +1,9 @@
 """`audit.list`'s document check: `document` (an address, or a Drive or Slack link to
 it) and `document_source` with `document_day` (a recording source's transcripts by
 meeting day). One admin check per call, never per row; the rows are matched on the
-address hashes and clear addresses the writers store, and a day's documents on the
-`.removed` and `.deferred` rows' source and item time. CH-free: the statements are
+address hashes and clear addresses the writers store (the keyed hash this build writes,
+the sha256 an earlier build wrote), and a day's documents on the `.removed` and
+`.deferred` rows' source and item time. CH-free: the statements are
 recorded (`tests/unit/ch_fake.py`)."""
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from server.insights.api.models_audit import AuditListInput
 from server.insights.app import audit as handler
 from server.insights.store import audit as audit_store
 from server.knowledge.app import sources
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac, address_sha256
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.store import sources as sources_store
 from server.operations.registry import OPERATIONS_BY_NAME
@@ -149,8 +150,11 @@ async def test_a_day_reads_its_hashes_then_matches_them(
     admin: list, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the day read is not bounded on the sorting key's `ts` an hour before the
-    day, when it bounds `ts` above, or when its hashes do not reach the page read alone."""
-    fake = RecordingCH().on("AS h", [{"h": "a" * 64}, {"h": "b" * 64}]).on("SELECT ts", [])
+    day, when it bounds `ts` above, or when its hashes do not reach the page read alone:
+    the keyed hash a row of this build holds, and the sha256 a row of an earlier build
+    holds, each matched against its own fields."""
+    rows = [{"k": "a" * 64, "h": ""}, {"k": "", "h": "b" * 64}]
+    fake = RecordingCH().on("AS h", rows).on("SELECT ts", [])
     fake.install(monkeypatch, "server.insights.app.audit")
     day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
     out = await handler.handle_audit_list(_check(namespace=NS, **day))
@@ -160,12 +164,15 @@ async def test_a_day_reads_its_hashes_then_matches_them(
     assert "ts >= toDateTime64('2026-11-03 23:00:00.000', 3, 'UTC')" in sql
     assert "ts <" not in sql and "ts <=" not in sql
     assert "JSONExtractString(subject, 'source') = {source:String}" in sql
+    assert "JSONExtractString(subject, 'address_hmac') AS k" in sql
+    assert "JSONExtractString(subject, 'address_sha256') AS h" in sql
     assert ">= toDateTime64('2026-11-04 00:00:00.000', 3, 'UTC')" in sql
     assert "< toDateTime64('2026-11-05 00:00:00.000', 3, 'UTC')" in sql
     assert read.params["types"] == ["knowledge.document.removed", "knowledge.document.deferred"]
     assert (read.params["source"], read.params["lim"]) == ("board-calls", 100)
     [page] = fake.statements("SELECT ts")
-    assert page.params["doc_h"] == ["a" * 64, "b" * 64] and page.params["doc_u"] == []
+    assert (page.params["doc_k"], page.params["doc_h"]) == (["a" * 64], ["b" * 64])
+    assert page.params["doc_u"] == []
 
 
 async def test_a_day_with_no_document_reads_no_page(
@@ -194,7 +201,8 @@ async def test_a_day_with_no_document_reads_no_page(
         _check(namespace=NS, **day),
         transport="http",
     )
-    assert out.rows == [] and out.next_cursor is None and out.document_sha256s == []
+    assert out.rows == [] and out.next_cursor is None
+    assert out.document_hmacs == [] and out.document_sha256s == []
     assert len(fake.calls) == 1
     assert [(n["op"], n["namespace"]) for n in noted] == [("audit.list", NS)]
 
@@ -216,24 +224,34 @@ async def test_the_answer_names_the_hashes_it_matched(
 ) -> None:
     """Fails when a check does not answer the hashes the rows were matched on: a client
     then cannot tell which list of an exclusion call that excluded one document and let
-    another back in names the one checked. A plain read answers null."""
-    fake = RecordingCH().on("AS h", [{"h": "a" * 64}]).on("SELECT ts", [])
+    another back in names the one checked. The keyed hashes are computed on the server,
+    in the namespace checked, from the addresses the value names; the sha256s match the
+    rows an earlier build wrote. A plain read answers null."""
+    fake = RecordingCH().on("AS h", [{"k": "a" * 64, "h": ""}]).on("SELECT ts", [])
     fake.install(monkeypatch, "server.insights.app.audit")
     checked = await handler.handle_audit_list(_check(namespace=NS, document=DOC))
-    assert checked.document_sha256s == [address_sha256(a) for a in document_addresses(DOC)]
+    addresses = document_addresses(DOC)
+    assert checked.document_hmacs == [address_hmac(ORG, NS, a) for a in addresses]
+    assert checked.document_sha256s == [address_sha256(a) for a in addresses]
     day = {"document_source": "board-calls", "document_day": date(2026, 11, 4)}
     by_day = await handler.handle_audit_list(_check(namespace=NS, **day))
-    assert by_day.document_sha256s == ["a" * 64]
+    assert (by_day.document_hmacs, by_day.document_sha256s) == (["a" * 64], [])
     plain = await handler.handle_audit_list(_check(namespace=NS))
-    assert plain.model_dump() == {"rows": [], "next_cursor": None, "document_sha256s": None}
+    assert plain.model_dump() == {
+        "rows": [],
+        "next_cursor": None,
+        "document_hmacs": None,
+        "document_sha256s": None,
+    }
 
 
 async def test_a_document_matches_every_row_kind_that_names_it(
     admin: list, ch: RecordingCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a row kind that names a document is not matched: the ten event types,
-    and the hash in `address_sha256`, `address_sha256s` or `released_sha256s`, or the
-    address in `source_uri` or `source_uris`."""
+    and the keyed hash in `address_hmac`, `address_hmacs` or `released_hmacs`, the sha256
+    an earlier build wrote in `address_sha256`, `address_sha256s` or `released_sha256s`,
+    or the address in `source_uri` or `source_uris`."""
     teams: list[str] = []
 
     async def no_teams(org: str, namespace: str) -> tuple[str, ...]:
@@ -246,6 +264,9 @@ async def test_a_document_matches_every_row_kind_that_names_it(
     [page] = ch.statements("FROM loom.audit_log")
     sql = " ".join(page.sql.split())
     for match in (
+        "JSONExtractString(subject, 'address_hmac') IN {doc_k:Array(String)}",
+        "hasAny(JSONExtract(subject, 'address_hmacs', 'Array(String)'), {doc_k:Array(String)})",
+        "hasAny(JSONExtract(subject, 'released_hmacs', 'Array(String)'), {doc_k:Array(String)})",
         "JSONExtractString(subject, 'address_sha256') IN {doc_h:Array(String)}",
         "hasAny(JSONExtract(subject, 'address_sha256s', 'Array(String)'), {doc_h:Array(String)})",
         "hasAny(JSONExtract(subject, 'released_sha256s', 'Array(String)'), {doc_h:Array(String)})",
@@ -259,6 +280,7 @@ async def test_a_document_matches_every_row_kind_that_names_it(
         page.params["doc_events"]
     )
     assert DOC in page.params["doc_u"]
+    assert page.params["doc_k"] == [address_hmac(ORG, NS, u) for u in page.params["doc_u"]]
     assert page.params["doc_h"] == [address_sha256(u) for u in page.params["doc_u"]]
 
 
@@ -280,6 +302,7 @@ async def test_a_permalink_matches_through_the_namespace_s_team_ids(
     thread = f"slack://{TEAM}/{CHANNEL}/1701234567.123456"
     day = f"slack://{TEAM}/{CHANNEL}/day/2023-11-29"
     assert {address_sha256(thread), address_sha256(day)} <= set(page.params["doc_h"])
+    assert {address_hmac(ORG, NS, thread), address_hmac(ORG, NS, day)} <= set(page.params["doc_k"])
 
 
 async def test_team_ids_come_from_the_row_and_the_sync_state_copy(

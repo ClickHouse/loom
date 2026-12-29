@@ -22,7 +22,7 @@ const row = (ts: string, event_type: string, subject: Record<string, unknown>): 
 });
 const removed = (address: string, item_time: string, cause = "store_deleted") =>
   row("2026-12-02T02:00:00Z", "knowledge.document.removed", {
-    address_sha256: address,
+    address_hmac: address,
     item_time,
     item_type: "meeting_transcript",
     cause,
@@ -52,7 +52,7 @@ describe("CheckDocument by address", () => {
     vi.mocked(listDocumentAudit).mockResolvedValueOnce({
       rows: [
         row("2026-12-03T14:12:00Z", "knowledge.document.purged", {
-          address_sha256: "h1",
+          address_hmac: "h1",
           purge_cause: "store_deleted",
           pass_id: "p_9f2c41d07a3e",
         }),
@@ -78,17 +78,42 @@ describe("CheckDocument by address", () => {
         name: "board-calls",
         add: 1,
         remove: 1,
-        address_sha256s: ["hX"],
-        released_sha256s: ["hY"],
+        address_hmacs: ["kX"],
+        released_hmacs: ["kY"],
       }),
       actor: "human:ana@acme.com",
     };
-    vi.mocked(listDocumentAudit).mockResolvedValueOnce({ rows: [call], document_sha256s: ["hY"] });
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({
+      rows: [call],
+      document_hmacs: ["kY"],
+      document_sha256s: ["hY"],
+    });
     open();
     await checkAddress("https://drive.google.com/file/d/2QrS/view");
     expect(await screen.findByText(/^Let back in on .* by ana@acme\.com\.$/)).toBeInTheDocument();
     // The timeline names the actor as the sentence does.
     expect(screen.getByRole("listitem")).toHaveTextContent(/ · Let back in · ana@acme\.com$/);
+  });
+
+  it("words an earlier server's exclusion call by its sha256 lists", async () => {
+    const call = {
+      ...row("2026-12-03T14:12:00Z", "knowledge.source.exclude", {
+        name: "board-calls",
+        add: 1,
+        remove: 1,
+        address_sha256s: ["hX"],
+        released_sha256s: ["hY"],
+      }),
+      actor: "human:ana@acme.com",
+    };
+    vi.mocked(listDocumentAudit).mockResolvedValueOnce({
+      rows: [call],
+      document_hmacs: ["kY"],
+      document_sha256s: ["hY"],
+    });
+    open();
+    await checkAddress("https://drive.google.com/file/d/2QrS/view");
+    expect(await screen.findByText(/^Let back in on .* by ana@acme\.com\.$/)).toBeInTheDocument();
   });
 
   it("says when nothing was recorded", async () => {

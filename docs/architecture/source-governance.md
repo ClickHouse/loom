@@ -1223,16 +1223,32 @@ deadline has passed, and a namespace it leaves with maps to rewrite marks the pa
 ### Audit rows and pass ids
 
 Each document a pass removes or defers leaves one `knowledge.document.removed` or
-`knowledge.document.deferred` audit row with the sha256 of its address
-(`address_sha256`), its item time and type, the cause, the source's name and the pass id;
-the purge worker's `knowledge.document.purged` row carries `address_sha256`,
-`purge_cause` and the purge's own pass id. The opt-out leg's purge of the versions below
-a rewritten map's head writes the same row with `older_versions: true`, since the map
-stays. No row holds a title, an address or an upstream id. The release leg's
-`knowledge.delete` row names its documents by their hashes in `address_sha256s`, with
-reason `legal_hold_released` and its pass id, and so do a
-source retirement's `knowledge.delete` row and a `knowledge.source.exclude` row
-(`address_sha256s` for the addresses excluded, `released_sha256s` for those let back in).
+`knowledge.document.deferred` audit row with the keyed hash of its address
+(`address_hmac`), its item time and type, the cause, the source's name and the pass id;
+the purge worker's `knowledge.document.purged` row carries `address_hmac`, `purge_cause`
+and the purge's own pass id. The opt-out leg's purge of the versions below a rewritten
+map's head writes the same row with `older_versions: true`, since the map stays. No row
+holds a title, an address, an upstream id or an unkeyed hash of an address. The release
+leg's `knowledge.delete` row names its documents by their keyed hashes in
+`address_hmacs`, with reason `legal_hold_released` and its pass id, and so do a source
+retirement's `knowledge.delete` row and a `knowledge.source.exclude` row (`address_hmacs`
+for the addresses excluded, `released_hmacs` for those let back in), a
+`knowledge.document.rewritten` row and an `erasure.hold_wait.finished` row
+(`address_hmac`).
+
+The keyed hash is `removal_audit.address_hmac`: the hex HMAC-SHA-256 of the compact JSON
+`["<org>","<namespace>","<address>"]`, the address as stored and the namespace the row is
+filed under, keyed by the HMAC-SHA-256 of `document-audit` under the root secret
+(`audit.keyed`). An address can end in an upstream title's words, a person's name or a
+slugged email address among them, and `loom.audit_log` outlives every erasure, so a reader
+of the log cannot confirm a guessed address without the secret. A namespace admin's
+document check and whoever may change a source's exclusion list make the server hash an
+address they choose, so the value binds the org and the namespace: a guess hashed in one
+namespace matches no row of another. A rotated root secret, or an absorb under another
+org name, gives every address another value, and a check matches no row written before
+it. A row an earlier build wrote names the address by its sha256 (`address_sha256`,
+`address_sha256s`, `released_sha256s`), and the check and the dashboard still read it
+([rolling upgrades](rolling-upgrades.md), rule 1085).
 
 The Events tab of the audit log draws the rows of one pass as one line, grouped by
 namespace, event type and pass id, and for a removal or a deferral by cause too: one pass

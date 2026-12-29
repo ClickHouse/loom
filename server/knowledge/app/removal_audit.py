@@ -1,7 +1,9 @@
 """The audit rows of document removals: one per document removed for privacy, deferred
-by a legal hold, or purged. A row names the document by the sha256 of its address, never
-by its title, address or upstream id, so the trail outlives the document without
-holding what was removed, and names how the removal was decided where its record does."""
+by a legal hold, or purged. A row names the document by a keyed hash of its address
+(`address_hmac`), never by its title, address, upstream id or an unkeyed hash of its
+address, so the trail outlives the document without holding what was removed or a value
+a reader can confirm a guessed address against, and names how the removal was decided
+where its record does."""
 
 from __future__ import annotations
 
@@ -27,11 +29,35 @@ DEFERRED = "knowledge.document.deferred"
 # (`audit.keyed`): a protocol constant, since another label gives every stored row another
 # value.
 REQUESTER_AUDIT_LABEL = b"removal-requester-audit"
+# The label of the keyed hash an audit row names a document's address by (`address_hmac`):
+# a protocol constant, since another label gives every stored row another value and a
+# document check then matches no row written before.
+DOCUMENT_AUDIT_LABEL = b"document-audit"
 
 
 def address_sha256(source_uri: str) -> str:
-    """sha256 of the UTF-8 address as stored: case-sensitive, never normalized here."""
+    """sha256 of the UTF-8 address as stored: case-sensitive, never normalized here. The
+    key the stores hold a document's records by; an audit row, which every reader of its
+    namespace reads, names the address by `address_hmac` instead."""
     return hashlib.sha256(source_uri.encode("utf-8")).hexdigest()
+
+
+def address_hmac(org: str, namespace: str, source_uri: str) -> str:
+    """The keyed hash an audit row names the document at `source_uri` in `namespace` by:
+    the hex HMAC-SHA-256 of the compact JSON `[org, namespace, source_uri]`, the address as
+    stored (case-sensitive, never normalized), under the key `audit.keyed` derives from
+    the root secret and the label `document-audit`. An address can end in an upstream
+    title's words, a person's name or a slugged email address among them, and
+    `loom.audit_log` outlives the document and every erasure, so an unkeyed hash would let
+    any reader of the row confirm a guessed address. A namespace admin's document check
+    (`audit.list` `document`) and whoever may change a source's exclusion list make the
+    server hash an address they choose and read the value back, so the value binds the
+    scope the row is read in, the org and the namespace the row is filed under: a guess
+    hashed in one namespace matches no row of another, and none of another org. A rotated
+    root secret, or an absorb under another org name, gives every address another value,
+    so a check matches no keyed row written before it."""
+    scoped = json.dumps([org, namespace, source_uri], separators=(",", ":"), ensure_ascii=False)
+    return audit.keyed(DOCUMENT_AUDIT_LABEL, scoped)
 
 
 def requester_hmac(org: str, namespace: str, address: str) -> str:
@@ -108,16 +134,17 @@ def _subject(row: RemovedRow, event_type: str, pass_id: str) -> dict[str, Any]:
         listing_digest=row.listing_digest,
         profile_digest=row.profile_digest,
     )
+    address = address_hmac(row.org, row.namespace, row.source_uri)
     if event_type == PURGED:
         return {
-            "address_sha256": address_sha256(row.source_uri),
+            "address_hmac": address,
             "purge_cause": row.cause,
             "pass_id": pass_id,
             **({"older_versions": True} if row.older_versions else {}),
             **decided,
         }
     return {
-        "address_sha256": address_sha256(row.source_uri),
+        "address_hmac": address,
         "item_time": row.item_time.isoformat() if row.item_time is not None else None,
         "item_type": row.item_type,
         "cause": row.cause,
@@ -131,10 +158,11 @@ async def audit_removed(
     rows: Sequence[RemovedRow], *, event_type: str, pass_id: str, actor: str
 ) -> None:
     """One audit row per document, one insert per (org, namespace) (`audit.emit_many`),
-    never a title or an upstream id. A failed write never raises; an event type other
-    than the three does. `knowledge.document.purged` names the cause `purge_cause`, as
-    `knowledge.restore` answers it, and adds `older_versions: true` for a purge of the
-    versions below the document's head alone."""
+    naming it by `address_hmac`, never by a title, an address or an upstream id. A failed
+    write never raises; an event type other than the three does.
+    `knowledge.document.purged` names the cause `purge_cause`, as `knowledge.restore`
+    answers it, and adds `older_versions: true` for a purge of the versions below the
+    document's head alone."""
     if event_type not in (PURGED, REMOVED, DEFERRED):
         raise ValueError(f"not a document removal event: {event_type!r}")
     scoped: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)

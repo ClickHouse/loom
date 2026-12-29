@@ -13919,6 +13919,11 @@ fn audit_list() {
         "audit.list:next_cursor"
     );
     assert_eq!(
+        encoded["document_hmacs"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "audit.list:document_hmacs"
+    );
+    assert_eq!(
         encoded["document_sha256s"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "audit.list:document_sha256s"

@@ -24,7 +24,7 @@ from server.identity.domain.label_settings_audit import names_an_admin
 from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
 from server.insights.store import audit as audit_repo
 from server.knowledge.app import mirrors, sources
-from server.knowledge.app.removal_audit import PURGED, address_sha256
+from server.knowledge.app.removal_audit import PURGED, address_hmac, address_sha256
 from server.knowledge.domain.source_links import document_addresses, is_slack_message_link
 from server.knowledge.domain.sources import normalize_name
 from server.memory.app.copy_rule_audit import readable_names
@@ -186,24 +186,28 @@ async def _document_check(input: AuditListInput) -> str | None:
     )
 
 
-async def _document_match(input: AuditListInput, ns: str) -> tuple[list[str], list[str]]:
-    """The (address hashes, addresses) the document check of namespace `ns` matches rows
-    on, for a call `_document_check` admitted. `document` takes every address the value
-    may name a stored document by; `document_source` with `document_day` the hashes of
-    that source's documents the day's `.removed` and `.deferred` rows name, ([], [])
-    when there are none."""
+async def _document_match(
+    input: AuditListInput, ns: str, mirrors_read: Sequence[str]
+) -> audit_repo.DocumentMatch:
+    """What the document check of namespace `ns` matches rows on, for a call
+    `_document_check` admitted. `document` takes every address the value may name a
+    stored document by, with its keyed hash in `ns` and in each of `mirrors_read`, the
+    mirrors whose purge rows the page reads (`address_hmac` binds the namespace a row is
+    filed under), and its sha256, which rows of an earlier build hold; `document_source`
+    with `document_day` the hashes of that source's documents the day's `.removed` and
+    `.deferred` rows name, all empty when there are none."""
     if input.document is not None:
         slack = is_slack_message_link(input.document)
         teams = await sources.slack_team_ids(input.org, ns) if slack else ()
         addresses = document_addresses(input.document, slack_team_ids=teams)
-        return [address_sha256(a) for a in addresses], addresses
+        keyed = [address_hmac(input.org, n, a) for n in (ns, *mirrors_read) for a in addresses]
+        return audit_repo.DocumentMatch(keyed, [address_sha256(a) for a in addresses], addresses)
     assert input.document_source is not None and input.document_day is not None
     # Stored lower-case, as every source op reads the name it is given.
     source = normalize_name(input.document_source)
-    hashes = await audit_repo.removed_on_day(
+    return await audit_repo.removed_on_day(
         input.org, ns, source, input.document_day, limit=MAX_DAY_DOCUMENTS
     )
-    return hashes, []
 
 
 async def org_wide_scope(org: str) -> tuple[str, dict[str, Any]] | None:
@@ -421,11 +425,13 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         scope_where, bound = org_wide
         params.update(bound)
     # Read after the scope gate: a call a history rule refuses reads no store.
-    document = await _document_match(input, checked) if checked is not None else None
-    matched = document[0] if document is not None else None
-    if document == ([], []):
-        # No document the day names; after the scope gate, which notes the read.
-        return AuditListOutput(rows=[], next_cursor=None, document_sha256s=[])
+    document = await _document_match(input, checked, held) if checked is not None else None
+    matched: dict[str, Any] = {}
+    if document is not None:
+        matched = {"document_hmacs": document.hmacs, "document_sha256s": document.sha256s}
+        if document.empty():
+            # No document the day names; after the scope gate, which notes the read.
+            return AuditListOutput(rows=[], next_cursor=None, **matched)
     read_page = partial(
         audit_repo.list_page,
         input.org,
@@ -456,4 +462,4 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     # A page that may hold a mirror's rows says which they are whatever the projection.
     always = frozenset({"ts", "mirror"} if input.mirror_purges else {"ts"})
     project_rows(rows, AuditListRow, input.fields, always=always)
-    return AuditListOutput(rows=rows, next_cursor=next_cursor, document_sha256s=matched)
+    return AuditListOutput(rows=rows, next_cursor=next_cursor, **matched)

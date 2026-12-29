@@ -41,7 +41,7 @@ from server.knowledge.app import assigned_sources as assigned
 from server.knowledge.app import conformance, mail_access, mirrors, source_windows, worker_spec
 from server.knowledge.app import source_retirements as cleanup
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256
+from server.knowledge.app.removal_audit import address_hmac
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import (
     ASSIGNMENT,
@@ -1233,7 +1233,7 @@ def test_removing_an_assigned_source_queues_its_retirement(registry: _Registry) 
         "reason": "removed",
         "mechanism": "source_removed",
         "profile_digest": DIGEST,
-        "address_sha256s": [address_sha256(uri) for uri in page],
+        "address_hmacs": [address_hmac(ORG, HOME, uri) for uri in page],
     }
 
 

@@ -28,7 +28,7 @@ type FixtureRow = Omit<AuditEntry, "subject" | "request_id"> & { subject: Record
 type Line = { label: string; actor: string; cause: string; item_type: string; item_time: string };
 type Case = {
   name: string;
-  /** The hashes `audit.list` answers in `document_sha256s`. */
+  /** The hashes `audit.list` answers in `document_hmacs` and `document_sha256s`. */
   matched?: string[];
   rows: FixtureRow[];
   kinds?: SourceKinds;
@@ -45,7 +45,7 @@ type Fixture = {
   cases: Case[];
   day: {
     rows: FixtureRow[];
-    groups: { address_sha256: string; item_time: string; sentence: string; until?: string; timeline: Line[] }[];
+    groups: { address: string; item_time: string; sentence: string; until?: string; timeline: Line[] }[];
   };
   zoom_links: [string, boolean][];
 };
@@ -87,9 +87,7 @@ describe("documentVerdict over the shared fixtures", () => {
   it("groups a day's rows by transcript in meeting order", () => {
     if (fixture === null) return;
     const groups = dayGroups(wire(fixture.day.rows));
-    expect(groups.map((g) => [g.address, g.itemTime])).toEqual(
-      fixture.day.groups.map((g) => [g.address_sha256, g.item_time]),
-    );
+    expect(groups.map((g) => [g.address, g.itemTime])).toEqual(fixture.day.groups.map((g) => [g.address, g.item_time]));
     groups.forEach((g, i) => {
       const known = new Set([g.address]);
       expect(documentVerdict(g.rows, fixture.kinds, known, WHEN, NOW)?.sentence).toBe(drawn(fixture.day.groups[i]));
@@ -115,7 +113,7 @@ const row = (event_type: string, subject: Record<string, unknown>, namespace = "
 });
 const removed = (cause: string, pass_id = "p_1", source = "weekly-planning") =>
   row("knowledge.document.removed", {
-    address_sha256: `h${at}`,
+    address_hmac: `h${at}`,
     item_time: "2026-11-04T15:00:00",
     item_type: "meeting_transcript",
     cause,
@@ -163,10 +161,10 @@ describe("groupRows", () => {
 
   it("labels deferrals, purges and decision cascades", () => {
     const deferred = [1, 2, 3].map(() =>
-      row("knowledge.document.deferred", { address_sha256: "h", cause: "retention", pass_id: "p_4", source: "a" }),
+      row("knowledge.document.deferred", { address_hmac: "h", cause: "retention", pass_id: "p_4", source: "a" }),
     );
     const purged = [1, 2].map(() =>
-      row("knowledge.document.purged", { address_sha256: "h", purge_cause: "retention", pass_id: "p_5" }),
+      row("knowledge.document.purged", { address_hmac: "h", purge_cause: "retention", pass_id: "p_5" }),
     );
     const cascade = [row("decision.cascade", { memory_id: "m", action: "retired", pass_id: "p_6" })];
     expect(groupRows([...deferred, ...purged, ...cascade], false).map((i) => labelText(i))).toEqual([
@@ -181,7 +179,7 @@ describe("groupRows", () => {
   it("labels a retention pass's rewritten threads", () => {
     const rewritten = [4, 1].map((turns) =>
       row("knowledge.document.rewritten", {
-        address_sha256: "h",
+        address_hmac: "h",
         cause: "retention",
         pass_id: "p_7",
         turns,
@@ -206,7 +204,7 @@ describe("groupRows", () => {
   it("labels an attribution opt-out's rewritten meetings", () => {
     const rewritten = [3, 1, 0].map((turns) =>
       row("knowledge.document.rewritten", {
-        address_sha256: "h",
+        address_hmac: "h",
         cause: "attribution_opt_out",
         pass_id: "oo_1",
         turns,
@@ -235,7 +233,7 @@ describe("groupRows", () => {
       [{ purge_cause: "attribution_opt_out", pass_id: "oo_2" }, "from 2 meetings for the attribution opt-out"],
     ];
     for (const [subject, want] of passes) {
-      const purged = ["a", "b"].map((h) => row("knowledge.document.purged", { address_sha256: h, ...subject }));
+      const purged = ["a", "b"].map((h) => row("knowledge.document.purged", { address_hmac: h, ...subject }));
       const [item] = groupRows(purged, false);
       expect(labelText(item)).toBe(`Older versions purged ${want}`);
     }
@@ -246,7 +244,7 @@ describe("groupRows", () => {
   it("splits an erasure's older-version purges from its whole purges", () => {
     const purged = [true, false, true].map((older, i) =>
       row("knowledge.document.purged", {
-        address_sha256: `h${i}`,
+        address_hmac: `h${i}`,
         purge_cause: "erasure",
         pass_id: "e_2",
         mechanism: "erasure",

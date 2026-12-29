@@ -79,8 +79,9 @@ REWRITE_LABELS: Final[Mapping[str, str]] = {
 
 Row = Mapping[str, Any]
 When = Callable[[object], str]
-# The document's own address hashes: those `audit.list` answers it matched rows on, or a
-# day's transcript's. They tell which list of an exclusion row names it.
+# The document's own address hashes: those `audit.list` answers it matched rows on
+# (`document_hmacs` and `document_sha256s`), or a day's transcript's. They tell which list
+# of an exclusion row names it.
 Known = frozenset[str]
 
 
@@ -139,6 +140,23 @@ def _hashes(value: object) -> set[str]:
     return {h for h in value if isinstance(h, str)} if isinstance(value, list) else set()
 
 
+def _address_of(s: Mapping[str, Any]) -> str:
+    """The hash a per-document row names its document by: the keyed hash
+    (`address_hmac`), or the sha256 a row of an earlier server holds; '' for none."""
+    return _text(s.get("address_hmac")) or _text(s.get("address_sha256"))
+
+
+def _released(s: Mapping[str, Any]) -> set[str]:
+    """The hashes an exclusion row lets back in, in either form."""
+    return _hashes(s.get("released_hmacs")) | _hashes(s.get("released_sha256s"))
+
+
+def _named(s: Mapping[str, Any]) -> set[str]:
+    """Every hash a row names a document by, in either form."""
+    listed = _hashes(s.get("address_hmacs")) | _hashes(s.get("address_sha256s"))
+    return {_address_of(s)} | listed | _released(s)
+
+
 def is_preview(row: Row) -> bool:
     """A row that deleted nothing: a dry run or a preview."""
     s = subject_of(row)
@@ -163,10 +181,10 @@ def _removal_of(row: Row, rows: Sequence[Row]) -> dict[str, Any]:
         return subject_of(row)
     if row.get("event_type") != PURGED:
         return {}
-    address = subject_of(row).get("address_sha256")
+    address = _address_of(subject_of(row))
     for other in rows:
         s = subject_of(other)
-        if other.get("event_type") == REMOVED and address and s.get("address_sha256") == address:
+        if other.get("event_type") == REMOVED and address and _address_of(s) == address:
             return s
     return {}
 
@@ -208,9 +226,10 @@ def _rewrite_counts(row: Row) -> tuple[int, int]:
 
 def _let_back_in(row: Row, known: Known) -> bool:
     """Whether an exclusion row lets the document back in rather than excludes it: its
-    `released_sha256s` holds one of the document's hashes. One call may exclude one
-    document and let another back in, and a check finds the row by one of its two lists."""
-    return bool(known & _hashes(subject_of(row).get("released_sha256s")))
+    `released_hmacs` (`released_sha256s` on a row of an earlier server) holds one of the
+    document's hashes. One call may exclude one document and let another back in, and a
+    check finds the row by one of its two lists."""
+    return bool(known & _released(subject_of(row)))
 
 
 def _changed_nothing(row: Row) -> bool:
@@ -368,20 +387,18 @@ def _timeline_line(entry: Mapping[str, str]) -> str:
 def _day_groups(rows: Sequence[Row]) -> list[tuple[str, str, list[Row]]]:
     """(address hash, item time, rows) per transcript of the day, in item-time order: the
     day's hashes are those of the `.removed` and `.deferred` rows; a row joins the group
-    of its `address_sha256`, or of each of the day's hashes its lists name."""
+    of the hash it names its document by (`_address_of`), or of each of the day's hashes
+    its lists name."""
     shown = [r for r in rows if not is_preview(r)]
     started: dict[str, str] = {}
     for row in shown:
         s = subject_of(row)
-        address = _text(s.get("address_sha256"))
+        address = _address_of(s)
         if row.get("event_type") in (REMOVED, DEFERRED) and address:
             started[address] = started.get(address) or _text(s.get("item_time"))
     groups: dict[str, list[Row]] = {h: [] for h in started}
     for row in shown:
-        s = subject_of(row)
-        named = {_text(s.get("address_sha256"))}
-        named |= _hashes(s.get("address_sha256s")) | _hashes(s.get("released_sha256s"))
-        for address in sorted(named & started.keys()):
+        for address in sorted(_named(subject_of(row)) & started.keys()):
             groups[address].append(row)
     order = sorted(started, key=lambda h: (not started[h], started[h], h))
     return [(h, started[h], groups[h]) for h in order]
@@ -465,7 +482,10 @@ async def _read(
             cursor = page.get("next_cursor")
             if not cursor or len(rows) >= MAX_ROWS:
                 known = frozenset(
-                    h for h in page.get("document_sha256s") or () if isinstance(h, str)
+                    h
+                    for field in ("document_hmacs", "document_sha256s")
+                    for h in page.get(field) or ()
+                    if isinstance(h, str)
                 )
                 return kinds, rows[:MAX_ROWS], known, notes
 

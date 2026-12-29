@@ -3905,8 +3905,8 @@ for everyone. So no token searches, reads or exports a mirror, and the threat mo
 rows hold for every token. A platform admin's `audit.list` that names a namespace with
 `mirror_purges` also reaches the `knowledge.document.purged` rows of every mirror the
 namespace has had, a forgotten one included, each answered under the namespace with
-`mirror: true`, never under the mirror's name. A row names its document by the sha256 of its address, its cause and the
-pass that purged it (an erasure's id), so an operator can take the documents an erasure
+`mirror: true`, never under the mirror's name. A row names its document by a keyed hash
+of its address (`address_hmac`), its cause and the pass that purged it (an erasure's id), so an operator can take the documents an erasure
 purged in a mirror out of backups and snapshots kept outside Loom. Every other caller,
 and every caller with auth off, is refused the field with the same 403 whatever the
 namespace. A mirror has no directory row and appears in no namespace

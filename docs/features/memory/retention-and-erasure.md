@@ -2087,13 +2087,18 @@ are not held: those that quote the person go at once, even from a held document.
 
 Backups and snapshots kept outside Loom still hold the documents the erasure purged. Each
 purge leaves a `knowledge.document.purged` audit row naming the document by
-`address_sha256`, the sha256 of its address, with `purge_cause` and `pass_id`, the
-erasure id; a row with `older_versions: true` purged the versions below a head that
-stays. Read them with `audit.list` naming each namespace, `event_type` set to
-`knowledge.document.purged`, and match the addresses you hold by their sha256. The
-documents of an included mirror line live only in the mirror, so the namespace's rows do
-not name them: a platform admin adds `mirror_purges: true`, which answers the mirror's
-purge rows under the namespace with `mirror: true`
+`address_hmac`, a hash of its address keyed by the root secret, with `purge_cause` and
+`pass_id`, the erasure id; a row with `older_versions: true` purged the versions below a
+head that stays. Read them with `audit.list` naming each namespace, `event_type` set to
+`knowledge.document.purged`, and match an address you hold by giving it as `document`,
+which hashes it on the server; an operator who holds the root secret computes the same
+value offline ([audit rows and pass
+ids](../../architecture/source-governance.md#audit-rows-and-pass-ids)). A row an earlier
+build wrote holds the address's sha256 (`address_sha256`) instead. The documents of an
+included mirror line live only in the mirror, so the namespace's rows do not name them: a
+platform admin adds `mirror_purges: true`, which answers the mirror's purge rows under the
+namespace with `mirror: true`, and with `document` also hashes the address in each of
+those mirrors
 ([reading the trail](../observability/audit.md#reading-the-trail)).
 
 In the dashboard, **Erase data**, **One user id, across the org** shows the receipt's
@@ -2347,8 +2352,10 @@ Every document deleted for privacy, by its source's retention, after deletion at
 store, by an exclusion rule, a Slack channel change, the opt-out reaction or an erasure,
 leaves one `knowledge.document.removed` audit row, and its purge a
 `knowledge.document.purged` row. A removal a legal hold defers leaves
-`knowledge.document.deferred` instead. Each names the document by the sha256 of its
-address (`address_sha256`), with the cause and the pass id, and the first and last add
+`knowledge.document.deferred` instead. Each names the document by a hash of its address
+keyed by the root secret and bound to the row's org and namespace (`address_hmac`; a row
+an earlier build wrote holds the address's sha256, `address_sha256`), with the cause and
+the pass id, and the first and last add
 the item type, the item time (a meeting's start) and the source's name. Each also names
 how the removal was decided (`mechanism`: `retention`, `lookup` for a deletion at the
 store, `rule`, `scope_change`, `opt_out`, `erasure`, `revocation`) and the reader profile
@@ -2356,7 +2363,8 @@ digest when the source has one. A source's retirement of a document its store no
 lists adds the same to its `knowledge.delete` row: `listing` with the listing's item count
 and digest (`listing_count`, `listing_digest`), or `lookup`, `feed`, `scope_change`,
 `privacy_exclusion`, `source_removed` or `revocation`. No row holds a title, an address or
-an upstream id, so the trail outlives the document without keeping what was removed.
+an upstream id, and no row holds a hash a reader can compute from a guessed address, so
+the trail outlives the document without keeping what was removed.
 
 A purge of only the versions below a kept document's head, which a speaker erasure and
 the attribution opt-out run after their rewrite, adds `older_versions: true` to its
@@ -2370,13 +2378,15 @@ without it reads as a document deleted for good.
 the namespace and gives the document's address, or a Google Drive or Slack link to it.
 The server matches each form the value can take (as typed, without its query, a Docs or
 Drive link's `/edit` and `/view` forms, a Slack permalink's thread and channel day in
-each workspace the namespace's Slack sources read) against the rows' address hashes, and
-against the clear addresses of person deletes, moves, restores and source retirements. A
-delete by a person, a move, an exclusion from a source and its letting back in, a restore,
-the delete a released hold lets run and an erasure that waited for a hold are found the
-same way. The answer's `document_sha256s` names the hashes the rows were matched on (null
-on a read without `document`), so a client tells which list of an exclusion row names the
-document: one call may exclude one document and let another back in. **Check a document**
+each workspace the namespace's Slack sources read) against the rows' address hashes,
+which it computes from the forms it was given, and against the clear addresses of person
+deletes, moves, restores and source retirements. A delete by a person, a move, an
+exclusion from a source and its letting back in, a restore, the delete a released hold
+lets run and an erasure that waited for a hold are found the same way. The answer's
+`document_hmacs` names the keyed hashes the rows were matched on, and `document_sha256s`
+the sha256s the rows an earlier build wrote hold (each null on a read without
+`document`), so a client tells which list of an exclusion row names the document: one
+call may exclude one document and let another back in. **Check a document**
 in the dashboard's audit log and the SDK's `loom audit document` print the newest of them
 as one sentence, then each row, newest first. A move's sentence names the place the
 document went to a reader of that place, and reads "Moved to another namespace" to any

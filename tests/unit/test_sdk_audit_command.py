@@ -61,9 +61,7 @@ def test_the_day_groups_of_the_fixture() -> None:
     another order than their meetings."""
     rows = _wire_rows(DAY["rows"])
     groups = cli_audit._day_groups(rows)
-    assert [(h, t) for h, t, _ in groups] == [
-        (g["address_sha256"], g["item_time"]) for g in DAY["groups"]
-    ]
+    assert [(h, t) for h, t, _ in groups] == [(g["address"], g["item_time"]) for g in DAY["groups"]]
     for (address, _, members), want in zip(groups, DAY["groups"], strict=True):
         known = frozenset({address})
         verdict = cli_audit._verdict(
@@ -302,7 +300,7 @@ def test_a_full_day_says_it_shows_the_first_100(
 ) -> None:
     removed = DAY["rows"][2]
     rows = [
-        {**removed, "subject": {**removed["subject"], "address_sha256": f"{i:064x}"}}
+        {**removed, "subject": {**removed["subject"], "address_hmac": f"{i:064x}"}}
         for i in range(100)
     ]
     wired(SOURCES, _page(rows))

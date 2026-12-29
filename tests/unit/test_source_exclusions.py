@@ -26,7 +26,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import catalog_tags, mirrors, source_sync
 from server.knowledge.app import source_exclusions as app
 from server.knowledge.app import sources as source_ops
-from server.knowledge.app.removal_audit import address_sha256, requester_hmac
+from server.knowledge.app.removal_audit import address_hmac, address_sha256, requester_hmac
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import sources as domain
 from server.knowledge.domain.assigned_source import assigned_prefix, assigned_uri
@@ -174,7 +174,7 @@ def test_excluding_retires_the_copy_at_once(
     assert library.copies(src.source_id) == [kept]
     assert library.deletes == [[gone]] and wrote == [1]
     # One audit row for the retirement: the source, the count, why and the address's
-    # hash, which a document check matches; no address.
+    # keyed hash, which a document check matches; no address.
     (row,) = library.audits
     assert row["event_type"] == "knowledge.delete"
     assert row["subject"].pop("pass_id").startswith("p_")
@@ -185,7 +185,7 @@ def test_excluding_retires_the_copy_at_once(
         "reason": "excluded",
         "mechanism": "privacy_exclusion",
         "profile_digest": ops.DIGEST,
-        "address_sha256s": [address_sha256(gone)],
+        "address_hmacs": [address_hmac(ORG, HOME, gone)],
     }
     # An address already on the list is no error and changes nothing.
     again = _exclude(add=[gone])
@@ -525,9 +525,9 @@ def test_only_who_may_remove_the_source_changes_its_list(
 
 
 def test_the_op_is_audited() -> None:
-    """Fails when the op writes no audit row, its subject carries an address, an upstream
-    id or a title, or it leaves out the hashes of the addresses excluded and let back in
-    (a document check finds the row by them)."""
+    """Fails when the op writes no audit row, its subject carries an address, an unkeyed
+    hash of one, an upstream id or a title, or it leaves out the keyed hashes of the
+    addresses excluded and let back in (a document check finds the row by them)."""
     op = OPERATIONS_BY_NAME["knowledge.source.exclude"]
     assert op.audit is True and op.required_role.name == "WRITER" and not op.idempotent
     uri = assigned_uri("11111111-2222-4333-8444-000000000005", "page-1")
@@ -546,10 +546,12 @@ def test_the_op_is_audited() -> None:
         "remove": 1,
         "excluded": 4,
         "retired": 1,
-        "address_sha256s": [address_sha256(uri)],
-        "released_sha256s": [address_sha256("source-doc:gone")],
+        "address_hmacs": [address_hmac(ORG, HOME, uri)],
+        "released_hmacs": [address_hmac(ORG, HOME, "source-doc:gone")],
     }
-    assert uri not in json.dumps(subject) and "source-doc" not in json.dumps(subject)
+    stored = json.dumps(subject)
+    assert uri not in stored and "source-doc" not in stored
+    assert address_sha256(uri) not in stored and address_sha256("source-doc:gone") not in stored
 
 
 def _mirrored(

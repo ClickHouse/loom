@@ -26,8 +26,8 @@ const RESTORE_WINDOW_MS = 89 * 24 * 3600_000;
 /** Source name → kind, from the namespace's source list; a name it lacks reads "the source". */
 export type SourceKinds = Readonly<Record<string, string>>;
 /** The document's own address hashes: those `audit.list` answers it matched rows on
- *  (`document_sha256s`), or a day's transcript's. They tell which list of an exclusion row
- *  names it. */
+ *  (`document_hmacs` and `document_sha256s`), or a day's transcript's. They tell which list
+ *  of an exclusion row names it. */
 export type KnownHashes = ReadonlySet<string>;
 type Row = Pick<AuditEntry, "ts" | "event_type" | "actor" | "subject"> & { namespace?: string };
 
@@ -48,6 +48,12 @@ export function subjectRecord(raw: unknown): Record<string, unknown> {
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const hashes = (v: unknown): Set<string> =>
   new Set(Array.isArray(v) ? v.filter((h): h is string => typeof h === "string") : []);
+/** The hash a per-document row names its document by: the keyed hash (`address_hmac`), or
+ *  the sha256 a row of an earlier server holds; "" for none. */
+const addressOf = (s: Record<string, unknown>): string => text(s["address_hmac"]) || text(s["address_sha256"]);
+/** The hashes an exclusion row lets back in, in either form. */
+const released = (s: Record<string, unknown>): Set<string> =>
+  new Set([...hashes(s["released_hmacs"]), ...hashes(s["released_sha256s"])]);
 const plural = (n: number, one: string, many = `${one}s`) => (n === 1 ? one : many);
 
 /** The words an event type's group reads as, where the dashboard calls it something else. */
@@ -183,10 +189,10 @@ export function isZoomLink(value: string): boolean {
 function removalOf(row: Row, rows: readonly Row[]): Record<string, unknown> {
   if (row.event_type === REMOVED || row.event_type === DEFERRED) return subjectRecord(row.subject);
   if (row.event_type !== PURGED) return {};
-  const address = text(subjectRecord(row.subject)["address_sha256"]);
+  const address = addressOf(subjectRecord(row.subject));
   for (const other of rows) {
     const s = subjectRecord(other.subject);
-    if (other.event_type === REMOVED && address && s["address_sha256"] === address) return s;
+    if (other.event_type === REMOVED && address && addressOf(s) === address) return s;
   }
   return {};
 }
@@ -232,11 +238,12 @@ export function rewriteCounts(row: Row): [number, number] {
 }
 
 /** Whether an exclusion row lets the document back in rather than excludes it: its
- *  `released_sha256s` holds one of the document's hashes. One call may exclude one document
- *  and let another back in, and a check finds the row by one of its two lists. */
+ *  `released_hmacs` (`released_sha256s` on a row of an earlier server) holds one of the
+ *  document's hashes. One call may exclude one document and let another back in, and a
+ *  check finds the row by one of its two lists. */
 function letBackIn(row: Row, known: KnownHashes): boolean {
-  const released = hashes(subjectRecord(row.subject)["released_sha256s"]);
-  return [...known].some((h) => released.has(h));
+  const back = released(subjectRecord(row.subject));
+  return [...known].some((h) => back.has(h));
 }
 
 /** A preview, or a restore that restored nothing. */
@@ -400,14 +407,14 @@ export interface DayGroup<R> {
 }
 
 /** One group per transcript of the day, in item-time order: the day's hashes are those of
- *  the `.removed` and `.deferred` rows; a row joins the group of its `address_sha256`, or
- *  of each of the day's hashes its lists name. */
+ *  the `.removed` and `.deferred` rows; a row joins the group of the hash it names its
+ *  document by (`addressOf`), or of each of the day's hashes its lists name. */
 export function dayGroups<R extends Row>(rows: readonly R[]): DayGroup<R>[] {
   const shown = rows.filter((r) => !isPreview(r));
   const started = new Map<string, string>();
   for (const row of shown) {
     const s = subjectRecord(row.subject);
-    const address = text(s["address_sha256"]);
+    const address = addressOf(s);
     if ((row.event_type === REMOVED || row.event_type === DEFERRED) && address)
       started.set(address, started.get(address) || text(s["item_time"]));
   }
@@ -415,9 +422,10 @@ export function dayGroups<R extends Row>(rows: readonly R[]): DayGroup<R>[] {
   for (const row of shown) {
     const s = subjectRecord(row.subject);
     const named = new Set([
-      text(s["address_sha256"]),
+      addressOf(s),
+      ...hashes(s["address_hmacs"]),
       ...hashes(s["address_sha256s"]),
-      ...hashes(s["released_sha256s"]),
+      ...released(s),
     ]);
     for (const address of [...named].sort()) groups.get(address)?.push(row);
   }
