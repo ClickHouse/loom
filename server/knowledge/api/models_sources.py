@@ -5392,7 +5392,8 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
         default=None,
         description="To a namespace admin: the bots enrolled on the source and the group "
         "audiences each reads its per-item copies under, [] for none; null to anyone else, "
-        "and on a source that takes no enrolment and holds none.",
+        "to every caller while sign-in is off, and on a source that takes no enrolment and "
+        "holds none.",
     )
     # Whether the worker of a source assigned to a worker subject also reads its users and
     # groups in identity turns (`identity_stream`, set by `worker_assign`); false for every

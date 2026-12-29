@@ -5852,12 +5852,17 @@ async def _audience_admission_shown(
     src: KnowledgeSource, viewer: _WorkerViewer
 ) -> list[KnowledgeSourceAudienceEnrolmentStored] | None:
     """The source's enrolments, to the namespace's admin, of a source that takes one or
-    holds some: who answers for each binding is theirs to see; None to anyone else."""
+    holds some: who answers for each binding is theirs to see. As `reads_as`, only on a
+    deployment that requires sign-in and a call that carries a principal, since with
+    sign-in off the grant check passes any role, and, as the owner, only on a request that
+    can be marked. None to anyone else."""
     from server.knowledge.app import audience_admission  # it imports this module
 
     if not src.audience_admission and not audience_admission.admits(src):
         return None
-    if not await viewer.admin(src):
+    if not settings.auth_actually_required() or current_auth() is None:
+        return None
+    if not request_work.mark_mirrored() or not await viewer.admin(src):
         return None
     return audience_admission.stored_shown(src.audience_admission)
 
