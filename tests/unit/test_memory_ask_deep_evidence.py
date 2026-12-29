@@ -918,6 +918,157 @@ async def test_a_hit_of_another_namespace_opens_no_row_of_this_one() -> None:
     assert await _fetch(ch, _search(), elsewhere) == [] and ch.calls == []
 
 
+_SHADOW = "ns~derived"
+_ALICE_HOME = ("a", "alice", "-", "home")
+
+
+class _StoredCH:
+    """Answers the two reads of `fetch_raw_evidence` from rows stored by namespace, as
+    ClickHouse does: the links read takes the memories its `rows` term names under the
+    names its label condition reads (`lk_n`), then their links stored under the namespace
+    it binds (`ns`); the evidence read, the turns of its ids stored under that namespace."""
+
+    def __init__(
+        self,
+        memories: list[tuple[str, tuple[str, ...], str]],
+        links: list[tuple[str, str, str, str]],
+        turns: list[tuple[str, str, str]],
+    ) -> None:
+        self.memories = memories  # (namespace, (agent, user_id, session_id, key), memory_id)
+        self.links = links  # (namespace, memory_key, memory_id, evidence_id)
+        self.turns = turns  # (namespace, evidence_id, content)
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        params = dict(params or {})
+        self.calls.append((sql, params))
+        if "FROM loom.memory_belief_sources" in sql:
+            named = {
+                (row[-1], memory_id)
+                for name, row, memory_id in self.memories
+                if name in params["lk_n"] and row in params["rows"]
+            }
+            return [
+                {
+                    "memory_key": key,
+                    "memory_id": memory_id,
+                    "own_key": True,
+                    "support_type": "extracted_from",
+                    "char_start": 0,
+                    "char_end": 10,
+                    "evidence_id": evidence_id,
+                }
+                for name, key, memory_id, evidence_id in self.links
+                if name == params["ns"] and (key, memory_id) in named
+            ]
+        return [
+            {
+                "evidence_id": evidence_id,
+                "role": "user",
+                "observed_at": "2026-01-01 00:00:00",
+                "content": content,
+            }
+            for name, evidence_id, content in self.turns
+            if name == params["ns"] and evidence_id in params["ids"]
+        ]
+
+
+def _stored_world() -> _StoredCH:
+    """Alice's row of `home` in the namespace and her labelled row of it in the shadow,
+    each linked to its own turn, and Bob's row of `plain` in the namespace. The capture
+    that stored the labelled row stored its turns in the shadow beside it, and Bob's fact
+    of that capture links one of them from the namespace."""
+    return _StoredCH(
+        memories=[
+            ("ns", _ALICE_HOME, "id-home"),
+            (_SHADOW, _ALICE_HOME, "id-home-labelled"),
+            ("ns", ("a", "bob", "-", "plain"), "id-plain"),
+        ],
+        links=[
+            ("ns", "home", "id-home", "ev-home"),
+            (_SHADOW, "home", "id-home-labelled", "ev-apart"),
+            ("ns", "plain", "id-plain", "ev-plain"),
+            ("ns", "plain", "id-plain", "ev-apart"),
+        ],
+        turns=[
+            ("ns", "ev-home", "the namespace's turn"),
+            (_SHADOW, "ev-apart", "the labelled turn"),
+            ("ns", "ev-plain", "bob's turn"),
+        ],
+    )
+
+
+def _labels(monkeypatch: pytest.MonkeyPatch, *, shadow_read: bool) -> None:
+    """A caller whose labels read a set of the shadow, or none of it."""
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={_SHADOW: (7,)} if shadow_read else {})
+
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+
+def _labelled_hit(key: str, user: str) -> _MemorySearchHit:
+    """A hit on a labelled row, which the reply names by its target and which is stored in
+    the target's derived shadow."""
+    hit = _row_hit(key, user)
+    hit._row_namespace = _SHADOW
+    return hit
+
+
+async def _opened(ch: _StoredCH, *hits: _MemorySearchHit) -> list[tuple[tuple[str, ...], str]]:
+    turns = await fetch_raw_evidence(
+        search_input=_search(),
+        hits=hits,
+        max_chars_per_memory=1000,
+        max_chars_total=5000,
+        held_out=True,
+        ch=ch,
+    )
+    return sorted((t.memory_keys, t.content) for t in turns)
+
+
+async def test_a_labelled_hit_opens_the_turns_stored_beside_it_in_the_shadow(monkeypatch) -> None:
+    """A capture stores a labelled fact's links and turns in the target's derived shadow,
+    so the pass reads them there, under the caller's label condition, and never opens
+    another row of the hit's key. Fails when both reads bind the target, which opens the
+    namespace's row of the key for the labelled hit and the labelled turn for none."""
+    _labels(monkeypatch, shadow_read=True)
+    ch = _stored_world()
+    assert await _opened(ch, _labelled_hit("home", "alice")) == [(("home",), "the labelled turn")]
+    assert [params["ns"] for _sql, params in ch.calls] == [_SHADOW, _SHADOW]
+    assert ch.calls[0][1]["rows"] == [_ALICE_HOME]
+
+
+async def test_a_hit_of_the_namespace_reads_as_it_did_beside_a_labelled_one(monkeypatch) -> None:
+    """A hit of the namespace's own rows is read by the statements and parameters it is
+    read by alone, and a turn stored in the shadow opens only under the labelled fact
+    whose link is stored beside it: a fact of the namespace that links it reaches it by no
+    read of the namespace. Fails when the two hits share one read."""
+    _labels(monkeypatch, shadow_read=True)
+    alone = _stored_world()
+    assert await _opened(alone, _row_hit("plain", "bob")) == [(("plain",), "bob's turn")]
+    ch = _stored_world()
+    assert await _opened(ch, _row_hit("plain", "bob"), _labelled_hit("home", "alice")) == [
+        (("home",), "the labelled turn"),
+        (("plain",), "bob's turn"),
+    ]
+    assert [call for call in ch.calls if call[1]["ns"] == "ns"] == alone.calls
+
+
+async def test_a_hit_stored_in_a_shadow_the_caller_does_not_read_opens_nothing(
+    monkeypatch,
+) -> None:
+    """No search serves such a hit, and the pass reads no name the caller's label condition
+    leaves out, nor the hit's key under another name. Fails when the hit's rows are read
+    under the target, which opens the namespace's row of its key."""
+    _labels(monkeypatch, shadow_read=False)
+    ch = _stored_world()
+    assert await _opened(ch, _labelled_hit("home", "alice")) == []
+    assert ch.calls == []
+
+
 async def test_two_rows_of_one_key_keep_their_turns_and_their_caps_apart() -> None:
     ch = _FakeCH(
         [

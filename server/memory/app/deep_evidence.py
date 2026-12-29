@@ -16,7 +16,8 @@ Shape:
    ranked candidates, so the pass always has something to open. Each candidate's
    excerpt is fenced as a memory's text is, whatever class its row names.
 2. `fetch_raw_evidence` — the evidence rows linked to those memory rows, not to every
-   row of their keys: scoped rows first (`extracted_from`, `lexical_support`), window
+   row of their keys, read under the name each row is stored in (a labelled row's
+   derived shadow): scoped rows first (`extracted_from`, `lexical_support`), window
    rows only if nothing scoped exists, bounded per memory and in total by the characters
    of the block the synthesizer reads, each turn counted with its date, keys, role and
    markers, so a whole-window memory cannot expand into its whole conversation, nor a
@@ -46,12 +47,13 @@ from typing import Any, Final
 
 from server.core import label_scope
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import scope_and
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.knowledge.app.source_corpus import LostCorpus
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search.named_memories import (
     MemoryTerm,
     links_of,
+    memory_name,
     memory_terms,
     names_memory,
 )
@@ -308,16 +310,20 @@ def join_links_to_evidence(
                 "source_class": str(ev.get("source_class") or ""),
             }
         )
-    out.sort(
-        key=lambda r: (
-            r["memory_key"],
-            r["memory_id"],
-            r["support_type"] not in _SCOPED_SUPPORT,
-            not r["scoped_span"],
-            r["observed_at"],
-        )
-    )
+    out.sort(key=_joined_order)
     return out[:cap]
+
+
+def _joined_order(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    """Where a joined row sorts: by memory (its key, then its id), scoped support types
+    first, a real span before a (0,0) one, then oldest first."""
+    return (
+        row["memory_key"],
+        row["memory_id"],
+        row["support_type"] not in _SCOPED_SUPPORT,
+        not row["scoped_span"],
+        row["observed_at"],
+    )
 
 
 def _shown_keys(link: Mapping[str, Any], cited: Mapping[str, Sequence[str]]) -> tuple[str, ...]:
@@ -427,6 +433,50 @@ def _bounded_turns(
     return out
 
 
+def _by_stored_name(
+    hits: Sequence[Any], namespace: str, readable: Collection[str]
+) -> dict[str, list[Any]]:
+    """`hits` by the name the memory each one names is stored under (`memory_name`): the
+    request's namespace, or for a labelled row its derived shadow. A name the request's
+    label condition reads no row of (`readable`) keeps none."""
+    by_name: dict[str, list[Any]] = {}
+    for h in hits:
+        by_name.setdefault(memory_name(h, namespace)[0], []).append(h)
+    return {name: by_name[name] for name in sorted(by_name) if name in readable}
+
+
+async def _joined_under(
+    client: Any,
+    search_input: MemorySearchInput,
+    name: str,
+    hits: Sequence[Any],
+    held: label_scope.LabelScope,
+    read_scope: ReadFilters,
+    *,
+    held_out: bool,
+) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """The links of the memories `hits` name, stored under `name`, joined to the turns
+    stored there (`join_links_to_evidence`), with the keys of the records that cite each
+    memory (`memory_terms`). A turn another name holds is not joined: a link of the
+    namespace can name a turn a capture stored in the shadow, which only a labelled fact's
+    link opens."""
+    base: dict[str, Any] = {"org": search_input.org, "ns": name}
+    in_scope = scope_and(read_scope, base)
+    linked = dict(base)
+    by_key, by_id, cited = memory_terms(hits, search_input, linked)
+    links_sql = label_scope.fill(
+        _links_sql(by_key, by_id, in_scope, held_out=held_out), held, linked
+    )
+    links = await client.query_all(links_sql, params=linked)
+    ids = sorted({str(r.get("evidence_id") or "") for r in links} - {""})
+    evidence = (
+        await client.query_all(_evidence_sql(in_scope), params={**base, "ids": ids}) if ids else []
+    )
+    # Every link joined once: the scoped-first rule reads them all, and the hold and the
+    # row cap follow it.
+    return join_links_to_evidence(links, evidence, cap=len(links)), cited
+
+
 async def fetch_raw_evidence(
     *,
     search_input: MemorySearchInput,
@@ -437,14 +487,21 @@ async def fetch_raw_evidence(
     ch: Any | None = None,
 ) -> list[EvidenceTurn]:
     """The source turns of the memory rows that `hits` name, scoped rows first, bounded.
-    `search_input` is the search that served them. A hit of another namespace opens none:
-    both reads are of the request's namespace. Nor does a computed row, an entity summary or
-    an injected chunk: its key names no memory. When `held_out` (the ask's pool holds
-    probationary rows out), a turn probation holds is not opened either (`_unheld_rows`):
-    its row leaves before the caps below read it, and still counts for the scoped-first
-    rule, so a memory whose scoped turn is held opens no window turn in its place.
+    `search_input` is the search that served them. A hit of another namespace opens none.
+    Nor does a computed row, an entity summary or an injected chunk: its key names no memory.
+    When `held_out` (the ask's pool holds probationary rows out), a turn probation holds is
+    not opened either (`_unheld_rows`): its row leaves before the caps below read it, and
+    still counts for the scoped-first rule, so a memory whose scoped turn is held opens no
+    window turn in its place.
 
-    Two keyed reads, no FINAL: the links of those rows (a key-prefix read on
+    A capture stores a labelled fact, its links and its turns in the namespace's derived
+    shadow, so the hits are read by the name their memory is stored under, each name by
+    its own two reads, and only a name the request's label condition reads
+    (`label_scope.read_names`): the request's namespace, and the shadow when the caller's
+    labels read a set of it. A hit's links are read under its name alone and its turns
+    are joined under it, so no read opens another row of its key.
+
+    Two keyed reads a name, no FINAL: the links of those rows (a key-prefix read on
     `memory_belief_sources`, latest version per `(memory_key, evidence_id)` by `LIMIT 1 BY`,
     the tombstone filter outside), then the evidence rows for those ids (a read of
     `memory_evidence` by `evidence_id`, latest version per id, tombstone outside; the
@@ -467,29 +524,24 @@ async def fetch_raw_evidence(
     from server.core.ch import get_client
 
     client = ch or get_client()
-    base: dict[str, Any] = {"org": org, "ns": namespace}
-    in_scope = scope_and(request_scope(), base)
-    linked = dict(base)
-    by_key, by_id, cited = memory_terms(hits, search_input, linked)
+    read_scope = request_scope()
+    joined: list[dict[str, Any]] = []
+    cited: dict[str, list[str]] = {}
     try:
         held = await label_scope.scope(org, [namespace])
-        links_sql = label_scope.fill(
-            _links_sql(by_key, by_id, in_scope, held_out=held_out), held, linked
-        )
-        links = await client.query_all(links_sql, params=linked)
-        ids = sorted({str(r.get("evidence_id") or "") for r in links} - {""})
-        evidence = (
-            await client.query_all(_evidence_sql(in_scope), params={**base, "ids": ids})
-            if ids
-            else []
-        )
+        readable = label_scope.read_names(held)
+        for name, named in _by_stored_name(hits, namespace, readable).items():
+            rows, citing = await _joined_under(
+                client, search_input, name, named, held, read_scope, held_out=held_out
+            )
+            joined += rows
+            for memory_id, keys in citing.items():
+                cited.setdefault(memory_id, []).extend(keys)
     except Exception as e:  # noqa: BLE001 — fail-open, keep the excerpt answer
         degradations.partial("memory.ask", "raw_evidence_dropped", e)
         log.warning("deep-evidence fetch failed (fail-open): %s", e)
         return []
-    # Every link joined once: the scoped-first rule reads them all, and the hold and the
-    # row cap follow it.
-    joined = join_links_to_evidence(links, evidence, cap=len(links))
+    joined.sort(key=_joined_order)
     # A memory that has any scoped row never opens its window rows: the
     # window is the fallback and only worth reading when it is all
     # there is. A scoped row the hold leaves out is one too.
