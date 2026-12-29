@@ -1654,9 +1654,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     # ---- Knowledge: bulk + dedup ----
     "knowledge.list": (
-        "Enumerate stored documents (source_uri + title), of the namespace or of several "
-        "(`namespaces`) as one list, each row naming its namespace, newest first by write "
-        'time, or by the document\'s date with `order: "recent"`. Use for inventory '
+        "List stored documents by namespace and source_uri. Use collection.list to find a "
+        "collection's namespace, knowledge.get to read a row, or knowledge.source.list for "
+        "connections. Include other namespaces with `namespaces`. Newest write first, or "
+        'document date with `order: "recent"`. Use for inventory '
         "questions. Use `uri_contains` for a partial filename in any case. "
         "For semantic recall use loom_search. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
@@ -3481,10 +3482,11 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Memories are searched with memory.search."
     ),
     "knowledge.list": (
-        "Enumerate the namespace's documents (source_uri and title), or several "
-        "namespaces' (`namespaces`) as one list, for an inventory, newest first by write "
-        'time, or by the document\'s date with `order: "recent"`. For content search '
-        "them with knowledge.search. Use `uri_contains` for a partial filename in any case. "
+        "List stored documents (namespace, source_uri, title). Use loom_fetch with the "
+        "row's namespace and source_uri to read it. Include other namespaces with "
+        '`namespaces`. Newest write first or document date with `order: "recent"`. '
+        "Search content with knowledge.search. Use `uri_contains` for a partial filename "
+        "in any case. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
         "and, in `prefixes`, its subfolders with their document counts, in path order. "
         + STALE_LIST

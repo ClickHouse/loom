@@ -60,6 +60,25 @@ def test_complete_four_calls_in_search_order(routes: dict[str, Capture], arm: st
     assert result["estimated_tokens"] <= 400
 
 
+@pytest.mark.parametrize("arm", ["connections", "weighted", "ppr", "connections_delivery"])
+def test_replay_keeps_unscored_steps_already_in_the_pool(
+    routes: dict[str, Capture], arm: str
+) -> None:
+    case = routes["four-calls"]
+    case.ranked.extend(["serialize", "convert", "validate"])
+    result = evaluate(case, arm, 400)
+    assert result["ids"] == [
+        "handler",
+        "writer",
+        "convert",
+        "validate",
+        "serialize",
+        "write_record",
+    ]
+    assert result["candidates"] == 3 and result["recall_at_5"] == 1
+    assert result["estimated_tokens"] <= 400
+
+
 @pytest.mark.parametrize(
     "query", ["", "handler writer", "Trace writer to handler", "Trace Handler to writer"]
 )

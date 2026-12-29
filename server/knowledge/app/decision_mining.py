@@ -25,6 +25,13 @@ its backfill pages the namespace's live uploads, and it mines with the deploymen
 period and daily budget under its own lease, its spend and ledger rows booked to its id.
 Turning the switch off stops it before its next document, as a source's does.
 
+Per-item sources. A per-item source's documents live in its namespace's mirror
+(`mining.mines_per_item`): its scan and backfill read the mirror, and each document is
+mined into the mirror, each decision keyed by the document's list origin and read only by
+the people that list admits. Until every live process reads such a decision there
+(`decision_gates.per_item_ready`), its rows wait in state `waiting` with reason
+`rollout`, no model called.
+
 Mining. Each source's ripe rows are mined one at a time under the source's own lease,
 up to `MINING_CONCURRENCY` sources of an org at once and `PASS_CONCURRENCY` in all, every
 org's at the same time, while the pass has read time left.
@@ -103,7 +110,7 @@ from server.core.ch_params import chunks
 from server.core.datetimes import as_aware_utc, parse_iso_aware, utc_now
 from server.core.errors import LLMDisabledError
 from server.identity.app import upload_mining
-from server.knowledge.app import collection_wide_ack, mining_budget
+from server.knowledge.app import collection_wide_ack, mining_budget, mirrors
 from server.knowledge.app.anchor_pass import DIRTY_GRACE_S
 from server.knowledge.app.mining_budget import TurnBudget
 from server.knowledge.app.source_sync import SourceTally, as_source
@@ -114,8 +121,8 @@ from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
     copy_tag,
+    has_home,
     home,
-    is_assigned,
     json_object,
     served,
 )
@@ -459,10 +466,14 @@ async def mining_sources(
     source withheld for an acknowledgement or a declaration past its deadline
     (`collection_wide_ack.withheld`) mines nothing until a person acknowledges or declares.
     Then the uploads of each of the namespaces `uploads`, with the deployment's quiet
-    period and budget."""
+    period and budget. A per-item source names its namespace's mirror, where its documents
+    live; one whose namespace has no mirror holds no document and is left out."""
     rows = await controls_store.read_controls_across(org, [(s.namespace, s.name) for s in eligible])
     found = []
-    for s in eligible:
+    # A per-item source's documents live in its namespace's mirror; one with none holds none.
+    for s in await mirrors.homed_all(org, eligible):
+        if not has_home(s):
+            continue
         raw = controls_domain.mining_json_of(
             rows.get((s.namespace, s.name)), kind=s.kind, source_id=s.source_id
         )
@@ -584,17 +595,19 @@ async def _forget_stopped(kept: set[str], result: MiningPassResult) -> None:
 
 
 class _Homes:
-    """Where an org's mining sources' documents live: each source by its namespace and
-    the tag that marks a document its own (`copy_tag`), and a namespace's uploads by the
-    namespace."""
+    """Where an org's mining sources' documents live: each source by its home (`home`: its
+    namespace, or a per-item source's mirror) and the tag that marks a document its own
+    (`copy_tag`), and a namespace's uploads by the namespace."""
 
     def __init__(self, sources: Iterable[Mining]) -> None:
         sources = list(sources)
-        self.by_tag = {(m.src.namespace, copy_tag(m.src)): m for m in sources if not m.is_uploads}
+        self.by_tag = {home(m.src): m for m in sources if not m.is_uploads}
         self.uploads = {m.src.namespace: m for m in sources if m.is_uploads}
         self.by_namespace: dict[str, list[Mining]] = defaultdict(list)
-        for m in [*self.by_tag.values(), *self.uploads.values()]:
-            self.by_namespace[m.src.namespace].append(m)
+        for (namespace, _tag), m in self.by_tag.items():
+            self.by_namespace[namespace].append(m)
+        for namespace, m in self.uploads.items():
+            self.by_namespace[namespace].append(m)
         self.namespaces = sorted(self.by_namespace)
 
     def owner(self, namespace: str, head: MiningHead) -> Mining | None:
@@ -615,9 +628,10 @@ async def _backfill(m: Mining, homes: _Homes, clock: PassClock, result: MiningPa
     """Page `m`'s stored documents (a namespace's uploads: its live uploads) into pending
     rows from where its backfill stands, up to BACKFILL_PAGES pages while `clock`'s
     discovery share lasts, keeping where it stands after each full page; whether the source
-    has no more."""
+    has no more. A source's documents are read at its home (`home`)."""
     src = m.src
     key = _position_key(m.sid)
+    stored_at = src.namespace if m.is_uploads else home(src)[0]
     # Its last writer, a reset at the start or a page, may be another process's pass a
     # moment ago: a replica behind on a reset answers where an earlier backfill ended.
     with sequential_reads():
@@ -627,9 +641,9 @@ async def _backfill(m: Mining, homes: _Homes, clock: PassClock, result: MiningPa
             uris = await source_store.upload_addresses(src.org, src.namespace, after, BACKFILL_PAGE)
         else:
             uris = await source_store.page_addresses(
-                src.org, src.namespace, copy_tag(src), after, BACKFILL_PAGE
+                src.org, stored_at, copy_tag(src), after, BACKFILL_PAGE
             )
-        await _pend(src.org, homes, [(src.namespace, u) for u in uris], result)
+        await _pend(src.org, homes, [(stored_at, u) for u in uris], result)
         if len(uris) < BACKFILL_PAGE:
             return True
         after = uris[-1]
@@ -1031,6 +1045,8 @@ class _Turn:
     # `_settled` takes in place of judging it again: what it reads holds for the turn.
     judged: dict[tuple[str, str, str], MiningRow | None] = field(default_factory=dict)
     left_out: int = 0
+    # Whether a per-item source's documents may be mined (`decision_gates.per_item_ready`).
+    per_item_ready: bool = False
 
     def not_mined(self, row: MiningRow, head: MiningHead) -> str:
         """Why the source's options leave the document out, or leave it to wait for its
@@ -1161,7 +1177,8 @@ async def _mine_source(
                 budget = await TurnBudget.open(
                     src.org, src.namespace, src.source_id, m.budget_usd, utc_now()
                 )
-                turn = _Turn(m, channels, budget, facets)
+                ready = mining.mines_per_item(src) and await decision_gates.per_item_ready()
+                turn = _Turn(m, channels, budget, facets, per_item_ready=ready)
                 turn.rolling_copies = await _record_rolling(turn, rows, heads)
                 try:
                     await _mine_rows(turn, rows, heads, clock, may_write, result)
@@ -1268,6 +1285,7 @@ async def _mine_row(
         report = await asyncio.create_task(
             _mine_one(
                 src,
+                row.doc_namespace,
                 row.source_uri,
                 clock.read_deadline,
                 may_write,
@@ -1414,8 +1432,9 @@ async def _settle_as(
 ) -> MiningRow | None:
     """The row as it is settled at `revision` with no model call: mined there already with
     no decision asked to be compared again, left out by the source's options,
-    machine-authored, or waiting (for its facets, its chunks, its channel's notice or
-    every live build to keep its label); None for a row that goes to the extractor, a
+    machine-authored, or waiting (for its facets, its chunks, its channel's notice, every
+    live build to read a per-item decision in its mirror (`_PER_ITEM_ROLLOUT_WAIT`) or every
+    live build to keep its label); None for a row that goes to the extractor, a
     rolling copy's wait aside (`_rolling_wait`). The one judgement both the settling and a
     rolling source's record of what its turn mines (`_record_rolling`) read."""
     if _mined_there(row, revision):
@@ -1433,6 +1452,9 @@ async def _settle_as(
         return _waited(row, revision, "not_searchable")
     if hold := mining.notice_hold(turn.m.src, row.source_uri, turn.channels):
         return _waited(row, revision, _HOLD_REASONS[hold])
+    if mining.mines_per_item(turn.m.src) and not turn.per_item_ready:
+        # No decision of a mirror is read through its item's list on an older build.
+        return _waited(row, revision, _PER_ITEM_ROLLOUT_WAIT)
     fleet_wait = (row.reason, row.revision) == (_ROLLOUT_WAIT, revision)
     if fleet_wait and not await decision_gates.removals_ready():
         # Its label would wait again: no model call before every live build keeps it.
@@ -1462,6 +1484,9 @@ async def _not_now(turn: _Turn, result: MiningPassResult) -> _Stop | None:
 
 # Why a chat document waits for its channel's notice, by `mining.notice_hold`'s answer.
 _HOLD_REASONS = {"notice": "pending_notice", "no_entry": "no_entry"}
+# Why a per-item source's row waits for every live build to read a decision in a mirror
+# through its item's list (`decision_gates.per_item_ready`).
+_PER_ITEM_ROLLOUT_WAIT = "rollout"
 # Why a row waits for a label no live build may keep yet (`ExtractReport.label_wait`).
 _ROLLOUT_WAIT = "label:rollout_incomplete"
 # Why a rolling source's copy waits: for its next derivation, the decisions mined from it
@@ -1563,6 +1588,7 @@ async def _queue(
 
 async def _mine_one(
     src: KnowledgeSource,
+    doc_namespace: str,
     uri: str,
     read_deadline: float,
     may_write: Callable[[], bool],
@@ -1571,7 +1597,8 @@ async def _mine_one(
     compare_again: Sequence[str] = (),
     rolling_copy: rolling.Recorded | None = None,
 ) -> ExtractReport:
-    """`extract_document` on one document, comparing the decisions `compare_again` names
+    """`extract_document` on one document of `src` stored in `doc_namespace` (its
+    namespace, or a per-item source's mirror), comparing the decisions `compare_again` names
     with the link scopes again (`MiningRow.compare_keys`), a rolling copy as
     `_record_rolling` recorded it alone (`rolling_copy`), its spend billed to the
     source's namespace, which the cap reads, and kept in `spend`, whether the run ends or
@@ -1589,7 +1616,7 @@ async def _mine_one(
     try:
         report = await extract_document(
             src.org,
-            src.namespace,
+            doc_namespace,
             uri,
             dry_run=False,
             read_deadline=read_deadline,
@@ -1610,7 +1637,7 @@ async def _mine_one(
             emit_worker_cost_event_for(
                 org=src.org, namespace=src.namespace, operation=f"worker.{WORKER}", started=started
             )
-    await speaker_saga.after_mined(src.org, src.namespace, uri)
+    await speaker_saga.after_mined(src.org, doc_namespace, uri)
     return report
 
 
@@ -1644,7 +1671,7 @@ async def _still_mines(m: Mining) -> bool:
             return False
         rows = (
             await controls_store.read_controls(src.org, src.namespace, [src.name])
-            if is_assigned(fresh)
+            if mining.switch_in_controls(fresh)
             else {}
         )
     raw = controls_domain.mining_json_of(

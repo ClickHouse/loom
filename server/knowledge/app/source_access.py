@@ -1407,6 +1407,25 @@ def _reads_mirrors(auth: AuthInfo | None, namespaces: Sequence[str]) -> bool:
     )
 
 
+def serves_copies(namespaces: Sequence[str]) -> bool:
+    """Whether the caller's own read of `namespaces`, under no audience, may be served a
+    mirrored copy at all, decided before any read: a per-item scope that admits items and
+    a read that may plan mirrors (`_plans_mirrors`). `prepare` serves such a read, and
+    one other: a bot's read under a group audience (`audience_admission.audience_read`),
+    for which this is false, is served copies through the bot's bindings alone, and a
+    per-item decision, which a read folds in only where this holds, never."""
+    return per_item_scope.current().items is per_item_scope.Items.ADMITTED and _plans_mirrors(
+        namespaces
+    )
+
+
+def _plans_mirrors(namespaces: Sequence[str]) -> bool:
+    """Whether this request's read of `namespaces` may plan mirrored copies, its per-item
+    scope aside: no audience, and a caller whose own read reads mirrors
+    (`_reads_mirrors`)."""
+    return not reach.narrowed() and _reads_mirrors(current_auth(), namespaces)
+
+
 def audience_mirrors_unasked(namespaces: Sequence[str]) -> list[str]:
     """Of `namespaces`, those a read under the request's audience asks about
     (`note_audience_mirrors`), each once under the open tally (`mirrors_unasked`): none
@@ -1480,11 +1499,13 @@ async def prepare(
     plan = ReadPlan(org, keeps_stale=keeps, counts_left_out=counts_left_out and read is None)
     auth = current_auth()
     plan._auth = auth
-    if (
-        not (serves or (counts_left_out and scope.counts))
-        or auth is None
-        or (reach.narrowed() and read is None)
-        or not _reads_mirrors(auth, namespaces)
+    # The caller's own read (`serves_copies`), or a bot's under a group audience through
+    # its bindings (`read`); a read that counts what the scope leaves out plans the same
+    # mirrors under a scope that counts.
+    if auth is None or not (
+        serves_copies(namespaces)
+        or (read is not None and _reads_mirrors(auth, namespaces))
+        or (counts_left_out and scope.counts and _plans_mirrors(namespaces))
     ):
         return plan
     # The request's query tag stays: a tag set here would outlive this step and take the

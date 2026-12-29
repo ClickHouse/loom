@@ -2311,8 +2311,9 @@ class ErasureRunningError(LoomServerError):
     item pinned again or marked drifted) while an erasure of the namespace or of an item's
     namespace that row names, or of the person who drew the items when it copies an item
     row, is unfinished or finished after the request began. A content shard's writer
-    answers it while its namespace's directory row is `dropping`
-    (docs/architecture/content-directory.md)."""
+    answers it while its namespace's directory row is `dropping`, and
+    `knowledge.legal_hold.place` while an erasure of a content namespace the hold would keep
+    is between its hold read and its key deletion (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409

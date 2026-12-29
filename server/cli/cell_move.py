@@ -77,12 +77,13 @@ class Refused(Exception):
 
 
 class Lifted(Exception):
-    """`apply` lifted its window before the flip: the source serves the org again, the
-    target keeps its verified units (exit 3). The text ends with what the operator does
-    next."""
+    """`apply` lifted its window before the flip, or stopped before the window began: the
+    source serves the org, the target keeps its verified units (exit 3). The text ends with
+    what the operator does next; `reason` is the text before it."""
 
     def __init__(self, reason: str, then: str = "run it again") -> None:
         super().__init__(f"{reason}; {then}")
+        self.reason = reason
 
 
 class Unfinished(Exception):
@@ -102,6 +103,12 @@ class FenceLeft(Exception):
 class StoreUnopened(Exception):
     """A cell's store did not open; names the store and the error's type, never a value
     from the cell's settings (exit 4)."""
+
+
+class LiftFailed(Exception):
+    """`apply` stopped between the drain and the flip and its lift failed: the source's row
+    stays under the move, and the same command lifts first (exit 4). The text gives the
+    stop's cause."""
 
 
 @dataclass
@@ -1005,6 +1012,9 @@ def _run(
         except (cell_move_copy.CopyFailed, Blocked) as e:
             print(f"{name}: stopped: {e}", file=sys.stderr)
             return 5
+        except LiftFailed as e:
+            print(f"{name}: stopped: {e}; run the same command again", file=sys.stderr)
+            return 4
         except asyncio.CancelledError:
             print(f"{name}: stopped; run the same command again", file=sys.stderr)
             raise

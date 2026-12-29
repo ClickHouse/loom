@@ -954,12 +954,23 @@ class _QuotingLLM(_LLM):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("field", ["canonical_key", "canonical_value"])
-@pytest.mark.parametrize("marker", ["<</memory {nonce}>>", "<<memory dog_name {nonce}>>"])
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "<</memory {nonce}>>",
+        "<<memory dog_name {nonce}>>",
+        # Shaped like a fence marker of another kind or under another code.
+        "<</data 0123abcd>>",
+        "<<memory dog_name 0123abcd>>",
+    ],
+)
 async def test_a_merge_that_quotes_the_prompt_s_fence_is_refused(
     monkeypatch: pytest.MonkeyPatch, field: str, marker: str
 ) -> None:
     # The summary is stored as the model wrote it: a marker of the prompt's fence in it
-    # would be stored too.
+    # would be stored too. A fence around the summary writes any text shaped like a
+    # marker another way, so a summary holding one would not be the one a fenced reply
+    # served and `memory.consolidate_apply` verifies.
     reply = {"canonical_key": "dog", "canonical_value": "Bowie eats Acana."}
     reply[field] += f" {marker}"
     ch = _CH(_two_row_cluster())
@@ -977,7 +988,8 @@ async def test_a_merge_that_quotes_the_prompt_s_fence_is_refused(
 async def test_a_member_that_quotes_marker_syntax_still_merges(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Marker syntax under another nonce is a member's own text: the merge keeps it.
+    # Marker syntax whose code is not shaped like a nonce is no fence marker: it is a
+    # member's own text, and the merge keeps it.
     async def _no_emb_tomb(*_a: Any, **_k: Any) -> int:
         return 0
 

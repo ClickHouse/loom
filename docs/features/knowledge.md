@@ -7,6 +7,40 @@ Put the document in knowledge and a short claim pointing at it in memory. A memo
 belongs here ([writing memories](./memory/writing.md)). A plan or a handoff for work in progress belongs in a session
 brief or a task instead ([plans and handoffs](./plans-and-handoffs.md)).
 
+## Find a document, a collection or a source
+
+A **document** is an item you can read. A **collection** groups documents with
+the same audience. A **source** connects an external service to a namespace or
+collection. It can import documents or answer live searches. Start in
+**Documents**. Choose a collection to see its files and **Sources** to see
+its connections. **About this place** gives you the namespace to use in code.
+Titles can repeat, so use the namespace from the result.
+
+| Task                      | CLI                                                    | Python SDK on `agent.knowledge`             | HTTP operation under `POST /v1/` |
+| ------------------------- | ------------------------------------------------------ | ------------------------------------------- | -------------------------------- |
+| Find readable collections | `loom docs collections`                                | `collections()`                             | `collection.list`                |
+| Browse stored documents   | `loom docs ls --namespace col-handbook --order recent` | `list(namespace="col-handbook")`            | `knowledge.list`                 |
+| Open a document           | `loom docs cat --namespace col-handbook guide.md`      | `get("guide.md", namespace="col-handbook")` | `knowledge.get`                  |
+| Check document sources    | `loom docs sources --namespace col-handbook`           | `sources(namespace="col-handbook")`         | `knowledge.source.list`          |
+
+The **Sources** count and `loom docs sources` cover the entries on the **Sources**
+tab, including source workers that read live. The **Live** tab lists the separate
+connections returned by `live.source.list`.
+
+Pass `--json` for structured CLI results. [Collection counts](#collection-document-counts)
+exclude child collections and mirrored copies. Even when the count is zero,
+use `knowledge.list` to find what you can read. Pass the returned `next_cursor`
+as `--cursor` to continue the collection list. In TypeScript,
+`paginate(cursor => client.collection.list({ org, cursor, include_document_counts: true }))`
+yields each collection. Use its `namespace` with `client.knowledge.list({ org, namespace })`
+or `client.knowledge.sourceList({ org, namespace })`.
+
+For a question about content, call `loom_search`. To read a match, pass its
+`namespace` and `source_uri` to `loom_fetch`. For an inventory, call
+`collection.list` then `knowledge.list` in the chosen collection. A collection
+grant gives access to collection-wide copies. A source that checks access per
+person can return different documents to different collection members.
+
 ## How do agents search documents beside their code?
 
 Register a document source on the repository's trunk code namespace. Its synced documents
@@ -412,7 +446,7 @@ operation.
   choice, or `loom knowledge source add --private-teams-attested`
   ([syncing a tracker's teams](#syncing-a-trackers-teams)).
 - `knowledge.source.held` ([reference](../reference/operations/knowledge.md#knowledgesourceheld)):
-  in the dashboard, the Document sources page, where a source's **Held (N)** link (or
+  in **Documents → Sources**, where a source's **Held (N)** link (or
   **Held values…** in a mirrored source's row menu) lists each held value masked and
   releases or purges it; `loom sources held` (the SDK CLI). Not served over MCP: only a
   namespace admin lets a credential back in ([held values](#held-values)).
@@ -4218,7 +4252,8 @@ that takes none. `acknowledgement_due_at` carries the deadline of a source that 
 declaration and when it was made. List and inspect also say who made it, in
 `upstream_rights_by`, as the audit row of the update or assignment that stored it names
 the caller (absent when that row cannot be read, as after `LOOM_RETENTION_AUDIT_LOG_DAYS`
-ages it out), and the card shows the declaration with who made it and when. They say,
+ages it out; a read of the audit log that fails also names `declarers_unread` in
+`degraded`), and the card shows the declaration with who made it and when. They say,
 in `public_grant`, whether a `public` grant on the source's own collection opens it, and
 the column and the card then name that grant in place of the count. A `public` grant on a
 collection above opens only that collection, so it changes nothing here. The source card's
@@ -5943,11 +5978,20 @@ once mining is on, a channel told a notice without it is read and not mined (sta
 ([turning mining on](../guides/slack-channels.md#turning-mining-on)). Turning mining on
 for one waits for every process to run a build that holds such channels back
 (`OVERLOADED`, `rollout_incomplete`). `list` and `inspect` answer `mine_decisions` for
-every source. It is `false` for a mirrored source, which is never mined, and
-`knowledge.source.update` refuses `true` for one, and for a rolling Drive source
-(`BAD_CONFIG`). On a source of the `crawl` credential mode it also refuses `false` named
-alone (`BAD_CONFIG`): the switch changes nothing there, and an update of such a source
-registers it again.
+every source. A mirrored or observed source mines too, but for a person's connected
+account: each item's decisions are stored in the namespace's mirror and read only by the
+people that item's list admits
+([per-item decisions](../architecture/decision-lineage.md#per-item-decisions)). Its switch
+is read from its controls, as a worker source's is, and never from its registration: an
+add stores its origin's default there, controls that hold no switch read off, and a
+namespace admin turns it on or off with `mine_decisions` sent alone or with `mining`
+(`OVERLOADED`, `rollout_incomplete` until every live process mines such a source); the
+source card says who reads its decisions. `knowledge.source.update` refuses `true` for a
+person's connected account and for a mirrored or observed rolling Drive source
+(`BAD_CONFIG`). A source of the `crawl` credential mode takes no kind options, so it is a
+rolling Drive source, and the update also refuses `false` named alone there
+(`BAD_CONFIG`): the switch changes nothing, and an update of such a source registers it
+again.
 
 Nobody has to confirm a row: an unpinned extracted row is served as it is, and a later
 write of the document revises or retires the extractor's own rows. A frozen row (pinned,
@@ -5996,12 +6040,13 @@ worker subject takes it from the shape its first assignment declares (`email` fo
 `email_thread`, else `document`). A switch sent with the add or with the assignment that
 makes the source is stored as sent: one other than its origin's default as set by an
 admin, and one equal to it as the default, which is what the add that confirms a Slack
-notice sends. A source whose documents are never mined (a mirrored one) takes no default,
-stores off and refuses `true` (`BAD_CONFIG`). A rolling Drive source defaults off
-whatever its origin, with reason `rolling`: its decisions are removed with its window, so
-turning it on is an admin's act. The setting is live (`loom settings set
-knowledge_mine_decisions_default_origins meeting,chat`), and changing it changes no stored
-source.
+notice sends. A mirrored source takes the default for its origin too, stored with its
+controls. A source whose documents are never mined (a person's connected account, a
+mirrored or observed rolling Drive source) takes no default, stores off and refuses `true`
+(`BAD_CONFIG`). A native rolling Drive source defaults off whatever its origin, with reason
+`rolling`: its decisions are removed with its window, so turning it on is an admin's act.
+The setting is live (`loom settings set knowledge_mine_decisions_default_origins
+meeting,chat`), and changing it changes no stored source.
 
 A switch sent to `knowledge.source.worker_assign` is stored once every live process runs
 the decision mining worker (`OVERLOADED`, `rollout_incomplete` before). Before then the
@@ -6326,7 +6371,9 @@ with no usable model mines nothing. A source left for a later pass shows why in
 a document that waits shows `not_searchable`, `rolling_due` for a rolling copy whose
 decisions would come due within 7 hours (looked at again every 30 minutes until it is
 derived again), `rolling_unrecorded` for a rolling copy its turn could not record yet,
-`facets_pending` for a source with exclusion rules, `pending_notice` or
+`facets_pending` for a source with exclusion rules, `rollout` for a document of a
+per-item source until every live process reads a decision in the namespace's mirror
+through its item's list, `pending_notice` or
 `no_entry` for a Slack channel that waits for its notice, or
 `label:<reason>` while its decisions' label cannot be derived or kept yet
 ([labels](../architecture/labels.md#mined-decisions)): the label its document gives them,
@@ -6417,7 +6464,7 @@ A source's `sync` in `list` and `inspect` shows what its last turn did:
 | `extracted`                        | Documents mined at their revision, each with or without a decision.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `flagged_pinned`                   | 0: the decision mining worker counts the decision rows it tags `source-changed` rather than rewriting them (frozen, or with a recorded outcome) in its pass's outcome (`loom.worker_status`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `unextracted`                      | Documents given up on until they are written again: three failed tries, or too large for a pass.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `facets_pending`, `pending_notice`, `no_entry`, `label:<reason>`, `rederiving`) or is queued (`budget`, `paused`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `extract_error`                    | The newest reason a document of the source failed (`not_run`, `refused`, `out_of_time`, `too_large_for_pass`, `failed:<error>`), waits (`over_cap`, `switched_off`, `switch_unread`, `no_model`, `held`, `not_searchable`, `facets_pending`, `rollout`, `pending_notice`, `no_entry`, `label:<reason>`, `rederiving`) or is queued (`budget`, `paused`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 From the command line, `loom knowledge source list --namespace <namespace>` prints the
 op's answer as JSON on stdout and, for each source that holds files, these lines on
@@ -9858,31 +9905,65 @@ Search finds a passage; three other reads cover the rest of the work with a long
   citation of anything else (a chunk past `max_windows`, an index that does not exist,
   another document) is removed from `answer` and listed in `unsupported_citations`,
   since following it would read something the answer did not come from.
-  `cited_chunks` lists each chunk the kept citations name, with the document
-  `revision` the chunk was written as and, for an ingested file, its `locator`. A bracket
-  holding anything else, or naming a source with a blank, comma or semicolon, is prose
-  and stays as written (of nested brackets, the innermost is read). An answer that is
-  empty (no letter or digit) as written or once those citations are removed abstains
-  with `abstain_reason="empty_answer"`. A call sent again with the same idempotency key
-  runs again and answers from the documents its caller may read at that time.
+  Of a list, the items that name chunks read stay, and each other item is removed and
+  listed, so a kept list can be narrower than the one the model wrote; a list none of
+  whose items names a chunk read is removed and listed whole. A window holds documents
+  whose citations are kept or documents whose citations are not, never both, so the list
+  a window is cited by is kept whole or removed whole. Which documents those are is
+  decided over every document of the call, whether or not `max_windows` cuts the read. A
+  chunk's text is data in its window's prompt: it stands between markers that carry the
+  chunk's label, and each note is data in the prompt that folds it
+  ([prompt safety](../architecture/security.md#prompt-safety)). `window_chars` counts
+  each chunk with its markers, and the notes of one fold the same way. The label is the
+  document's address as the model reads it, then `#` and the chunk's index: a character
+  of the address other than a letter, a digit or one of `_ . : / @ + -` reads `_`, as
+  does a letter that renders as a blank. An address longer than 190 characters, and one
+  that cannot stand in a citation, reads as at most its first 173 characters, `.` and 16
+  hexadecimal characters of the SHA-256 of the whole address. The model cites a chunk by
+  its label, and `answer` and `citations` name it by its document's address as stored: a
+  chunk of `wiki/Refunds?rev=3`, which the model reads as `wiki/Refunds_rev_3#0`, is
+  cited as `[wiki/Refunds?rev=3#0]`. An address cannot stand in a citation when it holds
+  a blank, `,`, `;`, `[` or `]`, which end a citation's source, a character whose
+  compatibility form holds one of them (a full-width comma or bracket, or a spacing
+  accent such as `´`, whose form holds a blank), or a character a reader does not see
+  (such as a control or format character, the zero-width joiners among them, a variation
+  selector or a letter that renders as a blank). No citation of its chunks is kept: each
+  is removed from `answer` and listed in `unsupported_citations`, so a citation an
+  answer keeps holds the stored address of a document the call read. A document that
+  should be cited takes an address without those characters, such as a URL with each of
+  them percent-encoded, a blank as `%20`. An address that holds `#` is cited as stored,
+  and a citation's index or range is its last `#` field: `[guide#3#0]` cites chunk 0 of
+  `guide#3`. `unsupported_citations` holds each removed citation as the model wrote it.
+  `cited_chunks` lists each chunk the kept citations name by its address as stored, with
+  the document `revision` the chunk was written as and, for an ingested file, its
+  `locator`. Two documents of one call whose addresses read alike reach the model under
+  one label, so a citation of that form names neither: it is removed from `answer` and
+  listed in `unsupported_citations`, as a citation of a chunk that was not read is. A
+  bracket holding anything else, or naming a source with a blank, comma or semicolon, is
+  prose and stays as written (of nested brackets, the innermost is read). An answer that
+  is empty (no letter or digit) as written or once those citations are removed, or that
+  still changes on the eighth pass that grounds its brackets, abstains with
+  `abstain_reason="empty_answer"`. A call sent again with the same idempotency key runs
+  again and answers from the documents its caller may read at that time.
   With `datasets` (up to four, `source_uri`, `dataset_id` and an `alias`, as
   `knowledge.query` takes them; `source_uris` is then optional), the model reads the
-  task and the datasets' schemas and proposes a `knowledge.query` plan, which the
-  server checks and runs over every row; the result is a note the answer cites as
-  `[knowledge.query#1]`, and `calculations` returns it with its `receipt`. The model
-  never writes SQL, and a plan it proposes cannot name another dataset. It abstains
-  rather than guesses: `needs_clarification` when a dataset's schema needs an answer
-  (`knowledge.dataset_approve`), `ambiguous` when the model would need to ask which
-  column, unit, period or relation is meant (`clarification` holds the question), and
-  `invalid_plan` when no plan it proposes holds (it is told why once and tries again).
-  It needs a real LLM provider.
+  task and the datasets' schemas, their names as data, and proposes a `knowledge.query`
+  plan, which the server checks and runs over every row; the result is a note the answer
+  cites as `[knowledge.query#1]`, and `calculations` returns it with its `receipt`. The
+  model never writes SQL, and a plan it proposes cannot name another dataset. It
+  abstains rather than guesses: `needs_clarification` when a dataset's schema needs an
+  answer (`knowledge.dataset_approve`), `ambiguous` when the model would need to ask
+  which column, unit, period or relation is meant (`clarification` holds the question),
+  and `invalid_plan` when no plan it proposes holds (it is told why once and tries
+  again). It needs a real LLM provider.
 
 `memory.ask` also reads knowledge: it runs one hybrid knowledge search over the same
 namespace, a collection with the collections inside it, and appends the passages as a
 citable block, each named by its namespace when they come from several (per request
 `knowledge=false` opts out). It routes a summary-shaped question to
 `knowledge.synthesize` when the knowledge search concentrates on a few documents of one
-namespace, and reads them there. See [search and ask](./memory/search-and-ask.md).
+namespace, and reads them there; the answer then cites a chunk as that read's `answer`
+does. See [search and ask](./memory/search-and-ask.md).
 
 ### Reading an item's links
 
@@ -10441,7 +10522,7 @@ the sealing root, so with none set a write that would hold a value answers 422
 #### Held values
 
 A namespace admin lists the values a source's documents hold, and releases or purges each
-one, with `knowledge.source.held`: on the dashboard's Document sources page, from a
+one, with `knowledge.source.held`: in **Documents → Sources**, from a
 source's **Held (N)** link (shown while `knowledge.source.list` answers a `held_now`
 above 0, "Held (200+)" past 200), or with `loom sources held --namespace <ns> --name
 <source>`. Over HTTP only; MCP does not serve it.
@@ -12653,12 +12734,17 @@ document alone, with the documents it moved in `detail.moved`.
 
 ## Collection document counts
 
-The Documents page's collection tree shows how many live documents each collection holds
-directly; documents in child collections count beside those children. Zero means the
-collection has no live documents. A dash means the count is unavailable, and an ellipsis
-means it is being refreshed. Adding, moving, deleting or restoring documents refreshes
-the counts. Counts read the same document metadata as the document list, so a write
+The collection tree and `loom docs collections` count live documents stored
+directly in each collection. Child collections have their own counts. A dash
+means the count is unavailable. An ellipsis in the tree means it is refreshing.
+Adding, moving, deleting or restoring a document refreshes the counts. A write
 awaiting publication can take a moment to appear.
+
+A count of zero means no documents are stored directly in that collection.
+A source that checks access per person can store its copies separately.
+For example, a reader with observed access can see authorized pages in
+`knowledge.list` even when the collection count is zero. Open the collection
+or run `loom docs ls --namespace col-handbook` with its namespace to check.
 
 Clients request counts with `include_document_counts=true` on
 [`collection.list`](../reference/operations/collection.md#collectionlist).
