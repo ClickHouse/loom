@@ -44,7 +44,9 @@ from pydantic import BaseModel
 
 from server.auth import aliases as auth_aliases
 from server.auth.authz import row_reach
+from server.core import request_work
 from server.core.datetimes import as_aware_utc
+from server.core.naming import is_mirror_name
 from server.core.principals import HUMAN_PREFIX
 from server.knowledge.app import discussion_reads, field_masking
 from server.knowledge.app.discussion_reads import ItemFacts
@@ -64,7 +66,13 @@ from server.memory.api.models_trust import (
     RevisionField,
     RevisionSource,
 )
-from server.memory.app import decision_gates, decision_owners, person_identity
+from server.memory.app import (
+    decision_gates,
+    decision_mirror,
+    decision_owners,
+    decision_review_rights,
+    person_identity,
+)
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.decision_people_resolve import served_addresses
 from server.memory.app.decisions import parse_record_json
@@ -1010,17 +1018,23 @@ class _Reviews(NamedTuple):
     caller: str = ""
     ids: CallerIds = CallerIds()
     roles_read: bool = True  # the write roles and spellings were read
+    # The per-item decisions no person the list of their item admits may review.
+    unreviewed: frozenset[str] = frozenset()
 
 
 async def caller_ids(org: str, actor: str) -> CallerIds:
     """A person's spellings and person keys, as a participant is matched, from one read of
     the directory's verified tie (`person_identity.identify_tie`), past a link or release
-    another process just made; none for any other actor. Raises when the directory
+    another process just made; none for any other actor. Read once per request, since a
+    worklist read's per-item listers ask for the same person. Raises when the directory
     cannot be read: the handle alone would refuse a participant. An entity key that
     cannot load keys none and notes `decision_people: person_unread`, so the caller is
-    matched by their spellings alone."""
+    matched by their spellings alone, and the next read asks again."""
     if not actor.startswith(HUMAN_PREFIX):
         return CallerIds()
+    memo: dict[tuple[str, str], CallerIds] = request_work.memo("decision_trust.caller_ids")
+    if (org, actor) in memo:
+        return memo[(org, actor)]
     tied, known = await auth_aliases.verified_tie(org, trust.subject_of(actor))
     spellings = tuple(auth_aliases.lowered(tied))
     try:
@@ -1028,7 +1042,8 @@ async def caller_ids(org: str, actor: str) -> CallerIds:
     except Exception as e:  # noqa: BLE001 — an unloaded entity key leaves the spellings
         degradations.partial("decision_people", "person_unread", e)
         return CallerIds(spellings)
-    return CallerIds(spellings, frozenset(identity.keys))
+    ids = memo[(org, actor)] = CallerIds(spellings, frozenset(identity.keys))
+    return ids
 
 
 async def trust_fields(
@@ -1060,7 +1075,10 @@ async def trust_fields(
     (`edge_versions`), the active records the people read found or `active` (key -> active
     record id, read by the caller) holds excepted. `timeout_s` bounds the reads together:
     past it a read counts as failed, and an extractor row with no edge read is left out,
-    its people fields with it, since the fallback read is not made. Never raises."""
+    its people fields with it, since the fallback read is not made. A per-item decision,
+    read in a mirror, is reviewed by a writer of its collection and by a person who took
+    part in the item it governs from, and offers no action when no person its item's list
+    admits may review it (`decision_review_rights.reviewers`). Never raises."""
     decisions = [r for r in rows if _field(r, "memory_type") == "decision"]
     wanted = TRUST_WIRE if want is None else (TRUST_WIRE | PEOPLE_WIRE) & want
     if not decisions or not wanted:
@@ -1163,20 +1181,105 @@ async def trust_fields(
     if actions:
         await _set_revisions(org, out, decisions, proposals, records.held, edges, page)
     if reviews is not None:
-        await _apply_reviews(
+        await _set_reviews(
             org,
             out,
             decisions,
             reviews,
+            records,
             with_reviews=with_reviews,
             row_docs=row_docs,
             rederiving=rederiving,
+            with_kinds=actions,
+            timeout_s=_left(deadline),
         )
-    if actions and reviews is not None and reviews.records is not None:
-        await _set_kinds(org, out, decisions, reviews)
     if "check_flags" in wanted:
         _set_check_flags(out, own, mined, edges, versions, recording_files(quoted.facts, readable))
     return out
+
+
+async def _set_reviews(
+    org: str,
+    out: dict[str, TrustFields],
+    decisions: Sequence[Row],
+    reviews: _Reviews,
+    records: _Records,
+    *,
+    with_reviews: bool,
+    row_docs: Mapping[str, CitedFacts] | None,
+    rederiving: Collection[str] | None,
+    with_kinds: bool,
+    timeout_s: float | None,
+) -> None:
+    """The review fields of `out` from `reviews`: which decisions the caller reviews
+    (`_reviewing`, within `timeout_s`), with the review actions those of `row_docs` (None:
+    none read) offer, a per-item decision no person its item's list admits may review
+    refusing each, and with `with_kinds` the kinds each waits for (`_set_kinds`)."""
+    reviewing, unreviewed = await _reviewing(
+        org, decisions, reviews, records.held, judge=row_docs is not None, timeout_s=timeout_s
+    )
+    reviews = reviews._replace(unreviewed=unreviewed)
+    await _apply_reviews(
+        org,
+        out,
+        decisions,
+        reviews,
+        with_reviews=with_reviews,
+        row_docs=row_docs,
+        rederiving=rederiving,
+        reviewing=reviewing,
+    )
+    if with_kinds and reviews.records is not None:
+        await _set_kinds(org, out, decisions, reviews, reviewing, records.unadmitted)
+
+
+async def _reviewing(
+    org: str,
+    decisions: Sequence[Row],
+    reviews: _Reviews,
+    held: Mapping[str, ActiveRecord],
+    *,
+    judge: bool,
+    timeout_s: float | None,
+) -> tuple[frozenset[str], frozenset[str]]:
+    """The memory ids of the decisions the caller reviews as a writer does: each of a
+    namespace they write (a mirror's grants read on its collection), and each per-item
+    decision, read in a mirror, whose item they took part in, judged on the item its
+    active record `held` governs from (`decision_review_rights.reviewers`); and with
+    `judge`, of the other per-item decisions, those no person the list of their item
+    admits may review. The mirrors' reads run within `timeout_s` together. A read that
+    fails, or runs past the bound, reviews none of that mirror's decisions and claims no
+    reviewer missing, named in `degraded`."""
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
+    writing: set[str] = set()
+    by_mirror: dict[str, dict[str, str]] = {}
+    for r in decisions:
+        ns, mid = str(_field(r, "namespace")), str(_field(r, "memory_id"))
+        if ns in reviews.writable:
+            writing.add(mid)
+        elif is_mirror_name(ns) and (active := held.get(mid)) is not None:
+            by_mirror.setdefault(ns, {})[mid] = decision_mirror.governing_item(active.record)
+    unreviewed: set[str] = set()
+    for mirror, items in by_mirror.items():
+        try:
+            took, nobody = await _bounded(
+                decision_review_rights.reviewers(
+                    org,
+                    mirror,
+                    items,
+                    writes=False,
+                    spellings=reviews.ids.spellings,
+                    keys=reviews.ids.keys,
+                    judge=judge,
+                ),
+                _left(deadline),
+            )
+        except Exception as e:  # noqa: BLE001 — a read is served, offering no action on them
+            degradations.partial("decision_trust", "reviewers_unread", e)
+            continue
+        writing |= took
+        unreviewed |= nobody
+    return frozenset(writing), frozenset(unreviewed)
 
 
 def _set_check_flags(
@@ -1269,6 +1372,8 @@ class _Records(NamedTuple):
     active: dict[MemoryKey, str]  # key -> its active record's id
     people: dict[str, tuple[People, PeopleAddresses | None]]  # memory_id -> its people
     held: dict[str, ActiveRecord]  # memory_id -> its active record
+    # The per-item decisions whose owner the list of their item no longer admits.
+    unadmitted: frozenset[str] = frozenset()
 
 
 async def _records_round(
@@ -1281,7 +1386,9 @@ async def _records_round(
     lookup, all within `timeout_s`. A decision whose record was not found is absent. A
     record read that fails, or runs past its bound, finds none and names `decision_trust:
     people_unread` in `degraded`; an address lookup that does serves no address
-    (`decision_people: person_unread`)."""
+    (`decision_people: person_unread`). A per-item decision, read in a mirror, serves as
+    a name alone an owner the list of its item no longer admits
+    (`decision_review_rights.served_owners`)."""
     deadline = None if timeout_s is None else time.monotonic() + timeout_s
     by_ns: dict[str, dict[tuple[str, str, str, str], str]] = {}
     for r in decisions:
@@ -1303,21 +1410,57 @@ async def _records_round(
         return _Records({}, {}, {})
     active: dict[MemoryKey, str] = {}
     held: dict[str, ActiveRecord] = {}
+    mirrored: dict[str, dict[str, ActiveRecord]] = {}
     for ns, records in zip(names, found, strict=True):
         for rec in records:
             mid = by_ns[ns].get((*rec.identity, rec.memory_key))
             if mid is not None:
                 active[(ns, *rec.identity, rec.memory_key)] = rec.record_id
                 held[mid] = ActiveRecord.of(rec)
+                if is_mirror_name(ns):
+                    mirrored.setdefault(ns, {})[mid] = held[mid]
+    unadmitted = await _serve_owners(org, held, mirrored, timeout_s=_left(deadline))
     people = {mid: a.people for mid, a in held.items()}
     if not with_addresses:
-        return _Records(active, {mid: (p, None) for mid, p in people.items()}, held)
+        return _Records(active, {mid: (p, None) for mid, p in people.items()}, held, unadmitted)
     addresses = await served_addresses(org, list(people.values()), timeout_s=_left(deadline))
     return _Records(
         active,
         {mid: (p, a) for (mid, p), a in zip(people.items(), addresses, strict=True)},
         held,
+        unadmitted,
     )
+
+
+async def _serve_owners(
+    org: str,
+    held: dict[str, ActiveRecord],
+    mirrored: Mapping[str, Mapping[str, ActiveRecord]],
+    *,
+    timeout_s: float | None,
+) -> frozenset[str]:
+    """Set in `held` the people of each per-item decision of `mirrored` (a mirror -> its
+    decisions' active records, by memory id) as a read serves them
+    (`decision_review_rights.served_owners`), the mirrors judged within `timeout_s`
+    together; the ids whose owner the list of their item was judged to refuse. A mirror
+    whose judgement runs past the bound serves each owner as a name alone and claims no
+    refusal, named in `degraded`."""
+    deadline = None if timeout_s is None else time.monotonic() + timeout_s
+    refused: set[str] = set()
+    for mirror, records in mirrored.items():
+        asked = {mid: (a.record, a.people) for mid, a in records.items()}
+        try:
+            served, unadmitted = await _bounded(
+                decision_review_rights.served_owners(org, mirror, asked), _left(deadline)
+            )
+        except TimeoutError as e:
+            degradations.partial("decision_people", "owners_unjudged", e)
+            served = {mid: decision_review_rights.name_alone(p) for mid, (_, p) in asked.items()}
+            unadmitted = frozenset()
+        for mid, people in served.items():
+            held[mid] = held[mid]._replace(people=people)
+        refused |= unadmitted
+    return frozenset(refused)
 
 
 async def _proposal_round(
@@ -1440,6 +1583,32 @@ def masked_revision(rev: ProposedRevisionOut | None) -> ProposedRevisionOut | No
     )
 
 
+def keep_item_words(
+    model: Any,
+    *,
+    quoted: DocAddress | None,
+    stated: DocAddress | None,
+    mirror: str,
+    item: str,
+) -> None:
+    """Keep on `model`, a per-item decision of `mirror` as a read serves it, the words of
+    `item`, the item it governs from, alone (`decision_mirror.said_in_item`): its quotes
+    and check flags only when the document its quote was read from (`quoted`) is that
+    item (`decision_mirror.withhold_words`), and its proposed revision's source title and
+    link, quotes and changed text only when the revision was stated there (`stated`).
+    A revision stated in another item, whose list did not admit the caller, keeps its
+    source's origin, its quotes' said times and the fields it changes."""
+    if not decision_mirror.said_in_item(quoted, mirror, item):
+        decision_mirror.withhold_words(model)
+    rev = getattr(model, "proposed_revision", None)
+    if rev is not None and not decision_mirror.said_in_item(stated, mirror, item):
+        quotes = [QuoteOut(text="", said_at=q.said_at) for q in rev.quotes]
+        source = RevisionSource(origin=rev.source.origin)
+        model.proposed_revision = masked_revision(
+            rev.model_copy(update={"source": source, "quotes": quotes})
+        )
+
+
 async def _set_revisions(
     org: str,
     out: Mapping[str, TrustFields],
@@ -1484,14 +1653,21 @@ async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:
 
 
 async def _set_kinds(
-    org: str, out: Mapping[str, TrustFields], decisions: Sequence[Row], reviews: _Reviews
+    org: str,
+    out: Mapping[str, TrustFields],
+    decisions: Sequence[Row],
+    reviews: _Reviews,
+    reviewing: Collection[str],
+    unadmitted: Collection[str],
 ) -> None:
     """Each served decision's review kinds, where its records were read: a mined one no
-    person confirmed, a people lead, a pending proposed revision, and to a writer of its
-    namespace, who settles it, an open decision whose owner left: a reader below it is
-    not shown who left."""
+    person confirmed, a people lead, a pending proposed revision, and to a person who
+    settles it (`reviewing`: a writer of its namespace, or of a per-item decision's
+    collection, or a person who took part in its item) an open decision whose owner left,
+    and a per-item decision whose owner its item's list no longer admits (`unadmitted`):
+    any other reader is not shown who left."""
     left = await owners_left(
-        org, [r for r in decisions if str(_field(r, "namespace")) in reviews.writable]
+        org, [r for r in decisions if str(_field(r, "memory_id")) in reviewing]
     )
     for r in decisions:
         mid = str(_field(r, "memory_id"))
@@ -1506,6 +1682,7 @@ async def _set_kinds(
                     lead=t.lead,
                     proposed=t.proposed_revision is not None,
                     owner_inactive=mid in left,
+                    owner_unadmitted=mid in unadmitted and mid in reviewing and mid not in left,
                 )
             )
             if status == "active"
@@ -1592,11 +1769,13 @@ async def _roles(
 ) -> tuple[set[str], set[str], bool]:
     """The namespaces the caller may write (a review's reason and note are theirs alone),
     with `admin` those they administer (a namespace admin reopens another person's mark),
-    and whether every grant was read. A grant that cannot be read answers no, named in
-    `degraded`."""
+    and whether every grant was read. A mirror, which opens to no token, is judged by the
+    grants on its collection, whose per-item decisions it holds. A grant that cannot be
+    read answers no, named in `degraded`."""
+    homes = await asyncio.gather(*(decision_mirror.collection_of(org, ns) for ns in namespaces))
 
     async def reach(role: Role) -> list[bool | None]:
-        return await asyncio.gather(*(row_reach(org, ns, role) for ns in namespaces))
+        return await asyncio.gather(*(row_reach(org, ns, role) for ns in homes))
 
     not_admin: list[bool | None] = [False] * len(namespaces)
     writes, admins = await asyncio.gather(
@@ -1621,15 +1800,18 @@ async def _apply_reviews(
     with_reviews: bool,
     row_docs: Mapping[str, CitedFacts] | None,
     rederiving: Collection[str] | None = (),
+    reviewing: Collection[str] = (),
 ) -> None:
     """Each served decision's confirmation, folded from its records and its attestation,
     with `with_reviews` the records themselves, and with `row_docs` (a read with actions:
     each mined decision's cited document's facts, absent where they went unread) the
     review actions the caller may take, every one refused for a decision of `rederiving`
-    (memory ids). An unread or over-cap read leaves the decision unconfirmed and offering
-    nothing, and names itself in `degraded`, never read as a fact; a mined decision whose
-    document's facts went unread or whose pending re-derivation rows did (`rederiving`
-    None), or a read of the caller's roles or spellings that failed, offers nothing too."""
+    (memory ids) and for one no person may review (`reviews.unreviewed`). `reviewing`: the
+    decisions the caller reviews as a writer does (`_reviewing`). An unread or over-cap
+    read leaves the decision unconfirmed and offering nothing, and names itself in
+    `degraded`, never read as a fact; a mined decision whose document's facts went unread
+    or whose pending re-derivation rows did (`rederiving` None), or a read of the caller's
+    roles or spellings that failed, offers nothing too."""
     for r in decisions:
         mid = str(_field(r, "memory_id"))
         t = out.get(mid)
@@ -1650,8 +1832,10 @@ async def _apply_reviews(
         )
         ns = str(_field(r, "namespace"))
         if with_reviews:
-            found = await review_versions(org, r, _correction_hashes(records))
+            # Reasons and notes go to writers of the namespace (of a mirror's collection)
+            # alone, never to a participant who reviews a per-item decision.
             writer = ns in reviews.writable
+            found = await review_versions(org, r, _correction_hashes(records))
             t.reviews = [
                 ReviewEntry.of(rec, writer=writer, texts=found.texts, copied=found.copied)
                 for rec in records
@@ -1666,9 +1850,13 @@ async def _apply_reviews(
                 t,
                 reviews,
                 records,
-                replace(facts, rederiving=True) if rederiving and mid in rederiving else facts,
+                replace(
+                    facts,
+                    rederiving=bool(rederiving and mid in rederiving),
+                    no_reviewer=mid in reviews.unreviewed,
+                ),
                 row_docs.get(mid),
-                can_write=ns in reviews.writable,
+                can_write=mid in reviewing,
                 is_admin=ns in reviews.administered,
             )
 

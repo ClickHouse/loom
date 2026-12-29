@@ -2795,12 +2795,18 @@ async def _scope_decision_reads(ch: RecordingCH, _v: dict[str, Any]) -> None:
 
 async def _owner_counts(ch: RecordingCH, _v: dict[str, Any]) -> None:
     """The open decisions of each owner who left, in one namespace and across the org, each
-    with the class its oldest decision's row stores (`count_by_owner`)."""
+    with the class its oldest decision's row stores (`count_by_owner`); then a namespace's
+    open owned decisions, of those owners and of any owner, from the first and from a
+    cursor (`open_owned_rows`)."""
     from server.memory.store import decision_owners
 
     owners = {"decision:owner:email:a@example.com": 1, "decision:owner:handle:b": 2}
     await decision_owners.count_by_owner(ORG, NS, owners, ch=ch)
     await decision_owners.count_by_owner(ORG, None, owners, ch=ch)
+    await decision_owners.open_owned_rows(ORG, NS, sorted(owners), limit=1000, ch=ch)
+    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, ch=ch)
+    after = (_DT, "decision:a", "m-1")
+    await decision_owners.open_owned_rows(ORG, NS, None, limit=1000, after=after, ch=ch)
 
 
 async def _served_excerpts(ch: RecordingCH, _v: dict[str, Any]) -> None:
@@ -4052,8 +4058,9 @@ async def _undecided_pr_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
 async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The review queue's keyset reads (`server.memory.store.review_queue`): S-Q1's waiting
     keys with the default kinds, then the unconfirmed kind with every filter and a cursor,
-    its counts alone, and the open decisions of departed owners; then S-Q2's marked keys,
-    with and without a key and a cursor."""
+    its counts alone, the open decisions of departed owners and those whose owner their
+    item's list does not admit; then S-Q2's marked keys, with and without a key and a
+    cursor."""
     from server.memory.domain.review_state import DEFAULT_KINDS
     from server.memory.store import review_queue as store
 
@@ -4082,6 +4089,10 @@ async def _review_queue(ch: RecordingCH, c: dict[str, Any]) -> None:
     owned = replace(bare, since=None, kinds=("owner_inactive",))
     await store.queue_keys(
         ORG, NS, owned, aliases=(), after=None, limit=25, owner_tags=("decision:owner:k1",), ch=ch
+    )
+    unadmitted = replace(bare, since=None, kinds=("owner_unadmitted",))
+    await store.queue_keys(
+        ORG, NS, unadmitted, aliases=(), after=None, limit=25, unadmitted=("m1",), ch=ch
     )
     await store.marked_keys(ORG, NS, memory_key="", after=None, limit=25, ch=ch)
     await store.marked_keys(ORG, NS, memory_key="decision:k1", after=marked_after, limit=25, ch=ch)
