@@ -671,9 +671,10 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
     whose handle is `name` in any case, verified or not, with or without a contact email:
     what a subject revocation reaches by handle (`subject_revocation.revoke_in_org`). The
     first `WHOLE_TIE_ROWS` of them in that order, and whether the directory holds more.
-    Read past another replica's write; raises when the directory cannot be read."""
+    Read past another replica's write, in one decision statement; raises when the
+    directory cannot be read."""
     from server.core import pg
-    from server.core.ch import get_client, own_write_reads
+    from server.core.ch import decision_reads, get_client, own_write_reads
     from server.core.pg_registry import folded_or_wide, select
 
     low = name.lower()
@@ -684,7 +685,7 @@ async def account_handles(org: str, name: str) -> tuple[list[str], bool]:
         where = f"org = $1 AND active AND {folded_or_wide('owner_email', '$2')}"
         rows = await select(("owner_email",), where, org, low)
     else:
-        with own_write_reads():
+        with own_write_reads(), decision_reads():
             rows = await get_client().query_all(
                 "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
                 " WHERE org = {org:String} AND ifNull(active, true) = true"

@@ -248,7 +248,6 @@ async def revoke_in_org(
         spellings,
         written_spellings,
     )
-    from server.core.ch import decision_reads
 
     subject = subject.strip()
     over: TooManySpellings | None = None
@@ -263,8 +262,7 @@ async def revoke_in_org(
     if has_aliases(subject):
         # A handle that stores no address is in no pair, and the verified pairs leave out
         # a handle whose every pair is unverified.
-        with decision_reads():
-            handles, more = await account_handles(org, subject)
+        handles, more = await account_handles(org, subject)
         reached += [h for h in handles if h not in reached]
         if more and over is None:
             over = TooManySpellings()

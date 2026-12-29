@@ -3722,6 +3722,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "directory spellings": lambda c: aliases.spellings("acme", "ada@example.com"),
     # The stored handles a subject revocation reaches beside its spellings.
     "subject revocation past the spellings read": _revocation_past_the_spellings_read,
+    # The stored handle a person's label and a mail sender are written under.
+    "account handle": lambda c: aliases.account_handle("acme", "Ada"),
     # The grants a widening's confirm hashes.
     "namespace grants": lambda c: direct_roles.namespace_grants("acme", "team"),
     # Whether a person or a group holds a grant on a trusted caller's ceiling (whoami).
