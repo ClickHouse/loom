@@ -189,6 +189,7 @@ def test_attribute_hooks_cannot_replace_the_property_result() -> None:
     "replacement",
     [
         "    encoding = 'latin-1'\n",
+        "    @property\n    def encoding(self): return 'latin-1' if self.flag else 'ascii'\n",
         "    @property\n    def encoding(self): return 'latin-1'\n",
         "    def __init__(self): self.encoding = 'latin-1'\n",
     ],
@@ -196,6 +197,7 @@ def test_attribute_hooks_cannot_replace_the_property_result() -> None:
 def test_an_unreachable_fallback_cannot_explain_the_report(replacement: str) -> None:
     sources = {**_SOURCE, _PAIR[0]: _SOURCE[_PAIR[0]] + replacement}
     _check(sources, _REPORT + _QUERY, (), links=_LINKS)
+    _check(sources, _QUERY, _PAIR, links=_LINKS)
 
 
 def test_the_empty_cache_cannot_be_the_input_or_already_initialized() -> None:
@@ -230,3 +232,24 @@ def test_an_extra_span_cannot_supply_an_unlinked_method(role: str) -> None:
     assert eager and lazy
     for target in (eager, lazy):
         assert not target.shortlist(_QUERY, expected_commit=_REV)
+
+
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "    encoding = None\n",
+        "    def __init__(self, encoding=None): self.encoding = encoding\n",
+        "    encoding = 'ascii'\n",
+    ],
+)
+def test_ambiguous_results_cannot_be_resolved_by_an_unreported_codec(assignment: str) -> None:
+    sources = {**_SOURCE, "lib/mail.py": _SOURCE[_PAIR[0]].replace("Packet", "Parcel") + assignment}
+    links = (*_LINKS, (3, 1, 1, 0), (3, 1, 1, 2), (3, 1, 1, 3))
+    _check(sources, _QUERY, (), links=links)
+    _check(sources, _REPORT + _QUERY, _PAIR, links=links)
+
+
+@pytest.mark.parametrize("assignment", ["    encoding = None\n", "    encoding: str | None = ''\n"])
+def test_an_empty_declared_encoding_uses_the_fallback(assignment: str) -> None:
+    sources = {**_SOURCE, _PAIR[0]: _SOURCE[_PAIR[0]] + assignment}
+    _check(sources, _REPORT + _QUERY, _PAIR, links=_LINKS)

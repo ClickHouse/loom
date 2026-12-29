@@ -75,14 +75,19 @@ def paths(
             if link.caller.name == final[1] and (not owner or cls.name.lower() == owner):
                 return _locations(query, (cls.path, link.target.path))
         return ()
+    # A property may have multiple implementations. An unknown encoding
+    # cannot remove one of them from consideration.
     matches = [
-        site.paths
+        site
         for site in evidence
-        if site.result == _digest(final[1])
-        and (not owner or site.owner == _digest(owner))
-        and (not codec or (site.replaces and site.codec == _codec(codec)))
+        if site.result == _digest(final[1]) and (not owner or site.owner == _digest(owner))
     ]
-    return _locations(query, matches[0]) if len(matches) == 1 else ()
+    if len(matches) != 1:
+        return ()
+    site = matches[0]
+    if codec and (not site.replaces or site.codec != _codec(codec)):
+        return ()
+    return _locations(query, site.paths)
 
 
 def _candidates(
@@ -121,45 +126,92 @@ def _candidates(
     return result
 
 
-def _can_fall_back(owner: ast.ClassDef, key: str) -> bool:
-    """An assigned value or a constant getter can preclude the reported fallback."""
+def _compatible(value: ast.expr | None, codec: str) -> bool:
+    if isinstance(value, ast.Constant):
+        return not value.value or (
+            isinstance(value.value, str)
+            and value.value.isascii()
+            and _codec(value.value) == _codec(codec)
+        )
+    if isinstance(value, ast.BoolOp) and isinstance(value.op, ast.Or):
+        return _compatible(value.values[-1], codec) and isinstance(
+            value.values[0], (ast.Name, ast.Attribute)
+        )
+    return False
+
+
+def _getter(fn: ast.FunctionDef, codec: str) -> bool:
+    """A getter can return a constant or the cached result of a fallback."""
+    body = _body(fn)
+    if not body or not isinstance(body[-1], ast.Return):
+        return False
+    value = body[-1].value
+    if len(body) == 1:
+        return _compatible(value, codec)
+    match value:
+        case ast.Attribute(ast.Name("self"), field):
+            writes = [
+                node.value
+                for node in ast.walk(fn)
+                if isinstance(node, ast.Assign)
+                and any(
+                    isinstance(dest, ast.Attribute)
+                    and _name(dest.value) == "self"
+                    and dest.attr == field
+                    for dest in node.targets
+                )
+            ]
+            return len(writes) == 1 and _compatible(writes[0], codec)
+    return False
+
+
+def _can_fall_back(owner: ast.ClassDef, key: str, codec: str) -> bool:
+    """Check positive evidence for a reported encoding separately from the call."""
     for stmt in owner.body:
-        if isinstance(stmt, ast.FunctionDef) and stmt.name == key:
-            if any(_name(d) == "property" for d in stmt.decorator_list):
-                match _body(stmt):
-                    case [ast.Return(ast.Constant(value))]:
-                        return not value
-                continue
-            if any(
-                isinstance(d, ast.Attribute) and d.attr == "setter" and _name(d.value) == key
-                for d in stmt.decorator_list
-            ):
-                continue
-            return False
-        if isinstance(stmt, ast.FunctionDef) and stmt.name == "__init__":
-            if ("self", key) in replacements(ast.Module(body=stmt.body, type_ignores=[])):
+        match stmt:
+            case ast.FunctionDef(name=name) if name == key:
+                if any(_name(d) == "property" for d in stmt.decorator_list) and _getter(
+                    stmt, codec
+                ):
+                    continue
+                if any(
+                    isinstance(d, ast.Attribute) and d.attr == "setter" and _name(d.value) == key
+                    for d in stmt.decorator_list
+                ):
+                    continue
                 return False
-        if _bindings(ast.Module(body=[stmt], type_ignores=[]), namespace_only=True)[key]:
-            return False
+            case ast.Assign([ast.Name(name)], v) | ast.AnnAssign(ast.Name(name), _, v) if (
+                name == key
+            ):
+                if v is not None and not _compatible(v, codec):
+                    return False
+            case ast.FunctionDef(name="__init__"):
+                if ("self", key) in replacements(ast.Module(body=stmt.body, type_ignores=[])):
+                    return False
+            case _:
+                if _bindings(ast.Module(body=[stmt], type_ignores=[]), namespace_only=True)[key]:
+                    return False
     return True
 
 
-def _encoding(expr: ast.expr, name: str, param: str, owner: ast.ClassDef) -> str:
+def _encoding(
+    expr: ast.expr, name: str, param: str, owner: ast.ClassDef
+) -> tuple[str, bool] | None:
     match expr:
         case ast.Call(ast.Name(cls), [value], []) if cls == name:
             pass
         case ast.Call(ast.Name(cls), [], [ast.keyword(key, value)]) if cls == name and key == param:
             pass
         case _:
-            return ""
+            return None
     match value:
         case ast.Constant(str() as codec):
-            return codec
+            return codec, True
         case ast.BoolOp(
             ast.Or(), [ast.Attribute(ast.Name("self"), key), ast.Constant(str() as codec)]
-        ) if key == param and _can_fall_back(owner, key):
-            return codec
-    return ""
+        ) if key == param:
+            return codec, _can_fall_back(owner, key, codec) if codec.isascii() else False
+    return None
 
 
 def _assembled(expr: ast.expr | None, receiver: str, source: str, result: str) -> bool:
@@ -185,7 +237,9 @@ def _assembled(expr: ast.expr | None, receiver: str, source: str, result: str) -
     return False
 
 
-def _result(site: file_subjects.Constructor, tree: ast.Module, param: str) -> str:
+def _result(
+    site: file_subjects.Constructor, tree: ast.Module, param: str
+) -> tuple[str, bool] | None:
     fn = site.fn
     args = fn.args
     if (
@@ -196,7 +250,7 @@ def _result(site: file_subjects.Constructor, tree: ast.Module, param: str) -> st
         or args.vararg
         or args.kwarg
     ):
-        return ""
+        return None
     # If the result is cached, prove both the cache destination and the source
     # checked by the empty-input branch before accepting the returned field.
     source = ""
@@ -238,11 +292,11 @@ def _result(site: file_subjects.Constructor, tree: ast.Module, param: str) -> st
                 or not _plain_fields(tree, site.cls.name, {cache}, _bindings(tree))
                 or (site.cls.name, cache) in replacements(tree)
             ):
-                return ""
+                return None
         case _:
-            return ""
+            return None
     if receiver == "self" or not _assembled(expr, receiver, source, fn.name):
-        return ""
+        return None
     return _encoding(init, site.source.link.target.name, param, site.cls)
 
 
@@ -350,13 +404,15 @@ def sites(
             for tree in (caller, target)
         ):
             continue
-        codec = _result(site, caller, param)
+        if not (encoding := _result(site, caller, param)):
+            continue
+        codec, supported = encoding
         if re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}", codec):
             found.append(
                 Site(
                     _digest(site.cls.name.lower()),
                     _digest(site.fn.name),
-                    _codec(codec),
+                    _codec(codec) if supported else b"",
                     replaces,
                     (link.caller.path, link.target.path),
                 )
