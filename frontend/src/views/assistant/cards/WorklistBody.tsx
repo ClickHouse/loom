@@ -616,25 +616,25 @@ function rowsOf(answer: NamespaceWorklist, kind: string): KindRow[] {
 /** The window an answer's served counts cover, in words. */
 const periodOf = (answer: NamespaceWorklist) => `the last ${answer.window_days} days`;
 
-/** Who looks after a row, in the Stewardship tab's words; null for an answer without the
- *  field. An empty steward is "none", and a null one was not read. */
+/** Match Owners & review dates. A missing field, an unread owner and an unassigned
+ *  item are three different answers. */
 function stewardLine(
   row: Pick<WorklistItem, "steward" | "responsible" | "steward_problem">,
   answer: NamespaceWorklist,
 ): string | null {
   const { steward, responsible, steward_problem: problem } = row;
   if (steward === undefined) return null;
-  if (steward === null) return "Steward: not available";
+  if (steward === null) return "Review owner unavailable";
   if (steward === "") {
     const fallback = answer.fallback_steward;
     return fallback && !answer.fallback_problem
-      ? `No steward; the namespace's fallback is ${stewardName(fallback)}`
-      : "No steward";
+      ? `No review owner · Backup owner ${stewardName(fallback)}`
+      : "No review owner";
   }
-  const said = [`Steward ${stewardName(steward)}`];
+  const said = [`Review owner ${stewardName(steward)}`];
   if (problem) said.push(problemLabel(problem));
-  if (!responsible) said.push("nobody can act");
-  else if (responsible !== steward) said.push(`falls to ${stewardName(responsible)}`);
+  if (!responsible) said.push("No available owner");
+  else if (responsible !== steward) said.push(`Backup owner ${stewardName(responsible)}`);
   return said.join(" · ");
 }
 
@@ -798,7 +798,9 @@ function NotListedLine({ kind: k }: { kind: WorklistNotListed }) {
 /** What stands beside a kind's heading: its count, or its floor in words when the kind's
  *  read stopped at a scan cap. How many of it show is the line under its rows. */
 function countOf(k: WorklistKind): { count?: number; caption?: string } {
-  return k.capped ? { caption: totalWords(k) } : { count: k.total };
+  if (k.capped) return { caption: totalWords(k) };
+  if (k.total === 1) return { caption: "1 item" };
+  return { count: k.total };
 }
 
 /** The text of the questions `asked` names (an inbox and a task id each), by task id: one

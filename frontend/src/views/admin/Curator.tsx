@@ -524,7 +524,7 @@ function DraftedAnswersCard({
 
 /** Why the stewardship counts are missing, by the server's code. */
 const COUNTS_UNAVAILABLE: Record<string, string> = {
-  too_large: "Counts are not available: the namespace holds more items under stewardship than one read counts.",
+  too_large: "This namespace has too many items to count in one check. Open the review list to see them.",
 };
 /** The section's code for a failed read, which fills no field: neither a count nor the inbox. */
 const UNREADABLE = "unreadable";
@@ -553,13 +553,16 @@ function StewardshipCard({ section }: { section: CuratorStewardship }) {
       }
     >
       {section.unavailable === UNREADABLE ? (
-        <Line>The stewardship counts and the reminder could not be read just now.</Line>
+        <Line>Couldn’t load review counts or the weekly reminder.</Line>
       ) : (
         <div className="space-y-2">
           {section.unavailable ? (
             <Line>{COUNTS_UNAVAILABLE[section.unavailable] ?? "Counts are not available."}</Line>
           ) : counts.length === 0 && nobody === 0 ? (
-            <Line>Nothing under stewardship needs attention.</Line>
+            <Line>
+              No shared memories or documents are scheduled for review. Open Owners & review dates and choose Add for
+              review.
+            </Line>
           ) : (
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               {counts.map(([state, n]) => (

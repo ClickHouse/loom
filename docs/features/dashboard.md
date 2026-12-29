@@ -3174,11 +3174,11 @@ its inbox after its state. The text comes from one read of the inbox's open ques
 you, which the card shares for 30 seconds; an inbox whose shared read lacks a question
 listed, as one asked since, is read once more. A question whose text could not be read is
 named by its inbox. A memory row names its key, its writer (the agent, and the
-user or session it is filed under) and a high sensitivity. Under the key a steward line
-has one of four forms: "Steward `<name>`", followed by what keeps the steward from acting
-and by "falls to `<name>`" or "nobody can act"; "No steward; the namespace's fallback is
-`<name>`" when a fallback steward can act; "No steward"; or "Steward: not available" when
-the stewards could not be read. A review, a report or another entry about a memory or a
+user or session it is filed under) and a high sensitivity. Under the key, **Review owner**
+names the person or group responsible for following up. If that owner cannot act, the
+row explains why and names the **Backup owner** when one is available. **No review owner**
+means the item has no assigned owner. **Review owner unavailable** means Loom could
+not check the assignment. A review, a report or another entry about a memory or a
 document carries the same line. Two lines of numbers follow. The first holds the window's
 numbers, which are the key's: "Served N× to A agents, of the namespace's M reads in the
 last D days", then the runs the key was served to, "R runs: P passed, F failed, U ungraded

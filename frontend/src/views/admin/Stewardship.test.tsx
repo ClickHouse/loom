@@ -76,7 +76,7 @@ const member = (role: MyNamespaceEntry["role"]): MyNamespaceEntry => ({
 const identity = { org: "acme", namespace: "team", agent: "loom-ui" };
 const SCOPE = { org: "acme", namespace: "team" };
 const NEEDS_ADMIN = "Needs admin on team. An admin of it can grant that.";
-const ABSENT = "Stewardship is not available on this deployment yet.";
+const ABSENT = "Review scheduling is unavailable on this deployment.";
 
 /** The signed-in person's role on the namespace the panel reads. */
 function seed(role: MyNamespaceEntry["role"]) {
@@ -143,7 +143,7 @@ afterEach(() => {
 });
 
 const TAB = "/admin/review_queue?tab=stewardship";
-const GONE = "That item is not under stewardship any more.";
+const GONE = "This item is no longer scheduled for review.";
 /** The items of the table, by the link of each row, in the order drawn. */
 const drawn = (table: HTMLElement) =>
   within(table)
@@ -758,7 +758,7 @@ describe("the Stewardship tab", () => {
       expect(cells[0]).toHaveTextContent("Only lead@example.com sees this under Mine.");
       expect(within(cells[0]).getByRole("button", { name: /Review memory on-call-rota/ })).toBeVisible();
       expect(within(cells[0]).getByRole("button", { name: "Review history" })).toBeVisible();
-      expect(within(rows[0]).getByText("No steward")).toBeVisible();
+      expect(within(rows[0]).getByText("No review owner")).toBeVisible();
       expect(within(rows[2]).getByText("Item unavailable")).toBeVisible();
       expect(within(rows[2]).queryByRole("button", { name: /Review memory/ })).toBeNull();
       expect(await axeViolations(container)).toEqual([]);
@@ -783,8 +783,8 @@ describe("the Stewardship tab", () => {
     const rows = within(table).getAllByRole("row").slice(1);
     expect(rows).toHaveLength(4);
     // No steward: the problem, and who it falls to.
-    expect(within(rows[0]).getByText("No steward")).toBeVisible();
-    expect(within(rows[0]).getByText("falls to lead@example.com")).toBeVisible();
+    expect(within(rows[0]).getByText("No review owner")).toBeVisible();
+    expect(within(rows[0]).getByText("Backup owner lead@example.com")).toBeVisible();
     // A group by its id, and the agent when the row has one.
     expect(within(rows[1]).getByText("group ops")).toBeVisible();
     expect(within(rows[1]).getByText("Only lead@example.com sees this under Mine.")).toBeVisible();
@@ -903,7 +903,8 @@ describe("the Stewardship tab", () => {
     await screen.findByRole("table", { name: "Owners & review dates" });
     await userEvent.click(screen.getByRole("button", { name: "Change" }));
     const box = await screen.findByRole("dialog", { name: "Backup owner" });
-    const steward = await within(box).findByRole("combobox", { name: "Review owner" });
+    const steward = await within(box).findByRole("combobox", { name: "Backup owner" });
+    expect(within(box).getByText("Current backup owner")).toBeVisible();
     expect(steward).toHaveValue("lead@example.com");
     expect(steward).not.toHaveAccessibleDescription(/group:<id>/);
     await userEvent.click(steward);
@@ -1294,7 +1295,7 @@ describe("the stewardship item dialog", () => {
     expect(owned).toHaveAccessibleDescription(/belongs to one user or session/);
     cleanup();
     const sensitive = await drawer({ ...SHARED, sensitivity: "high" });
-    expect(sensitive).toHaveAccessibleDescription("A sensitive memory takes no steward.");
+    expect(sensitive).toHaveAccessibleDescription("Sensitive memories cannot be scheduled for review.");
     await userEvent.click(sensitive);
     expect(getStewardship).not.toHaveBeenCalled();
   });
@@ -1307,6 +1308,7 @@ describe("the stewardship item dialog", () => {
     dialog();
     const steward = await screen.findByRole("combobox", { name: "Review owner" });
     expect(steward).toHaveValue("ana@example.com");
+    expect(screen.getByText("Current review owner")).toBeVisible();
     expect(steward).not.toHaveAttribute("aria-invalid");
     vi.mocked(assignStewardship).mockRejectedValueOnce(
       refused("bob@example.com holds no writer or admin grant on team; grant one with grants.create, or name a group"),
@@ -1354,7 +1356,7 @@ describe("the stewardship item dialog", () => {
     await userEvent.type(steward, "ana@example.com");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "This memory is not live any more, so it takes no steward. It may have been deleted, renamed or replaced.",
+      "This memory is not live any more. Choose a current shared memory to schedule a review.",
     );
     expect(steward).not.toHaveAttribute("aria-invalid");
     expect(screen.getByRole("spinbutton", { name: "Review every (days)" })).not.toHaveAttribute("aria-invalid");
@@ -1375,7 +1377,7 @@ describe("the stewardship item dialog", () => {
     ])
       expect(at(message).field, message).toBe("steward");
     expect(at("bob@example.com cannot sign in; name another steward").text).toBe(
-      "bob@example.com cannot sign in. Name another steward.",
+      "bob@example.com cannot sign in. Choose another review owner.",
     );
     expect(at("group ops is not a live group with a member").text).toBe("Group ops is not a live group with a member.");
     // The backup owner is a person: its line suggests no group.

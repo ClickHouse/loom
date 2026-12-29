@@ -1314,7 +1314,7 @@ export function ReviewQueue() {
                 <ReviewGuide view="stewardship" />
                 {/* Keyed by namespace: another namespace's stewards are a new panel. It reads each
                 time the tab opens. */}
-                <Suspense fallback={<TableSkeleton label="Loading stewardship" />}>
+                <Suspense fallback={<TableSkeleton label="Loading owners and review dates" />}>
                   <StewardshipPanel key={scopeKey} />
                 </Suspense>
               </>

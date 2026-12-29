@@ -1773,7 +1773,11 @@ describe("CuratorPanel's Stewardship card", () => {
     expect(stewardCard().queryByText("Nobody to act")).toBeNull();
     cleanup();
     await show({ stewardship: stewardship({ by_state: {}, nobody_to_act: 0, reminder_inbox: "", inbox_ok: false }) });
-    expect(stewardCard().getByText("Nothing under stewardship needs attention.")).toBeInTheDocument();
+    expect(
+      stewardCard().getByText(
+        "No shared memories or documents are scheduled for review. Open Owners & review dates and choose Add for review.",
+      ),
+    ).toBeInTheDocument();
     // No inbox is named: the reminder is off, which is not an inbox that fails.
     expect(stewardCard().getByText("Reminders: off")).toBeInTheDocument();
     expect(stewardCard().queryByText(/not posted/)).toBeNull();
@@ -1784,11 +1788,13 @@ describe("CuratorPanel's Stewardship card", () => {
     await show({ stewardship: stewardship({ by_state: {}, nobody_to_act: 0, unavailable: "too_large" }) });
     const shown = stewardCard();
     expect(
-      shown.getByText(
-        "Counts are not available: the namespace holds more items under stewardship than one read counts.",
-      ),
+      shown.getByText("This namespace has too many items to count in one check. Open the review list to see them."),
     ).toBeInTheDocument();
-    expect(shown.queryByText("Nothing under stewardship needs attention.")).toBeNull();
+    expect(
+      shown.queryByText(
+        "No shared memories or documents are scheduled for review. Open Owners & review dates and choose Add for review.",
+      ),
+    ).toBeNull();
     expect(shown.getByText("Reminders: inbox ops")).toBeInTheDocument();
     cleanup();
     // A reason this build has no words for still says the counts are missing.
@@ -1801,9 +1807,13 @@ describe("CuratorPanel's Stewardship card", () => {
   it("an unreadable section says nothing of the inbox", async () => {
     await show({ stewardship: { unavailable: "unreadable" } });
     const shown = stewardCard();
-    expect(shown.getByText("The stewardship counts and the reminder could not be read just now.")).toBeInTheDocument();
+    expect(shown.getByText("Couldn’t load review counts or the weekly reminder.")).toBeInTheDocument();
     expect(shown.queryByText(/Reminders/)).toBeNull();
-    expect(shown.queryByText("Nothing under stewardship needs attention.")).toBeNull();
+    expect(
+      shown.queryByText(
+        "No shared memories or documents are scheduled for review. Open Owners & review dates and choose Add for review.",
+      ),
+    ).toBeNull();
   });
 
   // Fails when an inbox the namespace no longer owns reads as one that gets reminders, or

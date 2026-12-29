@@ -170,7 +170,7 @@ export function OwnerPicker({
       <div className="relative">
         <TextField
           id="steward-name"
-          label="Review owner"
+          label={allowGroup ? "Review owner" : "Backup owner"}
           placeholder={allowGroup ? "Choose a person or group" : "Choose a person or type an account"}
           role="combobox"
           aria-expanded={open}
@@ -205,7 +205,7 @@ export function OwnerPicker({
         id={id}
         // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: combobox popup, focus stays on the input
         role="listbox"
-        aria-label="Review owners"
+        aria-label={allowGroup ? "Review owners" : "Backup owners"}
         hidden={!open}
         className="m-0 max-h-44 list-none overflow-auto rounded border border-border p-0 text-sm"
       >
