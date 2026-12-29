@@ -478,8 +478,8 @@ Outcome is an eleven-value enum set in `memory/app/set_commit.count_write`:
 
 | Outcome               | Means                                                                                                                                                                  |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `created`             | a write to a key that serves the caller no live version: a new key, or one written again after a delete                                                                |
-| `updated`             | a new version of a key that already existed                                                                                                                            |
+| `created`             | a write to a key with no live version (a new key, or one written again after a delete), or on the point path to one whose live version the caller's label scope hides  |
+| `updated`             | a new version over a live version of the key                                                                                                                           |
 | `merged`              | canonical-form match — caller restated something Loom already knew, **no row inserted**                                                                                |
 | `duplicate`           | very-high similarity but canonical mismatch; inserted with `status='duplicate'`                                                                                        |
 | `conflicted`          | close-but-different peers; inserted and both sides flagged                                                                                                             |
