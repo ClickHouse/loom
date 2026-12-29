@@ -146,7 +146,8 @@ def test_a_literal_cannot_supply_the_only_action_terms() -> None:
         "'skip damaged frames and recover the next complete frame'",
     ],
 )
-def test_a_logger_cannot_outvote_the_file_that_performs_the_action(value: str) -> None:
+@pytest.mark.parametrize("competing", [True, False])
+def test_a_logger_cannot_supply_the_action(value: str, competing: bool) -> None:
     files = {
         **_TEXT,
         _OWNER: (
@@ -163,6 +164,8 @@ def test_a_logger_cannot_outvote_the_file_that_performs_the_action(value: str) -
             "        yield decoder.recover_next_complete_frame(frame)\n"
         ),
     }
+    if not competing:
+        del files["src/restart.py"]
     query = _OBS + " " + _ASK
     catalog = _catalog(files)
     eager = catalog.with_sources(files, expected_commit=_COMMIT)
@@ -353,6 +356,12 @@ def test_a_java_condition_can_supply_control_but_a_parameter_cannot() -> None:
     "prefix",
     [
         "Keep the search within transport.",
+        "Keep all searches within transport.",
+        "Keep your searches under transport.",
+        "Keep this to transport.",
+        "Keep all work in transport.",
+        "Confine it to transport.",
+        "Limit this to transport.",
         "Keep your search to transport.",
         "Within transport and nowhere else.",
         "Please consider only transport.",
@@ -440,3 +449,49 @@ def test_contrasting_counts_does_not_restrict_the_catalog() -> None:
     assert not file_passages.restricted_report(counts)
     limit = "The table is failing, but only within the export module. Where is it created?"
     assert file_passages.restricted_report(limit)
+
+
+@pytest.mark.parametrize("suffix", ["to resolve the issue", "to match the new format"])
+def test_a_purpose_clause_cannot_replace_the_primary_action(suffix: str) -> None:
+    query = f"{_OBS} Where does the decoder recover the next complete frame {suffix}?"
+    catalog = _catalog(_TEXT)
+    eager = catalog.with_sources(_TEXT, expected_commit=_COMMIT)
+    deferred = catalog.defer_sources(lambda *_: _TEXT, expected_commit=_COMMIT)
+    assert eager and eager.shortlist(query, expected_commit=_COMMIT) == (_OWNER,)
+    assert deferred and deferred.shortlist(query, expected_commit=_COMMIT) == (_OWNER,)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "if event.broken:\n            decoder.log(event.badge)",
+        "if event.broken:\n            decoder.log(event.badge)\n            return",
+        "if event.broken:\n            decoder.log(event.badge, event.badge)",
+    ],
+)
+def test_an_attribute_in_a_logger_does_not_establish_the_action(body: str) -> None:
+    files = {
+        **_TEXT,
+        _OWNER: (
+            "def audit(network_stream, decoder):\n"
+            "    for event in network_stream.resume_after_interruption():\n"
+            f"        {body}\n"
+        ),
+    }
+    query = _OBS + " Where does the decoder skip badge processing?"
+    eager = _catalog(files).with_sources(files, expected_commit=_COMMIT)
+    assert eager and not eager.shortlist(query, expected_commit=_COMMIT)
+
+
+@pytest.mark.parametrize("transfer", ["yield", "return"])
+def test_repeated_operands_are_checked_after_the_first_conditional(transfer: str) -> None:
+    body = (
+        "def consume(network_stream, decoder):\n"
+        "    for frame in network_stream.resume_after_interruption():\n"
+        "        if frame.broken:\n"
+        "            continue\n"
+        "        for segment in frame:\n"
+        f"            {transfer} decoder.decode(segment)\n"
+    )
+    question = "Where does the decoder handle the segments?"
+    assert _path({**_TEXT, _OWNER: body}, question, _OBS) == _OWNER

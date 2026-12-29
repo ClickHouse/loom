@@ -155,12 +155,14 @@ _LIMITED = re.compile(
 # after an event. Require a directive or a location with a modifier.
 _SEARCH_SCOPE = re.compile(
     r"\b(?:(?:keep|limit|restrict|narrow|confine|focus|scope) (?:\w+ ){0,3}"
-    r"(?:search|answer|scope|results?|review|investigation|files?|code)\b|"
+    r"(?:search(?:es)?|answers?|scope|results?|reviews?|investigations?|files?|code|work)\b|"
     r"(?:stay|work|look|search|inspect|check|read|consider|use|stick|focus|(?:i|we) (?:want|need))"
     r" (?:within|under|inside|solely|exclusively|only|just)\b|"
     r"nowhere else\b)|"
     r"(?:^|[.,;!] +|\b(?:and|but|then) )"
     r"(?:(?:please|kindly) (?:open|inspect|read|look|search|consider|focus|keep|leave out)\b|"
+    r"(?:(?:please|kindly) )?(?:keep|restrict|limit|narrow|confine|focus|stick|stay) "
+    r"(?:[\w-]+ ){0,4}(?:to|within|in|on|inside|under|outside|solely|only|just)\b|"
     r"(?:using|considering) (?:only|just|solely|exclusively)\b|"
     r"(?:within|outside|limited to) |"
     r"(?:only|just|strictly|exclusively|solely|entirely) "
@@ -236,15 +238,17 @@ def actor_prefix(question: str) -> str:
     if not (m := re.match(r"(?:where|how|why) " + AUXILIARY + r"\s+(.+)", question, re.I)):
         return ""
     subject = m[1]
-    if verb := re.search(r"\b(?:skip|pick|choose|select|resolve|match)\b", subject, re.I):
-        return str(subject[: verb.start()])
-    if clause := re.match(
+    # An explicit operation in a later purpose clause cannot become
+    # part of the actor ("recover the value to resolve a conflict").
+    clause = re.match(
         r"((?:[\w-]+ ){1,4}?)[\w-]+ (?:just )?(?:an?|the|its|their|our|my|this|that)\b",
         subject,
         re.I,
-    ):
-        return str(clause[1])
-    return ""
+    )
+    verb = re.match(
+        r"((?:[\w-]+ ){1,4}?)(?:skip|pick|choose|select|resolve|match)\b", subject, re.I
+    )
+    return min((str(m[1]) for m in (verb, clause) if m), key=len, default="")
 
 
 def actors(question: str) -> list[str]:

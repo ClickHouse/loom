@@ -41,6 +41,7 @@ _JAVA = _BRACES | {"assert"}
 _ACTIVE = {".py": _PYTHON, ".go": _GO, ".rs": _RUST, ".java": _JAVA}
 
 
+_TRANSFER = 2
 _MAX_TOKENS = 524_288
 _MAX_FEATURES = 131_072
 _MAX_LINE = 2048
@@ -102,7 +103,7 @@ class Document:
     path: str
     layout: passages.Layout
     positions: Mapping[bytes, tuple[int, ...]]
-    active: bytes
+    active: bytes  # per section, 0 for none, 1 for control, 2 for return or yield
 
 
 def build(
@@ -164,7 +165,7 @@ def _build(
         for n, line in enumerate(text.split("\n"), 1):
             if (n - 1) % passages.SECTION_LINES == 0:
                 active.append(0)
-            if not active[-1] or control < 3:
+            if active[-1] < _TRANSFER or control < 3:
                 first = True
                 for match in _CONTROL.finditer(line, 0, _MAX_LINE):
                     if mask[start + match.start()] != 1:
@@ -173,8 +174,13 @@ def _build(
                         control = min(3, control + 1)
                         first = False
                     if _control(line, match, reserved):
-                        active[-1] = 1
-                        break
+                        # Distinguish value transfers. A
+                        # conditional alone might just guard a log.
+                        active[-1] = max(
+                            active[-1], _TRANSFER if match[0] in {"yield", "return"} else 1
+                        )
+                        if active[-1] == _TRANSFER:
+                            break
             for term, i in _tokens(line, memo):
                 if remaining <= 0:
                     return ()
@@ -309,11 +315,26 @@ def colocated(docs: tuple[Document, ...], context: str, question: str, digest: _
     left, right = terms(context, digest), terms(question, digest)
     observation_words = local(left)
     action_words = local(right - left)
-    # A subject repeated in the question needs two other terms
-    # identifying the operation in this same window.
+    # The actor and one input attribute can identify a logger. A
+    # single other term needs to be the action, or an operand used
+    # repeatedly in code that produces a value.
     subjects = {word for name in passages.actors(question) for word in terms(name, digest)}
-    if not observation_words or not action_words.difference(subjects):
+    evidence = action_words - subjects
+    if (
+        not observation_words
+        or not evidence
+        or (observation_words <= right and len(action_words) < 2)
+    ):
         return ""
-    if observation_words <= right and len(action_words) < 2:
-        return ""
+    if subjects and len(evidence) == 1:
+        actor = passages.actor_prefix(question)
+        verb = question.partition(actor)[2].strip().partition(" ")[0] if actor else ""
+        if not evidence & terms(verb, digest):
+            positions = doc.positions[next(iter(evidence))]
+            if (
+                " and " in question.lower()
+                or _TRANSFER not in doc.active[section : section + 2]
+                or sum(lo <= i < hi and doc.layout.code[i] == 1 for i in positions) < 2
+            ):
+                return ""
     return best.path
