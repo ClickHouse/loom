@@ -2817,7 +2817,13 @@ async def test_a_decision_stated_in_two_scopes_shows_a_reader_of_one_neither_the
     ns_a, ns_b = f"col-a-{tag}", f"b-{tag}"
     _mined_decisions(monkeypatch, linked=(ns_a, ns_b))
     # A scoped token reads the namespaces it names alone, whatever everyone reads.
-    b_only = {"org": org, "namespaces": [], "roles": [], "ns_roles": {ns_b: "viewer"}}
+    b_only = {
+        "org": org,
+        "namespaces": [],
+        "roles": [],
+        "ns_roles": {ns_b: "viewer"},
+        "ttl_seconds": 600,
+    }
     b_viewer = mint_token(subject="bea", **b_only)
     b_user = mint_token(subject="ugo", read_user_id="u1", **b_only)
     both = mint_test_token(org=org, namespaces=[ns_a, ns_b], roles=["viewer"], subject="erin")
@@ -18819,7 +18825,8 @@ def test_a_strict_bots_default_search_for_a_person_reads_only_the_persons_share(
 
 # What changes between two reads of the same rows: wall-clock measures and the
 # read-your-writes flags. sdk/testdata/read_parity/search.query.json marks the timing keys
-# and `read_your_writes_window` volatile too.
+# and `read_your_writes_window` volatile too. A leg's `tier` is one more while it is `warm` or
+# `cold`: whether a statement's server time reached `vector_cold_read_ms`.
 _VARIES_PER_READ = frozenset(
     {
         "ms",
@@ -18833,9 +18840,14 @@ _VARIES_PER_READ = frozenset(
 
 
 def _without_per_read(value: Any) -> Any:
-    """`value` without the `_VARIES_PER_READ` keys, at any depth."""
+    """`value` without the `_VARIES_PER_READ` keys and a leg's measured `tier`, at any
+    depth."""
     if isinstance(value, dict):
-        return {k: _without_per_read(v) for k, v in value.items() if k not in _VARIES_PER_READ}
+        return {
+            k: _without_per_read(v)
+            for k, v in value.items()
+            if k not in _VARIES_PER_READ and (k, v) not in (("tier", "warm"), ("tier", "cold"))
+        }
     if isinstance(value, list):
         return [_without_per_read(v) for v in value]
     return value

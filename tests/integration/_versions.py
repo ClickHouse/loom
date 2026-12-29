@@ -68,7 +68,8 @@ def open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
 async def granted_to_everyone(org: str, *names: str) -> None:
     """Collections of `org`, each granted to everyone in it, as collection.create and
     grants.create write them: a row that reads one carries a removal of it, and
-    a decision of any other namespace may be shown its decisions."""
+    every reader of a namespace linked to one reads it too, so mining may compare their
+    decisions."""
     from server.core import grant_cache
     from server.identity.store import collections as collections_repo
     from server.identity.store import grants as grants_repo
