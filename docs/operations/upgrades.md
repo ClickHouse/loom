@@ -109,6 +109,17 @@ The journal, numbering, runner directives and the rules for writing a migration 
   Lite copies the rows at boot instead: the boot takes time in proportion to the table and
   needs free disk about its size
   ([Loom Lite](../architecture/loom-lite.md#one-code-path)).
+- **Imported evidence.** Migration 524 adds the importing user to the replacement keys of
+  `memory_chunks` and `memory_chunk_sources`. On an installation with rows, stop the
+  writers and apply `loom migrate --target 523` to add the columns first. From 1.4 do so
+  after step 5 of [the full stop](#the-full-stop-from-14). Run the table rebuild above
+  for each populated table, then `loom migrate`. Verify the rows and drop each rollback
+  copy with the same tool and `--drop-pre-rebuild --yes` before resuming traffic.
+  Erasure cannot reach those copies. Keep the extended keys once users have imported
+  evidence, since the shorter keys can collapse their copies. The rebuild preserves
+  existing rows and tombstones. It cannot recover a copy already lost in a merge.
+  Restart any evidence export that spans the upgrade. The server refuses an incompatible
+  chunk cursor with `CURSOR_INVALID` and the CLI stops if a server resets a page.
 - **Postgres files under a vacuum or a dump.** Under the Postgres authority each file of
   `schemas/pg_migrations/` applies in one transaction under a 5 s `lock_timeout`, tried
   five times, about 35 s in all. Every schema change a file makes to an existing table
@@ -1917,7 +1928,7 @@ held back for a reason the dashboard does not know, and the CLI prints the code.
 
 From this release a grant to `public` serves only while its org's public grants are on
 ([public grants](../features/namespaces-and-sharing.md#public-grants)), and every org
-starts off: migration 523 adds `loom.org_public_grants`, and an org with no row is off.
+starts off: migration 525 adds `loom.org_public_grants`, and an org with no row is off.
 After the upgrade, each grant to `public`, on a collection or in a repository's audience
 grants, stays stored but opens nothing on this build until an org admin turns the switch
 on. Meanwhile a new one sent through an op is refused 403 `public_grants_off`, and one a

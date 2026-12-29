@@ -379,10 +379,10 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `memory_categories` | `ReplacingMergeTree(created_at)` | `(org, namespace, memory_key, category_id)` |  |  |  |
 | `memory_change_requests` | `ReplacingMergeTree(version)` | `(org, namespace, memory_id, fingerprint, requester)` |  |  |  |
 | `memory_chunk_ivf` | `MergeTree` | `(org, namespace, embedding_model, set_id, cid, agent, user_id, session_id, chunk_index, content_sha256)` | `part_key` |  | 1 skip index (bloom_filter) |
-| `memory_chunk_sources` | `ReplacingMergeTree(created_at)` | `(org, namespace, session_id, chunk_index, memory_key, evidence_id)` | `toYYYYMM(created_at)` |  |  |
+| `memory_chunk_sources` | `ReplacingMergeTree(created_at)` | `(org, namespace, session_id, chunk_index, memory_key, evidence_id, import_user_id, if(empty(import_user_id), '', toString(content_sha256)))` | `toYYYYMM(created_at)` |  |  |
 | `memory_chunk_vectors` | `MergeTree` | `(org, namespace, embedding_model, session_id, chunk_index, content_sha256)` | `(org, namespace, embedding_model)` |  | 1 skip index (vector_similarity) |
 | `memory_chunk_vectors_staging` | `MergeTree` | `(org, namespace, embedding_model, session_id, chunk_index, content_sha256)` | `(org, namespace, embedding_model)` |  | 1 skip index (vector_similarity) |
-| `memory_chunks` | `ReplacingMergeTree(created_at)` | `(org, namespace, session_id, chunk_index, content_sha256)` | `toYYYYMM(created_at)` |  |  |
+| `memory_chunks` | `ReplacingMergeTree(created_at)` | `(org, namespace, session_id, chunk_index, content_sha256, import_user_id)` | `toYYYYMM(created_at)` |  |  |
 | `memory_code_link_queue` | `MergeTree` | `queued_at` | `toDate(queued_at)` | `toDateTime(queued_at) + toIntervalDay(7)` |  |
 | `memory_code_links` | `ReplacingMergeTree(version)` | `(org, code_namespace, path, qualified_name, namespace, memory_id)` |  |  | 4 skip index (bloom_filter) |
 | `memory_copy_rule_runs` | `ReplacingMergeTree(version)` | `(org, namespace, rule_id)` |  |  |  |

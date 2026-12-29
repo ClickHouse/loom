@@ -5361,6 +5361,25 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::DecisionPrBlockOutput>, crate::CallFailure> {
         self.call("decision.pr_block", &request, options).await
     }
+    /// Call `decision.purge_orphaned`.
+    pub async fn decision_purge_orphaned(
+        &self,
+        request: crate::DecisionPurgeOrphanedInput,
+    ) -> Result<crate::DecisionPurgeOrphanedOutput, crate::Error> {
+        self.decision_purge_orphaned_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `decision.purge_orphaned` with per-request options and metadata.
+    pub async fn decision_purge_orphaned_with_options(
+        &self,
+        request: crate::DecisionPurgeOrphanedInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DecisionPurgeOrphanedOutput>, crate::CallFailure> {
+        self.call("decision.purge_orphaned", &request, options)
+            .await
+    }
     /// Call `hypothesis.record`.
     pub async fn hypothesis_record(
         &self,

@@ -234,6 +234,8 @@ class TrustFields:
     # records went unread, and its pending proposed revision.
     review_kinds: list[str] | None = None
     proposed_revision: ProposedRevisionOut | None = None
+    # Where `proposed_revision` was stated: its document's namespace and address.
+    revision_source: DocAddress | None = None
 
     def offer_nothing(self) -> None:
         """No review action, for a read that could not decide which the caller may take."""
@@ -1454,8 +1456,9 @@ async def _set_revisions(
         mid = str(_field(r, "memory_id"))
         p = held.get(mid)
         if p is not None:
-            doc = docs.get((p.doc_namespace, p.source_uri))
-            out[mid].proposed_revision = revision_out(p, active.get(mid), doc)
+            stated = (p.doc_namespace, p.source_uri)
+            out[mid].proposed_revision = revision_out(p, active.get(mid), docs.get(stated))
+            out[mid].revision_source = stated
 
 
 async def owners_left(org: str, rows: Sequence[Row]) -> set[str]:

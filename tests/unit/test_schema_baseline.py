@@ -654,7 +654,9 @@ def test_the_journal_files() -> None:
         "520_chunk_retirements_under_chunk_labels.sql",
         "521_org_owner_email.sql",
         "522_content_batch_logs_ttl.sql",
-        "523_org_public_grants.sql",
+        "523_evidence_import_user.sql",
+        "524_evidence_import_keys.sql",
+        "525_org_public_grants.sql",
     ]
 
 

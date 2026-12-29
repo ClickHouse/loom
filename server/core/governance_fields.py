@@ -183,8 +183,8 @@ _SOURCE_ACK_SINCE: Final = 514
 # schemas/migrations/517_audience_admission_gate.sql, from which a source's audience
 # admission is stored.
 _SOURCE_ADMISSION_SINCE: Final = 517
-# schemas/migrations/523_org_public_grants.sql, which creates the org's public-grant switch.
-_PUBLIC_GRANTS_SINCE: Final = 523
+# schemas/migrations/525_org_public_grants.sql, which creates the org's public-grant switch.
+_PUBLIC_GRANTS_SINCE: Final = 525
 _LIVE_GRANT = {"status": "active", "revoked_at": None}
 _OPEN_INVITE = {"state": "open"}
 _EXCLUSION = {"kind": EXCLUSION_RULE_KINDS}

@@ -3058,6 +3058,23 @@ describe("ReviewQueue", () => {
     await waitFor(() => expect(tabNames()).toEqual(["Decisions3"]), WAIT);
   });
 
+  // Fails if a collection's orphaned decisions count on Decisions by their number rather
+  // than as the collection's one entry, or count for a role the kind is hidden from.
+  it("counts on Decisions a collection's orphaned decisions once, for an admin only", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ discussion_decision: 2, decision_orphaned: 1 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Decisions3"]), WAIT);
+    cleanup();
+    resetReviewWork();
+    const writer = counted({ discussion_decision: 2 }, "writer");
+    writer.hidden = ["decision_orphaned"];
+    vi.mocked(readReviewWork).mockResolvedValue(writer);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Decisions2"]), WAIT);
+  });
+
   // Fails if the Decisions tab's kind filter follows the reader to another tab.
   it("clears the Decisions tab's kind filter on a tab change", async () => {
     vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
