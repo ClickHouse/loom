@@ -313,13 +313,14 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
         "SELECT generateUUIDv4(), w, l, p, s, g, t, t, 1 "
         f"FROM values('w String, l String, p String, s String, g String, t DateTime64(3)', {rows})",
         # A stop slower than its drain writes the cut pass's row, stamped when it lands,
-        # after the next holder's pass finished.
+        # after the next holder's pass finished; its version, the finish stamp as
+        # `build_row` sets it, is the larger.
         "INSERT INTO loom.worker_status (pass_id, worker, instance_label, process, status, "
-        "trigger, pass_started, pass_finished, resume_cursor, version) VALUES "
-        f"(generateUUIDv4(), 'late', '{GREEN}', '{POD0}', 'cancelled', 'interval', "
-        "'2026-03-02 08:50:00', '2026-03-02 09:40:00', 'k=1', 1), "
-        f"(generateUUIDv4(), 'late', '{BLUE}', '{POD1}', 'ok', 'interval', "
-        "'2026-03-02 09:00:00', '2026-03-02 09:30:00', 'k=2', 1)",
+        "trigger, pass_started, pass_finished, resume_cursor, version) "
+        "SELECT generateUUIDv4(), 'late', l, p, s, 'interval', b, f, c, toUnixTimestamp64Nano(f) "
+        "FROM values('l String, p String, s String, b DateTime64(3), f DateTime64(3), c String', "
+        f"('{GREEN}', '{POD0}', 'cancelled', '2026-03-02 08:50:00', '2026-03-02 09:40:00', 'k=1'), "
+        f"('{BLUE}', '{POD1}', 'ok', '2026-03-02 09:00:00', '2026-03-02 09:30:00', 'k=2'))",
     ]
 
     def last(worker: str, host: str = "") -> tuple[str, ...]:
