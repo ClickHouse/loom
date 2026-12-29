@@ -49,16 +49,12 @@ CARRIES: dict[tuple[str, str, int], str] = {
     ("knowledge/app/assigned_sources.py", "_approve", 0): "an approval of a revision, "
     "through `conformance.approved`, which copies the detail read again under the lease",
     ("knowledge/app/sources.py", "_write_detail", 0): "writes back the detail its caller "
-    "read under the lease and changed: a full-sync request, a merge of changes or an edit",
+    "read under the lease and changed: a full-sync request, a merge of changes or an edit, "
+    "a rolling sweep's and a first decision mining's among them",
     ("knowledge/app/source_sync.py", "_write_state", 0): "a native turn, recorded on the "
     "detail read under the lease",
     ("knowledge/app/source_sync.py", "_write_mirrored_state", 0): "a mirrored native "
     "source's mirror row, recorded on the row read",
-    ("knowledge/app/decision_mining.py", "_clear_mined", 0): "a native source's first "
-    "decision mining backfill, dropping the mined map it took from the detail read again "
-    "under the lease",
-    ("knowledge/app/rolling_sweep.py", "_write_state", 0): "a rolling sweep's keys, merged "
-    "into the detail read under the lease",
     ("knowledge/app/slack_sources.py", "write_own", 0): "a member-access slack source's "
     "mirror row, its update's or confirmation's keys merged into the detail read under the "
     "lease",

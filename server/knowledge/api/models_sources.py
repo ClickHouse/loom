@@ -6403,7 +6403,7 @@ class ConsolidateRetiring(BaseModel):
         default_factory=list,
         max_length=CONSOLIDATE_NAMED_MAX,
         description="The addresses of items only it holds, each only where its list admits "
-        "the caller, at most 200; the rest are counted in `only_here`.",
+        "the caller and a read serves it, at most 200; the rest are counted in `only_here`.",
     )
     only_here_named_truncated: bool = Field(
         False, description="More items only it holds than `only_here_named` names."

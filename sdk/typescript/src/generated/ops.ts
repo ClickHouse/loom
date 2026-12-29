@@ -14952,7 +14952,7 @@ export interface ConsolidateRetiring {
   shared?: number;
   /** Items only this registration holds. */
   only_here?: number;
-  /** The addresses of items only it holds, each only where its list admits the caller, at most 200; the rest are counted in `only_here`. */
+  /** The addresses of items only it holds, each only where its list admits the caller and a read serves it, at most 200; the rest are counted in `only_here`. */
   only_here_named?: string[];
   /** More items only it holds than `only_here_named` names. */
   only_here_named_truncated?: boolean;
