@@ -1077,6 +1077,49 @@ async def test_a_worker_fed_sources_edges_are_read_whole_while_a_build_that_reco
     assert world.failures == []
 
 
+async def test_a_worker_fed_sources_cut_read_resumes_while_a_build_that_records_no_range_may_write(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, while a build that reads no window of a worker-fed source may write, a
+    read of its edges the deadline cut starts again from the first edge: a source with more
+    edges than one sweep reads would never have the rest stamped. Fails too when the read
+    it completes counts as complete then: no later read would find a decision that build
+    mined behind the cut."""
+    monkeypatch.setattr(decision_lineage, "MARK_PAGE", 2)
+    src = _fed()
+    world = World(monkeypatch, src)
+    card = (src.namespace, src.name, src.source_id)
+    terms = {"terms_override": json.dumps({"storage": "bounded", "bounded_days": 7})}
+
+    async def read_cards(org: str, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {card: terms} if card in [tuple(k) for k in keys] else {}
+
+    monkeypatch.setattr(rolling_sweep.source_windows.catalog_store, "read_cards", read_cards)
+    world.rolling_since(src, NOW - FORCED_SWEEP_EVERY)
+    world.terms, world.unranged_live = True, True
+    uris = [assigned_uri(src.source_id, f"conv-{n}") for n in range(5)]
+    world.edges = [_edge(f"decision:{n}", u, source_name=src.name) for n, u in enumerate(uris)]
+    world.cut_after = ("set_edge_state", 1)
+    assert (await world.sweep()).behind and _stamped(world) == ["decision:0", "decision:1"]
+    assert world.state(src)[rolling.DECISIONS_AFTER_KEY] == ["decision:1", uris[1]]
+    world.cut_after = None
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"][0] == ("decision:1", uris[1])
+    assert _stamped(world) == ["decision:2", "decision:3", "decision:4"]
+    state = world.state(src)
+    assert state[rolling.TERMS_SWEPT_KEY] is True and state[rolling.DECISIONS_AFTER_KEY] == []
+    # The build mined behind the cut: the next sweep reads every edge from the first.
+    world.edges.append(_edge("decision:00", uris[0], source_name=src.name))
+    world.now += rolling_sweep.SWEEP_EVERY
+    world.calls.clear()
+    await world.sweep()
+    assert world.calls["edges_of_source"][0] == ("", "")
+    assert _stamped(world) == ["decision:00"]
+    assert world.failures == []
+
+
 async def test_a_cut_stamping_resumes_past_its_last_page(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

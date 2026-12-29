@@ -511,8 +511,12 @@ process of a build below `MAIL_TERMS_MIGRATION` (rule 1074) reads no window of a
 worker feeds, so it mines one under its window, a namespace one on its origin's default
 and a mirrored one on its switch, and records no range. While such a process may write,
 judged by the same heartbeats, a read of such a source's edges that began before it last
-may have written does not count as complete: each sweep reads every edge again, in the
-namespace or the mirror, and stamps at once each edge that no range judges.
+may have written does not count as complete, so a read that reaches the last edge, in the
+namespace or the mirror, is followed by another from the first, and each edge that no
+range judges is stamped at once. A read the deadline cuts still resumes past its last
+page unless a process that keeps a decision under the terms may have written since it
+began: one that does not leaves each stamped edge stamped, and the next read from the
+first edge finds a decision it mined behind that page.
 
 The window rides a tag rather than the row's `expires_at`. An expiry would have the expiry
 sweep tombstone the decision when its window ends, and it reads no legal hold. A decision
