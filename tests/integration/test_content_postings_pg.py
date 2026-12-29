@@ -566,7 +566,7 @@ async def test_statistics_leave_out_what_a_reader_of_the_namespace_may_not_see(
     await refresh_term_stats([shard])
 
     def seen(stats: postings.ScopeStats) -> tuple[int, int, dict[int, int]]:
-        return stats.chunks, stats.length, {t: s.chunks for t, s in stats.terms.items()}
+        return stats.chunks, stats.length, {t: postings.chunks_of(stats, t) for t in stats.terms}
 
     async def of(ns: documents.Ns) -> postings.ScopeStats:
         return await content_bm25.scope_stats(
@@ -578,8 +578,9 @@ async def test_statistics_leave_out_what_a_reader_of_the_namespace_may_not_see(
     assert seen(await of(mixed)) == seen(base)
     mirrored = await of(mirror)
     assert (mirrored.chunks, mirrored.length) == (0, 0)
-    assert {s.chunks for s in mirrored.terms.values()} == {0}
-    assert mirrored.terms and all(s.crossings for s in mirrored.terms.values())
+    held = [s for by_ns in mirrored.terms.values() for s in by_ns.values()]
+    assert held and {s.chunks for s in held} == {0}
+    assert all(s.crossings for s in held)
     for ns in (mixed, mirror):
         assert await store.recount(c, ns.org_id, ns.ns_id) == []
 
@@ -660,11 +661,11 @@ class _Leg:
         """The leg's statement, with the term's posting counts `stale` times what they
         are."""
         stats = await self.stats()
-        held = stats.terms[_TERM]
+        held = stats.terms[_TERM][self.ns.ns_id]
         crossings = tuple((lv, before * stale, n * stale) for lv, before, n in held.crossings)
-        terms = {_TERM: postings.TermStats(held.chunks, crossings)}
-        scope = postings.ScopeStats(stats.chunks, stats.length, terms)
-        plan = content_bm25.lexical_plan(scope, [_TERM], share)
+        terms = {_TERM: {self.ns.ns_id: postings.TermStats(held.chunks, crossings)}}
+        scope = postings.ScopeStats(stats.chunks, stats.length, terms, stats.namespaces)
+        plan = content_bm25.lexical_plan(scope, [_TERM], {self.ns.ns_id: share})
         # The candidate statement's lexical arm, the reader's bitmap holding `groups`.
         params: dict[str, Any] = {"org_id": self.ns.org_id, "rg": groups}
         arm = search_store.lexical_sql(
@@ -716,7 +717,8 @@ async def test_the_leg_reads_a_bounded_range_and_a_narrow_reader_finds_its_best_
         await refresh_term_stats([shards.pooled[0]])
         leg = _Leg(client, c, shards.pooled[0], ns)
         # The term's postings fill hundreds of levels; its statistics keep a few.
-        assert len((await leg.stats()).terms[_TERM].crossings) <= _ROWS.bit_length() + 1
+        held = (await leg.stats()).terms[_TERM][ns.ns_id]
+        assert len(held.crossings) <= _ROWS.bit_length() + 1
         # The planner aims at twice the budget and reads up to two and a half times it.
         per_term = settings.knowledge_content_lexical_postings_per_term
         assert settings.knowledge_content_lexical_read_margin == 2.0

@@ -1379,17 +1379,17 @@ What this leaves:
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
-(`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
-answers from the documents its caller may read then and keeps none (`replays=False`).
+(`keeps_answer`), while the op's other calls keep theirs. `knowledge.synthesize` answers
+from the documents its caller may read then and keeps none (`replays=False`).
 `skill.review` and `memory.change_request_decide` admit only a person's own call, which
 their handlers alone check, and keep none (`replays=False`); a dry run of `skill.decide`,
-which its handler alone judges, keeps none either (`dry_run_replays=False`), while a
-decision that landed keeps its answer. A `memory.set` or `memory.update_by_id` that names
-`disclosure` keeps none, a preview or a confirm (`Operation.keeps_answer`): its handler
-alone checks the person's dashboard session and their rights over each item and the
-target, so it decides every repeat, while the two ops' other calls keep theirs.
-Whatever an op declares, a call that kept the proof of a mirrored copy for the check
-before its answer is sent stores no answer, so its repeat runs the handler.
+which its handler alone judges, keeps none either (`keeps_answer`), while a decision that
+landed keeps its answer. A `memory.set` or `memory.update_by_id` that names `disclosure`
+keeps none, a preview or a confirm (`keeps_answer`): its handler alone checks the
+person's dashboard session and their rights over each item and the target, so it decides
+every repeat, while the two ops' other calls keep theirs. Whatever an op declares, a call
+that kept the proof of a mirrored copy for the check before its answer is sent stores no
+answer, so its repeat runs the handler.
 `tracker.source.remove` and `tracker.source.set_mapping` decide a restricted namespace
 by their own rule and record it at admin; the repeat's check also asks that the token
 names the namespace, so a caller whose token does not name it has the call run. A keyed
@@ -4623,14 +4623,32 @@ Everything an agent stores is untrusted input to later prompts. Two mechanisms b
   `<</memory NONCE>>` (`fence` in `server/memory/domain/prompt_fence.py`). The nonce is
   an HMAC over `LOOM_PROMPT_FENCE_SECRET` (`LOOM_JWT_SECRET` when empty) and the prompt
   parts. An identical prompt renders identically, so the response cache still works, but
-  a memory author cannot predict the closing marker; a forged one is neutralised. The
-  consolidation prompts, which nothing caches, draw a random nonce. The synthesis prompt
-  of `memory.ask` wraps the same way each knowledge passage, each raw conversation turn
-  and each working-memory block it quotes, and wraps in `<<data LABEL NONCE>>` blocks the
-  text its instructions quote: the names of amount candidates and a premise check's
-  premise and correction. Its blocks draw several codes, so its instructions add that a
-  block ends only at the closing marker that repeats the code of its opening marker
-  ([provenance](../features/provenance.md)).
+  a memory author cannot predict the closing marker. Text in a fenced body of the exact
+  shape of a marker, an opening or a closing one of any kind under any code, has its
+  code written `_`, so no such text stays in a block's body. Text of another shape
+  (other digits, case or spacing) is left as written, and the block's own code decides
+  where it ends. A text printed on one line with its markers has its line breaks written
+  as blanks before it is fenced, so no text of a marker's shape forms where the line is
+  joined. The consolidation prompts, which nothing caches, draw a random nonce, and a
+  merge whose reply holds text shaped like a marker is refused. The synthesis prompt of
+  `memory.ask` wraps the same way each knowledge passage, each raw conversation turn,
+  each turn of the request's `recent_messages` and each working-memory block it quotes,
+  the last under a `run:` label, and wraps in `<<data LABEL NONCE>>` blocks the text its
+  instructions quote: the names of amount candidates and a premise check's premise and
+  correction. Its blocks draw several codes, so its instructions add that a block ends
+  only at the closing marker that repeats the code of its opening marker. The record of
+  a pull request or of a GitHub item that the code leg read carries the words
+  `read from the code index` in its label, outside its fence, and the instructions on
+  the code plane's records name rows by those words; no other row carries them. The
+  consistency judge reads the answer under audit in a `data` block under its memories'
+  code ([provenance](../features/provenance.md)). In the map, reduce and plan prompts of
+  `knowledge.synthesize` ([knowledge](../features/knowledge.md#reading-a-document)) each
+  chunk a pass reads is wrapped the same way, under its document's address and its
+  index, and `data` blocks hold the notes it folds, the dataset and column names it
+  plans a calculation from, and a refused plan with its reason; the instructions of each
+  say where a block ends. The assistant's system block wraps each namespace guide under
+  a code of its own, beside the catalogue's block under another, and says where a block
+  ends.
 - **Capped priors.** `LOOM_MEMORY_PRIOR_CAP` (0.08) caps `memory.search`'s metadata
   priors (confidence, soft tags, categories), so a writer's self-declared confidence only
   breaks ties. A request's `prior_cap` overrides it.

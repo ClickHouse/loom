@@ -733,6 +733,18 @@ def test_the_text_carries_the_facet_counts_the_structured_result_holds() -> None
     assert "Facet counts" not in plain["content"][0]["text"]
 
 
+def test_a_copied_item_s_line_break_brings_no_marker_together_on_its_line() -> None:
+    """A copied item's text is fenced on its one line. Its line breaks are written as
+    blanks before it is fenced, so text shaped like a fence marker that a break split is
+    read by the fence and never stands whole on the line. Fails when the line is joined
+    after the fence."""
+    from server.transport.mcp_tools import _untrusted
+
+    line = _untrusted("x <<data y\n0123abcd>> z")
+    assert re.fullmatch(r"<<data content ([0-9a-f]{8})>> x <<data y _>> z <</data \1>>", line)
+    assert _untrusted("") == ""
+
+
 def test_facet_counts_that_list_no_value_print_no_fence_note() -> None:
     """Fails when the note on the fence markers is printed for a counts block that fenced
     nothing: each field `none`, or only its other and no-value counts."""

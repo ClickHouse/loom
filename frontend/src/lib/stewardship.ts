@@ -44,9 +44,9 @@ export const STATE_LABEL: Record<string, string> = {
 
 /** One label per problem the server sends: what keeps the named steward from acting. */
 export const PROBLEM_LABEL: Record<string, string> = {
-  unassigned: "No steward",
-  steward_revoked: "Steward's sign-in is revoked",
-  steward_no_grant: "Steward has no writer grant",
+  unassigned: "No review owner",
+  steward_revoked: "Sign-in revoked",
+  steward_no_grant: "Needs writer access",
   group_inactive: "Group inactive",
 };
 
@@ -118,7 +118,8 @@ export function coverageLine(coverage: KnowledgeCoverage | null | undefined): st
   return `${read}${lost.length ? `; not kept: ${lost.join(", ")}` : ""}. The text shown is what was read.`;
 }
 
-export const ABSENT = "Stewardship is not available on this deployment yet.";
+export const BACKUP_OWNER_HINT = "Choose a person as the backup owner.";
+export const ABSENT = "Review scheduling is unavailable on this deployment.";
 
 /** The days between reviews the server accepts for an item under stewardship. */
 export const MIN_DAYS = 30;
@@ -157,11 +158,17 @@ export function assignRefusal(e: unknown, groups = true, document = false): Assi
       field: null,
       text: document
         ? "Choose a shared document stored in this namespace. This one may be unavailable, personal or stored only in a source mirror."
-        : "This memory is not live any more, so it takes no steward. It may have been deleted, renamed or replaced.",
+        : "This memory is not live any more. Choose a current shared memory to schedule a review.",
     };
   if (isOpAbsent(e)) return { field: null, text: ABSENT };
   if (e.status !== 422) return { field: null, text: errorLine(e) };
   const said = e.serverMessage;
+  if (
+    !groups &&
+    (said === "steward: the fallback steward is a person, not a group" ||
+      said.startsWith("a steward is a Loom account or a group; "))
+  )
+    return { field: "steward", text: BACKUP_OWNER_HINT };
   const named = /^(steward|review_every_days): (.+)$/s.exec(said);
   if (named) return { field: named[1] === "steward" ? "steward" : "interval", text: sentence(named[2]) };
   // The server's line names the call that grants; the dashboard names the place.
@@ -172,7 +179,11 @@ export function assignRefusal(e: unknown, groups = true, document = false): Assi
       text: `${ungranted[1]} holds no writer or admin grant on this namespace. Grant one under Members${groups ? ", or name a group" : ""}.`,
     };
   const revoked = /^(.+) cannot sign in; name another steward$/.exec(said);
-  if (revoked) return { field: "steward", text: `${revoked[1]} cannot sign in. Name another steward.` };
+  if (revoked)
+    return {
+      field: "steward",
+      text: `${revoked[1]} cannot sign in. Choose another ${groups ? "review" : "backup"} owner.`,
+    };
   if (/^a steward is a Loom account or a group; |^group .+ is not a live group/.test(said))
     return { field: "steward", text: sentence(said) };
   return { field: null, text: errorLine(e) };

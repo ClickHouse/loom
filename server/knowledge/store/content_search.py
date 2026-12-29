@@ -23,6 +23,8 @@ passages the names alone found, beside its best `keep` others.
 
 from __future__ import annotations
 
+import heapq
+import itertools
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -115,6 +117,59 @@ def _settings(values: Mapping[str, int]) -> str:
     return ", ".join(f"{name} = {value}" for name, value in values.items())
 
 
+# A read cut at a level, as `_runs` orders a term's: its level, its key and its namespace.
+_Cut = tuple[int, int, int]
+
+
+def _runs(cut: Mapping[int, list[_Cut]], ranges: int) -> list[tuple[int, list[_Cut]]]:
+    """The reads cut at a level of each term (`cut`) as runs of one term, a range each, in
+    (term, level, key) order: a run a term to start, then the run whose reads would read the
+    most levels past their own cut-off is split where its two parts read the fewest, until
+    there are `ranges` runs or each holds one read. A query of more cut terms than `ranges`
+    keeps a run a term."""
+    done: list[tuple[int, list[_Cut]]] = []
+    split: list[tuple[float, int, list[_Cut]]] = []
+
+    def add(term: int, run: list[_Cut]) -> None:
+        if len(run) == 1:
+            done.append((term, run))
+        else:
+            heapq.heappush(split, (-_past(run), term, run))
+
+    for term, found in sorted(cut.items()):
+        add(term, sorted(found))
+    while split and len(done) + len(split) < ranges:
+        _, term, run = heapq.heappop(split)
+        i = _split_at(run)
+        add(term, run[:i])
+        add(term, run[i:])
+    return sorted(done + [(term, run) for _, term, run in split])
+
+
+def _end(read: _Cut) -> float:
+    """Where a cut read ends, in levels: its level and the share of the level below its key,
+    since posting keys are uniform hashes. Reads cut in one level end apart too."""
+    level, key, _ = read
+    return level + key / 2**64
+
+
+def _past(run: Sequence[_Cut]) -> float:
+    """The levels the reads of `run` read past their own cut-off when it reads to its last."""
+    last = _end(run[-1])
+    return sum(last - _end(read) for read in run)
+
+
+def _split_at(run: Sequence[_Cut]) -> int:
+    """Where `run` splits so that its two parts read the fewest levels past their own."""
+    levels = [_end(read) for read in run]
+    sums = list(itertools.accumulate(levels, initial=0.0))
+
+    def past(a: int, b: int) -> float:
+        return (b - a) * levels[b - 1] - (sums[b] - sums[a])
+
+    return min(range(1, len(run)), key=lambda i: past(0, i) + past(i, len(run)))
+
+
 def lexical_sql(
     params: dict[str, Any],
     ns_ids: Sequence[int],
@@ -126,15 +181,20 @@ def lexical_sql(
     synonyms: Synonyms | None = None,
     room: int = 0,
 ) -> str:
-    """The lexical leg over `ns_ids` of one shard: the planner's read of each term in each
-    of them, one key range, or a read's `limit` best postings, each posting kept only when
-    its namespace's bitmap in the statement (`_r<i>`, in `ns_ids` order) holds its group
-    index, scored by BM25 with the scope's statistics, the best `keep` chunk versions a
-    group index. A chunk under two group indexes after a permission change is two rows with
-    one score. With the glossary leg's `synonyms` (`_glossary_sql`), the best `room` that
-    the names alone found come apart. Values bound in `params`."""
+    """The lexical leg over `ns_ids` of one shard: the planner's reads of the namespaces
+    there (`TermRead`) in one scan, a range of each (namespace, term): the whole reads of a
+    term one condition, their namespaces in a bound array; those cut at a level one range
+    each while they number at most `knowledge_content_lexical_cut_ranges`, and past that one
+    range a run of one term's (`_runs`), which reads to the run's deepest boundary and keeps
+    each posting below its own namespace's; and the reads with a `limit` in one branch, each
+    term's best postings in each of its namespaces, as many as the largest limit. Each
+    posting is kept only when its namespace's bitmap in the statement (`_r<i>`, in `ns_ids`
+    order) holds its group index, and scored by BM25 with the scope's statistics; the best
+    `keep` chunk versions a group index are kept. A chunk under two group indexes after a
+    permission change is two rows with one score. With the glossary leg's `synonyms`
+    (`_glossary_sql`), the best `room` that the names alone found come apart. Values bound
+    in `params`."""
     params.update(
-        x_ns=list(ns_ids),
         x_terms=list(idfs),
         x_idfs=[float(v) for v in idfs.values()],
         x_avgdl=float(avgdl) or 1.0,
@@ -144,37 +204,64 @@ def lexical_sql(
         "ns_id, doc_key8, content_version, chunk, group_index, hidden, hidden_passage, "
         "term, term_count, chunk_length"
     )
-    where = (
-        "org_id = {org_id:UInt64} AND ns_id IN {x_ns:Array(UInt64)} "
-        f"AND {vector_codes.readable_term(ns_ids)}"
-    )
-    ranges: list[str] = []
-    capped: list[str] = []
-    for i, r in enumerate(reads):
-        params[f"xt{i}"] = r.term
-        head = f"term = {{xt{i}:UInt64}}"
+    where = f"org_id = {{org_id:UInt64}} AND {vector_codes.readable_term(ns_ids)}"
+    on_shard = set(ns_ids)
+    whole: dict[int, list[int]] = {}
+    cut: dict[int, list[_Cut]] = {}
+    limited: dict[tuple[int, int], int] = {}
+    for r in reads:
+        if r.ns_id not in on_shard:
+            continue
         if r.limit is not None:
-            params[f"xc{i}"] = r.limit
-            capped.append(
-                f"SELECT {columns} FROM postings WHERE {where} AND {head} "
-                f"ORDER BY level, doc_key8 LIMIT {{xc{i}:UInt32}}"
-            )
+            limited[r.ns_id, r.term] = r.limit
         elif r.level is None:
-            ranges.append(f"({head})")
-        elif r.key is None:
-            params[f"xl{i}"] = r.level
-            ranges.append(f"({head} AND level <= {{xl{i}:UInt16}})")
+            whole.setdefault(r.term, []).append(r.ns_id)
         else:
-            params[f"xl{i}"], params[f"xk{i}"] = r.level, r.key
-            ranges.append(
-                f"({head} AND (level < {{xl{i}:UInt16}} OR (level = {{xl{i}:UInt16}} "
-                f"AND doc_key8 < {{xk{i}:UInt64}})))"
+            cut.setdefault(r.term, []).append((r.level, r.key, r.ns_id))
+    # A request binds at most 1,000 values: per-namespace values are array elements, and a
+    # term's whole reads, most of a scope's, are one condition.
+    ranges: list[str] = []
+    for j, (term, namespaces) in enumerate(sorted(whole.items())):
+        params[f"xt{j}"], params[f"xn{j}"] = term, namespaces
+        ranges.append(f"(term = {{xt{j}:UInt64}} AND ns_id IN {{xn{j}:Array(UInt64)}})")
+    # The server's planning time grows with the ranges: past the setting, cut reads share.
+    runs = _runs(cut, settings.knowledge_content_lexical_cut_ranges)
+    params.update(
+        x_run_term=[term for term, _ in runs],
+        x_run_ns=[[ns for _, _, ns in run] for _, run in runs],
+        x_run_level=[[lv for lv, _, _ in run] for _, run in runs],
+        x_run_key=[[key for _, key, _ in run] for _, run in runs],
+    )
+    for j, (_, run) in enumerate(runs, 1):
+        own = ""
+        if len(run) > 1:
+            own = (
+                f" AND (level, doc_key8) < (transform(ns_id, _un[{j}], _ul[{j}], toUInt16(0)), "
+                f"transform(ns_id, _un[{j}], _uk[{j}], toUInt64(0)))"
             )
-    read = [f"SELECT {columns} FROM postings WHERE {where} AND ({' OR '.join(ranges) or '0'})"]
-    read += capped
+        ranges.append(
+            f"(term = _ut[{j}] AND ns_id IN _un[{j}] AND (level < _ul[{j}][-1] "
+            f"OR level = _ul[{j}][-1] AND doc_key8 < _uk[{j}][-1]){own})"
+        )
+    read = [
+        "WITH {x_run_term:Array(UInt64)} AS _ut, {x_run_ns:Array(Array(UInt64))} AS _un, "
+        "{x_run_level:Array(Array(UInt16))} AS _ul, {x_run_key:Array(Array(UInt64))} AS _uk "
+        f"SELECT {columns} FROM postings WHERE {where} AND ({' OR '.join(ranges) or '0'})"
+    ]
+    if limited:
+        # One branch for them all, its bitmap check over their namespaces alone: a check
+        # over every namespace of the shard takes much of the server's parse limits.
+        params.update(x_limited=sorted(limited), x_limit=max(limited.values()))
+        readable = vector_codes.readable_term(ns_ids, {ns for ns, _ in limited})
+        read.append(
+            f"SELECT {columns} FROM postings WHERE org_id = {{org_id:UInt64}} AND {readable} "
+            "AND (ns_id, term) IN {x_limited:Array(Tuple(UInt64, UInt64))} "
+            "ORDER BY level, doc_key8 LIMIT {x_limit:UInt32} BY ns_id, term"
+        )
     union = " UNION ALL ".join(f"({q})" for q in read)
     if synonyms is not None:
-        return _glossary_sql(params, union, {r.term for r in reads}, synonyms, room)
+        terms = {r.term for r in reads if r.ns_id in on_shard}
+        return _glossary_sql(params, union, terms, synonyms, room)
     idf = "transform(term, {x_terms:Array(UInt64)}, {x_idfs:Array(Float64)}, toFloat64(0))"
     score = bm25.bm25_term_sql("term_count", idf, dl="chunk_length", avgdl="{x_avgdl:Float64}")
     return (
