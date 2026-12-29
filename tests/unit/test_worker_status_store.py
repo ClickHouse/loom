@@ -450,7 +450,7 @@ def test_latest_sql_never_aliases_an_aggregate_to_its_source_column() -> None:
     # `pass_started` is in the WHERE: an aggregate aliased to it resolves there (code 184).
     assert "AS pass_started" not in store.LATEST_SQL and "AS last_started" in store.LATEST_SQL
     assert "FINAL" not in store.LATEST_SQL
-    assert "argMax(resume_cursor, version) AS cursor" in store.RESUME_CURSOR_SQL
+    assert "argMax(resume_cursor, pass_started) AS cursor" in store.RESUME_CURSOR_SQL
 
 
 def test_build_row_has_every_column_and_bounds_its_text() -> None:

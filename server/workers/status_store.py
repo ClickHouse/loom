@@ -494,10 +494,12 @@ GROUP BY worker, instance_label
 ORDER BY worker, instance_label
 """
 
-# The cursor a restarted pass reads: the latest non-empty one this worker
-# left, from any process (a new colour continues where the old one stopped).
+# The cursor a restarted pass reads: the non-empty one this worker's pass that started
+# last left, from any process (a new colour continues where the old one stopped). By
+# start, as `LAST_PASSES_SQL` takes the pass the due time counts from: a stop slower than
+# its drain writes the cut pass's row after the next holder's pass.
 RESUME_CURSOR_SQL = f"""
-SELECT argMax(resume_cursor, version) AS cursor
+SELECT argMax(resume_cursor, pass_started) AS cursor
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND resume_cursor != ''
 """
@@ -506,7 +508,7 @@ WHERE worker = {{worker:String}} AND resume_cursor != ''
 # this host's processes left (`process` is `hostname:pid`), since each pod runs the entries
 # it owns and another pod's cursor names none of them (`WorkerSpec.sharded`).
 HOST_RESUME_CURSOR_SQL = f"""
-SELECT argMax(resume_cursor, version) AS cursor
+SELECT argMax(resume_cursor, pass_started) AS cursor
 FROM {TABLE}
 WHERE worker = {{worker:String}} AND startsWith(process, {{host:String}})
   AND resume_cursor != ''

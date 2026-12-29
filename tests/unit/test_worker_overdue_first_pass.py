@@ -298,7 +298,8 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     """Fails when the read misses a pass a stop cut, which is due again at once, takes a
     pass of another deployment, takes another host's pass for one host, takes the trigger
     of another pass than the newest, takes an operator's run or a cut pass's late row for
-    the newest pass, or counts a pass that did not end ok or idle as a success."""
+    the newest pass, resumes from another pass's cursor than the one it counts from, or
+    counts a pass that did not end ok or idle as a success."""
     rows = ", ".join(
         f"('{w}', '{label}', '{process}', '{s}', '{g}', '{at}')"
         for w, label, process, s, g, at in _PASSES
@@ -314,11 +315,11 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
         # A stop slower than its drain writes the cut pass's row, stamped when it lands,
         # after the next holder's pass finished.
         "INSERT INTO loom.worker_status (pass_id, worker, instance_label, process, status, "
-        "trigger, pass_started, pass_finished, version) VALUES "
+        "trigger, pass_started, pass_finished, resume_cursor, version) VALUES "
         f"(generateUUIDv4(), 'late', '{GREEN}', '{POD0}', 'cancelled', 'interval', "
-        "'2026-03-02 08:50:00', '2026-03-02 09:40:00', 1), "
+        "'2026-03-02 08:50:00', '2026-03-02 09:40:00', 'k=1', 1), "
         f"(generateUUIDv4(), 'late', '{BLUE}', '{POD1}', 'ok', 'interval', "
-        "'2026-03-02 09:00:00', '2026-03-02 09:30:00', 1)",
+        "'2026-03-02 09:00:00', '2026-03-02 09:30:00', 'k=2', 1)",
     ]
 
     def last(worker: str, host: str = "") -> tuple[str, ...]:
@@ -343,6 +344,11 @@ def test_the_last_pass_read_answers_the_newest_pass_and_how_it_ended() -> None:
     half_past = "2026-03-02 09:30:00.000"
     newest = (half_past, "ok", "interval")
     assert last("late") == (*newest, *newest, half_past)
+    # The restart resumes from the cursor of the pass its due time counts from.
+    (family_row,) = run(setup, status_store.RESUME_CURSOR_SQL, {"worker": "late"})
+    host_params = {"worker": "late", "host": "loom-workers-0:"}
+    (host_row,) = run(setup, status_store.HOST_RESUME_CURSOR_SQL, host_params)
+    assert (family_row["cursor"], host_row["cursor"]) == ("k=2", "k=1")
     six = "2026-03-02 06:00:00.000"
     assert [last(w) for w in ("failed", "partial", "idle")] == [
         (six, "failed", "interval", six, "failed", "interval", _ZERO),
