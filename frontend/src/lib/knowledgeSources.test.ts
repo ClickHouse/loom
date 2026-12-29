@@ -1283,7 +1283,7 @@ describe("the file types field", () => {
   // its kind with nothing under the field to say so.
   it("says that one audio or video extension transcribes every file of its kind", () => {
     expect(mediaKindsNotice(parseFileTypes("*.pdf *.wav").include)).toBe(
-      "Every audio file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for; Check says whether it does.",
+      "Every audio file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for; Check warns when it has none.",
     );
     expect(mediaKindsNotice(parseFileTypes(".mov *.m4a").include)).toMatch(/^Every audio and video file is pulled/);
     expect(mediaKindsNotice(parseFileTypes(DEFAULT_FILE_TYPES).include)).toBe("");

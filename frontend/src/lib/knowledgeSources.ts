@@ -4293,12 +4293,14 @@ const MEDIA_KINDS = ["audio", "video"] as const;
 
 /** What the File types field says once it names audio or video: any one of a kind's
  *  extensions takes every file of the kind, and each file is transcribed where the
- *  deployment has a transcriber it can run or pay for, which Check's transcription lines
- *  say (`route` none or unpriced when it has none); "" when it names neither. */
+ *  deployment has a transcriber it can run or pay for. Check's transcription lines warn
+ *  when it has none (`route` none or unpriced), for a shared source and a connected one
+ *  alike; a connected one's Check counts nothing, so it shows no estimate. "" when the
+ *  field names neither kind. */
 export function mediaKindsNotice(include: readonly string[]): string {
   const kinds = MEDIA_KINDS.filter((k) => include.includes(k));
   if (!kinds.length) return "";
-  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for; Check says whether it does.`;
+  return `Every ${andList(kinds)} file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for; Check warns when it has none.`;
 }
 
 /** The File types field's refusal when it names no type. */

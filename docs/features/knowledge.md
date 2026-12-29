@@ -909,7 +909,8 @@ until it does. Under the field, a chip per type adds its pattern and hands the f
 the field, and **Use the default file types** puts the four default patterns back. Once
 the field names an audio or video pattern, a line under it says that every file of that
 kind is pulled, whatever its extension, and transcribed where the deployment has a
-speech-to-text service it can run or pay for, which Check says. The form sends the same
+speech-to-text service it can run or pay for, and that Check warns when it has none, for
+a source of a shared credential or a connected account alike. The form sends the same
 `include` keys in the server's order, whatever order the patterns were typed in. A
 source's details list its `include` under **File types**, and a filter item's `kinds`,
 as these patterns.

@@ -275,6 +275,49 @@ describe("connected account to document source", () => {
     },
   );
 
+  // Fails when All file types, ticked on a connected Drive source, sends fewer kinds than
+  // the server reads, or its Check hides that no transcriber takes the audio and video.
+  it("All file types sends every kind, and Check names the no-transcriber warning", async () => {
+    vi.mocked(addKnowledgeSource).mockImplementation(async (_id, _form, dry) => ({
+      ...result(dry),
+      transcription: dry ? unserved("none") : null,
+      transcription_unread: false,
+    }));
+    open();
+    await fill();
+    fireEvent.click(screen.getByRole("checkbox", { name: "All file types" }));
+    expect(screen.getByRole("textbox", { name: "File types to pull" })).toHaveAccessibleDescription(
+      expect.stringContaining(
+        "Every audio and video file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for; Check warns when it has none.",
+      ),
+    );
+    await check();
+    const [id, form, dry] = vi.mocked(addKnowledgeSource).mock.calls[0];
+    expect(sourceAddBody(id.org, id.namespace, form, dry)).toMatchObject({
+      credential_mode: "connected",
+      include: [
+        "docs",
+        "slides",
+        "pdf",
+        "pptx",
+        "docx",
+        "sheets",
+        "xlsx",
+        "md",
+        "txt",
+        "csv",
+        "html",
+        "audio",
+        "video",
+      ],
+      dry_run: true,
+    });
+    const warning = screen.getByText(/^No transcriber serves audio or video on this deployment/);
+    expect(warning.closest("[data-testid='click-alert']")).not.toBeNull();
+    expect(screen.queryByText(/of audio to transcribe|First sync/)).toBeNull();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
   it.each(["missing", "reordered"])("does not check access for a %s preview result", async (problem) => {
     open();
     await fill();

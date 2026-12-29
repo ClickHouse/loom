@@ -459,9 +459,9 @@ patterns, and it shows as partly ticked while the field names only some of them.
 under the field per type Loom reads adds its pattern, **Use the default file types**
 puts the default patterns back, an audio or video pattern adds a line saying every file
 of that kind is pulled and is transcribed where the deployment has a speech-to-text
-service it can run or pay for, which Check says, and Check and Add stay off while the
-field names a type Loom can't read, a file name, a path, a wildcard, or nothing
-([the patterns](knowledge.md#document-sources)).
+service it can run or pay for, with Check warning when it has none, and Check and Add
+stay off while the field names a type Loom can't read, a file name, a path, a wildcard,
+or nothing ([the patterns](knowledge.md#document-sources)).
 
 For the kind **Slack channels** (a namespace admin's shared credential), the form takes
 the channels' links or ids, one per line, the bot token, how many days of earlier

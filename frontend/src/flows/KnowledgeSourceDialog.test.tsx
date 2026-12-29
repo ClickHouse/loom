@@ -512,7 +512,7 @@ describe("AddSourceDialog", () => {
     // What transcribing them takes is the field's own line, said once, not the checkbox's.
     expect(field).toHaveAccessibleDescription(
       expect.stringContaining(
-        "Every audio and video file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for; Check says whether it does.",
+        "Every audio and video file is pulled, whatever its extension, and transcribed where this deployment has a speech-to-text service it can run or pay for; Check warns when it has none.",
       ),
     );
     expect(document.body.textContent?.match(/transcribed/g)).toHaveLength(1);
