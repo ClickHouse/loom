@@ -366,20 +366,26 @@ With `--apply` it:
    group's tables of what the migration wrote into them and restores them
    (`RESTORE … ASYNC`, with the vector codec settings the migration created the coded
    tables under), then records every `running` backup row the governance group brought
-   back as failed. Three differences come from the running deployment, not the migrations,
+   back as failed. Four differences come from the running deployment, not the migrations,
    so each table they may touch first takes what it carried in the backup, from a copy of
    its definition alone there (`loom._restore_<id>_<table>`, dropped once read). A table
    the retention settings manage takes its copy's TTL, which no migration gives it. A
    table that held rows when a ClickHouse that sets the block-number columns only at
    creation refused its migration kept its layout without them, while the restore's
    migrate created it empty with them: it is exchanged for its copy, and the restored
-   deployment rewrites its parts on a retention restamp, as the source did. Under the
-   Postgres authority the first boot rebuilt `loom.code_repos` without the fetch token,
-   which Postgres alone holds: where the copy lacks that column the restore drops it from the
-   table. A restore under the ClickHouse authority leaves it, so `RESTORE` refuses such a
-   backup, which needs the Postgres that holds the registry. `RESTORE` then
-   refuses any other difference between a table's definition in the backup and the
-   one the migration gave it, such as a vector index of another width. The retention
+   deployment rewrites its parts on a retention restamp, as the source did. A table that
+   takes sequential quorum inserts takes its copy's `remove_empty_parts`, which
+   `loom migrate` turns off on self-hosted replicas and a backup taken before that
+   lacks; step 7 turns it off again. A build from before that step refuses a backup
+   taken with it off, so restore such a backup with a build that has the step. `RESTORE`
+   compares the settings in their order too, so the table also takes the copy's order of
+   the settings after this one. Under the Postgres authority the first boot rebuilt
+   `loom.code_repos` without the fetch token, which Postgres alone holds: where the copy
+   lacks that column the restore drops it from the table. A restore under the ClickHouse
+   authority leaves it, so `RESTORE` refuses such a backup, which needs the Postgres
+   that holds the registry. `RESTORE` then refuses any other difference between a
+   table's definition in the backup and the one the migration gave it, such as a vector
+   index of another width. The retention
    ledgers (`loom.retention_restamps`, `loom.retention_backfills`,
    `loom.retention_tables`) come back with the content group but describe the rows of
    every group, whose points may be older: each ledger entry written after the point of

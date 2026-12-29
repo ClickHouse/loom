@@ -730,9 +730,12 @@ flowchart TD
   then cuts each running call within 15 seconds, and the call books nothing ([transcription
   jobs](../../architecture/document-extraction.md#transcription-jobs)).
 - **Code links wait for the link worker.** `code_links.delete` takes the code-link
-  worker's queue lease, so no pass publishes a cursor it read before the erasure: across
-  hosts with Keeper, within one process without it. It waits up to 15 minutes for a pass
-  to finish; past that the step fails with `LeaseBusy` and `erasure_recovery` retries it.
+  worker's queue lease, so a pass on any host ends before the step reads the cursors. A
+  pass that fails gives the lease back at once: a cursor insert it had already sent can
+  still land after the step, and stays until a later pass writes that cursor. The step
+  waits up to 15 minutes for a pass to finish; past that it fails with `LeaseBusy` and
+  `erasure_recovery` retries it. The lease of a process that died holding it expires after
+  3 minutes, or three times `LOOM_CH_TIMEOUT_WRITE_S` when that is longer.
 - **Deleted, never tombstoned.** Every row in scope is deleted, a tombstoned one too. A
   tombstone would keep the content in its part, in every merge and backup. On a table that
   is wide or holds large rows (`loom.memory`, `loom.documents`, `loom.conversations`,
@@ -1215,12 +1218,23 @@ backends. `LOOM_EXTERNAL_ERASURE_TIMEOUT_S` bounds each call. Setup:
 ### The residue census
 
 The last step, `verify.residue`, counts the rows in scope, tombstoned ones too, in every
-table the read paths touch. Any row left fails the saga; the terminal row carries
+table the read paths touch. Any row it counts fails the saga; the terminal row carries
 `residue_count`, `residue` (per table), `verified_at` and `census` (every count, below).
 A resumed saga re-runs the step that owns any table the last census found rows in, even
 if its checkpoint says it finished, and always counts again; a resumed user erasure also
 always runs `document_people.scrub` again, its rewrite of the user's name on other
 writers' documents.
+
+The record of what runs read in a namespace, in a session, or as or for a user
+(`loom.run_reads`, and `loom.run_read_items` under the Postgres authority) is counted up to
+the second of the request. A later read leaves a row that holds names, no content, and
+expires after `run_reads_retention_days`. The row of a document read holds its address too.
+A session or a user erasure also leaves the row of a later document read. A namespace
+erasure counts every document-read row, so a document read while the erasure runs can fail
+that run; the next run deletes the row. The latency readings of a namespace
+(`loom.events`), which a slow read of an erased name adds to, are counted up to the same
+second; they name the namespace, the op, the agent, the client and the request, and hold no
+content.
 
 ### The receipt
 
@@ -1236,7 +1250,8 @@ written by a build that keeps no census. The receipt's fields:
   `objects.code_scip_parts` for its compiler-tier upload parts there), and
   `provider_rebuild_copies` summed over a
   provider rebuild's copies, 0 when none exists (counted deployment-wide when a copy has
-  no org column). A count is every row of the scope, a tombstoned one too ([the census
+  no org column). A count is every row of the scope, a tombstoned one too, but for the
+  tables counted only up to the second of the request ([the census
   rules](../../architecture/memory-architecture.md#erasure-saga)).
   Each `objects.` count is a first listing page, so it reads as "at least".
 - `derived_outside_scope`, on a `namespace` or `namespace_list` erasure: the rows of other

@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from math import log1p
+from pathlib import PurePosixPath
 from typing import Any, NamedTuple
 
 from loom import file_passage_terms as terms
 from loom import file_passages as passages
+from loom.file_catalog import FileCatalog
 from loom.file_preview_lines import _verified_opening
+from loom.file_scopes import script_source
 from loom.file_selection import (
     _ONE_LOCATION,
     _OTHER_INTENT,
@@ -18,6 +21,36 @@ from loom.file_selection import (
     _requested_count,
 )
 from loom.file_sources import _FILE_BYTES, SourceCatalog, _claimed, _digest
+from loom.pointers import _TEST_PATH
+
+
+def _test_candidates(
+    matches: list[passages.Match], tests: dict[str, str], catalog: FileCatalog
+) -> list[passages.Match]:
+    # With no implementation hit, ask for independent agreement between
+    # the strongest passage and one unambiguous test basename.
+    top = matches[0]
+    if len(matches) < 2 or top.score <= matches[1].score or not top.local:
+        return []
+    path = PurePosixPath(top.path)
+    name = path.stem
+    if sum(PurePosixPath(m.path).stem == name for m in catalog._modules) != 1:
+        return []
+
+    def same_language(p: str) -> bool:
+        return PurePosixPath(p).suffix == path.suffix or (
+            script_source(p) and script_source(top.path)
+        )
+
+    if not all(map(same_language, tests)):
+        return []
+    stems = {name, "test_" + name, name + "_test", name + ".test", name + ".spec"}
+    if not any(PurePosixPath(p).stem in stems for p in tests):
+        return []
+    eligible = [m for m in matches if m.score > 0 and same_language(m.path)]
+    if len(eligible) > 3 and eligible[2].score == eligible[3].score:
+        return []
+    return eligible[:3]
 
 
 def _candidates(matches: list[passages.Match], preview: dict[str, str]) -> list[passages.Match]:
@@ -118,7 +151,13 @@ def suggest(
         return ()
     docs = sources._passage_docs
     matches = terms.ranked(docs, (query,), _digest)
-    selected = _candidates(matches, preview)
+    if not matches:
+        return ()
+    selected = (
+        _test_candidates(matches, preview, sources.catalog)
+        if all(_TEST_PATH.search(p) for p in preview)
+        else _candidates(matches, preview)
+    )
     paths = tuple(m.path for m in selected)
     if len(paths) < 2 or not _locations(query, paths):
         return ()

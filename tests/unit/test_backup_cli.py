@@ -45,7 +45,7 @@ from server.core.past_time import CLOCK_MARGIN_S
 from server.core.patch_parts import Mutation, Unfolded
 from server.core.paths import MIGRATIONS_DIR
 from server.core.retention_stamps import EPOCH
-from server.core.schema import block_columns, preflight
+from server.core.schema import block_columns, preflight, quorum_parts
 from server.core.schema.journal import live_tables, migration_number, through_target
 from server.knowledge.app import connected_restore
 from server.observability import otel_probes
@@ -93,6 +93,8 @@ class _CH:
         }
         self.ttls: dict[str, str] = {}  # the TTL of each table in the backup, by name
         self.lacking: set[str] = set()  # tables the backup holds without block-number columns
+        # The tables, and the copies by their table's name, that keep empty parts.
+        self.keeping: set[str] = set()
         self.layout_reads: list[list[str]] = []  # the copies each read of their layout names
         self.registry_columns: tuple[str, ...] = pg_code_repos.NAMES  # of the backup's registry
         self.ops: dict[str, tuple[str, str]] = {}
@@ -156,6 +158,13 @@ class _CH:
                 {"name": name}
                 for name in params["tables"]
                 if re.sub(r"^_restore_[0-9a-f]{12}_", "", name) in self.lacking
+            ]
+        if sql == quorum_parts.DEFINITIONS_SQL:
+            own = "SETTINGS remove_empty_parts = 0"
+            return [
+                {"name": name, "engine_full": f"MergeTree {own if shown in self.keeping else ''}"}
+                for name in params["tables"]
+                for shown in [re.sub(r"^_restore_[0-9a-f]{12}_", "copy of ", name)]
             ]
         if sql == pg_code_repos.COLUMNS_SQL:
             assert re.fullmatch(r"_restore_[0-9a-f]{12}_code_repos", params["table"])
@@ -1750,6 +1759,35 @@ def test_a_table_kept_without_the_block_number_columns_restores_under_its_backup
     assert _shown(names) == ["_restore_<id>_memory", "_restore_<id>_memory_versions"]
 
 
+@pytest.mark.parametrize("backed_up", [False, True], ids=["before the step", "after it"])
+def test_a_table_of_quorum_inserts_takes_what_its_backup_says_of_empty_parts(
+    offline: _World, monkeypatch: pytest.MonkeyPatch, backed_up: bool
+) -> None:
+    """The restore's migrate turns `remove_empty_parts` off on self-hosted replicas, where a
+    backup taken before that step lacks it; a target that is not such a deployment lacks it
+    where the backup has it. A table that agrees with its copy gets no statement, and one
+    whose TTL no retention setting sets keeps its own."""
+    ch = offline.ch
+
+    async def existing(ch: Any) -> dict[str, str]:
+        return {**ENGINES, "loom.audit_keys": "MergeTree", "loom.code_repos": "MergeTree"}
+
+    monkeypatch.setattr(backup, "_existing_tables", existing)
+    ch.ttls = {"audit_keys": "created_at + toIntervalDay(30)"}
+    ch.keeping = {"code_repos", "copy of code_repos"}
+    ch.keeping.add("copy of audit_keys" if backed_up else "audit_keys")
+    assert backup.restore_groups([("governance", _path("governance", 10))], apply=True) == 0
+    change = (
+        "MODIFY SETTING remove_empty_parts = 0" if backed_up else "RESET SETTING remove_empty_parts"
+    )
+    shown = _shown(ch.sent)
+    alters = [s for s in shown if "remove_empty_parts" in s]
+    assert alters == [f"ALTER TABLE loom.audit_keys ({change})"]
+    assert not [s for s in shown if " MODIFY TTL " in s]
+    restores = [i for i, s in enumerate(shown) if s.startswith("RESTORE ")]
+    assert restores[0] < shown.index(alters[0]) < restores[1]
+
+
 def test_copies_of_tables_no_migration_sets_the_block_number_columns_on_are_not_read(
     offline: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1818,6 +1856,17 @@ def test_a_registry_without_its_token_is_not_taken_without_the_postgres_authorit
     assert not [s for s in _shown(offline.ch.sent) if "DROP COLUMN" in s]
 
 
+def test_the_dry_run_drops_no_registry_column_without_the_postgres_authority(
+    world: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a ClickHouse-only plan announces the `DROP COLUMN` the restore never sends
+    there."""
+    group = bg.group_of("loom.code_repos")
+    assert backup.restore_groups([(group, _path(group, 5))], apply=False) == 0
+    out = capsys.readouterr().out
+    assert "TABLE loom.code_repos AS " in out and "DROP COLUMN" not in out
+
+
 def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
     world: _World, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1837,10 +1886,9 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
         "turn them on"
     )
     # The tables a running deployment reshapes: those the retention settings give a TTL,
-    # those a migration sets the block-number columns on, and the repository registry.
+    # those a migration sets the block-number columns on, and those of quorum inserts.
     reshaped = {t.table for t in retention_overrides.TARGETS} | {
-        *(f"loom.{t}" for t in block_columns.declared_tables()),
-        pg_code_repos.TABLE,
+        f"loom.{t}" for t in (*block_columns.declared_tables(), *quorum_parts.TABLES)
     }
     restores = [
         [
@@ -1858,7 +1906,10 @@ def test_the_dry_run_prints_the_statements_and_connects_to_nothing(
             ),
             "would exchange each table a migration sets the block-number columns on for its "
             "copy where the copy lacks them (EXCHANGE TABLES <table> AND <copy>), give each "
-            "other table the TTL its copy carries (ALTER TABLE <table> MODIFY TTL <ttl>), then "
+            "other table whose TTL the retention settings set the TTL its copy carries (ALTER "
+            "TABLE <table> MODIFY TTL <ttl>), give "
+            "each table of sequential quorum inserts its copy's remove_empty_parts and the order "
+            "of the settings after it (ALTER TABLE <table> MODIFY SETTING or RESET SETTING), then "
             "send DROP TABLE IF EXISTS <copy> SYNC for each copy",
             f"would send: RESTORE {', '.join(f'TABLE {t}' for t in tables)} FROM "
             f"Disk('backups', '{path}/') SETTINGS id = 'loom-restore-{group}-<id>' ASYNC, {coded}",
