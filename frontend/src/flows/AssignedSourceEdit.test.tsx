@@ -784,7 +784,7 @@ describe("AssignedSourceEditDialog", () => {
             copies: 2,
             losing_reach: ["group:eng", "person:ann"],
             losing_reach_truncated: true,
-            decisions: { move: 2 },
+            decisions: { move: 2, retire: 0 },
           }),
       });
       open();

@@ -1815,7 +1815,7 @@ what an earlier one left.
   and their copies there, outside `preview_sha256`: mining changes the counts while a
   preview is open. A narrowing moves nothing yet; its counts say what a person stands
   behind.
-- **Rollout.** Nothing moves before every live server runs migration 513 (rule 1042):
+- **Rollout.** Nothing moves before every live server runs migration 519 (rule 1059):
   before then no decision is mined into a mirror.
 
 ## Retiring one source of a decision
