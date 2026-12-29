@@ -13,6 +13,7 @@ from loom import (
     file_class_handlers,
     file_class_operands,
     file_composition,
+    file_dispatch,
     file_encoders,
     file_factory_defaults,
     file_path_builders,
@@ -550,7 +551,8 @@ class FileCatalog:
         original = query
         query = join_locations(query)
         if (
-            response_header(query, self)
+            file_dispatch.needs_order(self, query)
+            or response_header(query, self)
             or needs_recovery(query, self)
             or file_composition.requested(self, query)
             or reports_tie(query, self._owners)
