@@ -1323,9 +1323,11 @@ class ItemSets:
     faked here. The namespaces of the answer's cut hold a shadow with a label set that
     carries items, which the caller's per-item check admits and the scope leaves out of
     reads of the caller's rows: loading it spends every item row a memo may load, checks
-    a label namespace the audience does not read, which the gate notes withheld, and, with
-    `unverified`, one whose grant could not be read. The page's namespaces hold none, and
-    each scope of them records how many item rows its memo had loaded."""
+    its items through a mirror, which marks the request a mirrored read unless the check
+    serves none of its rows (`source_access.prepare`), checks a label namespace the
+    audience does not read, which the gate notes withheld, and, with `unverified`, one
+    whose grant could not be read. The page's namespaces hold none, and each scope of them
+    records how many item rows its memo had loaded."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *, unverified: bool = False) -> None:
         self.unverified = unverified
@@ -1347,6 +1349,8 @@ class ItemSets:
             self.loaded_before.append(memo.loaded)
             return found
         memo.loaded = label_scope.LABEL_ITEM_ROWS_LOADED_MAX
+        if not per_item_scope.current().checks_rows:
+            request_work.mark_mirrored()
         reach.note_withheld("hr", "labelled_namespace")
         if self.unverified:
             fail_closed.note_answered_unverified()
@@ -1375,7 +1379,8 @@ async def _replied(
     it: the reply whole, coverage block included, the per-item entry the transport adds
     to it, and what the request noted beside: whether its answer is verified, the label
     sets its reads let in, the namespaces its audience cut, and the item rows its memo
-    loaded. `read`: the namespaces each vector statement binds, appended."""
+    loaded, and whether it read a mirror. `read`: the namespaces each vector statement
+    binds, appended."""
     from server.core import ch as ch_mod
 
     class Embedder:
@@ -1443,6 +1448,7 @@ async def _replied(
         fail_closed.answered_unverified(),
         noted,
         namespace_labels._memo().loaded,
+        request_work.mirror_marked(),
     )
 
 
@@ -1450,23 +1456,24 @@ async def test_a_count_of_the_answers_cut_leaves_the_knowledge_search_reply_as_i
     monkeypatch: pytest.MonkeyPatch, item_sets: ItemSets
 ) -> None:
     """The answer's cut holds a label set that carries items: its count loads the set's
-    scope, spends every item row a memo may load, checks a label namespace the group does
-    not read and leaves the set's document out. None of it reaches the reply, its coverage
-    block or per-item entry, the request's record of what it let in or cut, or the item
-    rows the request's own reads may load; the candidate ranked onto the page is counted
-    into the answer's cut alone. Fails when the count shares the request's label scopes,
-    item memo, reach or per-item count."""
+    scope, spends every item row a memo may load, checks the set's items, checks a label
+    namespace the group does not read and leaves the set's document out. None of it
+    reaches the reply, its coverage block or per-item entry, the request's record of what
+    it let in, cut or read through a mirror, or the item rows the request's own reads may
+    load; the candidate ranked onto the page is counted into the answer's cut alone. Fails
+    when the count shares the request's label scopes, item memo, reach or per-item scope."""
     plain = await _replied(monkeypatch, None)
     cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
     held = await _replied(monkeypatch, cut)
     assert cut.found == {("s", "doc/1")}, "the count ran"
     assert held == plain
-    reply, entry, unverified, (withheld, admitted), loaded = held
+    reply, entry, unverified, (withheld, admitted), loaded, mirrored = held
     assert [hit["namespace"] for hit in reply["results"]] == ["k", "k"]
     [leg] = reply["coverage"]["legs"]
     assert leg["state"] == "searched" and reply["coverage"]["withheld"] == {}
     assert entry is not None and entry.left_out == 0 and not unverified
     assert withheld == frozenset() and CUT_SHADOW not in admitted and loaded == 0
+    assert not mirrored
     assert item_sets.loaded_before and set(item_sets.loaded_before) == {0}
 
 

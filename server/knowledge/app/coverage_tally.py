@@ -297,18 +297,21 @@ def carried(org: str, *, besides: Collection[str], cap: int) -> tuple[str, ...]:
 async def apart[T](read: Awaitable[T]) -> T | None:
     """`read`, a count of the answer's cut, run apart from its request in a task of its
     own: its label scopes are built, their gates checked and their items loaded in memos
-    of their own (`namespace_labels.scopes_apart`), with the whole item budget; they note
-    no row served (`request_work.uncollected`), no per-item row left out (a per-item scope
-    that carries nothing out), no namespace on the request's reach (`reach.noted_apart`)
-    and nothing on its open count, which a tally of the block's own takes; its degradation
-    notes stay inside it; and a check it could not verify leaves the request's answer
-    verified (`fail_closed.noting_unverified`). None when `read` raised or such a check
-    could not verify: a count that may have missed rows counts nothing."""
+    of their own (`namespace_labels.scopes_apart`), with the whole item budget, each item
+    checked as for a read that serves none of its rows (`per_item_scope.checking_rows`),
+    so no check marks the request a mirrored read and no per-item row it leaves out is
+    counted for the request; they note no row served (`request_work.uncollected`), no
+    namespace on the request's reach (`reach.noted_apart`) and nothing on its open count,
+    which a tally of the block's own takes; its degradation notes stay inside it; and a
+    check it could not verify leaves the request's answer verified
+    (`fail_closed.noting_unverified`), as `namespace_labels.scope_apart` reads a count's
+    scope. None when `read` raised or such a check could not verify: a count that may
+    have missed rows counts nothing."""
 
     async def isolated() -> T | None:
         with (
             request_work.uncollected(),
-            per_item_scope.bound(per_item_scope.current(), carries=False),
+            per_item_scope.checking_rows(serves=False),
             namespace_labels.scopes_apart(),
             reach.noted_apart(),
             collect(),

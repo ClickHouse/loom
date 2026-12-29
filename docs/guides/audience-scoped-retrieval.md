@@ -278,8 +278,9 @@ An answer whose set holds a namespace with an active mirrored source carries
 `mirrored: true` under an audience too. Each answer echoes `audience`, `namespaces_read` and
 `namespaces_unread_count` ([answer sets](../architecture/answer-sets.md#audiences)).
 
-A named namespace the asker reads and the audience does not is still searched apart for
-the answer's coverage, never for its model: the documents and memories in it that would
+A namespace of the answer's candidates, named or from the default set, that the asker
+reads and the audience does not is still searched apart for the answer's coverage, never
+for its model: the documents and memories in it that would
 have ranked onto a search's page are counted under `coverage.withheld.audience`, and a
 live source in it reads the `live` leg as skipped for the audience. So
 `coverage.asker_note` tells the asker, and only the asker, that sources were left out; an

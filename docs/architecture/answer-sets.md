@@ -116,7 +116,8 @@ cannot carry refuses the answer, 403 `AUTH_INSUFFICIENT`, reason `no_read`.
 
 ### What the audience cut
 
-A name the asker reads and a narrowed audience does not is the answer's cut
+A candidate, named by the request or taken from the default set, that the asker reads
+and a narrowed audience does not is the answer's cut
 (`server.assistant.app.runtime._audience_cut`). The gate's audience step notes such a
 name once the asker's grants admit it (`server.auth.reach.withheld_namespaces`), before
 the gate's label step, so the whole gate, its label step included, checks each noted
@@ -135,9 +136,10 @@ verified. The candidates that rank onto the page are counted into the answer alo
 never into a result the model reads. The answer's coverage counts them under
 `withheld.audience`.
 
-When the cut holds a ready live source with an approved spec, the coverage's `live` leg
-reads skipped for the audience, or partly searched where the answer searched it, unless
-the request sent `live: false`. No live source is read for the cut, so this note says
+When the cut holds a ready live source with an approved spec, the coverage's leg named
+`live` reads skipped for the audience, or partly searched where a search's live section
+searched it, unless the request sent `live: false`; the legs of `live.query`, each named
+for its source, stay as they read. No live source is read for the cut, so this note says
 that such a source exists, not that it matched the question: it is the one note an
 asker whose cut matched nothing still gets. Either note tells the asker that the
 audience withheld something (`loom.audience.asker_note`), and neither names a namespace,
@@ -146,8 +148,8 @@ an empty result is no evidence of absence.
 
 A name whose check was refused, failed or could not run is never cut. A count that the
 pool has no free slot for, that fails or that runs past `coverage_tally.COUNT_WAIT_S`
-counts nothing and marks nothing, and a search whose own audience count reads nothing
-(a document search ranked by words alone, a memory search under `entity_type`) counts
+counts nothing and marks nothing, and a document search with no vector leg
+(`search_mode: lexical`, `order: recent`) or a memory search under `entity_type` counts
 nothing of the cut. An answer whose cut ranked nothing onto a page answers as one with
 no cut.
 

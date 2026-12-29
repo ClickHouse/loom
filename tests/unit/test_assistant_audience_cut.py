@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+from collections.abc import Collection
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -237,7 +238,7 @@ def _ticket(cut: tuple[str, ...], *, live: bool = False) -> runtime.Ticket:
     )
 
 
-def _searched(matched: set[tuple[str, str]]) -> Any:
+def _searched(matched: Collection[tuple[str, str]]) -> Any:
     """Each document search answers one hit of `NS` read for the group, with its
     documents leg searched, and hands over `matched`, candidates of the answer's cut its
     read ranked beside a page shorter than `top_k`, as a read made with the answer's token
@@ -262,7 +263,7 @@ def _searched(matched: set[tuple[str, str]]) -> Any:
 def _answered(
     monkeypatch: pytest.MonkeyPatch,
     ticket: runtime.Ticket,
-    matched: set[tuple[str, str]] = frozenset(),  # type: ignore[assignment]
+    matched: Collection[tuple[str, str]] = (),
     live: bool | None = None,
 ) -> tuple[runtime.Answer, ScriptedModel]:
     scripted = ScriptedModel([Turn(calls=[(SEARCH, {"query": "deploy freeze"})]), ANSWER])

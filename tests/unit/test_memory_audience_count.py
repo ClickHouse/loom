@@ -1107,8 +1107,8 @@ async def _replied(
     `_search_pass`, each read loading its namespace's label scope as `retrieval.label`
     does. The reply whole, coverage block included, the per-item entry the transport adds
     to it, and what the request noted beside: whether its answer is verified, the label
-    sets its reads let in, the namespaces its audience cut, and the item rows its memo
-    loaded."""
+    sets its reads let in, the namespaces its audience cut, the item rows its memo loaded,
+    and whether it read a mirror."""
     from server.memory.app.search.request import _settle_scope
 
     asked = MemorySearchInput(
@@ -1161,6 +1161,7 @@ async def _replied(
         fail_closed.answered_unverified(),
         noted,
         namespace_labels._memo().loaded,
+        request_work.mirror_marked(),
     )
 
 
@@ -1168,12 +1169,13 @@ async def test_a_count_of_the_answers_cut_leaves_the_memory_search_reply_as_it_w
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The answer's cut holds a label set that carries items (`ItemSets`): its count loads
-    the set's scope, spends every item row a memo may load, checks a label namespace the
-    group does not read and leaves the set's document out. None of it reaches the reply,
-    its coverage block or per-item entry, the request's record of what it let in or cut,
-    or the item rows the request's own reads may load; the memories ranked at or above the
-    pool's `top_k`-th hit are counted into the answer's cut alone. Fails when the count
-    shares the request's label scopes, item memo, reach or per-item count."""
+    the set's scope, spends every item row a memo may load, checks the set's items, checks
+    a label namespace the group does not read and leaves the set's document out. None of
+    it reaches the reply, its coverage block or per-item entry, the request's record of
+    what it let in, cut or read through a mirror, or the item rows the request's own reads
+    may load; the memories ranked at or above the pool's `top_k`-th hit are counted into
+    the answer's cut alone. Fails when the count shares the request's label scopes, item
+    memo, reach or per-item scope."""
     item_sets = ItemSets(monkeypatch)
     plain = await _replied(monkeypatch, None)
     cut = coverage_tally.AnswerCut("acme", "ans-1", ("s",))
@@ -1181,12 +1183,13 @@ async def test_a_count_of_the_answers_cut_leaves_the_memory_search_reply_as_it_w
     # The pool's second hit scores 0.7: s1 and s2 rank at or above it, s3 below.
     assert cut.found == {("s", "s1"), ("s", "s2")}, "the count ran"
     assert held == plain
-    reply, entry, unverified, (withheld, admitted), loaded = held
+    reply, entry, unverified, (withheld, admitted), loaded, mirrored = held
     assert [hit["memory_key"] for hit in reply["results"]] == ["k1", "k2"]
     [leg] = reply["coverage"]["legs"]
     assert leg["state"] == "searched" and reply["coverage"].get("withheld", {}) == {}
     assert entry is not None and entry.left_out == 0 and not unverified
     assert withheld == frozenset() and CUT_SHADOW not in admitted and loaded == 0
+    assert not mirrored
     assert item_sets.loaded_before and set(item_sets.loaded_before) == {0}
 
 
