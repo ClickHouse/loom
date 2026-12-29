@@ -4981,8 +4981,8 @@ read-your-writes window
 Cloud and a single server. A self-hosted replicated cluster must send every Loom
 process to one replica, which covers each of them, the facet read included;
 `loom doctor`'s `replica_consistency` line warns while `loom.tasks`, `loom.task_events`,
-`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills` or
-`loom.audit_log`, under the ClickHouse authority
+`loom.document_blobs`, `loom.blob_uploads`, `loom.documents`, `loom.skills`,
+`loom.memory_change_requests` or `loom.audit_log`, under the ClickHouse authority
 `loom.auth_attempts`, `loom.signing_keys` or `loom.chunk_vector_state`, and under the
 Postgres authority `loom.conversation_states`, has more than one. A save's tombstone
 check does not rest on this: on such a cluster it asks every replica and refuses the save
