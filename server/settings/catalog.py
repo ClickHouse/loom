@@ -4094,6 +4094,30 @@ class KnowledgeSettings(BaseModel):
     # (docs/architecture/content-shards.md#access-groups). Read at each run; the default is
     # an estimate.
     content_compaction_group_page: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=1_000_000)
+    # The object store prefix the shards of content warehouses that no ClickHouse Cloud
+    # service backs up are backed up to (docs/architecture/content-shards.md#backups), as
+    # ClickHouse's S3() takes it: https://<bucket>.s3.<region>.amazonaws.com/<prefix>, or
+    # http(s)://<host>/<bucket>/<prefix> for another S3 API store. Each shard's service
+    # writes there with its own credentials for the URL; Loom lists and deletes the backups
+    # with boto3's (the `aws` extra). A deployment with such a warehouse refuses to start
+    # without it.
+    content_backup_destination: str = ""
+    # Hours between a content shard's backups: Loom's of a shard, and the most a
+    # ClickHouse Cloud warehouse's backup period may be.
+    content_backup_hours: Annotated[int, LIVE] = Field(default=24, ge=1, le=168)
+    # Days back any of which a content shard's restore can reach: Loom takes a full backup
+    # each this many days and increments between, and keeps each chain until the next full
+    # one is this old; the least a ClickHouse Cloud warehouse's backup retention may be.
+    content_backup_window_days: Annotated[int, LIVE] = Field(default=7, ge=1, le=30)
+    # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
+    # Cloud service is read from.
+    content_cloud_api_url: str = "https://api.clickhouse.cloud"
+    # The ClickHouse Cloud organization that holds the content warehouses' services.
+    content_cloud_organization: str = ""
+    # A ClickHouse Cloud API key of that organization, `<key id>:<key secret>`, with the
+    # permission to view a service's backups. Required once a warehouse names its Cloud
+    # service.
+    content_cloud_api_key: str = ""
     # Code rows a namespace's slice of a shard holds under a model before it is trained into
     # IVF lists, read at each batch; a search scans every code row of a slice at or below it
     # and probes the lists of a larger one, read at each search
@@ -5091,6 +5115,22 @@ class KnowledgeSettings(BaseModel):
         )
         if refusal:
             raise ValueError(refusal)
+        return self
+
+    @model_validator(mode="after")
+    def _check_content_backups(self) -> KnowledgeSettings:
+        from server.core.content_backups import destination
+
+        if self.content_backup_destination:
+            try:
+                destination(self.content_backup_destination)
+            except ValueError as e:
+                raise ValueError(f"LOOM_CONTENT_BACKUP_DESTINATION: {e}") from None
+        key_id, _, secret = self.content_cloud_api_key.partition(":")
+        if self.content_cloud_api_key and not (key_id and secret):
+            raise ValueError("LOOM_CONTENT_CLOUD_API_KEY is <key id>:<key secret>")
+        if not is_http_url(self.content_cloud_api_url):
+            raise ValueError("LOOM_CONTENT_CLOUD_API_URL is not an http(s) URL")
         return self
 
     @model_validator(mode="after")

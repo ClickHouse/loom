@@ -337,6 +337,18 @@ def _client() -> Any:
     )
 
 
+def client_at(endpoint: str, region: str) -> Any:
+    """A client of another bucket's endpoint and region, `''` for boto3's own, with the
+    document bucket's timeouts; built on first use and cached. Its calls are blocking: run
+    them in a thread."""
+    return _client_for(
+        endpoint,
+        region,
+        settings.document_s3_connect_timeout_s,
+        settings.document_s3_read_timeout_s,
+    )
+
+
 class Lease:
     """A slot held for a block and for every bucket thread the block started: a
     cancelled caller cannot stop a thread, so its slot comes back only when the

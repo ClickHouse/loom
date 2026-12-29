@@ -1740,6 +1740,62 @@ the pass clears no cache key, so under the Postgres authority an erasure whose s
 an org's content shards, a user's or a namespace's, gets no `storage_clear_at` on its
 receipt (`server/erasure/app/storage_clear.py`).
 
+## Backups
+
+Each shard is backed up whole by its warehouse's services: every table of its database,
+`postings`, `term_df`, the code rows and the holds among them, so a restored shard serves by
+both legs and keeps its holds and its embedding queue. No cell table records a backup: the
+listing of a shard's backups gives each one and its start.
+
+A warehouse whose registry row names its ClickHouse Cloud service (`cloud_service`, [the
+directory's tables](content-directory.md#the-tables)) is backed up by that service, on the
+schedule its backup configuration holds. At start, and in the `content_backups` line of
+`loom doctor`, Loom reads each such service's configuration from the ClickHouse Cloud API
+(`content_cloud_api_url`, in the organization `content_cloud_organization`, with
+`content_cloud_api_key`, a key allowed to view the service's backups). A service that backs
+up less often than `content_backup_hours` or keeps a backup less than
+`content_backup_window_days` refuses the start. An API that does not answer is a warning,
+and the services after the first are not asked.
+
+Every other warehouse's shards are backed up by the `content_backups` worker
+(`server/knowledge/app/content_backups.py`) to `content_backup_destination`, the prefix of
+a bucket in the URL form ClickHouse's `S3()` takes. Every hour it looks at each shard under
+the shard's lease (`content-backup:<shard>`):
+
+1. It reads the backups the shard's writer service is taking (`system.backups`), then lists
+   the shard's backups under `<prefix>/<cell>/<shard>/`, each a directory named by its start
+   on that service's clock, `<start>Z-full` or `<start>Z-incr`. A backup is complete once
+   its `.backup` file, which ClickHouse writes last, is there.
+2. With no backup running and none complete within `content_backup_hours`, it sends
+   `BACKUP DATABASE … TO S3(…) ASYNC`: a full backup when the newest full one is
+   `content_backup_window_days` old or there is none, else an increment on the newest
+   complete backup.
+3. It deletes the backups no restore in the window needs: one not running and not complete,
+   and every one started before the newest full backup that is a window old, whose chain
+   restores any time in the window. A chain is so kept up to two windows, 14 days by
+   default. A deletion takes the `.backup` file first, so a backup whose deletion stops
+   midway is never read as complete.
+
+The destination is an object store, not a backup disk: no ClickHouse statement lists or
+deletes a backup, so Loom lists and deletes through the S3 API, with boto3 (the `aws` extra)
+and the credentials boto3 finds, while the shard's service writes with the credentials its
+own configuration holds for the URL. A self-managed shard's database is on one server (a
+`Replicated` one on more than one host is refused, [the schema](#the-schema)), whose
+`system.backups` lists every backup of the shard that is running. On a versioned bucket a
+deleted backup's objects stay as noncurrent versions until the bucket's lifecycle rule
+expires them. A deployment with such a warehouse and no destination, or no boto3, refuses to
+start, and the worker fails each pass while a warehouse registered later has none.
+ClickHouse-only and Loom Lite read none of these settings.
+
+A backup copies the tables one at a time while writes go on, so it has no single point in
+time, and it copies no lightweight-update patch parts: the rows the [masking
+pass](#the-masking-pass) deleted with one are in a backup until the [compaction
+pass](#the-compaction-pass) rewrote their parts, so a restored shard needs masking again. An
+erased document stays in the backups taken before its erasure until they are deleted: up to
+two windows later on a warehouse Loom backs up, after the retention its configuration holds
+on ClickHouse Cloud. The batch logs are kept 8 days, a window and a day, so a restore from
+the oldest backup finds the logs from an hour before it started.
+
 ## Registries
 
 The shard tables are named `content.<table>` in the registries:

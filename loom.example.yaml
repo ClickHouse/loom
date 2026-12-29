@@ -4549,6 +4549,33 @@ settings:
   # is an estimate. [live]
   # content_compaction_group_page: 10000
 
+  # The object store prefix the shards of content warehouses that no ClickHouse Cloud
+  # service backs up are backed up to (docs/architecture/content-shards.md#backups), as
+  # ClickHouse's S3() takes it: https://<bucket>.s3.<region>.amazonaws.com/<prefix>, or
+  # http(s)://<host>/<bucket>/<prefix> for another S3 API store. Each shard's service
+  # writes there with its own credentials for the URL; Loom lists and deletes the
+  # backups with boto3's (the `aws` extra). A deployment with such a warehouse refuses
+  # to start without it. [restart]
+  # content_backup_destination: ""
+
+  # Hours between a content shard's backups: Loom's of a shard, and the most a
+  # ClickHouse Cloud warehouse's backup period may be. [live]
+  # content_backup_hours: 24
+
+  # Days back any of which a content shard's restore can reach: Loom takes a full backup
+  # each this many days and increments between, and keeps each chain until the next full
+  # one is this old; the least a ClickHouse Cloud warehouse's backup retention may be.
+  # [live]
+  # content_backup_window_days: 7
+
+  # The ClickHouse Cloud API, which the backup configuration of each content warehouse's
+  # Cloud service is read from. [restart]
+  # content_cloud_api_url: "https://api.clickhouse.cloud"
+
+  # The ClickHouse Cloud organization that holds the content warehouses' services.
+  # [restart]
+  # content_cloud_organization: ""
+
   # Code rows a namespace's slice of a shard holds under a model before it is trained
   # into IVF lists, read at each batch; a search scans every code row of a slice at or
   # below it and probes the lists of a larger one, read at each search

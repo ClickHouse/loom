@@ -135,6 +135,10 @@ _VALID = {
     "ch_profile_live": "live_work",
     # s3:<named collection> or disk:<backup disk>.
     "backup_destination": "s3:loom_backups",
+    # An http(s) URL of a bucket prefix, a key `<id>:<secret>` and an http(s) URL.
+    "content_backup_destination": "https://bkt.s3.amazonaws.com/content",
+    "content_cloud_api_key": "key-id:key-secret",
+    "content_cloud_api_url": "https://api.example",
     # Exactly two distinct ordinary namespace names.
     "security_canary_namespaces": '["probe-canary-a", "probe-canary-b"]',
     # Absolute directories or ones under ~/.

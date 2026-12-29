@@ -1,0 +1,864 @@
+"""The backups of content shards (server/core/content_backups.py,
+server/knowledge/store/content_backups.py, server/knowledge/app/content_backups.py,
+server/clients/clickhouse_cloud.py) without stores: the destination a URL names, the names
+of backups and their start times, the schedule (a full backup a window, increments between,
+each chain kept until the next full one is a window old), the listing and deletion through
+a fake S3 client, the statements a look sends, a worker pass over the registry, and the
+check the boot and `loom doctor` run, which ClickHouse-only never reaches.
+tests/integration/test_content_backups_pg.py backs a shard up and restores it on
+ClickHouse."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import logging
+import re
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+import pytest
+
+from server import boot
+from server.cli import doctor
+from server.clients import clickhouse_cloud
+from server.core import content_backups as backups
+from server.core import content_directory, leases, pg
+from server.core.content_backups import Backup, Destination
+from server.core.content_directory import Shard, Warehouse
+from server.knowledge.app import content_backups as app
+from server.knowledge.app import model_switch
+from server.knowledge.store import content_backups as store
+from server.settings import settings
+from server.settings.catalog import KnowledgeSettings
+from server.workers import pass_context
+from tests.unit.lifespan_calls import lifespan_calls
+
+NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
+DAY = timedelta(days=1)
+HOUR = timedelta(hours=1)
+EVERY = timedelta(hours=24)
+WINDOW = timedelta(days=7)
+DEST = backups.destination("https://bkt.s3.eu-west-1.amazonaws.com/loom/backups")
+
+
+def _backup(age: timedelta, *, full: bool, complete: bool = True) -> Backup:
+    started = NOW - age
+    return Backup(backups.backup_name(started, full=full), started, full, complete)
+
+
+def _plan(found: list[Backup], running: tuple[str, ...] = (), now: datetime = NOW) -> Any:
+    return backups.plan(found, running, now, every=EVERY, window=WINDOW)
+
+
+# -- the destination ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "endpoint", "region", "bucket", "prefix"),
+    [
+        (
+            "https://bkt.s3.eu-west-1.amazonaws.com/loom/backups",
+            "",
+            "eu-west-1",
+            "bkt",
+            "loom/backups",
+        ),
+        ("https://bkt.s3-us-west-2.amazonaws.com/p", "", "us-west-2", "bkt", "p"),
+        ("https://bkt.s3.amazonaws.com/", "", "", "bkt", ""),
+        ("https://s3.us-east-2.amazonaws.com/bkt/pre/fix", "", "us-east-2", "bkt", "pre/fix"),
+        ("http://store.internal:9000/bkt/a/b/", "http://store.internal:9000", "", "bkt", "a/b"),
+        ("https://store.internal/bkt", "https://store.internal", "", "bkt", ""),
+    ],
+)
+def test_a_destination_names_its_bucket_prefix_and_endpoint(
+    url: str, endpoint: str, region: str, bucket: str, prefix: str
+) -> None:
+    dest = backups.destination(url)
+    assert (dest.endpoint, dest.region, dest.bucket, dest.prefix) == (
+        endpoint,
+        region,
+        bucket,
+        prefix,
+    )
+    assert dest.url == url.rstrip("/")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "",
+        "s3://bkt/prefix",
+        "ftp://store.internal/bkt",
+        "https://store.internal",
+        "https://store.internal/",
+        "https://store.internal/bkt?versionId=1",
+        "https://store.internal/bkt/it's",
+        "https://store.internal/bkt//p",
+        "https://user@store.internal/bkt",
+    ],
+)
+def test_a_destination_that_is_no_bucket_url_is_refused(url: str) -> None:
+    with pytest.raises(ValueError):
+        backups.destination(url)
+
+
+def test_a_backups_target_and_key_sit_under_the_destination() -> None:
+    path = f"{backups.shard_path(3, 17)}/20260601T120000Z-full"
+    assert path == "3/17/20260601T120000Z-full"
+    assert DEST.key(path) == "loom/backups/3/17/20260601T120000Z-full"
+    assert DEST.target(path) == (
+        "S3('https://bkt.s3.eu-west-1.amazonaws.com/loom/backups/3/17/20260601T120000Z-full/')"
+    )
+    bare = backups.destination("https://bkt.s3.amazonaws.com")
+    assert bare.key(path) == path
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("content_backup_destination", "s3://bkt/prefix"),
+        ("content_cloud_api_key", "key-without-secret"),
+        ("content_cloud_api_key", ":secret"),
+        ("content_cloud_api_url", "ftp://api.example"),
+    ],
+)
+def test_the_settings_refuse_a_destination_key_or_api_url_they_cannot_use(
+    setting: str, value: str
+) -> None:
+    with pytest.raises(ValueError, match=f"LOOM_{setting.upper()}"):
+        KnowledgeSettings(**{setting: value})
+
+
+def test_the_settings_take_a_destination_and_a_key() -> None:
+    taken = KnowledgeSettings(
+        content_backup_destination="https://bkt.s3.amazonaws.com/p",
+        content_cloud_api_key="id:secret",
+    )
+    assert taken.content_backup_destination == "https://bkt.s3.amazonaws.com/p"
+    assert KnowledgeSettings().content_backup_destination == ""
+
+
+# -- names and start times ---------------------------------------------------------------
+
+
+def test_a_backup_name_resolves_to_its_start_time_and_kind() -> None:
+    started = datetime(2026, 6, 1, 3, 4, 5, 678000, tzinfo=UTC)
+    full = backups.backup_name(started, full=True)
+    increment = backups.backup_name(started + HOUR, full=False)
+    assert (full, increment) == ("20260601T030405Z-full", "20260601T040405Z-incr")
+    assert backups.parse(full, complete=True) == Backup(
+        full, started.replace(microsecond=0), True, True
+    )
+    parsed = backups.parse(increment, complete=False)
+    assert parsed is not None
+    assert parsed.started_at == datetime(2026, 6, 1, 4, 4, 5, tzinfo=UTC)
+    assert (parsed.full, parsed.complete) == (False, False)
+
+
+@pytest.mark.parametrize(
+    "name", ["tmp", "20260601T030405Z-diff", "20260601T030405-full", "x20260601T030405Z-full"]
+)
+def test_a_directory_of_another_name_is_no_backup(name: str) -> None:
+    assert backups.parse(name, complete=True) is None
+
+
+# -- the schedule ------------------------------------------------------------------------
+
+
+def test_a_shard_with_no_backup_takes_a_full_one() -> None:
+    assert _plan([]) == backups.Plan(backups.backup_name(NOW, full=True), None, ())
+
+
+def test_an_increment_is_taken_on_the_newest_backup() -> None:
+    full = _backup(3 * DAY, full=True)
+    older = _backup(2 * DAY, full=False)
+    newest = _backup(DAY, full=False)
+    assert _plan([newest, full, older]) == backups.Plan(
+        backups.backup_name(NOW, full=False), newest.name, ()
+    )
+    assert _plan([full]) == backups.Plan(backups.backup_name(NOW, full=False), full.name, ())
+
+
+def test_no_backup_is_taken_within_the_interval_or_while_one_runs() -> None:
+    full = _backup(3 * DAY, full=True)
+    assert _plan([full, _backup(EVERY - HOUR, full=False)]).take is None
+    running = _backup(HOUR, full=False, complete=False)
+    assert _plan([full, running], running=(running.name,)) == backups.Plan()
+
+
+def test_a_full_backup_is_taken_once_the_last_is_a_window_old() -> None:
+    assert _plan([_backup(WINDOW - HOUR, full=True)]).base is not None
+    found = [_backup(WINDOW, full=True), _backup(DAY, full=False)]
+    assert _plan(found) == backups.Plan(backups.backup_name(NOW, full=True), None, ())
+
+
+def test_an_incomplete_backup_is_deleted_unless_it_runs() -> None:
+    full = _backup(2 * DAY, full=True)
+    failed = _backup(DAY, full=False, complete=False)
+    running = _backup(HOUR, full=False, complete=False)
+    planned = _plan([full, failed, running], running=(running.name,))
+    assert planned == backups.Plan(drop=(failed.name,))
+    # A failed backup is no base: the next increment is on the newest complete one.
+    assert _plan([full, failed]) == backups.Plan(
+        backups.backup_name(NOW, full=False), full.name, (failed.name,)
+    )
+
+
+def test_a_chain_is_deleted_once_the_next_full_backup_is_a_window_old() -> None:
+    old_full = _backup(WINDOW + 6 * DAY, full=True)
+    old_increments = [_backup(WINDOW + d * DAY, full=False) for d in range(1, 6)]
+    full = _backup(WINDOW - HOUR, full=True)
+    increments = [_backup(d * DAY, full=False) for d in range(1, 6)]
+    found = [old_full, *old_increments, full, *increments]
+    # The next full backup is under a window old: the old chain still restores the window's
+    # first hour.
+    assert _plan(found).drop == ()
+    later = NOW + HOUR
+    dropped = backups.plan(found, (), later, every=EVERY, window=WINDOW).drop
+    assert set(dropped) == {old_full.name, *(b.name for b in old_increments)}
+
+
+def test_increments_with_no_full_backup_before_them_are_deleted() -> None:
+    orphans = [_backup(9 * DAY, full=False), _backup(8 * DAY, full=False)]
+    full = _backup(3 * DAY, full=True)
+    after = _backup(2 * DAY, full=False)
+    assert set(_plan([*orphans, full, after]).drop) == {b.name for b in orphans}
+    alone = [_backup(2 * DAY, full=False), _backup(DAY, full=False)]
+    planned = _plan(alone)
+    assert set(planned.drop) == {b.name for b in alone}
+    assert planned.take == backups.backup_name(NOW, full=True) and planned.base is None
+
+
+@pytest.mark.parametrize("every_hours", [1, 24, 48])
+@pytest.mark.parametrize("window_days", [1, 7, 14])
+def test_hourly_looks_keep_every_time_in_the_window_restorable(
+    every_hours: int, window_days: int
+) -> None:
+    """Hourly looks over five windows, each backup complete within the hour: every kept
+    increment's chain runs back to a full backup, a backup started at or before the
+    window's start is kept, and no backup is kept past two windows and an interval."""
+    every, window = timedelta(hours=every_hours), timedelta(days=window_days)
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    kept: dict[str, Backup] = {}
+    bases: dict[str, str | None] = {}
+    now = start
+    while now < start + 5 * window:
+        planned = backups.plan(list(kept.values()), (), now, every=every, window=window)
+        for name in planned.drop:
+            del kept[name]
+        if planned.take is not None:
+            assert planned.take not in kept
+            kept[planned.take] = Backup(planned.take, now, planned.base is None, True)
+            bases[planned.take] = planned.base
+        for name in kept:
+            base = bases[name]
+            while base is not None:
+                assert base in kept, (now, name, base)
+                base = bases[base]
+        oldest = min(b.started_at for b in kept.values())
+        if now - start >= window:
+            assert oldest <= now - window
+        assert now - oldest <= 2 * window + every
+        now += HOUR
+
+
+def test_a_cloud_schedule_holds_the_window_or_is_refused() -> None:
+    def refusal(period: float, retention: float) -> str | None:
+        return backups.schedule_refusal(period, retention, every=EVERY, window=WINDOW)
+
+    assert refusal(24, 168) is None
+    assert refusal(12, 336) is None
+    assert refusal(48, 336) == ("backs up every 48 h, less often than content_backup_hours (24 h)")
+    assert refusal(24, 72) == (
+        "keeps its backups 72 h, less than content_backup_window_days (7 days)"
+    )
+
+
+# -- the destination's listing and deletion ----------------------------------------------
+
+
+class _Missing(Exception):
+    def __init__(self) -> None:
+        super().__init__("not found")
+        self.response = {"Error": {"Code": "404"}}
+
+
+@dataclass
+class _Bucket:
+    """An S3 client over a dict of keys, which lists one common prefix a page."""
+
+    objects: dict[str, bytes]
+    calls: list[tuple[str, Any]] = field(default_factory=list)
+    refuse: set[str] = field(default_factory=set)
+    unreadable: bool = False
+
+    def list_objects_v2(self, **request: Any) -> dict[str, Any]:
+        assert request["Bucket"] == "bkt"
+        self.calls.append(("list", request.get("ContinuationToken")))
+        prefix = request["Prefix"]
+        under = sorted(k for k in self.objects if k.startswith(prefix))
+        if "Delimiter" not in request:
+            page = under[: request["MaxKeys"]]
+            return {"Contents": [{"Key": k} for k in page], "IsTruncated": len(under) > len(page)}
+        dirs = sorted(
+            {
+                prefix + k[len(prefix) :].split("/")[0] + "/"
+                for k in under
+                if "/" in k[len(prefix) :]
+            }
+        )
+        at = int(request.get("ContinuationToken") or 0)
+        answer: dict[str, Any] = {"CommonPrefixes": [{"Prefix": d} for d in dirs[at : at + 1]]}
+        if at + 1 < len(dirs):
+            answer |= {"IsTruncated": True, "NextContinuationToken": str(at + 1)}
+        return answer
+
+    def head_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
+        if self.unreadable:
+            raise PermissionError("denied")
+        if Key not in self.objects:
+            raise _Missing
+        return {}
+
+    def delete_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
+        self.calls.append(("delete", Key))
+        self.objects.pop(Key, None)
+        return {}
+
+    def delete_objects(self, *, Bucket: str, Delete: dict[str, Any]) -> dict[str, Any]:
+        keys = [o["Key"] for o in Delete["Objects"]]
+        assert Delete["Quiet"] is True
+        self.calls.append(("delete", tuple(keys)))
+        refused = [{"Key": k, "Code": "AccessDenied"} for k in keys if k in self.refuse]
+        for k in keys:
+            if k not in self.refuse:
+                self.objects.pop(k)
+        return {"Errors": refused} if refused else {}
+
+
+def _stored(*paths: str) -> dict[str, bytes]:
+    return {f"loom/backups/{p}": b"x" for p in paths}
+
+
+@pytest.fixture
+def bucket(monkeypatch: pytest.MonkeyPatch) -> _Bucket:
+    found = _Bucket(
+        _stored(
+            "0/5/20260520T000000Z-full/.backup",
+            "0/5/20260520T000000Z-full/data/heads/1.bin",
+            "0/5/20260521T000000Z-incr/.backup",
+            "0/5/20260522T000000Z-incr/data/heads/1.bin",
+            "0/5/scratch/notes.txt",
+            "0/51/20260520T000000Z-full/.backup",
+            "1/5/20260520T000000Z-full/.backup",
+        )
+    )
+
+    def client_at(endpoint: str, region: str) -> _Bucket:
+        assert (endpoint, region) == ("", "eu-west-1")
+        return found
+
+    monkeypatch.setattr(store.object_store, "client_at", client_at)
+    return found
+
+
+async def test_the_listing_gives_the_shards_backups_alone_with_their_start(
+    bucket: _Bucket,
+) -> None:
+    listed = await store.listed(DEST, backups.shard_path(0, 5))
+    assert listed == [
+        Backup("20260520T000000Z-full", datetime(2026, 5, 20, tzinfo=UTC), True, True),
+        Backup("20260521T000000Z-incr", datetime(2026, 5, 21, tzinfo=UTC), False, True),
+        Backup("20260522T000000Z-incr", datetime(2026, 5, 22, tzinfo=UTC), False, False),
+    ]
+    # One directory a page: the listing follows every continuation.
+    assert [c for c in bucket.calls if c[0] == "list"] == [
+        ("list", None),
+        ("list", "1"),
+        ("list", "2"),
+        ("list", "3"),
+    ]
+    assert await store.listed(DEST, backups.shard_path(0, 6)) == []
+
+
+async def test_a_completeness_read_that_fails_fails_the_listing(bucket: _Bucket) -> None:
+    bucket.unreadable = True
+    with pytest.raises(PermissionError):
+        await store.listed(DEST, backups.shard_path(0, 5))
+
+
+async def test_a_deletion_takes_the_backup_file_first(
+    bucket: _Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "_PAGE", 1)
+    path = f"{backups.shard_path(0, 5)}/20260520T000000Z-full"
+    assert await store.delete(DEST, path) == 1
+    prefix = f"loom/backups/{path}/"
+    assert [c for c in bucket.calls if c[0] == "delete"] == [
+        ("delete", prefix + ".backup"),
+        ("delete", (prefix + "data/heads/1.bin",)),
+    ]
+    assert not any(k.startswith(prefix) for k in bucket.objects)
+    # Its neighbours are untouched.
+    assert "loom/backups/0/51/20260520T000000Z-full/.backup" in bucket.objects
+    assert [b.name for b in await store.listed(DEST, backups.shard_path(0, 5))] == [
+        "20260521T000000Z-incr",
+        "20260522T000000Z-incr",
+    ]
+
+
+async def test_an_object_the_store_keeps_fails_the_deletion(bucket: _Bucket) -> None:
+    path = f"{backups.shard_path(0, 5)}/20260522T000000Z-incr"
+    bucket.refuse.add(f"loom/backups/{path}/data/heads/1.bin")
+    with pytest.raises(RuntimeError, match="kept 1 object"):
+        await store.delete(DEST, path)
+
+
+# -- the statements on the shard ---------------------------------------------------------
+
+
+@dataclass
+class _ShardClient:
+    names: list[str] = field(default_factory=list)
+    sent: list[tuple[str, Any]] = field(default_factory=list)
+
+    async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        self.sent.append((sql, params))
+        return [{"name": n} for n in self.names]
+
+    async def query_one(self, sql: str) -> dict[str, Any]:
+        self.sent.append((sql, None))
+        return {"now": NOW.replace(tzinfo=None)}
+
+    async def execute(self, sql: str) -> None:
+        self.sent.append((sql, None))
+
+
+async def test_the_running_backups_are_named_by_their_directory() -> None:
+    under = f"{DEST.url}/0/5/"
+    c: Any = _ShardClient(
+        names=[
+            f"S3('{under}20260601T110000Z-incr/')",
+            f"S3('{under}20260601T100000Z-full/', '[HIDDEN]', '[HIDDEN]')",
+        ]
+    )
+    assert await store.running(c, under) == {"20260601T110000Z-incr", "20260601T100000Z-full"}
+    sql, params = c.sent[0]
+    assert "status = 'CREATING_BACKUP'" in sql and params == {"under": under}
+    assert await store.now(c) == NOW
+
+
+def test_a_backup_statement_names_its_database_target_id_and_base() -> None:
+    full = store.backup_sql("shard_a", "S3('u/full/')", None, "loom-content-0-5-full")
+    assert full == (
+        "/* content:backup */ BACKUP DATABASE `shard_a` TO S3('u/full/') "
+        "SETTINGS id = 'loom-content-0-5-full' ASYNC"
+    )
+    increment = store.backup_sql("shard-a", "S3('u/incr/')", "S3('u/full/')", "loom-x")
+    assert increment == (
+        "/* content:backup */ BACKUP DATABASE `shard-a` TO S3('u/incr/') "
+        "SETTINGS id = 'loom-x', base_backup = S3('u/full/') ASYNC"
+    )
+
+
+# -- a worker pass -----------------------------------------------------------------------
+
+
+@dataclass
+class _Look:
+    """The store a pass sees: each shard's listing, the backups running, the deletions and
+    the backups started."""
+
+    listings: dict[str, list[Backup]] = field(default_factory=dict)
+    running: dict[str, set[str]] = field(default_factory=dict)
+    started: list[tuple[str, str, str | None, str]] = field(default_factory=list)
+    deleted: list[str] = field(default_factory=list)
+    leases: list[str] = field(default_factory=list)
+    busy: set[str] = field(default_factory=set)
+    broken: set[str] = field(default_factory=set)
+    failures: list[str] = field(default_factory=list)
+    idle: int = 0
+
+
+def _registry(shards: dict[int, str], warehouses: dict[str, str]) -> content_directory._Registry:
+    return content_directory._Registry(
+        1,
+        0.0,
+        {n: Shard(n, "pooled", "", w, f"shard_{n}", "active", 1 << 40) for n, w in shards.items()},
+        {
+            w: Warehouse(w, "writer:9440", "search:9440", (1, 1), cloud)
+            for w, cloud in warehouses.items()
+        },
+    )
+
+
+@pytest.fixture
+def look(monkeypatch: pytest.MonkeyPatch) -> _Look:
+    seen = _Look()
+    shard_registry = _registry({1: "ours", 2: "cloud", 3: "ours"}, {"ours": "", "cloud": "svc-1"})
+
+    async def registry() -> content_directory._Registry:
+        return shard_registry
+
+    async def writer_client(shard: int) -> str:
+        return f"client-{shard}"
+
+    @contextlib.asynccontextmanager
+    async def cluster_lease(name: str, *, ttl_s: float) -> AsyncIterator[None]:
+        assert ttl_s == app.LEASE_TTL_S
+        if name in seen.busy:
+            raise leases.LeaseBusy(name)
+        seen.leases.append(name)
+        yield
+
+    async def running(c: str, under: str) -> set[str]:
+        assert under == f"{DEST.url}/0/{c.removeprefix('client-')}/"
+        return seen.running.get(c, set())
+
+    async def listed(dest: Destination, path: str) -> list[Backup]:
+        assert dest == DEST
+        if path in seen.broken:
+            raise OSError("the store did not answer")
+        return seen.listings.get(path, [])
+
+    async def now(c: str) -> datetime:
+        return NOW
+
+    async def start(c: str, database: str, target: str, base: str | None, backup_id: str) -> None:
+        seen.started.append((database, target, base, backup_id))
+
+    async def delete(dest: Destination, path: str) -> int:
+        seen.deleted.append(path)
+        return 1
+
+    def note_failure(e: BaseException, what: str = "") -> None:
+        seen.failures.append(what)
+
+    def mark_idle() -> None:
+        seen.idle += 1
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(content_directory, "writer_client", writer_client)
+    monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
+    for name, fake in (
+        ("running", running),
+        ("listed", listed),
+        ("now", now),
+        ("start", start),
+        ("delete", delete),
+    ):
+        monkeypatch.setattr(store, name, fake)
+    monkeypatch.setattr(pass_context, "note_failure", note_failure)
+    monkeypatch.setattr(pass_context, "mark_idle", mark_idle)
+    monkeypatch.setattr(settings, "content_backup_destination", DEST.url)
+    monkeypatch.setattr(settings, "content_backup_hours", 24)
+    monkeypatch.setattr(settings, "content_backup_window_days", 7)
+    monkeypatch.setattr(settings, "cell_number", 0)
+    return seen
+
+
+async def test_a_pass_backs_up_each_shard_loom_backs_up_under_its_lease(look: _Look) -> None:
+    full = _backup(2 * DAY, full=True)
+    failed = _backup(DAY, full=False, complete=False)
+    look.listings["0/3"] = [full, failed]
+    result = await app.run()
+    assert result.as_dict() == {"shards": 2, "started": 2, "deleted": 1, "busy": 0}
+    # Shard 2's warehouse is backed up by its ClickHouse Cloud service.
+    assert look.leases == ["content-backup:1", "content-backup:3"]
+    take_full = backups.backup_name(NOW, full=True)
+    take_increment = backups.backup_name(NOW, full=False)
+    assert look.started == [
+        ("shard_1", DEST.target(f"0/1/{take_full}"), None, f"loom-content-0-1-{take_full}"),
+        (
+            "shard_3",
+            DEST.target(f"0/3/{take_increment}"),
+            DEST.target(f"0/3/{full.name}"),
+            f"loom-content-0-3-{take_increment}",
+        ),
+    ]
+    assert look.deleted == [f"0/3/{failed.name}"]
+
+
+async def test_a_busy_or_failing_shard_leaves_the_others_backed_up(look: _Look) -> None:
+    look.busy.add("content-backup:1")
+    look.broken.add("0/3")
+    result = await app.run()
+    assert result.as_dict() == {"shards": 0, "started": 0, "deleted": 0, "busy": 1}
+    assert look.failures == ["content shard 3"]
+    look.busy.clear()
+    assert (await app.run()).started == 1
+
+
+async def test_a_running_backup_holds_the_next_back(look: _Look) -> None:
+    running = _backup(HOUR, full=True, complete=False)
+    look.listings["0/1"] = [running]
+    look.running["client-1"] = {running.name}
+    await app.run()
+    assert [s[0] for s in look.started] == ["shard_3"]
+    assert look.deleted == []
+
+
+async def test_a_pass_with_no_shard_of_its_own_is_idle_and_reads_no_destination(
+    look: _Look, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clouds = _registry({2: "cloud"}, {"cloud": "svc-1"})
+
+    async def registry() -> content_directory._Registry:
+        return clouds
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(settings, "content_backup_destination", "")
+    assert (await app.run()).as_dict() == {"shards": 0, "started": 0, "deleted": 0, "busy": 0}
+    assert look.idle == 1 and look.leases == []
+
+
+async def test_a_pass_with_a_shard_of_its_own_and_no_destination_fails(
+    look: _Look, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_backup_destination", "")
+    with pytest.raises(RuntimeError, match="LOOM_CONTENT_BACKUP_DESTINATION is unset"):
+        await app.run()
+    assert look.leases == []
+
+
+# -- the check at boot and in `loom doctor` ----------------------------------------------
+
+
+@pytest.fixture
+def checked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Postgres authority with one warehouse Loom backs up and two Cloud ones; the services
+    each read asked for."""
+    asked: list[str] = []
+    found = _registry({}, {"ours": "", "cloud-b": "svc-b", "cloud-a": "svc-a"})
+
+    async def registry() -> content_directory._Registry:
+        return found
+
+    async def configuration(service: str) -> clickhouse_cloud.BackupConfiguration:
+        asked.append(service)
+        return clickhouse_cloud.BackupConfiguration(24, 336)
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(clickhouse_cloud, "backup_configuration", configuration)
+    monkeypatch.setattr(settings, "content_backup_destination", DEST.url)
+    monkeypatch.setattr(settings, "content_backup_hours", 24)
+    monkeypatch.setattr(settings, "content_backup_window_days", 7)
+    monkeypatch.setattr(settings, "content_cloud_api_key", "id:secret")
+    monkeypatch.setattr(settings, "content_cloud_organization", "org-1")
+    return asked
+
+
+async def test_every_warehouse_holding_a_window_passes(checked: list[str]) -> None:
+    assert await app.findings() == []
+    assert checked == ["svc-a", "svc-b"]
+    await app.check_at_boot()
+
+
+async def test_a_warehouse_loom_backs_up_with_no_destination_refuses_the_boot(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_backup_destination", "")
+    assert await app.findings() == [
+        ("FAIL", f"content warehouses ours: {app.NO_DESTINATION}"),
+    ]
+    with pytest.raises(RuntimeError, match="refusing to start: content warehouses ours"):
+        await app.check_at_boot()
+
+
+async def test_a_destination_with_no_boto3_refuses_the_boot(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(app.importlib.util, "find_spec", lambda name: None)
+    assert await app.findings() == [
+        ("FAIL", "LOOM_CONTENT_BACKUP_DESTINATION needs boto3 (the `aws` extra)"),
+    ]
+
+
+async def test_a_cloud_warehouse_with_no_api_key_refuses_the_boot(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "content_cloud_api_key", "")
+    [(grade, text)] = await app.findings()
+    assert grade == "FAIL"
+    assert text.startswith("content warehouses cloud-a, cloud-b name their ClickHouse Cloud")
+    assert checked == []
+
+
+async def test_a_cloud_schedule_short_of_the_window_refuses_the_boot(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def configuration(service: str) -> clickhouse_cloud.BackupConfiguration:
+        if service == "svc-a":
+            return clickhouse_cloud.BackupConfiguration(48, 336)
+        return clickhouse_cloud.BackupConfiguration(24, 72)
+
+    monkeypatch.setattr(clickhouse_cloud, "backup_configuration", configuration)
+    assert await app.findings() == [
+        (
+            "FAIL",
+            "content warehouse cloud-a: its ClickHouse Cloud service backs up every 48 h, "
+            "less often than content_backup_hours (24 h)",
+        ),
+        (
+            "FAIL",
+            "content warehouse cloud-b: its ClickHouse Cloud service keeps its backups 72 h, "
+            "less than content_backup_window_days (7 days)",
+        ),
+    ]
+    with pytest.raises(RuntimeError, match="refusing to start: content warehouse cloud-a"):
+        await app.check_at_boot()
+
+
+async def test_an_unanswered_cloud_read_warns_once_and_starts(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def configuration(service: str) -> clickhouse_cloud.BackupConfiguration:
+        checked.append(service)
+        raise clickhouse_cloud.CloudApiError("the ClickHouse Cloud API answered 503")
+
+    monkeypatch.setattr(clickhouse_cloud, "backup_configuration", configuration)
+    with caplog.at_level(logging.WARNING, logger=app.__name__):
+        await app.check_at_boot()
+    # The first read that goes unanswered stands for the rest, which are not sent.
+    assert checked == ["svc-a"]
+    assert caplog.messages == [
+        "content backups: content warehouses cloud-a, cloud-b: backup configuration not "
+        "read: the ClickHouse Cloud API answered 503"
+    ]
+
+
+async def test_clickhouse_only_reads_no_registry_and_no_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def registry() -> content_directory._Registry:
+        raise AssertionError("ClickHouse-only has no content registry")
+
+    switched: list[bool] = []
+
+    async def start_at_boot() -> None:
+        switched.append(True)
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(app, "check_at_boot", registry)
+    monkeypatch.setattr(model_switch, "start_at_boot", start_at_boot)
+    monkeypatch.setattr(settings, "content_backup_destination", "")
+    await boot.start_content_shards()
+    assert switched == [True]
+    assert await app.findings() == []
+
+
+def test_the_lifespan_checks_the_backups_before_it_enrolls() -> None:
+    """A refused boot leaves no participant row behind."""
+    wanted = ["boot.start_postgres", "boot.start_content_shards", "register_process"]
+    assert [c for c in lifespan_calls() if c in wanted] == wanted
+
+
+# -- the ClickHouse Cloud API ------------------------------------------------------------
+
+
+def _api(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | Exception
+) -> list[httpx.Request]:
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def new_client(**kwargs: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(clickhouse_cloud, "new_client", new_client)
+    monkeypatch.setattr(settings, "content_cloud_api_url", "https://api.example/")
+    monkeypatch.setattr(settings, "content_cloud_organization", "org 1")
+    monkeypatch.setattr(settings, "content_cloud_api_key", "key-id:key:secret")
+    return sent
+
+
+async def test_the_cloud_api_answers_a_services_backup_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = {
+        "status": 200,
+        "result": {
+            "backupPeriodInHours": 24,
+            "backupRetentionPeriodInHours": 336,
+            "backupStartTime": "02:00",
+        },
+    }
+    sent = _api(monkeypatch, httpx.Response(200, json=body))
+    configured = await clickhouse_cloud.backup_configuration("svc/1")
+    assert configured == clickhouse_cloud.BackupConfiguration(24.0, 336.0)
+    [request] = sent
+    assert str(request.url) == (
+        "https://api.example/v1/organizations/org%201/services/svc%2F1/backupConfiguration"
+    )
+    assert (
+        request.headers["authorization"]
+        == "Basic " + base64.b64encode(b"key-id:key:secret").decode()
+    )
+
+
+@pytest.mark.parametrize(
+    ("answer", "text"),
+    [
+        (httpx.Response(401, json={"error": "unauthorized"}), "answered 401"),
+        (httpx.Response(200, json={"result": {}}), "answered no backup configuration"),
+        (httpx.Response(200, text="<html>"), "answered no backup configuration"),
+        (httpx.ConnectError("refused"), "did not answer (ConnectError)"),
+    ],
+)
+async def test_an_unanswered_cloud_read_is_a_cloud_api_error(
+    monkeypatch: pytest.MonkeyPatch, answer: httpx.Response | Exception, text: str
+) -> None:
+    _api(monkeypatch, answer)
+    with pytest.raises(clickhouse_cloud.CloudApiError, match=re.escape(text)):
+        await clickhouse_cloud.backup_configuration("svc-1")
+
+
+# -- the doctor's line -------------------------------------------------------------------
+
+
+def test_the_doctors_line_names_each_finding_or_passes(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[bool] = []
+
+    async def close_pool() -> None:
+        closed.append(True)
+
+    monkeypatch.setattr(pg, "close_pool", close_pool)
+    assert doctor._content_backups_checks() == [
+        ("content_backups", doctor.PASS, "every content warehouse holds a backup window")
+    ]
+    monkeypatch.setattr(settings, "content_backup_destination", "")
+    assert doctor._content_backups_checks() == [
+        ("content_backups", doctor.FAIL, f"content warehouses ours: {app.NO_DESTINATION}")
+    ]
+    assert closed == [True, True]
+
+
+def test_the_doctors_line_warns_when_it_cannot_read(
+    checked: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def registry() -> content_directory._Registry:
+        raise ValueError("invalid literal for int() with base 10: 'se'")
+
+    async def close_pool() -> None:
+        return None
+
+    monkeypatch.setattr(content_directory, "registry", registry)
+    monkeypatch.setattr(pg, "close_pool", close_pool)
+    [(name, grade, detail)] = doctor._content_backups_checks()
+    assert (name, grade) == ("content_backups", doctor.WARN)
+    assert detail.endswith(": ValueError") and "'se'" not in detail
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert doctor._content_backups_checks() == []
