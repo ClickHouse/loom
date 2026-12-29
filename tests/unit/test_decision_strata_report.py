@@ -19,8 +19,9 @@ from typing import Any
 
 import pytest
 
-from server.core import ch_params
+from server.core import ch_params, label_scope
 from server.core.decision_origins import RELEASED_DEFAULT_ORIGINS
+from server.core.diagnostics import codes_only
 from server.core.hashing import served_content_sha256
 from server.knowledge.api.models_decision_strata import (
     DecisionSampleInput,
@@ -39,6 +40,7 @@ from server.memory.domain.lineage import EXTRACTOR_AGENT
 from server.memory.domain.review_state import CORRECTABLE_FIELDS, ReviewOutcome, ReviewRecord
 from server.memory.store import decision_reviews as review_store
 from server.memory.store import decision_sample as sample_store
+from server.memory.store import reads
 from server.memory.store.records import JudgedRecord
 from server.memory.store.rows import MemoryRow
 from server.observability import otel_probes
@@ -56,6 +58,7 @@ MINED_ON_ITEMS = decision_sample.mined_on_items
 PER_ITEM_ON_ITEMS = decision_sample.per_item_on_items
 COUNTING_PLAN = decision_mirror.counting_plan
 COUNTED_COPIES = decision_mirror.counted_copies
+COUNTED_RECORDS = decision_mirror.counted_records
 # The counting plan the `world` fixture's checks share.
 PLAN = SimpleNamespace(sources={("s1", "policies-mirror"): "policies"})
 
@@ -440,6 +443,12 @@ class World:
     mirror: str = ""
     copies: set[tuple[str, str]] = field(default_factory=set)
     copies_asked: list[list[tuple[str, str]]] = field(default_factory=list)
+    # key -> the item in the mirror the decision the mirror stores at that key governs
+    # from, which the caller is admitted to while `copies` holds it; the keys asked.
+    governs: dict[str, str] = field(default_factory=dict)
+    records_asked: list[list[str]] = field(default_factory=list)
+    # Each review read: its refs and whether it ran as private work.
+    reviews_read: list[tuple[list[tuple[str, str]], bool]] = field(default_factory=list)
     per_item_asked: list[tuple[str, list[tuple[str, str, int]]]] = field(default_factory=list)
     plans: int = 0  # the counting plans prepared
     texts_read: list[list[str]] = field(default_factory=list)
@@ -498,13 +507,16 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     async def progress(org: str, ns: str, task_id: str) -> list[dict[str, Any]]:
         assert (org, ns, task_id) == (ORG, NS, TASK)
         w.progress_read += 1
-        return [{k: v for k, v in r.items() if k != "body"} for r in w.rows]
+        # The columns the statement reads, no others.
+        return [{k: r[k] for k in app.store.PROGRESS_COLUMNS} for r in w.rows]
 
     async def revision_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, RevisionHead]:
         w.heads_read.append(ns)
         return {u: w.live[(ns, u)] for u in uris if (ns, u) in w.live and not w.hides(u)}
 
     async def reviews(org: str, refs: Iterable[tuple[str, str]]) -> dict[Any, Review]:
+        refs = list(refs)
+        w.reviews_read.append((refs, codes_only()))
         return {
             (ns, mid): Review("pending")
             if w.hides(mid)
@@ -581,6 +593,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.copies_asked.append(list(copies))
         return set(copies) & w.copies
 
+    async def counted_records(
+        plan: Any, org: str, collection: str, mirror: str, keys: Sequence[str]
+    ) -> list[Any]:
+        assert (plan, collection, mirror) == (PLAN, NS, w.mirror)
+        w.records_asked.append(list(keys))
+        return [
+            SimpleNamespace(memory_key=k)
+            for k in keys
+            if k in w.governs and (mirror, w.governs[k]) in w.copies
+        ]
+
     monkeypatch.setattr(app, "require_fleet", require_fleet)
     monkeypatch.setattr(app, "naive_utc_now_ms", lambda: T0.replace(tzinfo=None))
     for name, fake in (
@@ -602,6 +625,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(app.decision_mirror, "item_mirror", item_mirror)
     monkeypatch.setattr(app.decision_mirror, "counting_plan", counting_plan)
     monkeypatch.setattr(app.decision_mirror, "counted_copies", counted_copies)
+    monkeypatch.setattr(app.decision_mirror, "counted_records", counted_records)
     return w
 
 
@@ -677,35 +701,205 @@ async def test_reviews_below_the_gate_raise_their_origin_and_write_only_the_repo
     assert len(world.inserted) == 1, "a get writes nothing"
 
 
-async def test_a_mirrored_precision_item_reads_its_review_from_the_task_namespace(
-    world: World,
-) -> None:
-    """Fails when a precision item first said in a per-item copy reads its review anywhere
-    but in the task's namespace, counts in the stored figures, or is left out of the
-    answer of a caller whose list admits its copy."""
-    world.mirror = "policies-mirror"
-    mirrored = _precision(
-        0,
-        "meeting",
-        "calls",
-        item_namespace=world.mirror,
-        source_uri="doc://m0#src",
-        per_item=1,
+def _mirrored(world: World, governs: str = "doc://m0#src") -> dict[str, Any]:
+    """A precision item first said in the per-item copy `doc://m0#src` of the namespace's
+    mirror, whose decision, when the mirror stores it, governs from `governs`."""
+    world.mirror = MIRROR
+    item = _precision(
+        0, "meeting", "calls", item_namespace=MIRROR, source_uri="doc://m0#src", per_item=1
     )
-    world.add(mirrored)
-    world.copies = {(world.mirror, "doc://m0#src")}
-    world.reviews[(NS, mirrored["memory_id"])] = Review("correct")
+    world.add(item)
+    world.governs[item["memory_key"]] = governs
+    return item
+
+
+def _answers(out: Any) -> tuple[Any, ...]:
+    """What an answer says of the task: its progress, its figures, and what it added."""
+    return (out.origins, out.figures, out.by_source, out.below_gate, out.caller_counted)
+
+
+def _mirror_reads(world: World) -> list[tuple[list[tuple[str, str]], bool]]:
+    """The review reads that asked for a ref in the mirror."""
+    return [
+        (refs, private)
+        for refs, private in world.reviews_read
+        if any(ns == MIRROR for ns, _ in refs)
+    ]
+
+
+@pytest.mark.parametrize("stored_in", ["namespace", "mirror"])
+async def test_a_mirrored_precision_item_reads_its_review_where_its_decision_is_stored(
+    world: World, stored_in: str
+) -> None:
+    """A precision item first said in a per-item copy reads its review at its memory id in
+    each namespace that may store its decision: the task's, which holds one moved there
+    from the mirror, and the item's mirror, which holds one mined there. Fails when the
+    review that stands in either is missed in the answer of a caller whose list admits
+    the copy; when it counts in the stored figures; or when a review the mirror stores
+    counts, in the figures or in `precision_reviewed`, for a caller the copy's list
+    refuses, or is read for that caller at all. One moved into the namespace is the
+    namespace's: its review counts in `precision_reviewed` for every admin."""
+    mirrored = _mirrored(world)
+    if stored_in == "namespace":
+        world.governs.clear()  # the mirror no longer holds it
+    stored = NS if stored_in == "namespace" else MIRROR
+    world.copies = set()
+    unreviewed = _answers(await app.handle_decision_sample(_input("report")))
+    world.copies = {(MIRROR, "doc://m0#src")}
+    world.reviews[(stored, mirrored["memory_id"])] = Review("correct")
 
     out = await app.handle_decision_sample(_input("report"))
     assert out.figures["meeting"].decision_precision.n == 1
     assert out.figures["meeting"].decision_precision.hits == 1
     assert out.origins["meeting"].precision_reviewed == 1
     assert out.caller_counted == 1
+    admitted_reads = _mirror_reads(world)
 
     got = await app.handle_decision_sample(_input("get", task_id=TASK))
     assert got.origins["meeting"].precision_reviewed == 1
     assert got.figures["meeting"].decision_precision.n == 0
     assert got.by_source == {} and got.caller_counted == 0
+
+    # A caller the item's list refuses: its answer is the stored figures, and its progress
+    # leaves out a review the mirror stores, as with no review.
+    world.copies = set()
+    world.reviews_read.clear()
+    refused = await app.handle_decision_sample(_input("report"))
+    assert refused.figures["meeting"].decision_precision.n == 0
+    assert refused.by_source == {} and refused.caller_counted == 0
+    if stored_in == "mirror":
+        assert refused.origins["meeting"].precision_reviewed == 0
+        assert _answers(refused) == unreviewed
+        refused_get = await app.handle_decision_sample(_input("get", task_id=TASK))
+        assert refused_get.origins == unreviewed[0]
+    else:
+        assert refused.origins["meeting"].precision_reviewed == 1
+    # The mirror's ref is asked only while it stores the decision and the lists admit the
+    # caller, as private work: never for the refused caller.
+    asked = [([(MIRROR, mirrored["memory_id"])], True)]
+    assert admitted_reads == (asked if stored_in == "mirror" else [])
+    assert _mirror_reads(world) == []
+
+
+async def test_a_mirrored_decision_counts_only_while_the_item_it_governs_from_admits(
+    world: World,
+) -> None:
+    """Fails when a report's answer or a get's progress counts the review of a decision
+    the mirror stores because the copy it was first said in admits the caller, though the
+    list of the item it governs from (its record's `origin_item`), which its draw and its
+    listing check, refuses: the review must count as it would with no review, and must
+    not be read."""
+    mirrored = _mirrored(world, governs="doc://m9#src")
+    world.copies = {(MIRROR, "doc://m0#src")}
+    unreviewed = _answers(await app.handle_decision_sample(_input("report")))
+    world.reviews[(MIRROR, mirrored["memory_id"])] = Review("correct")
+    world.reviews_read.clear()
+
+    out = await app.handle_decision_sample(_input("report"))
+    assert out.origins["meeting"].precision_reviewed == 0
+    assert out.figures["meeting"].decision_precision.n == 0
+    assert out.caller_counted == 0
+    assert _answers(out) == unreviewed
+    got = await app.handle_decision_sample(_input("get", task_id=TASK))
+    assert got.origins == unreviewed[0]
+    assert _mirror_reads(world) == []
+    assert world.records_asked[-1] == [mirrored["memory_key"]]
+
+    world.copies.add((MIRROR, "doc://m9#src"))  # the governing item's list admits now
+    admitted = await app.handle_decision_sample(_input("report"))
+    assert admitted.origins["meeting"].precision_reviewed == 1
+    assert (admitted.figures["meeting"].decision_precision.n, admitted.caller_counted) == (1, 1)
+
+
+async def test_a_decision_narrowed_into_the_mirror_counts_only_for_a_caller_its_list_admits(
+    world: World,
+) -> None:
+    """A decision of the namespace's own item that a narrowing moved into the mirror with
+    its id, key and review records reads its review there. Fails when the review is read
+    in the namespace alone, so it reads pending for every caller once moved; when it
+    counts in the stored figures, which count no decision the mirror stores; or when it
+    counts or is read for a caller the list of the item it governs from refuses."""
+    world.mirror = MIRROR
+    own = _precision(0, "meeting", "calls")
+    world.add(own)
+    world.governs[own["memory_key"]] = "doc://m0#src"
+    world.reviews[(MIRROR, own["memory_id"])] = Review("correct")
+    unreviewed = _answers(await app.handle_decision_sample(_input("report")))
+    assert unreviewed[0]["meeting"].precision_reviewed == 0
+    assert _mirror_reads(world) == []
+
+    world.copies = {(MIRROR, "doc://m0#src")}
+    out = await app.handle_decision_sample(_input("report"))
+    assert out.origins["meeting"].precision_reviewed == 1
+    assert (out.figures["meeting"].decision_precision.n, out.caller_counted) == (1, 1)
+    assert _stored(world)["figures"]["meeting"]["decision_precision"]["n"] == 0
+    assert _mirror_reads(world) == [([(MIRROR, own["memory_id"])], True)]
+    got = await app.handle_decision_sample(_input("get", task_id=TASK))
+    assert got.origins["meeting"].precision_reviewed == 1
+    assert got.figures["meeting"].decision_precision.n == 0
+
+
+async def test_a_label_refused_admins_progress_leaves_out_the_review(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The comparison the per-item counts rest on: an admin whose label leaves out a
+    decision of the namespace reads its review as pending (`decision_sample.reviews`
+    reads its row under the caller's label), so `precision_reviewed` and the figures
+    leave it out, as they leave out a review the mirror stores for an admin its list
+    refuses. Fails when a review counts for an admin whose label refuses its decision."""
+    item = _precision(0, "meeting", "calls") | {"memory_id": "00000000-0000-4000-8000-000000000001"}
+    world.add(item)
+    monkeypatch.setattr(decision_sample, "reviews", READ_REVIEWS)
+    head = MemoryRow(
+        memory_id=item["memory_id"],
+        org=ORG,
+        namespace=NS,
+        agent=EXTRACTOR_AGENT,
+        user_id="-",
+        session_id="-",
+        memory_key=item["memory_key"],
+        memory_type="decision",
+        value={"decision": "Ship release 1"},
+        confidence=1.0,
+        version=1,
+        pinned=False,
+        created_at=T0.replace(tzinfo=None),
+        expires_at=None,
+        actor=f"human:{ANA}",
+        reach_removed=("doc-b2",),
+    )
+    now = served_content_sha256(head.value)
+    stored = [_review_row(item["memory_id"], 0, "confirm", now, now)]
+    unheld: list[str] = []
+
+    async def heads_by_ids_for_write(
+        org: str, ns: str, ids: Sequence[str], **_: Any
+    ) -> dict[str, MemoryRow]:
+        return {i: head for i in ids if i == head.memory_id and ns == NS}
+
+    async def loader(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=targets, unheld={t: tuple(unheld) for t in targets or ()}
+        )
+
+    def records(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        asked = {tuple(p) for p in params["pairs"]}
+        return [r for r in stored if (r["namespace"], r["mid"]) in asked]
+
+    ch = RecordingCH().on("FROM loom.decision_reviews", records)
+    monkeypatch.setattr(review_store, "_default_client", lambda: ch)
+    monkeypatch.setattr(reads, "heads_by_ids_for_write", heads_by_ids_for_write)
+    monkeypatch.setattr(label_scope, "_loader", loader)
+
+    held = await app.handle_decision_sample(_input("report"))
+    assert held.origins["meeting"].precision_reviewed == 1
+    assert held.figures["meeting"].decision_precision.n == 1
+
+    unheld.append("doc-b2")  # the next admin holds no grant of the row's removal
+    refused = await app.handle_decision_sample(_input("report"))
+    assert refused.origins["meeting"].precision_reviewed == 0
+    assert refused.origins["meeting"].precision_drawn == 1
+    assert refused.figures["meeting"].decision_precision.n == 0
 
 
 def _review_row(
@@ -1337,7 +1531,6 @@ def _real_checks(
     private work (`source_documents.admitted_copies`), so what it is handed is the plan
     alone."""
     from server.core import per_item_scope
-    from server.core.diagnostics import codes_only
 
     seen = _Checks()
     quote = json.dumps([{"text": "ship", "char_start": 2, "char_end": 6}])
@@ -1348,6 +1541,7 @@ def _real_checks(
         monkeypatch.setattr(decision_sample, name, real)
     monkeypatch.setattr(decision_mirror, "counting_plan", COUNTING_PLAN)
     monkeypatch.setattr(decision_mirror, "counted_copies", COUNTED_COPIES)
+    monkeypatch.setattr(decision_mirror, "counted_records", COUNTED_RECORDS)
 
     async def edges_on_items(
         org: str, namespaces: Sequence[str], items: Sequence[Any]
@@ -1448,16 +1642,22 @@ async def test_a_per_item_decision_counts_in_an_answer_only_while_its_items_list
     assert seen.checked == [seen.plans[0], seen.plans[0]]
 
 
+@pytest.mark.parametrize("action", ["report", "get"])
 @pytest.mark.parametrize("where", ["plan", "copy check", "decision check"])
 async def test_a_report_whose_check_failed_refuses_and_stores_nothing(
-    world: World, monkeypatch: pytest.MonkeyPatch, where: str
+    world: World, monkeypatch: pytest.MonkeyPatch, where: str, action: str
 ) -> None:
-    """Fails when a report whose check of the per-item copies or decisions could not read
-    the access lists, when its plan was prepared or during a check, answers, or stores a
-    report, as if the lists had refused the caller: a count it did not take."""
+    """Fails when a report or a get whose check of the per-item copies or decisions could
+    not read the access lists, when its plan was prepared or during a check, answers, or a
+    report stores one, as if the lists had refused the caller: a count it did not take,
+    of the figures or of the reviews `precision_reviewed` counts."""
     from server.core.errors import BackendUnavailableError
 
     _per_item_task(world)
+    # A precision item first said in the same copy: a get checks it alone.
+    world.add(
+        _precision(0, "document", "calls", item_namespace=MIRROR, source_uri=COPY, per_item=1)
+    )
     _real_checks(
         monkeypatch,
         governing=COPY,
@@ -1466,9 +1666,81 @@ async def test_a_report_whose_check_failed_refuses_and_stores_nothing(
         fails={"copy check": 1, "decision check": 2}.get(where, 0),
     )
 
-    with pytest.raises(BackendUnavailableError):
-        await app.handle_decision_sample(_input("report"))
+    with pytest.raises(BackendUnavailableError, match="access check"):
+        await app.handle_decision_sample(_input(action, task_id=TASK))
     assert world.inserted == []
+
+
+@pytest.mark.parametrize("action", ["report", "get"])
+async def test_a_refused_callers_statements_read_alike_whatever_the_mirror_holds_at_its_keys(
+    world: World, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """The decision of a precision item of the namespace's own is checked in the mirror,
+    which holds its key once a narrowing moved it there. Fails when, for a caller the list
+    of the item that decision governs from refuses, a report's or a get's statements that
+    count in `Server-Timing`, or the tag they carry, differ between a mirror that holds
+    the key and one that does not: the check tags its own statements, and that tag must
+    end with it."""
+    from server.core.ch import current_query_tag, query_tag, set_query_tag
+
+    world.mirror = MIRROR
+    item = _precision(0, "meeting", "calls")
+    world.add(item)
+    _real_checks(monkeypatch, governing=GOVERNING, opened=set())
+    held: set[str] = set()
+    records = decision_mirror.active_decision_records
+
+    async def mirror_records(org: str, ns: str, keys: list[str], **kw: Any) -> list[Any]:
+        return [r for r in await records(org, ns, keys, **kw) if r.memory_key in held]
+
+    monkeypatch.setattr(decision_mirror, "active_decision_records", mirror_records)
+    check = decision_mirror.source_documents.admitted_copies
+    checks: list[str] = []
+
+    async def admitted_copies(*args: Any) -> Any:
+        checks.append(current_query_tag())
+        set_query_tag("knowledge.mirror.document_admission")  # as the real check tags its own
+        return await check(*args)
+
+    monkeypatch.setattr(decision_mirror.source_documents, "admitted_copies", admitted_copies)
+    statements: list[tuple[str, bool, str]] = []
+
+    def noted(owner: Any, name: str) -> None:
+        inner = getattr(owner, name)
+
+        async def call(*args: Any, **kw: Any) -> Any:
+            statements.append((name, codes_only(), current_query_tag()))
+            return await inner(*args, **kw)
+
+        monkeypatch.setattr(owner, name, call)
+
+    for owner, name in (
+        (app.store, "task_sets"),
+        (app.store, "progress"),
+        (app.store, "stored_report"),
+        (app.store, "insert_rows"),
+        (app.documents, "revision_heads"),
+        (decision_sample, "reviews"),
+        (decision_mirror, "active_decision_records"),
+    ):
+        noted(owner, name)
+
+    async def answered() -> list[tuple[str, str]]:
+        statements.clear()
+        with query_tag("knowledge.suites.decision_sample r1"):
+            await app.handle_decision_sample(_input(action, task_id=TASK))
+        return [(name, tag) for name, private, tag in statements if not private]
+
+    held.add(item["memory_key"])
+    there = await answered()
+    # The mirror's record of the key was read and its item's list asked, as private work.
+    assert ("active_decision_records", True, "knowledge.suites.decision_sample r1") in statements
+    assert checks == ["knowledge.suites.decision_sample r1"]
+    held.clear()
+    none_there = await answered()
+    assert checks == ["knowledge.suites.decision_sample r1"], "no list asked"
+    assert [name for name, _ in there] == [name for name, _ in none_there]
+    assert there == none_there
 
 
 # --- what carries a label ---------------------------------------------------------------------

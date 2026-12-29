@@ -16,7 +16,7 @@ import pytest
 from server.code.app.index import review_brief as rb
 from server.code.app.index import review_brief_build
 from server.code.domain.index.test_gate import is_test_path
-from server.code.domain.spread import round_robin_by_file
+from server.code.domain.spread import round_robin_by_file, spread_in_order
 
 ORG, NS = "acme", "code-shop"
 SHA = "a" * 40
@@ -233,6 +233,20 @@ def test_round_robin_by_file_takes_one_item_per_file_before_a_second() -> None:
         ("a", 3),
     ]
     assert round_robin_by_file([], lambda i: i) == []
+
+
+def test_spread_in_order_picks_a_round_per_key_and_keeps_the_items_order() -> None:
+    """Three keys of four, one and three items. Six of them cut the first key's fourth
+    item and the third's last; four leave every key an item; a number above theirs keeps
+    them all. The picks stay in the order they came in."""
+    items = [*(("a", i) for i in range(4)), ("b", 0), *(("c", i) for i in range(3))]
+
+    def picked(n: int) -> list[str]:
+        return [f"{key}{i}" for key, i in spread_in_order(items, n, lambda item: item[0])]
+
+    assert picked(6) == ["a0", "a1", "a2", "b0", "c0", "c1"]
+    assert picked(4) == ["a0", "a1", "b0", "c0"]
+    assert picked(100) == [f"{key}{i}" for key, i in items]
 
 
 @pytest.mark.asyncio

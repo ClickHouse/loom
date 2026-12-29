@@ -53,6 +53,10 @@ def test_a_long_link_target_does_not_push_the_cut_inside_the_link(tmp_path: Path
         ("one two three, four", 14, "one two three…"),  # a word that ends at a comma fits
         ("one two three four", 13, "one two…"),  # a word that ends at the limit has no room
         ("one two three. four", 14, "one two…"),  # a full stop after a word does not end it
+        ("one two. three four", 9, "one two…"),  # a full stop before the cut goes with it
+        ("one two. three four", 11, "one two…"),  # also when the slice ends in the next word
+        ("a store, e.g. Redis or other", 14, "a store, e.g…"),  # an abbreviation's stop too
+        ("one two three.", 14, "one two three."),  # a text that fits keeps its full stop
         ("abcdefghij", 5, "abcd…"),  # a first word longer than the limit is cut
         ("abcdefghij klm", 10, "abcdefghi…"),  # so is a first word that ends at the limit
         ("one two/ three", 10, "one two…"),  # a trailing slash goes with the cut

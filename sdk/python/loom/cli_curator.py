@@ -990,19 +990,23 @@ def _drafts(
 
 def _decided(section: Mapping[str, Any], now: datetime) -> list[str]:
     """The line under the proposals line: the proposals accepted and rejected in the
-    last 7 and the last 30 days, then the decisions people made against the model's
-    opinion, with the time they are counted from when the stored opinions reach back
-    less than 30 days before `now`, or why they were not counted. A namespace with no
-    stored opinion gets no clause on them, and a server that sends no such counts no
-    line."""
+    last 7 and the last 30 days, or why they were not counted, then the decisions people
+    made against the model's opinion, with the time they are counted from when the
+    stored opinions reach back less than 30 days before `now`, or why they were not
+    counted. A namespace with no stored opinion gets no clause on them, and a server
+    that sends no such counts no line."""
     if "accepted_30d" not in section:
         return []
-    said = (
-        f"  decided: {_count(section.get('accepted_7d'))} accepted, "
-        f"{_count(section.get('rejected_7d'))} rejected in the last 7 days; "
-        f"{_count(section.get('accepted_30d'))} accepted, "
-        f"{_count(section.get('rejected_30d'))} rejected in the last {DECISION_WINDOW_DAYS} days"
-    )
+    if section.get("decided_unavailable"):
+        said = f"  decided: not computed ({_line(section['decided_unavailable'])})"
+    else:
+        said = (
+            f"  decided: {_count(section.get('accepted_7d'))} accepted, "
+            f"{_count(section.get('rejected_7d'))} rejected in the last 7 days; "
+            f"{_count(section.get('accepted_30d'))} accepted, "
+            f"{_count(section.get('rejected_30d'))} rejected in the last "
+            f"{DECISION_WINDOW_DAYS} days"
+        )
     code, since = section.get("overridden_unavailable"), section.get("overridden_since")
     against = _count(section.get("overridden_30d"))
     if code:
@@ -1016,10 +1020,15 @@ def _decided(section: Mapping[str, Any], now: datetime) -> list[str]:
 
 
 def _proposals(section: Mapping[str, Any], now: datetime) -> list[str]:
+    """The proposals line and the lines under it. Decisions that were not counted print
+    no count of them here: the line under it says why."""
+    decided = (
+        "" if section.get("decided_unavailable") else f" and {section.get('decided_7d', 0)} decided"
+    )
     out = [
         f"proposals: {section.get('pending', 0)} pending, oldest "
-        f"{section.get('oldest_days', 0)} days; {section.get('filed_7d', 0)} filed and "
-        f"{section.get('decided_7d', 0)} decided in the last 7 days"
+        f"{section.get('oldest_days', 0)} days; {section.get('filed_7d', 0)} filed"
+        f"{decided} in the last 7 days"
     ]
     out += _decided(section, now)
     if section.get("over_scan_cap"):
