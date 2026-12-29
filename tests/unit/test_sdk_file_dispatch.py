@@ -238,6 +238,9 @@ def test_a_typed_context_and_an_inherited_keyed_list_share_the_result() -> None:
         (_BASE, "types.cast(", "unknown.cast("),
         (_BASE, "setdefault(None", "setdefault('x'"),
         (_BASE, "defaultdict(list)", "defaultdict(set)"),
+        (_BASE, "def __init__(self)", "def __init__(self, defaultdict=lambda factory: None)"),
+        (_BASE, "action", "types"),
+        (_RUN, "action", "iscoroutinefunction"),
         (_RUN, "if group in self.policies", "if group in self.other"),
         (_RUN, "reversed(self.policies[group])", "reversed(self.policies[None])"),
         (_RUN, "from itertools", "from other"),
@@ -324,11 +327,37 @@ def test_budget_is_in_bytes_before_a_callback_read(count: int, letter: str) -> N
     assert catalog.source_paths
     read = Mock(return_value=files)
     deferred = catalog.defer_sources(read, expected_commit=_REV)
-    assert deferred and not deferred.shortlist(_QUERY, expected_commit=_REV)
-    read.assert_not_called()
-    assert not catalog.source_paths_for(_QUERY, expected_commit=_REV)
     eager = catalog.with_sources(files, expected_commit=_REV)
-    assert eager and not eager.shortlist(_QUERY, expected_commit=_REV)
+    assert deferred and eager
+    for query in (
+        _QUERY,
+        _REPORT + "Where is the local hook registered and where is the order decided?",
+    ):
+        assert not deferred.shortlist(query, expected_commit=_REV)
+        assert not catalog.source_paths_for(query, expected_commit=_REV)
+        assert not eager.shortlist(query, expected_commit=_REV)
+    read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        "where is the invocation order selected",
+        "where does the hook run first",
+        "where is the order reversed",
+        "where is their order configured",
+        "where is the order selected",
+        "where is the order of add_once and add_policy decided",
+    ],
+)
+def test_unsupported_dispatch_question_cannot_request_a_live_pair(second: str) -> None:
+    query = _REPORT + f"Where is the local hook registered and {second}?"
+    catalog = _catalog(_FILES, links=())
+    read = Mock(return_value=_FILES)
+    deferred = catalog.defer_sources(read, expected_commit=_REV)
+    assert deferred and not deferred.shortlist(query, expected_commit=_REV)
+    read.assert_not_called()
+    assert not catalog.source_paths_for(query, expected_commit=_REV)
 
 
 def test_a_class_can_hide_the_forwarding_decorator() -> None:
@@ -387,6 +416,18 @@ def test_order_processing_is_not_callback_order() -> None:
     assert eager and eager.shortlist(query, expected_commit=_REV) == (_SCOPE, _BASE)
 
 
+@pytest.mark.parametrize("detail", ["for an order of physical goods", "on the order"])
+def test_sales_order_registration_needs_only_the_declarations(detail: str) -> None:
+    files = {
+        path: text.replace("add_once", "order_placed").replace("add_policy", "order_paid")
+        for path, text in _FILES.items()
+    }
+    query = f"Where are order_placed and order_paid registered {detail}?"
+    catalog = _catalog(files, links=())
+    assert catalog.shortlist(query, expected_commit=_REV) == (_SCOPE, _BASE)
+    assert not catalog.source_paths_for(query, expected_commit=_REV)
+
+
 def test_the_reader_can_mask_a_parameter_type() -> None:
     code = _READER.replace(
         "class Router(RuleBook):",
@@ -421,6 +462,8 @@ def test_the_initializer_can_fail_to_create_the_list(jump: str) -> None:
         "    def __init__(self):\n        key='add_policy'\n        setattr(self, key, lambda *args: args[-1])",
         "    def __init__(self):\n        self.prepare = lambda *args: args[-1]",
         "    def __init__(self):\n        self.add_policy = lambda cb: cb",
+        "    def __init__(self): self.__dict__ = {'prepare': lambda parcel, label: label}",
+        "    def __init__(self): self.__class__ = Config",
         "    @property\n    def policies(self):return []\n    @policies.setter\n    def policies(self, value): pass",
     ],
 )
@@ -437,3 +480,47 @@ def test_harmless_base_class_can_initialize_a_separate_field() -> None:
         "class Config:\n    def __init__(self): self.version = 1\nclass RuleBook(Config):",
     ).replace("self.policies = []", "super().__init__()\n        self.policies = []")
     _check({**_FILES, _BASE: base}, _QUERY, (_SCOPE, _RUN), links=())
+
+
+def test_replacing_attribute_access_can_hide_callbacks() -> None:
+    base = _SHARED + (
+        "\nRuleBook.__getattribute__ = lambda self, name: "
+        "[] if name == 'policies' else object.__getattribute__(self, name)\n"
+    )
+    _check({**_FILES, _BASE: base}, _QUERY, (), links=())
+
+
+def test_a_module_can_replace_the_imported_base_before_the_reader_is_declared() -> None:
+    patch = "from . import rules\nclass Other:\n    policies = []\nrules.RuleBook = Other\n"
+    _check({**_FILES, _RUN: patch + _READER}, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize(
+    "write",
+    ["parcel.add_once = lambda cb: cb", "setattr(parcel, 'add_once', lambda cb: cb)"],
+)
+def test_a_module_can_replace_a_free_registration(write: str) -> None:
+    reader = _KEYED[_RUN] + f"\nfrom . import parcel\n{write}\n"
+    _check({**_KEYED, _RUN: reader}, _GROUP + _ORDER, (), links=())
+
+
+@pytest.mark.parametrize(
+    ("path", "before", "write"),
+    [
+        (_BASE, "class RuleBook", "globals()['configure'] = lambda fn: lambda self, cb: cb"),
+        (_BASE, "class RuleBook", "types.cast = lambda t, fn: lambda self, cb: cb"),
+        (_BASE, "from functools", "import functools\nfunctools.update_wrapper = replacement"),
+        (_CONTEXT, "from contextvars", "import contextvars\ncontextvars.ContextVar = other"),
+        (_RUN, "from itertools", "import itertools\nitertools.chain = lambda seq, default: seq"),
+    ],
+)
+def test_changes_to_a_decorator_or_import_invalidate_the_dispatch(
+    path: str, before: str, write: str
+) -> None:
+    text = _KEYED[path].replace(before, write + "\n" + before)
+    _check({**_KEYED, path: text}, _GROUP + _ORDER, (), links=())
+
+
+def test_an_unrelated_instance_attribute_does_not_replace_a_free_registration() -> None:
+    extra = "class Data:\n    def __init__(self): self.add_once = None\n"
+    _check({**_KEYED, "lib/data.py": extra}, _GROUP + _ORDER, (_SCOPE, _RUN), links=())

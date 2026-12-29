@@ -985,7 +985,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
 
 
 def can_use_sources(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> bool:
-    if needs_recovery(query, catalog):
+    if needs_recovery(query, catalog) or file_dispatch.needs_order(query):
         return _can_use_local(query, paths, catalog)
     # A live pair can use source even when a single-file hint cannot.
     if (

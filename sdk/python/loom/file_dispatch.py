@@ -21,6 +21,7 @@ if TYPE_CHECKING:
 _SCOPE = r"(?:local|temporary|one[- ]off|per[- ](?:request|item|call)|request[- ]local)"
 _SHARED = r"(?:global|shared|(?:app|application|system)[- ]wide)"
 _KIND = r"(?:callback|handler|hook|filter|listener)"
+_ACCESSORS = frozenset({"__getattribute__", "__setattr__", "__getattr__"})
 _REGISTER = re.compile(
     rf"where (?:is|was) (?:the )?(?:({_SCOPE}|{_SHARED}) {_KIND}|(\w+)(?: {_KIND})?) "
     r"(?:registered|stored|added|appended)",
@@ -132,33 +133,9 @@ def request(catalog: FileCatalog, query: str) -> Request | None:
     return Request(frozenset(rows), subject, common, reverse) if subject in names else None
 
 
-def _import(tree: ast.Module, name: str, module: str) -> bool:
-    return (
-        any(
-            isinstance(s, ast.ImportFrom)
-            and not s.level
-            and s.module == module
-            and any(a.name == name and not a.asname for a in s.names)
-            for s in tree.body
-        )
-        and _bindings(tree, namespace_only=True)[name] == 1
-    )
-
-
 class _Class(NamedTuple):
     row: _Declaration
     node: ast.ClassDef
-
-
-def _typing(tree: ast.Module, expr: ast.expr, member: str) -> bool:
-    if not isinstance(expr, ast.Attribute) or expr.attr != member:
-        return False
-    alias = _name(expr.value)
-    return _bindings(tree, namespace_only=True)[alias] == 1 and any(
-        isinstance(step, ast.Import)
-        and any(a.name == "typing" and (a.asname or a.name) == alias for a in step.names)
-        for step in tree.body
-    )
 
 
 class _Index:
@@ -177,6 +154,8 @@ class _Index:
             for receiver, field in _mutations(tree):
                 # A write to another class's own field cannot mask this one.
                 owner = receivers.get(receiver, "") if isinstance(receiver, ast.Name) else ""
+                if field in ("__class__", "__dict__") or field in _ACCESSORS:
+                    field = "*"
                 self.writes[owner, field] += 1
             names = _bindings(tree, namespace_only=True)
             names.update(_scope(tree).redirected)
@@ -190,9 +169,7 @@ class _Index:
                     continue
                 row = self.row(path, cls)
                 names_in_class = _bindings(cls)
-                if row and not {"__getattribute__", "__setattr__", "__getattr__"}.intersection(
-                    names_in_class
-                ):
+                if row and _ACCESSORS.isdisjoint(names_in_class):
                     self.members[cls] = names_in_class
                     for method in cls.body:
                         if isinstance(method, ast.FunctionDef):
@@ -216,15 +193,41 @@ class _Index:
             else None
         )
 
-    def imported(self, path: str, name: str, *, typing: bool = False) -> str:
-        if self.names[path][name] != 1 or self.names[path]["*"]:
+    def replaced(self, name: str) -> bool:
+        # An unscoped attribute write can replace a module export before import.
+        return bool(self.writes["", name] or self.writes["", "*"])
+
+    def unique(self, path: str, name: str) -> bool:
+        return self.names[path][name] == 1 and not self.names[path]["*"] and not self.replaced(name)
+
+    def imports(self, path: str, name: str, module: str) -> bool:
+        return self.unique(path, name) and any(
+            isinstance(s, ast.ImportFrom)
+            and not s.level
+            and s.module == module
+            and any(a.name == name and not a.asname for a in s.names)
+            for s in self.trees[path].body
+        )
+
+    def typing_member(self, path: str, expr: ast.expr, member: str) -> bool:
+        if not isinstance(expr, ast.Attribute) or expr.attr != member or self.replaced(member):
+            return False
+        alias = _name(expr.value)
+        return self.unique(path, alias) and any(
+            isinstance(step, ast.Import)
+            and any(a.name == "typing" and (a.asname or a.name) == alias for a in step.names)
+            for step in self.trees[path].body
+        )
+
+    def sibling(self, path: str, name: str, *, typing: bool = False) -> str:
+        if not self.unique(path, name):
             return ""
         for stmt in self.trees[path].body:
             body = [stmt]
             if (
                 typing
                 and isinstance(stmt, ast.If)
-                and _typing(self.trees[path], stmt.test, "TYPE_CHECKING")
+                and self.typing_member(path, stmt.test, "TYPE_CHECKING")
             ):
                 body = stmt.body
             for step in body:
@@ -238,8 +241,10 @@ class _Index:
 
     def resolve(self, path: str, name: str, *, typing: bool = False) -> _Class | None:
         cls = self.classes.get(name)
-        if cls and (
-            cls.row.path == path or cls.row.path == self.imported(path, name, typing=typing)
+        if (
+            cls
+            and not self.replaced(name)
+            and (cls.row.path == path or cls.row.path == self.sibling(path, name, typing=typing))
         ):
             return cls
         return None
@@ -326,18 +331,20 @@ def _inherits(index: _Index, cls: _Class, field: str, name: str) -> bool:
         return False
     match _body(init)[:1]:
         case [ast.Expr(ast.Call(ast.Attribute(ast.Call(ast.Name("super"), [], []), "__init__")))]:
-            return not index.names[cls.row.path]["super"] and not _bindings(init)["super"]
+            return not (
+                index.names[cls.row.path]["super"]
+                or index.replaced("super")
+                or _bindings(init)["super"]
+            )
     return False
 
 
 def _initialized(index: _Index, cls: _Class, field: str, keyed: bool) -> bool:
     init = _initializer(index, cls)
-    if (
-        not init
-        or index.changes(cls, field) != 1
-        or index.members[cls.node][field]
-        or _bindings(init)[field] != 1
-    ):
+    if not init or index.changes(cls, field) != 1 or index.members[cls.node][field]:
+        return False
+    bindings = _bindings(init)
+    if bindings[field] != 1:
         return False
     for stmt in init.body:
         match stmt:
@@ -351,8 +358,11 @@ def _initialized(index: _Index, cls: _Class, field: str, keyed: bool) -> bool:
                         return True
                     case ast.Call(ast.Name("defaultdict"), [ast.Name("list")], []):
                         return (
-                            _import(index.trees[cls.row.path], "defaultdict", "collections")
+                            index.imports(cls.row.path, "defaultdict", "collections")
+                            and not bindings["defaultdict"]
+                            and not bindings["list"]
                             and not index.names[cls.row.path]["list"]
+                            and not index.replaced("list")
                         )
     return False
 
@@ -361,7 +371,7 @@ def _forwards(index: _Index, path: str, decorator: ast.expr) -> bool:
     """A setup decorator must return a wrapper that calls the decorated method."""
     name = _name(decorator)
     tree = index.trees[path]
-    if not name or index.names[path][name] != 1:
+    if not name or not index.unique(path, name):
         return False
     for fn in tree.body:
         if not isinstance(fn, ast.FunctionDef) or fn.name != name or fn.decorator_list:
@@ -372,6 +382,7 @@ def _forwards(index: _Index, path: str, decorator: ast.expr) -> bool:
             case [ast.Return(ast.Name(identity))]:
                 return identity == args[0]
             case [*prefix, ast.FunctionDef() as wrapped, ast.Return(out)]:
+                bindings = _bindings(fn)
                 match prefix:
                     case []:
                         pass
@@ -383,7 +394,9 @@ def _forwards(index: _Index, path: str, decorator: ast.expr) -> bool:
                         return False
                 if (
                     isinstance(out, ast.Call)
-                    and _typing(tree, out.func, "cast")
+                    and isinstance(out.func, ast.Attribute)
+                    and not bindings[_name(out.func.value)]
+                    and index.typing_member(path, out.func, "cast")
                     and len(out.args) == 2
                     and not out.keywords
                 ):
@@ -391,7 +404,7 @@ def _forwards(index: _Index, path: str, decorator: ast.expr) -> bool:
                 if (
                     isinstance(out, ast.Call)
                     and _name(out.func) == "update_wrapper"
-                    and _import(tree, "update_wrapper", "functools")
+                    and index.imports(path, "update_wrapper", "functools")
                 ):
                     if list(map(_name, out.args)) != [wrapped.name, args[0]] or out.keywords:
                         return False
@@ -399,9 +412,9 @@ def _forwards(index: _Index, path: str, decorator: ast.expr) -> bool:
                 if (
                     _name(out) != wrapped.name
                     or wrapped.decorator_list
-                    or _bindings(fn)[args[0]] != 1
-                    or _bindings(fn)[wrapped.name] != 1
-                    or _bindings(fn)["update_wrapper"]
+                    or bindings[args[0]] != 1
+                    or bindings[wrapped.name] != 1
+                    or bindings["update_wrapper"]
                     or _bindings(wrapped)[args[0]]
                 ):
                     return False
@@ -471,12 +484,11 @@ def _context(
                     pass
                 case _:
                     return False
-            origin = index.imported(path, slot)
+            origin = index.sibling(path, slot)
             if (
                 not origin
-                or index.writes["", slot]
-                or index.names[origin][slot] != 1
-                or not _import(index.trees[origin], "ContextVar", "contextvars")
+                or not index.unique(origin, slot)
+                or not index.imports(origin, "ContextVar", "contextvars")
             ):
                 return False
             for statement in index.trees[origin].body:
@@ -501,7 +513,7 @@ def _writer(
 ) -> _Declaration | None:
     path = cls.row.path
     if free:
-        if fn.decorator_list or index.names[path][fn.name] != 1:
+        if fn.decorator_list or not index.unique(path, fn.name):
             return None
     elif index.member(cls, fn.name) is not fn or (
         fn.decorator_list
@@ -597,9 +609,10 @@ def _adapter(index: _Index, owner: _Class, name: str) -> bool:
         ]:
             return (
                 test == other == result == args[1]
+                and test != "iscoroutinefunction"
                 and adapt != name
                 and index.member(owner, adapt) is not None
-                and _import(index.trees[owner.row.path], "iscoroutinefunction", "inspect")
+                and index.imports(owner.row.path, "iscoroutinefunction", "inspect")
             )
     return False
 
@@ -644,7 +657,7 @@ def _shared_loop(
                 return None
             match outer.iter:
                 case ast.Call(ast.Name("chain"), [seq, ast.Tuple([ast.Constant(None)])], []):
-                    if not _import(index.trees[path], "chain", "itertools") or names["chain"]:
+                    if not index.imports(path, "chain", "itertools") or names["chain"]:
                         return None
                     while isinstance(seq, ast.Attribute):
                         seq = seq.value
@@ -656,7 +669,7 @@ def _shared_loop(
     iterable = loop.iter
     match iterable:
         case ast.Call(ast.Name("reversed"), [seq], []):
-            if names["reversed"] or index.names[path]["reversed"]:
+            if names["reversed"] or index.names[path]["reversed"] or index.replaced("reversed"):
                 return None
             iterable = seq
     if key:
