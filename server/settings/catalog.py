@@ -4165,6 +4165,11 @@ class KnowledgeSettings(BaseModel):
     # memory: each chunk's vector is read cut to the content width. The default is an
     # estimate.
     content_cutover_page_documents: Annotated[int, LIVE] = Field(default=100, ge=1, le=10_000)
+    # Members of a source's sync state the content tier's cutover copies from Postgres to a
+    # namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy); read
+    # at each namespace. It bounds one Postgres read and one shard insert. The default is an
+    # estimate.
+    content_cutover_page_members: Annotated[int, LIVE] = Field(default=10_000, ge=1, le=100_000)
     # JSON: the IVF lists a search probes in a slice
     # (docs/architecture/content-shards.md#the-vector-leg). `lists`: [lists, probes] for a
     # lone slice read whole, interpolated in log space and grown at `slope` past its ends;

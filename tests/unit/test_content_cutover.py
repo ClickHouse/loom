@@ -1,20 +1,25 @@
 """The content tier's cutover copy of one document, pure
-(server/knowledge/domain/content_cutover.py): each version's state, its segments cut from
-its text or rebuilt from its chunks with its hidden passages kept, its vector of record cut
-from the provider's vector, its head's plain columns and sealed metadata, and the verify's
+(server/knowledge/domain/content_cutover.py): the source it is sealed under, the version its
+head serves and each version's state, its segments cut from its text or rebuilt from its
+chunks with its hidden passages kept, its vector of record cut from the provider's vector,
+its head's plain columns and sealed metadata, main's content hash, and the verify's
 checksum."""
 
 from __future__ import annotations
 
 import hashlib
 import math
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from server.core.hashing import sha256_document_text
 from server.knowledge.domain import content_cutover as cc
 from server.knowledge.domain import segments
+from server.knowledge.domain.content_seal import DIRECT
 from server.knowledge.domain.hidden_text import ChunkMark, HiddenSpan, passage_sha256
+from server.knowledge.domain.sources import mirror_uri, source_id_tag, source_tag
 
 AT = datetime(2026, 3, 4, 5, 6, 7)
 
@@ -27,15 +32,62 @@ def _chunks(text: str, *, starts: bool = True) -> list[cc.OldChunk]:
     return out
 
 
-def test_the_head_version_is_live_or_deleted_and_every_earlier_one_superseded() -> None:
-    assert cc.states([1, 5, 9, 12], 9, deleted=False) == {
-        1: "superseded",
-        5: "superseded",
-        9: "live",
+def test_the_head_is_live_or_deleted_and_every_earlier_version_superseded() -> None:
+    assert cc.copied_versions([1, 5, 9, 12], 9, None, deleted=False) == {
+        1: ("superseded", 1),
+        5: ("superseded", 5),
+        9: ("live", 9),
     }
-    assert cc.states([5, 9], 9, deleted=True) == {5: "superseded", 9: "deleted"}
-    # A head with no chunk rows of its own version still has its head.
-    assert cc.states([], 3, deleted=False) == {3: "live"}
+    assert cc.copied_versions([5, 9], 9, 9, deleted=True) == {
+        5: ("superseded", 5),
+        9: ("deleted", 9),
+    }
+    # A head with no chunk rows still has its head, holding none.
+    assert cc.copied_versions([], 3, None, deleted=False) == {3: ("live", None)}
+
+
+def test_a_head_holds_the_chunks_its_commit_recorded_else_the_newest_below_it() -> None:
+    """Fails when a metadata edit, a list refresh or a delete's tombstone, which commit a
+    version that keeps an earlier one's chunks, is copied as a head with no chunks."""
+    # Recorded for the head's revision: that version, even below a newer one with chunks.
+    assert cc.served([5, 9, 12], 15, 9) == 9
+    # A commit at 15 that recorded none serves the newest at or below it.
+    assert cc.served([5, 9, 20], 15, None) == 9
+    # Main keeps none of the recorded version, or none at all: no chunks.
+    assert cc.served([5], 15, 9) is None
+    assert cc.served([], 15, None) is None
+    # A metadata edit at 15 over the chunks of 9: the head keeps its own version and holds
+    # 9's chunks; 9 is no head of its own, and 12, never served, is left out.
+    assert cc.copied_versions([5, 9, 12], 15, 9, deleted=False) == {
+        5: ("superseded", 5),
+        15: ("live", 9),
+    }
+    # A tombstone at 15 over the chunks of 9: the deleted head holds them.
+    assert cc.copied_versions([5, 9], 15, 9, deleted=True) == {
+        5: ("superseded", 5),
+        15: ("deleted", 9),
+    }
+
+
+def test_a_document_is_sealed_under_the_source_its_tags_or_address_name() -> None:
+    """Fails when a mirrored copy, tagged `source-id:<id>` in its namespace's mirror, or an
+    inactive source's document is filed under the direct writes' source."""
+    wiki, drive, crawl = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    sources = cc.Sources(
+        by_name={"wiki": (wiki, False), "crawl": (crawl, False)},
+        by_id={str(wiki): (wiki, False), str(drive): (drive, True), str(crawl): (crawl, False)},
+    )
+    assert cc.source_of([source_tag("wiki")], "doc://a", sources) == (wiki, False)
+    copy = mirror_uri("gdrive://file/1", str(drive))
+    assert cc.source_of([source_id_tag(str(drive)), "kb"], copy, sources) == (drive, True)
+    # A copy with no tag is known by its address's end.
+    assert cc.source_of([], copy, sources) == (drive, True)
+    assert cc.source_of([source_tag("gone")], "doc://b", sources) == (DIRECT, False)
+    assert cc.source_of([source_id_tag(str(uuid.uuid4()))], "doc://c#x", sources) == (
+        DIRECT,
+        False,
+    )
+    assert cc.source_of([], "doc://d", sources) == (DIRECT, False)
 
 
 def test_segments_are_cut_from_the_text_by_the_chunks_windows() -> None:
@@ -113,6 +165,9 @@ def test_the_head_row_splits_into_plain_columns_and_sealed_metadata() -> None:
         "metadata": '{"k": 1}',
         "superseded_at": AT,
         "format": "md",
+        "description": "what this doc is",
+        "change_note": "fixed typo",
+        "hidden_json": "[]",
     }
     plain = cc.head_columns(row)
     assert plain == {
@@ -124,14 +179,22 @@ def test_the_head_row_splits_into_plain_columns_and_sealed_metadata() -> None:
         "protected_at": datetime(2026, 1, 1, 10),
         "hidden_checked": 1,
     }
+    # The description and the change note, which no segment holds, are sealed too.
     assert cc.sealed_fields(row) == {
         "metadata": '{"k": 1}',
         "superseded_at": AT.isoformat(),
         "format": "md",
+        "description": "what this doc is",
+        "change_note": "fixed typo",
     }
     assert cc.head_columns({"protected_at": "2026-01-01T10:00:00+00:00"}) == {
         "protected_at": datetime(2026, 1, 1, 10)
     }
+
+
+def test_the_content_hash_is_mains_of_the_title_and_text() -> None:
+    assert cc.text_hash({"title": "T"}, "body\n") == sha256_document_text("T\nbody\n")
+    assert cc.text_hash({}, "") == sha256_document_text("\n")
 
 
 def test_the_checksum_sums_each_rows_digest() -> None:

@@ -1536,41 +1536,53 @@ namespaces' shards and the copy's record in one Postgres transaction.
 
 ## The cutover copy
 
-`server/knowledge/app/content_cutover.py` copies a Postgres-mode org's documents from
-main's tables onto content shards, one namespace at a time, and verifies each. No path
-calls it yet. For a namespace it:
+`server/knowledge/app/content_cutover.py` copies a Postgres-mode org's documents from main's
+tables onto content shards, one namespace at a time, and verifies each. No path calls it
+yet. For a namespace it:
 
 1. makes its directory row, which names the served embedder's vectors cut to the content
    width (`settings.content_provider_model()`), whatever `content_embedding_model` names,
    and its `placement` row;
-2. copies its documents in address order, `content_cutover_page_documents` at a time.
-   Every version main keeps becomes a head at epoch 0 with main's version as its content
-   version and written at main's time: the head's own version `live`, or `deleted` for a
-   deleted document, and each earlier one `superseded`. A version's segments are cut from
-   its text by its chunks' windows, the marker lines blanked as the chunker blanks them,
-   so its chunk boundaries and its vectors stay valid; a version whose text main no longer
-   holds, or whose chunks do not lie in it, is rebuilt from its chunks, and a hidden chunk
-   of a rebuilt version keeps its passage over its whole window. Live and deleted versions
-   get vectors of record, each provider vector's first 1,024 coordinates (all of a narrower
-   one) renormalised as int8, inserted in content version order within a page; superseded ones get none, and
-   nothing is embedded again. Live versions get their postings, `chunk_terms` rows, queue
-   rows for chunks main never embedded and the access groups they name. Each version is
-   sealed under a new document key wrapped by its source's key, its head's metadata in
-   `enc`;
-3. copies the source sync consumer's members into `sync_entries`; the heads stay in
-   `loom.cursors`;
+2. copies its documents in address order, `content_cutover_page_documents` at a time. A
+   document's head becomes a head at epoch 0 at main's version, `live`, or `deleted` for a
+   deleted document, written at its commit's time. It holds the chunks it serves: those of
+   the version its commit recorded (`chunks_version`), else of the newest version at or
+   below its own, so a metadata edit, a list refresh or a delete's tombstone, which commit
+   no chunks, holds the chunks it kept. Each version main keeps below that one becomes a
+   `superseded` head at its own version, written at its chunks' time; a version between the
+   two was never served and is not copied. The head's segments are cut from its text by its
+   chunks' windows, the marker lines blanked as the chunker blanks them, so its chunk
+   boundaries and its vectors stay valid; a superseded version, or a head whose chunks do
+   not lie in its text, is rebuilt from its chunks, and a hidden chunk of a rebuilt version
+   keeps its passage over its whole window. Live and deleted heads get vectors of record,
+   read where main keeps each chunk's vector (`loom.chunk_ivf`, or the chunk row in a
+   derived shadow): its first 1,024 coordinates (all of a narrower one) renormalised as
+   int8, inserted in content version order within a page. Superseded versions get none, and
+   no vector main holds is embedded again. Live heads get their postings, `chunk_terms`
+   rows, queue rows for chunks main never embedded and the access groups they name. A
+   document is sealed under its source: a mirrored copy's by its `source-id:` tag or the
+   `#<id>` its address ends in, any other by its `source:<name>` tag, an inactive source or
+   one being deleted included, so that source's removal reaches it; else under the direct
+   writes' source. Each version is sealed under a new document key wrapped by its source's
+   key, the head's metadata, description and change note in its `enc`;
+3. copies the source sync consumer's members into `sync_entries`,
+   `content_cutover_page_members` at a time; the heads stay in `loom.cursors`, and a head
+   whose source id is no UUID keys no entry;
 4. trains each slice above `content_exhaustive_rows` from a sample of its vectors
-   (`vector_training.train_uncoded`), codes every live vector (`vector_training.cover`)
-   and rebuilds the bitmaps with their counts;
+   (`vector_training.train_uncoded`), codes every live vector (`vector_training.cover`),
+   recomputes the trained centres from their lists' rows, and rebuilds the bitmaps with
+   their counts;
 5. recounts `term_df` and writes its rollup;
-6. verifies the shard against what it copied: the heads by state with a checksum of each
-   row's key, state and content hash, the documents, the segments, the vectors by model, a
-   code row for each live vector and the sync entries; a difference raises
-   `CutoverMismatch`. The namespace's progress row in `loom.cursors` then reads `done`, and
-   a later run skips it.
+6. verifies the shard against main, whose rows the copy counts by reads of their own: the
+   heads by state, a checksum of each live and deleted head's key, version, state and main's
+   hash of its title and text, which the shard's head holds of the text it copied, the
+   documents, the segments (each copied version's chunks), the vectors by model (the chunks
+   of the live and deleted heads that hold one), a code row for each live one and the
+   members with text of each sync head copied; a difference raises `CutoverMismatch`. The
+   namespace's progress row in `loom.cursors` then reads `done`, and a later run skips it.
 
-A namespace whose directory row a stopped copy made is copied again from the start: its
-rows on the shard are deleted first. ClickHouse-only and Loom Lite never run it.
+A namespace whose directory row a stopped copy made is copied again from the start: its rows
+on the shard are deleted first. ClickHouse-only and Loom Lite never run it.
 
 ## The recall check
 

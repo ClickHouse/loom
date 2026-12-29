@@ -68,16 +68,26 @@ FROM unnest($1::text[], $2::text[], $3::uuid[], $4::smallint[])
 {_opened_sql("m.org")}
 """
 
-# Whether the address `m` may take a key: its namespace's directory row is in a state of $4
-# and its source is direct or live in the source registry. A mirrored source's key is in the
-# mirror namespace, and its registry row in the parent: a source id is the org's alone.
-_WRITABLE = f"""EXISTS (
+
+def _writable(source: str) -> str:
+    """Whether the address `m` may take a key: its namespace's directory row is in a state
+    of $4 and its source is direct or a row of the source registry that `source` admits. A
+    mirrored source's key is in the mirror namespace, and its registry row in the parent: a
+    source id is the org's alone."""
+    return f"""EXISTS (
     SELECT 1 FROM loom.content_namespaces d
     WHERE d.org = $1 AND d.namespace = m.namespace AND d.state = ANY($4::text[])
 ) AND (m.source_id = '{DIRECT}'::uuid OR EXISTS (
     SELECT 1 FROM loom.knowledge_sources s
-    WHERE s.org = $1 AND s.source_id = m.source_id AND s.active AND NOT s.pending_delete
+    WHERE s.org = $1 AND s.source_id = m.source_id{source}
 ))"""
+
+
+# A writer's: a source live in the registry.
+_WRITABLE = _writable(" AND s.active AND NOT s.pending_delete")
+# The content tier's cutover's: any registered source, so the removal of an inactive source
+# or one being deleted reaches the documents copied under its key.
+_REGISTERED = _writable("")
 
 # The address's last row, keyed or keyless.
 _LAST = """(
@@ -86,30 +96,41 @@ _LAST = """(
     ORDER BY k.key_no DESC LIMIT 1
 )"""
 
-# A key for each writable address whose last row is keyless or missing, one past that row
-# and wrapped under the org's newest wrap. Two writers making one address's key meet on the
-# primary key: the second's conflict waits for the first's commit and makes none.
-_MAKE = f"""
+
+def _make(writable: str) -> str:
+    """A key for each address `writable` admits whose last row is keyless or missing, one
+    past that row and wrapped under the org's newest wrap. Two writers making one address's
+    key meet on the primary key: the second's conflict waits for the first's commit and
+    makes none."""
+    return f"""
 INSERT INTO loom.content_source_keys (org, namespace, source_id, key_no, generation, wrapped)
 SELECT $1, m.namespace, m.source_id, coalesce(last.key_no, 0) + 1, w.generation,
        encrypt(gen_random_bytes(32), w.key, '{WRAP_MODE}')
 FROM unnest($2::text[], $3::uuid[]) AS m(namespace, source_id)
 CROSS JOIN LATERAL {newest_wrap_sql("$1")} AS w
 LEFT JOIN LATERAL {_LAST} AS last ON true
-WHERE (last.key_no IS NULL OR last.wrapped IS NULL) AND {_WRITABLE}
+WHERE (last.key_no IS NULL OR last.wrapped IS NULL) AND {writable}
 ORDER BY m.namespace COLLATE "C", m.source_id
 ON CONFLICT DO NOTHING
 """
 
-# The key of each writable address, its last row when that holds one, read in a statement
-# after `_MAKE`'s, which sees a key another writer made meanwhile.
-_SEALING = f"""
+
+def _sealing(writable: str) -> str:
+    """The key of each address `writable` admits, its last row when that holds one, read in
+    a statement after `_make`'s, which sees a key another writer made meanwhile."""
+    return f"""
 SELECT m.namespace, m.source_id, last.key_no,
        decrypt(last.wrapped, {wrap_key_sql("last", "generation")}, '{WRAP_MODE}') AS key
 FROM unnest($2::text[], $3::uuid[]) AS m(namespace, source_id)
 CROSS JOIN LATERAL {_LAST} AS last
-WHERE last.wrapped IS NOT NULL AND {_WRITABLE}
+WHERE last.wrapped IS NOT NULL AND {writable}
 """
+
+
+_MAKE = _make(_WRITABLE)
+_SEALING = _sealing(_WRITABLE)
+_MAKE_REGISTERED = _make(_REGISTERED)
+_SEALING_REGISTERED = _sealing(_REGISTERED)
 
 # The keys given, cleared, the rows kept: of the sources $2 in every namespace, or of the
 # namespaces $2.
@@ -291,19 +312,21 @@ async def live_keys(conn: Any, org: str, namespace: str) -> list[tuple[UUID, int
 
 
 async def writer_keys(
-    conn: Any, org: str, addresses: Iterable[Address]
+    conn: Any, org: str, addresses: Iterable[Address], *, registered: bool = False
 ) -> dict[Address, tuple[int, SourceKey]]:
     """The key that seals new versions at each of `addresses` of `org`, with its number,
     made by Postgres where the address has none, in the transaction `conn` holds. An
     address whose namespace takes no writes or whose source is not live is left out, and
-    gets no key. Its caller holds the writer leases an erasure takes before it deletes keys,
-    so no delete of these keys is in flight."""
+    gets no key; with `registered` (the content tier's cutover) a source the registry holds
+    inactive or being deleted gets its key too. Its caller holds the writer leases an
+    erasure takes before it deletes keys, so no delete of these keys is in flight."""
     columns = _addresses(addresses)
     if not columns[0]:
         return {}
+    make, sealing = (_MAKE_REGISTERED, _SEALING_REGISTERED) if registered else (_MAKE, _SEALING)
     await lock_for_keys(conn, [org])
-    await conn.execute(_MAKE, org, *columns, list(WRITABLE))
-    rows = await conn.fetch(_SEALING, org, *columns, list(WRITABLE))
+    await conn.execute(make, org, *columns, list(WRITABLE))
+    rows = await conn.fetch(sealing, org, *columns, list(WRITABLE))
     return {
         (str(r["namespace"]), r["source_id"]): (int(r["key_no"]), SourceKey(_unwrapped(org, r)))
         for r in rows

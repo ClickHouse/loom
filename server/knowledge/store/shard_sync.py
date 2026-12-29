@@ -20,14 +20,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import replace
 from typing import Any, Final
 from uuid import UUID
 
-from server.core import content_directory, pg
+from server.core import content_directory, pg, pg_cursors
 from server.core.content_directory import Entry
 from server.core.pg_cursors import (
-    PUT_HEAD,
     Head,
     Member,
     Row,
@@ -53,14 +51,6 @@ _ENTRIES = (
 )
 _OF_HEAD = "(source_id, scope) = ({source_id:UUID}, {scope:String})"
 _NAMED = "(source_id, scope, map, entry) IN {keys:Array(Tuple(UUID, String, String, String))}"
-
-# Each head's source id, by its key.
-_SOURCES = """
-SELECT k.org, k.namespace, k.scope, c.source_id
-FROM unnest($2::text[], $3::text[], $4::text[]) AS k(org, namespace, scope)
-JOIN loom.cursors c ON c.org = k.org AND c.consumer = $1 AND c.namespace = k.namespace
-    AND c.scope = k.scope
-"""
 
 
 def source_uuid(source_id: str | UUID) -> UUID:
@@ -110,19 +100,7 @@ async def put(org: str, consumer: str, namespace: str, scope: str, row: Row) -> 
     ValueError for a row with members, which go in that batch (`entry_rows`)."""
     if row.members:
         raise ValueError("a head's members go in its batch's sync entries, not with the head")
-    await pg.execute(
-        PUT_HEAD,
-        org,
-        consumer,
-        namespace,
-        scope,
-        row.source_id,
-        row.value,
-        row.detail,
-        row.status,
-        row.last_synced_at,
-        row.verified_gap_s,
-    )
+    await pg_cursors.put_head(org, consumer, namespace, scope, row)
 
 
 async def members(consumer: str, org: str, namespace: str, scope: str) -> list[tuple[str, str]]:
@@ -163,13 +141,10 @@ async def _sources(
     """The source id of each head of `keys` that has one a UUID: a key Postgres cannot
     store holds no head."""
     stored = [k for k in keys if not pg.unstorable(k)]
-    if not stored:
-        return {}
-    rows = await pg.fetch(_SOURCES, consumer, *(list(c) for c in zip(*stored, strict=True)))
     out = {}
-    for r in rows:
+    for key, source_id in (await pg_cursors.source_ids(consumer, stored)).items():
         try:
-            out[(r["org"], r["namespace"], r["scope"])] = source_uuid(str(r["source_id"]))
+            out[key] = source_uuid(source_id)
         except ValueError:
             continue  # a head written with no source keys no entry
     return out
@@ -216,7 +191,7 @@ async def copy_page(
     Postgres holds is kept with its members. A page run again after a failed commit inserts
     the same rows, which the table keeps once. The heads and members inserted."""
     async with conn.transaction():
-        new = await copy_heads(conn, consumer, [(k, replace(r, members={})) for k, r in heads])
+        new = await copy_heads(conn, consumer, heads)
         copied = await _insert_members(consumer, [(k, r) for k, r in heads if k in new])
         await set_record(conn, record, position)
     return len(new), copied

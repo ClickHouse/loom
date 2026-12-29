@@ -235,7 +235,7 @@ async def _build(
     if not len(drawn):
         os.close(lock)
         return
-    trained = await _k_means(t, lock, drawn, lists, target)
+    trained = await _k_means(t.raise_if_stopped, lock, drawn, lists, target)
     del drawn
     with t.sending():
         await t.shard.insert("vector_centres", _centre_rows(t.entry, model, target, trained))
@@ -286,11 +286,11 @@ async def training_lock() -> int:
 
 
 async def _k_means(
-    t: Trainer, lock: int, drawn: np.ndarray, lists: int, target: int
+    stop: Callable[[], None], lock: int, drawn: np.ndarray, lists: int, target: int
 ) -> vector_lists.Trained:
     """`vector_lists.train` of `drawn` in a thread, which a cancel does not end: it runs on
-    to its next stop check holding the sample, so the training lock (`lock`) goes when the
-    thread ends, not when the await does."""
+    to its next `stop` check holding the sample, so the training lock (`lock`) goes when
+    the thread ends, not when the await does."""
     job = asyncio.ensure_future(
         asyncio.to_thread(
             vector_lists.train,
@@ -298,7 +298,7 @@ async def _k_means(
             lists,
             min_rows=settings.content_list_min_rows,
             seed=target,
-            stop=t.raise_if_stopped,
+            stop=stop,
         )
     )
     job.add_done_callback(lambda done: _unlock(lock, done))
@@ -356,22 +356,24 @@ def _centre_rows(
 
 async def train_uncoded(
     client: ch.ContentShardClient, entry: content_directory.Entry, model: str, rows: int
-) -> None:
+) -> int | None:
     """Train the first generation of a slice that holds `rows` vectors under `model` and
-    no code row yet, its centres and its complete row, from a sample of its vectors: the
-    content tier's cutover, which codes every vector after it (`cover`). No writer codes
-    into the slice meanwhile, so nothing is re-listed."""
+    no code row yet, its centres and its complete row, from a sample of its vectors, as a
+    training's step 2 does: the content tier's cutover, which codes every vector after it
+    (`cover`) and then recomputes the centres (`recompute`). No writer codes into the slice
+    meanwhile, so nothing is re-listed. The generation trained, None for a slice with no
+    vector."""
     org_id, ns_id = entry.org_id, entry.ns_id
     dim = await store.width(client, org_id, ns_id, model)
     if dim is None or not rows:
-        return
+        return None
     lists = vector_lists.lists_for(
         rows,
         list_rows=settings.content_list_rows,
         sample_rows=settings.content_training_sample_rows,
     )
     target = vector_lists.next_generation(None)
-    lock = await _training_lock()
+    lock = await training_lock()
     try:
         drawn = await store.sample(
             client,
@@ -383,18 +385,20 @@ async def train_uncoded(
             of=rows,
             seed=target,
         )
-        if not len(drawn):
-            return
-        trained = await asyncio.to_thread(
-            vector_lists.train, drawn, lists, min_rows=settings.content_list_min_rows, seed=target
-        )
-    finally:
+    except BaseException:
         os.close(lock)
+        raise
+    if not len(drawn):
+        os.close(lock)
+        return None
+    trained = await _k_means(ivf.going_on, lock, drawn, lists, target)
+    del drawn
     await client.insert("vector_centres", _centre_rows(entry, model, target, trained))
     await client.insert(
         "vector_centres",
         [store.complete_row(org_id, ns_id, model, target, len(trained.fine), rows)],
     )
+    return target
 
 
 async def relist(t: Trainer, model: str, source: int, target: Centres, dim: int) -> None:

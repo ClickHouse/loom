@@ -85,15 +85,23 @@ async def require_done(record: str) -> None:
     _done.add(record)
 
 
-async def copy_position(conn: Any, record: str) -> str:
+# A consumer's position in one namespace of an org: its head there under scope ''. A copy's
+# record is the position under org '' and namespace ''.
+_POSITION = (
+    "SELECT value FROM loom.cursors "
+    "WHERE org = $2 AND consumer = $1 AND namespace = $3 AND scope = ''"
+)
+
+
+async def copy_position(conn: Any, record: str, *, org: str = "", namespace: str = "") -> str:
     """The position of the copy whose record is `record`, on `conn`: `DONE`, the key of its
-    last committed page, or ''."""
-    return str(await conn.fetchval(_RECORD, record) or "")
+    last committed page, or ''. With `org` and `namespace`, the position of a copy run one
+    namespace at a time in that namespace."""
+    return str(await conn.fetchval(_POSITION, record, org, namespace) or "")
 
 
-# A head upserted, alone: what a consumer whose members live elsewhere writes
-# (`server/knowledge/store/shard_sync.py`).
-PUT_HEAD = """
+# A head upserted, alone.
+_PUT_HEAD = """
 INSERT INTO loom.cursors AS c (org, consumer, namespace, scope, source_id, value, detail,
     status, last_synced_at, verified_gap_s, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, clock_timestamp())
@@ -107,7 +115,7 @@ ON CONFLICT (org, consumer, namespace, scope) DO UPDATE SET
 # but those whose text is unchanged, which never reach ON CONFLICT: its row lock would
 # write WAL and dirty the page of every member a put sends.
 _PUT = f"""
-WITH head AS ({PUT_HEAD}), sent AS (
+WITH head AS ({_PUT_HEAD}), sent AS (
     SELECT * FROM unnest($11::text[], $12::text[], $13::text[]) AS s(map, entry, member)
 ), gone AS (
     DELETE FROM loom.cursor_entries e
@@ -151,6 +159,24 @@ async def put(org: str, consumer: str, namespace: str, scope: str, row: Row) -> 
         row.last_synced_at,
         row.verified_gap_s,
         *_flat(row.members),
+    )
+
+
+async def put_head(org: str, consumer: str, namespace: str, scope: str, row: Row) -> None:
+    """Write the head alone, leaving its members as they are: what a consumer whose members
+    live elsewhere writes (`server/knowledge/store/shard_sync.py`)."""
+    await pg.execute(
+        _PUT_HEAD,
+        org,
+        consumer,
+        namespace,
+        scope,
+        row.source_id,
+        row.value,
+        row.detail,
+        row.status,
+        row.last_synced_at,
+        row.verified_gap_s,
     )
 
 
@@ -201,6 +227,82 @@ async def details(consumer: str, org: str, namespace: str) -> list[str]:
     return [r["detail"] for r in rows]
 
 
+_SOURCE_IDS = """
+SELECT k.org, k.namespace, k.scope, c.source_id
+FROM unnest($2::text[], $3::text[], $4::text[]) AS k(org, namespace, scope)
+JOIN loom.cursors c ON c.org = k.org AND c.consumer = $1 AND c.namespace = k.namespace
+    AND c.scope = k.scope
+"""
+
+
+async def source_ids(
+    consumer: str, keys: Sequence[tuple[str, str, str]]
+) -> dict[tuple[str, str, str], str]:
+    """The source id of each head of `keys`, `(org, namespace, scope)`, that exists, in one
+    statement."""
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        _SOURCE_IDS, consumer, *(list(column) for column in zip(*keys, strict=True))
+    )
+    return {(r["org"], r["namespace"], r["scope"]): str(r["source_id"]) for r in rows}
+
+
+async def scopes(consumer: str, org: str, namespace: str) -> list[tuple[str, str]]:
+    """Each head of a namespace, `(scope, source id)`, in scope order."""
+    rows = await pg.fetch(
+        "SELECT scope, source_id FROM loom.cursors "
+        "WHERE org = $1 AND consumer = $2 AND namespace = $3 ORDER BY scope",
+        org,
+        consumer,
+        namespace,
+    )
+    return [(str(r["scope"]), str(r["source_id"])) for r in rows]
+
+
+async def member_page(
+    consumer: str, org: str, namespace: str, scope: str, after: tuple[str, str], limit: int
+) -> list[tuple[str, str, str]]:
+    """Up to `limit` members of a head past `after`, a `(map, entry)`, each `(map, entry,
+    member text)`, in key order."""
+    rows = await pg.fetch(
+        "SELECT map, entry, member FROM loom.cursor_entries "
+        "WHERE org = $1 AND consumer = $2 AND namespace = $3 AND scope = $4 "
+        "AND (map, entry) > ($5, $6) ORDER BY map, entry LIMIT $7",
+        org,
+        consumer,
+        namespace,
+        scope,
+        *after,
+        limit,
+    )
+    return [(str(r["map"]), str(r["entry"]), str(r["member"])) for r in rows]
+
+
+async def member_count(consumer: str, org: str, namespace: str, scope: str) -> int:
+    """The members of a head that hold text."""
+    held = await pg.fetchval(
+        "SELECT count(*) FROM loom.cursor_entries "
+        "WHERE org = $1 AND consumer = $2 AND namespace = $3 AND scope = $4 AND member <> ''",
+        org,
+        consumer,
+        namespace,
+        scope,
+    )
+    return int(held or 0)
+
+
+async def namespaces(consumer: str, org: str) -> list[str]:
+    """The namespaces of `org` the consumer has a head in, in name order."""
+    rows = await pg.fetch(
+        "SELECT DISTINCT namespace FROM loom.cursors WHERE org = $1 AND consumer = $2 "
+        "ORDER BY namespace",
+        org,
+        consumer,
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
 _ENTRIES = """
 SELECT n.org, n.namespace, n.scope, e.map, e.member
 FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[])
@@ -233,8 +335,8 @@ FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text
 ON CONFLICT (org, consumer, namespace, scope) DO NOTHING
 RETURNING org, namespace, scope
 """
-_SET_RECORD = """
-INSERT INTO loom.cursors (org, consumer, namespace, scope, value) VALUES ('', $1, '', '', $2)
+_SET_POSITION = """
+INSERT INTO loom.cursors (org, consumer, namespace, scope, value) VALUES ($2, $1, $3, '', $4)
 ON CONFLICT (org, consumer, namespace, scope)
 DO UPDATE SET value = EXCLUDED.value, updated_at = clock_timestamp()
 """
@@ -268,9 +370,12 @@ async def copy_heads(
     return {(r["org"], r["namespace"], r["scope"]) for r in inserted}
 
 
-async def set_record(conn: Any, record: str, position: str) -> None:
-    """Move the record of a copy to `position` on `conn`."""
-    await conn.execute(_SET_RECORD, record, position)
+async def set_record(
+    conn: Any, record: str, position: str, *, org: str = "", namespace: str = ""
+) -> None:
+    """Move the record of a copy to `position` on `conn`, or with `org` and `namespace` its
+    position in that namespace (`copy_position`)."""
+    await conn.execute(_SET_POSITION, record, org, namespace, position)
 
 
 async def copy_page(
@@ -330,7 +435,6 @@ __all__ = [
     "Head",
     "Member",
     "NotCopied",
-    "PUT_HEAD",
     "Row",
     "copy_heads",
     "copy_page",
@@ -338,8 +442,14 @@ __all__ = [
     "delete_namespaces",
     "entries",
     "get_many",
+    "member_count",
+    "member_page",
     "members",
+    "namespaces",
     "put",
+    "put_head",
     "require_done",
+    "scopes",
     "set_record",
+    "source_ids",
 ]

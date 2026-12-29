@@ -3335,6 +3335,13 @@
           "type": "integer",
           "description": "Documents the content tier's cutover copies from main's tables to a namespace's shard at once, every retained version of each with its chunks and vectors; read at each namespace (docs/architecture/content-shards.md#the-cutover-copy). It bounds the copy's memory: each chunk's vector is read cut to the content width. The default is an estimate."
         },
+        "content_cutover_page_members": {
+          "default": 10000,
+          "maximum": 100000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Members of a source's sync state the content tier's cutover copies from Postgres to a namespace's shard at once (docs/architecture/content-shards.md#the-cutover-copy); read at each namespace. It bounds one Postgres read and one shard insert. The default is an estimate."
+        },
         "content_embed_backlog_pause_hours": {
           "default": 6.0,
           "exclusiveMinimum": 0,
