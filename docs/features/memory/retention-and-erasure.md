@@ -650,6 +650,14 @@ was derived from them: their version history, their verbatim chunks and entity v
 the graph rows extracted from them and the namespace-wide copies promoted from them. It
 deletes the cached `memory.ask` answers and precedents that quoted them too.
 
+A `namespace` erasure deletes the `memory.ask` precedents asked in the namespace and those
+whose window names a memory row of it or of its derived namespace, and the cached
+`memory.ask` answers asked in it. A `user_id` and a `namespace` erasure each move the
+org's write mark before their first step and again once the steps that delete what an
+answer can quote have run, so an answer stored before then is served only after a fresh
+retrieval ([stored answers](search-and-ask.md#memoryask)). A mark is best effort: a failed
+write of one is logged and does not fail the erasure.
+
 ### One session
 
 A `session` erasure removes one session's raw turns from one namespace: its conversation

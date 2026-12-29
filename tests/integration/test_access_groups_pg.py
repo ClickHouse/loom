@@ -1,13 +1,13 @@
 """Access groups on content shards under the Postgres authority, on a Postgres database and
 ClickHouse shard databases of the test's own (LOOM_PG_DSN, LOOM_CH_*)
-(docs/architecture/content-shards.md#access-groups). The head check's access and
-withholding terms run in a test statement over the shard's tables, since the served read
-paths come with the shard search: a narrowing writes one head row and the removed reader
-fails the next statement, while the version's segments and vectors stay; a group passes
-for its readers as soon as its rows land; stale permission evidence admits nobody in the
-mirror until a listing completes; a switched source's copies stay withheld by their source
-id after its name is reused, until the retirement runs; two orgs on one pooled shard never
-match each other's rows; and a reader in more upstream groups than
+(docs/architecture/content-shards.md#access-groups). The head check's access and withholding
+terms run in a test statement over the shard's tables, since the served read paths come with
+the shard search: a narrowing writes one head row and the removed reader fails the next
+statement, while the version's segments and vectors stay; a group passes for its readers as
+soon as its rows land; stale permission evidence admits nobody in the mirror until a listing
+completes and dates the source's feed; a switched source's copies stay withheld by their
+source id after its name is reused, until the retirement runs; two orgs on one pooled shard
+never match each other's rows; and a reader in more upstream groups than
 `knowledge_identity_max_groups_per_reader` carries every one."""
 
 from __future__ import annotations
@@ -30,7 +30,13 @@ from server.knowledge.domain.access_list import AccessList
 from server.knowledge.domain.assigned_source import assigned_prefix
 from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
 from server.knowledge.store import access_groups as store
-from server.knowledge.store import group_members, mirrors, source_retirements, sources
+from server.knowledge.store import (
+    group_members,
+    mirrors,
+    permission_feeds,
+    source_retirements,
+    sources,
+)
 from server.knowledge.store.source_retirements import ACCESS_CHANGED, Retirement
 from server.settings import settings
 from tests.integration._content_shards import Shards, own_shards
@@ -233,7 +239,13 @@ async def test_stale_permission_evidence_admits_nobody_until_a_listing_completes
         return await access_scope.mirror_admitted(plan, mirror, copies, lists, shown=False)
 
     assert await admitted() == frozenset()
-    await mirrors.record_listing(org, mirror, src.source_id, "drive", datetime.now(UTC))
+    # A Drive source in a content namespace holds its evidence in its feed: the listing row
+    # alone admits nobody, and its feed row, which the listing dates, admits.
+    listed = datetime.now(UTC)
+    await mirrors.record_listing(org, mirror, src.source_id, "drive", listed)
+    assert await admitted() == frozenset()
+    key = permission_feeds.FeedKey(org, mirror, src.source_id)
+    await permission_feeds.listed(key, started_at=listed, cursor="c0")
     assert await admitted() == {_doc(1)}
 
 

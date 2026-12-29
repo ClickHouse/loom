@@ -5195,6 +5195,76 @@ so the selection they can admit is bounded by that timeout too, at a size not ye
 against a live Workspace. `LOOM_KNOWLEDGE_SOURCE_PROBE_TIMEOUT_S` can be raised to at most
 25 seconds; a selection over what it allows answers `BACKEND_UNAVAILABLE`.
 
+### Permission feeds
+
+A mirrored source in a content namespace (Postgres authority only) whose upstream reports
+permission changes in a resumable feed keeps its evidence in that feed instead of an hourly
+listing: where the listing must read many files' permission lists one at a time, those reads
+do not fit an hour. Drive is the one such kind (`permission_feeds.declares_feed`): its
+change list resumes from page tokens and refuses a token it no longer honours, which the
+feed reads as a gap. Every other source, every source in any other namespace,
+ClickHouse-only and Lite keep the listing rule above, and their mirror legs read no feed
+row.
+
+A feed source's state is one row of `loom.permission_feeds` per (mirror, source): the cursor
+the feed resumes from, the start of its last complete permissions listing (`t0`), how far
+the feed is drained, and when a gap was found since. It holds evidence while `t0` is at most
+`knowledge_source_feed_listing_max_age_seconds` (7 days) old, the feed is drained to within
+`knowledge_source_acl_stale_seconds` of now, and no gap was recorded since the listing.
+Missing or older evidence admits nobody. A mirror leg reads the rows of its feed sources in
+one Postgres statement each time it reads its evidence, beside the listing rows of its other
+sources, with no cache: a gap recorded on any process refuses the next mirrored read
+everywhere. A read of the rows that fails admits nobody to any copy of the leg, as a failed
+listing read does. A source's recheck age is judged by how far its feed is drained. Group
+observation stays a listing within the bound, as for any source.
+
+Each mirror turn of a feed source drains the feed first, for at most half of what is left of
+the pass, so a backlog longer than a pass still leaves the turn's listing and the other
+sources their time. It reads the change list from the row's cursor, a page of
+`knowledge_source_feed_changes_per_page` changes at a time, with each changed file's
+permissions where Drive gives them (it leaves them out for a shared drive's files and for a
+file the account may not share, whose list is read on its own then), and has the namespace's
+writer write a head row for the copy's live content version with the new list's access
+group. A removed file's copy takes `unread`. A rate limit or a refused credential on a list
+read, a list read that gets no answer, or one answered with a 5xx while the feed is drained
+to within half of `knowledge_source_acl_stale_seconds` leaves its page unapplied and ends
+the drain, and the next turn reads the page again. No answer is the store's state, not the
+file's, so it ends the page at its first read whatever the feed's age: a stalled permissions
+endpoint costs a turn one read's timeout. Past half the bound a 5xx is asked once more after
+the pace; a second one, like a list the store refuses (a 4xx, a redirect, a body that is not
+JSON), leaves the copy with no list (`unread`, or a connected source's owner alone) until a
+later read of its list, counted in the turn's note: a file whose read keeps answering a 5xx
+holds the page back only until the feed is half the bound behind, not until the source's
+evidence lapses. Only once the writer acknowledged every head row of a page (the batch's
+head insert landed and its lease was still held) does one statement move the row's cursor
+and drained time past it. A batch whose outcome is unknown, or one a writer refused, leaves
+both where they were, and the next turn reads the page again, so the feed never counts a
+revocation as drained before its head row is written. A read of the change list ends with
+its drained time at the read's start only when every corpus answered its end; a read cut at
+the page bound moves the cursor alone. A refused token, a shared drive the account no longer
+sees, or a cursor that lacks a token of a corpus the source reads now records a gap in the
+statement that finds it.
+
+The turn's list reads are the permissions listing. Every turn takes a fresh cursor of the
+feed before its list reads, so a change made while they run is drained after them. A cycle
+of list reads may span turns, and the turn that completes one starts the next, so listings
+run back to back; the turn's state keeps the cursor of the turn that started the running
+cycle, under that turn's start. When the listing row lands, one statement moves `t0` to the
+listing's start and clears a gap recorded before that start; a feed it clears, or one with
+no cursor yet, resumes from the cursor taken in the turn whose start the row carries,
+drained to that start, and stays without evidence when that turn took none (a cycle that
+began before its mirror was a content namespace). A gap recorded after the listing started
+stays until a later listing. Only the list reads span turns: the file enumeration a listing
+starts with must finish within one pass, in what the drain leaves of it, or the turn writes
+no listing row. So the feed serves a source whose enumeration fits a pass but whose list
+reads do not fit an hour: those reads must finish within 7 days of the previous listing's
+start, 3.5 days each when listings follow each other. A source whose enumeration does not
+fit a pass, or whose list reads cannot keep that pace, holds no evidence. A content restore
+([content shards](content-shards.md#restore)) marks every feed row of the namespaces it
+brings back with a gap, so their mirrored reads admit nobody until a listing that started
+after it completes. A namespace erasure deletes the rows of the content namespaces it drops,
+and org deletion deletes the org's rows among its Postgres batches.
+
 ### Observed access
 
 Some page stores answer an account the items it can open and never an item's permission

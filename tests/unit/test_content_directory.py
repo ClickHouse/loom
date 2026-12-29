@@ -884,6 +884,7 @@ CALLER_ROLES = {
     ("server/knowledge/app/org_lists.py", "relist"): "writer",
     ("server/knowledge/app/org_lists.py", "space_deleted"): "writer",
     ("server/knowledge/app/org_lists.py", "train"): "writer",
+    ("server/knowledge/app/permission_feeds.py", "_live_heads"): "writer",
     ("server/knowledge/app/vector_codes_merge.py", "forced_merge"): "writer",
     ("server/knowledge/app/recall_check.py", "_adjust_shard"): "writer",
     ("server/knowledge/app/recall_check.py", "_count"): "writer",

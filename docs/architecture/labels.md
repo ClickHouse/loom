@@ -2226,19 +2226,21 @@ neither the decision nor the row. The check runs as private work, so a refusal a
 nothing to the answer's `Server-Timing`, and the answer is marked as one that read a
 mirror only when a row it answers names an item or carries a label set its scope reads
 through items (`audit_label.answered`): a row the check admits that the page reads past
-and does not answer marks nothing. The decisions of each mirror are checked apart, and a
-check that fails admits none of its mirror's; one that could not verify its answer also
-marks the answer the server's, since a row it leaves out may be one the caller is served.
-A build that does not read `items` judges the entry by its columns, which no label scope
-admits, and so serves the row to nobody. An entry that cannot be read serves the row to
-nobody, and a scope that cannot be loaded fails the call. A request with no caller reads
-the plain filter, so it is served no row whose entry names a shadow. A row left out takes
-no place: a page of `audit.list`, `memory.auto_retirements` or an `erasure.export` audit
-section and a snapshot's audit tail read on past the rows they leave out until they hold
-their size, so neither their count nor their end counts those rows, the cursor of the next
-page is sealed, so it holds no time or request id of a row left out, and the reads run as
-private work, so no `Server-Timing` part counts them; only the page's time grows with the
-rows it reads past.
+and does not answer marks nothing. When the filters on `audit.list` allow
+`memory.sensitive_read`, Loom omits database details from the header before reading any
+rows. The decisions of each mirror are checked apart, and a check that fails admits none
+of its mirror's; one that could not verify its answer also marks the answer the server's,
+since a row it leaves out may be one the caller is served. A build that does not read
+`items` judges the entry by its columns, which no label scope admits, and so serves the
+row to nobody. An entry that cannot be read serves the row to nobody, and a scope that
+cannot be loaded fails the call. A request with no caller reads the plain filter, so it is
+served no row whose entry names a shadow. A row left out takes no place: a page of
+`audit.list`, `memory.auto_retirements` or an `erasure.export` audit section and a
+snapshot's audit tail read on past the rows they leave out until they hold their size, so
+neither their count nor their end counts those rows, the cursor of the next page is
+sealed, so it holds no time or request id of a row left out, and the reads run as private
+work, so no `Server-Timing` part counts them; only the page's time grows with the rows it
+reads past.
 
 What the filter leaves on the request is that of the rows the page answers
 (`audit_pages.decided`, `audit_label.answered`). The label scopes it takes are noted for
