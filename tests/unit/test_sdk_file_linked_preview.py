@@ -6,10 +6,10 @@ from collections import ChainMap
 from copy import deepcopy
 from dataclasses import replace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from loom import file_linked_preview
+from loom import file_linked_preview, file_passage_terms
 from loom.code import CodeClient
 from loom.file_candidate_lines import _compare
 from loom.file_catalog import from_files
@@ -125,6 +125,9 @@ async def test_pair_distinguishes_an_indexed_call_from_a_unique_spelling(linked:
     assert selection.linked_pair(_QUERY, sources=catalog, expected_commit=_HEAD) == LinkedPair(
         _ORIGIN, _TARGET, "indexed_call" if linked else "unique_name"
     )
+    assert selection.inspect_preview(
+        _QUERY, sources=catalog, texts=_FILES, expected_commit=_HEAD
+    ) == (LinkedPair(_ORIGIN, _TARGET, "indexed_call" if linked else "unique_name"), ())
     assert selection == before and _QUERY not in repr(selection)
 
 
@@ -291,7 +294,7 @@ async def test_a_previewed_operation_can_identify_its_caller_by_a_shared_operand
         links += ((2, 0, 1, 0),)
     sources = _calls(files, links).with_sources(files, expected_commit=_HEAD)
     assert sources and sources._passage_links
-    pair = file_linked_preview.suggest(query, sources, {_TARGET: symbol})
+    pair = file_linked_preview.Assessment(query, sources, {_TARGET: symbol}).pair
     assert pair == (LinkedPair(_ORIGIN, _TARGET, "indexed_call") if variant == "indexed" else None)
 
 
@@ -617,6 +620,9 @@ async def test_only_tests_in_the_preview_can_support_a_local_comparison() -> Non
     candidates = choice.candidate_lines(
         _TEST_QUERY, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
     )
+    assert choice.inspect_preview(
+        _TEST_QUERY, sources=_catalog(), texts=_FILES, expected_commit=_HEAD
+    ) == (None, candidates)
     assert candidates and candidates[0][0] == _ORIGIN
     assert all(p in _FILES for p, _ in candidates)
     assert not choice.shortlist
@@ -741,7 +747,9 @@ async def test_a_literal_only_leader_leaves_room_for_code() -> None:
         Match("src/spare.py", 0.8, 1),
     ]
     local = _catalog(text=files)
-    comparison, code_path = _compare(_TEST_QUERY, local, preview, ranked, compound=False)
+    comparison, code_path = _compare(
+        file_linked_preview.Assessment(_TEST_QUERY, local, preview), ranked, compound=False
+    )
     assert code_path == _ORIGIN
     assert comparison[0].path == _ORIGIN
     assert comparison[0].local > 0
@@ -749,7 +757,10 @@ async def test_a_literal_only_leader_leaves_room_for_code() -> None:
     assert len({m.path for m in comparison}) == 3
     ranked[0] = Match("src/events.py", 1, 1, literals=3)
     assert _ORIGIN not in {
-        m.path for m in _compare(_TEST_QUERY, local, preview, ranked, compound=False)[0]
+        m.path
+        for m in _compare(
+            file_linked_preview.Assessment(_TEST_QUERY, local, preview), ranked, compound=False
+        )[0]
     }
 
 
@@ -854,3 +865,54 @@ async def test_a_weaker_name_match_cannot_add_a_second_answer(adverb: str) -> No
     choice = await _choice(query)
     sources = _catalog(text=files, linked=False)
     assert choice.linked_pair(query, sources=sources, expected_commit=_HEAD) is None
+
+
+async def test_one_inspection_ranks_the_question_and_each_action_once() -> None:
+    files = {
+        **_FILES,
+        _ORIGIN: _FILES[_ORIGIN].replace("tariff(charge)", "charge"),
+        "src/record.py": "def idle():\n    return history()\n",
+    }
+    local = _catalog(linked=False, text=files)
+    assert local._passage_links
+    choice = await _choice(_ACTIONS, paths=(_TARGET,))
+    earlier = deepcopy(choice)
+    ranking = file_passage_terms.ranked
+    with patch.object(file_passage_terms, "ranked", wraps=ranking) as calls:
+        pair, lines = choice.inspect_preview(
+            _ACTIONS, sources=local, texts=files, expected_commit=_HEAD
+        )
+        assert pair is None and set(dict(lines)) == {_ORIGIN, _TARGET}
+        assert calls.call_count == 3
+        assert len({c.args[1] for c in calls.call_args_list}) == 3
+        assert not choice.linked_pair(_ACTIONS, sources=local, expected_commit=_HEAD)
+        assert calls.call_count == 6
+        assert (
+            choice.candidate_lines(_ACTIONS, sources=local, texts=files, expected_commit=_HEAD)
+            == lines
+        )
+        assert calls.call_count == 9
+    assert choice == earlier
+    edited = files | {_ORIGIN: "def submit(parcel):\n    return 0\n"}
+    assert choice.inspect_preview(_ACTIONS, sources=local, texts=edited, expected_commit=_HEAD) == (
+        None,
+        (),
+    )
+
+
+async def test_a_shared_inspection_still_requires_the_same_query_scope_and_revision() -> None:
+    choice = await _choice()
+    sources = _catalog()
+    for question, local, commit in (
+        (_ACTIONS, sources, _HEAD),
+        (_QUERY, sources, "b" * 40),
+        (_QUERY, replace(sources, catalog=replace(sources.catalog, namespace="code-b")), _HEAD),
+        (_QUERY, replace(sources, catalog=replace(sources.catalog, org="elsewhere")), _HEAD),
+    ):
+        assert choice.inspect_preview(
+            question, sources=local, texts=_FILES, expected_commit=commit
+        ) == (None, ())
+    only_tests = await _choice(_QUERY, results=[_test_hit("tests/test_submit.py")])
+    assert only_tests.inspect_preview(
+        _QUERY, sources=sources, texts=_FILES, expected_commit=_HEAD
+    ) == (None, ())
