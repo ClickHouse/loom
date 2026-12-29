@@ -2347,9 +2347,9 @@ private repositories are attested for it, so one of public repositories alone th
 due or withheld serves again, with no step. An update that attests private repositories
 then takes it: a person runs `loom knowledge source update --namespace <ns> --name <source>
 --private-repositories-attested --dry-run`, then the same command with
-`--collection-wide-ack` and the printed hash, or is refused 422 `acknowledgement_required`;
-a bot's or a service account's attestation is stored withheld at once, with no grace days,
-until a person acknowledges it.
+`--collection-wide-ack` and the printed hash in place of `--dry-run`, or is refused 422
+`acknowledgement_required`; a bot's or a service account's attestation is stored withheld
+at once, with no grace days, until a person acknowledges it.
 
 ## Bots bound to team audiences
 

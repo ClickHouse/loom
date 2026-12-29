@@ -61,9 +61,9 @@ export function Acknowledgement({
   const declare = undeclared ? declareSteps(update, rule.acknowledgement_needed) : "";
   // Its card (mail, ignored access columns) no longer says it needs the acknowledgement: the
   // stamp it holds takes none, and only a person's declaration of `none` again ends it, never
-  // an assignment a bot or a service account sends again. A rule that does not say (an older
-  // server, a card that could not be read) names no declaration, which such a server would
-  // take whatever the card says.
+  // an assignment a bot or a service account sends again. A rule that does not say names no
+  // declaration: an older server would take it whatever the card says, and this one refuses
+  // it where the card it could not read names mail or ignored access columns.
   const redeclare =
     declares && rule.upstream_rights === "none" && rule.acknowledgement_needed === false ? `${update} none` : "";
   const renew = async () => {

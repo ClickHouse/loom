@@ -27491,8 +27491,8 @@ land. ClickHouse-only reads and writes those tables in ClickHouse as before.
       access columns, N-1 counts no card column but mail, so it answers the dry run of
       `none` 422 `nothing_to_preview` and the hash N printed 422 `nothing_to_acknowledge`,
       and writes nothing: the person runs the steps again until N answers them. A github
-      source of public repositories that was due or withheld serves
-      on N, which checks and stamps no grant against it, while N-1 still withholds it past
+      source of public repositories that was due or withheld serves on N, which checks and
+      stamps no grant against it, while N-1 still withholds it past
       its deadline and stamps it at a grant write. N answers a github add's dry run with
       the acknowledgement once its probe finds a private repository
       (`sources._as_attested`) and without one otherwise, and N-1 asks it of every shared

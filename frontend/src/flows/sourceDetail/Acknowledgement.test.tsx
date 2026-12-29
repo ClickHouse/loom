@@ -110,7 +110,7 @@ describe("Acknowledgement", () => {
           `Upstream rights not declared: its assigner declares them in Edit assignment, or a person with the admin role ${steps}`,
         ),
       ).toBeInTheDocument();
-      // The banner a reader sees past a deadline names the same steps.
+      // The banner a reader sees before its deadline names the same steps.
       cleanup();
       card({ ...rule, acknowledgement_needed: needed, acknowledgement_due_at: DUE }, false, vi.fn(), true);
       expect(
@@ -192,7 +192,8 @@ describe("Acknowledgement", () => {
   // acknowledgement its stamp waits for, names Renew as the way out, which then finds
   // nothing to acknowledge; or when the declaration of `none` is named for a source whose
   // card still needs one, or whose rule does not say (an older server would take the
-  // declaration whatever the card says), or for one declaring `per_item`.
+  // declaration whatever the card says, and this one refuses it where the card it could
+  // not read names mail or ignored access columns), or for one declaring `per_item`.
   it("names the declaration of none again only for a source that needs no acknowledgement", () => {
     const withheld: AccessRule = {
       ...WIDE,
