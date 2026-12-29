@@ -63,8 +63,10 @@ async def record_served(
 
 # A key's served rows per agent, over its live rows inside the reader's scope (an event
 # lands on the newest copy inside the scope of the read that served it). Keyed on
-# (org, namespace, memory_id) for the few ids of the key: the ledger holds no label
-# column, so it takes the condition's names alone, the target and its readable shadow.
+# (org, namespace, memory_id) for the few copies of the key: the ledger holds no label
+# column, so it takes the condition's names alone, the target and its readable shadow,
+# and each row is matched to a copy by its name and id together, since one id can be live
+# under both names (a person's kept version beside the shared one) under other labels.
 _BY_AGENT_SQL = """
     SELECT agent,
            sum(served) AS n,
@@ -73,8 +75,8 @@ _BY_AGENT_SQL = """
     FROM loom.memory_served_daily
     WHERE org = {org:String}
       AND /*key*/
-      AND memory_id IN (
-          SELECT memory_id FROM loom.memory FINAL
+      AND (namespace, memory_id) IN (
+          SELECT namespace, memory_id FROM loom.memory FINAL
           WHERE org = {org:String} AND /*label*/
             AND memory_key = {key:String} AND tombstoned_at IS NULL{scope}
       )
@@ -92,10 +94,11 @@ async def served_by_agent(
 ) -> list[dict[str, Any]]:
     """Agent reads that returned a key, one row per agent: `n` all time, `n_30d`,
     `last_at`, over the key's live rows inside `scope` (the reader's) that the request's
-    label condition admits. `namespace` is the stored row's, its target's or that target's
-    shadow: the key is read under the target's condition, as `by_key_sql` reads it, since a
-    condition with a shadow as its target holds none of that shadow's label sets and
-    would read every row of it."""
+    label condition admits, as its point lookup admits them (`loom.memory`: the request's
+    own rows of a set it reads on those alone, a version an open publication request lets
+    it read). `namespace` is the stored row's, its target's or that target's shadow: the
+    key is read under the target's condition, since a condition with a shadow as its
+    target holds none of that shadow's label sets and would read every row of it."""
     from server.core.repo_base import _default_client
 
     ch = ch or _default_client()
@@ -103,7 +106,9 @@ async def served_by_agent(
     since = naive_utc_now().date() - timedelta(days=30)
     params: dict[str, Any] = {"org": org, "key": memory_key, "since": since}
     sql = _BY_AGENT_SQL.replace("{scope}", scope_and(scope, params))
-    sql = await label_scope.filled(sql, params, org=org, targets=[naming.target_of(namespace)])
+    sql = await label_scope.filled(
+        sql, params, org=org, targets=[naming.target_of(namespace)], table="loom.memory"
+    )
     return await ch.query_all(sql, params=params)
 
 
@@ -112,8 +117,10 @@ def by_key_sql(label: LabelScope, params: dict[str, Any], scope: str) -> str:
     them and the newest read's `last_at`, over every live copy of the key that `label`'s
     namespace condition keeps inside `scope`, a `scope_and` term (a read lands on one copy
     only, the newest inside its reader's scope); the condition's values are bound in
-    `params`. The ledger holds no label column, so it takes the namespace names alone. The
-    inner id list keeps the FINAL read to the rows served in the window."""
+    `params`. The ledger holds no label column, so it takes the namespace names alone, and
+    joins a copy by its name and id together: one id can be live under both names under
+    other labels, and a reader of both copies counts each read once. The inner id list
+    keeps the FINAL read to the rows served in the window."""
     names = label_scope.namespaces_sql(label, params)
     keys = label_scope.key_sql(label, params)
     served_keys = label_scope.key_sql(label, params, alias="d")
@@ -122,13 +129,13 @@ def by_key_sql(label: LabelScope, params: dict[str, Any], scope: str) -> str:
            uniqExact(d.agent) AS agents, CAST(max(d.last_at) AS DateTime) AS last_at
     FROM loom.memory_served_daily AS d
     INNER JOIN (
-        SELECT memory_id, memory_key FROM loom.memory FINAL
+        SELECT namespace, memory_id, memory_key FROM loom.memory FINAL
         WHERE org = {{org:String}} AND {names} AND tombstoned_at IS NULL{scope}
           AND memory_id IN (
               SELECT memory_id FROM loom.memory_served_daily
               WHERE org = {{org:String}} AND {keys} AND day > {{since:Date}}
           )
-    ) AS c ON c.memory_id = d.memory_id
+    ) AS c ON c.namespace = d.namespace AND c.memory_id = d.memory_id
     WHERE d.org = {{org:String}} AND {served_keys} AND d.day > {{since:Date}}
     GROUP BY c.memory_key
 """

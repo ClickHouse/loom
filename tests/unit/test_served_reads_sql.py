@@ -13,7 +13,7 @@ import pytest
 
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now
-from server.core.label_scope import LabelScope
+from server.core.label_scope import LabelScope, RequestedRow
 from server.core.naming import is_reserved_name, shadow_of
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.store import served
@@ -81,25 +81,55 @@ def test_the_key_counts_every_live_row_and_a_narrowed_reader_its_own(ch: KeptCH)
 
 S1 = "00000000-0000-0000-0000-0000000000b1"
 S2 = "00000000-0000-0000-0000-0000000000b2"
-# The label set of the shadow copy the request reads, and of the one it does not.
-READ_SET, HIDDEN_SET = 7, 8
+S3 = "00000000-0000-0000-0000-0000000000b3"
+S4 = "00000000-0000-0000-0000-0000000000b4"
+# The label sets of the shadow copies: one the request reads, one it does not, one it reads
+# on the rows its writer `ME` wrote alone, and one of which an open publication request
+# lets it read the version `S4` holds.
+READ_SET, HIDDEN_SET, OWN_SET, ASKED_SET = 7, 8, 9, 10
+ME = "tok:me"
+ASKED_SHA = "a" * 64
+
+
+def _reading(monkeypatch: pytest.MonkeyPatch, *sets: int, own_and_asked: bool = False) -> None:
+    """The request's scope reads `sets` in the shadow of each target, as the loader builds
+    it: a reserved name, a shadow among them, has no shadow of its own. `own_and_asked`:
+    it also reads `OWN_SET` on `ME`'s rows and the requested version of `S4`."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        shadows = [shadow_of(t) for t in targets or () if not is_reserved_name(t)]
+        if not own_and_asked:
+            return LabelScope(targets=targets, shadows={s: sets for s in shadows})
+        asked = (RequestedRow(S4, ASKED_SET, ASKED_SHA, "n"),)
+        return LabelScope(
+            targets=targets,
+            shadows={s: sets for s in shadows},
+            own_only={s: frozenset({OWN_SET}) for s in shadows},
+            own_actor=ME,
+            requested={s: asked for s in shadows},
+        )
+
+    monkeypatch.setattr(label_scope, "_loader", load)
 
 
 @pytest.fixture
 def labelled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
-    """Key `k` of namespace `n` and two copies of it in the shadow, each copy read once by
-    its own agent: one of a label set the request reads, one of a set it does not. The
-    request's scope reads that set in the shadow of each target, as the loader builds it:
-    a reserved name, a shadow among them, has no shadow of its own."""
+    """Key `k` of namespace `n` and its copies in the shadow, each copy read by its own
+    agent: a person's kept version of the target's row, which keeps the row's id, in a set
+    the request does not read; one copy of a set it reads and one of a set it does not;
+    one of `OWN_SET` that `ME` wrote; and one of the version a publication request names.
+    The request reads `READ_SET`."""
     db = KeptCH(tmp_path, ddl("memory"), ddl("memory_served_daily"))
     today = naive_utc_now().date().isoformat()
 
-    def memory(namespace: str, agent: str, mid: str, label_set_id: int) -> str:
+    def memory(
+        namespace: str, agent: str, mid: str, label_set_id: int, actor: str = "", sha: str = "0"
+    ) -> str:
         return (
             "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-            " memory_id, value, version, updated_at, label_set_id) VALUES"
-            f" ('o', '{namespace}', '{agent}', '-', '-', 'k', '{mid}', 'v', 1,"
-            f" '2026-01-01 00:00:00', {label_set_id})"
+            " memory_id, value, version, updated_at, label_set_id, actor, content_sha256)"
+            f" VALUES ('o', '{namespace}', '{agent}', '-', '-', 'k', '{mid}', 'v', 1,"
+            f" '2026-01-01 00:00:00', {label_set_id}, '{actor}', '{sha}')"
         )
 
     def read(namespace: str, mid: str, agent: str, n: int) -> str:
@@ -109,26 +139,44 @@ def labelled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
             f" {n}, '{today} 12:00:00')"
         )
 
+    shadow = shadow_of("n")
     db.create(
         memory("n", "w", M1, 0),
-        memory(shadow_of("n"), "a", S1, READ_SET),
-        memory(shadow_of("n"), "b", S2, HIDDEN_SET),
+        memory(shadow, "w", M1, HIDDEN_SET),
+        memory(shadow, "a", S1, READ_SET),
+        memory(shadow, "b", S2, HIDDEN_SET),
+        memory(shadow, "c", S3, OWN_SET, actor=ME),
+        memory(shadow, "d", S4, ASKED_SET, sha=ASKED_SHA),
         read("n", M1, "own", 1),
-        read(shadow_of("n"), S1, "readable", 2),
-        read(shadow_of("n"), S2, "hidden", 5),
+        read(shadow, M1, "kept", 4),
+        read(shadow, S1, "readable", 2),
+        read(shadow, S2, "hidden", 5),
+        read(shadow, S3, "mine", 3),
+        read(shadow, S4, "asked", 6),
     )
-
-    async def load(org: str, targets: tuple[str, ...] | None) -> LabelScope:
-        readable = [t for t in targets or () if not is_reserved_name(t)]
-        return LabelScope(targets=targets, shadows={shadow_of(t): (READ_SET,) for t in readable})
-
-    monkeypatch.setattr(label_scope, "_loader", load)
+    _reading(monkeypatch, READ_SET)
     return db
 
 
 def _labelled_by_agent(db: KeptCH, namespace: str) -> list[tuple[str, int]]:
     rows = asyncio.run(served.served_by_agent("o", namespace, "k", ch=db))  # type: ignore[arg-type]
     return sorted((r["agent"], int(r["n"])) for r in rows)
+
+
+def _worklist_served(db: KeptCH) -> tuple[str, int, int]:
+    """The key's served reads and their agents as the worklist's served order counts them
+    (`by_key_sql`) under the request's scope of `n`."""
+
+    async def by_key() -> list[dict[str, Any]]:
+        params: dict[str, Any] = {
+            "org": "o",
+            "since": naive_utc_now().date() - timedelta(days=30),
+        }
+        scope = await label_scope.scope("o", ["n"])
+        return await db.query_all(served.by_key_sql(scope, params, ""), params)
+
+    (key,) = asyncio.run(by_key())
+    return key["memory_key"], int(key["served"]), int(key["agents"])
 
 
 def test_a_labelled_rows_breakdown_counts_only_the_copies_its_labels_admit(
@@ -146,19 +194,32 @@ def test_a_target_rows_breakdown_counts_its_readable_shadow_copy_as_the_worklist
 ) -> None:
     """Fails when memory.get of the target's own row leaves out the reads of the key's
     readable shadow copy, which the worklist's served order counts (`by_key_sql`), or
-    counts the hidden copy's."""
+    either counts the reads of a hidden copy, the kept version that shares the target
+    row's id among them."""
     assert _labelled_by_agent(labelled, "n") == [("own", 1), ("readable", 2)]
+    assert _worklist_served(labelled) == ("k", 3, 2)
 
-    async def by_key() -> list[dict[str, Any]]:
-        params: dict[str, Any] = {
-            "org": "o",
-            "since": naive_utc_now().date() - timedelta(days=30),
-        }
-        scope = await label_scope.scope("o", ["n"])
-        return await labelled.query_all(served.by_key_sql(scope, params, ""), params)
 
-    (key,) = asyncio.run(by_key())
-    assert (key["memory_key"], int(key["served"]), int(key["agents"])) == ("k", 3, 2)
+def test_a_reader_of_both_copies_of_one_id_counts_each_read_once(
+    labelled: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read of a key whose id is live under the target and in the shadow is
+    counted once for each of them: the worklist joins its reads to the copies by id."""
+    _reading(monkeypatch, READ_SET, HIDDEN_SET)
+    expected = [("hidden", 5), ("kept", 4), ("own", 1), ("readable", 2)]
+    assert _labelled_by_agent(labelled, "n") == expected
+    assert _worklist_served(labelled) == ("k", 12, 4)
+
+
+def test_the_breakdown_counts_the_rows_the_point_lookup_serves(
+    labelled: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the breakdown leaves out the reads of a row memory.get serves the
+    request: its writer's own row of a set it reads on its own rows alone, and the version
+    an open publication request lets it read."""
+    _reading(monkeypatch, READ_SET, own_and_asked=True)
+    expected = [("asked", 6), ("mine", 3), ("own", 1), ("readable", 2)]
+    assert _labelled_by_agent(labelled, "n") == expected
 
 
 def _health_rows(db: KeptCH, since: date, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
