@@ -4140,8 +4140,10 @@ describe("the empty Catalogue's words for adding a source", () => {
     vi.clearAllMocks();
     history.replaceState(null, "", "/");
   });
-  const OFFERED = "Add a source from the Sources tab.";
-  const OTHERS = "The namespace's writers and admins add sources.";
+  const CARD_LINE =
+    "Once a source is added, its card shows here: what it holds, the questions it answers and how current it is.";
+  const OFFERED = `${CARD_LINE} Add a source from the Sources tab.`;
+  const OTHERS = `${CARD_LINE} The namespace's writers and admins add sources.`;
 
   it("names the collection's writers and admins when a viewer opens its Catalogue", async () => {
     sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [] });
@@ -4160,7 +4162,9 @@ describe("the empty Catalogue's words for adding a source", () => {
         />,
       );
       expect(await within(panel).findByText("No source in this collection")).toBeInTheDocument();
-      expect(await within(panel).findByText("The collection's writers and admins add sources.")).toBeInTheDocument();
+      expect(
+        await within(panel).findByText(`${CARD_LINE} The collection's writers and admins add sources.`),
+      ).toBeInTheDocument();
       expect(within(panel).queryByText(/namespace/i)).toBeNull();
       expect(within(panel).queryByRole("button", { name: "Show Sources" })).toBeNull();
     } finally {

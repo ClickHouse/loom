@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { readCatalog, type CatalogCard } from "../api/catalog";
 import { ListTime, Loading, SectionHeading } from "../components/ui";
 import { ListState } from "../components/ui/ListState";
-import { mergeCatalog } from "../lib/catalogCard";
+import { EDIT_CARD, mergeCatalog } from "../lib/catalogCard";
 import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
 import type { PlaceNoun } from "../lib/knowledgeSources";
@@ -15,6 +15,18 @@ const SourceCardDialog = lazy(() => import("../flows/SourceCardDialog").then((m)
 
 export const CATALOGUE_CUT = "More cards than this view reads. List them all with";
 export const LINT_ABSENT = "Lint findings are not available from this server.";
+
+// What a card says of its source, in the parts an agent's catalogue read fills by default:
+// its description, its example questions, and its state and clocks.
+const CARD_SAYS = "what it holds, the questions it answers and how current it is";
+/** The tab's opening line, to every reader. */
+const CATALOGUE_INTRO = `The catalogue holds a card for each source: ${CARD_SAYS}. Agents and the assistant read the catalogue to choose where to look before they search.`;
+/** What the empty tab says will show, where a source can be added. */
+const CARD_TO_COME = `Once a source is added, its card shows here: ${CARD_SAYS}.`;
+/** The opening line's addition for a namespace admin: what only their cards carry, and
+ *  where a source's card is edited. */
+const adminIntro = (noun: PlaceNoun) =>
+  `You administer this ${noun}, so the cards also show spend over the last 30 days, upstream rate and lint findings, and ${EDIT_CARD} on a source's card changes it.`;
 
 /** Who the Sources tab lets add a source here: `you` when it offers this reader Add a
  *  source, `others` when only the place's writers and admins can, and null when adding is
@@ -28,14 +40,15 @@ type Read =
   | { kind: "ready"; catalog: ReturnType<typeof mergeCatalog>; cut: boolean };
 
 /**
- * The Library's Catalogue tab: each source's card as the server answers this caller, in
- * the server's order, then the repositories' document sets, the pushed sets and the
- * namespace's composite reads (`CatalogueComposites`, which reads its own list). It reads
- * when it is shown (each switch to the tab mounts it again), on Refresh, when an Edit card
- * dialog it opened closes and when a move of a card's mode advice is applied. A namespace
- * admin's read asks for the lint findings; what the cards show beyond a reader's is only
- * what the server sent, so a reader's tab is the API's answer to them. An applied move also
- * calls `onApplied`, and a server that does not serve the catalogue `onAbsent`.
+ * The Library's Catalogue tab: a line saying what the catalogue is, in every state, then
+ * each source's card as the server answers this caller, in the server's order, then the
+ * repositories' document sets, the pushed sets and the namespace's composite reads
+ * (`CatalogueComposites`, which reads its own list). It reads when it is shown (each switch
+ * to the tab mounts it again), on Refresh, when an Edit card dialog it opened closes and
+ * when a move of a card's mode advice is applied. A namespace admin's read asks for the lint
+ * findings; what the cards show beyond a reader's is only what the server sent, so a
+ * reader's tab is the API's answer to them. An applied move also calls `onApplied`, and a
+ * server that does not serve the catalogue `onAbsent`.
  */
 export function Catalogue({
   org,
@@ -86,9 +99,25 @@ export function Catalogue({
   );
   const again = () => setNonce((n) => n + 1);
 
-  if (read.kind === "loading") return <Loading label="Loading the catalogue" />;
-  if (read.kind === "error")
-    return <ListState kind="error" things="the catalogue" error={read.error} onRetry={again} />;
+  // Plain text, not a heading: the tab's name is its title. It shows while the tab reads and
+  // after a failed read too, since what the tab is does not wait on its answer.
+  const intro = (
+    <p className="text-sm text-text-muted">
+      {CATALOGUE_INTRO}
+      {admin && ` ${adminIntro(noun)}`}
+    </p>
+  );
+  if (read.kind !== "ready")
+    return (
+      <div className="space-y-4">
+        {intro}
+        {read.kind === "loading" ? (
+          <Loading label="Loading the catalogue" />
+        ) : (
+          <ListState kind="error" things="the catalogue" error={read.error} onRetry={again} />
+        )}
+      </div>
+    );
   const { repositorySets, pushedSets, summary, lintIgnored } = read.catalog;
   // An approved composite read shows once, in the Composite reads section below.
   const sources = read.catalog.sources.filter((c) => c.type !== "composite");
@@ -115,6 +144,7 @@ export function Catalogue({
   const empty = !sources.length && !repositorySets.length && !pushedSets.length;
   return (
     <div className="space-y-4" aria-busy={busy || undefined}>
+      {intro}
       <div className="flex flex-wrap items-center justify-end gap-3">
         {admin && lintIgnored && <p className="mr-auto text-sm text-text-muted">{LINT_ABSENT}</p>}
         <Button type="secondary" htmlType="button" iconLeft="refresh" onClick={again}>
@@ -127,11 +157,12 @@ export function Catalogue({
           icon="cards"
           // The title promises no source: a place that takes no new sources gets none.
           title={`No source in this ${noun}`}
+          // What a card will show, then who adds a source; nothing where none can be added.
           description={
             whoAdds === "you"
-              ? "Add a source from the Sources tab."
+              ? `${CARD_TO_COME} Add a source from the Sources tab.`
               : whoAdds === "others"
-                ? `The ${noun}'s writers and admins add sources.`
+                ? `${CARD_TO_COME} The ${noun}'s writers and admins add sources.`
                 : undefined
           }
           // Secondary: the Library page already shows its primary Add, in the header or in
