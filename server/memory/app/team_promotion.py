@@ -71,6 +71,13 @@ async def _supported(org: str, namespace: str, rows: list[Any], ch: Any) -> set[
     }
 
 
+async def _groups(org: str, namespace: str, hashes: list[str], ch: Any) -> dict[str, list[str]]:
+    if pg.enabled():
+        # A parked delivery may hold another copy that rules out publication.
+        await pg_validation.admit_review_rows(org, [namespace])
+    return await proposals.promotion_groups(ch, org, namespace, hashes)
+
+
 async def candidates(
     org: str,
     namespace: str,
@@ -93,10 +100,7 @@ async def candidates(
     with decision_reads(), sequential_reads():
         if not await permitted(org, namespace, ch):
             return {}
-        if pg.enabled():
-            # A parked delivery may hold another copy that rules out publication.
-            await pg_validation.admit_review_rows(org, [namespace])
-        groups = await proposals.promotion_groups(ch, org, namespace, hashes)
+        groups = await _groups(org, namespace, hashes, ch)
         keys = sorted({key for members in groups.values() for key in members})
         cap = settings.memory_proposals_scan_cap
         if not keys or len(keys) > cap:
@@ -145,6 +149,13 @@ async def publication(
     async with leases.holding(copy_rules.rules_claim(org, namespace), ttl_s=60) as held:
         with decision_reads(), sequential_reads():
             if not held or not await permitted(org, namespace, ch):
+                yield None
+                return
+            # A new key may already have published this text since selection.
+            expected = {
+                group[0].content_sha256: [r.memory_key for r in group] for group in groups.values()
+            }
+            if await _groups(org, namespace, sorted(expected), ch) != expected:
                 yield None
                 return
             rows = [r for group in groups.values() for r in group]

@@ -1030,8 +1030,9 @@ async def test_an_unread_rule_refuses_the_proposers_batch(
 
 
 @needs_clickhouse
+@pytest.mark.parametrize("regraded", [False, True])
 async def test_graded_copy_is_published_once_across_member_keys(
-    bench: _Bench, monkeypatch: pytest.MonkeyPatch
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, regraded: bool
 ) -> None:
     """Exercise grouping, reading and committing the exact row on the memory table."""
     from contextlib import nullcontext
@@ -1059,11 +1060,15 @@ async def test_graded_copy_is_published_once_across_member_keys(
         )
     no_text_history(monkeypatch)
     grades = {k: p.GradedCounts(passes=2) for k in keys}
+    reads = []
 
     async def read_grades(*args: Any, **kwargs: Any) -> dict[str, p.GradedCounts]:
         # A replica could still show a pass after a run was regraded as a failure.
         assert sequential_reads_active()
-        return grades
+        reads.append({k: kwargs["floors"][k] for k in args[3]})
+        if regraded and len(reads) == 2:
+            return {keys[0]: p.GradedCounts(passes=1, fails=1)}
+        return {k: grades[k] for k in args[3]}
 
     async def permitted(*args: Any) -> bool:
         # A change to the team's mode must also reach the final permission check.
@@ -1078,12 +1083,43 @@ async def test_graded_copy_is_published_once_across_member_keys(
     monkeypatch.setattr(team, "_consents", AsyncMock(return_value=consent))
     # A harm report on the second group must leave the first group eligible.
     monkeypatch.setattr(team.usage, "usage_totals", AsyncMock(return_value={_id(4): (0, 1, 0)}))
-    assert await p.apply_policy("o", "n", keys, ch=bench.ch) == [
-        (keys[0], "accept", grades[keys[0]])
-    ]
+    decisions = await p.apply_policy("o", "n", keys, ch=bench.ch)
+    if regraded:
+        assert decisions == [] and not bench.audits
+        assert reads[1] == {keys[0]: reads[0][keys[0]]}
+        assert (await bench.table())[(keys[0], _id(1))] == ("proposed", 1)
+        return
+    assert decisions == [(keys[0], "accept", grades[keys[0]])]
     assert await p.apply_policy("o", "n", keys, ch=bench.ch) == []
     heads = await bench.table()
     assert heads[(keys[0], _id(1))][0] == "active"
     for n in (2, 3, 4):
         assert heads[(keys[n - 1], _id(n))] == ("proposed", 1)
     assert bench.mirrored == [keys[0]] and bench.audits[0][0]["policy_accepted"]
+
+
+@needs_clickhouse
+@pytest.mark.parametrize("status", ["proposed", "active", "rejected"])
+async def test_publication_rechecks_identical_copies_under_the_claim(
+    bench: _Bench, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """A second publisher may already have accepted a newly arrived earlier key."""
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from server.memory.app import team_promotion as team
+
+    value = "Check replica lag before the rollout."
+    digest = sha256_value(value)
+    await bench.seed(_row(1, "tips/b", value))
+    first = SimpleNamespace(memory_id=_id(1), memory_key="tips/b", content_sha256=digest)
+    selected = {"tips/b": [first]}
+    monkeypatch.setattr(team.leases, "holding", lambda *a, **kw: nullcontext(True))
+    monkeypatch.setattr(team, "permitted", AsyncMock(return_value=True))
+    monkeypatch.setattr(team, "_supported", AsyncMock(return_value={first.memory_id}))
+    async with team.publication("o", "n", selected, bench.ch) as guards:
+        assert guards == {}
+    await bench.seed(_row(2, "tips/a", value, status=status))
+    async with team.publication("o", "n", selected, bench.ch) as guards:
+        assert guards is None

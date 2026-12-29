@@ -377,6 +377,23 @@ async def _required_checks(
     return {key: checks for (key, _), checks in read.items()}
 
 
+@dataclass(frozen=True)
+class _Publication:
+    """The supporting copies and the grade snapshot used to select each key."""
+
+    groups: dict[str, list[Any]]
+    floors: dict[str, int]
+    grades: dict[str, GradedCounts]
+
+    async def unchanged(self, org: str, namespace: str, ch: Any) -> bool:
+        # A regrade during the review checks changes no memory version.
+        with decision_reads(), sequential_reads():
+            current = await graded_counts(
+                ch, org, namespace, list(self.groups), WHOLE_NAMESPACE, floors=self.floors
+            )
+        return all(current.get(key) == self.grades[key] for key in self.groups)
+
+
 async def decide(
     org: str,
     namespace: str,
@@ -389,7 +406,7 @@ async def decide(
     policy: ProposalPolicy | None = None,
     approved_sha256: dict[str, str] | None = None,
     reviewed_heads: dict[str, tuple[str, int]] | None = None,
-    contributors: dict[str, list[Any]] | None = None,
+    publication: _Publication | None = None,
     ch: Any = None,
 ) -> list[DecideResult]:
     """Accept (→ `active`) or reject (→ `rejected`) one pending proposal under each of
@@ -420,7 +437,8 @@ async def decide(
         or not policy.promotion
         or actor != _CURATOR
         or not reviewed_heads
-        or not contributors
+        or not publication
+        or not publication.groups
     ):
         raise ValueError("A team promotion needs an explicit rule and exact copies")
     wanted = list(dict.fromkeys(k for k in keys if k))
@@ -493,10 +511,14 @@ async def decide(
             )
         )
     async with team_promotion.publication(
-        org, namespace, contributors if decider is _PROMOTION else None, ch
+        org, namespace, publication.groups if decider is _PROMOTION and publication else None, ch
     ) as guards:
         if guards is None or (
-            decider is _PROMOTION and await policy_for(org, namespace, ch=ch, fresh=True) != policy
+            publication is not None
+            and (
+                await policy_for(org, namespace, ch=ch, fresh=True) != policy
+                or not await publication.unchanged(org, namespace, ch)
+            )
         ):
             return []
         to_write, decided = await _write_unrefused(
@@ -1232,7 +1254,7 @@ async def apply_policy(
                 actor=_CURATOR,
                 decider=_PROMOTION,
                 policy=policy,
-                contributors=copies,
+                publication=_Publication(copies, starts, counts),
                 approved_sha256={k: group[0].content_sha256 for k, group in copies.items()},
                 reviewed_heads={
                     k: (group[0].memory_id, group[0].version) for k, group in copies.items()
