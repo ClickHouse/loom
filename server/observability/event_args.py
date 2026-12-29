@@ -158,9 +158,8 @@ IDENTIFIER_KEYS: frozenset[str] = frozenset(
         "fresh",
         # A search's hit text window, a bounded number, and any op's `format`: the name
         # of a reply's or a rendering's form (`table`, `csv`, `patch`, `markdown`) or of
-        # the format a file was extracted as. Most ops take one of a closed set;
-        # `profile.render` takes a plain string and refuses any but its two, so its row
-        # may hold other text a caller sent there, clipped as every identifier is.
+        # the format a file was extracted as. Every op that declares one takes one of a
+        # closed set of words, so a row holds one of them or no entry.
         "snippet_chars",
         "format",
         # The answer fields a read keeps (`fields`), by name: words of the op's own

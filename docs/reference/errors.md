@@ -1267,10 +1267,6 @@ Raised in `server/code/app/repo_admin.py`.
 
 Raised in `server/auth/self_signup.py`, `server/identity/app/org_signup.py`.
 
-#### `INVALID_FORMAT`
-
-Raised in `server/memory/app/profile.py`.
-
 #### `INVALID_IDENTIFIER`
 
 Raised in `server/memory/app/query.py`.

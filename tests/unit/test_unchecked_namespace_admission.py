@@ -389,6 +389,50 @@ def test_a_verify_whose_body_fails_validation_names_no_namespace(
     assert _names(row) == []
 
 
+_RENDER = "profile.render"
+_ADDRESS = "doc://made-up/one"
+
+
+def _served_on(op: str) -> list[str]:
+    """The transports that serve `op`: MCP serves no hidden op."""
+    return [t for t in _TRANSPORTS if t == "http" or not is_hidden(op)]
+
+
+@pytest.fixture
+def rendering(monkeypatch: pytest.MonkeyPatch, rules: _Rules) -> _Served:
+    """`profile.render` behind both transports with its own handler and no store: a call
+    its input model refuses reaches neither."""
+    rows: list[Any] = []
+    _authz_without_a_store(monkeypatch)
+    monkeypatch.setattr(event_args, "directory", lambda: _Directory())
+    monkeypatch.setattr(mentor, "call_hint", lambda *_a, **_k: None)
+    wired = wire(monkeypatch, [OPERATIONS_BY_NAME[_RENDER]], rows)
+    register_exception_handler(wired.app)
+    return _Served(wired=wired, rows=rows, held=None)
+
+
+@pytest.mark.parametrize("transport", _served_on(_RENDER))
+def test_a_render_that_names_another_format_is_refused_by_its_input_model_before_the_role_gate(
+    rendering: _Served, monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """Fails when `profile.render` with a `format` other than `xml` or `markdown` is not
+    refused with `VALIDATION_FAILED` naming the field, or is judged by the role gate
+    before its input model; or when the row of that call loses the agent and user the
+    call sent or the validation message, or holds a `format` entry or the value sent."""
+    _role_gate_refuses(monkeypatch)
+    body = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u9", "format": _ADDRESS}
+    answer = rendering.send(transport, _RENDER, body)
+    assert answer.refused and answer.body["code"] == "VALIDATION_FAILED"
+    assert transport != "http" or answer.status == 422
+    assert [error["loc"] for error in answer.body["errors"]] == [["format"]]
+    assert _ADDRESS not in str(answer.body) + answer.text
+    row = rendering.row()
+    assert (row.agent, row.user_id, row.error_code) == ("a", "u9", "VALIDATION_FAILED")
+    assert row.args["error_class"] and "format" in row.args["error"]
+    assert "format" not in row.args
+    assert not any(_ADDRESS in value for value in row.args.values())
+
+
 def _canary(key: str) -> Any:
     """A value `key` is recorded from: a list for a key kept only as a list of names."""
     return ["canary"] if key in NAME_LIST_KEYS else "canary"
@@ -547,11 +591,6 @@ _GET_RULES = "extraction_policy.get"
 _REGISTER = "namespace.register"
 _RULES_OF_N = {"org": "o", "scope": "namespace", "namespace": "n"}
 _REGISTER_N = {"org": "o", "namespace": "n", "owner_email": "alice"}
-
-
-def _served_on(op: str) -> list[str]:
-    """The transports that serve `op`: MCP serves no hidden op."""
-    return [t for t in _TRANSPORTS if t == "http" or not is_hidden(op)]
 
 
 @dataclasses.dataclass
