@@ -338,8 +338,6 @@ def registration_order(query: str) -> bool:
     """A registration statement cannot establish the invocation order."""
     if type(query) is not str or len(query) > 256:
         return False
-    if not re.search(r"\b(?:callback|handler|hook|filter|listener)s?\b", query, re.I):
-        return False
     parts = sentences(query)
     if not parts:
         return False
@@ -350,7 +348,7 @@ def registration_order(query: str) -> bool:
         re.search(r"\b(?:registered|stored|added|appended|registers?)\b", action, re.I)
         and re.search(
             r"\b(?:order(?! (?:callback|handler|hook|filter|listener)s?\b)"
-            r"|(?:runs?|executes?|called) (?:first|last))\b",
+            r"|(?:runs?|executes?|called|invoked) (?:first|last))\b",
             action,
             re.I,
         )

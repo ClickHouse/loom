@@ -293,3 +293,87 @@ def test_named_definitions_in_an_order_processing_report_still_win() -> None:
     catalog = _catalog(_FILES, links=())
     query = "I use add_once and add_policy. Where is each order hook registered?"
     assert catalog.shortlist(query, expected_commit=_REV) == (_SCOPE, _BASE)
+
+
+def test_a_shared_registration_and_its_reader_can_share_one_file() -> None:
+    files = {_SCOPE: _REGISTER, _BASE: _SHARED + _READER.replace("from .rules import RuleBook", "")}
+    _check(files, _QUERY.replace("local hook", "global hook"), (_BASE,), links=())
+    _check(files, _QUERY, (_SCOPE, _BASE), links=())
+
+
+def test_another_language_cannot_turn_registrations_into_ordering_evidence() -> None:
+    from loom.file_selection import shortlist
+
+    from tests.unit.test_sdk_file_selection import _preview
+
+    preview = _preview(
+        (_SCOPE, "lib.parcel::Parcel::add_once"),
+        (_BASE, "lib.rules::RuleBook::add_policy"),
+        ("lib/other.ts", "other"),
+    )
+    assert not shortlist(_QUERY, "code-parcel", preview)
+    files = {_SCOPE: _REGISTER, _BASE: _SHARED, "lib/other.ts": "\n"}
+    _check(files, _QUERY, (), links=())
+    _check({**files, _RUN: _READER}, _QUERY, (_SCOPE, _RUN), links=())
+
+
+@pytest.mark.parametrize(("count", "letter"), [(10, "x"), (5, "α")])
+def test_budget_is_in_bytes_before_a_callback_read(count: int, letter: str) -> None:
+    files = {**_FILES, **{f"lib/extra{i}.py": "#" + letter * 110_000 + "\n" for i in range(count)}}
+    catalog = _catalog(files, links=())
+    assert catalog.source_paths
+    read = Mock(return_value=files)
+    deferred = catalog.defer_sources(read, expected_commit=_REV)
+    assert deferred and not deferred.shortlist(_QUERY, expected_commit=_REV)
+    read.assert_not_called()
+    assert not catalog.source_paths_for(_QUERY, expected_commit=_REV)
+    eager = catalog.with_sources(files, expected_commit=_REV)
+    assert eager and not eager.shortlist(_QUERY, expected_commit=_REV)
+
+
+def test_a_class_can_hide_the_forwarding_decorator() -> None:
+    shared = "def configure(fn): return fn\n" + _SHARED.replace(
+        "    def add_policy",
+        "    configure = lambda fn: lambda self, cb: cb\n    @configure\n    def add_policy",
+    )
+    _check({**_FILES, _BASE: shared}, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize("binding", ["RuleBook", "Router"])
+def test_a_computed_attribute_can_replace_a_writer(binding: str) -> None:
+    code = _READER + f'\nname = "add_policy"\nsetattr({binding}, name, lambda self, cb: cb)\n'
+    _check({**_FILES, _RUN: code}, _QUERY, (), links=())
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        _QUERY.replace("add_policy hook", "add_policy").replace("the local hook", "add_once"),
+        _QUERY.replace("runs last", "will be invoked last"),
+    ],
+)
+def test_asking_for_order_does_not_require_naming_the_callback_type(query: str) -> None:
+    catalog = _catalog(_FILES, links=())
+    assert not catalog.shortlist(query, expected_commit=_REV)
+    _check(_FILES, query, (_SCOPE, _RUN), links=())
+
+
+def test_unused_members_do_not_trigger_repeated_class_scans() -> None:
+    import ast
+    from unittest.mock import patch
+
+    from loom import file_dispatch
+    from loom.file_validators import _bindings
+
+    extra = "".join(f"    def with_{i}(self, cb): print(cb); return cb\n" for i in range(64))
+    files = {**_FILES, _BASE: _SHARED + extra}
+    catalog = _catalog(files, links=())
+    with patch.object(file_dispatch, "_bindings", wraps=_bindings) as scan:
+        trees: dict[str, ast.Module] = {}
+        assert len(file_dispatch.sites(catalog, files, trees)) == 1
+    visits = [
+        c.args[0]
+        for c in scan.call_args_list
+        if isinstance(c.args[0], ast.ClassDef) and c.args[0].name == "RuleBook"
+    ]
+    assert len(visits) == 1

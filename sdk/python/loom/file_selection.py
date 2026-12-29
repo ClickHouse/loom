@@ -1296,11 +1296,7 @@ def _exact_owner(
 def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[str, ...]:
     """Suggest implementation files for triage. The caller keeps the full preview."""
     files = _checked_files(namespace, preview)
-    if not files or (
-        registration_order(query)
-        and len(_ordered_anchors(query)) >= 2
-        and all(path.endswith(".py") for path in files)
-    ):
+    if not files or (registration_order(query) and len(_ordered_anchors(query)) >= 2):
         return ()
     choices = _suggest(query, namespace, preview, files)
     if len(choices) == 1 and len(files) > 1 and (roles := class_roles(query)):

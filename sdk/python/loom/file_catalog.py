@@ -551,7 +551,7 @@ class FileCatalog:
         original = query
         query = join_locations(query)
         if (
-            file_dispatch.needs_order(self, query)
+            file_dispatch.needs_order(query)
             or response_header(query, self)
             or needs_recovery(query, self)
             or file_composition.requested(self, query)

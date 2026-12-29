@@ -29,7 +29,8 @@ _REGISTER = re.compile(
 _ORDER = re.compile(
     r"(?:(?:what|where|how|which (?:function|method|file|code)) "
     r"(?:(?:is|does) )?(?:(?:decide|determine|control|set)s? )?)?"
-    rf"(?:(?:which (?:one|{_KIND}) (?:runs|executes|is called) (?:first|last))|"
+    rf"(?:(?:which (?:one|{_KIND}) (?:runs|executes|(?:is|will be) (?:called|invoked)) "
+    r"(?:first|last))|"
     rf"(?:the |their )?(?:{_KIND} |execution |invocation |call )?order(?: of (?:the )?{_KIND}s)?"
     r"(?: (?:decided|determined|set|controlled))?)",
     re.I,
@@ -56,22 +57,30 @@ class Request(NamedTuple):
         if self.shared and self.shared != shared.name:
             return ()
         writer = shared if self.subject == shared.name else local
-        paths = (writer.path, reader.path)
+        paths = tuple(dict.fromkeys((writer.path, reader.path)))
         return _locations(query, paths[::-1] if self.reverse else paths)
 
 
-def needs_order(catalog: FileCatalog, query: str) -> bool:
-    return (
-        registration_order(query)
-        and len(_ordered_anchors(query)) >= 2
-        and all(m.path.endswith(".py") for m in catalog._modules)
-    )
+def _within_budget(catalog: FileCatalog) -> bool:
+    # Deferred reads fetch the entire checked snapshot. Eager construction
+    # verifies each byte count against the same metadata before parsing.
+    total = 0
+    for module in catalog._modules:
+        if module.size_bytes is None or module.size_bytes < 0:
+            return False
+        total += module.size_bytes
+    return total <= 1024 * 1024
+
+
+def needs_order(query: str) -> bool:
+    return registration_order(query) and len(_ordered_anchors(query)) >= 2
 
 
 def request(catalog: FileCatalog, query: str) -> Request | None:
     pair = paired_locations(query)
     if (
         not pair
+        or not _within_budget(catalog)
         or not pair.report
         or _EXCLUSION.search(query)
         or _OTHER_INTENT.search(query)
@@ -97,6 +106,7 @@ def request(catalog: FileCatalog, query: str) -> Request | None:
         owners = catalog._matches(name)
         if (
             len(owners) != 1
+            or not owners[0].path.endswith(".py")
             or owners[0].kind not in ("function", "method")
             or owners[0].tier != "treesitter"
         ):
@@ -156,6 +166,8 @@ class _Index:
         self.catalog = catalog
         self.trees = trees
         self.paths = set(trees)
+        self.members: dict[ast.ClassDef, Counter[str]] = {}
+        self.methods: dict[tuple[ast.ClassDef, str], ast.FunctionDef] = {}
         self.classes: dict[str, _Class] = {}
         self.names: dict[str, Counter[str]] = {}
         self.writes: Counter[tuple[str, str]] = Counter()
@@ -176,9 +188,14 @@ class _Index:
                 if names[cls.name] != 1 or len(catalog._owners.get(cls.name, ())) != 1:
                     continue
                 row = self.row(path, cls)
+                names_in_class = _bindings(cls)
                 if row and not {"__getattribute__", "__setattr__", "__getattr__"}.intersection(
-                    _bindings(cls)
+                    names_in_class
                 ):
+                    self.members[cls] = names_in_class
+                    for method in cls.body:
+                        if isinstance(method, ast.FunctionDef):
+                            self.methods[cls, method.name] = method
                     self.classes[cls.name] = _Class(row, cls)
 
     def row(
@@ -227,19 +244,15 @@ class _Index:
         return None
 
     def changes(self, owner: _Class, name: str) -> int:
-        return self.writes[owner.node.name, name] + self.writes["", name]
+        return sum(
+            self.writes[scope, key] for scope in (owner.node.name, "") for key in (name, "*")
+        )
 
     def member(self, owner: _Class, name: str) -> ast.FunctionDef | None:
-        if _bindings(owner.node)[name] != 1 or self.changes(owner, name):
+        if self.members[owner.node][name] != 1 or self.changes(owner, name):
             return None
-        for fn in owner.node.body:
-            if (
-                isinstance(fn, ast.FunctionDef)
-                and fn.name == name
-                and self.row(owner.row.path, fn, owner.row.qualified)
-            ):
-                return fn
-        return None
+        fn = self.methods.get((owner.node, name))
+        return fn if fn and self.row(owner.row.path, fn, owner.row.qualified) else None
 
     def lineage(self, owner: _Class) -> list[_Class]:
         chain: list[_Class] = []
@@ -286,7 +299,7 @@ def _initializer(index: _Index, cls: _Class) -> ast.FunctionDef | None:
 
 
 def _inherits(index: _Index, cls: _Class, field: str, name: str) -> bool:
-    bindings = _bindings(cls.node)
+    bindings = index.members[cls.node]
     if bindings[field] or bindings[name] or index.changes(cls, field) or index.changes(cls, name):
         return False
     if not bindings["__init__"]:
@@ -304,7 +317,7 @@ def _initialized(index: _Index, cls: _Class, field: str, keyed: bool) -> bool:
     if (
         not init
         or index.changes(cls, field) != 1
-        or _bindings(cls.node)[field]
+        or index.members[cls.node][field]
         or _bindings(init)[field] != 1
     ):
         return False
@@ -476,7 +489,11 @@ def _writer(
             return None
     elif index.member(cls, fn.name) is not fn or (
         fn.decorator_list
-        and (len(fn.decorator_list) != 1 or not _forwards(index, path, fn.decorator_list[0]))
+        and (
+            len(fn.decorator_list) != 1
+            or index.members[cls.node][_name(fn.decorator_list[0])]
+            or not _forwards(index, path, fn.decorator_list[0])
+        )
     ):
         return None
     match _body(fn):
@@ -535,6 +552,9 @@ def _writers(
         and len(fn.body) >= 2
         and isinstance(fn.body[-2], ast.Expr)
         and isinstance(fn.body[-1], ast.Return)
+        and isinstance(fn.body[-2].value, ast.Call)
+        and isinstance(fn.body[-2].value.func, ast.Attribute)
+        and fn.body[-2].value.func.attr == "append"
         and (row := _writer(index, cls, fn, field, keyed=keyed, free=free))
     ]
 
@@ -704,12 +724,14 @@ def sites(
     """Use checked modules only during construction. Keep declaration identities."""
     if (
         not sources
-        or sum(map(len, sources.values())) > 1024 * 1024
-        or not any("append" in text for text in sources.values())
+        or not _within_budget(catalog)
+        or not any("append" in text for path, text in sources.items() if path.endswith(".py"))
     ):
         return ()
     try:
-        parsed = {path: source_tree(path, sources, trees) for path in sources}
+        parsed = {
+            path: source_tree(path, sources, trees) for path in sources if path.endswith(".py")
+        }
     except (SyntaxError, ValueError, OverflowError, RecursionError):
         return ()
     readers = [

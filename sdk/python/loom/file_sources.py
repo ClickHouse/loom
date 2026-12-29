@@ -903,7 +903,7 @@ def _can_use_local(query: str, paths: tuple[str, ...], catalog: FileCatalog) -> 
             and file_composition.calls(catalog)
             and _available(catalog)
         )
-    if file_dispatch.needs_order(catalog, query):
+    if file_dispatch.needs_order(query):
         return file_dispatch.request(catalog, query) is not None
     if (decode := file_decoder_pairs.paths(catalog, query)) is not None:
         return bool(decode)
@@ -1306,7 +1306,7 @@ def source_catalog(
         _handlers=file_class_handlers.sites(python_files, trees, branch_index.direct),
         _bounds=MappingProxyType(field_bounds(catalog, verified)),
         _sequences=MappingProxyType(sequence_sites(catalog, python_files, trees)),
-        _dispatch=file_dispatch.sites(catalog, python_files, trees),
+        _dispatch=file_dispatch.sites(catalog, verified, trees),
         _decoders=file_decoder_pairs.sites(catalog, python_files, trees),
         _encoders=file_encoders.sites(catalog, python_files, trees),
         _cached_filters=file_cached_filters.sites(catalog, python_files, trees),
@@ -1717,7 +1717,7 @@ def _preview_request(
     if (
         not files
         or preview["as_of"]["commit"] != catalog.commit
-        or file_dispatch.needs_order(catalog, query)
+        or file_dispatch.needs_order(query)
     ):
         return None
     if file_result_uses.asks_about_result(query, _terms):
@@ -2379,7 +2379,7 @@ class SourceCatalog:
         """A recognized condition, writer flag or string request requires source evidence."""
         if file_composition.requested(self.catalog, query):
             return file_composition.paths(query, self._branches.composition, _digest)
-        if file_dispatch.needs_order(self.catalog, query):
+        if file_dispatch.needs_order(query):
             request = file_dispatch.request(self.catalog, query)
             return request.paths(query, self._dispatch) if request else ()
         if (decode := file_decoder_pairs.paths(self.catalog, query, self._decoders)) is not None:
