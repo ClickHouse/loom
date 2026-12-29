@@ -522,9 +522,9 @@ promotion and a report's resolution) says `single_user: true`
    `found`.
 6. **The writes**, one item at a time in plan order, each stored with its outcome
    before the next begins.
-7. **The reports** the plan resolves, each resolved on what its item published or held
-   open with a reason, and their lines stored in one row version
-   ([reports](#reports)).
+7. **The reports** the plan resolves, each resolved on the revision readers are served
+   of what its item published or held open with a reason, and their lines stored in one
+   row version ([reports](#reports)).
 
 | The recheck finds                                                                              | The call                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -1144,7 +1144,9 @@ code, one line a report (`report <id>: resolved on revision <n>`, `report <id>:
 dismissed` or `report <id>: open (<reason>)`, with `, item <name>` after the reason
 that names one),
 then the plan's state, and exits 0 only when the plan reads `applied`. `show` prints the
-same report lines after the items. A plan is
+same report lines after the items. The revision of a `resolved` line is the one readers
+are served of what the item published, which can be later than the item's `v<version>`
+([reports](#reports)). A plan is
 submitted as the `plan` of the close's JSON body. Each command takes `--json`
 for the operation's answer and exits 1 when the server refuses the call or no correction
 the caller can read has the id.

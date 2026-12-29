@@ -1971,7 +1971,8 @@ async def test_two_reviewers_accepting_a_procedure_item_at_once_revise_once(
     assert [r["revision"] for r in value["revisions"]] == [2] and value["revision"] == 2
 
 
-# The report phase: each report a plan resolves is resolved on what its item published.
+# The report phase: each report a plan resolves is resolved on the revision readers are
+# served of what its item published.
 
 
 async def _report(team: _Team, token: str, report_id: str) -> dict[str, Any]:
