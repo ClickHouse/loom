@@ -29,7 +29,7 @@ from server.insights.store.provider_publish import publication_started, publish_
 from server.insights.store.provider_staging import SourceSchema, StagingNames, source_schema
 from server.insights.store.provider_verify import verify_reembedded_target
 from server.insights.store.provider_views import capture_rebuild_views, rebind_rebuild_views
-from server.knowledge.app import shadow_copy, vector_copy_state
+from server.knowledge.app import chunk_writes, shadow_copy, vector_copy_state
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import INDEX_SPECS, MEMORY_INDEX
 
@@ -108,7 +108,13 @@ class ClickHouseRebuildBackend:
         return acknowledged
 
     async def snapshot(self, config_id: UUID) -> RebuildManifest:
+        """The manifest of the live tables, read once every retirement of a document
+        version is written under the target's label (`chunk_writes.carry_retirements`):
+        the steps after this one may be run by a process whose publication writes none.
+        Where chunk rows already hold the target's label, a version another label retired
+        reads as retired from here on, whether or not the rebuild publishes."""
         self._require_job(config_id)
+        await chunk_writes.carry_retirements(self.target.model_name, ch=self.ch)
         return await snapshot_rebuild_manifest(
             config_id, self.fingerprint, prefix_dimensions=self.prefix_dimensions, ch=self.ch
         )
@@ -174,9 +180,20 @@ class ClickHouseRebuildBackend:
         return replace(manifest, tables=tuple(prepared))
 
     async def publish(self, config_id: UUID, manifest: RebuildManifest) -> None:
+        """Rename every prepared table in, then reset what the old vectors derived.
+
+        Before the first rename, every retirement of a document version is written again
+        under the target's label (`chunk_writes.carry_retirements`), so no read finds a
+        retired version live after a rename. The snapshot step sent the same rows where
+        this build ran it; this send is for a snapshot taken by a build that sends none.
+        No version is retired in between: the runner confirms the drain before this
+        effect as before every other (`provider_rebuild_runner._advance`), and a drained
+        process admits no request that writes and no worker pass. A resumed publish
+        sends it again."""
         self._require_job(config_id, manifest)
         manifest.require_prepared()
         await self._require_unchanged_live(config_id, manifest)
+        await chunk_writes.carry_retirements(self.target.model_name, ch=self.ch)
         for table in manifest.tables:
             assert table.prepared_uuid is not None
             await publish_prepared_table(

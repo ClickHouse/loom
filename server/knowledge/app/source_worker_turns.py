@@ -183,6 +183,7 @@ from server.knowledge.app import (
     assigned_sources,
     catalog_probe,
     catalog_tags,
+    collection_wide_ack,
     conformance,
     copy_freshness,
     coverage_sources,
@@ -3160,8 +3161,11 @@ async def keeps_chunks(
     The row is written under the source's claim, over the version read there, and under
     `guard`, as the upsert's writes are. A copy another write changed since the put read
     it is left to the upsert, and so is one whose claim another write holds: the upsert
-    waits for the claim. A mirrored source's row takes the upload's `access` list, which
-    may differ from the copy's. `route`: the op that uploads it, which its effects name."""
+    waits for the claim. So is a copy whose row does not store `imported`: a row written
+    alone keeps the class it holds, and the upsert, which declares `imported`, stores the
+    class of a copy on the row and its chunks. A mirrored source's row takes the upload's
+    `access` list, which may differ from the copy's. `route`: the op that uploads it,
+    which its effects name."""
     # not served: compares an upload with the stored text
     title, text, tags = upload
     async with source_claims.claim_source(src.org, home, uri, wait_s=0) as held:
@@ -3169,7 +3173,12 @@ async def keeps_chunks(
             return False
         with own_write_reads():
             live = await documents_repo.get_one(src.org, home, uri)
-        if live is None or live.actor != SYNC_WORKER_ACTOR or not _holds(live, upload, item_sha256):
+        if (
+            live is None
+            or live.actor != SYNC_WORKER_ACTOR
+            or live.source_class != "imported"
+            or not _holds(live, upload, item_sha256)
+        ):
             return False
         stored = domain.json_object(live.metadata)
         kept = {key: value for key, value in metadata.items() if key != DATE_KEY}
@@ -3259,14 +3268,18 @@ async def screen_policy(turn: Turn) -> screening.ScreenPolicy:
 async def kept_by_controls(
     turn: Turn, date: str, *, copy_held: Callable[[], Awaitable[bool]]
 ) -> bool:
-    """Whether the source's retention or first-run window keeps out an upload whose stored
-    source date is `date` ('' for none): its item time is past retention, or before the
+    """Whether the source's controls keep out an upload whose stored source date is
+    `date` ('' for none): the source is withheld for an acknowledgement or a declaration
+    past its deadline (`collection_wide_ack.withheld`), so it stores nothing new while its
+    deletions still apply; or its item time is past retention, or before the first-run
     window with no copy stored (`copy_held` answers false). `copy_held` is awaited only
     for an upload before the window and within retention, so a put inside the window
-    reads no copy here. An upload with no item time, or one of a source that takes no
-    retention (a mirrored one, whatever controls row it kept from before an access
-    switch), is never kept out. PreconditionFailedError `retention_unreadable` when the
-    controls cannot be read (`turn_controls`)."""
+    reads no copy here. Otherwise an upload with no item time, or one of a source that
+    takes no retention (a mirrored one, whatever controls row it kept from before an
+    access switch), is never kept out. PreconditionFailedError `retention_unreadable` when
+    the controls cannot be read (`turn_controls`)."""
+    if collection_wide_ack.withheld(turn.src):
+        return True
     if not domain.retention_governed(turn.src):
         return False
     controls = (await turn_controls(turn)).controls

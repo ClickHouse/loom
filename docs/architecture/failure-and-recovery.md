@@ -67,10 +67,13 @@ records it: [row-scoped operations](security.md#row-scoped-operations) lists bot
 `grants.accept_invite`, which the link's secret and its maker's standing admit, keeps no
 stored answer (`replays=False`): its handler answers every repeat. A dry run of
 `knowledge.source.update` answers what its caller may read then, so it keeps none either
-(`dry_run_replays=False`), while the op's other calls keep theirs. `knowledge.synthesize`
-answers from the documents its caller may read then and keeps none (`replays=False`).
-Whatever an op declares, a call that kept the proof of a mirrored copy for the check
-before its answer is sent stores no answer, so its repeat runs the handler.
+(`keeps_answer`), while the op's other calls keep theirs. `knowledge.synthesize` answers
+from the documents its caller may read then and keeps none (`replays=False`). A
+disclosure's preview or confirm, a skill review, a decision on a change request and a dry
+run of `skill.decide` keep none either, since the handler alone decides each
+([rolling upgrades](rolling-upgrades.md), rule 1045). Whatever an op declares, a call
+that kept the proof of a mirrored copy for the check before its answer is sent stores no
+answer, so its repeat runs the handler.
 
 ### The write deadline
 
@@ -1221,6 +1224,21 @@ slot.
   call waits until a turn its org may take is free.
 - **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the
   first upload past it is refused whatever its org holds.
+- **What keeps none.** A gate one request, job, pass or command builds for itself; a pool of
+  one slot; a pool of which a cap of its own lets an org hold a part (the `knowledge.grep`
+  slots, the group reads of `cost.summary`, the blacklist matcher threads), and an org's own
+  turns on those threads; the auth check slots, which a sign-up or sign-in route takes
+  before an org is verified and which a token exchange, once its bot or workload is proved,
+  and an op's mail limits take for one check each; the router's lookups, taken before an org
+  is verified; the process's own heartbeat and proof slots; a turn held for one step by work
+  that runs in arrival order (a walk of the code ingest, a step of a live source's cards);
+  the set counts of the catalogue, which nothing waits on; and the statement gate of the
+  embedded engine, which stands behind its client's slots while the pool gate is on
+  (`LOOM_CH_POOL_MAXSIZE` and `LOOM_CH_POOL_WAIT_MS` above 0).
+  `tests/unit/test_tenant_pool.py` names each semaphore under `server/` that is not a
+  function's own local, with its reason, and fails on one it does not name; it does not read
+  a semaphore built as a function's local and kept afterwards, one built through a name not
+  called on its line, nor a bound that is not a semaphore.
 - **Where it is kept.** Only a process that serves requests keeps the reserve; the workers
   child and a command run no request. At 0 every pool admits as before, room only and first
   come first served, and nothing in the reserve sends a statement or waits on a store.

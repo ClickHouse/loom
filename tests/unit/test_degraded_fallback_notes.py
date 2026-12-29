@@ -651,7 +651,7 @@ async def _glossary_wait(mp: pytest.MonkeyPatch) -> Any:
 
     task = asyncio.ensure_future(_slow())
     await asyncio.sleep(0)
-    return glossary_search._outcome(task)
+    return glossary_search.outcome(task)
 
 
 async def _glossary_read(mp: pytest.MonkeyPatch) -> Any:
@@ -662,7 +662,7 @@ async def _glossary_read(mp: pytest.MonkeyPatch) -> Any:
 
     task = asyncio.ensure_future(_broken())
     await asyncio.sleep(0)
-    return glossary_search._outcome(task)
+    return glossary_search.outcome(task)
 
 
 async def _term_leg_work(mp: pytest.MonkeyPatch) -> Any:

@@ -15,11 +15,10 @@ function handoffTarget(besideTree: boolean): HTMLElement | null {
   return tree?.querySelector<HTMLElement>('a[aria-current="page"]') ?? tree?.querySelector<HTMLElement>("a") ?? null;
 }
 
-/** When a resize draws or removes the Library's tree and takes the last control focused in
- *  <main> with it, `handoffTarget` (else the h1) takes the focus on the next frame; a title
- *  typed in the tree's form goes with it. A click on the page's background fires no focusin,
- *  so the control before it still counts as last and a resize after it hands the focus on. */
-export function useTreeFocusHandoff(besideTree: boolean): void {
+/** A layout change can remove the focused control. Return focus to the place shown
+ *  once the tree or picker has rendered. A background click fires no focusin, so the
+ *  last control inside main still counts after that click. */
+export function useTreeFocusHandoff(besideTree: boolean, phone: boolean): void {
   const last = useRef<Element | null>(null);
   useEffect(() => {
     const onFocusIn = (e: FocusEvent) => {
@@ -32,10 +31,10 @@ export function useTreeFocusHandoff(besideTree: boolean): void {
     document.addEventListener("focusin", onFocusIn);
     return () => document.removeEventListener("focusin", onFocusIn);
   }, []);
-  const seen = useRef(besideTree);
+  const seen = useRef({ besideTree, phone });
   useEffect(() => {
-    if (seen.current === besideTree) return;
-    seen.current = besideTree;
+    if (seen.current.besideTree === besideTree && seen.current.phone === phone) return;
+    seen.current = { besideTree, phone };
     const frame = requestAnimationFrame(() => {
       const active = document.activeElement;
       if ((active && active !== document.body) || !last.current || last.current.isConnected) return;
@@ -44,5 +43,5 @@ export function useTreeFocusHandoff(besideTree: boolean): void {
       else focusViewHeading();
     });
     return () => cancelAnimationFrame(frame);
-  }, [besideTree]);
+  }, [besideTree, phone]);
 }

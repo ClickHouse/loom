@@ -14,8 +14,9 @@ from fastapi import HTTPException
 from server.auth.context import current_auth as _bound_auth
 from server.auth.jwt import AuthInfo
 from server.core.hashing import sha256_value
+from server.core.principals import actor_for
 from server.memory.app import proposals as p
-from server.memory.domain import memory_stage, trust
+from server.memory.domain import memory_stage
 from server.memory.domain import proposal_policy as pp
 from server.memory.domain import proposal_triage as triage
 from server.operations.base import Role
@@ -85,7 +86,7 @@ async def _decide(
 ) -> list[p.DecideResult]:
     """`decision` on each key, by `auth` under its own actor, naming the text it read."""
     hashes = {key: sha256_value(text) for key, text in texts.items()}
-    actor = trust.actor_for(auth.subject, is_service_account=auth.is_service_account)
+    actor = actor_for(auth.subject, is_service_account=auth.is_service_account)
     with acting_as(auth):
         return await decide_as_caller(
             "o", "n", list(texts), decision, actor=actor, approved_sha256=hashes, ch=desk.ch

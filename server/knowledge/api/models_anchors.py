@@ -16,7 +16,7 @@ from server.knowledge.domain.decision_links import ChangeKind
 from server.knowledge.domain.document_links import ReplacesKey, ReplacesWarningCode
 from server.knowledge.domain.drafts import DraftedFrom
 from server.knowledge.domain.marks import CloseHow, PartState
-from server.memory.domain.decision_schema import Stage
+from server.memory.domain.decision_schema import DECISION_KEY, Stage
 
 AnchorState = Literal["fresh", "moved", "changed", "missing", "pending", "unresolved"]
 CoverageOnly = Literal["", "glob", "file_no_names", "auto_off"]
@@ -145,9 +145,10 @@ class DraftOut(BaseModel):
     namespace: str
     source_uri: str
     title: str
-    # The source class the draft's write declared, which its publish stores: `imported` or
-    # `external` for text copied from outside Loom, whose title, note and text an MCP reply
-    # fences; '' when it declared none.
+    # The source class the draft's write would store over the live document, which its
+    # publish stores: `imported` or `external` for text copied from outside Loom, a draft
+    # that keeps the text of a live document of that class included, whose title, note and
+    # text an MCP reply fences; '' for a draft that stores none.
     source_class: str = ""
     # Who wrote the draft: `process:...` an agent, `human:...` a person.
     author: str
@@ -384,7 +385,7 @@ class SeenDecision(BaseModel):
 
     # The decision's namespace and key, as the part names them.
     namespace: str = Field(min_length=1, max_length=NAMESPACE_MAX_LEN)
-    key: str = Field(pattern=r"^decision:[0-9a-f]{16}$")
+    key: str = Field(pattern=rf"^{DECISION_KEY.pattern}$")
     # The version you read: the part's version_now.
     version: int = Field(ge=0)
 

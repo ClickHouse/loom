@@ -2065,6 +2065,9 @@ embedder the first ingest takes hours and spends nothing. Everything is kept in 
 bench org, so a later run with the same workload passes `--observed-reuse` and skips it.
 A later run without it keeps the source an earlier run added: the add answers
 `SOURCE_EXISTS`, and a `knowledge.source.check` of the source sends the same probe.
+The collection `col-obs` belongs to the subject of the `admin` token that made it, and a
+later run's `collection.create` answers it again only for that subject, so mint every
+run's `admin` token in a bench org for one subject (`sa:bench-admin` above).
 A kept source that states another cadence than `--observed-cadence-s` is set to it by
 the collection admin's `knowledge.source.update`, so every run lists at its own flag.
 `--observed-teardown` removes the source and revokes the presenters' `viewer` grants
@@ -2152,6 +2155,56 @@ replica that serves the source's add, or the check of a kept source, before any
 credential is written, and from the listing worker at the start of the pass the arm
 times.
 
+#### Audience admission arm
+
+`--arms admission` runs the audience admission arm after the base schedule
+([results](./results.md#audience-admission)), on the source, people and setup of the
+observed arms, so it takes their flags, alone or with `observed,recheck`. Run it first
+with `--dry-run`:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/documents_scale_load.py --size full \
+    --tokens tokens.json --spend-cap-usd 400 --arms admission \
+    --observed-presenters 200 --observed-access-sets 5 --observed-items 800 \
+    --upstream-cert api-notion.pem --upstream-key api-notion-key.pem --dry-run
+```
+
+Its checks write nothing: the deployment's `knowledge_audience_admission_min_members`
+and `knowledge_audience_admission_max_members` admit a group of the 50 reading
+presenters (the defaults, 2 and 50, do), and the build takes `audience_admission`, asked
+as a dry run of `knowledge.source.update` that enrols nobody. The arm's window is about
+17 minutes after the observed setup, at the base schedule's spend an hour. Run it once
+every server replica runs a release that serves a bot the source's items under a bound
+group audience: a replica of an earlier release answers the bot with no hit, which fails
+the arm as admission not applied.
+
+Before its window the arm writes, in the bench org:
+
+- a present for each reader the source holds as stopped, after which the arm waits up
+  to an hour for the reader's first complete listing, since admission counts a member
+  only while they present with one;
+- the group `obs-readers`, with each reader as the end-user principal
+  `user:<address>`, written in the bench process through the server's own group writer,
+  and its `viewer` grant on `col-obs`, which the `admin` token sends;
+- the source's group evidence, one membership row naming the readers' verified
+  addresses, stamped as read a minute before it is written, so a replica whose clock
+  trails the bench host's still reads it as fresh, and written again right before the
+  window;
+- the bot `obs-admission-bot`, registered by the `admin` token with a new key on every
+  run, which replaces the key of the run before, and its `viewer` grant on `col-obs`,
+  which the `admin` token sends: a collection opens to its grants alone, and the bot's
+  namespace roles only cap its token;
+- the bot's enrolment on the source, sent by the collection admin as a dry run and then
+  as the confirm. A dry run that counts fewer than the 50 members, or not the
+  accountable person, presenting with a fresh listing withholds the arm before the
+  confirm, naming the dry run's warnings.
+
+Then the bot sends one search under the audience: a refusal withholds the arm before the
+window, so a gap in the setup does not spend the window.
+
+`--observed-teardown` removes the source and the enrolment with it. The bot, the group
+and their grants stay in the bench org, and the next run writes them again.
+
 #### Per-item labelled rows
 
 `--arms per-item` reads two namespaces whose rows carry per-item label entries at 10% and
@@ -2237,6 +2290,82 @@ row alone: run each hosted rung against a server whose build applied it. `H2` an
 fits they test. The rows, fits and verdicts are written to
 `bench/out/documents_ladder/<rung>.json` unless `--out` names another file, and a failed
 verdict exits 1.
+
+### Content scale ladder
+
+`bench/content_scale.py` measures the content shards' search path, which runs under the
+Postgres authority, at 10^6 documents on a stack of its own (rung `L`), fits each figure's
+growth and judges every gate of a rung against its pass and fail line. The hosted rungs
+`H1`, `H2` and `H3` (10^8, 10^9 and 10^10 documents) refuse to start without their
+services' endpoints and `--approve-spend`, and create nothing; their legs are not in the
+harness yet.
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale plan --rung L
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale rig --vectors real.npy \
+    --real-queries real-queries.npy --out bench/out/content_scale/rig.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale run --rung L \
+    --rig bench/out/content_scale/rig.json --ingest-rate <documents a second> \
+    --out bench/out/content_scale/l.json
+PYTHONPATH=$PWD .venv/bin/python -m bench.content_scale judge --rung L \
+    --results bench/out/content_scale/l.json --results bench/out/content_scale/rig.json \
+    --model model.json
+```
+
+- `plan` prints the gates the rung judges on this build, the ones held back until the
+  build holds what they need, and the ones another harness reports. Free.
+- `rig` needs no server. At nested sizes of the held-out real vectors and of the
+  generator, it trains the IVF lists as the server's training does, probes them as the
+  server's candidate statement does, and records each query's recall and rows scanned. It
+  calibrates the generator below the held-out size and checks that it predicts that size's
+  figures within their intervals; a generator that fails the check is never pooled with
+  the real vectors. The fit shares one slope across sources, each with its own level, and
+  its interval comes from a bootstrap over the queries. At the generator's largest size it
+  holds 8.8 GB of int8 vectors.
+- `run` draws its corpus from the generator the `--rig` output checked, and refuses one
+  that failed the check. It loads the corpus through the content writers onto the
+  ClickHouse and Postgres in its environment, which must be the ladder's own and migrated:
+  it refuses a content directory that holds another org.
+- The stack's ClickHouse keeps its parts on an object store behind a cache disk, its default
+  storage policy: S3 behind a cache disk, as ClickHouse Cloud does, or the local object
+  store of `dev/clickhouse-shard/`. `run` refuses a shard table on any other disk, where no
+  cache stands between a search and its parts. A cold search fetches its parts only from a
+  remote object store such as S3: a local object store's files stay in the operating
+  system's page cache, which no dropped cache empties, so there `run` records the cold rows
+  and `judge` fails the cold gate as not measured. An S3-compatible store on the stack's own
+  host serves its objects from that page cache too, yet `system.disks` names it `S3`, so
+  `judge` takes its cold rows as remote: inject S3-like latency in front of it, or the cold
+  gate's first judged run is `H1`'s. For `dev/clickhouse-shard/`'s store, mount its
+  `storage.xml` under `config.d` and its `profile.xml` under `users.d`, with a later
+  `config.d` file that raises `max_server_memory_usage` and the cache's `max_size`, which
+  are sized for the fault gate, to fit the rung.
+- `run` runs `--in-flight` writes at once, each of `--batch` documents of one namespace. The
+  load is CPU-bound in the harness's one process, mostly in the writers' batch work: about
+  50 ms of CPU a document, so about 14 hours for 10^6 documents. With `--resume` it
+  continues a run on the same stack, `--rig` and `--out`: a document already written is not
+  drawn again, only its vectors that did not land are sent, and the rows the `--out` file
+  holds are kept. It refuses an `--out` file that holds a run of another generator,
+  `--documents`, `--seed`, `--queries` or `--ingest-rate`.
+- One document in 2,000 is namespace-wide: every reader reads it, and the term statistics
+  count it, as they count namespace-wide documents alone. The others are access-listed.
+  The first namespace holds 3 documents in 10, so at 10^6 documents its slice passes the
+  exhaustive-read threshold; `run` waits for each slice's training and records on each row
+  whether each namespace was read through its lists or whole.
+- `run` waits for the term statistics to settle and refreshes them, then computes the exact
+  hybrid truth for each class and reader share with the statistics the server keeps. It runs
+  each cell warm, after a warm-up pass, with the shards' file caches dropped, and fully
+  cold, the early page in one pass and the complete answer in another. Each search's bytes
+  read, the bytes the filesystem cache read from the object store and served itself, its CPU
+  and its S3 GETs (none on a local object store) come from `system.query_log` under a tag of
+  its own. With `--ingest-rate` a writer process of its own adds documents at that rate
+  while the searches run, so its work never delays a timed search; the searches start once
+  its first batch has landed. The rate it reached counts the batches that landed in order,
+  over their schedule. The results are saved after each row. On a local object store it
+  spends nothing.
+- `judge` merges the results files, reads from the model file the lines measured or priced
+  before the harness, the cost model's other lines and the reference ingest rate
+  (`bench/content_scale_gates.py`'s `Model`), and exits 1 on a fail. A gate whose section
+  no file holds fails as not measured.
 
 ### Documents class run
 

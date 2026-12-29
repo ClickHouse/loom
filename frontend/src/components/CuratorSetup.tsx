@@ -30,21 +30,39 @@ export function unmetSetup(setup: CuratorSetup[] | undefined, mode: string | und
 export function curatorAllowance(budget: CuratorBudget): string {
   if (budget.unavailable) return "The namespace's daily cost cap could not be read.";
   if (budget.cap_usd <= 0) return "This namespace has no daily cost cap, so the curator's model calls are not capped.";
-  return `The curator's model calls may spend up to $${budget.curator_cap_usd.toFixed(2)} in 24 hours, its share of this namespace's $${budget.cap_usd.toFixed(2)} daily cost cap.`;
+  return `The daily limit for Curator’s model calls is $${budget.curator_cap_usd.toFixed(2)} within this namespace’s $${budget.cap_usd.toFixed(2)} daily limit.`;
 }
 
-/** The prerequisites that are not met, each in the server's words with what it is needed
- *  for and who can change it: an entry a draftable question needs stops no pass and no
- *  opinion. An empty list draws nothing. */
+// Setup titles describe success. Reading one as a status can say an inactive worker is on.
+const MISSING = new Map([
+  ["deployment_on", "Scheduled reviews are disabled for this deployment"],
+  ["fleet_ready", "All servers must support scheduled reviews"],
+  ["mode", "Scheduled reviews are off in this namespace"],
+  ["restricted_serve", "Workers need permission to read this namespace"],
+  ["provider", "No model provider is configured for this deployment"],
+  ["model_on", "The organization must allow model calls"],
+  ["under_cap", "Curator needs budget for model calls. Check the namespace’s daily limit and Curator’s share"],
+  ["guide", "Curator needs a team guide in this namespace"],
+  ["gaps_on", "Knowledge gaps are off for this deployment"],
+  ["capture_on", "This namespace must allow saving search text"],
+  ["shared_documents", "Curator needs a shared document in this namespace"],
+  ["under_draft_cap", "Curator needs room in the queue of drafted answers"],
+]);
+
+function missing(setup: CuratorSetup) {
+  return MISSING.get(setup.code) ?? `The requirement “${setup.title}” is unmet`;
+}
+
+/** Show what is missing, which feature needs it and who can change it. */
 export function UnmetSetup({ entries }: { entries: CuratorSetup[] }) {
   if (entries.length === 0) return null;
   return (
     <div className="text-sm">
-      <p className="m-0">Not met yet:</p>
+      <p className="m-0">What’s missing</p>
       <ul className="m-0 mt-1 list-disc space-y-0.5 pl-5">
         {entries.map((s) => (
           <li key={s.code}>
-            {s.title}.{" "}
+            {missing(s)}.{" "}
             <span className="text-text-muted">
               Needed for {NEEDED_FOR[s.needed_for] ?? s.needed_for}. {CHANGED_BY[s.changed_by] ?? s.changed_by} can
               change this.

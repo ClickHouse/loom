@@ -52,6 +52,7 @@ from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
+from server.core.principals import subject_in
 from server.core.read_envelope import (
     Applied,
     BudgetCutReason,
@@ -1554,7 +1555,7 @@ def _cursor_scope(org: str, namespace: str) -> tuple[str, ...]:
     """The scope a links cursor is bound to: the op, the org and namespace it read, and
     the caller, so another caller's cursor reads back as not issued."""
     auth = current_auth()
-    return ("knowledge.get", org, namespace, (auth.subject or "") if auth is not None else "")
+    return ("knowledge.get", org, namespace, subject_in(auth, org) if auth is not None else "")
 
 
 def _digest(seeds: Sequence[str], req: LinksRequest) -> str:
@@ -2709,8 +2710,9 @@ async def owned_ends(
 async def lineage_holders(org: str, address: str) -> list[Address]:
     """Where each decision whose lineage holds a `restates` or `revises` link to the
     decision `address` stores it, and its address, in every namespace and with no reach
-    check: only the lineage writer reads it, to send each such decision's set without the
-    link once `address` is purged. At most `LINEAGE_HOLDERS_MAX`; one keyed read."""
+    check: only the lineage writer reads it, to send each such decision's set once
+    `address` is purged, without the link, or with it naming where a move put the
+    decision. At most `LINEAGE_HOLDERS_MAX`; one keyed read."""
     with query_step_tag("knowledge.links.lineage_holders"), decision_reads():
         return await store.holders_at(
             org,

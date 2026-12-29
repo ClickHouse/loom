@@ -4,13 +4,15 @@ code.impact pages its radius per hop and reports the true per-hop counts."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
 from server.code.app.symbol import dispatch, gate, graph, impact
+from server.code.app.symbol.edges import CallerReads
 from server.code.domain.extract.extractor_stamp import extractor_stamp, stage_stamps
 from server.code.domain.index import epistemic as ep
 from server.settings import settings
@@ -136,7 +138,10 @@ class _Repo:
         self.scip_paths = {"src/A.cpp"} if scip_paths is None else scip_paths
         self.repairs: dict[str, str] | Exception = {}
         self.coverage_asked: list[list[str]] = []
+        self.freshness_asked: list[list[str]] = []
+        self.stale_paths: set[str] = set()
         self.edge_limits: list[int] = []
+        self.frontiers: list[tuple[str, ...]] = []
 
     async def all_state(self, org: str, ns: str) -> dict[str, Any]:
         # the rows are the running parser's, re-extracted in full
@@ -161,6 +166,7 @@ class _Repo:
         per_match=None,
     ):
         self.edge_limits.append(limit)
+        self.frontiers.append(tuple(ids))
         if direction != "callers":
             return []
         return [e for sid in ids for e in self.callers.get(sid, [])]
@@ -173,7 +179,8 @@ class _Repo:
         return {p for p in paths if p in self.scip_paths}
 
     async def scip_stale_paths(self, org, ns, paths):
-        return {p for p in paths if p in getattr(self, "stale_paths", set())}
+        self.freshness_asked.append(list(paths))
+        return {p for p in paths if p in self.stale_paths}
 
     async def get_states(self, org, ns, keys):
         assert (org, ns) == ("o", "n")
@@ -238,7 +245,7 @@ def intel(monkeypatch: pytest.MonkeyPatch):
     return graph
 
 
-async def _impact(h, repo, **fields):
+async def _impact(h: Any, repo: Any, **fields: Any) -> Any:
     from server.code.api.models_symbol import CodeImpactInput
 
     with patch.object(h, "CodeRepo", return_value=repo):
@@ -279,6 +286,75 @@ async def test_impact_marks_a_stale_seed_file_as_a_lower_bound(intel, shape) -> 
     out = await _impact(impact, repo, **shape)
     assert out.epistemic == "lower_bound"
     assert out.causes == ["scip_stale_files"]
+    assert repo.frontiers == [("sA",), ("c1", "c2")]
+
+
+async def test_the_walks_can_end_at_different_depths_and_read_a_new_request_again(
+    intel: Any,
+) -> None:
+    repo = _Repo()
+    out = await _impact(impact, repo, name="DB::A::insert", depth=1)
+    assert out.by_hop_counts == {1: 2}
+    assert repo.frontiers == [("sA",), ("c1", "c2")]
+    repo.callers["sA"].pop()
+    out = await _impact(impact, repo, name="DB::A::insert")
+    assert out.by_hop_counts == {1: 1, 2: 3}
+    assert repo.frontiers[2:] == [("sA",), ("c1",)]
+
+
+async def test_a_larger_radius_does_not_raise_the_test_read_limit(intel: Any) -> None:
+    repo = _Repo()
+    await _impact(impact, repo, name="DB::A::insert", per_hop_limit=500)
+    assert sorted(repo.edge_limits) == [300, 300, 500, 500]
+
+
+async def test_concurrent_and_completed_hops_keep_the_raw_cap_and_order() -> None:
+    repo = Mock()
+    edge = _edge("c1", "sA", "DB::C1::run", "DB::A::insert")
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        started.set()
+        await release.wait()
+        return [edge, {**edge, "tier": "treesitter"}]
+
+    repo.edges_for_symbols = AsyncMock(side_effect=read)
+    callers = CallerReads(repo, "org", "ns")
+    ids = ["sA", "sB"]
+    one = asyncio.create_task(callers.read(ids, 2))
+    await started.wait()
+    two = asyncio.create_task(callers.read(list(ids), 2))
+    await asyncio.sleep(0)
+    release.set()
+    assert await one == await two == await callers.read(ids, 2) == ([edge], True)
+    repo.edges_for_symbols.assert_awaited_once()
+    await callers.read(list(reversed(ids)), 2)
+    assert await callers.read(ids, 3) == ([edge], False)
+    assert repo.edges_for_symbols.await_count == 3
+
+
+async def test_cancelling_the_walks_cancels_the_shared_read() -> None:
+    repo = Mock()
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def read(*args: Any, **kwargs: Any) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    repo.edges_for_symbols = AsyncMock(side_effect=read)
+    callers = CallerReads(repo, "org", "ns")
+    both = asyncio.gather(callers.read(["id"], 300), callers.read(["id"], 300))
+    await started.wait()
+    both.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await both
+    assert stopped.is_set()
+    repo.edges_for_symbols.assert_awaited_once()
 
 
 async def test_impact_does_not_mark_a_treesitter_only_seed_as_scip_stale(intel) -> None:
@@ -300,7 +376,31 @@ async def test_impact_treesitter_only_seed_reads_coverage_once(intel) -> None:
     repo = _Repo(scip_paths=set(), seed_tier="treesitter")
     out = await _impact(impact, repo, name="DB::A::insert")
     assert repo.coverage_asked == [["src/A.cpp"]]
+    assert repo.freshness_asked == []
     assert out.epistemic == "lower_bound" and out.causes == ["treesitter_only_files"]
+
+
+async def test_a_parser_seed_still_checks_marks_and_repair_state(intel: Any) -> None:
+    repo = _Repo(scip_paths=set(), seed_tier="treesitter")
+    repo.repairs = {"dependents_owed": "1"}
+
+    async def marks(org: str, ns: str) -> set[str]:
+        assert (org, ns) == ("o", "n")
+        return {"src/elsewhere.cpp"}
+
+    with patch.object(repo, "scip_stale_sample", marks):
+        out = await _impact(impact, repo, name="DB::A::insert")
+    assert repo.freshness_asked == []
+    assert out.epistemic == "lower_bound"
+    assert {"scip_stale_files", "repair_pending", "treesitter_only_files"} <= set(out.causes)
+
+
+async def test_a_parser_seed_checks_the_compiler_watermark_when_coverage_exists(intel: Any) -> None:
+    repo = _Repo(scip_paths={"src/A.cpp"}, seed_tier="treesitter")
+    repo.stale_paths = {"src/A.cpp"}
+    out = await _impact(impact, repo, name="DB::A::insert")
+    assert repo.freshness_asked == [["src/A.cpp"]]
+    assert (out.epistemic, out.causes) == ("lower_bound", ["scip_stale_files"])
 
 
 async def test_impact_empty_treesitter_walk_is_a_lower_bound(intel) -> None:
@@ -830,6 +930,20 @@ async def test_a_scip_edge_from_a_file_changed_since_the_compiler_run_is_no_proo
     assert "src/X.cpp" in out.note and "stale" in out.note
 
 
+async def test_a_compiler_edge_needs_its_watermark_even_with_a_parser_seed(intel: Any) -> None:
+    from server.code.api.models_symbol import CodeCallersInput
+
+    repo = _Repo(scip_paths=set(), seed_tier="treesitter")
+    repo.stale_paths = {"src/X.cpp"}
+    with patch.object(intel, "CodeRepo", return_value=repo):
+        out = await intel.handle_code_callers(
+            CodeCallersInput(org="o", namespace="n", name="DB::A::insert", include_ambiguous=False)
+        )
+    assert len(repo.freshness_asked) == 1 and "src/X.cpp" in repo.freshness_asked[0]
+    assert out.epistemic == "lower_bound"
+    assert {"scip_stale_files", "treesitter_only_files"} <= set(out.causes)
+
+
 async def test_a_failed_staleness_read_never_claims_exact(intel) -> None:
     from server.code.api.models_symbol import CodeCallersInput
 
@@ -965,6 +1079,16 @@ async def test_a_symbol_defined_in_two_files_is_checked_in_both(intel, rows) -> 
     out = await _callees(intel, repo, depth=2)
     assert (out.epistemic, out.causes) == ("lower_bound", ["scip_stale_files"])
     assert "src/B.cpp" in out.note and "src/Moved.cpp" not in out.note
+
+
+async def test_a_parser_only_expansion_skips_the_watermark(intel: Any) -> None:
+    repo = _CalleeRepo(
+        stale={"src/B.cpp"}, callee_tier="treesitter", covered=frozenset({"src/A.cpp"})
+    )
+    out = await _callees(intel, repo, depth=2)
+    assert (out.epistemic, out.causes) == ("exact", [])
+    assert repo.freshness_asked == [["src/A.cpp"]]
+    assert repo.coverage_asked == [["src/B.cpp"]]
 
 
 async def test_a_stale_parser_row_counts_unless_a_read_finds_no_compiler_tier_there(

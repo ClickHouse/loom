@@ -925,6 +925,11 @@ _STAMP = (
     "the ledger's own entry, the source the request proved: no argument is copied under it, "
     "and it stays as written"
 )
+_RERANKER = (
+    "a reranker's name, as the call sent it where the op's field takes it and the name is at "
+    "most 200 characters of letters, digits and `._:/-`: the empty name, `none`, a builtin "
+    "alone or with a model's or an alias's name, or a configured endpoint's name"
+)
 # The entries under a kept name that the scrub leaves as written: what each holds, and the
 # ops whose field of that name, of a type that can hold text, was read to say so.
 _REVIEWED: dict[str, tuple[str, str]] = {
@@ -944,7 +949,6 @@ _REVIEWED: dict[str, tuple[str, str]] = {
         "code.paths_ingest code.paths_status code.reindex code.calibrate code.coverage.watch "
         "code.coverage.unwatch code.diagram code.hook_events code.rename_plan",
     ),
-    "format": (_LABEL, "profile.render"),
     "mid_model": (_LABEL, "memory.ask"),
     "mid_routes": (_LABEL, "memory.ask"),
     "out_abstain_code": (_WORD, "knowledge.search search.query"),
@@ -994,7 +998,7 @@ _REVIEWED: dict[str, tuple[str, str]] = {
     ),
     "out_verdict_counts": (_MAP, "knowledge.citations.check"),
     "rerank": (
-        _LABEL,
+        _RERANKER,
         "memory.search memory.search_trace knowledge.search search.query code.search code.ask",
     ),
     "route": (_LABEL, "ui.vitals"),
@@ -1078,13 +1082,13 @@ def test_every_kept_name_an_op_declares_as_text_is_rewritten_or_reviewed() -> No
         order: Word | None = None
         sections: Open | None = None
         # A name `_REVIEWED` holds for other ops on each side, and one the scrub rewrites.
-        format: str = ""
+        route: str = ""
         scope: str = ""
         # A field read under an alias that is a kept name, where its own name is none.
         shown: str = Field(default="", alias="fresh")
 
     made_up = _text_under_a_kept_name([("made.up", "", MadeUp), ("made.up", RESULT_PREFIX, MadeUp)])
-    kept = ("top_k", "depth", "offset", "order", "sections", "format", "fresh")
+    kept = ("top_k", "depth", "offset", "order", "sections", "route", "fresh")
     assert made_up.keys() == {p + n for n in (*kept, "scope") for p in ("", RESULT_PREFIX)}
     assert _unread(made_up) == sorted(
         f"{p}{n} of made.up" for n in kept for p in ("", RESULT_PREFIX)
@@ -1138,7 +1142,5 @@ def test_a_row_holds_text_under_a_kept_name_only_where_the_census_lists_the_fiel
             held[shape] |= {(name, op.name) for name in names}
     assert held["map"] == set()
     # The labels the census reviews stand where their op's field takes the text.
-    assert {("build", "ui.vitals"), ("route", "ui.vitals"), ("format", "profile.render")} <= held[
-        "text"
-    ]
+    assert {("build", "ui.vitals"), ("route", "ui.vitals")} <= held["text"]
     assert {name for name, _ in held["text"]} <= _REVIEWED.keys() | memory_steps._ARGS_NAMED

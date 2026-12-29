@@ -1,0 +1,25 @@
+{
+  "op": "memory.set",
+  "answer": {
+    "version": 1,
+    "memory_id": "mem-launch",
+    "namespace": "handbook",
+    "status": "created",
+    "withheld": {
+      "reason": "derived_from_mirror",
+      "message": "Kept in your own scope: it draws on an item only you may open.",
+      "kept_in": {
+        "namespace": "handbook",
+        "user_id": "member-1@example.com"
+      },
+      "ways_forward": [
+        {
+          "route": "publish_in_dashboard",
+          "link": "https://loom.example.com/memory/mem-launch"
+        }
+      ],
+      "items": ["drive://platform-team/launch-plan"],
+      "items_total": 1
+    }
+  }
+}

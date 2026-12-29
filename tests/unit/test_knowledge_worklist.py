@@ -9,14 +9,16 @@ drafts leave a withheld copy out of both the count and the page. Its lister of t
 channels waiting for their notice: one entry a channel, the longest waiting first, a
 channel a confirmation settled left out before the next turn. Its lister of the observed
 sources where people wait to be listed: one entry a source, the longest waiting first,
-naming the cadence that lists everyone and no person. The statements run against
-ClickHouse in tests/integration/test_namespace_worklist.py."""
+naming the cadence that lists everyone and no person. Its listers of the sources due an
+acknowledgement or a declaration: one entry a source, the earliest deadline first. The
+statements run against ClickHouse in tests/integration/test_namespace_worklist.py."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -30,9 +32,11 @@ from server.knowledge.domain import sections
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.drafts import OpenCounts, OpenRow
 from server.knowledge.domain.reports import OPEN_STATES, ReportPage
-from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource
+from server.knowledge.domain.source_controls import defaults
+from server.knowledge.domain.sources import OBSERVED_ACCESS, KnowledgeSource, WorkerSourceHistory
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import reports as reports_store
+from server.knowledge.store.source_controls import controls_row
 from server.memory.app import worklist as worklist_app
 from server.memory.domain.worklist import KINDS, Caller, Entry
 from server.observability import degradations
@@ -299,18 +303,57 @@ def test_a_caller_below_admin_never_reaches_the_report_reads(
 # ---- Stale sections ----
 
 
-class _Marks:
-    """The namespace's open marks that alarm, oldest first, and the parse records of their
-    documents. The two mark reads answer as their statements do: without the rows of the
-    copies their `exclude` term leaves out, before the cap or limit."""
+# The hash and version of the text the indexed document's parse record was built from.
+PARSED = ("5f" * 32, 3)
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
+
+class _Marks:
+    """The namespace's open marks that alarm, oldest first, the parse records of their
+    documents and the class each live document stores (`classes`; a document it does not
+    name has no live row). `head` and `parsed`: the hash and version of each live
+    document's text and of the text the indexed document's record was built from, the
+    same unless a test moves one. The two mark reads answer as their statements do:
+    without the rows of the copies their `exclude` term leaves out, before the cap or
+    limit."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        rows: list[dict[str, Any]],
+        classes: dict[str, str] | None = None,
+        *,
+        head: tuple[str, int] = PARSED,
+        parsed: tuple[str, int] = PARSED,
+    ) -> None:
         self.rows = rows
+        self.classes = classes or {}
+        self.head, self.parsed = head, parsed
         self.counted: list[int] = []
         self.indexed: list[list[tuple[str, str]]] = []
+        self.classed: list[list[str]] = []
         monkeypatch.setattr(knowledge_worklist.document_marks, "open_count", self.open_count)
         monkeypatch.setattr(knowledge_worklist.document_marks, "open_oldest", self.open_oldest)
         monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", self.index)
+        monkeypatch.setattr(knowledge_worklist.documents_repo, "head_columns", self.heads)
+
+    async def heads(
+        self, org: str, namespace: str, uris: list[str], columns: tuple[str, ...], *, deleted: bool
+    ) -> dict[str, dict[str, Any]]:
+        """The live head of each of `uris` that has one, as `documents.head_columns`."""
+        assert (columns, deleted) == (("source_class", "content_sha256"), False)
+        self.classed.append(uris)
+        sha, version = self.head
+        return {
+            u: {
+                "source_uri": u,
+                "version": version,
+                "superseded_at": None,
+                "source_class": self.classes[u],
+                "content_sha256": sha,
+            }
+            for u in uris
+            if u in self.classes
+        }
 
     async def open_count(self, org: str, namespace: str, cap: int, *, exclude: Term) -> int:
         self.counted.append(cap)
@@ -329,8 +372,13 @@ class _Marks:
     async def index(self, org: str, keys: list[tuple[str, str]]) -> dict[Any, Any]:
         self.indexed.append(keys)
         text = "# Guide\n## Auth\n\nbody\n"
+        sha, version = self.parsed
         return {
-            k: {"sections": sections.to_record(sections.keyed(k[1], text, []))}
+            k: {
+                "content_sha256": sha,
+                "doc_version": version,
+                "sections": sections.to_record(sections.keyed(k[1], text, [])),
+            }
             for k in keys
             if k[1] == "doc://indexed.md"
         }
@@ -388,6 +436,99 @@ def test_stale_section_entries_oldest_first_with_address_and_mark_id(
     assert [e.waiting_since for e in entries] == [FILED + timedelta(days=n) for n in range(3)]
     assert not [e for e in entries if "a1b2c3d4e5f6" in str(e) or "Ada" in str(e)]
     assert reads.indexed == [[("n", "doc://indexed.md"), ("n", "doc://plain.md")]]
+
+
+@pytest.mark.parametrize(
+    ("stored", "named"),
+    [
+        ("imported", "imported"),
+        ("external", "external"),
+        # A document that stores no class, or one Loom does not know, is read as copied.
+        ("", "imported"),
+        ("legacy", "imported"),
+        # No live row says who wrote the headings the mark still holds.
+        (None, "imported"),
+        ("asserted", None),
+        ("derived", None),
+    ],
+)
+def test_a_stale_section_names_the_copied_class_of_the_document_whose_headings_it_spells(
+    monkeypatch: pytest.MonkeyPatch, stored: str | None, named: str | None
+) -> None:
+    """Fails when an entry whose label spells a heading of a document copied from outside
+    Loom, or of one whose class Loom cannot tell, names no class or another, so a reader
+    serves that heading as text written in Loom; when an entry of a document written in
+    Loom names a class; when an entry of the whole document, which quotes no heading,
+    names one; or when the class is read of a document no label quotes."""
+    auth = sections.keyed("doc://indexed.md", "# Guide\n## Auth\n\nbody\n", [])[1]
+    classes = {"doc://whole.md": "imported"}
+    if stored is not None:
+        classes["doc://indexed.md"] = stored
+    reads = _Marks(
+        monkeypatch,
+        [
+            _open("doc://indexed.md", auth.key, ("Guide", "Auth"), 0),
+            _open("doc://indexed.md", "", (), 1),
+            _open("doc://whole.md", "", (), 2),
+        ],
+        classes,
+    )
+    _, _, entries = asyncio.run(
+        knowledge_worklist.stale_sections("o", "n", 10, Caller("viewer", "bob"))
+    )
+    assert [(e.target_key, e.label, e.source_class) for e in entries] == [
+        ("doc://indexed.md", "Auth", named),
+        ("doc://indexed.md", "(whole document)", None),
+        ("doc://whole.md", "(whole document)", None),
+    ]
+    assert reads.classed == [["doc://indexed.md"]]
+
+
+OTHER_TEXT = ("6a" * 32, 4)
+
+
+@pytest.mark.parametrize(
+    ("uri", "indexed", "head", "parsed", "named"),
+    [
+        # The index of the live text spelled the label: the document's class reads it.
+        ("doc://indexed.md", True, PARSED, PARSED, None),
+        # A write that left the text moved the document's version only.
+        ("doc://indexed.md", True, (PARSED[0], 4), PARSED, None),
+        # A record stored without a hash is the live text's by its version.
+        ("doc://indexed.md", True, PARSED, ("", 3), None),
+        ("doc://indexed.md", True, (PARSED[0], 4), ("", 3), "imported"),
+        # The index is of another text than the live one.
+        ("doc://indexed.md", True, OTHER_TEXT, PARSED, "imported"),
+        # The index holds no such section, or the document has no index: the label is
+        # the path the mark stored.
+        ("doc://indexed.md", False, PARSED, PARSED, "imported"),
+        ("doc://plain.md", False, PARSED, PARSED, "imported"),
+    ],
+)
+def test_a_stale_section_label_the_live_index_did_not_spell_names_imported(
+    monkeypatch: pytest.MonkeyPatch,
+    uri: str,
+    indexed: bool,
+    head: tuple[str, int],
+    parsed: tuple[str, int],
+    named: str | None,
+) -> None:
+    """Fails when a label that spells the path its mark stored, or a section index of
+    another text than the live document's, is read by the class the document stores:
+    that class describes the live text only, so such a label names `imported`; or when a
+    label the live text's index spelled names a class for a document written in Loom."""
+    auth = sections.keyed("doc://indexed.md", "# Guide\n## Auth\n\nbody\n", [])[1]
+    _Marks(
+        monkeypatch,
+        [_open(uri, auth.key if indexed else "k9", ("Guide", "Auth"), 0)],
+        {uri: "asserted"},
+        head=head,
+        parsed=parsed,
+    )
+    _, _, (entry,) = asyncio.run(
+        knowledge_worklist.stale_sections("o", "n", 10, Caller("viewer", "bob"))
+    )
+    assert (entry.label, entry.source_class) == ("Auth" if indexed else "Guide > Auth", named)
 
 
 def test_withheld_copies_take_no_place_of_the_stale_count_or_page(
@@ -710,7 +851,9 @@ class _Channels:
     hash of each source's notice as it reads now (`notice`); `asked` holds whether each
     read ran under sequential reads, and `noticed` the sources whose notice was built. A
     source whose copies live in the namespace's mirror keeps its state in its own row of
-    the `mirror` ('' when the namespace has none), keyed by its id."""
+    the `mirror` ('' when the namespace has none), keyed by its id. `controls` holds each
+    source's controls row by name, and `controls_read` the names each read of them asked
+    for."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.sources: list[KnowledgeSource] = []
@@ -719,7 +862,12 @@ class _Channels:
         self.notice = "a" * 64
         self.noticed: list[str] = []
         self.mirror = MIRROR
+        self.controls: dict[str, dict[str, Any]] = {}
+        self.controls_read: list[list[str]] = []
         monkeypatch.setattr(knowledge_worklist, "sources_store", self)
+        monkeypatch.setattr(
+            knowledge_worklist.mining_view.controls_store, "read_controls", self.read_controls
+        )
         monkeypatch.setattr(knowledge_worklist.slack_sources, "store", self)
         monkeypatch.setattr(knowledge_worklist.slack_sources.mirrors, "live_mirror", self.live)
         monkeypatch.setattr(
@@ -744,6 +892,13 @@ class _Channels:
     async def live(self, org: str, namespace: str) -> str:
         assert (org, namespace) == ("o", "n")
         return self.mirror
+
+    async def read_controls(
+        self, org: str, namespace: str, names: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        assert (org, namespace) == ("o", "n")
+        self.controls_read.append(sorted(names))
+        return {n: self.controls[n] for n in names if n in self.controls}
 
     async def read_follow_states(
         self, org: str, namespace: str, names: dict[str, str]
@@ -773,9 +928,9 @@ def _channels(limit: int = 10) -> tuple[int, bool, list[Entry]]:
 def test_each_waiting_channel_is_one_entry_naming_its_source_the_longest_waiting_first(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when an entry names anything but the source, the channel's id and name and
-    when it began to wait, or when the entries are not the longest waiting first across
-    the sources."""
+    """Fails when an entry names anything but the source, the channel's id and name, the
+    class that label is read by and when it began to wait, or when the entries are not
+    the longest waiting first across the sources."""
     store = _Channels(monkeypatch)
     store.add(_slack("eng"), {"C0API": _pending("eng-api", 2), "C0WEB": _pending("eng-web", 0)})
     store.add(_slack("ops"), {"C0OPS": _pending("", 1)})
@@ -791,6 +946,8 @@ def test_each_waiting_channel_is_one_entry_naming_its_source_the_longest_waiting
         state="pending_notice",
         label="#eng-web",
         waiting_since=datetime.fromisoformat(WAITED).replace(tzinfo=None),
+        # The label is the workspace's text, as every copy the sync writes of it is.
+        source_class="imported",
     )
     # A channel whose name was not read yet is labelled by its id.
     assert [(e.target_key, e.ref, e.label) for e in entries] == [
@@ -798,6 +955,7 @@ def test_each_waiting_channel_is_one_entry_naming_its_source_the_longest_waiting
         ("ops", "C0OPS", "#C0OPS"),
         ("eng", "C0API", "#eng-api"),
     ]
+    assert {e.source_class for e in entries} == {"imported"}
     assert [e.waiting_since.hour for e in entries] == [9, 10, 11]
     # Both reads after the caller's own writes: a confirmation just made is seen.
     assert store.asked == [("list", True), ("states", True)]
@@ -896,6 +1054,35 @@ def test_a_read_channel_waiting_for_the_mining_notice_is_listed_with_its_state(
         [("C0ITEM", "mining_pending_notice", 10), ("C0WEB", "pending_notice", 12)],
     )
     assert entries[0].kind == "channel_pending_notice"
+
+
+def test_a_per_item_source_waits_for_the_mining_notice_by_its_controls_switch_read_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a source whose copies live in the namespace's mirror is judged to mine by
+    the switch its row stores, which every such source added before it could mine holds
+    on, instead of the one in its controls; or when the controls are read once a source
+    instead of once for the namespace."""
+    store = _Channels(monkeypatch)
+    private = {"private_channels": {"access": "members"}}
+    item = {"type": "channel", "id": "G0ITEM", "read_from": _at(0)}
+    reading = {"read_from": _at(0), "status": "ok", "mining_notice": "pending"}
+    on, off = (
+        _slack(name, [item], access="mirrored", kind_options=private, mine_decisions=True)
+        for name in ("secret", "quiet")
+    )
+    for src in (on, off):
+        store.add(src, {"G0ITEM": {"name": "design", **reading}}, mining_on_at=_at(1))
+    switched = dataclasses.replace(
+        defaults("slack", on.source_id), mining_json='{"mine_decisions": true}'
+    )
+    store.controls[on.name] = controls_row(on, switched, "", actor="ann", version=1)
+    total, _, entries = _channels()
+    assert (total, [(e.target_key, e.ref, e.state) for e in entries]) == (
+        1,
+        [("secret", "G0ITEM", "mining_pending_notice")],
+    )
+    assert store.controls_read == [["quiet", "secret"]]
 
 
 def test_a_private_source_s_waiting_channels_are_read_from_its_mirror_row_and_listed(
@@ -1052,3 +1239,79 @@ def test_a_count_of_observed_sources_waiting_answers_the_whole_count_and_lists_n
     waiting = {s.name: observed_cadence.Waiting(since, 1800) for s in sources}
     assert _observed_waiting(monkeypatch, sources, waiting, limit=0)[0] == (3, False, [])
     assert _observed_waiting(monkeypatch, [], {})[0] == (0, False, [])
+
+
+# -- the sources due an acknowledgement or a declaration ---------------------------------
+
+
+def _due(name: str, kind: str = "gdrive", **over: Any) -> KnowledgeSource:
+    """A source read by every reader of the namespace, as the list read answers it."""
+    return KnowledgeSource(
+        org="o",
+        namespace="n",
+        name=name,
+        kind=kind,
+        source_id=f"id-{name}",
+        config={},
+        created_at=datetime.fromisoformat(WAITED),
+        **{"items": [{"type": "folder", "id": "f1"}], "credential_mode": "shared", **over},
+    )
+
+
+def test_due_sources_are_the_earliest_deadline_first_by_what_they_lack(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the sources due an acknowledgement are not the earliest deadline first
+    with those holding none last, when a worker source due a declaration is listed among
+    them or one due an acknowledgement among the declarations, when a label does not name
+    the deadline as the entry's state reads it, or when the limit cuts the count."""
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    monkeypatch.setattr(knowledge_worklist.collection_wide_ack, "utc_now", lambda: now)
+
+    def at(days: int) -> str:
+        return (now + timedelta(days=days)).isoformat()
+
+    worker = {
+        "credential_mode": "worker",
+        "worker_subject": "sa:o:reader",
+        "worker_history": WorkerSourceHistory("", "mcp", "{}", "[]", "{}"),
+    }
+    sources = [
+        _due("late", ack_due_at=at(20)),
+        _due("none"),
+        _due("early", ack_due_at=at(2)),
+        _due("past", ack_due_at=at(-3)),
+        _due("done", collection_wide_ack={"at": WAITED, "reader_count": 2}),
+        _due("notes", kind="mcp", ack_due_at=at(9), **worker),
+    ]
+
+    async def listed(org: str, namespace: str) -> list[KnowledgeSource]:
+        return sources
+
+    monkeypatch.setattr(knowledge_worklist.sources_store, "list_sources", listed)
+    total, capped, acks = asyncio.run(knowledge_worklist.acknowledgements_due("o", "n", 10, ADMIN))
+    assert (total, capped) == (4, False)
+    assert [(e.target_key, e.kind, e.state, e.label) for e in acks] == [
+        ("past", "acknowledgement_due", "withheld", "withheld since 2026-05-29 00:00 UTC"),
+        ("early", "acknowledgement_due", "ack_due", "due by 2026-06-03 00:00 UTC, then withheld"),
+        ("late", "acknowledgement_due", "ack_due", "due by 2026-06-21 00:00 UTC, then withheld"),
+        (
+            "none",
+            "acknowledgement_due",
+            "ack_due",
+            "due; a later retirement pass sets its deadline",
+        ),
+    ]
+    assert {e.waiting_since for e in acks} == {datetime.fromisoformat(WAITED).replace(tzinfo=None)}
+    total, _, declarations = asyncio.run(knowledge_worklist.declarations_due("o", "n", 10, ADMIN))
+    assert total == 1
+    assert [(e.target_key, e.kind, e.state, e.label) for e in declarations] == [
+        (
+            "notes",
+            "declaration_due",
+            "declaration_due",
+            "due by 2026-06-10 00:00 UTC, then withheld",
+        )
+    ]
+    total, _, page = asyncio.run(knowledge_worklist.acknowledgements_due("o", "n", 2, ADMIN))
+    assert total == 4 and [e.target_key for e in page] == ["past", "early"]

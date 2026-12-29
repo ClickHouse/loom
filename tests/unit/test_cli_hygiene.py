@@ -188,8 +188,9 @@ def test_an_offline_native_mint_refuses_without_enrollment(
 
 def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
     """ClickHouse answers the doctor's HTTP probes; its session-search, outbound-host,
-    capped-source, setting-notice, mirror-readiness, governance-journal, sealed-value and
-    vector-copy reads, made with the server's client, report nothing."""
+    capped-source, setting-notice, due-acknowledgement, mirror-readiness,
+    governance-journal, sealed-value and vector-copy reads, made with the server's client,
+    report nothing."""
     monkeypatch.setattr(settings, "ch_host", "ch.example.com")
     monkeypatch.setattr(settings, "ch_port", 8443)
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
@@ -199,6 +200,8 @@ def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(doctor, "_doctor_sources_capped_check", lambda: capped)
     noticed = ("settings_notices", doctor.PASS, "no notice holds for a value in force")
     monkeypatch.setattr(doctor, "_doctor_settings_notices_check", lambda: noticed)
+    acked = ("collection_wide_ack", doctor.PASS, "no source is withheld or due soon")
+    monkeypatch.setattr(doctor, "_doctor_collection_wide_ack_check", lambda: acked)
     ready = ("mirror_readiness", doctor.PASS, "green: every prerequisite holds")
     monkeypatch.setattr(doctor, "_doctor_mirror_readiness_check", lambda: ready)
     journal = ("governance_journal", doctor.PASS, "journal on Postgres")

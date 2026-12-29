@@ -407,12 +407,12 @@ async def test_two_link_scopes_link_two_candidates_on_each_side(
     decision shown in its placement is compared with that scope no more: once both
     namespaces hold decisions, no link would form between them."""
     from server.knowledge.domain.addresses import decision_address
-    from server.memory.app import decisions as svc
+    from server.memory.domain.decision_scope import decision_key
 
     tag = uuid.uuid4().hex[:6]
     a, b = f"col-a-{tag}", f"col-b-{tag}"
     await _granted_to_everyone(org, a, b)
-    retries, backups = v.key(), svc.decision_key("design:fake", "Storage > Backups")
+    retries, backups = v.key(), decision_key("design:fake", "Storage > Backups")
     a_removed, b_removed = f"{a}#0:everyone", f"{b}#0:everyone"
 
     async def link_scopes(org: str, scope: Any) -> list[str]:

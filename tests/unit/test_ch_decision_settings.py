@@ -19,7 +19,7 @@ under a tombstone write has its own. The statements a purge or a hold release pi
 rows by, which read the legal holds in their own text, have one funnel each, and so has
 the head read of a document purge's hold check. The statements a hold update or release
 counts what it lets run by have one funnel each. The reads a hold release judges a group
-of free records by have three funnels.
+of free records by have four funnels.
 """
 
 from __future__ import annotations
@@ -233,6 +233,7 @@ from server.knowledge.store import (
     vector_recentre,
 )
 from server.knowledge.store import catalog as catalog_store
+from server.knowledge.store import chunks as chunk_store
 from server.knowledge.store import composites as composite_store
 from server.knowledge.store import decision_strata as decision_strata_store
 from server.knowledge.store import facet_query as facet_query_store
@@ -278,6 +279,7 @@ from server.memory.app import (
     decision_gates,
     decision_lineage_links,
     decision_lineage_write,
+    decision_moves,
     decision_people_read,
     decision_purge,
     decision_sample,
@@ -289,6 +291,7 @@ from server.memory.app import (
     labels,
     link_ends,
     person_identity,
+    records,
     run_reads,
     speaker_decisions,
 )
@@ -298,6 +301,7 @@ from server.memory.store import (
     Identity,
     MemoryRow,
     WriterKey,
+    conflict_resolver,
     conflicts,
     decision_sources,
     entity_records,
@@ -1699,6 +1703,34 @@ async def _hold_release_evaluator_reads(client: _SettingsRecorder) -> None:
     assert _sent_with(client) == [("SELECT state_key, state_value, detail FR", 1, 0)]
 
 
+async def _hold_release_second_judgement(client: _SettingsRecorder) -> None:
+    """The row of the source a group's records answered remove for privacy are judged by a
+    second time, as the release leg reads it right before their removal: the statement of
+    the first read again, at sequential consistency. With no row the evaluator of
+    `credential_revoked` answers remove both times with no statement, and the removal is
+    handed the record with a one-entry mapping keyed by the group's name and cause, no row
+    as both reads answer."""
+    handed: list[tuple[list[str], dict[tuple[str, str], Any]]] = []
+
+    async def removal(
+        org: str,
+        namespace: str,
+        records: Sequence[Removal],
+        sources: Mapping[tuple[str, str], Any],
+        held: HeldSet,
+        pass_id: str,
+        result: hold_release.LegResult,
+    ) -> None:
+        handed.append(([r.source_uri for r in records], dict(sources)))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(hold_release, "_remove_for_privacy", removal)
+        result = await _released_page("a", _free_record("credential_revoked"))
+    assert _sent_with(client) == [("SELECT org, namespace, name, source_id, ", 1, 0)] * 2
+    assert handed == [(["doc://made-up/one"], {("plans", "credential_revoked"): None})]
+    assert (result.kept, result.released, result.cancelled) == (0, 0, 0)
+
+
 async def _hold_reads_of_a_deleting_path(client: _SettingsRecorder) -> None:
     """The reads of a namespace's legal holds a deleting path asks before it deletes or
     keeps (`server.knowledge.store.legal_holds`), whoever calls them: the ten statements
@@ -2243,7 +2275,11 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(repo_admin, "account_change", claim)
         patch.setattr(repo_admin, "_namespace_taken", taken)
-        patch.setattr(repo_admin, "current_caller", lambda: ("ada", None))
+        patch.setattr(
+            repo_admin,
+            "current_auth",
+            lambda: SimpleNamespace(subject="ada", org="acme", wields_platform_admin=False),
+        )
         patch.setattr(repo_admin.reg, "read_registry", lambda: read(client))
         patch.setattr(repo_registry, "set_registry_repos", lambda *_: None)
         patch.setattr(repo_registry, "_LOADED_AT", repo_registry._LOADED_AT)
@@ -2270,8 +2306,9 @@ async def _repo_add_registry_read(client: _SettingsRecorder) -> None:
 
 
 async def _withheld_sources(client: _SettingsRecorder) -> None:
-    """The withhold cards of a namespace, which decide whether a native source's documents
-    are left out of every read."""
+    """The withhold cards of a namespace and its native sources past their
+    acknowledgement's deadline, which decide whether a native source's documents are left
+    out of every read."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(catalog_store, "withholding_cards", _WITHHOLDING_CARDS)
         await copy_freshness._read_withholding("acme", ["team"], client)
@@ -2447,6 +2484,53 @@ async def _decision_purge_reads(client: _SettingsRecorder) -> None:
         )
     assert group == []
     await decision_purge_store.residue("acme", "team", ["note:a"], {"note:a": {"m1"}}, ch=c)
+
+
+async def _decision_move_reads(client: _SettingsRecorder) -> None:
+    """What decides which decisions a source's switch moves or retires and what a move
+    copies or removes: the keys a source's documents hold edges to, their heads and edges,
+    whether a kept decision's documents have a copy in the mirror or the collection, a key
+    with no row at the source and no copy at the target, the keys whose copy landed,
+    the copies a stopped move left, by their rows and their edges, the key's memory
+    versions, every keyed copy's count, and the records a copy reads at both ends."""
+    m = decision_moves
+    stores = {"from_store": "team-items", "to_store": "team"}
+    record_id = "00000000-0000-4000-8000-00000000000b"
+    source_id = "00000000-0000-4000-8000-00000000000c"
+    docs = m._docs("team-items", "notes", source_id)
+    assert await m.dry_run("acme", "team-items", "notes", source_id=source_id) == m.MoveCounts()
+    assert await m._judge("acme", docs, ["k"]) == {}
+    assert await m._finish_gone("acme", ["k"], **stores, until=0.0) == {"k": "gone"}
+    head: Any = SimpleNamespace(memory_key="k", memory_id="00000000-0000-4000-8000-00000000000a")
+    # A decision a person stands behind, its item's copy read in the mirror and where the
+    # switch sends it.
+    edge: Any = SimpleNamespace(source_uri=f"page-1#{source_id}")
+    pinned = {"k": m._Judged(head, [edge], "pinned")}
+    assert await m._carried("acme", docs, pinned, sent_to="team") == ({}, set())
+    assert await m._strays("acme", {"k": str(head.memory_id)}, **stores) == set()
+    assert await m._copy_versions("acme", head, **stores) == (0, {str(head.memory_id)})
+    await m._copy_keyed("acme", "k", [str(head.memory_id)], **stores, scope="")
+
+    async def query_all(
+        sql: str, params: Any = None, settings: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        await _SettingsRecorder.query_all(client, sql, params, settings)
+        return [{"rid": record_id}] if "SELECT DISTINCT toString(record_id)" in sql else []
+
+    async def schema(org: str, namespace: str, name: str) -> tuple[str, list, dict, str]:
+        return "schema-1", [], {}, ""
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(client, "query_all", query_all)
+        patch.setattr(records, "_active_schema", schema)
+        copied = await records.copy_records(
+            "acme", "k", from_namespace="team-items", to_namespace="team", set_keys=m.WIDENED
+        )
+    assert copied == 0
+    # The target's records and the source's were both read: the copy passed its first read.
+    sent = [sql for sql, _ in client.sent]
+    assert any("AS rid, version FROM loom.memory_records" in sql for sql in sent), sent
+    assert any("toString(status) AS state FROM loom.memory_records" in sql for sql in sent), sent
 
 
 async def _decision_sample_rows(client: _SettingsRecorder) -> None:
@@ -2889,7 +2973,7 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
     """The handler's read, under the sources lease, of the digest the source holds: the
     recording client holds no source, so the call is refused."""
     with pytest.MonkeyPatch.context() as patch, invocation.bind({"transport": "mcp"}):
-        patch.setattr(assigned_sources, "current_caller", lambda: ("ada", None))
+        patch.setattr(assigned_sources, "caller_in", lambda _org: "ada")
         request = assigned_sources._request(_ASSIGNMENT)
         with pytest.raises(AuthInsufficientError):
             await assigned_sources._require_bound_over_mcp(request)
@@ -2975,6 +3059,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
     "decision purge reads": _decision_purge_reads,
+    "decision move reads": _decision_move_reads,
     "decision sample rows": _decision_sample_rows,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds
@@ -3287,6 +3372,14 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The statements a purge or a hold release picks its rows by, each a decision
     # statement in the store function that sends it, and the head tags a document purge's
     # hold check reads.
+    "kept memory sessions": _sequential(
+        lambda c: conflict_resolver.kept_session_ids(
+            "org-a",
+            "a",
+            {"00000000-0000-0000-0000-000000000001": "a" * 64},
+            ch=c,  # type: ignore[arg-type]
+        ),
+    ),
     "allowed memory pairs": _sequential(
         lambda c: conflicts.allowlisted_peers("org-a", "a", "limit", ch=c),  # type: ignore[arg-type]
     ),
@@ -3300,6 +3393,8 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ),
     ),
     "retired version purge candidates": _retired_purge_candidates,
+    # An embedding rebuild's snapshot and publication: the retirements written under its label.
+    "retirements carried to a label": lambda c: chunk_store.carry_retirements("m2", ch=c),  # type: ignore[arg-type]
     "old tombstone purge page": _tombstone_purge_page,
     "document purge hold check": _purge_hold_check,
     "hold release free records": _sequential(
@@ -3323,10 +3418,12 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "hold change waiting erasures": _hold_change_waiting_erasures,
     "hold change source rows": _hold_change_source_rows,
     # The reads a hold release judges a group of free records by: the two registry reads
-    # at sequential consistency, and a read of the group's evaluator.
+    # at sequential consistency, a read of the group's evaluator, and the source row read
+    # a second time right before the group's privacy removal.
     "hold release source row": _hold_release_source_row,
     "hold release mirror namespace": _hold_release_mirror_namespace,
     "hold release evaluator reads": _hold_release_evaluator_reads,
+    "hold release second judgement": _hold_release_second_judgement,
     # The count after a release's rebuild: an address with no vector left finishes its row.
     "erasure release vectors left": _sequential(
         lambda c: hold_waits.released_vectors_left(
@@ -4661,6 +4758,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
 # The funnels whose store the unit suite stands in for in every other test
 # (`tests/unit/conftest.py`), by the marker that keeps the real one.
 _STOOD_IN = {
+    "withheld sources": pytest.mark.ack_due,
     "mail guard address history": pytest.mark.address_history,
     "source card mail fields": pytest.mark.source_controls,
     "disclosure rights": pytest.mark.source_controls,

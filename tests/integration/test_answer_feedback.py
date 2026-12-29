@@ -44,8 +44,8 @@ import httpx
 import pytest
 
 from server.assistant.domain.feedback import CitedItem, LabelRow, answer_digest, effective_label
+from server.core.principals import actor_for
 from server.memory.domain.provenance import ANSWER_FEEDBACK_ACTOR
-from server.memory.domain.trust import actor_for
 from server.settings import settings
 from server.settings.catalog import OP_SHAPE_BUDGETS_P99_MS
 from tests.integration import _knowledge_reports

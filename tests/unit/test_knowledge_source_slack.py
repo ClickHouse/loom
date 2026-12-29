@@ -33,6 +33,7 @@ from server.knowledge.api.models_sources import (
 )
 from server.knowledge.app import (
     archive_import,
+    collection_wide_ack,
     screening,
     slack_sources,
     source_controls,
@@ -770,10 +771,18 @@ def test_an_attested_update_probes_the_new_channel_only_and_keeps_the_held_one(
     assert subject["notice_sha256"] == sha256_text(_notice())
 
 
-def test_an_update_adding_a_channel_stamps_an_acknowledged_source_due(world: _World) -> None:
+def test_an_update_adding_a_channel_stamps_an_acknowledged_source_due(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Fails when an attested update whose added channel names a new root stores an
-    acknowledged chat source with no due stamp, its card reading `ok` for channels the
-    person never saw, or drops the acknowledgement the source card's Renew starts from."""
+    acknowledged chat source with no due stamp once every live process keeps
+    acknowledgements, its card reading `ok` for channels the person never saw, or drops
+    the acknowledgement the source card's Renew starts from."""
+
+    async def keeping() -> bool:
+        return True
+
+    monkeypatch.setattr(collection_wide_ack, "keeping", keeping)
     src = _added(world)
     ack = {"at": "2026-01-01T00:00:00+00:00", "reader_count": 3, "preview_sha256": "a" * 64}
     world.store.rows[(ORG, NS, "eng-slack")] = dataclasses.replace(
@@ -1181,7 +1190,7 @@ def test_a_channel_shows_what_its_last_completed_walk_saw(world: _World) -> None
     entry["read_from"] = (T0 - timedelta(days=1)).isoformat()
     state["detail"] = json.dumps(_detail(world) | {"slack_channels": {DESIGN: entry}})
     [channel] = slack_sources.channels_answer(
-        src, _detail(world), backfill_days=30, retention_days=0, notice=""
+        src, _detail(world), mines=False, backfill_days=30, retention_days=0, notice=""
     )
     assert (channel.oldest_seen, channel.beyond_api_window) == ("", 0)
 

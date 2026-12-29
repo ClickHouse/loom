@@ -98,7 +98,7 @@ def _fresh_target(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, AsyncMock]:
     grant = AsyncMock()
     monkeypatch.setattr(namespaces, "account_change", _held)
     monkeypatch.setattr(namespaces, "get_client", lambda: ch)
-    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda: "owner")
+    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda _org: "owner")
     monkeypatch.setattr(namespaces._registry, "insert_admin_grant", grant)
     monkeypatch.setattr(
         namespaces._registry.registration, "refused_as_in_use", AsyncMock(return_value=False)
@@ -625,7 +625,7 @@ def _restoring(monkeypatch: pytest.MonkeyPatch, ledger: _Policy) -> SimpleNamesp
     monkeypatch.setattr(namespaces, "account_change", _held)
     monkeypatch.setattr(namespaces, "get_client", lambda: ledger)
     monkeypatch.setattr(namespaces.namespaces_repo, "fetch_row", AsyncMock(return_value=None))
-    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda: "owner")
+    monkeypatch.setattr(namespaces._registry, "resolve_subject", lambda _org: "owner")
     monkeypatch.setattr(namespaces._registry, "refuse_taken_name", AsyncMock())
     monkeypatch.setattr(namespaces._registry, "insert_admin_grant", writes.grant)
     monkeypatch.setattr(namespaces, "_restore_payload", writes.payload)

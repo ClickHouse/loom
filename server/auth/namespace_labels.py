@@ -111,7 +111,7 @@ from server.core.label_scope import (
 from server.core.listed_names import quoted_scope
 from server.core.logging_config import log_value
 from server.core.per_item_scope import Items, Rows
-from server.core.principals import EVERYONE, PUBLIC
+from server.core.principals import EVERYONE, PUBLIC, is_platform, subject_in
 from server.core.ttl_cache import TtlCache
 from server.observability import metrics
 from server.settings import settings
@@ -2481,15 +2481,16 @@ async def _person_context(
 ) -> tuple[str, str, str]:
     """Whom a request reads as for a person entry (its person's login handle,
     lower-cased: a person's own or personal token, a delegation's person, the person a
-    strict caller acts for; '' for a bot's own token and an attribution caller), its run
-    family when it follows the bot rules (`_bot_of`), and its audience, lower-cased."""
+    strict caller acts for; `platform:<subject>` for an operator in another org
+    (`person_behind`); '' for a bot's own token and an attribution caller), its run family
+    when it follows the bot rules (`_bot_of`), and its audience, lower-cased."""
     from server.auth.own_namespace import person_behind
 
     if auth.impersonated_by:
         reader = auth.subject if auth.bot_flags.acting_for == "strict" else ""
     else:
-        reader = person_behind(auth)
-    if "@" in reader:
+        reader = person_behind(auth, org)
+    if "@" in reader and not is_platform(reader):
         reader = await _reader_handle(org, reader)
     audience = bound.audience.wire() if bound is not None else ""
     return reader.lower(), _bot_of(auth), audience.lower()
@@ -3071,7 +3072,7 @@ async def requested(org: str) -> Requested:
         return memo[org]
     try:
         with label_scope.per_item_ceiling(Rows.NONE):
-            found = await open_requests_for(org, str(auth.subject or ""))
+            found = await open_requests_for(org, subject_in(auth, org))
             held = await bounded_gather(REQUEST_CHECKS_AT_ONCE, (check(org, r) for r in found))
         kept = tuple(r for r, ok in zip(found, held, strict=True) if ok)
     except Exception as e:  # noqa: BLE001 — a request that cannot be read or checked admits nobody
