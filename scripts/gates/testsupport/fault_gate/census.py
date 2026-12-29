@@ -397,9 +397,9 @@ MECHANISMS: tuple[Mechanism, ...] = (
         reason=(
             "it guards one row of settings, stored by one insert, so a setter killed midway"
             " leaves the old rules or the new ones, and the next is refused until its lease ends."
-            " One killed before it writes its audit event and queues its documents loses both"
-            " (they are checked at the next reconcile cycle), and one paused past its lease can"
-            " replace a later change: no case checks either"
+            " One killed after the insert can lose its audit event for good, and leave its"
+            " documents to the next reconcile cycle; one paused past its lease can replace a"
+            " later change: no case checks either"
         ),
     ),
     # The content writer's lease, whose cases (cases.PLAN) land with the content profile.
