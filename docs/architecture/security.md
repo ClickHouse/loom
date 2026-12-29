@@ -4825,8 +4825,9 @@ served past that bound still never reaches the answer:
   bot's read admitted under a group its
   [audience admission](#per-item-content-under-an-audience-bound-to-a-bot) names: the
   copy's list admits every member, every accountable person and the person the bot acts for.
-  The read notes each copy it admits (`audience_label.note_admitted_copy`) and, as it labels
-  its reply, each item it serves from one, by the namespace and ref the label names
+  The read's check (`ReadPlan.check`) notes each copy it admits
+  (`audience_label.note_admitted_copy`), and the read notes, as it labels its reply, each
+  item it serves from one, by the namespace and ref the label names
   (`note_served_item`). Any other `item_access` item, of the same namespace too, is
   withheld, and so are two copies under one name when the read admitted only one.
 
