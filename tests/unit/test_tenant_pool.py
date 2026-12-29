@@ -1193,6 +1193,8 @@ async def test_an_auth_check_counts_under_the_key_it_is_handed_else_under_the_te
     with _as("org-a"):
         async with attempts.slot():
             assert _check_slots() == (1, {"org-a": 1}, 0)
+        async with attempts.slot(""):
+            assert _check_slots() == (1, {"org-a": 1}, 0)
         async with attempts.slot("org-b"):
             assert _check_slots() == (1, {"org-b": 1}, 0)
         async with attempts.slot():
@@ -1204,7 +1206,8 @@ async def test_an_auth_check_counts_under_the_key_it_is_handed_else_under_the_te
 
 def test_each_running_loop_has_auth_check_slots_of_its_own() -> None:
     """Fails when two loops share their auth check slots, as slots kept for the process
-    would be, or when the slots of a loop that ended are still kept."""
+    would be, or when a pool refers to its loop, which keeps the slots of a loop that
+    ended in the registry."""
 
     async def one_check() -> tuple[TenantPool, dict[str, int]]:
         async with attempts.slot("org-a"):
