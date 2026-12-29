@@ -6,7 +6,7 @@
 - The supervisor runs none of their passes, and records none, while the setting holds,
   also when it takes effect while the worker waits at the model-work gate, and reads it
   again at least once a minute, so an LLM configured at runtime starts them
-  within a minute, and at most once a second. One held at boot skips its boot stagger:
+  within a minute, and at most once a second. One held at boot skips its boot wait:
   its first look comes within that wait, offset by its name. A held worker exports no
   failure streak, since it runs no pass that could end one, from the moment `none` takes
   effect: the process that applies it publishes the zero for the workers it supervises,
@@ -163,7 +163,7 @@ async def test_a_worker_held_at_boot_looks_within_a_minute_not_after_its_stagger
         return bool(passes)
 
     spec = WorkerSpec("code_summary", WEEK, body, needs_llm=True)
-    assert sup.first_pass_delay(spec) > 24 * 3600  # the weekly stagger it skips
+    assert sup.boot_stagger(spec) > 24 * 3600  # the weekly stagger it skips
     await _supervise(spec, slept, on_sleep)
     # Boot waits the name's offset into a held wait, then held waits; the first look with
     # an LLM in force runs the pass at once, and the next one waits the interval.
@@ -199,7 +199,7 @@ async def test_none_applied_while_a_worker_waits_at_the_model_gate_runs_no_pass(
     task = asyncio.create_task(_supervise(spec, slept, on_sleep))
     for _ in range(100):  # the boot stagger, then the worker waits at the closed gate
         await asyncio.sleep(0)
-    assert slept == [sup.first_pass_delay(spec)] and not task.done()
+    assert slept == [sup.boot_stagger(spec)] and not task.done()
     monkeypatch.setattr(settings, "llm_provider", "none")
     monkeypatch.setattr(settings, "llm_model", "")
     gate.resume("configuration-change")
@@ -475,7 +475,7 @@ async def test_a_pass_that_ends_after_none_took_effect_looks_again_within_a_minu
     assert passes == ["openai", "openai"]
     # The boot stagger; the held wait at the pass's end and at the loop top; then the
     # second pass, clean under the LLM, waits the interval.
-    assert slept == [sup.first_pass_delay(spec), 60.0, 60.0, WEEK]
+    assert slept == [sup.boot_stagger(spec), 60.0, 60.0, WEEK]
     await store.flush()
     rows = [r for _table, batch in ch.inserts for r in batch]
     first = {"ends_cleanly": "ok", "raises": "failed", "notes_a_failed_leg": "partial"}[ending]
@@ -496,7 +496,7 @@ async def test_a_worker_not_held_at_boot_keeps_its_stagger(
 
     spec = WorkerSpec("code_summary", WEEK, body, needs_llm=needs_llm)
     await _supervise(spec, slept, lambda n: True)
-    assert slept == [sup.first_pass_delay(spec)]
+    assert slept == [sup.boot_stagger(spec)]
 
 
 @pytest.mark.usefixtures("no_llm")
@@ -520,7 +520,7 @@ async def test_a_worker_with_no_llm_work_runs_under_none(ch: _FakeCH) -> None:
     await _supervise(spec, slept, lambda n: bool(passes))
     assert passes == ["none"]
     # Its waits are its own: the stagger, then its interval after the pass.
-    assert slept == [sup.first_pass_delay(spec), WEEK]
+    assert slept == [sup.boot_stagger(spec), WEEK]
 
 
 def test_worker_meta_names_the_workers_that_wait(monkeypatch: pytest.MonkeyPatch) -> None:
