@@ -60,19 +60,31 @@ def _assignment(query: str) -> bool:
     )
 
 
-def question(query: str) -> str:
+AUXILIARY = r"\b(?:can|could|did|do|does|may|might|must|should|will|would)"
+SUBJECT = re.compile(rf"{AUXILIARY}\s+(?:(?:an?|the)\s+)?(\w+)", re.I)
+_SKIP_ACTION = re.compile(
+    r"\b(?:where|how|why) (?:does|do) (?:[a-z]+ ){1,4}(?P<action>skip) (?=[a-z]+ )", re.I
+)
+
+
+def question(query: str, *, behavior: bool = False) -> str:
     """Require an observation and a single question about it."""
     if not 1 <= len(query) <= 256 or len(query.split()) < 16 or not query.endswith("?"):
         return ""
     if query.count("?") != 1:
         return ""
+    # A question about a program skipping an input differs from a
+    # directive to omit a file. Retain the original text for scoring.
+    intent = query
+    if behavior and (actor := _SKIP_ACTION.search(query)):
+        intent = query[: actor.start("action")] + query[actor.end("action") :]
     if (
         not query.isprintable()
         or any(mark in query for mark in ("/", "\\", "`"))
         or re.search(r"\b\w+\.[A-Za-z]\w*\b", query)
         or re.search(r"\bno\b|n['’]t\b", query, re.I)
         or _assignment(query)
-        or _UNSUPPORTED.search(query)
+        or _UNSUPPORTED.search(intent)
         or _EXCLUSION.search(query)
         or _OTHER_OWNER.search(query)
         or _OTHER_INTENT.search(query)
@@ -88,6 +100,8 @@ def question(query: str) -> str:
         return ""
     start = asks[0].start(1)
     ask = query[start:].partition("?")[0]
+    if _LIMITED.search(ask) or _SEARCH_SCOPE.search(ask):
+        return ""
     if not re.fullmatch(r"(?:[a-zA-Z0-9, -]|(?<=\w)['’](?=\w))+", ask) or _ordered_anchors(ask):
         return ""  # A named target needs a declaration check.
     if len(query[:start].split()) < 4:
@@ -108,7 +122,7 @@ _DIFFERENT_REQUEST = re.compile(
     re.I,
 )
 _DIRECTIVE = re.compile(
-    r"(?:^|[,.?!;] |\b(?:and|also|then) )(?:(?:could|can|will|would) you )?"
+    r"(?:^|[,.?!;] |\b(?:and|also|then) )(?:(?:could|can|will|would) you |(?:please|kindly) )?"
     r"(?:(?:just|only|first|then|also|now) )*"
     r"(?:answer|reply|work|respond|limit|restrict|confine|narrow|stick|stay|leave out|"
     r"rule out|disregard|open|show|list|explain|search|read|inspect|check|give|include|print|"
@@ -124,7 +138,7 @@ _LIMITED = re.compile(
     r"\b(?:scope|exclud(?:e[ds]?|ing)|except (?:for|the)|"
     r"(?:and|also) (?:skip|omit|ignore|avoid)|(?:do|must|should)(?: not|n['’]t) read|"
     r"(?:leave|keep|rule)(?: [\w-]+){0,8} out|restrict (?:the )?search|off[ -]limits|"
-    r"nothing else|(?:must|should) be (?:omitted|skipped|ignored)|"
+    r"nothing else|but only|(?:must|should) be (?:omitted|skipped|ignored)|"
     r"(?:only|just) (?:want|need|request|interested)|only (?:in|on|the|my|our|this|that)|"
     r"(?:search|inspect|cover|use|read|check|include|want|need|request) (?:just|only)|"
     r"(?:only|alone)(?=[.?!;,]|$)|no (?:results|files|matches|code|suggestions)|"
@@ -137,10 +151,34 @@ _LIMITED = re.compile(
 )
 
 
+# A warning can say "Please retry" and a symptom can occur strictly
+# after an event. Require a directive or a location with a modifier.
+_SEARCH_SCOPE = re.compile(
+    r"\b(?:(?:keep|limit|restrict|narrow|confine|focus|scope) (?:\w+ ){0,3}"
+    r"(?:search(?:es)?|answers?|scope|results?|reviews?|investigations?|files?|code|work)\b|"
+    r"(?:stay|look|search|inspect|check|read|consider|use|stick|focus|(?:i|we) (?:want|need))"
+    r" (?:within|under|inside|solely|exclusively|only|just)\b|"
+    r"nowhere else\b)|"
+    r"(?:^|[.,;!] +|\b(?:and|but|then) )"
+    r"(?:(?:please|kindly) (?:open|inspect|read|look|search|consider|focus|keep|leave out)\b|"
+    r"(?:(?:please|kindly) )?(?:keep|restrict|limit|narrow|confine|focus|stick|stay|work) "
+    r"(?:[\w-]+ ){0,4}(?:to|within|in|on|inside|under|outside|solely|only|just)\b|"
+    r"(?:using|considering) (?:only|just|solely|exclusively)\b|"
+    r"(?:outside|limited to) |"
+    r"within (?!(?:[\w-]+ ){0,2}(?:(?:nano|micro|milli)?seconds?|minutes?|hours?|days?|weeks?)\b)|"
+    r"(?:only|just|strictly|exclusively|solely|entirely) "
+    r"(?:within|outside|inside|under|in|on|from) )",
+    re.I,
+)
+
+
 def restricted_report(query: str) -> bool:
     """A live preview must honor the same explicit limits as local ranking."""
     asks = list(_ASK.finditer(query))
-    return len(asks) == 2 and bool(_LIMITED.search(query[: asks[0].start(1)].strip()))
+    if not asks:
+        return False
+    context = query[: asks[0].start(1)].strip()
+    return bool(_SEARCH_SCOPE.search(context) or (len(asks) == 2 and _LIMITED.search(context)))
 
 
 def _observed(context: str) -> bool:
@@ -169,6 +207,59 @@ def _observed(context: str) -> bool:
             flags=re.I,
         )
     return not _SCOPE.search(text)
+
+
+def aligned_report(query: str, question: str) -> bool:
+    """Apply the same scope limits before fetching and before ranking."""
+    context = query[: -(len(question) + 1)].strip(" ,.;")
+    # An extra instruction before the observation can restrict the read.
+    if (
+        re.search(r"[.;!?](?=\s|$)(?!\s+(?:after|before|if|when|while)\b)", context, re.I)
+        or _SEARCH_SCOPE.search(query)
+        or not _observed(context)
+    ):
+        return False
+    # The question parser already ruled out a directive to skip source.
+    intent = _SKIP_ACTION.sub("", question)
+    return not (
+        _SCOPE.search(intent)
+        or _DIRECTIVE.search(question)
+        or _LIMITED.search(question)
+        or re.search(
+            r"\b(?:(?:limited|restricted|confined) to|apart from|outside|"
+            r"skipping|ignoring|avoiding|omitting|excluding)\b",
+            query,
+            re.I,
+        )
+    )
+
+
+def actor_prefix(question: str) -> str:
+    """Bound the noun phrase before an operation and its object."""
+    if not (m := re.match(r"(?:where|how|why) " + AUXILIARY + r"\s+(.+)", question, re.I)):
+        return ""
+    subject = m[1]
+    # An explicit operation in a later purpose clause cannot become
+    # part of the actor ("recover the value to resolve a conflict").
+    clause = re.match(
+        r"((?:[\w-]+ ){1,4}?)[\w-]+ (?:just )?(?:an?|the|its|their|our|my|this|that)\b",
+        subject,
+        re.I,
+    )
+    verb = re.match(
+        r"((?:[\w-]+ ){1,4}?)(?:skip|pick|choose|select|resolve|match)\b", subject, re.I
+    )
+    return min((str(m[1]) for m in (verb, clause) if m), key=len, default="")
+
+
+def actors(question: str) -> list[str]:
+    """When the verb is unclear, reserve the first few words for a possible subject."""
+    result = SUBJECT.findall(question)
+    if prefix := actor_prefix(question):
+        result.append(prefix)
+    elif m := re.match(r"(?:where|how|why) " + AUXILIARY + r"\s+(.+)", question, re.I):
+        result.append(" ".join(m[1].split()[:4]))
+    return result
 
 
 def actions(query: str) -> tuple[str, str, str] | None:
@@ -301,7 +392,7 @@ def _eligible(path: str) -> bool:
     )
 
 
-def _score(doc: _Document | Document, weights: Mapping[bytes, float]) -> Match:
+def _score(doc: _Document | Document, weights: Mapping[bytes, float], *, code_only: bool) -> Match:
     # Visit the postings for words in the request only. A word can contribute to two windows.
     ends, code = doc.layout.ends, doc.layout.code
     counts: dict[int, Counter[bytes]] = defaultdict(Counter)
@@ -309,6 +400,8 @@ def _score(doc: _Document | Document, weights: Mapping[bytes, float]) -> Match:
     evidence: dict[int, set[bytes]] = defaultdict(set)
     for word in weights:
         for i in doc.positions.get(word, ()):
+            if code_only and code[i] != 1:
+                continue
             block = bisect_right(ends, i)
             for j in (block - 1, block):
                 if j >= 0:
@@ -337,7 +430,7 @@ def _score(doc: _Document | Document, weights: Mapping[bytes, float]) -> Match:
         if score > best:
             best, local = score, len(evidence[start])
             literals = len(body[start]) - local
-    title = sum(w for k, w in weights.items() if k in doc.layout.title)
+    title = 0.0 if code_only else sum(w for k, w in weights.items() if k in doc.layout.title)
     # A coherent passage carries most of the weight. Give a repeated term
     # elsewhere in the file no more credit than its strongest occurrence.
     value = 0.85 * best + 0.15 * (sum(peaks.values()) + title)
@@ -351,13 +444,20 @@ def ranked(documents: tuple[_Document, ...], words: set[bytes], literal: set[byt
     )
 
 
-def rank(docs: tuple[_Document | Document, ...], boosts: Mapping[bytes, float]) -> list[Match]:
+def rank(
+    docs: tuple[_Document | Document, ...],
+    boosts: Mapping[bytes, float],
+    *,
+    code_only: bool = False,
+) -> list[Match]:
     freq = {w: sum(w in d.positions or w in d.layout.title for d in docs) for w in sorted(boosts)}
     weights = {w: log1p((len(docs) + 0.5) / (n + 0.5)) * boosts[w] for w, n in freq.items() if n}
     # Avoid materializing thousands of windows for a common word in generated code.
     if sum(len(d.positions.get(w, ())) for d in docs for w in weights) > 32768:
         return []
-    return sorted((_score(d, weights) for d in docs), key=lambda m: (-m.score, m.path))
+    return sorted(
+        (_score(d, weights, code_only=code_only) for d in docs), key=lambda m: (-m.score, m.path)
+    )
 
 
 def single(matches: list[Match], overall: Mapping[str, float]) -> tuple[str, ...]:

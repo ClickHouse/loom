@@ -2010,14 +2010,17 @@ class KnowledgeSynthesizeOutput(AudienceEcho):
     abstain: bool = False
     # Why it abstained: `budget_capped` (over the cost cap), `llm_disabled`
     # (LOOM_LLM_PROVIDER=none), `no_chunks` (nothing to read), `needs_clarification`,
-    # `ambiguous`, `invalid_plan` (see `clarification`) or `empty_answer`.
+    # `ambiguous`, `invalid_plan` (see `clarification`), `empty_answer` or `timed_out`
+    # (240 s). A synthesis that did not end within 240 s abstains `timed_out`: name fewer
+    # documents or a lower `max_windows`.
     abstain_reason: str = ""
     # ambiguous: the question to ask; invalid_plan: why no plan held; needs_clarification:
     # the dataset to approve (knowledge.dataset_approve); empty otherwise.
     clarification: Annotated[str, CONTENT] = ""
     # The calculation run over the datasets, cited in `answer` as `[knowledge.query#1]`.
     calculations: list[SynthesizeCalculation] = Field(default_factory=list)
-    # LLM that wrote the notes and the answer; empty when it abstained before any call.
+    # LLM that wrote the notes and the answer; empty when it abstained before any call or
+    # at its time bound.
     model: str = ""
     # Hidden text
     # Chunks of the named documents whose text the original hid, not read.

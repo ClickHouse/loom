@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import keyword
+import re
 from typing import Any
+
+from server.code.domain.declaration import Declarations
+from server.code.domain.extract.lang_python import import_candidates
+from server.code.domain.extract.py_member_reads import call_bindings
 
 
 def _key(node: Any) -> bytes:
@@ -86,3 +91,81 @@ def selection(body: Any, call: Any, start: int) -> dict[str, Any]:
             return {}
         names[literal] = {"name": name, "line": start + entry.start_point[0]}
     return {"selection": names[key]} if key in names else {}
+
+
+def _module(path: str, source: bytes) -> list[Any]:
+    parsed = Declarations.parse(path, source)
+    if (
+        not parsed
+        or parsed.grammar != "python"
+        or parsed.root.has_error
+        or parsed.root.descendant_count > 2048
+    ):
+        return []
+    # Direct declarations and imports only. An expression at module scope
+    # can change bindings before a caller uses them.
+    children = parsed.root.named_children
+    if any(
+        item.type
+        not in {"function_definition", "import_statement", "import_from_statement", "comment"}
+        and not (
+            item.type == "expression_statement"
+            and item.named_child_count == 1
+            and item.named_children[0].type == "string"
+        )
+        for item in children
+    ):
+        return []
+    return list(children)
+
+
+def imported(
+    path: str, source: bytes, owner: str, first: int, last: int, name: str
+) -> tuple[int, str, list[str]] | None:
+    """Locate the unshadowed import in the same module as the dispatch."""
+    items = _module(path, source)
+    if not items or path.count("/") > 6:
+        return None
+    bindings = call_bindings(path, source)
+    origin = bindings.imports.get(name)
+    if not origin or origin[1] != name or owner not in bindings.definitions:
+        return None
+    if not any(
+        item.type == "function_definition"
+        and item.start_point[0] + 1 == first
+        and item.end_point[0] + 1 == last
+        and item.child_by_field_name("name").text == owner.encode()
+        for item in items
+    ):
+        return None
+    # Only a direct, single, unaliased import supplies a location.
+    module = origin[0]
+    matches = [
+        node
+        for node in items
+        if node.type == "import_from_statement"
+        and node.text.split() == [b"from", module.encode(), b"import", name.encode()]
+    ]
+    if (
+        len(matches) != 1
+        or len(module) > 256
+        or not re.fullmatch(r"\.*[A-Za-z_][\w.]*", module, re.ASCII)
+    ):
+        return None
+    paths = import_candidates(path, module)
+    if not 0 < len(paths) <= 64:
+        return None
+    return matches[0].start_point[0] + 1, module, paths
+
+
+def definition_line(path: str, source: bytes, name: str) -> int:
+    """Require one unshadowed top-level function in the included file."""
+    items = _module(path, source)
+    if items and name in call_bindings(path, source).definitions:
+        for item in items:
+            if (
+                item.type == "function_definition"
+                and item.child_by_field_name("name").text == name.encode()
+            ):
+                return int(item.start_point[0]) + 1
+    return 0
