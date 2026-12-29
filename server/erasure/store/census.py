@@ -217,7 +217,8 @@ class Substrate:
     # The namespace-scope predicate for a table the plain `namespace` column does not
     # scope alone: "1" counts org-wide (no namespace column), ANSWER_NS_EQ a code answer
     # asked in the namespace or quoting its memory, a `*_UP_TO` predicate only the rows up
-    # to the second the erasure was recorded in; None → the namespace predicate.
+    # to the second the erasure was recorded in, but for the item rows of `loom.run_reads`;
+    # None → the namespace predicate.
     ns_pred: str | None = None
     # The rows of the namespace scope its `namespace` column does not name, counted beside
     # those it does: a derived shadow's clusters, which its target holds
@@ -3032,7 +3033,7 @@ async def table_residue(
 ) -> dict[str, int]:
     """Rows still in scope per ClickHouse table, one count() per table, or per branch of
     its user predicate (`Substrate.counted`): a tombstoned row too, since an erasure
-    deletes them all, and in the tables bounded in time only up to `recorded_at`. A user
+    deletes them all, and where a predicate bounds them in time only up to `recorded_at`. A user
     scope needs the user's `spellings` and `contact_keys` (`saga_steps.census_spellings`,
     `saga_steps.census_contact_keys`): a count without either passes with rows left. It
     counts the writer and the resolver on the memories `named`, read here unless

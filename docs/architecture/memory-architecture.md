@@ -3590,8 +3590,8 @@ rewrites the user's name on other writers' documents.
 Every step deletes, none tombstones: lightweight
 `DELETE FROM` on the tables in `LIGHTWEIGHT_PURGE_TABLES`, `ALTER TABLE … DELETE` on the
 rest, each mutation tagged and polled to completion, and the census counts every row of the
-scope, or of some tables, whose readers go on adding rows, those up to the second the
-erasure was recorded in (the `*_UP_TO` predicates in `server/erasure/store/predicates.py`).
+scope, or in some tables that activity in the scope goes on adding rows to, those up to
+the second the erasure was recorded in (the `*_UP_TO` predicates in `server/erasure/store/predicates.py`).
 `tests/unit/test_every_table_is_classified.py` fails on a table in none of the four lists.
 A lightweight delete leaves its rows masked in their parts until the compaction pass
 rewrites them. The first pass that started after the saga completed, by which every table

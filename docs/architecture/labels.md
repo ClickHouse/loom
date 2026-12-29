@@ -4407,7 +4407,7 @@ later one does not fail the erasure; the step deletes every row it finds. The it
 a session and of a user are bounded the same way. Those of a namespace all count, since each
 holds an address: once the namespace's documents and mirrors went, no read serves an item. A
 read answered before the last of them went, a held document's mirror included,
-can record one behind the step; that fails the run, and the next run deletes it.
+can record one behind the step; that fails the erasure's try, and the next try deletes it.
 
 Publication requests go with their shadow's namespace erasure (`label_state.delete`, which
 deletes the shadow's requests before its label sets), and with the user erasure of a person
