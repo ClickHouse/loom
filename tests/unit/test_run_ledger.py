@@ -273,8 +273,8 @@ def test_recalled_keys_that_are_no_list_are_left_out(env, sent: Any) -> None:
     assert close.metadata == {"pr": 7} and "recalled_keys" not in _stored_metadata(fake)
 
 
-# Two per-item decisions' keys: one only the namespace's mirror holds, and one a widening
-# moved into the namespace, which keeps its key there.
+# Two per-item decisions' keys: one only the namespace's mirror holds, and one the
+# namespace holds (a decision moved there keeps its key).
 MIRRORED = item_key("ci", "flaky retry", "channel-a")
 MOVED = item_key("ci", "deploy freeze", "channel-b")
 
@@ -371,7 +371,13 @@ def test_run_reads_serve_no_per_item_decision_the_caller_does_not_read(env, monk
     fake.one.append({"n": 2})
     listed = asyncio.run(h.handle_run_list(RunListInput(org="o", namespace="n")))
     assert [r.metadata.get("recalled_keys") for r in listed.runs] == [None, kept]
-    assert asked == [sorted([MIRRORED, MOVED])] * 2
+    # A list whose `fields` name `metadata` hides the key as the whole row does.
+    fake.all.append([_run_row(run_id="r2"), _run_row(metadata=stored)])
+    fake.one.append({"n": 2})
+    projected = RunListInput(org="o", namespace="n", fields=["run_id", "metadata"])
+    listed = asyncio.run(h.handle_run_list(projected))
+    assert [r.metadata.get("recalled_keys") for r in listed.runs] == [None, kept]
+    assert asked == [sorted([MIRRORED, MOVED])] * 3
 
 
 def test_run_reads_of_no_per_item_decision_read_no_holder(env, monkeypatch) -> None:
