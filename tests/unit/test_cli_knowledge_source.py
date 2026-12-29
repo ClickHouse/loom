@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import copy
 import io
 import json
 import shlex
@@ -39,7 +40,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
         return 0
 
     def _ask(args: Any, op: str, body: dict[str, Any], **_how: Any) -> dict[str, Any]:
-        seen.append((op, body))
+        # A copy, so the call after it is compared with the body as it was sent.
+        seen.append((op, copy.deepcopy(body)))
         return {}
 
     monkeypatch.setattr(cli, "_call", _call)
