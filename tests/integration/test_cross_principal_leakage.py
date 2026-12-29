@@ -10626,7 +10626,11 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
     at = {"org": seed.org, "namespace": seed.ns_a}
     named = {**at, "name": name}
     host = mint_test_token(
-        org=seed.org, namespaces=[seed.ns_a], roles=["admin"], subject=f"host-{nonce}"
+        org=seed.org,
+        namespaces=[seed.ns_a],
+        roles=["admin"],
+        subject=f"host-{nonce}",
+        is_service_account=False,  # only a person declares that no item is restricted
     )
     made = _post(
         control_plane_url,
@@ -10634,6 +10638,7 @@ def test_a_viewer_of_another_namespace_sees_no_service_workers_source_or_copy(
         "knowledge.source.worker_assign",
         {
             **named,
+            "upstream_rights": "none",
             "worker_subject": service,
             "reader": "pages",
             "ref": "docs-1",
