@@ -373,12 +373,15 @@ async def test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks(
 
 
 async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
-    """Fails when the previous release's SDK over HTTP, replaying a search hit's `next` as
-    given, which names no `include_per_item`, does not read the copy whole; when the reader
-    the copy's list leaves out is answered otherwise than for a missing document; or when
-    an MCP client's read of a hit, by the `next` a compact profile's hit keeps as given or
-    by the address of a standard profile's hit, which names no `next`, does not read the
-    copy whole."""
+    """The previous release's SDK over HTTP replays a search hit's `next` as given. Fails
+    when that `next` names `include_per_item` or does not read the copy whole, or when the
+    reader the copy's list leaves out is answered otherwise than for a missing document.
+
+    An MCP client reads a hit by its `next` as given or, where the hit names none, by its
+    address. Fails when a compact profile's hit names no `next`, a standard profile's
+    names one, or a `next` names `include_per_item`. Fails too when the read does not
+    serve the copy whole, or when the same read sent `include_per_item: false`, which
+    serves no per-item content, finds the copy."""
     sent = {"X-Loom-SDK": previous_build("loom-py")}
     async with _mirrored_copy("sdk-per-item-next") as copy:
         async with httpx.AsyncClient(base_url=copy.base, timeout=30) as client:
@@ -441,12 +444,18 @@ async def test_a_hits_next_replayed_as_given_reads_the_copy_whole() -> None:
                 if "next" in hit:
                     assert hit["next"]["tool"] == "loom_fetch", hit
                     read = hit["next"]["arguments"]
+                    assert "include_per_item" not in read, hit
                 else:
                     read = {"source_uri": hit["source_uri"], "namespace": hit["namespace"]}
-                assert "include_per_item" not in read
                 whole = await tool(copy.owner, "loom_fetch", read, profile)
                 assert whole["found"] and whole["complete"] is True, whole
                 assert copy.secret in whole["content"]
+                # The copy is served for the setting the read leaves out, which the tool
+                # reads: sent `false`, the same read finds no document.
+                at_false = {**read, "include_per_item": False}
+                closed = await tool(copy.owner, "loom_fetch", at_false, profile)
+                assert closed["found"] is False, (profile, closed)
+                assert copy.secret not in json.dumps(closed), profile
 
 
 # --- Memory recalls and the history list, in this process over HTTP (`per_item_writes`),
