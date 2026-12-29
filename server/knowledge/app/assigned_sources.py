@@ -1204,15 +1204,24 @@ async def _acknowledged(
         if asks
         else collection_wide_ack.Registered(row, [])
     )
-    held = plan.held
-    moved = held is None or (
-        collection_wide_ack.ack_fields(registered.src) != collection_wide_ack.ack_fields(held)
-    )
     if ignored:
         registered = dataclasses.replace(registered, applied=[*ignored, *registered.applied])
     return (
-        dataclasses.replace(plan, row=registered.src, changed=plan.changed or moved),
+        dataclasses.replace(
+            plan, row=registered.src, changed=plan.changed or _ack_moved(plan, registered.src)
+        ),
         registered,
+    )
+
+
+def _ack_moved(plan: _Plan, row: KnowledgeSource) -> bool:
+    """Whether the assignment of `plan` writes `row` for its acknowledgement fields
+    (`collection_wide_ack.ack_fields`): it makes the source, or `row` holds another
+    acknowledgement, declaration or due stamp than the held source. The assignment and its
+    preview both answer `changed` by it."""
+    held = plan.held
+    return held is None or (
+        collection_wide_ack.ack_fields(row) != collection_wide_ack.ack_fields(held)
     )
 
 
@@ -1283,12 +1292,13 @@ async def _as_stored(
     held_card: collection_wide_ack.CardSays,
 ) -> KnowledgeSource:
     """`row`, `carried` with the declaration sent made, as the assignment stores it for a
-    call that sends no hash, which a preview's `access_rule` states: cleared of what it no
-    longer needs as the caller's assignment clears it (`_unneeded_cleared`), and, where
-    the assignment asks for the acknowledgement rule (`_asks`, a mailbox added to a mail
-    source's card, which says `card` after the call and `held_card` before) and the source
-    needs an acknowledgement or a declaration, stored due as the rule stores it for any
-    call but a person's with the hash (`collection_wide_ack.stored_due`)."""
+    call that sends no hash, which a preview's `access_rule` states and its `changed`
+    weighs (`_ack_moved`): cleared of what it no longer needs as the caller's assignment
+    clears it (`_unneeded_cleared`), and, where the assignment asks for the
+    acknowledgement rule (`_asks`, a mailbox added to a mail source's card, which says
+    `card` after the call and `held_card` before) and the source needs an acknowledgement
+    or a declaration, stored due as the rule stores it for any call but a person's with
+    the hash (`collection_wide_ack.stored_due`)."""
     cleared = _unneeded_cleared(row, by_card=card.needs, person=document_rules.person_over_http())
     if not _asks(plan, carried, row, sent=None, card=card, held_card=held_card):
         return cleared
@@ -1506,10 +1516,13 @@ async def handle_knowledge_source_worker_assign_preview(
     declared = collection_wide_ack.declared(carried, input.upstream_rights)
     held = await _held_card(plan, stored)
     after = _card_after(held, mail.after)
-    # The rule list and inspect answer for the stored row, so the source then shows it.
+    # The row the assignment stores: the rule list and inspect answer for it, so the source
+    # then shows it, and the assignment writes it where its acknowledgement fields differ
+    # from the held source's (`_ack_moved`).
+    as_stored = await _as_stored(plan, carried, declared, card=after, held_card=held)
     config, _items = decode_assigned_source(plan.row)
     rule = source_ops._access_rule(
-        await _as_stored(plan, carried, declared, card=after, held_card=held),
+        as_stored,
         items_shown=True,
         assignment=config,
         by_card=after.needs,
@@ -1533,8 +1546,9 @@ async def handle_knowledge_source_worker_assign_preview(
         # A new source's id is made by the assignment.
         source_id="" if plan.created else plan.row.source_id,
         created=plan.created,
-        # A declaration the source does not hold is a change the assignment writes.
-        changed=plan.changed or card or switched or declared is not carried,
+        # A declaration the source does not hold, or an acknowledgement or due stamp the
+        # caller's assignment clears (`_ack_moved`), is a change the assignment writes.
+        changed=plan.changed or card or switched or _ack_moved(plan, as_stored),
         access_rule=rule,
         stores_copy=rule.stores_copy is True,
         includes_later_matches=request.config.selection == "listed",

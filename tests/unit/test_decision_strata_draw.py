@@ -48,7 +48,7 @@ from server.memory.domain.decision_people import People
 from server.memory.domain.lineage import EXTRACTOR_AGENT, ITEM_TYPES, origin_of
 from server.memory.store import decision_sample as sample_store
 from server.memory.store import reads
-from server.memory.store.records import DecisionRecord
+from server.memory.store.records import DecisionRecord, JudgedRecord
 from tests.unit.test_decision_review import MID, SHA, _World
 from tests.unit.test_decision_review import _decision as review_decision
 from tests.unit.test_decision_review_op import BEN, _Op
@@ -1160,12 +1160,12 @@ async def test_a_drawn_per_item_decision_reviewed_counts_only_for_a_caller_its_l
 
     admitted = await app.report(_input("report"), task)
     precision = admitted.figures["meeting"].decision_precision
-    assert (precision.hits, precision.n, admitted.per_item_counted) == (1, 1, 1)
+    assert (precision.hits, precision.n, admitted.caller_counted) == (1, 1, 1)
     assert admitted.origins["meeting"].precision_reviewed == 1
     item_lists["open"] = set()  # the item's list refuses the next caller
     refused = await app.report(_input("report"), task)
     assert refused.figures["meeting"].decision_precision.n == 0
-    assert (refused.by_source, refused.per_item_counted) == ({}, 0)
+    assert (refused.by_source, refused.caller_counted) == ({}, 0)
     assert refused.origins["meeting"].precision_reviewed == 0
     stored = [json.loads(r["body"]) for r in drawn["rows"] if r["row_kind"] == "report"]
     assert [body["figures"]["meeting"]["decision_precision"]["n"] for body in stored] == [0, 0]
@@ -1216,7 +1216,10 @@ async def test_the_people_a_record_states_are_read_for_each_record_the_caller_re
         "due_basis": "field",
     }
 
-    async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
+    async def active_decision_records(
+        org: str, namespace: str, keys: list[str], *, own_rows: bool = False
+    ) -> list:
+        assert own_rows, "the namespace's own records alone"
         asked.append((namespace, keys))
         at = datetime(2027, 1, 5)
         mined = (EXTRACTOR_AGENT, "-", "-")
@@ -1255,13 +1258,23 @@ async def test_a_report_counts_no_mined_decision_whose_record_the_caller_cannot_
             for key in ("decision:adopt", "decision:hidden")
         ]
 
-    async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
+    async def active_decision_records(
+        org: str, namespace: str, keys: list[str], *, own_rows: bool = False
+    ) -> list:
+        assert own_rows, "the namespace's own records alone"
         mined = (EXTRACTOR_AGENT, "-", "-")
         at = datetime(2027, 1, 5)
         return [DecisionRecord("decision:adopt", "{}", at, False, "r1", mined)]
 
+    async def judged_record_labels(org: str, namespace: str, keys: list[str]) -> dict:
+        return {
+            "decision:adopt": JudgedRecord("r1", False),
+            "decision:hidden": JudgedRecord("r2", False),
+        }
+
     monkeypatch.setattr(decision_sample, "edges_on_items", edges_on_items)
     monkeypatch.setattr(decision_sample.records, "active_decision_records", active_decision_records)
+    monkeypatch.setattr(decision_sample.records, "judged_record_labels", judged_record_labels)
     found = await decision_sample.mined_on_items("acme", "policies", [("policies", "doc://a", 3)])
     assert [(d.memory_key, d.quotes) for d in found] == [
         ("decision:adopt", (("policies", "doc://a", 0, 12),))
@@ -1378,7 +1391,10 @@ def task_store(item_lists: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> d
         seen["known"].append((namespace, list(targets), publish))
         return {t for t in targets if t[0] == "doc://p1" or t[0].startswith("doc://issues/")}
 
-    async def active_decision_records(org: str, namespace: str, keys: list[str]) -> list:
+    async def active_decision_records(
+        org: str, namespace: str, keys: list[str], *, own_rows: bool = False
+    ) -> list:
+        assert own_rows, "the namespace's own records alone"
         seen.setdefault("records", []).append((namespace, keys))
         at = datetime(2027, 1, 5)
         return [DecisionRecord(k, "{}", at, False, k, seen["writer"].get(k, MINED)) for k in keys]
