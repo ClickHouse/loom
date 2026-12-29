@@ -2276,8 +2276,8 @@ then:
    `code_repos` and `namespaces` after the ClickHouse statements, each batch of `code_repos`
    marking the org in `code_repos_changes` so every C1 process drops its repository entries
    at its next registry read, then the org's move records and its `loom.orgs` row. Before
-   each batch and statement it reads C2's row: anything but `held` under the move and the
-   removal's owner stops it (exit 5), since a restore of C2 seals that row;
+   each batch and ClickHouse delete it reads C2's row: anything but `held` under the move
+   and the removal's owner stops it (exit 5), since a restore of C2 seals that row;
 5. proves C1 empty: no removed table or table whose rows refuse a move at `plan` holds a row
    of the org on any replica, nor does any table with an `org` column the inventory does not
    name;

@@ -15,9 +15,9 @@ flip, and `remove` then empties C1 of the org and ends the move.
 3. records its start at the router: from here C1's copy is no longer whole;
 4. deletes the org's rows at C1 from every table removal empties
    (`cell_move_inventory.removed`, refresh targets included), Postgres in batches,
-   `namespaces` after ClickHouse, each batch and ClickHouse statement after a read of C2's
-   row, and each batch of `code_repos` marking the org in `code_repos_changes`; then the
-   org's move records and its registry row at C1;
+   `namespaces` after ClickHouse, each batch and ClickHouse delete after a read of C2's row,
+   and each batch of `code_repos` marking the org in `code_repos_changes`; then the org's
+   move records and its registry row at C1;
 5. proves C1 empty: every removed table, and every table whose rows refuse a move, holds
    no row of the org on any replica, and no table the inventory does not name holds one;
 6. deletes the org's Postgres erasure ledger rows at C1, last;

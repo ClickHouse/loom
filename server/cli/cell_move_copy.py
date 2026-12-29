@@ -759,9 +759,10 @@ async def clear_ch(
     *,
     before: Callable[[], Awaitable[None]] | None = None,
 ) -> bool:
-    """Delete the org's rows of `table` at a cell (C2, or C1 at removal), of one partition
-    when one is named, after `before()` when given, done before it returns, where a read
-    finds one; whether it found one. A table that carries a projection takes a mutation."""
+    """Delete the org's rows of `table` at a cell (C2, or C1 at removal), of `partition`
+    alone when one is named, if a read finds one. `before()`, when given, runs between that
+    read and the delete. The delete is done before it returns; a table with a projection
+    takes a mutation. Returns whether the read found a row."""
     where, params = "WHERE org = {org:String}", {"org": org}
     if partition:
         where, params = where + " AND _partition_id = {p:String}", {**params, "p": partition}
