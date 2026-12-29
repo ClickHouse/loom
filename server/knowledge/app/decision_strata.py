@@ -174,7 +174,9 @@ async def _named_task(input: DecisionSampleInput) -> dict[str, Any] | None:
 
 async def draw(input: DecisionSampleInput) -> DecisionSampleOutput:
     """Draw a new task by `input.rule` and answer it as `get` does. 409 `task_open` while
-    a task is open, 503 `draw_busy` while another draw of the namespace holds its claim."""
+    a task is open, 503 `draw_busy` while another draw of the namespace holds its claim,
+    and 503 `mirror_unread` while the lists that decide which per-item decisions the
+    caller reads cannot be read (`_decided`)."""
     await require_fleet()
     org, namespace = input.org, input.namespace
     claim = "decision-strata:" + json.dumps([org, namespace])
@@ -337,8 +339,12 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
     caller reads. The namespace that stores a decision decides, not its first item's: one
     moved from the mirror into the namespace is the namespace's, though its first item is
     a mirror's, and one held in both while it moves is drawn once, as the namespace's. Its
-    reply reads the sampled row by id where it is stored (`admitted`)."""
+    reply reads the sampled row by id where it is stored (`admitted`). A draw of no
+    precision share, or with no source to draw from, reads nothing here, so its lists are
+    never asked."""
     rule = out.rule
+    if not rule.origins or not mining or rule.precision_per_origin <= 0:
+        return
     admission = await _draw_admission(out.org, out.namespace)
     mirror = admission.mirror if admission is not None else ""
     found = await decision_sample.mined_candidates(
@@ -354,11 +360,6 @@ async def _precision(out: _Draw, mining: Sequence[str], mirrors: Mapping[str, st
         sources=mining,
         exclude=out.exclude,
     )
-    # A decision moving from the mirror into the namespace is stored in both, under one
-    # id, until the mirror's rows are purged: it is drawn once, as the namespace's, the
-    # copy that remains.
-    own = {r["memory_id"] for r in found if r["namespace"] == out.namespace}
-    found = [r for r in found if r["namespace"] == out.namespace or r["memory_id"] not in own]
     if admission is not None:
         admitted = await admission.admit(
             [r["memory_key"] for r in found if r["namespace"] == mirror]

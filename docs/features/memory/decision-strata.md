@@ -61,9 +61,11 @@ and one the list refuses is left out after its share is taken. A drawn per-item 
 counts in no precision figure until a person's review of it stands, which
 `decision.review` does not write for a decision stored in a mirror. A decision moved
 from the mirror into the namespace
-([path changes](../../architecture/decision-lineage.md#path-changes)) is drawn, listed
-and reviewed as the namespace's, though the document it was first said in is a per-item
-copy; while the move holds it in both, it is drawn once, as the namespace's.
+([path changes](../../architecture/decision-lineage.md#path-changes)) is drawn and
+reviewed as the namespace's, and a standing review of it counts; while the move holds it
+in both, it is drawn once, as the namespace's. Its item still names the per-item copy it
+was first said in, which no reader is admitted to once its source is collection-wide, so
+it is listed to no one, counted in `hidden_items`, and not claimed.
 
 A precision item is a mined decision, named by the document it was first said in and that
 document's revision. A labelling item is a document pinned at the revision live at the

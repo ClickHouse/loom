@@ -1595,7 +1595,7 @@ the namespace's mirror, which opens to no token, and so do the decisions mined f
   decision never merges into a decision of the whole namespace or of another list origin.
   It is joined to no decision of another scope by a link either (`link_scopes`): a link
   would name it to readers its list does not admit.
-- **Collisions.** A decision moved between the namespace and its mirror keeps its key. A
+- **Collisions.** A decision moved from the mirror into the namespace keeps its key. A
   new decision whose key the namespace's other store holds (the mirror for a decision of
   the whole namespace, the namespace for a per-item one) takes the key with `~s` and 8 hex
   of its scope's digest, from the extractor and from `decision.record` alike, so the

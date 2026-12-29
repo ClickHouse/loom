@@ -176,6 +176,41 @@ async def test_the_live_mirrors_per_item_decisions_are_drawn_beside_the_namespac
     ]
 
 
+async def test_a_decision_both_store_while_it_moves_is_drawn_once_as_the_namespaces() -> None:
+    """Fails when a decision the move from the mirror has written into the namespace, and
+    whose mirror rows are not purged yet, is two candidates under one memory id: the
+    mirror's copy, first in the seed's hash order, would take the origin's one place and
+    be drawn and judged as the mirror's, or both would take two places of one."""
+    said = "2027-01-04 10:00:00"
+    moving = [
+        _edge(
+            "decision:moving", "meeting", "rec://item#src", said, memory_id=9, ns=ns, doc_ns=MIRROR
+        )
+        for ns in (NS, MIRROR)
+    ]
+    other = _edge("decision:other", "meeting", "rec://other", said, memory_id=10)
+    stored = [_doc("rec://item#src", ns=MIRROR), _doc("rec://other")]
+    seed = 4824
+    (order,) = await LocalCH().query_all(
+        "SELECT cityHash64({seed:UInt64}, {mirror:String}, 'decision:moving')"
+        " < cityHash64({seed:UInt64}, {ns:String}, 'decision:moving') AS mirror_first",
+        {"seed": seed, "mirror": MIRROR, "ns": NS},
+    )
+    assert order["mirror_first"] == 1, "the seed must hash the mirror's copy first"
+
+    (drawn,) = await _mined(1, *moving, documents=stored, seed=seed, item_mirror=MIRROR)
+    assert (drawn["namespace"], drawn["memory_key"], drawn["doc_namespace"]) == (
+        NS,
+        "decision:moving",
+        MIRROR,
+    )
+    both = await _mined(2, *moving, other, documents=stored, seed=seed, item_mirror=MIRROR)
+    assert sorted((r["namespace"], r["memory_key"]) for r in both) == [
+        (NS, "decision:moving"),
+        (NS, "decision:other"),
+    ]
+
+
 # --- the linked documents ---------------------------------------------------------------
 
 LINK = "https://wiki.example.com/page/a"
