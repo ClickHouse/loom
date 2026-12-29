@@ -27,9 +27,10 @@ from server.identity.api.models_public_grants import (
     OrgSetPublicGrantsInput,
 )
 from server.identity.app import collection_readers, org_public_grants, readers
+from server.identity.app import grants as app_grants
 from server.identity.store import grants as grants_repo
 from server.identity.store import org_public_grants as repo
-from server.operations.base import Role
+from server.operations.base import Role, grant_rank
 from tests.unit.schema_ddl import column_names
 
 ORG = "acme"
@@ -215,6 +216,31 @@ async def test_a_switch_that_cannot_be_read_counts_as_off_and_is_read_again(
     assert (await grant_cache.grant_map(ORG, PUBLIC)).ranks == {"col-docs": 1}
 
 
+@pytest.mark.sharing_loads
+async def test_a_role_read_only_through_the_public_is_unverified_on_an_unread_switch(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the gate's role read, which reads each principal's grant map in a task of
+    its own, loses the note of an unread switch: a caller who reads a collection only
+    through a public grant would be refused as for a missing grant, not as unverified."""
+    await _set(True)
+    _tree(monkeypatch, {"col-docs": ""})
+    _public_holds(monkeypatch, {"col-docs": grant_rank("viewer")})
+
+    async def groups_of(org: str, principal: str) -> list[str]:
+        return []
+
+    monkeypatch.setattr(sharing, "groups_of", groups_of)
+    role = sharing.granted_role
+    assert await fail_closed.noting_failures(role(ORG, "human:ana", "col-docs")) == (
+        Role.VIEWER,
+        False,
+    )
+    grant_cache.clear()
+    switches.down = True
+    assert await fail_closed.noting_failures(role(ORG, "human:ana", "col-docs")) == (None, True)
+
+
 async def test_an_org_whose_public_holds_no_live_grant_never_reads_the_switch(
     switches: _Switches, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -251,6 +277,24 @@ async def test_who_reads_a_place_counts_its_public_grant_only_while_on(
     assert await readers.holding(ORG, "col-docs", "viewer", people) == set(people)
     assert await collection_readers.opened_publicly(ORG, "col-docs") is True
     assert (await collection_readers.readers(ORG, "col-docs")).public is True
+
+
+async def test_a_collection_only_the_public_reads_counts_as_unread_while_off(
+    switches: _Switches, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a collection whose only reader grant is to the public is taken as read
+    while the org's public grants are off: a user erasure's status would leave its syncing
+    sources out of the ones no one reads."""
+    _public_holds(monkeypatch, {"col-docs": 1, "col-team": 1})
+
+    async def reader_counts(org: str, names: list[str], **_: Any) -> dict[str, int]:
+        return {"col-docs": 1, "col-team": 2}
+
+    monkeypatch.setattr(grants_repo, "reader_counts", reader_counts)
+    lineages = {"col-docs": ["col-docs"], "col-team": ["col-team"]}
+    assert await app_grants.collections_without_reader(ORG, lineages) == {"col-docs"}
+    await _set(True)
+    assert await app_grants.collections_without_reader(ORG, lineages) == set()
 
 
 async def test_a_change_under_postgres_moves_the_switch_s_generation_and_the_policy(

@@ -19,7 +19,7 @@ import { Skeleton } from "../components/Skeleton";
 import { IconButton } from "../components/IconButton";
 import { LoadingSkeleton } from "../components/ui";
 import { type InheritedAccess, MembersDialog } from "../flows/MembersDialog";
-import { usePublicGrantsOn } from "../flows/PublicGrant";
+import { usePublicGrantsSwitch } from "../flows/PublicGrant";
 import { collectionPath, type HiddenPart, hiddenWhat } from "./LibraryHierarchy";
 import { focusViewHeading } from "../lib/place";
 
@@ -302,7 +302,7 @@ export function useAudience({
   // collection granted to the public, never for a child's preview, which inherits no such grant.
   const holdsPublic =
     !inheritedOnly && !!read?.[0]?.rows.some((r) => r.subject === PUBLIC_SUBJECT && r.status === "active");
-  const publicOff = usePublicGrantsOn(org, holdsPublic && hasOrgAdminClaim(whoami)) === "off";
+  const publicOff = usePublicGrantsSwitch(org, holdsPublic && hasOrgAdminClaim(whoami)) === "off";
   const words =
     collection && !readsNoGrants && read
       ? whoCanSee({

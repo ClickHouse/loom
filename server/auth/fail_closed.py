@@ -82,10 +82,8 @@ def reset() -> None:
     _unreadable.set(False)
 
 
-def note_unreadable() -> None:
-    """A read the current check needs failed, and it carries on as if the
-    read found nothing."""
-    _unreadable.set(True)
+# A read the current check needs failed, and it carries on as if the read found nothing.
+note_unreadable = request_work.note_unreadable
 
 
 def unreadable() -> bool:

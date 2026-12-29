@@ -20,7 +20,6 @@ own grants: unlike an ordinary namespace, never through an inheriting creator.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -479,12 +478,13 @@ _GRANT_READS_AT_ONCE = 8
 async def _grant_maps(org: str, subjects: list[str]) -> list[grant_cache.GrantMap]:
     """Each subject's grant map, read a few side by side: a user in many groups
     waits a few round trips after a grant change, not one per group, and leaves
-    the pool to other requests."""
-    maps: list[grant_cache.GrantMap] = []
-    for i in range(0, len(subjects), _GRANT_READS_AT_ONCE):
-        batch = subjects[i : i + _GRANT_READS_AT_ONCE]
-        maps.extend(await asyncio.gather(*(grant_cache.grant_map(org, s) for s in batch)))
-    return maps
+    the pool to other requests. A read a map noted as failed (the public principal's
+    on an unread switch, `public_grants.serves`) is noted for the caller's check too."""
+    from server.auth.fail_closed import gather_noted
+
+    return await gather_noted(
+        _GRANT_READS_AT_ONCE, (grant_cache.grant_map(org, s) for s in subjects)
+    )
 
 
 def reach_map(collection: str, grants: Iterable[tuple[str, str, int]]) -> dict[str, int]:

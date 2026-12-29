@@ -1205,8 +1205,7 @@ _LEFT_BEHIND = (
         "active",
     ),
     # The org's own governance: its model-call switch while off, its public grants switch
-    # while on (the target serves none of the carried public grants until it is set
-    # again), and its default retention.
+    # while on (no grant to `public` travels either), and its default retention.
     (
         "model_calls_off",
         "(SELECT org, '' AS namespace, enabled FROM loom.org_model_calls FINAL "

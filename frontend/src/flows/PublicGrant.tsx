@@ -74,7 +74,7 @@ export type PublicSwitch = "on" | "off" | "unread";
  *  when it is not sent. The Share dialog offers a public grant only when `on`, as the server
  *  serves none and refuses a new one while the switch is off, and says a grant is off only
  *  when `off`. */
-export function usePublicGrantsOn(org: string, read: boolean): PublicSwitch | null {
+export function usePublicGrantsSwitch(org: string, read: boolean): PublicSwitch | null {
   const [state, setState] = useState<{ key: string; value: PublicSwitch } | null>(null);
   const key = `${org}/${read}`;
   useAbortableEffect(
@@ -94,7 +94,7 @@ export function usePublicGrantsOn(org: string, read: boolean): PublicSwitch | nu
 
 /** Grant readable outside the org…: a grant of the collection to `public`, as viewer, after a
  *  dry run of what it opens, confirmed with the dry run's hash, offered while the org's public
- *  grants are on (`usePublicGrantsOn`). `allowed`: the caller is a
+ *  grants are on (`usePublicGrantsSwitch`). `allowed`: the caller is a
  *  collection admin who is also an org admin, or a platform admin; anyone else sees the
  *  control disabled with who may use it. `cut`: the members list holds only the first grants
  *  read, so a grant to the public may be among the rest; the control is disabled, saying so.

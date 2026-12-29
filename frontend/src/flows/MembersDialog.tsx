@@ -37,7 +37,7 @@ import { PlaceLink } from "../components/ui/PlaceLink";
 import { invite, isPersonSpelling, type InviteResult } from "../api/invites";
 import { InviteLinks, OpenInvitations } from "../components/Invitations";
 import { connectedSourceMayStop, ImportedCopiesNote, useImportedCopies } from "./ImportedCopiesNote";
-import { PublicGrant, usePublicGrantsOn } from "./PublicGrant";
+import { PublicGrant, usePublicGrantsSwitch } from "./PublicGrant";
 import { unknownToServer } from "../lib/notApplied";
 import { placeTitles, rowsWords } from "../lib/withheldPlaces";
 import {
@@ -499,7 +499,7 @@ export function MembersDialog({
   // Whether the org's public grants are on, read by whoever may read the switch (an org or
   // platform admin): a public grant is offered only while they are.
   const readsPublicSwitch = open && isCollection && hasOrgAdminClaim(whoami);
-  const publicSwitch = usePublicGrantsOn(org, readsPublicSwitch);
+  const publicSwitch = usePublicGrantsSwitch(org, readsPublicSwitch);
   // Named by its label (a repository's "owner/name @ branch", a collection's title), else
   // by its address.
   const name = label ?? namespace;

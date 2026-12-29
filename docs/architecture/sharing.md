@@ -245,7 +245,8 @@ of who reads a place that `sharing.reach_map` takes from the stored grants drop 
 public's grant there too: `readers.people_holding` and `readers.holding`, which the
 publication requests and the outcome checks read, `collection_readers.widened_in`, whose
 `public` a collection-wide source's acknowledgement and a consolidation's reach read, and
-`collection_readers.opened_publicly`, which a source's card reads. Each process keeps the switch as a grant-cache org
+`collection_readers.opened_publicly`, which a source's card reads, and
+`grants.collections_without_reader`, which a user erasure's status reads. Each process keeps the switch as a grant-cache org
 value of its own kind (`PUBLIC_GRANTS`), dropped where it changes and within
 `LOOM_ACL_WATERMARK_POLL_SECONDS` elsewhere, as a grant change is, and under the Postgres
 authority a change bumps the org's policy as a grant does, since a write's labels read the

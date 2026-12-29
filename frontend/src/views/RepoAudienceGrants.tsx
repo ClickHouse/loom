@@ -28,7 +28,7 @@ import {
 import { toast } from "../components/Toast";
 import { Alert, Unavailable } from "../components/ui";
 import { DryRunConfirm } from "../flows/namespaceSettings/DryRunConfirm";
-import { usePublicGrantsOn } from "../flows/PublicGrant";
+import { usePublicGrantsSwitch } from "../flows/PublicGrant";
 import { humanizeError } from "../lib/errorWords";
 import { andList, fmtCount, fmtInt } from "../lib/format";
 import { subjectLabel } from "../lib/subjectLabel";
@@ -166,7 +166,7 @@ export function RepoAudienceGrants({
   const addReason = restricted && !(orgWideAdmin(whoami) && directAdmin) ? RESTRICTED_GROUP_REASON : null;
   // Read by an org or platform admin, the role the read takes; the server refuses a public
   // grant while the switch is off whoever asks.
-  const publicOff = usePublicGrantsOn(trunk.org, hasOrgAdminClaim(whoami)) === "off";
+  const publicOff = usePublicGrantsSwitch(trunk.org, hasOrgAdminClaim(whoami)) === "off";
   const publicReason = restricted
     ? PUBLIC_RESTRICTED_REASON
     : !publicGrantAllowed(whoami, admin)
