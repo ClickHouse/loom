@@ -5086,7 +5086,9 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         "due, `collection_wide_ack` with reason acknowledgement_due, when a card edit names "
         "a mailbox the mail source's acknowledgement does not cover, which withholds the "
         "source from every reader until a person renews it, or before every live process "
-        "keeps acknowledgements leaves it due with no deadline. [] for none.",
+        "keeps acknowledgements leaves it due with no deadline. Only a card edit's stamp is "
+        "named: an item update that adds a root to an acknowledged source is not. [] when a "
+        "card edit stamped nothing.",
     )
     profile: ProfileAnswer | None = Field(
         default=None,
