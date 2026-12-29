@@ -5695,6 +5695,32 @@ async def test_a_linking_pass_writes_no_cursor_once_it_lost_the_queue_lease(monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["user", "namespace"])
+async def test_an_erasure_sends_no_statement_once_it_lost_the_queue_lease(
+    monkeypatch, scope: str
+) -> None:
+    from server.code.app.index import entry_lock
+    from server.core import ch
+    from server.erasure.app import saga_steps
+
+    monkeypatch.setattr(leases, "_client", lambda _ch: FakeLockTable())
+
+    async def delete(*_: Any) -> int:
+        lease = entry_lock._current.get()
+        assert lease is not None
+        lease.lost = True
+        await ch.get_client().execute("DELETE FROM loom.memory_code_links WHERE org = 'o'")
+        return 1
+
+    monkeypatch.setattr(saga_steps.memory_steps, f"delete_code_links_by_{scope}", delete)
+    step = saga_steps._step_delete_code_links_by_user
+    if scope == "namespace":
+        step = saga_steps._step_delete_code_links_by_ns
+    with pytest.raises(entry_lock.EntryLockLost):
+        await step("o", "u")
+
+
+@pytest.mark.asyncio
 async def test_an_empty_registry_snapshot_neither_links_nor_restarts_the_backfill(
     monkeypatch,
 ) -> None:
