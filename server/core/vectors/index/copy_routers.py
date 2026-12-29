@@ -15,7 +15,7 @@ the process. The concurrent reads of a scope that miss share one load. With no s
 generation, with every index turned off for the deployment, or when the row or the
 centroids cannot be read, there are none: a read scans the scope's copy rows as one
 cluster. Nothing here fails a read. A derived shadow's clusters, kept by label set, have
-a cache of their own (`server/knowledge/app/shadow_clusters.py`).
+a cache of their own (`server/knowledge/app/shadow_routers.py`).
 """
 
 from __future__ import annotations

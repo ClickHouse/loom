@@ -391,6 +391,21 @@ def clamp(
     return kept, False
 
 
+def widens(centroids: Centroids, probes: int, scan_threshold: int) -> bool:
+    """Whether twice the probes are more clusters that the clamp would not cut: the
+    fresh tier and the largest clusters of that many stay within `scan_threshold`.
+    Probes that cover every cluster a route takes already widen nothing: an emptied one
+    is read whatever the probes (`probe_ids`). A build's recall check doubles its probes
+    while they widen the read."""
+    empty = set(centroids.empty)
+    routed = [int(c) for c in centroids.ids if int(c) not in empty]
+    wider = min(len(routed), probes * 2)
+    if wider == min(len(routed), probes):
+        return False
+    largest = sorted((centroids.sizes.get(c, 0) for c in routed), reverse=True)[:wider]
+    return centroids.sizes.get(0, 0) + sum(largest) <= scan_threshold
+
+
 def probe_ids(
     query: Sequence[float], centroids: Centroids, probes: int, scan_threshold: int
 ) -> tuple[list[int], tuple[int, int] | None]:

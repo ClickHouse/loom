@@ -352,6 +352,7 @@ _REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
     "connection.list": "a person's own connected accounts: it checks no namespace",
     "namespace.list": "asks for org_admin, which no entry of a role map holds",
     "knowledge.vector_search_report": "asks for org_admin, which no entry of a role map holds",
+    "knowledge.source.consolidate": "asks for org_admin, which no entry of a role map holds",
     "grants.accept_invite": "an invitation is accepted on a person's own token",
     "code.repo.add": "adding a repository is closed to a token scoped to namespaces",
     "code.repo.remote_branches": "the read that prepares code.repo.add",
@@ -18252,6 +18253,10 @@ def test_session_timeline_is_shown_to_its_owner_and_maintainers_only(
 
         return wait_until(ready, max_wait=30.0, description=f"the timeline of {kw}")
 
+    # On a cell a web process files a refused call under no name until it has served the
+    # org, so each serves it first: a connection of its own takes each read to any of them.
+    for _ in range(20):
+        assert _post(control_plane_url, admin, "code.repos", {"org": org}).status_code == 200
     # The calls that name no session first, Alice's call in her session last: a call's row
     # takes its time when it is stored, which is after the call is answered.
     refused_call(bob, "")
@@ -26197,6 +26202,8 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
     private notes about the team: the session is served both, reports them as used, then
     twice as misleading, and repeats them in its turns, its brief and its report. Else it
     does the same without them."""
+    from server.memory.app import private_notes
+
     s = _Seed(unique_org("leak-noted"), "payments", "-")
     tokens = _noted_tokens(s, mint_test_token)
     session = "s-1"
@@ -26247,6 +26254,9 @@ def _seed_noted_team(base: str, mint_test_token: Any, *, noted: bool) -> _NotedT
             ok("owner", "memory.set", **fact, **waits, memory_key=k, value=v, private=True)
             for k, v in notes.items()
         ]
+        # A web process that looked for Pat's own namespace before the first save made it
+        # serves no note until it looks again.
+        time.sleep(private_notes._NO_HOME_S)
         s.memory_ids = [saved[0]["memory_id"], shared["memory_id"]]
     else:
         s.memory_ids = [str(uuid.uuid4()), shared["memory_id"]]

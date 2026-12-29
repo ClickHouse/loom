@@ -633,11 +633,14 @@ row: one at `"own"` serves the caller's own per-item rows alone and one at `fals
 so neither is marked by this rule. A read at `true` that checks a row's per-item entries
 against the mirrors that hold its items is marked by that check, whoever wrote the row;
 this rule ties the mark to the row served, and marks nothing for a principal's own kept
-or labelled rows. A read that serves the caller's own per-item rows alone, at `"own"` or
-as an earlier client's read that serves items and only its own rows, checks the items of
-the label sets holding them without marking its answer (`PerItemScope.checks_rows`); a
-mirrored copy it serves marks it as any read of a mirror does. Each entry of those reads
-carries its row's `label`, as `memory.get` answers it
+or labelled rows. A call addressed by a row's id that answers as for an id no namespace
+holds serves no row, and an answer that serves no row carries no `mirrored` mark: the
+call's mark returns to what it was before its lookup by the id
+(`request_work.drop_row_namespace`). A read that serves the caller's own per-item rows
+alone, at `"own"` or as an earlier client's read that serves items and only its own rows,
+checks the items of the label sets holding them without marking its answer
+(`PerItemScope.checks_rows`); a mirrored copy it serves marks it as any read of a mirror
+does. Each entry of those reads carries its row's `label`, as `memory.get` answers it
 ([labelled outputs](labels.md#labelled-outputs)).
 
 Outside a request the transport bound (a route outside the op endpoint, the MCP primer's

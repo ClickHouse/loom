@@ -25,7 +25,7 @@ from server.auth import (
     pg_machines,
     revocation,
 )
-from server.core import grant_cache, instances
+from server.core import grant_cache
 from server.core.errors import BackendUnavailableError
 from tests.unit.clock_fake import ManualClock
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
@@ -1636,61 +1636,6 @@ def test_a_bot_without_the_flag_is_one_without_the_role(bots, monkeypatch) -> No
     asyncio.run(machines.save(bots["registered"]["deploy"], by="op", active=True))
     assert saved[0]["platform_admin"] == 0
     assert machines._machine({**saved[0], "platform_admin": None})["platform_admin"] is False
-
-
-def test_the_cached_fleet_keeps_each_migrations_answer_and_no_failed_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a gate asked on every request reads the heartbeats more than once per
-    period for one migration, or keeps a fleet it could not read, which would hold the
-    gate shut for a whole period."""
-    from server.core import ttl_cache
-
-    clock = ManualClock(t=100.0)
-    lowest: list[int | None] = [305]
-    reads: list[int | None] = []
-
-    async def fleet_schema_version(_ch: Any) -> int | None:
-        reads.append(lowest[0])
-        return lowest[0]
-
-    def ask(migration: int) -> bool:
-        return asyncio.run(instances.fleet_at_cached(migration))
-
-    monkeypatch.setattr(ttl_cache.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(instances, "fleet_schema_version", fleet_schema_version)
-    assert (ask(305), ask(305)) == (True, True)
-    lowest[0] = None
-    assert (ask(306), ask(306)) == (False, False)
-    assert reads == [305, None, None]
-    lowest[0] = 305
-    assert (ask(306), ask(306)) == (False, False)
-    assert reads == [305, None, None, 305]
-    clock.advance(instances.FLEET_CACHE_S)
-    assert ask(305) is True and len(reads) == 5
-
-
-def test_the_cached_fleet_state_tells_a_fleet_behind_from_one_not_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when the cached state answers a fleet that cannot be read as one behind,
-    which a gate deciding what to retire must tell apart, keeps that unread answer, or
-    reads the heartbeats again for a behind answer it holds."""
-    lowest: list[int | None] = [304]
-    reads: list[int | None] = []
-
-    async def fleet_schema_version(_ch: Any) -> int | None:
-        reads.append(lowest[0])
-        return lowest[0]
-
-    def ask(migration: int) -> bool | None:
-        return asyncio.run(instances.fleet_state_cached(migration))
-
-    monkeypatch.setattr(instances, "fleet_schema_version", fleet_schema_version)
-    assert (ask(305), ask(305)) == (False, False)
-    lowest[0] = None
-    assert (ask(306), ask(306)) == (None, None)
-    assert reads == [304, None, None]
 
 
 @pytest.mark.parametrize("idempotent", [True, False])

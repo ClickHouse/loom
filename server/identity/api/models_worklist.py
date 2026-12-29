@@ -5,7 +5,7 @@ served in; anything else that waits is an entry."""
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
@@ -63,7 +63,7 @@ class WorklistKind(BaseModel):
     # leaves this field, the three after it and each null field out of every kind it lists
     # no row of; an answer that lists no rows leaves each null field out of every kind, and
     # this field and the three after it out of each kind it carries as its counts to fit
-    # the tool result bound.
+    # the tool result bound or the reply budget of its call.
     reason: str
     # The operation that settles a row of this kind, and the role that settles one.
     settle_op: str
@@ -93,6 +93,8 @@ class WorklistKind(BaseModel):
 
 class WorklistItem(DecisionTrustOptional, KindStateOptional):
     """One waiting row under one kind. A key with several live copies lists each copy."""
+
+    names_stored_class: ClassVar[bool] = True
 
     kind: str
     memory_key: str
