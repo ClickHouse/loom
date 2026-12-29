@@ -1,0 +1,84 @@
+"""The migration runner's step that keeps the last part of a quorum insert on a replicated
+table readable after a delete empties it.
+
+ClickHouse's Keeper names the last part that an insert with `insert_quorum_parallel = 0`
+wrote to each partition, and a read with `select_sequential_consistency = 1` needs that
+part, or one that covers it, on its replica. A delete that takes every row of the part
+leaves an empty part, which ClickHouse removes at once by default (`remove_empty_parts`)
+while Keeper still names it. Every such read of the table then fails on every replica with
+code 289 (`REPLICA_IS_NOT_IN_QUORUM`), until another quorum insert into the partition. With
+the setting off the empty part stays until a merge takes it in, and the reads go on.
+
+A table partitioned by org keeps ClickHouse's default: its empty part would hold a deleted
+org's name in the partition's value, with no other part to merge with. `loom.namespaces` is
+one where the ClickHouse authority's migrations made it, and no such insert reaches it under
+that authority.
+
+`apply` runs after the files on every run of `loom migrate`, over `TABLES`. It asks nothing
+of a table that is not ReplicatedMergeTree: SharedMergeTree and a single server keep no such
+name. A run that is not dry sends one `MODIFY SETTING` for each table without the setting
+and nothing on a rerun; a dry run prints the statements.
+"""
+
+from __future__ import annotations
+
+import logging
+import sys
+from collections.abc import Callable
+from typing import Any
+
+from server.core.ch_names import database
+from server.core.errors import caller_text
+from server.core.table_settings import own_setting
+
+# Every table that takes an insert with `insert_quorum_parallel = 0`.
+TABLES = (
+    "audit_keys",
+    "authority_copy",
+    "code_repos",
+    "label_item_sets",
+    "label_removals",
+    "label_sets",
+    "namespaces",
+    "publication_requests",
+    "run_reads",
+    "security_canaries",
+    "storage_authority",
+)
+_SETTING = "remove_empty_parts"
+
+ENGINES_SQL = (
+    "SELECT name, engine_full FROM system.tables WHERE database = {db:String} "
+    "AND name IN {tables:Array(String)} AND startsWith(engine, 'Replicated') "
+    "AND NOT match(partition_key, '\\\\borg\\\\b') ORDER BY name"
+)
+
+
+def statement(table: str) -> str:
+    """The `ALTER` that keeps the empty parts of `table`, a name of `TABLES`."""
+    return f"ALTER TABLE loom.{table} MODIFY SETTING {_SETTING} = 0"
+
+
+def pending(ch: Any) -> list[str]:
+    """The `ALTER` of each replicated table of `TABLES` that still removes empty parts."""
+    rows = ch.query(ENGINES_SQL, parameters={"db": database(), "tables": list(TABLES)}).result_rows
+    return [statement(str(name)) for name, full in rows if own_setting(str(full), _SETTING) != "0"]
+
+
+def apply(ch: Any, alter_settings: Callable[[str], dict[str, int]], *, dry: bool = False) -> int:
+    """0 when every replicated table of `TABLES` keeps its empty parts, after setting the
+    ones that did not; 1, with a line that names the setting, when the read or an `ALTER`
+    fails. `alter_settings` gives the wait settings of an `ALTER`. A `dry` run prints what
+    it would send and sends nothing."""
+    try:
+        for stmt in pending(ch):
+            if dry:
+                print(f"  → would send: {stmt}")
+                continue
+            ch.command(stmt, settings=alter_settings(stmt))
+            print(f"  ✓ {stmt}")
+    except Exception as e:  # noqa: BLE001 — a failed step ends the run with a message
+        logging.getLogger(__name__).error("%s not applied: %s", _SETTING, e)
+        print(f"  ✗ {_SETTING} not applied: {caller_text(e)}", file=sys.stderr)
+        return 1
+    return 0

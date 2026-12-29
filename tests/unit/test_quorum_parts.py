@@ -1,0 +1,162 @@
+"""The migration runner's step that turns `remove_empty_parts` off on the replicated tables
+that take sequential quorum inserts (`server.core.schema.quorum_parts`): which tables it
+names, the statements it sends, and the runs that reach it. What the setting changes on two
+replicas is tests/integration/test_quorum_parts_replicas.py."""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.core import pg_mirrors
+from server.core.hashing import sha256_text
+from server.core.schema import migrate as _migrate
+from server.core.schema import quorum_parts as step
+from server.core.schema.partition_layout import TENANT_PARTITIONED
+
+SERVER = Path(step.__file__).parents[2]
+_KEPT = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 0, index_granularity = 8192"
+_BARE = "ReplicatedMergeTree ORDER BY x SETTINGS index_granularity = 8192"
+_ON = "ReplicatedMergeTree ORDER BY x SETTINGS remove_empty_parts = 1"
+# Each module that sends such an insert, and the tables it sends it to.
+WRITERS = {
+    "core/audit_keys.py": {"audit_keys"},
+    "core/authority_copy.py": {"authority_copy"},
+    # `loom.storage_authority`'s probes and rows; `quorum_insert_settings` itself is here.
+    "cli/authority_mover.py": {"storage_authority"},
+    "core/pg_profile.py": {"storage_authority"},
+    "insights/store/security_canary.py": {"security_canaries"},
+    "knowledge/store/document_purge.py": {"label_item_sets"},
+    "memory/store/label_item_sets.py": {"label_item_sets"},
+    "memory/store/label_removals.py": {"label_removals"},
+    "memory/store/label_sets.py": {"label_sets", "label_removals"},
+    "memory/store/publication_requests.py": {"publication_requests"},
+    "memory/store/run_reads.py": {"run_reads"},
+    # The tables that register a mirror.
+    "core/pg_mirrors.py": {"code_repos", "namespaces"},
+}
+
+
+def _sends(tree: ast.AST) -> bool:
+    """Whether a module builds the settings of an insert with `insert_quorum_parallel` 0."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", getattr(node.func, "attr", ""))
+            if name in ("sequential_quorum_insert_settings", "quorum_insert_settings"):
+                return True
+        if isinstance(node, ast.Dict):
+            for key, value in zip(node.keys, node.values, strict=True):
+                if (
+                    isinstance(key, ast.Constant)
+                    and key.value == "insert_quorum_parallel"
+                    and isinstance(value, ast.Constant)
+                    and value.value == 0
+                ):
+                    return True
+    return False
+
+
+def test_every_table_a_sequential_quorum_insert_writes_is_named() -> None:
+    found = {
+        str(path.relative_to(SERVER))
+        for path in SERVER.rglob("*.py")
+        if _sends(ast.parse(path.read_text()))
+    }
+    assert found - {"core/ch_writes.py"} == set(WRITERS)
+    assert set().union(*WRITERS.values()) == set(step.TABLES)
+
+
+def test_every_mirrored_table_is_named() -> None:
+    from server.core import pg_code_repos, pg_registry
+
+    for mirror in (pg_code_repos.MIRROR, pg_registry.MIRROR):
+        assert mirror.table.removeprefix("loom.") in step.TABLES
+    assert {t.removeprefix("loom.") for t in pg_mirrors.tables()} <= set(step.TABLES)
+
+
+class _CH:
+    def __init__(self, engines: dict[str, str]) -> None:
+        self.engines = engines
+        self.commands: list[tuple[str, Any]] = []
+        self.fail: Exception | None = None
+
+    def query(self, sql: str, parameters: Any = None, **_: Any) -> Any:
+        assert sql == step.ENGINES_SQL
+        assert parameters == {"db": "loom", "tables": list(step.TABLES)}
+        return type("Result", (), {"result_rows": list(self.engines.items())})()
+
+    def command(self, stmt: str, settings: Any = None) -> None:
+        if self.fail is not None:
+            raise self.fail
+        self.commands.append((stmt, settings))
+
+
+def test_only_a_table_that_removes_empty_parts_gets_the_statement() -> None:
+    ch = _CH({"code_repos": _KEPT, "namespaces": _BARE, "run_reads": _ON})
+    assert step.apply(ch, lambda stmt: {"alter_sync": 3}) == 0
+    assert ch.commands == [
+        ("ALTER TABLE loom.namespaces MODIFY SETTING remove_empty_parts = 0", {"alter_sync": 3}),
+        ("ALTER TABLE loom.run_reads MODIFY SETTING remove_empty_parts = 0", {"alter_sync": 3}),
+    ]
+
+
+def test_a_server_with_no_replicated_table_gets_no_statement() -> None:
+    ch = _CH({})
+    assert step.apply(ch, lambda stmt: {}) == 0
+    assert ch.commands == []
+    assert "startsWith(engine, 'Replicated')" in step.ENGINES_SQL
+
+
+def test_the_only_table_that_can_be_partitioned_by_org_is_the_registrys_mirror() -> None:
+    """The step leaves it out where it is, by its partition key."""
+    assert TENANT_PARTITIONED.keys() & set(step.TABLES) == {"namespaces"}
+    assert "NOT match(partition_key, " in step.ENGINES_SQL
+
+
+def test_a_dry_run_prints_the_statement_and_sends_nothing(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    ch = _CH({"namespaces": _BARE})
+    assert step.apply(ch, lambda stmt: {}, dry=True) == 0
+    assert ch.commands == []
+    assert step.statement("namespaces") in capsys.readouterr().out
+
+
+def test_a_refused_statement_fails_the_run_and_names_the_setting(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ch = _CH({"namespaces": _BARE})
+    ch.fail = RuntimeError("refused")
+    monkeypatch.setattr(_migrate, "FAILED_MIGRATION", "")
+    monkeypatch.setattr(_migrate.chunks_text_index_merges, "pending", lambda ch: None)
+    monkeypatch.setattr(_migrate, "sync_policy", lambda ch: _migrate.NO_SYNC)
+    assert _migrate._table_settings(ch, dry=False) == 1  # type: ignore[arg-type]
+    assert _migrate.FAILED_MIGRATION == "setting:remove_empty_parts"
+    assert "remove_empty_parts" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("files", [False, True], ids=["nothing pending", "a file pending"])
+@pytest.mark.parametrize("dry", [False, True], ids=["applies", "dry run"])
+def test_a_run_reaches_the_step_with_and_without_a_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, files: bool, dry: bool
+) -> None:
+    text = "SELECT 1;\n"
+    (tmp_path / "900_new.sql").write_text(text)
+    applied = {} if files else {"900_new.sql": sha256_text(text)}
+    ran: list[bool] = []
+    monkeypatch.setattr(_migrate, "client", lambda: object())
+    monkeypatch.setattr(_migrate, "_plain_install_refused", lambda ch: False)
+    monkeypatch.setattr(_migrate, "ledger_uses_replicated_mergetree", lambda ch, configured: False)
+    monkeypatch.setattr(_migrate, "applied_migrations", lambda ch: applied)
+    monkeypatch.setattr(_migrate, "_apply_pending", lambda *a, **k: 0)
+    monkeypatch.setattr(_migrate, "_apply_under_lease", lambda *a: 0)
+    monkeypatch.setattr(_migrate.chunks_text_index_merges, "pending", lambda ch: None)
+    monkeypatch.setattr(
+        _migrate.quorum_parts, "apply", lambda ch, waits, *, dry: ran.append(dry) or 0
+    )
+    args = ["--migrations-dir", str(tmp_path), *(["--dry-run"] if dry else [])]
+    assert _migrate.main(args, check_server=False) == 0
+    assert ran == [dry]
