@@ -369,8 +369,11 @@ With the optional parser grammars in the `scip` extra, a Go or JavaScript
 preview can compare a field assignment in a caller with the read and a
 guarded action in the target. This requires two related questions and one
 matching indexed call between files. A conflicting assignment can rule
-out the comparison. Inspect both excerpts before deciding whether the
-field has that value at runtime.
+out the comparison. For two Go methods on the same receiver type,
+`inspect_preview` can return the indexed pair once the comparison succeeds.
+Both method declarations and the type must match the source in the two
+files. Use `candidate_lines` to see the excerpts. Check both before
+deciding whether the field has that value at runtime.
 
 A quoted message can score higher than the code that produces it. When
 that happens, the comparison can reserve a slot for the strongest match

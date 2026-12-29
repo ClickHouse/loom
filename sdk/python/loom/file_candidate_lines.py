@@ -17,6 +17,7 @@ from loom.file_selection import (
     _ONE_LOCATION,
     _OTHER_INTENT,
     _OTHER_OWNER,
+    LinkedPair,
     _file_match,
     _locations,
     _requested_count,
@@ -271,7 +272,9 @@ def suggest(
     request: file_linked_preview.Assessment,
     texts: Mapping[str, str],
     openings: dict[str, dict[str, Any]],
-) -> tuple[tuple[str, tuple[int, ...]], ...]:
+    *,
+    pair_first: bool = False,
+) -> LinkedPair | tuple[tuple[str, tuple[int, ...]], ...]:
     query, sources, preview = request.query, request.sources, request.preview
     context, _, question = query.rpartition(". ")
     compound = len(list(passages._ASK.finditer(query))) > 1
@@ -328,7 +331,18 @@ def suggest(
         if not _supports_both(questions, documents):
             return ()
         verified = _verified(field.paths, docs, texts, openings)
-        return file_field_comparison.suggest(sources, field, verified)
+        evidence = file_field_comparison.suggest(sources, field, verified)
+        if (
+            pair_first
+            and evidence
+            and (
+                pair := file_field_comparison.method_pair(
+                    sources.catalog, field, verified, visible["kind"], visible["body"]
+                )
+            )
+        ):
+            return pair
+        return evidence
     paths = tuple(m.path for m in selected)
     if len(paths) < 2 or not _locations(query, paths):
         return ()
