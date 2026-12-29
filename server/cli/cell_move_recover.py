@@ -240,9 +240,11 @@ async def recover(cells: move.Cells, directory: move.Directory, org: str) -> dic
     if (found["from_cell"], found["to_cell"]) != (cells.source.cell, settings.cell):
         raise Refused(f"move {found['move_id']} of {org!r} is not from the source to here")
     if not found["stopped"]:
-        raise Refused(
-            f"no restore stopped move {found['move_id']}: run `apply`, `abort` or `remove`"
-        )
+        steps = "`apply`, `abort` or `remove`"
+        if found["state"] == "aborted":
+            # An aborted move has only `abort` left, which frees its cells.
+            steps = "`loom cell move abort` to end it"
+        raise Refused(f"no restore stopped move {found['move_id']}: run {steps}")
     check_recorded(found)
     lacks = lacking(found) if found["state"] in ("flipping", "flipped") else {}
     if lacks and found["removing_at"]:

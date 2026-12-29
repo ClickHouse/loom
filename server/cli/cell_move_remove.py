@@ -49,6 +49,7 @@ from server.cli import cell_move_inventory as inventory
 from server.core import ch_names, org_move, pg_mirrors
 from server.core.ch import decision_reads
 from server.core.sql_literal import sql_string
+from server.router import moves
 from server.settings import settings
 
 MOVE_OUT = "org.move_out"
@@ -481,9 +482,10 @@ async def _own(cells: move.Cells, the: cell_move_copy.Move, found: dict[str, Any
 
 
 def _stopped(org: str) -> str:
+    # Removal runs with the target's configuration, so this cell is the move's target.
     return (
         f"this cell's row of {org!r} is not `held` under this removal: a restore of this "
-        f"cell stopped the move; run `loom cell move recover --org {org}`"
+        f"cell stopped the move; run `{moves.recover_command(org, str(settings.cell))}`"
     )
 
 
@@ -519,6 +521,8 @@ async def remove(cells: move.Cells, directory: move.Directory, org: str) -> dict
         raise Refused(f"org {org!r} has no flipped move into this cell")
     if (found["from_cell"], found["to_cell"]) != (cells.source.cell, settings.cell):
         raise Refused(f"move {found['move_id']} of {org!r} is not from the source to here")
+    if found["state"] == "aborted":
+        raise Refused(f"move {found['move_id']} is aborted; run `loom cell move abort` to end it")
     if found["state"] != "flipped":
         raise Refused(f"move {found['move_id']} is {found['state']}: `apply` flips it first")
     if found["backups"] is None:

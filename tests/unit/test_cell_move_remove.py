@@ -599,9 +599,17 @@ async def test_recover_of_an_aborted_move_settles_it_before_letting_the_cells_go
     assert got["state"] == "aborted"
     assert steps == ["end_before_flip", "recovered", "release"]
     # A run that stopped after settling left the move unstopped, holding its cells: the rerun
-    # names `abort`, which frees them.
-    with pytest.raises(move.Refused, match="`abort`"):
+    # names `abort`, which frees them, and no other step.
+    with pytest.raises(move.Refused) as rerun:
         await _recover(monkeypatch, {**found, "stopped": False}, None, None)
+    assert "run `loom cell move abort` to end it" in str(rerun.value)
+    assert "apply" not in str(rerun.value) and "remove" not in str(rerun.value)
+
+
+async def test_recover_names_the_steps_of_a_move_no_restore_stopped(monkeypatch):
+    found = {**_stopped("open", []), "stopped": False}
+    with pytest.raises(move.Refused, match="run `apply`, `abort` or `remove`"):
+        await _recover(monkeypatch, found, None, None)
 
 
 async def test_a_removal_rerun_after_the_end_clears_the_target_row(monkeypatch):
@@ -625,6 +633,33 @@ async def test_a_removal_rerun_after_the_end_clears_the_target_row(monkeypatch):
     cells = SimpleNamespace(source=SimpleNamespace(cell="c1"))
     got = await remove.remove(cells, Done(), "acme")
     assert got["state"] == "done" and ended == [(THE.move_id, THE.owner)]
+
+
+@pytest.mark.parametrize(
+    ("state", "said"),
+    [
+        ("aborted", "aborted; run `loom cell move abort` to end it"),
+        ("open", "`apply` flips it first"),
+        ("flipping", "`apply` flips it first"),
+    ],
+)
+async def test_remove_names_the_step_an_unflipped_move_needs(monkeypatch, state, said):
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "cell", "c2")
+    monkeypatch.setattr(move, "check_stores", _nothing)
+
+    class Unflipped:
+        async def check(self, org, from_cell, to_cell):
+            found = {"move_id": THE.move_id, "from_cell": "c1", "to_cell": "c2", "state": state}
+            return {"move": found}
+
+    cells = SimpleNamespace(source=SimpleNamespace(cell="c1"))
+    with pytest.raises(move.Refused) as refused:
+        await remove.remove(cells, Unflipped(), "acme")
+    assert said in str(refused.value)
+    # An aborted move never flips: `abort` alone ends it.
+    assert state != "aborted" or "apply" not in str(refused.value)
 
 
 # --- `loom cell restore` ------------------------------------------------------------------
@@ -723,7 +758,8 @@ async def test_a_restore_that_stops_a_move_prints_the_recover_command(monkeypatc
     stopped = await restore_moves.stop(FakeConn(), directory, "c1", points)
     result = {"configuration_recovery_required": False, "org_rows_loaded": True}
     cell_restore._report({**result, "stopped_move": stopped})
-    assert "`loom cell move recover --org acme --to c2`" in capsys.readouterr().err
+    printed = "`loom cell move recover --org acme --to c2 --source-env <file>`"
+    assert printed in capsys.readouterr().err
 
 
 async def test_a_restore_of_a_cell_a_move_names_needs_a_point():

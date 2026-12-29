@@ -2324,27 +2324,28 @@ its backup (`server/cli/cell_restore_moves.py`).
   the org's row at the cell under the move and that owner; a re-run records again. Until a
   `recover` settles those records the router refuses every owner but a `recover`'s, so
   `apply`, `abort`, `backed-up` and `remove` stop, and the restore names
-  `loom cell move recover --org X`. `recover` (`server/cli/cell_move_recover.py`) ends a
-  move that was `open` or `aborted` as `abort` does, C1 staying the authority, and settles
-  the records. For a `flipping` or `flipped` move C2 becomes or stays the authority: it puts
-  the move's fence on both cells again, since a restore may bring their tables back without
-  it, and each of C2's stores is judged on its own by the restores no `recover` has settled.
-  Its Postgres by the org's row as it came back, read through an earlier restore's seal:
-  `held` under the move, 9c's commit, holds the copy and every write C2 accepted up to the
-  point, and any other row holds no write C2 accepted. Its ClickHouse only when a restore
-  gave its point: a point an hour or more past the store's W holds the copy, a point before
-  an hour past T may lack it, and a point between the two is refused, since it may hold
-  writes C2 took while the store lacked the copy. Unless C2's row is `held` under the move
-  already, `recover` copies again from C1, whole, each store judged lacking and no other,
-  since C1 has taken no write of the org since its seal, and a store it does not copy keeps
-  the writes C2 accepted; it then writes C2's registry row and task stamps again (9a, 9b),
-  which a run may have stopped before, and switches C2. Its end settles the records and
-  records the end of each copy again as that store's W, which clears the recorded backups.
-  Once removal has started C1's copy is not whole, and `recover` stops instead, naming the
-  backup to restore each lacking store from. Where removal had finished at C1 (its row
-  `moved` with no move) before the router recorded `done`, `recover` leaves C1 alone, and
-  `remove` then ends the move. The router keeps a stopped move's cells until a `recover`
-  settles it, so `check` finds every move a restore stopped.
+  `loom cell move recover --org <org> --to <cell> --source-env <file>`. `recover`
+  (`server/cli/cell_move_recover.py`) ends a move that was `open` or `aborted` as `abort`
+  does, C1 staying the authority, and settles the records. For a `flipping` or `flipped`
+  move C2 becomes or stays the authority: it puts the move's fence on both cells again,
+  since a restore may bring their tables back without it, and each of C2's stores is judged
+  on its own by the restores no `recover` has settled. Its Postgres by the org's row as it
+  came back, read through an earlier restore's seal: `held` under the move, 9c's commit,
+  holds the copy and every write C2 accepted up to the point, and any other row holds no
+  write C2 accepted. Its ClickHouse only when a restore gave its point: a point an hour or
+  more past the store's W holds the copy, a point before an hour past T may lack it, and a
+  point between the two is refused, since it may hold writes C2 took while the store lacked
+  the copy. Unless C2's row is `held` under the move already, `recover` copies again from
+  C1, whole, each store judged lacking and no other, since C1 has taken no write of the org
+  since its seal, and a store it does not copy keeps the writes C2 accepted; it then writes
+  C2's registry row and task stamps again (9a, 9b), which a run may have stopped before, and
+  switches C2. Its end settles the records and records the end of each copy again as that
+  store's W, which clears the recorded backups. Once removal has started C1's copy is not
+  whole, and `recover` stops instead, naming the backup to restore each lacking store from.
+  Where removal had finished at C1 (its row `moved` with no move) before the router recorded
+  `done`, `recover` leaves C1 alone, and `remove` then ends the move. The router keeps a
+  stopped move's cells until a `recover` settles it, so `check` finds every move a restore
+  stopped.
 - **No move names the cell.** Every move it took part in has ended, so each org's row
   follows its placement: `held` with no move columns where the org is placed on the cell,
   and `moved` to the cell it is placed on, naming the org's host there, where that is

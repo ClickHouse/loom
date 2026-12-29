@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import shlex
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -619,7 +620,7 @@ async def abort(move_id: str, owner: str) -> Move:
                 f"move {move_id} is {row['state']}: an abort ends only an open or flipping move"
             )
         if _move(row).kind(owner) not in (ABORT, RECOVER):
-            raise MoveRefused(f"move {move_id} is aborted by an abort's owner alone")
+            raise MoveRefused(f"move {move_id} is aborted by an abort's or a recover's owner alone")
         await _locked_cells(conn, [row["from_cell"], row["to_cell"]])
         changed = await conn.fetchrow(
             "UPDATE loom_router.moves SET state = 'aborted', state_at = now() "
@@ -650,10 +651,20 @@ async def release(move_id: str, owner: str) -> Move:
         return move
 
 
+def recover_command(org: str, to_cell: str) -> str:
+    """The `loom cell move recover` line that ends a move a restore stopped. It runs with
+    the target cell's configuration and the source cell's env file, which `<file>` stands
+    for: no process that prints the line holds that file's path."""
+    return (
+        f"loom cell move recover --org {shlex.quote(org)} --to {shlex.quote(to_cell)} "
+        "--source-env <file>"
+    )
+
+
 def _stopped_reason(move: Move) -> str:
     return (
-        f"a restore stopped move {move.move_id}: run `loom cell move recover --org "
-        f"{move.org} --to {move.to_cell}` first"
+        f"a restore stopped move {move.move_id}: run "
+        f"`{recover_command(move.org, move.to_cell)}` first"
     )
 
 
